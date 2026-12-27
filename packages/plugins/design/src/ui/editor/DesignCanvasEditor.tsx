@@ -182,6 +182,8 @@ import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DESIGN_EXPORT_CSS, DesignCodeSection, DesignExport, type DesignEditorExportFormat, type DesignRenderExports } from './DesignExport.js';
 import { say, sayCount } from '../designText.js';
 
+import type { DesignImprovementRoundIdentity } from '../designDisplayedRevision.js';
+
 export type DesignEditorChrome = 'studio' | 'details' | 'touch';
 export type DesignEditorPerson = Readonly<{
   id: string;
@@ -216,11 +218,13 @@ export type DesignCanvasEditorProps = Readonly<{
     recordId: string;
     workRef: JsonValue;
     projectKey?: string;
+    round?: DesignImprovementRoundIdentity;
     editBasis?: Readonly<Record<string, JsonValue>>;
     /** The agent's last edit here, for the Undo its Side Chat offers. */
     agentEdit?: PluginUiContextEnrichmentV1['agentEdit'];
     proposalBasis?: Pick<CanvasNodeRefV1, 'ref' | 'baseRevision'>;
     proposalParent?: DesignProposalReviewItem['ref'];
+    proposalGuidance?: string;
   }>;
   onEditWithAgent?: (context: Readonly<{
     frameId: string | null;
@@ -797,10 +801,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const contextRecordId = currentUiContext?.recordId;
   const contextWorkRef = currentUiContext?.workRef;
   const contextProjectKey = currentUiContext?.projectKey;
+  const contextRound = currentUiContext?.round;
   const editBasis = currentUiContext?.editBasis;
   const agentEdit = currentUiContext?.agentEdit;
   const proposalBasis = currentUiContext?.proposalBasis;
   const proposalParent = currentUiContext?.proposalParent;
+  const proposalGuidance = currentUiContext?.proposalGuidance;
   const contextFrame = navFrameId ? work.frames[navFrameId] : undefined;
   const frameRevision = contextFrame?.frameRevision;
   const contextViewport = selectedViewport?.id ?? contextFrame?.viewportId ?? null;
@@ -808,7 +814,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     pageId, frameId: navFrameId, viewportId: contextViewport, modeId, tool, selection: [...selection],
     ...(frameRevision === undefined ? {} : { expectedFrameRevision: frameRevision }),
     ...(contextProjectKey ? { projectKey: contextProjectKey } : {}),
-  }), [contextProjectKey, contextViewport, frameRevision, modeId, navFrameId, pageId, selection, tool]);
+    ...(contextRound ? { round: contextRound } : {}),
+  }), [contextProjectKey, contextRound, contextViewport, frameRevision, modeId, navFrameId, pageId, selection, tool]);
   const enrichment = useMemo(() => {
     if (!contextRecordId || !contextWorkRef) return null;
     const commands = [];
@@ -835,11 +842,11 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     return {
       recordRef: { kind: DESIGN_WORK_CONTEXT_KIND, id: contextRecordId },
       entity: { kind: DESIGN_WORK_CONTEXT_KIND, label: props.title.trim() || say('plugin.design.name', 'Design'), reference: contextWorkRef },
-      detail: contextDetail,
+      detail: proposalGuidance ? { ...contextDetail, guidance: proposalGuidance } : contextDetail,
       ...(commands.length ? { commands } : {}),
       ...(agentEdit ? { agentEdit } : {}),
     };
-  }, [agentEdit, contextRecordId, contextWorkRef, contextDetail, contextFrame, editBasis, proposalBasis, proposalParent, frameRevision,
+  }, [agentEdit, contextRecordId, contextWorkRef, contextDetail, contextFrame, editBasis, proposalBasis, proposalParent, proposalGuidance, frameRevision,
     navFrameId, props.title, selection]);
   usePublishCurrentUiContext(currentUiContext?.hostApi, enrichment);
   const editWithAgent = props.onEditWithAgent ? () => props.onEditWithAgent?.(contextDetail) : undefined;

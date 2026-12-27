@@ -1025,6 +1025,13 @@ describe('mounted Design panel result', () => {
         expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.get').map(([, args]) => args)).toEqual([
             { artifactId: variant.artifactId, revision: variant.revision }, { artifactId: variant.artifactId },
         ]);
+        if (improving) {
+            const round = { runId: launchInput.panelRunId, round: 0 };
+            expect.soft(openSideChat).toHaveBeenCalledWith(expect.objectContaining({ kind: 'seed', seed: expect.objectContaining({
+                currentUiContext: expect.objectContaining({ detail: expect.objectContaining({ frameId, round }) }),
+            }) }), expect.anything());
+            expect.soft(publishCurrentUiContext.mock.lastCall?.[0]?.detail).toMatchObject({ frameId, round });
+        }
         const displayed = expect.objectContaining({ revision: latest, showing: 'refined' });
         expect([...written.values()]).toEqual([improving ? expect.objectContaining({ 0: displayed }) : displayed]);
         if (decision === 'accept') {
@@ -1033,6 +1040,13 @@ describe('mounted Design panel result', () => {
             await act(async () => button('Refine')!.click());
             expect(openSideChat).toHaveBeenLastCalledWith({ kind: 'existing', serverId: newest.serverId,
                 sessionId: newest.sessionId, record }, expect.anything());
+            const seed = openSideChat.mock.calls.find(([request]) => (request as { kind?: string }).kind === 'seed')?.[0] as
+                Extract<Parameters<HostApi['openSideChat']>[0], { kind: 'seed' }> | undefined;
+            const guidance = seed?.seed.currentUiContext?.detail?.guidance;
+            expect(guidance).toEqual(expect.stringContaining('Propose edits without applying them directly'));
+            expect(publishCurrentUiContext.mock.lastCall?.[0]).toMatchObject({
+                recordRef: { id: record.id }, detail: { frameId, guidance },
+            });
         }
         const descriptor = publishCurrentUiContext.mock.lastCall?.[0]?.commands?.find(entry =>
             entry.command.kind === 'executeAction' && entry.command.action === DESIGN_ACTION_IDS.proposalsCreate);
@@ -1259,7 +1273,10 @@ describe('mounted Design panel result', () => {
         expect(drawnOnReopen.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('As drawn');
         await act(async () => refinement!.click());
         await implement(drawnOnReopen);
-        expect(values.size).toBe(1);
+        const displayed = designDisplayedRevision({ deviceState });
+        await expect(displayed.read(ref, original, { signal: new AbortController().signal })).resolves.toMatchObject({
+            revision: saved, refinement: { showing: 'refined' },
+        });
 
         const staleCard = await mount('widget', launchInput);
         await act(async () => button(drawnOnReopen, 'Open in Details').click());
@@ -1313,7 +1330,11 @@ describe('mounted Design panel result', () => {
         document.body.prepend(element);
         const lifetime = new AbortController();
         disposers.push(() => { lifetime.abort(); element.remove(); });
-        let saved: import('@happier-dev/plugin-sdk').JsonValue = null;
+        const values = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
+        const deviceState = async (request: PluginUiDeviceStateRequestV1) => {
+            if (request.operation === 'write') values.set(request.key, request.value);
+            return { status: 'ready' as const, value: values.get(request.key) ?? null };
+        };
         await act(async () => mountDesignPageFixture({
             surface: { mount: { kind: 'embedded', role: 'widget' }, target: { kind: 'session', sessionId: session.sessionId },
                 accountScope: { serverId: session.serverId, accountId: 'account-a' } },
@@ -1328,10 +1349,7 @@ describe('mounted Design panel result', () => {
                     if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
                     throw new Error(id);
                 },
-                async deviceState(request) {
-                    if (request.operation === 'write') saved = request.value;
-                    return { status: 'ready', value: saved };
-                },
+                deviceState,
             },
         }));
         const picker = element.querySelector<HTMLElement>('[aria-label*="Enter opens a part"]')!;
@@ -1344,7 +1362,10 @@ describe('mounted Design panel result', () => {
         expect(panel.revisions.get(ref.artifactId)?.bodyVersion).toBe(revision.bodyVersion + 1);
         const node = panel.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes[layerId]!;
         expect(node).toMatchObject({ kind: 'element', attributes: expect.objectContaining({ 'data-design-lock': 'full' }) });
-        expect(saved).toMatchObject({ revision: panel.revisions.get(ref.artifactId), showing: 'refined' });
+        const displayed = designDisplayedRevision({ deviceState });
+        await expect(displayed.read(ref, revision, { signal: lifetime.signal })).resolves.toMatchObject({
+            revision: panel.revisions.get(ref.artifactId), refinement: { showing: 'refined' },
+        });
     });
 
     it('releases the exact Run wait when the host unmounts', async () => {

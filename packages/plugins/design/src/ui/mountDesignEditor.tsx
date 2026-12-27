@@ -190,6 +190,7 @@ export type DesignEditorMountInput = Readonly<{
   readTemplate?(artifactId: string, signal: AbortSignal): Promise<DesignInsertTemplateWork>;
   reopen?(revision?: ArtifactRevisionV1): Promise<DesignArtifactEditorOpened>;
   refinement?: boolean;
+  refinementRound?: import('./designDisplayedRevision.js').DesignImprovementRoundIdentity;
   readHistoricalWork?(revision: ArtifactRevisionV1): Promise<DesignArtifactEditorOpened>;
   chrome: DesignEditorChrome;
   mountedRender?: NonNullable<ReturnType<typeof connectMountedDesignRender>>;
@@ -1381,10 +1382,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return pinWork ? input.hostApi?.openSideChat(request, { signal: observationSignal }) : input.hostApi?.openSideChat(request);
   }
 
+  const proposalGuidance = `Use the published “Propose a change” command. If unavailable, read the design with ${designActionName(DESIGN_ACTION_IDS.read)} for its layer ids, use ${designActionName(DESIGN_ACTION_IDS.proposalsCreate)} on the attached target and ask the person to reopen Refine. Propose edits without applying them directly and summarize the change without quoting the request.`;
+
   function openRefinementDraft(prompt: string, target: CanvasNodeRefV1, parentMessageRef?: DiscussionOpenedMessageV1['messageRef']) {
     return openAgent(prompt, {
+      frameId: target.frameId,
+      ...(input.refinementRound ? { round: input.refinementRound } : {}),
       target, selection: [target.nodeId], ...(parentMessageRef ? { parentMessageRef } : {}),
-      guidance: `Use the published “Propose a change” command. If unavailable, read the design with ${designActionName(DESIGN_ACTION_IDS.read)} for its layer ids, use ${designActionName(DESIGN_ACTION_IDS.proposalsCreate)} on the attached target and ask the person to reopen Refine. Propose edits without applying them directly and summarize the change without quoting the request.`,
+      guidance: proposalGuidance,
     }, { pinWork: true });
   }
 
@@ -2674,10 +2679,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           } } : {})}
           {...(input.hostApi && !input.frozenPreview ? {
             currentUiContext: { hostApi: input.hostApi, recordId, workRef, ...(projectKey ? { projectKey } : {}),
+              ...(proposing ? { proposalGuidance } : {}),
               ...(actionResults && editable() && canWrite() && !restoredCheckoutDraft() ? proposing && artifact
                 ? { proposalBasis: { ref: artifact.ref, baseRevision: artifact.revision },
                     ...(typeof input.startRefinement === 'object' ? { proposalParent: input.startRefinement.parentMessageRef } : {}) }
                 : { editBasis: mutationBasis(), ...(agentEdit ? { agentEdit: agentEdit.published } : {}) } : {}),
+              ...(proposing && input.refinementRound ? { round: input.refinementRound } : {}),
             },
             ...(editable() && canWrite() ? { onEditWithAgent: context => {
               const selection = context.frameId && context.expectedFrameRevision !== undefined && context.selection.length ? {

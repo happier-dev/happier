@@ -751,7 +751,7 @@ export async function mountDesignPage(context: RenderContext) {
                     projectKey: studioProject.projectKey, ...projectSource,
                     onImported: async (id, issues) => { await open(id, { followLocation: true, diagnostics: issues }); },
                 } } : {}),
-                ...(input.refinement ? { refinement: true, startRefinement: input.refinementNote ?? true } : {}),
+                ...(input.refinement ? { refinement: true, startRefinement: input.refinementNote ?? true, refinementRound: input.round } : {}),
                 ...(input.proposal ? { initialProposalRef: input.proposal } : {}),
                 ...(frozen ? { readOnly: true, frozenPreview: true } : (revision && !input.refinement) || signedInLink ? { readOnly: true } : {
                     reopen,
@@ -900,7 +900,7 @@ export async function mountDesignPage(context: RenderContext) {
                 flushSync(() => openPanelEditor(part ? say('plugins.design.ui.closeWork', 'Close design') : say('plugins.design.ui.closeRefinement', 'Close refinement'), {
                     opened, retainSavedRevision: true,
                     ...(protection ? { initialLayerLock: { frameId: protection.part.frameId, layerId: protection.part.layerId,
-                        lock: protection.locked ? 'full' : null } } : { refinement: true, startRefinement: true }),
+                        lock: protection.locked ? 'full' : null } } : { refinement: true, startRefinement: true, refinementRound: candidate.round }),
                     editorOptions: { ...focusFrame(opened, part?.frameId ?? frameId),
                         ...(part ? { initialSelection: { frameId: part.frameId, layerId: part.layerId } } : {}) },
                     onSavedRevision: async saved => {
