@@ -1,4 +1,6 @@
 import fs, { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createRequire } from 'node:module';
 
@@ -9,6 +11,7 @@ import {
   bundleWorkspacePackageWithRuntimeDependencies,
 } from '../../../../packages/cli-common/src/workspaces/index';
 import { createTempDirSync } from '../../src/testkit/fs/tempDir';
+import { assertCliManagedRuntimeTarballPublication } from '../../../../scripts/pipeline/npm/cli-managed-runtime-tarball.mjs';
 import { readCliDistBuildManifest } from '../finalizeDist.mjs';
 import cliDistBuildManifest from '@happier-dev/cli-common/cliDistBuildManifest';
 import { packTarball as packTarballImpl, projectNpmPackageContents, resolveCliPackManagedRuntimeStaging } from '../packTarball.mjs';
@@ -198,7 +201,7 @@ describe('packTarball (npmExecpath)', () => {
     ])).toMatchObject({ mode: 'complete' });
   });
 
-  it('marks a source-only artifact with the unavailable CPX managed facet and performs no publication assertion', async () => {
+  it('marks a source-only artifact with the unavailable CPX managed facet', async () => {
     const destDir = createTempDirSync('happier-cli-pack-tarball-dest-');
     const packageRoot = createTempDirSync('happier-cli-pack-tarball-root-');
     const tarballName = 'artifact.tgz';
@@ -209,7 +212,6 @@ describe('packTarball (npmExecpath)', () => {
       happier: { retainedFact: true },
       files: ['package-dist', 'package-dist/**', 'package.json'],
     })}\n`, 'utf8');
-    const publicationAssertion = vi.fn();
     const spawn = vi.fn((_command: unknown, _args: unknown, options: { cwd: string }) => {
       const packageJson = JSON.parse(readFileSync(join(options.cwd, 'package.json'), 'utf8'));
       expect(packageJson.happier).toMatchObject({
@@ -233,11 +235,9 @@ describe('packTarball (npmExecpath)', () => {
       bundleWorkspaceDeps: async () => undefined,
       spawnSync: spawn,
       env: {},
-      assertCliManagedRuntimePublicationImpl: publicationAssertion,
     });
 
     expect(result.managedRuntimePublication).toBe('source-only');
-    expect(publicationAssertion).not.toHaveBeenCalled();
   });
 
   it('fails closed before npm pack when managed runtime staging is partial', async () => {
@@ -263,7 +263,7 @@ describe('packTarball (npmExecpath)', () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
-  it('binds the managed-runtime publication claim from the packed bytes when staging is complete', async () => {
+  it('packs coherent managed runtime archives without requiring release Session holders', async () => {
     const destDir = createTempDirSync('happier-cli-pack-tarball-dest-');
     const packageRoot = createTempDirSync('happier-cli-pack-tarball-root-');
     const tarballName = 'artifact.tgz';
@@ -279,20 +279,20 @@ describe('packTarball (npmExecpath)', () => {
       writeFileSync(join(packageRoot, 'tools', 'archives', archiveName), archiveName, 'utf8');
     }
     const runtimeAssets: Array<{ archiveName: string; asset: string }> = getCliRuntimeAssetArchiveManifest();
+    const checksumLine = (archiveName: string) => `${createHash('sha256').update(archiveName).digest('hex')}  ${archiveName}\n`;
     writeFileSync(join(packageRoot, 'tools', 'archives', 'checksums.runtime-assets.sha256'),
-      runtimeAssets.map(({ archiveName }) => `${'a'.repeat(64)}  ${archiveName}\n`).join(''), 'utf8');
+      runtimeAssets.map(({ archiveName }) => checksumLine(archiveName)).join(''), 'utf8');
     const custodyArchives = runtimeAssets.filter(({ asset }) => asset === 'process-custody').map(({ archiveName }) => archiveName);
     writeFileSync(join(packageRoot, 'package.json'), `${JSON.stringify({
       name: '@happier-dev/cli',
       version: '0.2.10',
       files: ['package-dist', 'package-dist/**', 'tools/archives', 'package.json'],
     })}\n`, 'utf8');
-    const publicationChecks = [];
     const spawn = vi.fn((_command: unknown, _args: unknown, options: { cwd: string }) => {
       const archives = join(options.cwd, 'tools', 'archives');
       expect(fs.readdirSync(archives).sort()).toEqual([...custodyArchives, 'checksums.runtime-assets.sha256'].sort());
       expect(readFileSync(join(archives, 'checksums.runtime-assets.sha256'), 'utf8'))
-        .toBe(custodyArchives.map((archiveName) => `${'a'.repeat(64)}  ${archiveName}\n`).join(''));
+        .toBe(custodyArchives.map(checksumLine).join(''));
       expect(JSON.parse(readFileSync(join(options.cwd, 'package.json'), 'utf8')))
         .toMatchObject({
           happier: {
@@ -301,7 +301,15 @@ describe('packTarball (npmExecpath)', () => {
             },
           },
         });
-      writeFileSync(join(destDir, tarballName), '', 'utf8');
+      const packRoot = createTempDirSync('happier-cli-pack-tarball-npm-');
+      const npmPackageDir = join(packRoot, 'package');
+      mkdirSync(join(npmPackageDir, 'tools'), { recursive: true });
+      fs.cpSync(archives, join(npmPackageDir, 'tools', 'archives'), { recursive: true });
+      fs.copyFileSync(join(options.cwd, 'package.json'), join(npmPackageDir, 'package.json'));
+      execFileSync('tar', [
+        '-czf', join(destDir, tarballName), '-C', packRoot, 'package/package.json',
+        ...[...custodyArchives, 'checksums.runtime-assets.sha256'].map((name) => `package/tools/archives/${name}`),
+      ]);
       return { status: 0, signal: null, stdout: `${tarballName}\n`, stderr: '' };
     });
 
@@ -311,13 +319,10 @@ describe('packTarball (npmExecpath)', () => {
       bundleWorkspaceDeps: async () => undefined,
       spawnSync: spawn,
       env: {},
-      assertCliManagedRuntimePublicationImpl(tarballPath: string) {
-        publicationChecks.push(tarballPath);
-      },
     });
 
-    expect(publicationChecks).toEqual([result.tarballPath]);
     expect(result.managedRuntimePublication).toBe('complete');
+    expect(() => assertCliManagedRuntimeTarballPublication(result.tarballPath)).toThrow(/missing.*Session holder/i);
   });
 
   it('rejects a CLI dist whose recorded runtime inputs do not match the current source tree', async () => {

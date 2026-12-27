@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 
 import { resolveWindowsCommandInvocation } from '../../../scripts/pipeline/lib/windows/resolveWindowsCommandInvocation.mjs';
 import { sanitizePackageArtifactEnv } from '../../../scripts/pipeline/npm/sanitize-package-artifact-env.mjs';
-import { assertCliManagedRuntimeTarballPublication } from '../../../scripts/pipeline/npm/cli-managed-runtime-tarball.mjs';
+import { assertCliManagedRuntimeTarballCoherence } from '../../../scripts/pipeline/npm/cli-managed-runtime-tarball.mjs';
 import { createWorkspaceChildBuildEnv } from '../../../scripts/workspaces/workspaceChildBuildEnv.mjs';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 import { WORKSPACE_PACKAGE_BUILD_INPUT_RECORD } from '../../../packages/cli-common/packageBuildOutputTargets.mjs';
@@ -1007,8 +1007,6 @@ export async function packTarball(options = {}) {
   setFunctionOption(syncPackageDistOptions, 'renameSync', options.renameSync);
   setFunctionOption(syncPackageDistOptions, 'rmSync', options.rmSync);
 
-  const assertManagedRuntimePublication =
-    options.assertCliManagedRuntimePublicationImpl ?? assertCliManagedRuntimeTarballPublication;
   const resolveManagedRuntimeStaging = options.resolveCliPackManagedRuntimeStagingImpl ?? resolveCliPackManagedRuntimeStaging;
   const timeoutMs = resolvePackTarballTimeoutMs(env, options.timeoutMs);
   const explicitNpmCacheDirInput = String(options.npmCacheDir ?? '').trim();
@@ -1121,12 +1119,10 @@ export async function packTarball(options = {}) {
     }
     assertOwnedTarballArtifact(destDir, tarballName, tarballPath);
 
-    // The complete-installable claim is bound here, from the real packed bytes, by
-    // the one publication assertion release preparation and admission also consume:
-    // exact archives, exact checksums, no extra managed runtime bytes. There is no
-    // caller flag that skips it; the only way out is to not stage managed runtime.
+    // Check staged runtime archives and checksums against the packed bytes.
+    // Release preparation and publication also require the full Session holder set.
     if (managedRuntimePublicationBound) {
-      assertManagedRuntimePublication(tarballPath);
+      assertCliManagedRuntimeTarballCoherence(tarballPath);
     }
 
     return {
