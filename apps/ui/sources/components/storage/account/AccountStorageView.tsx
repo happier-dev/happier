@@ -466,6 +466,13 @@ function AccountCapacityRow(
           {props.unread ? <Text style={stylesheet.capacityTitle}>—</Text> : <StorageSizePending width={96} />}
         </View>
         <View style={stylesheet.capacityPendingBar} />
+        {/* The legend's line and the note's line, so nothing under the row moves when the sizes land. */}
+        {props.unread ? null : (
+          <View style={stylesheet.capacityPendingLines}>
+            <View style={stylesheet.capacityPendingLine}><StorageSizePending width={260} /></View>
+            <View style={stylesheet.capacityPendingLine}><StorageSizePending width={210} /></View>
+          </View>
+        )}
       </View>
     );
   }
@@ -1351,6 +1358,14 @@ const stylesheet = StyleSheet.create((theme) => ({
     height: theme.space.s10,
     borderRadius: theme.space.s4,
     backgroundColor: theme.colors.border.default,
+  },
+  capacityPendingLines: {
+    marginTop: theme.space.s8 - theme.space.s10,
+    gap: theme.space.s6,
+  },
+  capacityPendingLine: {
+    height: happierPageTextMetrics('meta').lineHeight,
+    justifyContent: 'center',
   },
   sectionNote: {
     ...Typography.default(),
