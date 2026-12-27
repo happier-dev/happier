@@ -643,9 +643,14 @@ type AccountScopedStoredCiphertext = Omit<Parameters<typeof openAccountScopedBlo
 function hasAccountScopedPredecessorPurpose(params: AccountScopedStoredCiphertext): boolean {
   const isV2 = params.ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX);
   const kindByte = readAccountScopedCiphertextKindByte(params.ciphertext, isV2 ? 'canonical' : 'permissive');
-  if (kindByte === null) return false;
+  if (kindByte === null) return !isV2 && acceptsUnmarkedReleasedCiphertext(params.kind, params.source === 'trusted_stored_field');
   return isV2 ? kindByte === getAccountScopedBlobKindByte(params.kind)
     : matchesAccountScopedBlobV1KindByte(params.kind, kindByte, params.source === 'trusted_stored_field');
+}
+
+/** The trusted field supplies purpose for released untagged Settings and Automation. */
+function acceptsUnmarkedReleasedCiphertext(kind: AccountScopedBlobKind, trustedStoredField: boolean): boolean {
+  return trustedStoredField && (kind === 'account_settings' || kind === 'automation_template_payload');
 }
 
 /** Use one selected, authenticated predecessor lease after the current key failed. */
@@ -852,8 +857,7 @@ function openWithKindKey(
     }
   }
 
-  // The trusted field supplies purpose for released untagged Settings and Automation.
-  if (!trustedMaterial || (kind !== 'account_settings' && kind !== 'automation_template_payload')
+  if (!trustedMaterial || !acceptsUnmarkedReleasedCiphertext(kind, true)
     || bytes.length < ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES + ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES) {
     return null;
   }

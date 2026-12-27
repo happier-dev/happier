@@ -1,3 +1,4 @@
+import tweetnacl from 'tweetnacl';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -8,6 +9,7 @@ import {
   deriveReviewCommentMutationCommitmentV1,
   deriveReviewCommentPublicationIdentityV1,
   openAccountScopedBlobCiphertext,
+  openAccountScopedStoragePredecessor,
   readAccountScopedCiphertextKindByte,
   resolveAccountContentSecretKey,
   sealAccountScopedBlobCiphertext,
@@ -190,6 +192,28 @@ describe('Account-scoped ciphertext dispatch', () => {
       });
       expect(openAccountScopedBlobCiphertext({ ...stored, ciphertext: `pqc2:${ciphertext}` })).toBeNull();
     }
+  });
+
+  it('asks for an older key for unmarked released bytes only in their own trusted stored field', async () => {
+    const nonce = new Uint8Array(24).fill(7);
+    const ciphertext = encodeBase64(Uint8Array.from([...nonce,
+      ...tweetnacl.secretbox(new TextEncoder().encode(JSON.stringify(payload)), nonce, secret)]), 'base64');
+    let reads = 0;
+    const readHistory = async () => {
+      reads += 1;
+      return { legacyContentKey: resolveAccountContentSecretKey(legacy), legacySecretboxKey: secret.slice(),
+        predecessorContentRoots: [material.contentRoot.slice()] };
+    };
+    const source = 'trusted_stored_field' as const;
+    for (const kind of ['account_settings', 'automation_template_payload'] as const) {
+      await expect(openAccountScopedStoragePredecessor({ kind, ciphertext, source }, readHistory))
+        .resolves.toMatchObject({ kindTag: 'untagged_legacy', value: payload });
+    }
+    expect(reads).toBe(2);
+    await expect(openAccountScopedStoragePredecessor({ kind: 'account_settings', ciphertext }, readHistory)).resolves.toBeNull();
+    await expect(openAccountScopedStoragePredecessor({ kind: 'connected_service_credential', ciphertext, source }, readHistory)).resolves.toBeNull();
+    await expect(openAccountScopedStoragePredecessor({ kind: 'account_settings', ciphertext: `pqc2:${ciphertext}`, source }, readHistory)).resolves.toBeNull();
+    expect(reads).toBe(2);
   });
 
   it('opens released Action snapshots with their original authenticated byte and purpose', () => {

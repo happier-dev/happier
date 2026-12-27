@@ -26,6 +26,8 @@ it.each([
     { source: 'current', homeSuffix: '2z', retained: false, transferred: false },
     { source: 'retained', homeSuffix: '3z', retained: true, transferred: false },
     { source: 'retained-with-transfer', homeSuffix: '4z', retained: true, transferred: true },
+    // 0.2 wrote Settings as a bare secretbox without a kind mark.
+    { source: 'released', homeSuffix: '5z', retained: true, transferred: false },
 ])('restores $source Settings using only the necessary authority reads', async ({ source, homeSuffix, retained, transferred }) => {
     const homeId = `srv_01jbr9mpvxt8a3h4nq6y7k5w${homeSuffix}`;
     const sourceUrl = `https://settings-history-${source}.example.test`;
@@ -50,9 +52,15 @@ it.each([
             randomBytes: tweetnacl.randomBytes,
         }),
     });
-    const revision = sealSettings(retained ? previousRoot : currentRoot, {
+    const revisionDocument = {
         preferredLanguage: 'de', profiles: [{ id: 'old-profile' }], schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
-    });
+    };
+    const releasedNonce = new Uint8Array(tweetnacl.secretbox.nonceLength).fill(7);
+    const revision = source === 'released' ? {
+        t: 'encrypted' as const,
+        c: encodeBase64(Uint8Array.from([...releasedNonce, ...tweetnacl.secretbox(
+            new TextEncoder().encode(JSON.stringify(revisionDocument)), releasedNonce, previousSecret)]), 'base64'),
+    } : sealSettings(retained ? previousRoot : currentRoot, revisionDocument);
     const baseline = { preferredLanguage: 'en', profiles: [{ id: 'kept-profile' }], schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION };
     const transferRevision = 2;
     const transferControl = transferred ? {
