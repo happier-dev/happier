@@ -118,6 +118,25 @@ it('answers a guest from the conversation its running Agent named, whatever conv
             expect(JSON.stringify(update)).not.toContain('guest question');
             expect(await follow(readCursor(update))).toMatchObject({ ok: true, items: [] });
 
+            const search = async (cursor: string) => await rpc.handleRequest({
+                method: `${sessionId}:${RPC_METHODS.TRANSCRIPT_SEARCH}`, callerAuthority: 'present_user',
+                params: { sessionId, cursor, query: 'needle', maxItems: 2 },
+                authorization: { kind: 'session.read', sessionId },
+            }, undefined, 'authenticated_home_socket');
+            await appendFile(join(folder, `rollout-2026-12-25T00-00-00-${guests}.jsonl`),
+                ['first needle', 'unrelated', 'third needle', 'fourth needle'].map(text => `${JSON.stringify({
+                    timestamp, type: 'response_item', payload: { type: 'message', role: 'user',
+                        content: [{ type: 'input_text', text }] },
+                })}
+`).join(''));
+            const found = await search(readCursor(update));
+            expect(found).toMatchObject({ ok: true, items: [expect.any(Object), expect.any(Object)], truncated: true });
+            expect(JSON.stringify(found)).toContain('first needle');
+            expect(JSON.stringify(found)).toContain('third needle');
+            const resumed = await search(readCursor(found));
+            expect(resumed).toMatchObject({ ok: true, items: [expect.any(Object)] });
+            expect(JSON.stringify(resumed)).toContain('fourth needle');
+
             address = { ...address, agentRunsAsAnotherUser: true };
             startedSeparately.length = 0;
             await page({ agentRunsAsAnotherUser: false });

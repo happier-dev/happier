@@ -35,7 +35,7 @@ export async function searchSessionTranscript<TItem>(
     let truncated = false;
 
     for (let readIndex = 0; readIndex < maxReads && matches.length < maxItems; readIndex += 1) {
-        const read = await params.store.readAfter({ cursor, maxBytes, maxItems });
+        const read = await params.store.readAfter({ cursor, maxBytes, maxItems: maxItems - matches.length });
         nextCursor = read.nextCursor;
         truncated = read.truncated;
         for (const item of read.items) {
