@@ -1,3 +1,4 @@
+import type { Socket } from 'node:net';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import type { FastifyInstance } from 'fastify';
@@ -13,6 +14,9 @@ export type RunnerBrokerReadinessAuthorizer = (
   signal: AbortSignal,
 ) => Promise<RunnerBrokerReadinessResponseV1>;
 
+const admittedReadiness = Symbol('admittedReadiness');
+type AdmittedReadinessSocket = Socket & { [admittedReadiness]?: RunnerBrokerReadinessResponseV1 };
+
 export type RunnerBrokerReadinessLocalCurrentnessCheck = (
   input: Readonly<{
     selection: RunnerBrokerReadinessResponseV1['credentialSelectionBinding'];
@@ -24,7 +28,7 @@ export type RunnerBrokerReadinessLocalCurrentnessCheck = (
 export function registerRunnerBrokerReadinessApplication(
   app: FastifyInstance,
   dependencies: Readonly<{
-    authorize: RunnerBrokerReadinessAuthorizer;
+    authorize?: RunnerBrokerReadinessAuthorizer;
     checkLocalCurrentness?: RunnerBrokerReadinessLocalCurrentnessCheck;
   }>,
 ): void {
@@ -36,11 +40,11 @@ export function registerRunnerBrokerReadinessApplication(
     request.raw.once('aborted', onClose);
     if (request.raw.aborted) onClose();
     try {
-      let response = RunnerBrokerReadinessResponseV1Schema.parse(
-        await dependencies.authorize(parsed.data, abort.signal),
-      );
+      let response = dependencies.authorize
+        ? RunnerBrokerReadinessResponseV1Schema.parse(await dependencies.authorize(parsed.data, abort.signal))
+        : (request.raw.socket as AdmittedReadinessSocket)[admittedReadiness];
       abort.signal.throwIfAborted();
-      if (!doesRunnerBrokerReadinessResponseMatchRequestV1(parsed.data, response)) {
+      if (!response || !doesRunnerBrokerReadinessResponseMatchRequestV1(parsed.data, response)) {
         return reply.code(403).send();
       }
       if (response.readiness.kind === 'available' && dependencies.checkLocalCurrentness) {
@@ -75,37 +79,42 @@ export function registerRunnerBrokerReadinessApplication(
 }
 
 export function createRunnerBrokerReadinessApplicationLifecycle(input: Readonly<{
-  authorize: RunnerBrokerReadinessAuthorizer;
-  checkLocalCurrentness?: RunnerBrokerReadinessLocalCurrentnessCheck;
-}>): Readonly<{ ensureListening(): Promise<number>; stop(): Promise<void> }> {
-  let app: FastifyInstance | null = null;
-  let listening: Promise<number> | null = null;
+  checkLocalCurrentness: RunnerBrokerReadinessLocalCurrentnessCheck;
+}>): Readonly<{
+  prepareTarget(authorization: RunnerBrokerReadinessResponseV1): Promise<{ acceptSocket(socket: Socket): void }>;
+  stop(): Promise<void>;
+}> {
+  let ready: Promise<FastifyInstance> | undefined;
   return Object.freeze({
-    ensureListening: async () => {
-      if (listening) return await listening;
-      const { default: fastify } = await import('fastify');
-      const next = fastify({ logger: false, bodyLimit: RUNNER_BROKER_READINESS_BODY_LIMIT_BYTES });
-      registerRunnerBrokerReadinessApplication(next, input);
-      app = next;
-      listening = next.listen({ host: '127.0.0.1', port: 0 }).then(() => {
-        const address = next.server.address();
-        if (!address || typeof address === 'string') throw new Error('runner_broker_readiness_listen_failed');
-        return address.port;
-      });
-      try {
-        return await listening;
-      } catch (error) {
-        listening = null;
-        app = null;
-        await next.close().catch(() => undefined);
-        throw error;
-      }
+    prepareTarget: async (authorization) => {
+      ready ??= (async () => {
+        const { default: fastify } = await import('fastify');
+        const app = fastify({ logger: false, bodyLimit: RUNNER_BROKER_READINESS_BODY_LIMIT_BYTES });
+        registerRunnerBrokerReadinessApplication(app, input);
+        try {
+          await app.ready();
+          return app;
+        } catch (error) {
+          ready = undefined;
+          await app.close().catch(() => undefined);
+          throw error;
+        }
+      })();
+      const app = await ready;
+      return {
+        acceptSocket(socket: AdmittedReadinessSocket) {
+          // The existing one-shot proxy passes only its claimed connection.
+          socket[admittedReadiness] = authorization;
+          app.server.emit('connection', socket);
+          socket.resume();
+        },
+      };
     },
     stop: async () => {
-      const active = app;
-      app = null;
-      listening = null;
-      await active?.close();
+      const active = ready;
+      ready = undefined;
+      const app = await active?.catch(() => undefined);
+      await app?.close();
     },
   });
 }

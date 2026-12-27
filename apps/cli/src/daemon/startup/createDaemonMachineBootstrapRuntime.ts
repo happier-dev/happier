@@ -411,7 +411,6 @@ export function createDaemonMachineBootstrapRuntime(
   const automationInstallationId = readInstallationIdentityIfExistsSync()?.installationId;
   const restrictedMachineScope = readRestrictedMachineCredentialScope(params.credentials.token);
   const runnerBrokerReadinessApplication = createRunnerBrokerReadinessApplicationLifecycle({
-    authorize: async (request, signal) => await params.api.authorizeRunnerBrokerReadiness(request, signal),
     checkLocalCurrentness: async (currentness, signal) => await providerBrokerApplication()
       ?.checkRunnerCredentialSelectionCurrentness(currentness, signal) ?? { kind: 'update_required' },
   });
@@ -1207,12 +1206,9 @@ export function createDaemonMachineBootstrapRuntime(
       resolveRunnerBrokerReadinessApplicationTarget: async ({ request, signal }) => {
         try {
           const authorization = await params.api.authorizeRunnerBrokerReadiness(request, signal);
-          if (
-            authorization.readiness.kind !== 'available'
-            || !doesRunnerBrokerReadinessResponseMatchRequestV1(request, authorization)
-          ) return null;
+          if (!doesRunnerBrokerReadinessResponseMatchRequestV1(request, authorization)) return null;
           signal.throwIfAborted();
-          return { port: await runnerBrokerReadinessApplication.ensureListening() };
+          return await runnerBrokerReadinessApplication.prepareTarget(authorization);
         } catch {
           return null;
         }

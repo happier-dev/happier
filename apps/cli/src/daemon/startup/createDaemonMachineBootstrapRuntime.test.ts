@@ -1,3 +1,13 @@
+import { connect } from 'node:net';
+import { request as requestHttp } from 'node:http';
+import {
+  IROH_MACHINE_ADMISSION_PATH,
+  IROH_MACHINE_APPLICATION_CAPABILITY_HEADER,
+  IROH_MACHINE_APPLICATION_PORT_HEADER,
+  IROH_MACHINE_REMOTE_ENDPOINT_HEADER,
+} from '@happier-dev/iroh-native/node';
+import { createPeerMediationLoopbackApp } from '@/daemon/peer/mediation/loopback/server';
+import { checkRunnerBrokerNonInferenceReadiness } from '@/ephemeralRunner/runnerBrokerReadinessClient';
 import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
@@ -1083,7 +1093,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     expect(listeners.size).toBe(0);
     await services.stop();
   });
-  it('authorizes the exact Runner broker readiness request before publishing the fixed application target', async () => {
+  it('carries Home readiness to the Runner before launch and asks Home once per admission', async () => {
     const request = {
       v: 1 as const,
       kind: 'provider_broker_readiness' as const,
@@ -1127,51 +1137,109 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       },
       readiness: { kind: 'available' as const },
     };
-    const authorizeRunnerBrokerReadiness = vi.fn()
-      .mockResolvedValueOnce(authorization)
-      .mockResolvedValueOnce({
-        ...authorization,
-        binding: {
-          ...authorization.binding,
-          activationId: '00000000-0000-4000-8000-000000000011',
-        },
-      })
-      .mockResolvedValueOnce({ ...authorization, readiness: { kind: 'resource_unavailable' as const } })
-      .mockRejectedValueOnce(new Error('home unavailable'));
+    const readiness = { kind: 'source_unavailable', reason: 'connected_service_credential_reconnect_required' } as const;
+    const authorizeRunnerBrokerReadiness = vi.fn<import('../peer/mediation/loopback/runnerBrokerReadinessApplication').RunnerBrokerReadinessAuthorizer>(async () => authorization);
+    const checkRunnerCredentialSelectionCurrentness = vi.fn(async () => ({ kind: 'available' as const }));
     const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
-      api: { machineSyncClient: vi.fn(), authorizeRunnerBrokerReadiness } as never,
+      api: {
+        machineSyncClient: vi.fn(() => ({ setProviderBrokerIngressLive: vi.fn() })),
+        authorizeRunnerBrokerReadiness,
+      } as never,
+      startProviderBrokerApplication: async () => ({
+        accountConnectionIngress: false,
+        resolveProviderBrokerApplicationTarget: () => null,
+        resolveExternalProviderBrokerApplicationTarget: () => null,
+        checkRunnerCredentialSelectionCurrentness,
+        close: async () => undefined,
+      }),
     }));
-    const resolve = runtime.peerMediationMachineRpc?.resolveRunnerBrokerReadinessApplicationTarget;
-    expect(resolve).toBeDefined();
-    const signal = new AbortController().signal;
-
+    const app = createPeerMediationLoopbackApp({
+      nowMs: () => 1,
+      expected: { accountId: 'account-b', machineId: request.target.machineId, flowKind: 'bounded_transfer',
+        routeKind: 'loopback_direct', endpointFingerprint: 'unused' },
+      trustRoots: [],
+      irohMachineAdmission: {
+        localEndpointId: request.target.endpointId, role: 'acceptor', allowedFlows: [],
+        resolveApplicationTarget: () => null,
+        resolveRunnerBrokerReadinessApplicationTarget: runtime.peerMediationMachineRpc?.resolveRunnerBrokerReadinessApplicationTarget,
+      },
+    });
     try {
-      await expect(resolve?.({
-        request,
-        authenticatedRemoteEndpointId: request.initiator.endpointId,
-        localEndpointId: request.target.endpointId,
-        signal,
-      } as never)).resolves.toEqual({ port: expect.any(Number) });
-      expect(authorizeRunnerBrokerReadiness).toHaveBeenCalledWith(request, signal);
-      await expect(resolve?.({
-        request,
-        authenticatedRemoteEndpointId: request.initiator.endpointId,
-        localEndpointId: request.target.endpointId,
-        signal,
-      } as never)).resolves.toBeNull();
-      await expect(resolve?.({
-        request,
-        authenticatedRemoteEndpointId: request.initiator.endpointId,
-        localEndpointId: request.target.endpointId,
-        signal,
-      } as never)).resolves.toBeNull();
-      await expect(resolve?.({
-        request,
-        authenticatedRemoteEndpointId: request.initiator.endpointId,
-        localEndpointId: request.target.endpointId,
-        signal,
-      } as never)).resolves.toBeNull();
+      await runtime.createConnectedApiMachine({ id: request.target.machineId } as never);
+      const signal = new AbortController().signal;
+      async function checkReadiness() {
+        let localCapability: string | undefined;
+        return await checkRunnerBrokerNonInferenceReadiness({
+          createRequest: () => request,
+          target: { endpointId: request.target.endpointId },
+          happyHomeDir: '/unused',
+          signal,
+          createRuntime: async () => ({
+            available: true,
+            endpoint: { endpointId: request.initiator.endpointId },
+            // Stand in for the native carrier at its two loopback boundaries.
+            async openHttpTunnel(offer) {
+              const admitted = await app.inject({
+                method: 'POST', url: IROH_MACHINE_ADMISSION_PATH, payload: offer.handshake,
+                headers: { [IROH_MACHINE_REMOTE_ENDPOINT_HEADER]: request.initiator.endpointId },
+              });
+              if (admitted.statusCode !== 204) throw new Error(`Machine admission returned ${admitted.statusCode}`);
+              const capability = admitted.headers[IROH_MACHINE_APPLICATION_CAPABILITY_HEADER.toLowerCase()];
+              const port = Number(admitted.headers[IROH_MACHINE_APPLICATION_PORT_HEADER.toLowerCase()]);
+              if (typeof capability !== 'string' || !Number.isInteger(port) || port <= 0) {
+                throw new Error('Machine admission omitted the local target');
+              }
+              localCapability = capability;
+              return {
+                localPort: port,
+                localCapability: capability,
+                remoteEndpointId: request.target.endpointId,
+                observedPath: 'direct',
+                close: async () => undefined,
+              };
+            },
+            shutdown: async () => undefined,
+          }),
+          fetchImpl: async (url, init) => new Promise<Response>((resolve, reject) => {
+            const target = new URL(String(url));
+            const client = requestHttp({
+              host: target.hostname, port: target.port, path: target.pathname, method: 'POST',
+              headers: { 'content-type': 'application/json', connection: 'close' },
+              createConnection: () => {
+                const socket = connect({ host: target.hostname, port: Number(target.port) });
+                socket.write(localCapability!);
+                return socket;
+              },
+            }, (response) => {
+              const chunks: Buffer[] = [];
+              response.on('data', (data) => chunks.push(data));
+              response.on('end', () => resolve(new Response(Buffer.concat(chunks).toString(), { status: response.statusCode })));
+              response.on('error', reject);
+            });
+            client.on('error', reject);
+            client.end(String(init?.body));
+          }),
+        });
+      }
+      authorizeRunnerBrokerReadiness.mockResolvedValueOnce({ ...authorization, readiness });
+      await expect(checkReadiness()).resolves.toEqual(readiness);
+      expect(authorizeRunnerBrokerReadiness).toHaveBeenCalledTimes(1);
+      expect(checkRunnerCredentialSelectionCurrentness).not.toHaveBeenCalled();
+
+      authorizeRunnerBrokerReadiness.mockClear();
+      await expect(checkReadiness()).resolves.toEqual({ kind: 'available' });
+      expect(authorizeRunnerBrokerReadiness).toHaveBeenCalledTimes(1);
+      expect(checkRunnerCredentialSelectionCurrentness).toHaveBeenCalledTimes(1);
+
+      authorizeRunnerBrokerReadiness.mockResolvedValueOnce({
+        ...authorization,
+        binding: { ...authorization.binding, activationId: '00000000-0000-4000-8000-000000000011' },
+      });
+      await expect(checkReadiness()).rejects.toThrow('Machine admission returned 403');
+      authorizeRunnerBrokerReadiness.mockRejectedValueOnce(new Error('Home unavailable'));
+      await expect(checkReadiness()).rejects.toThrow('Machine admission returned 403');
     } finally {
+      await app.close();
       await runtime.beforeShutdown();
     }
   });

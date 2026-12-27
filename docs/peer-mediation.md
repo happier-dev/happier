@@ -1725,8 +1725,10 @@ EndpointId independently; target admission compares that observed identity and i
 EndpointId with the signed witness before selecting the fixed readiness application. The readiness
 arm cannot be passed to the inference handler.
 
-The application forwards only that strict signed envelope to the Home's currentness owner and
-returns content-free readiness. It does not carry a prompt, model request, credential, local bearer,
+Admission forwards the strict signed envelope to the Home's currentness owner once. The existing
+readiness application returns that typed result to the Runner, including a request to reconnect
+a credential. When the Home reports availability, the application checks local currentness before
+replying. The exchange carries no prompt, model request, credential, local bearer,
 or arbitrary destination. Closing it retains no tunnel or service lease for later Session use. Final
 materialization consumes the same signed witness and independently rereads the current resource,
 selection binding, broker endpoint, source revision, consent, and installation facts before
