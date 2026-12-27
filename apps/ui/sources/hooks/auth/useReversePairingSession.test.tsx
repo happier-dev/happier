@@ -361,7 +361,8 @@ describe('useReversePairingSession', () => {
 
         const hook = await mount();
         await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('ready'));
-        readyInvite(hook);
+        const invite = readyInvite(hook);
+        expect(invite.expiresAtMs - invite.issuedAtMs).toBe(120_000);
         expect(requestsFor('/v1/features')).toEqual([
             expect.objectContaining({ origin: homeDescriptor.canonicalServerUrl, token: null }),
         ]);

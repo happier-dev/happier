@@ -272,7 +272,11 @@ export function useReversePairingSession(params: Readonly<{
             let material: Awaited<ReturnType<typeof createHomeQrReverseInviteV2>>;
             try {
                 material = await createHomeQrReverseInviteV2({
-                    home: descriptor, recipientProfile: getHomeEnrollmentTokenRecipientProfile(), nowMs: Date.now(), randomBytes: getRandomBytes,
+                    home: descriptor,
+                    recipientProfile: getHomeEnrollmentTokenRecipientProfile(),
+                    nowMs: Date.now(),
+                    randomBytes: getRandomBytes,
+                    ttlMs: featureSnapshot.features.capabilities.auth.pairing?.ttlMs,
                 });
             } catch {
                 publish(attempt, { phase: 'code_generation_failed', descriptor });

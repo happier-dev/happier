@@ -3,6 +3,7 @@ import { normalizeAuthMethodId } from "@happier-dev/protocol/auth/providers";
 import type { FeaturesPayloadDelta, FeaturesResponse } from "./types";
 import { hasDedicatedCertificateGateways } from "@/app/api/utils/apiProxyTrust";
 import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
+import { resolvePairingAuthPolicyFromEnv } from "@/app/api/routes/auth/pairingAuthPolicy";
 import { resolveDeploymentAuthProviderFeatures } from "@/app/auth/providers/deploymentProviderFeatures";
 import { readAuthFeatureEnv, readAuthMtlsFeatureEnv } from "./catalog/readFeatureEnv";
 import { readAuthOauthKeylessFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
@@ -279,6 +280,7 @@ export function resolveAuthFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDelta
                 keyChallenge: {
                     v2: keyChallengeV2Available,
                 },
+                pairing: { ttlMs: resolvePairingAuthPolicyFromEnv(env).ttlMs },
                 signup: { methods: signupMethods },
                 login: { methods: loginMethods, requiredProviders: requiredLoginProviders },
                 recovery: {

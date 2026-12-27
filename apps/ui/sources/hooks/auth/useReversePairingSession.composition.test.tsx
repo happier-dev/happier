@@ -1,6 +1,7 @@
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import {
     deriveHomeQrRendezvousVerifierV2,
 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
@@ -101,11 +102,12 @@ describe('requester-displayed Home QR role composition', () => {
         boundary.probe.mockResolvedValue({
             status: 'ready',
             serverIdentityId: descriptor.homeServerIdentityId,
-            features: {
+            features: FeaturesResponseSchema.parse({
                 features: {
                     auth: { pairing: { boundQrV2: { enabled: true } } },
                 },
-            },
+                capabilities: {},
+            }),
         });
 
         let pairingRow: {

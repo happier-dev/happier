@@ -26,6 +26,7 @@ import { projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSession
 import { encodeSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
+import { parseHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
 import { completeTrustedHomeQrPairingRequest } from '@/auth/pairing/completeTrustedHomeQrPairingRequest';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { readOriginalRecoveryContentKey } from '@/auth/encryption/readOriginalRecoveryContentKey';
@@ -143,6 +144,7 @@ beforeAll(async () => {
     database = await createLightSqliteHarness({ tempDirPrefix: 'pqc-activation-writers-', initAuth: true, initEncrypt: true, initFiles: true,
         env: {
             AUTH_REQUIRED_LOGIN_PROVIDERS: '',
+            AUTH_PAIRING_TTL_SECONDS: '45',
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
             HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
             HAPPIER_FEATURE_PETS_SYNC__ENABLED: '1',
@@ -1745,7 +1747,10 @@ async function approveDisplayedInvite(displayed: DisplayedInvite, approver: Auth
         if (!transport.ok) throw new Error(`Approver Home transport: ${transport.reason}`);
         const target = { ...transport.transport, serverId: homeId };
         try {
-            const { invite, descriptor } = displayed;
+            const { descriptor } = displayed;
+            const scanned = parseHomeQrInviteDeepLink(displayed.link);
+            if (scanned?.invite.direction !== 'requester_displays') throw new Error('Expected to scan a requester invite');
+            const { invite } = scanned;
             const qrSecret = decodeBase64(invite.qrSecretBase64Url, 'base64url');
             const started = await pairingStart({
                 direction: 'requester_displays', pairId: invite.pairId, expiresAtMs: invite.expiresAtMs,
@@ -1787,6 +1792,7 @@ async function linkDeviceByHomeQr(approver: AuthCredentials): Promise<AuthCreden
     try {
         const displayed = await readDisplayedInvite(requester);
         await expect(approveDisplayedInvite(displayed, approver), 'approver completes the Home QR').resolves.toBe('completed');
+        expect(displayed.invite.expiresAtMs - displayed.invite.issuedAtMs).toBe(45_000);
         await vi.waitFor(() => expect(requester.getCurrent().presentation.phase).toBe('succeeded'), { timeout: 30_000, interval: 50 });
     } finally {
         await requester.unmount();
