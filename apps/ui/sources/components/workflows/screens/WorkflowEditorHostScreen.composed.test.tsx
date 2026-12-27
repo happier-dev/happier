@@ -8129,6 +8129,54 @@ it.each([
     await screen.unmount();
 });
 
+it('passes recovered JSON defaults and literals to Run without storing private launch values', async () => {
+    const serverIdentityId = 'srv_workflow-editor-recovered-json';
+    const target = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+    const boundary = await serveMountedDraftActionHome(createWorkflowDefinitionFixture({ defaults: { agentTarget: target } }), true, serverIdentityId);
+    runActionBoundary = await createExternalActionAccountHttpBoundary({
+        serverUrl: boundary.homes.home!.serverUrl, serverIdentityId, accountId: 'account-a',
+        machineId: 'machine-a', actionId: 'workflow.run.start', tokenEpoch: 0,
+        execute: async (raw, context) => runStartSpy(WorkflowRunStartRequestV1Schema.parse(raw), { externalActionTarget: context.target }),
+    });
+    setEditorMachines([createMachineFixture({ id: 'machine-a', activeAt: Date.now() })]);
+    const source = { kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID } as const;
+    const open = () => renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+    const screen = await open();
+    await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus.kind).toBe('saved'));
+    const json = { sourceConfig: 'blue', setupInput: { count: 2 }, environmentVariables: ['public'], keep: true };
+    const privateValue = ['draft', 'launch', 'fixture'].join('-');
+    const { setWorkflowInputs, updateWorkflowBlock } = await import('@happier-dev/protocol/workflows/workflowDefinitionEditV1');
+    await act(async () => {
+        const editor = readBodyProps()!;
+        const draft = editor.draftStore.get();
+        const firstStep = draft.blocks.find(block => block.kind === 'step')!;
+        const withLiteral = updateWorkflowBlock(draft, firstStep.id, block => block.kind === 'step'
+            ? { ...block, input: [{ kind: 'literal', value: json }] } : block);
+        editor.onChange(setWorkflowInputs({ ...withLiteral, defaults: { ...draft.defaults, environmentVariables: { API_KEY: privateValue } } },
+            [{ name: 'payload', valueType: 'json', required: false, default: json }]));
+        editor.onChangeProjectTarget!({ machineId: 'machine-a', directory: '/owned/recovered-json' });
+    });
+    const storage = getPersistenceStorage();
+    const key = storage.getAllKeys().find(key => key.startsWith(WORKFLOW_DEVICE_DRAFT_PREFIX));
+    expect(key).toBeDefined();
+    expect(storage.getString(key!)?.includes(privateValue)).toBe(false);
+    await screen.unmount();
+
+    const reopened = await open();
+    await waitForHomeGovernance(() => expect(readBodyProps()?.draftStore.get().inputs[0]?.default).toEqual(json));
+    expect(reopened.findByTestId('workflow-editor-device-draft-warning')).not.toBeNull();
+    expect(readBodyProps()!.draftStore.get().defaults.environmentVariables === undefined).toBe(true);
+    await act(async () => readBodyProps()!.onRunNow!());
+    if (reopened.findAllByType(WorkflowRunComposer).length > 0) await pressRunStart(reopened);
+    await vi.waitFor(() => expect(runStartSpy).toHaveBeenCalledOnce());
+    const [request] = runStartSpy.mock.calls[0]!;
+    expect(request.inputs).toEqual({ payload: json });
+    expect(request.source).toMatchObject({ kind: 'inline', definition: {
+        blocks: expect.arrayContaining([expect.objectContaining({ kind: 'step', input: [{ kind: 'literal', value: json }] })]),
+    } });
+    await reopened.unmount();
+});
+
 it('offers to cancel the request before the Home answers a start on a sleeping computer', async () => {
     const serverIdentityId = 'srv_workflow-editor-sleeping';
     const machine = createMachineFixture({

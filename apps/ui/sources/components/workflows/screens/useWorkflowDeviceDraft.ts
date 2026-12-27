@@ -7,11 +7,12 @@ import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { matchesConfidentialInputPath, readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionCaptureProvenanceV1Schema, WorkflowDefinitionMetadataV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowDefinitionEditabilityV1Schema } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
-import { WorkflowDraftBlockSchema, WorkflowDefinitionBaseSchema } from '@happier-dev/protocol/workflows/workflowV1';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, WorkflowDraftBlockSchema, WorkflowDefinitionBaseSchema } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import type { TriggerWhenValue } from '../triggers/sessionTriggerForm';
 import type { WorkflowTriggerSnapshot } from '../triggers/workflowTriggerDraft';
 import type { WorkflowTriggerIncomplete } from '../triggers/workflowTriggerStarts';
 
@@ -73,31 +74,25 @@ function decode(raw: string | undefined): StoredDraft | null {
 }
 
 function encode(draft: WorkflowDeviceDraft): string {
+    const { draft: definition, triggers, incompleteTriggers } = draft.snapshot;
     let omittedPrivateValues = false;
-    return JSON.stringify({
-        version: 1,
-        ...draft,
-        get omittedPrivateValues() { return omittedPrivateValues; },
-    }, function (this: Readonly<Record<string, unknown>>, key, value: unknown) {
-        // A redacted trigger row retains its saved definition on restore. A new
-        // private trigger requires setup again instead of saving empty configuration.
-        if (key === 'trigger' && this.identity !== undefined && value !== null && typeof value === 'object'
-            && 'kind' in value && value.kind === 'pluginEvent' && 'sourceConfig' in value
-            && value.sourceConfig !== null && typeof value.sourceConfig === 'object' && Object.keys(value.sourceConfig).length > 0) {
-            omittedPrivateValues = true;
-            return null;
+    // Mark the typed holders only. A JSON default or binding can have the same keys and shape.
+    const replacements = new WeakMap<object, { key: string; value: unknown }>();
+    const omitField = (holder: object, key: string, original: object | undefined, value: unknown) => {
+        if (original === undefined) return;
+        if (Object.keys(original).length > 0) omittedPrivateValues = true;
+        replacements.set(holder, { key, value });
+    };
+
+    omitField(definition.defaults, 'environmentVariables', definition.defaults.environmentVariables, undefined);
+    for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
+        if ('execution' in block && block.execution !== undefined) {
+            omitField(block.execution, 'environmentVariables', block.execution.environmentVariables, undefined);
         }
-        // Raw launch environment and pre-enrollment plugin setup are credential-bearing input.
-        // Saved secret/connection references travel with the rest of the authored snapshot.
-        if (key === 'environmentVariables' || key === 'setupInput' || key === 'sourceConfig') {
-            if (value !== null && typeof value === 'object' && Object.keys(value).length > 0) omittedPrivateValues = true;
-            return key === 'environmentVariables' ? undefined : {};
-        }
-        if (key === 'input' && this.kind === 'action' && typeof this.actionId === 'string'
-            && value !== null && typeof value === 'object' && !Array.isArray(value)) {
-            const spec = findActionSpec(this.actionId);
+        if (block.kind === 'action') {
+            const spec = findActionSpec(block.actionId);
             const confidential = spec ? readActionSecretInputPaths(spec, {}, { includeInactive: true }).map(path => path.split('.')) : [];
-            return Object.fromEntries(Object.entries(value).filter(([field, binding]) => {
+            const input = Object.fromEntries(Object.entries(block.input).filter(([field, binding]) => {
                 // Plugin discovery does not expose every declared confidential path. Preserve
                 // reference bindings, and require raw values to be supplied again.
                 const keep = isWorkflowActionReferenceBinding(binding)
@@ -106,8 +101,34 @@ function encode(draft: WorkflowDeviceDraft): string {
                 if (!keep) omittedPrivateValues = true;
                 return keep;
             }));
+            replacements.set(block, { key: 'input', value: input });
         }
-        return value;
+    }
+
+    for (const row of triggers.rows) {
+        // Restore a saved row's definition from the Home. A new private row requires setup again.
+        if (row.trigger?.kind === 'pluginEvent' && Object.keys(row.trigger.sourceConfig).length > 0) {
+            omitField(row, 'trigger', row.trigger.sourceConfig, null);
+        }
+    }
+    const omitWhenSetup = (when: TriggerWhenValue) => {
+        if (when.kind === 'pluginEvent' && when.value) {
+            omitField(when.value, 'sourceConfig', when.value.sourceConfig, {});
+        }
+    };
+    for (const pending of incompleteTriggers.pending) {
+        omitWhenSetup(pending.when);
+        if (pending.eventSeed) omitField(pending.eventSeed, 'setupInput', pending.eventSeed.setupInput, {});
+        if (pending.eventEditSeed) {
+            const { source } = pending.eventEditSeed;
+            omitField(source, 'sourceConfig', source.sourceConfig, {});
+        }
+    }
+    for (const when of Object.values(incompleteTriggers.edits)) omitWhenSetup(when);
+
+    return JSON.stringify({ version: 1, ...draft, omittedPrivateValues }, function (this: object, key, value: unknown) {
+        const replacement = replacements.get(this);
+        return replacement?.key === key ? replacement.value : value;
     });
 }
 
