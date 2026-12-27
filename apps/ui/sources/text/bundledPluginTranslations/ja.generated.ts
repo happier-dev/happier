@@ -2921,6 +2921,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.savedQuery.toDate": "（現時点まで）",
   "plugins.database.savedQuery.trustLine": "{status} · リビジョン {revision}",
   "plugins.database.savedQuery.verified": "検証済み",
+  "plugins.database.savedQuery.verifiedByLine": "{name} が確認済み · リビジョン {revision}",
   "plugins.database.savedQuery.verify": "リビジョン {revision} を検証済みにする",
   "plugins.database.savedQuery.viewApprovalPending": "承認をリクエストしました",
   "plugins.database.savedQuery.viewChart": "グラフ",

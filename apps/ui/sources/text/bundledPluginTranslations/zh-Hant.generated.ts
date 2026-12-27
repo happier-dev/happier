@@ -2921,6 +2921,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.savedQuery.toDate": "（截至目前）",
   "plugins.database.savedQuery.trustLine": "{status} · 修訂版本 {revision}",
   "plugins.database.savedQuery.verified": "已驗證",
+  "plugins.database.savedQuery.verifiedByLine": "由 {name} 驗證 · 修訂版本 {revision}",
   "plugins.database.savedQuery.verify": "將修訂版本 {revision} 標示為已驗證",
   "plugins.database.savedQuery.viewApprovalPending": "已送交核准",
   "plugins.database.savedQuery.viewChart": "圖表",
