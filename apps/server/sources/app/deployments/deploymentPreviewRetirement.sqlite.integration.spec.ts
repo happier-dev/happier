@@ -89,14 +89,23 @@ it.each(['Source CAS', 'transaction helper'] as const)('%s retires only preview 
     if (!neutral.ok) throw new Error(neutral.error);
     expect(await inTx(tx => updateProjectSourceInTx(tx, owner.id, { serverId, sourceId: source.source.id,
         expectedRevision: neutral.source.revision, patch: { repository } }))).toEqual(neutral);
+    const renamedRepository = { ...repository, provider: { ...repository.provider, displayName: 'Work GitHub' } };
+    await withAuthenticatedTestApp(projectSourceRoutes, async app => {
+        const response = await app.inject({ method: 'PATCH', url: `/v1/projects/sources/${source.source.id}`,
+            headers: { 'x-test-user-id': owner.id }, payload: { serverId, sourceId: source.source.id,
+                expectedRevision: neutral.source.revision, patch: { repository: renamedRepository } } });
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toMatchObject({ ok: true, source: { repository: { provider: { displayName: 'Work GitHub' } } } });
+    });
     expect(await db.automation.findMany({ where: { id: { in: jobs.map(job => job.id) } }, select: { enabled: true } }))
         .toEqual(jobs.map(() => ({ enabled: true })));
     expect(await db.automationRun.count({ where: { automationId: { in: jobs.map(job => job.id) } } })).toBe(0);
-    const replacement = { serverId, sourceId: source.source.id, expectedRevision: neutral.source.revision,
+    const renamedRevision = neutral.source.revision + 1;
+    const replacement = { serverId, sourceId: source.source.id, expectedRevision: renamedRevision,
         patch: { repository: { ...repository, repository: { nameWithOwner: 'owner/replacement',
             cloneUrl: 'https://github.example/owner/replacement.git' } } } };
     const previous = await runAutomationNow({ accountId: owner.id, automationId: cleanup.id,
-        idempotencyKey: `repository-replacement:${neutral.source.revision}` });
+        idempotencyKey: `repository-replacement:${renamedRevision}` });
     if (!previous) throw new Error('Public cleanup invocation was not admitted');
     // A retained terminal occurrence is a database fixture, not a second Run owner.
     await db.automationRun.update({ where: { id: previous.id },

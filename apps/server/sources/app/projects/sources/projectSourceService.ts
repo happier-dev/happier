@@ -9,6 +9,7 @@ import {
     ProjectSourceGrantV1Schema, ProjectSourceOwnerV1Schema, ProjectSourceV1StoredSchema, PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1,
     ProjectSourcesCreateInputV1Schema, ProjectSourcesReadInputV1Schema,
     ProjectSourcesUpdateInputV1Schema, ProjectSourcesDeleteInputV1Schema, ProjectSourcesListInputV1Schema, ProjectDesignBreakpointsV1Schema,
+    projectProjectSourceSelectionSemanticInputV1,
     type ProjectSourceV1, type ProjectSourceListItemV1, type ProjectSourceOwnerV1, type ProjectSourceGrantV1, type SourceAttachmentV1,
     type ProjectSourceAttachmentIntentV1, type ProjectSourcesFailureV1,
     type ProjectSourcesReadOutputV1, type ProjectSourcesListOutputV1, type ProjectSourcesDeleteOutputV1,
@@ -780,6 +781,18 @@ function sourceStructure({ name: _name, defaultRef: _defaultRef, subdir: _subdir
     return source;
 }
 
+/** Preview retirement follows the repository selection independently of Source ref and subdirectory edits. */
+export function sameProjectSourceRepositorySelection(left: ProjectSourceV1['repository'], right: ProjectSourceV1['repository'] | null): boolean {
+    if (!left || !right) return !left && !right;
+    try {
+        return isDeepStrictEqual(projectProjectSourceSelectionSemanticInputV1({ selector: left }),
+            projectProjectSourceSelectionSemanticInputV1({ selector: right }));
+    } catch {
+        // A retained selector without an execution identity can still be edited or replaced.
+        return isDeepStrictEqual(left, right);
+    }
+}
+
 /** Revision CAS protects metadata and exact attachment intents, never document rights or bytes. */
 export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, input: unknown, authentication: Authentication = {},
     presetPoolSelectionsByAccount?: DeploymentPreviewRetirementPoolSelections): Promise<ProjectSourcesReadOutputV1> {
@@ -857,7 +870,7 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
         const current = await resolveProjectSourceAccessInTx(tx, actorAccountId, source.id, authentication);
         return current.ok ? { ok: false, error: 'source_conflict', current: current.source } : current.failure;
     }
-    if (!isDeepStrictEqual(source.repository, next.repository)) {
+    if (!sameProjectSourceRepositorySelection(source.repository, next.repository)) {
         // Cleanup refusal must unwind this CAS, not commit a partial replacement.
         await retireDeploymentPreviewsForSourceReplacementInTx(tx, { projectSourceId: source.id,
             ...(presetPoolSelectionsByAccount ? { presetPoolSelectionsByAccount } : {}) });

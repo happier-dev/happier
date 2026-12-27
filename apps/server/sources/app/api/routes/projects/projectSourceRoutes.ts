@@ -1,5 +1,4 @@
 import { z } from 'zod/mini';
-import { isDeepStrictEqual } from 'node:util';
 import { extend, omit } from 'zod/mini';
 import { PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1, PROJECT_SOURCE_LIST_ACTION_ID_V1, PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
@@ -16,7 +15,8 @@ import {
 import { buildProjectSourceSetupUrlV1 } from '@happier-dev/protocol/projects/sources/projectSourceSetupLinkV1';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
-import { createProjectSourceInTx, readProjectSourceInTx, readProjectSourcesInTx, listProjectSourcesInTx, updateProjectSourceInTx, deleteProjectSourceInTx, resolveProjectSourceAccessInTx } from '@/app/projects/sources/projectSourceService';
+import { createProjectSourceInTx, readProjectSourceInTx, readProjectSourcesInTx, listProjectSourcesInTx, updateProjectSourceInTx,
+    deleteProjectSourceInTx, resolveProjectSourceAccessInTx, sameProjectSourceRepositorySelection } from '@/app/projects/sources/projectSourceService';
 import type { Fastify } from '../../types';
 import { sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
 import {
@@ -149,13 +149,14 @@ export function projectSourceRoutes(app: Fastify, deps: ProjectSourceRouteDeps =
         try {
             const authentication = readTeamOperationAuthenticationFromRequest(request);
             const { sourceId, expectedRevision, patch } = request.body;
-            const presetPoolSelectionsByAccount = patch.repository !== undefined && app.machineDaemonPresence
+            const { repository } = patch;
+            const presetPoolSelectionsByAccount = repository !== undefined && app.machineDaemonPresence
                 ? await resolveDeploymentPreviewRetirementPoolSelections({
                     projectSourceId: sourceId, expectedRevision, io: app.machineDaemonPresence,
                     shouldPrepare: async () => {
                         const source = await inReadSnapshot(tx => resolveProjectSourceAccessInTx(tx, request.userId, sourceId, authentication));
                         return source.ok && source.canManage
-                            && !isDeepStrictEqual(source.source.repository, patch.repository ?? undefined);
+                            && !sameProjectSourceRepositorySelection(source.source.repository, repository);
                     },
                 }) : undefined;
             const result = await inTx(tx => updateProjectSourceInTx(tx, request.userId, request.body,
