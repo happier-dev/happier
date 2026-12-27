@@ -50,11 +50,13 @@ export async function moderateCommunityIndex(
   params: Readonly<{
     scope: ServerAccountScope;
     decision: CommunityIndexModerationDecision;
+    approval?: 'surface_confirmed';
   }>,
 ): Promise<HomeGovernanceAcknowledgedOutcome> {
   const { decision } = params;
   const outcome = await executeHomeGovernanceAction({
     scope: params.scope,
+    ...(params.approval ? { approval: params.approval } : {}),
     ...(decision.operation === 'dismiss'
       ? {
           actionId: COMMUNITY_INDEX_ACTION_IDS_V1.dismiss,

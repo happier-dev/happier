@@ -268,7 +268,7 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     expect(harness.requestsFor(REPORTS_PATH)).toHaveLength(1);
   });
 
-  it('purges the selected listing through its captured Home after asking for a reason', async () => {
+  it('purges the selected listing through its captured Home with one confirmation', async () => {
     const home = await addHome();
     const path = '/v1/community-index/operator/listings/pricing-page-kit/purge';
     harness.answer(home, path, { body: { ok: true } });
@@ -279,8 +279,10 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     expect(harness.requestsFor(path)).toHaveLength(0);
     modalState.promptResult = 'Court ordered removal';
     await screen.pressByTestIdAsync('home-community-report-purge');
-    await finishDecision(screen, path);
-    await waitForHomeGovernance(() => expect(harness.requestsFor(path)).toHaveLength(1));
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('actions.confirmation-review.decision-approve')).toBeNull();
+      expect(harness.requestsFor(path)).toHaveLength(1);
+    });
     expect(harness.requestsFor(path)[0]?.serverId).toBe(home);
     expect(harness.requestsFor(path)[0]?.input).toEqual({ reason: 'Court ordered removal' });
     expect(modalState.prompts[0]?.body).toContain('homeGovernance.communityReports.purgeBody');
@@ -513,6 +515,7 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
 
     const ids = collectRenderedTestIds(screen.tree.toJSON());
     expect(ids).not.toContain('home-community-report-restrict');
+    expect(ids).not.toContain('home-community-report-purge');
     expect(ids).not.toContain('home-community-report-dismiss');
     expect(ids).toContain('home-community-report-decision-unavailable');
   });

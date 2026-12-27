@@ -150,7 +150,7 @@ function CommunityReportPane(
         }))?.trim();
       }
       if (!reason) return;
-      // Bound to the credential current when the reason was given; the Action executor owns confirmation.
+      // Bind the decision to the credential current when the reason was given.
       const target = await confirmForCapturedAccount(
         {
           captureDestructiveTarget: () =>
@@ -169,6 +169,7 @@ function CommunityReportPane(
         const outcome = await moderateCommunityIndex({
           scope: target.scope,
           decision,
+          ...(operation === 'purge' ? { approval: 'surface_confirmed' } : {}),
         });
         if (outcome.kind === 'succeeded') {
           announceAccessibilityMessage(
