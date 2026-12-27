@@ -351,13 +351,16 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
     if (!admittedMachines.ok) return admittedMachines;
     const dependency = await dispositionDependenciesInTx(tx, input, loaded.row);
     if (dependency) return dependency;
-    const inventory = await readDeploymentDomainInventoryInTx(tx, actorAccountId, input, authentication, loaded);
-    if (!inventory.ok) return inventory;
-    const knownLinks = allLinks.map(projectDeploymentTargetHeader);
-    const disposition = input.detachKeepRunning ? 'keep-running'
-        : inventory.domains.some(domain => domain.targetLinkId === link.id) ? null
-            : await readDeploymentTargetRemovalInTx(tx, link, input.teardownDeploymentId ? [input.teardownDeploymentId] : [], loaded.row.runtimeTargetLinkId, knownLinks);
-    if (!disposition) return teardownRequired();
+    let disposition: Awaited<ReturnType<typeof readDeploymentTargetRemovalInTx>> | 'keep-running' = 'keep-running';
+    if (!input.detachKeepRunning) {
+        const inventory = await readDeploymentDomainInventoryInTx(tx, actorAccountId, input, authentication, loaded);
+        if (!inventory.ok) return inventory;
+        if (inventory.domains.some(domain => domain.targetLinkId === link.id)) return teardownRequired();
+        const knownLinks = allLinks.map(projectDeploymentTargetHeader);
+        disposition = await readDeploymentTargetRemovalInTx(tx, link, input.teardownDeploymentId ? [input.teardownDeploymentId] : [],
+            loaded.row.runtimeTargetLinkId, knownLinks);
+        if (!disposition) return teardownRequired();
+    }
     const closes = grantCloses ? await readDeploymentBrokerGrantClosesInTx(tx, actorAccountId, {
         homeId: input.serverId, owner: loaded.admission.owner, projectSourceId: loaded.admission.source.id,
         environmentId: loaded.row.id }, [link]) : [];
@@ -435,10 +438,10 @@ export async function deleteDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     if (!admittedMachines.ok) return admittedMachines;
     const dependency = await dispositionDependenciesInTx(tx, input, loaded.row);
     if (dependency) return dependency;
-    const inventory = await readDeploymentDomainInventoryInTx(tx, actorAccountId, input, authentication, loaded);
-    if (!inventory.ok) return inventory;
     let transferredLinkIds: string[] = [];
     if (!input.detachKeepRunning) {
+        const inventory = await readDeploymentDomainInventoryInTx(tx, actorAccountId, input, authentication, loaded);
+        if (!inventory.ok) return inventory;
         if (inventory.domains.length) return teardownRequired();
         // Retained intermediates carry lineage even though only active links need teardown.
         const knownLinks = links.map(projectDeploymentTargetHeader);

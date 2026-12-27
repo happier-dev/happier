@@ -490,14 +490,20 @@ it.each([false, true])('requires complete signed teardown including retained-pro
         'another revision after canonical unlink cannot inherit the old cleanup fact').toBe(false);
 });
 
-it('requires detach for live Domains and refuses tombstones while retaining resource disclosure', async () => {
+it.each(['unlink', 'delete'] as const)('checks live Domains for normal %s and skips Domain reads for Keep Running', async action => {
     const f = await fixture();
     await db.deploymentDomain.create({ data: { environmentId: f.environment.id, targetLinkId: f.link.id,
         createdByAccountId: f.owner.id, state: 'removing', ...await f.content('deployment-domain.v1') } });
-    expect(await inTx(tx => unlinkDeploymentTargetInTx(tx, f.owner.id, f.input)))
-        .toMatchObject({ error: 'deployment_teardown_required' });
-    expect(await inTx(tx => unlinkDeploymentTargetInTx(tx, f.owner.id, { ...f.input, detachKeepRunning: true })))
-        .toMatchObject({ ok: true, detached: true });
+    const dispose = (detachKeepRunning: boolean) => inTx(tx => action === 'unlink'
+        ? unlinkDeploymentTargetInTx(tx, f.owner.id, { ...f.input, detachKeepRunning })
+        : deleteDeploymentEnvironmentInTx(tx, f.owner.id, { ...f.base, detachKeepRunning }));
+    expect(await dispose(false)).toMatchObject({ error: 'deployment_teardown_required' });
+    const domainReads: string[] = [];
+    const stop = observeSqliteRequests({ before: ({ model, action }) => {
+        if (model === 'DeploymentDomain' && action.startsWith('find')) domainReads.push(action);
+    } });
+    expect(await dispose(true).finally(stop)).toMatchObject({ ok: true, detached: true });
+    expect(domainReads).toEqual([]);
     expect(await db.deploymentDomain.count({ where: { environmentId: f.environment.id, deletedAt: null } })).toBe(1);
     expect(await inTx(tx => readDeploymentMachineReferencesInTx(tx, f.owner.id, { homeId: serverId, machineId: f.machine.id })))
         .toMatchObject({ references: [expect.objectContaining({ id: f.environment.id, deploymentRoles: expect.arrayContaining(['detached']) })] });
