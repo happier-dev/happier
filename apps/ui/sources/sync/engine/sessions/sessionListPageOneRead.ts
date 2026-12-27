@@ -47,11 +47,12 @@ export class SessionListPageOneRead {
         queryFreshness: string;
         takenBy?: 'ordinary' | 'query';
     }>): Promise<SessionListPageCompat> {
-        // Each taker attaches its own handlers; an untaken part must not report an unhandled rejection.
-        input.read.catch(() => {});
-        this.open = { read: input.read, ordinaryScope: input.ordinaryScope, queryKey: input.queryKey,
+        const open: OpenPageOneRead = { read: input.read, ordinaryScope: input.ordinaryScope, queryKey: input.queryKey,
             queryFreshness: input.queryFreshness,
             ordinaryOpen: input.takenBy !== 'ordinary', queryOpen: input.takenBy !== 'query' };
+        this.open = open;
+        // A failed read answers nobody after it failed: the next reader asks the Home again.
+        input.read.catch(() => { if (this.open === open) this.open = null; });
         return input.read;
     }
 
