@@ -581,6 +581,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
   input: Readonly<{
     happyHomeDir: string;
     activeServerDir: string;
+    daemonLifecycleDir?: string;
     activeServerId?: string;
     /** Captured admitted Home identity; the profile remains local credential/state addressing. */
     homeTarget?: ResolvedHomeTarget;
@@ -1051,6 +1052,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
               try {
                 sync.notifySourceSeedCopyStarted(request.operationId);
                 return await factories.materializeSeedExport({ ...request, targetPath: request.canonicalRoot,
+                  daemonLifecycleDir: input.daemonLifecycleDir,
                   requestPayload: async (payload) => {
                     const { transferId, signal } = payload;
                     signal.throwIfAborted();
@@ -1115,6 +1117,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           const seedCopy = copy;
           return await factories.materializeSeedExport({
             operationId: request.operationId, targetPath: request.canonicalRoot,
+            daemonLifecycleDir: input.daemonLifecycleDir,
             ...(request.signal ? { signal: request.signal } : {}),
             materializationReceiptPath: request.materializationReceiptPath,
             originalTargetExists: request.originalTargetExists, targetFence: request.targetFence,

@@ -180,6 +180,7 @@ import { createSessionCompanionPanePresentation } from "@/components/sessions/co
 import type { PaneMainColumnState } from "@/components/appShell/panes/mainColumn/usePaneMainColumn";
 import { ComposerAuxiliaryFrame } from "./view/ComposerAuxiliaryFrame";
 import { SessionStartFailureBanner } from "@/components/sessions/startFailure/SessionStartFailureBanner";
+import { SessionHandoffFailureNotice } from "@/components/sessions/handoff/SessionHandoffFailureNotice";
 import { createSessionAgentSignInRoute } from "@/components/sessions/presentation/sessionAgentAuthRequiredPresentation";
 import { dispatchProviderRecoveryAction } from '@/providers/connection/recovery';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
@@ -2732,6 +2733,8 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
               )}
               {externalTranscriptSnapshotNotice}
               {authRecoveryNotice}{requesterRecoveryBanner}{recoveredHistoryBanner}{startFailureBanner}
+              {sessionAccountScope && !isEncryptedSessionLocked
+                  ? <SessionHandoffFailureNotice scope={sessionAccountScope} sessionId={sessionId} /> : null}
           </>
       );
       const content = (

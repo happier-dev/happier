@@ -203,6 +203,10 @@ export function useSessionActionOperations(address: ActionOperationSessionAddres
     ));
 }
 
+export function useLatestUnseenSessionHandoffFailure(address: ActionOperationSessionAddress & { accountId: string }) {
+    return useActionOperationSelector(() => actionOperationSelectors.selectLatestUnseenSessionHandoffFailure(actionOperationStore.getSnapshot(), address));
+}
+
 /** One creation record, observed over the same store channel as Session work. */
 export function useSessionCreationActionOperation(address: ActionOperationSessionAddress, phase: 'all' | 'settled' = 'all') {
     return useActionOperationSelector(() => actionOperationSelectors.selectForSession(actionOperationStore.getSnapshot(), address)

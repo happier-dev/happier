@@ -8,6 +8,7 @@ import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemePro
 import { SessionHandoffProgressCheckpointSchema, SessionHandoffActionResultV1Schema, type SessionHandoffActionResultV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { SESSION_HANDOFF_PROGRESS_FULL_TIMELINE, SESSION_HANDOFF_PROGRESS_FULL_TIMELINE_WITH_SOURCE_SCAN, resolveSessionHandoffProgressTimeline, type SessionHandoffProgressCheckpoint, type SessionHandoffStatus } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { HandoffWorkspaceOutcomeV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
@@ -33,7 +34,8 @@ import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ActionOperationDetailControls } from '@/components/inbox/actionOperations/ActionOperationDetailControls';
-import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
+import { acknowledgeActionOperationPresented } from '@/sync/domains/actionOperations/acknowledgeActionOperationPresented';
+import { isActionOperationTerminal, type ActionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { presentWorkspaceSyncFailure } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import { readProjectOpenPrivateDestinationReview } from '@/components/projects/activation/projectOpenRefusalPresentation';
 import { SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED, SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED, type ExecuteSessionHandoffActionResult } from '@/sync/domains/sessionHandoff/executeSessionHandoffAction';
@@ -62,6 +64,7 @@ type Props = CustomModalInjectedProps & Readonly<{
     status?: SessionHandoffStatus;
     requestResult?: SessionHandoffActionResultV1;
     operation?: ActionOperationSnapshotV1;
+    operationStore?: ActionOperationStore;
     serverId?: string | null;
     sourceSessionId?: string;
     targetMachineId?: string;
@@ -477,7 +480,7 @@ function translateCheckpoint(checkpoint: SessionHandoffProgressCheckpoint): stri
     }
 }
 
-export function SessionHandoffProgressModal({ onClose, setChrome, title, message, status: observedStatus, requestResult, operation, serverId, sourceSessionId, targetMachineId, movedFrom, onResume, requestFailure: observedRequestFailure, onOpenConflicts, machineCreation, onRetry, route }: Props) {
+export function SessionHandoffProgressModal({ onClose, setChrome, title, message, status: observedStatus, requestResult, operation, operationStore, serverId, sourceSessionId, targetMachineId, movedFrom, onResume, requestFailure: observedRequestFailure, onOpenConflicts, machineCreation, onRetry, route }: Props) {
     const { theme } = useUnistyles();
     const presentationTheme = usePluginUiTheme(theme);
     const status = requestResult?.status ?? observedStatus;
@@ -579,6 +582,12 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
     const operationFailed = !hasLegacyStatus && operation?.state === 'failed';
     const operationCancelled = !hasLegacyStatus && (requestCancelled || operation?.state === 'cancelled');
     const isFailureState = effectiveStatus?.status === 'failed' || effectiveStatus?.status === 'aborted' || effectiveStatus?.status === 'awaiting_recovery' || operationFailed || Boolean(requestFailure);
+    const presentedFailure = isFailureState && !creationPending && operation?.actionId === SESSION_HANDOFF_ACTION_ID_V1 && operation.state === 'failed'
+        ? operation
+        : undefined;
+    React.useEffect(() => {
+        if (presentedFailure && serverId) acknowledgeActionOperationPresented(presentedFailure, serverId, operationStore);
+    }, [presentedFailure, serverId, operationStore]);
     const isReadyForCutover = effectiveStatus?.status === 'ready_for_cutover';
     const isCompleted = effectiveStatus?.status === 'completed';
     const canShowActiveProgress = !isFailureState && !isReadyForCutover && !isCompleted && !operationCancelled;

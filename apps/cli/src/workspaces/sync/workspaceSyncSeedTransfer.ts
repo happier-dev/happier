@@ -36,6 +36,8 @@ import {
 import type { TransferPayloadFileResult } from '@/machines/transfer/transferPayloadFileSink';
 import { logger } from '@/ui/logger';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
+import { ensureProtectedLocalStateDirectory } from '@/utils/fs/protectedLocalState';
+import { daemonWorkspaceSyncSeedStagingRoot } from './workspaceSyncSeedStaging';
 
 // One receive plus one lookahead. Each keeps at most one chunk request and
 // staging sink active, independent of the number of files on the control channel.
@@ -378,6 +380,7 @@ function parseEnvelope(raw: Buffer, operationId: string): WorkspaceSyncSeedEnvel
 export async function materializeWorkspaceSyncSeedExport(input: Readonly<{
   operationId: string;
   targetPath: string;
+  daemonLifecycleDir?: string;
   signal?: AbortSignal;
   materializationReceiptPath?: string;
   originalTargetExists?: boolean;
@@ -404,7 +407,9 @@ export async function materializeWorkspaceSyncSeedExport(input: Readonly<{
   const failure = new AbortController();
   const signal = input.signal ? AbortSignal.any([input.signal, failure.signal]) : failure.signal;
   signal.throwIfAborted();
-  const operationDirectory = await mkdtemp(join(tmpdir(), 'happier-workspace-sync-seed-'));
+  const stagingRoot = input.daemonLifecycleDir ? daemonWorkspaceSyncSeedStagingRoot(input.daemonLifecycleDir) : tmpdir();
+  if (input.daemonLifecycleDir) await ensureProtectedLocalStateDirectory(stagingRoot);
+  const operationDirectory = await mkdtemp(join(stagingRoot, 'happier-workspace-sync-seed-'));
   try {
     const manifestPath = join(operationDirectory, 'manifest.json');
     signal.throwIfAborted();

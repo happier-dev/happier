@@ -656,6 +656,12 @@ export async function startDaemon(
     }
     daemonStateOwner = startupState;
 
+    const daemonLifecycleDir = dirname(configuration.daemonLockFile);
+    const { recoverDaemonWorkspaceSyncSeedStaging } = await import('@/workspaces/sync/workspaceSyncSeedStaging');
+    await recoverDaemonWorkspaceSyncSeedStaging(daemonLifecycleDir).catch(() => {
+      logger.warnLocalFile('[Workspace Sync] Interrupted seed staging cleanup failed');
+    });
+
     const credentialsGate = await waitForInitialCredentials({
       isInteractive,
       waitForAuthEnabled,
@@ -4716,6 +4722,7 @@ export async function startDaemon(
               agentIsolation,
               happyHomeDir: configuration.happyHomeDir,
               activeServerDir: configuration.activeServerDir,
+              daemonLifecycleDir,
               activeServerId: configuration.activeServerId,
               localMachineId: registeredMachineId,
               releaseChannel: configuration.publicReleaseRing,

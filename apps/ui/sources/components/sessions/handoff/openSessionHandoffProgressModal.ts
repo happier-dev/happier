@@ -46,6 +46,7 @@ export function openObservedSessionHandoffProgressModal(params: Readonly<{
         props: {
             serverId: params.serverId,
             sourceSessionId: params.sessionId,
+            ...(params.store ? { operationStore: params.store } : {}),
             ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}),
             ...(params.movedFrom ? { movedFrom: params.movedFrom } : {}),
             ...(params.workspaceSyncEnabled ? { workspaceSyncEnabled: true } : {}),

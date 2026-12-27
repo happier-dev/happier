@@ -23,8 +23,42 @@ import {
   materializeWorkspaceSyncSeedExport,
   resolveWorkspaceSyncSeedTransfer,
 } from './workspaceSyncSeedTransfer';
+import { recoverDaemonWorkspaceSyncSeedStaging } from './workspaceSyncSeedStaging';
 
 describe('workspace sync seed transfer', () => {
+  it('reclaims interrupted receiver files on daemon startup without touching other storage', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'seed-daemon-restart-'));
+    const targetPath = join(activeServerDir, 'project');
+    const otherFile = join(activeServerDir, 'unrelated.part');
+    const refused = new Error('transfer interrupted');
+    let stagingDirectory = '';
+    try {
+      await writeFile(otherFile, 'keep');
+      const daemonScope = { daemonLifecycleDir: activeServerDir };
+      await expect(materializeWorkspaceSyncSeedExport({
+        ...daemonScope,
+        operationId: 'move-before-restart',
+        targetPath,
+        requestPayload: async request => {
+          stagingDirectory = dirname(request.destinationPath);
+          throw refused;
+        },
+        materializeWorkspaceExportArtifacts: materializeWorkspaceExportArtifactsWithScmWorkspace,
+      })).rejects.toBe(refused);
+      expect(dirname(stagingDirectory)).toBe(join(activeServerDir, 'workspace-sync-seed-staging'));
+
+      // Re-create what a process exit leaves before the receiver's finally block can run.
+      await mkdir(stagingDirectory);
+      const partial = join(stagingDirectory, 'file.part');
+      await writeFile(partial, 'unfinished');
+      await recoverDaemonWorkspaceSyncSeedStaging(activeServerDir);
+      await expect(readFile(partial)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(otherFile, 'utf8')).resolves.toBe('keep');
+    } finally {
+      await rm(activeServerDir, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     { answer: { success: false, error: 'The file changed', code: 'conflict_changed' }, code: 'conflict_changed' },
     // It did answer, so its own "peer unavailable" must not read as this computer being offline.
