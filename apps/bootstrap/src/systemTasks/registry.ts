@@ -90,7 +90,7 @@ type RelayRuntimeDeps = Readonly<{
 type RemoteSshBootstrapDeps = systemTasks.RemoteSshBootstrapMachineDeps;
 
 type RelayAccessDeps = Readonly<{
-  readConfig: (params: Readonly<{ target: systemTasks.RelayAccessTaskTarget }>) => Promise<relayAccess.RelayAccessConfig | null>;
+  readConfig: (params: Readonly<{ target: systemTasks.RelayAccessTaskTarget }>) => Promise<relayAccess.LocalRelayAccessConfig | null>;
   writeConfig: (params: Readonly<{ target: systemTasks.RelayAccessTaskTarget; config: relayAccess.RelayAccessConfig | null }>) => Promise<void>;
   getProvider: (provider: relayAccess.RelayAccessConfig['provider']) => relayAccess.RelayAccessProvider;
   createExecutionContext: (params: Readonly<{ target: systemTasks.RelayAccessTaskTarget; upstreamUrl: string | null }>) => relayAccess.RelayAccessExecutionContext;

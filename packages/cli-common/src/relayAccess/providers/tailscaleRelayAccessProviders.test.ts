@@ -165,7 +165,7 @@ describe('tailscale relay access providers through native commands', () => {
     const failure = new Error('native disable rejected');
     f.failMutation(failure);
     let persisted: RelayAccessConfig | null = config;
-    const kind = createRelayAccessDisableTaskKind({ readConfig: async () => persisted,
+    const kind = createRelayAccessDisableTaskKind({ readConfig: async () => persisted && { selection: persisted },
       writeConfig: async ({ config: next }) => { persisted = next; }, getProvider: () => provider,
       createExecutionContext: ({ upstreamUrl: selected }) => ({ ...f.ctx, upstreamUrl: selected }),
     });

@@ -20,7 +20,7 @@ describe('relay access shared system task kinds', () => {
     let persisted = config;
     const deps = { getProvider: getRelayAccessProvider, createExecutionContext: () => ({ env: {}, upstreamUrl: null }) };
     const kind = operation === 'status'
-      ? createRelayAccessStatusTaskKind({ ...deps, readConfig: async () => persisted })
+      ? createRelayAccessStatusTaskKind({ ...deps, readConfig: async () => ({ selection: persisted }) })
       : createRelayAccessConfigureTaskKind({ ...deps, writeConfig: async ({ config: next }) => { persisted = next; } });
     const taskKind = `relay.access.${operation}.v1`;
     const runner = createSystemTasksRunner({ kinds: { [taskKind]: kind } });
@@ -108,7 +108,7 @@ describe('relay access shared system task kinds', () => {
       return result;
     };
     const kind = createRelayAccessDisableTaskKind({
-      readConfig: async () => persisted, writeConfig: async ({ config: next }) => { persisted = next; },
+      readConfig: async () => persisted && { selection: persisted }, writeConfig: async ({ config: next }) => { persisted = next; },
       getProvider: getRelayAccessProvider,
       createExecutionContext: () => ({ env: { HAPPIER_TAILSCALE_BIN: '/test/tailscale' }, upstreamUrl: null, runCommand }),
     });

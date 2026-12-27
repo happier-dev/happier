@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -21,6 +21,8 @@ import './relay';
 
 function createFakeSsh(scenario: Readonly<{
     outputs?: readonly Readonly<{ status?: number; stdout?: string; stderr?: string }>[];
+    /** Runs each remote command in a real shell whose home is this folder. */
+    remoteHome?: string;
     expectedPassword?: string;
 }>): Readonly<{
     binDir: string;
@@ -45,6 +47,11 @@ const { appendFileSync, readFileSync, writeFileSync } = require('node:fs');
 const statePath = process.env.HAPPIER_FAKE_SSH_STATE_PATH;
 const logPath = process.env.HAPPIER_FAKE_SSH_LOG_PATH;
 const argv = process.argv.slice(2);
+// Asking for the settings of a host reaches no other computer. Scenarios with their own settings file answer it themselves.
+if (argv[0] === '-G' && !argv.includes('-F')) {
+  process.stdout.write('hostname ' + argv.at(-1).split('@').at(-1) + '\\nport ' + (argv.includes('-p') ? argv[argv.indexOf('-p') + 1] : '22') + '\\n');
+  process.exit(0);
+}
 const recordEnv = process.env.HAPPIER_FAKE_SSH_RECORD_ENV === '1';
 appendFileSync(logPath, JSON.stringify({
   argv,
@@ -76,6 +83,16 @@ if (expectedPassword !== null) {
     process.stderr.write('askpass did not return the expected password\\n');
     process.exit(45);
   }
+}
+
+const remoteHome = ${JSON.stringify(scenario.remoteHome ?? null)};
+if (remoteHome !== null) {
+  // ssh joins the words after the host. A login shell would put this computer's own programs before the stand-ins.
+  const command = argv.slice(argv.indexOf('dev@example.test') + 1).join(' ').replace(/^bash -lc /, 'bash -c ');
+  const ran = require('node:child_process').spawnSync('sh', ['-c', command], { encoding: 'utf8', env: { ...process.env, HOME: remoteHome } });
+  process.stdout.write(ran.stdout);
+  process.stderr.write(ran.stderr);
+  process.exit(ran.status ?? 1);
 }
 
 const state = JSON.parse(readFileSync(statePath, 'utf8'));
@@ -151,6 +168,8 @@ if (argv[0] === 'serve' && argv[1] === 'status') {
   process.exit(0);
 }
 
+if (argv.at(-1) === 'off') process.exit(0);
+
 if (argv[0] === 'serve' && argv.includes('--bg')) {
   process.exit(0);
 }
@@ -179,8 +198,9 @@ function withPatchedPath<T>(binDir: string, run: () => Promise<T>): Promise<T> {
     const previousStatePath = process.env.HAPPIER_FAKE_SSH_STATE_PATH;
     const previousLogPath = process.env.HAPPIER_FAKE_SSH_LOG_PATH;
     process.env.PATH = `${binDir}:${previousPath ?? ''}`;
-    process.env.HAPPIER_FAKE_SSH_STATE_PATH = join(binDir, '..', 'scenario.json');
-    process.env.HAPPIER_FAKE_SSH_LOG_PATH = join(binDir, '..', 'invocations.log');
+    const [sshBinDir = binDir] = binDir.split(':');
+    process.env.HAPPIER_FAKE_SSH_STATE_PATH = join(sshBinDir, '..', 'scenario.json');
+    process.env.HAPPIER_FAKE_SSH_LOG_PATH = join(sshBinDir, '..', 'invocations.log');
     return run().finally(() => {
         if (previousPath === undefined) {
             delete process.env.PATH;
@@ -751,6 +771,90 @@ describe('happier relay access --json', () => {
         } finally {
             output.restore();
             process.exitCode = prevExitCode;
+        }
+    });
+
+    describe.skipIf(process.platform === 'win32').each(['local', 'ssh'] as const)('disable on a %s computer', (transport) => {
+        const route = { ownerId: 'srv_01234567890123456789012345678901', hostname: 'machine.tailnet.ts.net', httpsPort: 8443, path: '/', upstream: 'http://127.0.0.1:3005' };
+        const funnel = selection('tailscaleFunnel');
+        it.each([
+            { name: 'turns off a public address saved with its route', saved: { ...funnel, route }, off: ['funnel', '--https=8443', '--set-path=/', 'off'] },
+            { name: 'turns off a public address saved without one', saved: funnel, off: ['funnel', '--https=443', '--set-path=/', 'off'] },
+            { name: 'says so and keeps a saved setting it cannot read', saved: { ...funnel, newerField: true }, off: null },
+        ])('$name', async ({ saved, off }) => {
+            const remoteHome = await createTempDir('happier-relay-access-disable-');
+            const configPath = transport === 'ssh' ? join(remoteHome, '.happier', 'relay', 'access', 'local.json') : join(home, 'relay', 'access', 'local.json');
+            mkdirSync(join(configPath, '..'), { recursive: true });
+            writeFileSync(configPath, JSON.stringify(saved), 'utf8');
+            const fakeSsh = createFakeSsh({ remoteHome });
+            const tailscale = createFakeTailscale({
+                serveStatusText: 'https://machine.tailnet.ts.net:8443 (Funnel on)\n|-- / proxy http://127.0.0.1:3005\n',
+            });
+            const output = captureConsoleLogAndMuteStdout();
+            const prevExitCode = process.exitCode;
+            process.exitCode = undefined;
+            try {
+                const args = ['relay', 'access', 'disable', ...(transport === 'ssh' ? ['--ssh', 'dev@example.test'] : []), '--json'];
+                await withPatchedPath(`${fakeSsh.binDir}:${tailscale.binDir}`, async () => {
+                    await commandRegistry.relay({ args, rawArgv: ['node', 'happier', ...args], terminalRuntime: null });
+                });
+
+                const parsed = JSON.parse(output.logs.join('\n').trim());
+                const turnedOff = tailscale.readInvocations().filter((argv) => argv.at(-1) === 'off');
+                if (off) {
+                    expect(parsed).toMatchObject({ ok: true, kind: 'relay_access_disable' });
+                    expect(turnedOff).toEqual([off]);
+                    expect(existsSync(configPath)).toBe(false);
+                } else {
+                    expect(parsed).toMatchObject({ ok: false, error: { code: 'relay_access_record_unreadable' } });
+                    expect(turnedOff).toEqual([]);
+                    expect(readFileSync(configPath, 'utf8')).toBe(JSON.stringify(saved));
+                }
+            } finally {
+                output.restore();
+                process.exitCode = prevExitCode;
+                tailscale.cleanup();
+                fakeSsh.cleanup();
+                await removeTempDir(remoteHome);
+            }
+        });
+    });
+
+    it.skipIf(process.platform === 'win32').each([
+        { name: 'saves the choice on the remote computer', writable: true },
+        { name: 'reports a failed save and keeps the old choice when the remote file cannot be written', writable: false },
+    ])('$name', async ({ writable }) => {
+        const remoteHome = await createTempDir('happier-relay-access-remote-');
+        const configDir = join(remoteHome, '.happier', 'relay', 'access');
+        const configPath = join(configDir, 'local.json');
+        const before = `${JSON.stringify(selection('lan', { url: 'https://old.lan.test' }))}\n`;
+        mkdirSync(configDir, { recursive: true });
+        writeFileSync(configPath, before, 'utf8');
+        if (!writable) chmodSync(configPath, 0o400);
+        const fakeSsh = createFakeSsh({ remoteHome });
+        const output = captureConsoleLogAndMuteStdout();
+        const prevExitCode = process.exitCode;
+        process.exitCode = undefined;
+        try {
+            const args = ['relay', 'access', 'configure', '--ssh', 'dev@example.test', '--provider', 'lan', '--url', 'https://new.lan.test', '--json'];
+            await withPatchedPath(fakeSsh.binDir, async () => {
+                await commandRegistry.relay({ args, rawArgv: ['node', 'happier', ...args], terminalRuntime: null });
+            });
+
+            const parsed = JSON.parse(output.logs.join('\n').trim());
+            expect(parsed.ok).toBe(writable);
+            if (writable) {
+                expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual(selection('lan', { url: 'https://new.lan.test' }));
+                expect(statSync(configPath).mode & 0o777).toBe(0o600);
+            } else {
+                expect(process.exitCode).toBeGreaterThan(0);
+                expect(readFileSync(configPath, 'utf8')).toBe(before);
+            }
+        } finally {
+            output.restore();
+            process.exitCode = prevExitCode;
+            fakeSsh.cleanup();
+            await removeTempDir(remoteHome);
         }
     });
 

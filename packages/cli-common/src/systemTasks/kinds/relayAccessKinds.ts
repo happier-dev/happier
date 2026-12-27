@@ -8,6 +8,7 @@ import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { redactSensitiveSystemTaskJsonValue, type InteractiveSystemTaskKind } from '../interactiveTaskKinds.js';
 import { parseSystemTaskSshConfig, type SystemTaskSshConnectionConfig } from './relayRuntimeKinds.js';
 
+import type { LocalRelayAccessConfig } from '../../relayAccess/localConfig.js';
 import type {
   RelayAccessConfig,
   RelayAccessExecutionContext,
@@ -42,7 +43,7 @@ export type RelayAccessDisableTaskParams = Readonly<{
 }>;
 
 export type RelayAccessStatusKindDeps = Readonly<{
-  readConfig: (params: Readonly<{ target: RelayAccessTaskTarget }>) => Promise<RelayAccessConfig | null>;
+  readConfig: (params: Readonly<{ target: RelayAccessTaskTarget }>) => Promise<LocalRelayAccessConfig | null>;
   getProvider: (provider: AccessProviderRefV1) => RelayAccessProvider;
   createExecutionContext: (params: Readonly<{ target: RelayAccessTaskTarget; upstreamUrl: string | null }>) => RelayAccessExecutionContext;
 }>;
@@ -54,7 +55,7 @@ export type RelayAccessConfigureKindDeps = Readonly<{
 }>;
 
 export type RelayAccessDisableKindDeps = Readonly<{
-  readConfig: (params: Readonly<{ target: RelayAccessTaskTarget }>) => Promise<RelayAccessConfig | null>;
+  readConfig: (params: Readonly<{ target: RelayAccessTaskTarget }>) => Promise<LocalRelayAccessConfig | null>;
   writeConfig: (params: Readonly<{ target: RelayAccessTaskTarget; config: RelayAccessConfig | null }>) => Promise<void>;
   getProvider: (provider: AccessProviderRefV1) => RelayAccessProvider;
   createExecutionContext: (params: Readonly<{ target: RelayAccessTaskTarget; upstreamUrl: string | null }>) => RelayAccessExecutionContext;
@@ -71,8 +72,8 @@ export function createRelayAccessStatusTaskKind(deps: RelayAccessStatusKindDeps)
         message: 'Inspecting relay access configuration',
       });
 
-      const config = await deps.readConfig({ target: parsed.target });
-      if (!config) {
+      const saved = await deps.readConfig({ target: parsed.target });
+      if (!saved) {
         return buildDisabledRelayAccessSnapshot();
       }
 
@@ -82,10 +83,11 @@ export function createRelayAccessStatusTaskKind(deps: RelayAccessStatusKindDeps)
         message: 'Checking relay access provider status',
       });
 
+      const config = saved.selection;
       const provider = deps.getProvider(config.provider);
       const status = await provider.status({
         config,
-        ctx: deps.createExecutionContext({ target: parsed.target, upstreamUrl: null }),
+        ctx: createSavedExecutionContext(deps, parsed.target, saved),
         ...(ctx.signal ? { signal: ctx.signal } : {}),
       });
       return {
@@ -169,13 +171,13 @@ export function createRelayAccessDisableTaskKind(deps: RelayAccessDisableKindDep
         message: 'Disabling relay access provider',
       });
 
-      const config = await deps.readConfig({ target: parsed.target });
-      if (config) {
-        const provider = deps.getProvider(config.provider);
+      const saved = await deps.readConfig({ target: parsed.target });
+      if (saved) {
+        const provider = deps.getProvider(saved.selection.provider);
         if (provider.disable) {
           await provider.disable({
-            config,
-            ctx: deps.createExecutionContext({ target: parsed.target, upstreamUrl: null }),
+            config: saved.selection,
+            ctx: createSavedExecutionContext(deps, parsed.target, saved),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
         }
@@ -189,6 +191,16 @@ export function createRelayAccessDisableTaskKind(deps: RelayAccessDisableKindDep
       return buildDisabledRelayAccessSnapshot();
     },
   };
+}
+
+/** What was saved with its route is inspected and turned off at exactly that port and path. */
+function createSavedExecutionContext(
+  deps: Pick<RelayAccessStatusKindDeps, 'createExecutionContext'>,
+  target: RelayAccessTaskTarget,
+  { route }: LocalRelayAccessConfig,
+): RelayAccessExecutionContext {
+  const context = deps.createExecutionContext({ target, upstreamUrl: route?.upstream ?? null });
+  return route ? { ...context, route } : context;
 }
 
 export function parseRelayAccessStatusParams(params: unknown): RelayAccessStatusTaskParams {

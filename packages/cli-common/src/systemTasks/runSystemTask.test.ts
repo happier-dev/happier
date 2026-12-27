@@ -15,7 +15,7 @@ import {
 describe('executeSystemTask', () => {
   it.each(['generator', 'interactive'] as const)('preserves the native refusal code and retained configuration through a failed relay disable (%s)', async transport => {
     let persisted: RelayAccessConfig | null = relaySelection('tailscaleServe');
-    const kind = createRelayAccessDisableTaskKind({ readConfig: async () => persisted,
+    const kind = createRelayAccessDisableTaskKind({ readConfig: async () => persisted && { selection: persisted },
       writeConfig: async ({ config }) => { persisted = config; }, getProvider: getRelayAccessProvider,
       createExecutionContext: () => ({ env: { HAPPIER_TAILSCALE_BIN: '/fixture/tailscale' }, upstreamUrl: null,
         runCommand: async request => ({ ...request, exitCode: 1, stdout: '',

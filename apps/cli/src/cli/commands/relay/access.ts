@@ -229,20 +229,6 @@ async function parseConfigFromArgs(providerId: RelayAccessProviderId, args: stri
     return selection;
 }
 
-async function parsePersistedConfigFromJson(raw: string): Promise<RelayAccessConfig | null> {
-    const { relayAccess } = await loadRelayAccessRuntime();
-    try { return relayAccess.parseRelayAccessConfig(JSON.parse(raw), relayAccess.relayAccessProviderDescriptors.filter(descriptor =>
-        descriptor.definition.targets.includes('homeRelay'))); }
-    catch { return null; }
-}
-
-async function readPersistedConfig(): Promise<RelayAccessConfig | null> {
-    const { agents, relayAccess } = await loadRelayAccessRuntime();
-    const record = await relayAccess.readLocalRelayAccessConfig(agents.resolveHappyHomeDirFromEnvironment(process.env));
-    return relayAccess.parseRelayAccessConfig(record?.selection, relayAccess.relayAccessProviderDescriptors.filter(descriptor =>
-        descriptor.definition.targets.includes('homeRelay')));
-}
-
 function normalizeRelayAccessSshAuthValue(value: string | null, identityFile: string | null): systemTasks.SystemTaskSshConnectionConfig['auth'] {
     const raw = String(value ?? '').trim();
     if (raw === 'agent' || raw === 'keyfile' || raw === 'password') {
@@ -473,24 +459,24 @@ async function runSshCapture(
     return runner.runRemoteText(remoteCommand);
 }
 
-async function readRelayAccessConfig(params: Readonly<{ target: systemTasks.RelayAccessTaskTarget; runner?: RelayAccessSshRunner }>): Promise<RelayAccessConfig | null> {
+async function readRelayAccessConfig(params: Readonly<{ target: systemTasks.RelayAccessTaskTarget; runner?: RelayAccessSshRunner }>) {
+    const { agents, relayAccess } = await loadRelayAccessRuntime();
     if (params.target.kind === 'ssh') {
         if (!params.runner) {
             throw new Error('Missing SSH runner for relay access config read');
         }
         const result = await runSshCapture(
             params.runner,
-            "test -f ~/.happier/relay/access/local.json && cat ~/.happier/relay/access/local.json || true",
+            // A file that is there but cannot be read has to fail, not to look absent.
+            'if test -e ~/.happier/relay/access/local.json; then cat ~/.happier/relay/access/local.json; fi',
         );
         if (result.status !== 0) {
             throw new Error(result.stderr.trim() || 'SSH command failed');
         }
-        const raw = result.stdout.trim();
-        if (!raw) return null;
-        return await parsePersistedConfigFromJson(raw);
+        return await relayAccess.parseHomeRelayAccessRecord(result.stdout);
     }
 
-    return await readPersistedConfig();
+    return await relayAccess.readHomeRelayAccessRecord(agents.resolveHappyHomeDirFromEnvironment(process.env));
 }
 
 async function writeRelayAccessConfig(params: Readonly<{ target: systemTasks.RelayAccessTaskTarget; config: RelayAccessConfig | null; runner?: RelayAccessSshRunner }>): Promise<void> {
@@ -511,6 +497,8 @@ async function writeRelayAccessConfig(params: Readonly<{ target: systemTasks.Rel
 
         const payload = `${JSON.stringify(params.config, null, 2)}\n`;
         const remoteCommand = [
+            // Without this only the last command's status counts, and a failed save looks saved.
+            'set -e',
             'mkdir -p ~/.happier/relay/access',
             'chmod 700 ~/.happier/relay/access || true',
             "cat > ~/.happier/relay/access/local.json <<'HAPPIER_RELAY_ACCESS_EOF'",
