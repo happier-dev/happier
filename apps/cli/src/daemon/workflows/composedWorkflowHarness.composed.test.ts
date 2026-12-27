@@ -4972,6 +4972,98 @@ it('preserves an omitted Run Role override when replaying an edited Workflow', a
   }
 });
 
+it('replays a parallel item with only the finished sibling carried forward', async () => {
+  const directory = await projectDirectory();
+  const sourceRunId = randomUUID();
+  const runId = randomUUID();
+  const sourceArtifactId = 'def-1';
+  const source = createWorkflowRunStorageTestkit({ runId: sourceRunId, machineId, origin: { kind: 'direct' } });
+  const destination = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+  const definition: WorkflowDefinitionV1 = {
+    version: 1, inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [{ kind: 'loop', id: 'batch', repetition: {
+      kind: 'items', execution: 'parallel', failurePolicy: 'collect_outcomes',
+      items: { kind: 'literal', value: ['first-item', 'middle-item', 'last-item'] },
+    }, body: [step('process', { input: [{ kind: 'item', field: 'value' }] })] }],
+  };
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId,
+    storage: { execute: (operation, options) => (operation.runId === sourceRunId ? source : destination).execute(operation, options) },
+    definitions: { get: async () => ({ definitionId: sourceArtifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+      definition, metadata: { title: 'Batch processing' } }) },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+  });
+  const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
+  const start = (input: unknown) => owner.execute({
+    actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse(input), context,
+  });
+  const execute = async (storage: WorkflowRunStorageTestkit, sessionInput: ReturnType<typeof sessionInputBoundary>) => {
+    const { id, revision } = storage.run();
+    return workflowDaemonProcess({ storage, sessionInput, directory })({
+      runId: id, attempt: 0, expectedRevision: revision, accountCurrentness: currentness, acceptedEnvelope: storage.acceptedEnvelope()!,
+    });
+  };
+  const identifyItems = (boundary: ReturnType<typeof sessionInputBoundary>) => {
+    boundary.enqueue.mockImplementation(async ({ text }) => {
+      const item = ['first-item', 'middle-item', 'last-item'].find(value => text.includes(value));
+      if (!item) throw new Error('Missing item in Session input');
+      return { status: 'accepted', localId: item };
+    });
+  };
+  const path = (blockId: string, index: number) => ({
+    blockId, scope: [{ kind: 'iteration' as const, blockId: 'batch', index }],
+  });
+  const frames = (storage: WorkflowRunStorageTestkit) => storage.rows().flatMap(({ index }) => {
+    const progress = openRowProgress(storage, index);
+    return progress.frame?.source.kind === 'item' ? [[progress.frame.source.index, index.lifecycle]] : [];
+  }).sort();
+
+  await start({ runId: sourceRunId, source: { kind: 'inline', sourceArtifactId, definition } });
+  const sourceInputs = sessionInputBoundary({
+    'first-item': 'failed', 'middle-item': 'failed',
+    'last-item': { kind: 'final_text', text: 'result from the source Run' },
+  });
+  identifyItems(sourceInputs);
+  await expect(execute(source, sourceInputs)).resolves.toMatchObject({ state: 'succeeded', completedWithFailures: true });
+  expect(frames(source)).toEqual([['0', 'failed'], ['1', 'failed'], ['2', 'completed']]);
+  const fromOccurrencePath = path('process', 1);
+  const cut = source.rows().find(({ index }) => {
+    const { invocationPath } = openRowProgress(source, index);
+    return invocationPath.blockId === 'process' && invocationPath.scope[0]?.kind === 'iteration' && invocationPath.scope[0].index === 1;
+  });
+  expect(cut).toBeDefined();
+
+  const revised: WorkflowDefinitionV1 = { ...definition,
+    finalOutput: { kind: 'result', producer: { blockId: 'batch', scope: { kind: 'current' } }, path: [] },
+  };
+  await start({
+    runId, source: { kind: 'inline', sourceArtifactId, definition: revised,
+      replay: { intent: 'from_occurrence', runId: sourceRunId, sourceAttemptId: cut!.index.id, fromOccurrencePath } },
+  });
+  const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: async () => true,
+    definitions: unexpectedWorkflowDefinitions(), runs: owner });
+  const getReplay = () => actions({ actionId: 'workflow.run.get', input: { runId }, context });
+  const expectedReplay = { sourceRunId, reused: [path('batch', 2), path('process', 2)] };
+  expect.soft(await getReplay()).toMatchObject({ replay: expectedReplay });
+
+  const destinationInputs = sessionInputBoundary();
+  identifyItems(destinationInputs);
+  await expect(execute(destination, destinationInputs)).resolves.toMatchObject({ state: 'succeeded' });
+  expect.soft(destinationInputs.observe.mock.calls.map(([request]) => request.localId).sort()).toEqual(['first-item', 'middle-item']);
+  expect.soft(frames(destination)).toEqual([['0', 'completed'], ['1', 'completed']]);
+  expect(await getReplay()).toMatchObject({
+    replay: expectedReplay,
+    result: [
+      { index: 0, status: 'completed', results: { process: 'first-item' } },
+      { index: 1, status: 'completed', results: { process: 'middle-item' } },
+      { index: 2, status: 'completed', results: { process: 'result from the source Run' } },
+    ],
+  });
+});
+
 describe.each(['plain', 'e2ee'] as const)('composed occurrence-seeded workflow (%s)', (mode) => {
   it.each(['cut output', 'upstream Report', 'refused cut', 'changed input'] as const)('reports reuse for an admitted cut with an independent destination key (%s)', async (output) => {
     const sourceRunId = 'c0c01212-9bc5-4efe-a8ed-b8ff8a399914';

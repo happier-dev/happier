@@ -212,6 +212,7 @@ export type WorkflowAuthoredOccurrenceV1 = Readonly<{
   order: readonly number[];
   parent: Address;
   ordinal: string;
+  parallelFrame?: boolean;
 }>;
 
 export function compareWorkflowAuthoredOccurrenceOrderV1(left: readonly number[], right: readonly number[]): WorkflowAuthoredOccurrencePositionV1 {
@@ -228,15 +229,17 @@ export function compareWorkflowReplayOccurrenceV1(input: Readonly<{
   order: readonly number[];
   cut: Address;
   cutOrder: readonly number[];
-  wasBranchCompleted: (frame: Address) => boolean;
+  locate: (path: Address) => WorkflowAuthoredOccurrenceV1 | undefined;
+  wasFrameCompleted: (frame: Address) => boolean;
 }>): WorkflowAuthoredOccurrencePositionV1 {
-  const { path, cut, order, cutOrder, wasBranchCompleted } = input;
+  const { path, cut, order, cutOrder, locate, wasFrameCompleted } = input;
   for (let depth = 0; depth < Math.min(path.scope.length, cut.scope.length); depth += 1) {
     const marker = path.scope[depth]!;
     const selected = cut.scope[depth]!;
     if (sameStrictJsonValue(marker, selected)) continue;
-    if (marker.kind === 'branch' && selected.kind === 'branch' && marker.blockId === selected.blockId) {
-      return wasBranchCompleted({ blockId: marker.blockId, scope: path.scope.slice(0, depth + 1) }) ? 'before' : 'after';
+    if (marker.kind === selected.kind && marker.blockId === selected.blockId) {
+      const frame = { blockId: marker.blockId, scope: path.scope.slice(0, depth + 1) };
+      if (locate(frame)?.parallelFrame) return wasFrameCompleted(frame) ? 'before' : 'after';
     }
     break;
   }
@@ -317,14 +320,15 @@ export function createWorkflowAuthoredOccurrenceLocatorV1(
         if (child) visit(workflowDefinitionInvocationBlocksV1(child), child, [...owner.order, 0], ownerPath);
       } else if (marker.kind === 'iteration' && block.kind === 'loop') {
         const order = [...owner.order, marker.index];
-        frame = { ...owner, block, order, parent: ownerPath, ordinal: String(marker.index) };
+        frame = { ...owner, block, order, parent: ownerPath, ordinal: String(marker.index),
+          parallelFrame: block.repetition.kind === 'items' && block.repetition.execution === 'parallel' };
         visit(block.repetition.kind === 'evaluate' ? [...block.body, block.repetition.evaluator] : block.body,
           owner.definition, order, framePath);
       } else if (marker.kind === 'branch' && block.kind === 'parallel') {
         const branch = block.branches.findIndex(branch => branch.id === marker.branchId);
         if (branch >= 0) {
           const order = [...owner.order, branch];
-          frame = { ...owner, block, order, parent: ownerPath, ordinal: String(branch) };
+          frame = { ...owner, block, order, parent: ownerPath, ordinal: String(branch), parallelFrame: true };
           visit(block.branches[branch]!.blocks, owner.definition, order, framePath);
         }
       }

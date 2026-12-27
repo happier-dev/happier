@@ -1929,21 +1929,20 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const locate = createWorkflowAuthoredOccurrenceLocatorV1(source.accepted.authoredDefinition, source.accepted.frozenChildren);
       const cut = locate(fromOccurrencePath);
       if (!cut) throw workflowError('invalid_input');
-      const branchFrameDepths: boolean[] = [];
+      const parallelFrameDepths: boolean[] = [];
       if (occurrenceReplay) {
         let path = fromOccurrencePath;
         for (let location = cut; location; ) {
-          const marker = path.scope.at(-1);
-          branchFrameDepths.unshift(marker?.kind === 'branch' && path.blockId === marker.blockId);
+          parallelFrameDepths.unshift(location.parallelFrame === true);
           path = location.parent;
           const parent = locate(path);
           if (!parent) break;
           location = parent;
         }
-        branchFrameDepths.unshift(false); // The physical root has no authored occurrence.
+        parallelFrameDepths.unshift(false); // The physical root has no authored occurrence.
       }
       const graph = await readSeedInvocationGraph(seedAddress.seededFromRunId, seedAddress.sourceAttemptId,
-        source, branchFrameDepths, args.context.signal);
+        source, parallelFrameDepths, args.context.signal);
       const exactAttempt = graph.get(seedAddress.sourceAttemptId);
       if (!exactAttempt || !sameStrictJsonValue(exactAttempt.progress.invocationPath, fromOccurrencePath)) throw workflowError('invalid_input');
       const lineage = new Set<string>();
@@ -1959,21 +1958,21 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const pathKey = (path: { readonly blockId: string; readonly scope: readonly unknown[] }) => JSON.stringify(path);
       const inheritedSource = 'executionSeed' in source.accepted && source.accepted.executionSeed?.kind === 'replay'
         ? source.accepted.executionSeed.source : undefined;
-      const completedBranches = new Set<string>();
+      const completedFrames = new Set<string>();
       for (const { index, progress } of inheritedSource?.facts ?? []) {
-        if (index.lifecycle === 'completed' && progress.frame?.source.kind === 'branch') {
-          completedBranches.add(pathKey(progress.invocationPath));
+        if (index.lifecycle === 'completed' && progress.frame !== undefined) {
+          completedFrames.add(pathKey(progress.invocationPath));
         }
       }
       for (const row of graph.values()) {
-        if (row.progress.frame?.source.kind !== 'branch' || !isCurrentInvocation(graph, row)) continue;
+        if (!row.progress.frame || !isCurrentInvocation(graph, row)) continue;
         const key = pathKey(row.progress.invocationPath);
-        if (row.index.lifecycle === 'completed') completedBranches.add(key);
-        else completedBranches.delete(key);
+        if (row.index.lifecycle === 'completed') completedFrames.add(key);
+        else completedFrames.delete(key);
       }
       const positionOf = (path: typeof fromOccurrencePath, order: readonly number[]) => occurrenceReplay
-        ? compareWorkflowReplayOccurrenceV1({ path, order, cut: fromOccurrencePath, cutOrder: cut.order,
-          wasBranchCompleted: frame => completedBranches.has(pathKey(frame)) })
+        ? compareWorkflowReplayOccurrenceV1({ path, order, cut: fromOccurrencePath, cutOrder: cut.order, locate,
+          wasFrameCompleted: frame => completedFrames.has(pathKey(frame)) })
         : compareWorkflowAuthoredOccurrenceOrderV1(order, cut.order);
       const openSeedContainer = (
         container: NonNullable<WorkflowRunExecutionSeedV1['source']>['facts'][number]['progress']['container'],
@@ -2746,7 +2745,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     runId: string,
     attemptId: string,
     encryption: Readonly<{ accountId: string; enc: WorkflowRunEncryptionV1 }>,
-    branchFrameDepths: readonly boolean[],
+    parallelFrameDepths: readonly boolean[],
     signal?: AbortSignal,
   ): Promise<InvocationGraph> => {
     const indexById = new Map<string, WorkflowRunInvocationIndexV1>();
@@ -2791,11 +2790,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       for (const member of children.get(parentId) ?? []) {
         const ordinal = BigInt(member.memberOrdinal);
         // Open sibling frame facts at a parallel cut even if authored later.
-        // Descendants are needed only for a branch whose effects already finished.
-        const siblingBranch = cutDepth !== null && branchFrameDepths[cutDepth] === true && ordinal !== cutOrdinal;
-        if (!siblingBranch && cutOrdinal !== undefined && ordinal > cutOrdinal) continue;
+        // Descendants are needed only for a sibling whose effects already finished.
+        const siblingFrame = cutDepth !== null && parallelFrameDepths[cutDepth] === true && ordinal !== cutOrdinal;
+        if (!siblingFrame && cutOrdinal !== undefined && ordinal > cutOrdinal) continue;
         applicable.add(member.id);
-        if (siblingBranch && member.lifecycle !== 'completed') continue;
+        if (siblingFrame && member.lifecycle !== 'completed') continue;
         const nextDepth = cutOrdinal !== undefined && ordinal === cutOrdinal ? cutDepth! + 1 : null;
         if (nextDepth !== cut.length) pending.push({ parentId: member.id, cutDepth: nextDepth });
       }
@@ -4554,15 +4553,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const replaySource = seedRefused ? undefined : replaySeed?.source;
       const locateReplay = replaySource && createWorkflowAuthoredOccurrenceLocatorV1(replaySource.definition, replaySource.frozenChildren);
       const replayCut = replaySeed && locateReplay?.(replaySeed.fromOccurrencePath);
-      const completedBranches = new Set(replaySource?.facts.filter(fact => fact.index.lifecycle === 'completed'
-        && fact.progress.frame?.source.kind === 'branch').map(fact => JSON.stringify(fact.progress.invocationPath)));
+      const completedFrames = new Set(replaySource?.facts.filter(fact => fact.index.lifecycle === 'completed'
+        && fact.progress.frame !== undefined).map(fact => JSON.stringify(fact.progress.invocationPath)));
       const reused = replaySource?.facts.filter(fact => {
         if (fact.index.lifecycle !== 'completed') return false;
         const path = fact.progress.invocationPath;
         const occurrence = locateReplay?.(path);
-        return occurrence !== undefined && replayCut !== undefined && compareWorkflowReplayOccurrenceV1({
-          path, order: occurrence.order, cut: replaySeed!.fromOccurrencePath, cutOrder: replayCut.order,
-          wasBranchCompleted: frame => completedBranches.has(JSON.stringify(frame)),
+        return locateReplay !== undefined && occurrence !== undefined && replayCut !== undefined && compareWorkflowReplayOccurrenceV1({
+          path, order: occurrence.order, cut: replaySeed!.fromOccurrencePath, cutOrder: replayCut.order, locate: locateReplay,
+          wasFrameCompleted: frame => completedFrames.has(JSON.stringify(frame)),
         }) === 'before';
       }).map(fact => fact.progress.invocationPath);
       return WorkflowActionOutputSchemasV1[args.actionId].parse({

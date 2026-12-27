@@ -124,19 +124,22 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
   const target = resolveWorkflowExecutionSeedTargetV1(targetOccurrences, seed.fromOccurrencePath, seed.kind);
   const invalidCut = (): never => { throw new WorkflowExecutionSeedError('workflow_seed_cut_invalid'); };
   if (!target) return invalidCut();
-  const completedBranches = new Set<string>();
+  const completedFrames = new Set<string>();
   for (const fact of seed.source?.facts ?? []) {
-    if (fact.index.lifecycle === 'completed' && fact.progress.frame?.source.kind === 'branch') {
-      completedBranches.add(keyOf(fact.progress.invocationPath));
+    if (fact.index.lifecycle === 'completed' && fact.progress.frame) {
+      completedFrames.add(keyOf(fact.progress.invocationPath));
     }
   }
-  const positionOf = (path: Address, order: readonly number[], cutOrder: readonly number[]) => seed.kind === 'replay'
-    ? compareWorkflowReplayOccurrenceV1({ path, order, cut: seed.fromOccurrencePath, cutOrder,
-      wasBranchCompleted: frame => completedBranches.has(keyOf(frame)) })
+  const positionOf = (
+    path: Address, order: readonly number[], cutOrder: readonly number[],
+    locate: ReturnType<typeof createWorkflowAuthoredOccurrenceLocatorV1>,
+  ) => seed.kind === 'replay'
+    ? compareWorkflowReplayOccurrenceV1({ path, order, cut: seed.fromOccurrencePath, cutOrder, locate,
+      wasFrameCompleted: frame => completedFrames.has(keyOf(frame)) })
     : compareWorkflowAuthoredOccurrenceOrderV1(order, cutOrder);
   const classify = (path: Address): WorkflowAuthoredOccurrencePositionV1 => {
     const occurrence = targetOccurrences(path);
-    return occurrence ? positionOf(path, occurrence.order, target.order) : invalidCut();
+    return occurrence ? positionOf(path, occurrence.order, target.order, targetOccurrences) : invalidCut();
   };
   const shouldExecute = (path: Address) => {
     const position = classify(path);
@@ -192,7 +195,7 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
       if (index.lifecycle === 'superseded' || progress.invocationPath.blockId === rootPath.blockId) continue;
       const old = sourceOccurrences(progress.invocationPath);
       if (!old || index.runId !== source.seededFromRunId || index.attempt !== progress.attempt) return invalidCut();
-      const position = positionOf(progress.invocationPath, old.order, sourceCut.order);
+      const position = positionOf(progress.invocationPath, old.order, sourceCut.order, sourceOccurrences);
       if (position !== 'before' && position !== 'enclosing') continue;
       const next = targetOccurrences(progress.invocationPath);
       const overridden = mocks.has(keyOf(progress.invocationPath));
