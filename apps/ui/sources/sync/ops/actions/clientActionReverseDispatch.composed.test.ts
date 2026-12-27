@@ -140,7 +140,9 @@ afterEach(async () => {
 describe('admitted app Actions and daemon-to-app continuations', () => {
   it('returns the mounted Social edit to its Session when the Machine is explicitly selected', async () => {
     const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
-    const { captureSideChatCurrentUiRoute } = await import('@/components/appShell/currentUiContext/sideChatCurrentUiRoute');
+    const { SideChatHost } = await import('@/components/sessions/sideChat/SideChatHost');
+    const { useSideChat } = await import('@/components/sessions/sideChat/SideChatProvider');
+    const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
     const { deriveSessionInputActionRequestAttributionV1 } = await import('@happier-dev/protocol/actions/actionRequestAttributionV1');
     const { useCurrentUiContextMountPublisher } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
     const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
@@ -171,20 +173,23 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const otherHomeId = await homes.addHome({ serverUrl: 'https://other-social-home.test', name: 'Other Home', accountId, active: false });
     const action = { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.scheduledUpdate };
     const record = { kind: `${SOCIAL_PLUGIN_ID}/scheduled-post`, id: 'selected-post' };
+    const neighbor = { ...record, id: 'neighbor-post' };
     const account = { service: { pluginId: SOCIAL_PLUGIN_ID, localId: 'x' }, accountId: 'posting-account' };
     const authoredInput = { scheduledPostId: record.id, expectedRevision: 3, account };
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Social fixture requires its restored Account');
     const surface = createSurfaceContextFixture({ locale: 'en-US', accountScope: scope, accountEncryptionMode: 'plain' });
     const guestLifetime = new AbortController();
-    let mountedRecordPin: Parameters<typeof captureSideChatCurrentUiRoute>[0];
+    let mountedRecordPin: typeof record | undefined;
     function MountedSocialPosts() {
       const publisher = useCurrentUiContextMountPublisher();
+      const sideChat = useSideChat();
       const [guest, setGuest] = React.useState<React.ReactElement | null>(null);
       React.useLayoutEffect(() => {
-        if (!publisher) return;
+        if (!publisher || !sideChat) return;
         const mount = publisher.createMount();
         const controller = createBoundPluginSurfaceController({
+          sideChat,
           facts: { pluginId: SOCIAL_PLUGIN_ID, contributionId: 'posts', surfaceId: 'social-posts',
             placement: 'browserSurface', platform: 'web', serverId, accountLifetime: lifetime,
             interactionEnabled: true, daemonInteractionEnabled: false },
@@ -209,9 +214,10 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
                 return { accounts: [{ account: { ref: account, displayName: 'Posting Account', status: 'connected' } }] };
               }
               if (typeof read !== 'string' && read.pluginId === SOCIAL_PLUGIN_ID && read.localId === SOCIAL_ACTIONS.scheduledList) {
-                return { items: [{ id: record.id, account, revision: 3,
-                  scheduledAt: Date.now() + 60_000, parts: [{ text: 'Original copy' }],
-                  automation: { enabled: true }, outcome: null }], nextCursor: null };
+                return { items: [record, neighbor].map((post, index) => ({
+                  id: post.id, account, revision: 3, scheduledAt: Date.now() + (index + 1) * 60_000,
+                  parts: [{ text: post.id }], automation: { enabled: true }, outcome: null,
+                })), nextCursor: null };
               }
             }
             return controller.hostApi.handleRequest(request, options);
@@ -220,7 +226,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
         setGuest(renderSocialPosts({ plugin: { id: SOCIAL_PLUGIN_ID, version: '0.0.0' },
           surface, hostApi: adapter.api, signal: guestLifetime.signal, activity: { active: true } }));
         return () => { guestLifetime.abort(); adapter.dispose(); controller.dispose(); };
-      }, [publisher]);
+      }, [publisher, sideChat]);
       return guest;
     }
     const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, actionsById: {
@@ -236,12 +242,14 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     } };
     releases.push(publishCommittedAppShellPluginUiProjection(read =>
       read?.scope.serverId === serverId && read.scope.accountId === accountId ? projection : null));
-    const runtime = await renderMountedCurrentUiContext(React.createElement(MountedSocialPosts));
+    const runtime = await renderMountedCurrentUiContext(React.createElement(SideChatHost, { enabled: true },
+      React.createElement(MountedSocialPosts)));
     try {
       await vi.waitFor(() => expect(runtime.findHostByTestId(`social.post.${record.id}`)).toBeTruthy());
       await pressTestInstanceAsync(runtime.findHostByTestId(`social.post.${record.id}`), 'the mounted scheduled Social post');
+      await pressTestInstanceAsync(runtime.findHostByTestId('social.detail.editWithAgent'), 'Edit with Agent');
       const sideChatUiRouteV1 = await vi.waitFor(() => {
-        const route = captureSideChatCurrentUiRoute(mountedRecordPin);
+        const route = runtime.findByType(NewSessionEmbeddedHostProvider).props.host.sideChatUiRouteV1;
         expect(route).toEqual({ rendererId: socket.id, recordPin: record });
         return route;
       });
@@ -292,6 +300,12 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
           return { ok: true as const, result: pending };
         },
       } as const;
+      await pressTestInstanceAsync(runtime.findHostByTestId(`social.post.${neighbor.id}`), 'the neighboring scheduled Social post');
+      await vi.waitFor(() => expect(mountedRecordPin).toEqual(neighbor));
+      await expect(caller.execute(CURRENT_UI_CONTEXT_READ_ACTION_ID, {}, context))
+        .resolves.toMatchObject({ ok: false, errorCode: 'client_not_available' });
+      await pressTestInstanceAsync(runtime.findHostByTestId(`social.post.${record.id}`), 'return to the original scheduled Social post');
+
       const read = await vi.waitFor(async () => {
         const result = await caller.execute(CURRENT_UI_CONTEXT_READ_ACTION_ID, {}, context);
         expect(result, result.ok ? 'mounted Social record command' : `pinned Social read: ${result.errorCode}`).toMatchObject({

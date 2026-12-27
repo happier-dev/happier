@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -24,6 +25,7 @@ import {
   type HistoryRow, type RepliesInboxPage,
 } from './surfaceData.js';
 
+const SCHEDULED_POST_CONTEXT_KIND = 'scheduled-post';
 const EMPTY_PROJECTS = Object.freeze([]);
 const INITIAL_INBOX_STATE = {
   items: [] as readonly SocialInboxEntry[],
@@ -52,8 +54,8 @@ function ScheduledPostContext({ hostApi, row, reload, undo }: Readonly<{
   const [undoing, setUndoing] = useState(false);
   const [watchedHost, setWatchedHost] = useState<PluginUiHostApi | null>(null);
   const enrichment = useMemo<PluginUiContextEnrichmentV1>(() => ({
-    recordRef: { kind: 'scheduled-post', id },
-    entity: { kind: 'scheduled-post', label, reference: { scheduledPostId: id } },
+    recordRef: { kind: SCHEDULED_POST_CONTEXT_KIND, id },
+    entity: { kind: SCHEDULED_POST_CONTEXT_KIND, label, reference: { scheduledPostId: id } },
     ...(active && revision !== undefined && outcome === null && watchedHost === hostApi ? { commands: [{
       title: editLabel,
       actionInputKeys: ['parts'],
@@ -265,7 +267,11 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   };
 
   // A page has no workspace. An Agent can work from the post's saved project in a Session.
-  const openAgent = async (task: string, source?: Readonly<{ id: string } | { campaign: SocialCampaign }>) => {
+  const openAgent = async (
+    task: string,
+    source?: Readonly<{ id: string } | { campaign: SocialCampaign }>,
+    record?: Parameters<PluginUiHostApi['openSideChat']>[0]['record'],
+  ) => {
     const post = source && 'id' in source ? source : undefined;
     const campaign = source && 'campaign' in source ? source.campaign : undefined;
     let project;
@@ -278,13 +284,17 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     } else {
       project = rows.map(row => automationProject(row.automation)).find(project => project !== undefined);
     }
-    return hostApi.openSideChat({ kind: 'seed', seed: {
-      prompt: `Use the social-posting skill. ${task}${post ? ` Scheduled post ID: ${post.id}.` : ''}`,
-      skills: ['social-posting'],
-      ...(project && accountScope ? { placement: {
-        kind: 'exactTarget', serverId: accountScope.serverId, machineId: project.machineId, directory: project.directory,
-      } } : {}),
-    } });
+    return hostApi.openSideChat({
+      kind: 'seed',
+      ...(record ? { record } : {}),
+      seed: {
+        prompt: `Use the social-posting skill. ${task}${post ? ` Scheduled post ID: ${post.id}.` : ''}`,
+        skills: ['social-posting'],
+        ...(project && accountScope ? { placement: {
+          kind: 'exactTarget', serverId: accountScope.serverId, machineId: project.machineId, directory: project.directory,
+        } } : {}),
+      },
+    });
   };
 
   const publishParts = async (post: SocialQueuedPost, start: number) => {
@@ -521,7 +531,9 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     </>}
     intents={{
       draftWithAgent: () => openAgent('Draft a social post for my review.'),
-      editWithAgent: post => openAgent('Review and edit this scheduled post.', post),
+      editWithAgent: post => openAgent('Review and edit this scheduled post.', post, {
+        kind: buildQualifiedPluginContributionKey(socialRef(SCHEDULED_POST_CONTEXT_KIND)), id: post.id,
+      }),
       reschedule: post => openAgent('Help me reschedule this missed post.', post),
       rescheduleAccounts: post => {
         const row = rowsById.get(post.id);
