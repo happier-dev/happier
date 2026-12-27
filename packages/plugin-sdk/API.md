@@ -433,6 +433,7 @@
 | `.` | `parseQualifiedPluginContributionKey` | value | any |
 | `.` | `parseTimestampMs` | value | any |
 | `.` | `projectDeploymentTargetHttpFailureV1` | value | any |
+| `.` | `projectHealthCheckFailureFactV1` | value | any |
 | `.` | `projectPluginFailureText` | value | any |
 | `.` | `readCanonicalPaddedBase64DecodedLength` | value | any |
 | `.` | `readHealthCheckTransitionV1` | value | any |

@@ -50,7 +50,7 @@ export type AgentAcpCatalogActionInputById = {
 };
 export type AgentAcpCatalogActionResultById = {
     readonly "agents.acp.backends.installFromRegistry": {
-        definition: ActionDtoShape_2a179db559a44cf0;
+        definitionId: string;
         jobs: {
             machineId: string;
             jobId: string;
