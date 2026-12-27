@@ -3,6 +3,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
+import { createDeferred } from '@/testkit/createDeferred';
+import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { inTx } from '@/storage/inTx';
 import { anonymizeAccountDailyCostsInTx, materializeDailyAccountCosts, measuredVoice, refreshPriorDayVoiceCosts, seedOperatorCostRateV1 } from './operatorCosts';
@@ -312,6 +314,90 @@ describe('operator cost sources on SQLite', () => {
         } finally {
             await db.simpleCache.deleteMany({ where: { key: { in: markerKeys } } });
             await db.accountDailyCostRollup.deleteMany({ where: { dayKey: measuredDay } });
+        }
+    });
+
+    it.each(['Artifact', 'Vault'] as const)('keeps %s attribution anonymous when erasure finishes during a cost pass', async source => {
+        const erased = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const retained = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const measuredDay = source === 'Artifact' ? '2026-02-21' : '2026-02-22';
+        const markerKeys = (source === 'Vault' ? [erased.id, retained.id] : [retained.id])
+            .map(id => `backup-vault.b2-attached.v1:${id}`);
+        const artifact = await db.artifact.create({ data: {
+            id: randomUUID(), accountId: erased.id, header: new Uint8Array(8), body: new Uint8Array(16),
+            headerVersion: 1, bodyVersion: 1, dataEncryptionKey: new Uint8Array(),
+        } });
+        await db.voiceConversation.create({ data: {
+            accountId: erased.id, providerId: 'fixture', providerConversationId: randomUUID(), durationSeconds: 60,
+            createdAt: new Date(`${measuredDay}T12:00:00Z`), providerUsage: {
+                inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 0,
+                sttAudioBytes: 0, ttsCharacters: 0, llmUsageIncomplete: false,
+            },
+        } });
+        await db.simpleCache.createMany({ data: markerKeys.map(key => ({ key, value: '1' })) });
+        const env = { ...cloudEnv, HAPPIER_BACKUP_VAULT__B2: JSON.stringify({
+            v: 1, endpoint: 'https://api.backblazeb2.com', region: 'us-west-004', bucket: 'fixture',
+            bucketId: 'fixture-bucket', applicationKeyId: 'fixture-key-id', applicationKey: 'fixture-key',
+        }) };
+        const listingStarted = createDeferred<void>();
+        const releaseListing = createDeferred<void>();
+        let pause = false;
+        const fetchImpl: typeof fetch = async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname.endsWith('/b2_authorize_account')) return Response.json({
+                accountId: 'fixture-account', authorizationToken: 'fixture-token',
+                apiInfo: { storageApi: { apiUrl: 'https://api001.backblazeb2.com' } },
+            });
+            if (!url.pathname.endsWith('/b2_list_file_versions')) throw new Error(`Unexpected B2 operation: ${url.pathname}`);
+            const { prefix } = JSON.parse(String(init?.body)) as { prefix: string };
+            if (pause && prefix.startsWith(`accounts/${retained.id}/`)) {
+                listingStarted.resolve();
+                await releaseListing.promise;
+            }
+            return Response.json({
+                files: [{ fileName: `${prefix}one`, fileId: 'fixture-file', action: 'upload', contentLength: 2 ** 30 }],
+                nextFileName: null, nextFileId: null,
+            });
+        };
+        try {
+            await materializeDailyAccountCosts(env, measuredDay, fetchImpl);
+            const booked = await db.accountDailyCostRollup.findUniqueOrThrow({
+                where: { accountId_dayKey: { accountId: erased.id, dayKey: measuredDay } },
+                select: { voiceCents: true, storageCents: true, totalCents: true, artifactBytes: true, vaultBytes: true },
+            });
+            expect(booked).toEqual({ voiceCents: 200, storageCents: source === 'Vault' ? 3 : 0,
+                totalCents: source === 'Vault' ? 203 : 200, artifactBytes: 24n,
+                vaultBytes: source === 'Vault' ? BigInt(2 ** 30) : 0n });
+            await db.artifact.update({ where: { id: artifact.id }, data: { body: new Uint8Array(17) } });
+            pause = true;
+            const sweep = materializeDailyAccountCosts(env, measuredDay, fetchImpl);
+            try {
+                await Promise.race([listingStarted.promise, sweep.then(() => {
+                    throw new Error('The cost pass completed before listing the retained Vault');
+                })]);
+                await expect(deleteAccountForErasure({ accountId: erased.id })).resolves.toMatchObject({ status: 'deleted' });
+            } finally {
+                releaseListing.resolve();
+                await sweep;
+            }
+            expect(await db.account.findUnique({ where: { id: erased.id } })).toBeNull();
+            expect(await db.artifact.findUnique({ where: { id: artifact.id } })).toBeNull();
+            expect(await db.voiceConversation.count({ where: { accountId: erased.id } })).toBe(0);
+            const nextDay = new Date(Date.parse(measuredDay) + 86_400_000).toISOString().slice(0, 10);
+            for (let pass = 0; pass < 2; pass++) {
+                expect(await db.accountDailyCostRollup.findMany({
+                    where: { dayKey: measuredDay, OR: [{ accountId: erased.id }, { accountId: { startsWith: 'erased:' } }] },
+                    select: { accountId: true, voiceCents: true, storageCents: true, totalCents: true, artifactBytes: true, vaultBytes: true },
+                })).toEqual([{ accountId: expect.stringMatching(/^erased:/), ...booked }]);
+                const overview = await readOperatorEconomicsOverview(measuredDay, nextDay);
+                expect(overview.costs).toMatchObject({ voiceCents: booked.voiceCents, storageCents: booked.storageCents + 3,
+                    totalCents: booked.totalCents + 3 });
+                if (pass === 0) await materializeDailyAccountCosts(env, measuredDay, fetchImpl);
+            }
+        } finally {
+            await db.simpleCache.deleteMany({ where: { key: { in: markerKeys } } });
+            await db.accountDailyCostRollup.deleteMany({ where: { dayKey: measuredDay } });
+            await db.account.deleteMany({ where: { id: { in: [erased.id, retained.id] } } });
         }
     });
 

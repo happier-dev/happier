@@ -252,7 +252,7 @@ describe("W74-SERVER-P13 Single-Query inReadSnapshot, N+1 Batching & Portable Bi
         expect(captured.summary!.sqlCount).toBe(3);
     });
 
-    it("2A: materializeDailyAccountCosts eliminates single-query inReadSnapshot TXs and batches clear/create/update rollups", async () => {
+    it("2A: materializeDailyAccountCosts batches rollup writes with one Account admission transaction", async () => {
         const dayKey = "2026-12-08";
         const staleAccounts = await Promise.all(
             Array.from({ length: 6 }, () => db.account.create({ data: { publicKey: randomUUID() } })),
@@ -329,7 +329,8 @@ describe("W74-SERVER-P13 Single-Query inReadSnapshot, N+1 Batching & Portable Bi
         );
 
         expect(captured.result).toBe(staleAccounts.length + existingActiveAccounts.length + freshActiveAccounts.length);
-        expect(captured.summary!.txCount).toBe(0);
+        // Keep Account admission and the changed rollups in one transaction for this batch.
+        expect(captured.summary!.txCount).toBe(1);
         expect(countTableVerb(captured.summary!, "UPDATE", "AccountDailyCostRollup")).toBeLessThanOrEqual(2);
         expect(countTableVerb(captured.summary!, "INSERT", "AccountDailyCostRollup")).toBeLessThanOrEqual(1);
 
