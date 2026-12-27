@@ -18,7 +18,9 @@ import type { DaemonNpmRegistryProfileMutationRequestV1 } from '@happier-dev/pro
 type RegistryCredential = Readonly<{ kind: 'bearer_token'; secret: string }>;
 /** Incumbent mounted target and private token delivery, never serialized into an Action or approval. */
 export type UiNpmRegistryProfileDelivery = Readonly<{
-    resolveExecutionTarget: (target: MachineAdministrationTargetV1) => FreshMachineAdministrationExecutionTargetV1 | null;
+    resolveExecutionTarget: (
+        target: MachineAdministrationTargetV1, operation: 'list' | 'mutation',
+    ) => FreshMachineAdministrationExecutionTargetV1 | null;
     isCurrent: (mutationId: string) => boolean;
     acquireCredential: (mutationId: string) => Promise<RegistryCredential | null>;
 }>;
@@ -31,8 +33,9 @@ export function createUiNpmRegistryProfileAction(
     return async ({ actionId, input, context }) => {
         const parsed = inputs[actionId].parse(input);
         const fail = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
+        const list = actionId === 'plugins.npm_registry_profiles.list';
         const resolve = () => delivery
-            ? delivery.resolveExecutionTarget(parsed.target)
+            ? delivery.resolveExecutionTarget(parsed.target, list ? 'list' : 'mutation')
             : resolveFreshMachineAdministrationExecutionTarget(parsed.target, { accountScope: account.accountLifetime.scope });
         const selected = resolve();
         const assertCurrent = () => {
@@ -42,17 +45,21 @@ export function createUiNpmRegistryProfileAction(
             if (parsed.target.serverIdentityId !== account.serverIdentityId || !selected || !current
                 || !machineAdministrationTargetsEqual(selected.target, parsed.target)
                 || !areServerProfileIdentifiersEquivalent(selected.serverId, account.serverId)
-                || !sameMachineAdministrationExecutionTarget(selected, current)
-                || delivery && (!('mutationId' in parsed) || typeof parsed.mutationId !== 'string' || !delivery.isCurrent(parsed.mutationId)))
+                // List snapshots are scoped to a portable Machine, including across reconnects.
+                || (list
+                    ? !machineAdministrationTargetsEqual(selected.target, current.target) || selected.serverId !== current.serverId
+                    : !sameMachineAdministrationExecutionTarget(selected, current))
+                || (!list && delivery && (!('mutationId' in parsed) || typeof parsed.mutationId !== 'string'
+                    || !delivery.isCurrent(parsed.mutationId))))
                 throw new Error('npm_registry_target_not_current');
         };
         try { assertCurrent(); } catch { return fail('npm_registry_target_not_current'); }
         if (!selected) return fail('npm_registry_target_not_current');
         const options = { serverId: selected.serverId, accountId: account.accountId, signal: context.signal,
             assertCurrent, onIssued: context.onTransportIssued };
-        if (actionId === 'plugins.npm_registry_profiles.list') {
+        if (list) {
             const result = await machineNpmRegistryProfilesGet(selected.machine.id, options);
-            assertCurrent();
+            try { assertCurrent(); } catch { return fail('npm_registry_target_not_current'); }
             return outputs[actionId].parse(result);
         }
         const mutation = inputs[actionId].parse(input);

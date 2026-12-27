@@ -262,6 +262,15 @@ describe('NpmRegistryProfilesSection', () => {
         mocks.show.mockReset().mockReturnValue('npm-registry-profile-editor');
     });
 
+    it('issues no registry read when the List Action is turned off', async () => {
+        await homes.setActionPolicy(homeA, 'plugins.npm_registry_profiles.list', 'ui', 'off');
+        const screen = await renderScreen(<TestSection daemonOperationsAvailable />);
+        await waitForHomeGovernance(() => {
+            expect(mocks.get).not.toHaveBeenCalled();
+            expect(screen.findByTestId('settings.plugins.registries.loadError')).not.toBeNull();
+        });
+    });
+
     it('loads secret-free profiles and exposes a sign-in action', async () => {
         const { Item } = await import('@/components/ui/lists/Item');
         const screen = await renderScreen(<TestSection daemonOperationsAvailable />);
