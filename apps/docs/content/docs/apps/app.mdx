@@ -225,6 +225,8 @@ A supported Git main checkout appears as **Keep**. Review shows what removal aff
 
 Group and range selection collect only **Safe** items. Select **Caution** or **Keep** items individually. For **Keep**, Happier asks you to confirm what would be lost, including when you select it from a whole-disk scan. The desktop app remembers the view for each machine. Reopening a scanned folder uses the saved scan. Start a new scan to refresh its measurements.
 
+Collecting an item from a whole-disk scan reuses the saved sizes. If the scan only knows the item's allocated size, open **Review** to see how much space removing it would free.
+
 Opening **Free up space** from a low-disk alert preselects verified **Safe** items for that disk. You can deselect any of them. **Undo** restores a trashed worktree's Git registration along with its files. **Put back** waits while the protection policy is unavailable. Happier leaves protected folders out of suggestions and automatic cleanup. Custom durations must fit the setting's precision without rounding.
 
 ### Guard

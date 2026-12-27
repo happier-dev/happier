@@ -252,7 +252,7 @@ export function createStorageOperations(input: Readonly<{
             assertStorageItemVisible(exact, actor);
             return { item: { ...exact, itemId: ref.itemId, canonicalItemId: exact.itemId },
                 fingerprint: exact.fingerprint, fingerprintRequired: exact.fingerprintRequired, ownFingerprint: exact.ownFingerprint,
-                retirementChildren: retirementChildren(exact, discovered, actor) };
+                retirementChildren: retirementChildren(exact, discovered, actor), indexedSize: indexed.node.size };
         }
         const children = retirementChildren({ path: physical }, discovered, actor);
         const enclosing = discovered.filter(item => contains(item.path, physical)).sort((left, right) => right.path.length - left.path.length);
@@ -270,7 +270,8 @@ export function createStorageOperations(input: Readonly<{
             verdict: recognized?.verdict ?? 'caution', reason: recognized?.reason ?? { code: 'not_rebuildable' },
             evidence: ['trusted_disk_index', ...(recognized?.evidence ?? [])], collectable: true,
             ...(worktree && worktree.verdict !== 'safe' ? { verdict: worktree.verdict, reason: worktree.reason, loses: worktree.loses } : {}) };
-        return { item: { ...item, ownVerdict: item, ...foldStorageDescendantVerdicts(item, children) }, retirementChildren: children };
+        return { item: { ...item, ownVerdict: item, ...foldStorageDescendantVerdicts(item, children) },
+            retirementChildren: children, indexedSize: indexed.node.size };
     }
     async function reviewDeps(actor: StorageOperationActor, readSnapshot?: Awaited<ReturnType<typeof protectionSnapshot>>): Promise<PileReviewDeps> {
         const store = await getTrash();
@@ -319,12 +320,13 @@ export function createStorageOperations(input: Readonly<{
             const supplemental = await catalog.discoverPage(uncatalogedAgentPaths, snapshot.use);
             snapshot.discovered = [...snapshot.discovered, ...supplemental.filter(item => item.categoryId === 'agentSessions')];
         }
-        const visible: PileItemRefV1[] = [];
-        const bindings: StorageCleanupItem[] = [];
+        const bindings: (NonNullable<Awaited<ReturnType<typeof resolveRef>>> & { ref: PileItemRefV1 })[] = [];
         for (const ref of state.items) {
             try {
                 const resolved = await resolveRef(ref, actor, snapshot);
-                if (resolved && isStorageItemVisible(resolved.item, actor)) { visible.push({ ...ref, title: resolved.item.title }); bindings.push(resolved.item); }
+                if (resolved && isStorageItemVisible(resolved.item, actor)) {
+                    bindings.push({ ...resolved, ref: { ...ref, title: resolved.item.title } });
+                }
             }
             catch (error) {
                 if (!(error !== null && typeof error === 'object' && 'code' in error && error.code === 'unauthorized')) throw error;
@@ -334,16 +336,19 @@ export function createStorageOperations(input: Readonly<{
         await assertActor(actor);
         if (droppedUnauthorized && startingSessionIds
             && [...startingSessionIds].some(sessionId => !actor.sessionIds?.has(sessionId))
-            || bindings.some(item => !isStorageItemVisible(item, actor))) {
+            || bindings.some(({ item }) => !isStorageItemVisible(item, actor))) {
             throw Object.assign(new Error('Storage item is not owned by this Account'), { code: 'unauthorized' });
         }
         // Preview only: per-root exclusivity is conservative for links across selected
         // roots. Review/apply still measure the exact selected union on demand.
         const byId = new Map(sized.map(item => [item.itemId, item]));
-        const measured = minimalPileUnion(visible, ref => ref.path).flatMap(ref => {
-            const item = byId.get(ref.itemId);
-            return item && canonicalAbsolutePathsEqual(item.path, ref.path) && isStorageItemVisible(item, actor) ? [item] : [];
+        const measured = minimalPileUnion(bindings, ({ item }) => item.path).flatMap(({ item, indexedSize }) => {
+            const cached = byId.get(item.canonicalItemId ?? item.itemId);
+            const size = cached && canonicalAbsolutePathsEqual(cached.path, item.path) && isStorageItemVisible(cached, actor)
+                ? cached.size : indexedSize;
+            return size ? [{ path: item.path, size }] : [];
         });
+        const visible = bindings.map(({ ref }) => ref);
         const result: MachineStoragePileResultV1 = { revision: input.revision(), items: visible,
             summary: { count: visible.length, freesBytes: measured.reduce((sum, item) => sum + item.size.freesBytes, 0),
                 // Missing refs have no current Session scope proof; their paths stay custodian-only.

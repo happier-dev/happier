@@ -1664,8 +1664,17 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect((await service.pileGet({ actor })).items).toEqual([]);
             await expect(service.pileSet({ machineId: 'machine', add: [{ ...ref, itemId: 'unknown-index-id' }] }, { actor }))
                 .rejects.toMatchObject({ code: 'storage_item_not_collectable' });
+            const diskMeasurements = () => vi.mocked(childProcess.spawn).mock.calls.filter(([, args]) => args?.[0] === 'disk-measure').length;
+            const measurementsBeforeCollection = diskMeasurements();
             const collected = await service.pileSet({ machineId: 'machine', add: [ref] }, { actor });
             expect(MachineStoragePileResultV1Schema.parse(collected)).toEqual(collected);
+            expect.soft(collected.summary.freesBytes).toBe(scannedFile.size.freesBytes);
+            expect.soft((await service.pileGet({ actor })).summary.freesBytes).toBe(scannedFile.size.freesBytes);
+            expect(scannedFile.size.allocatedBytes).toBeGreaterThan(0);
+            const diskSummary = await service.summary({ actor });
+            expect.soft(diskSummary.volumes.find(volume => volume.volume.volumeId === 'scan-volume'))
+                .toMatchObject({ pileBytes: scannedFile.size.allocatedBytes, pileFreesBytes: scannedFile.size.freesBytes });
+            expect(diskMeasurements()).toBe(measurementsBeforeCollection);
             await expect(service.pileSet({ machineId: 'machine', add: [ref] },
                 { actor: { ...actor, accountId: 'recipient', sessionIds: new Set<string>() } })).rejects.toMatchObject({ code: 'unauthorized' });
             const review = await service.itemsCheck(collected.items.map(({ itemId, path }) => ({ itemId, path })), { actor });
@@ -1682,7 +1691,16 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect(MachineStorageCategoryListResultV1Schema.parse(trash)).toEqual(trash);
             expect(trash.trashEntries).toContainEqual(expect.objectContaining({ batchId: moved.batchId, originalPath: ref.path }));
             const otherItem = (await service.categoryList('caches')).items.find(item => item.path === otherCache)!;
-            const otherCollected = await service.pileSet({ machineId: 'machine', add: [{ ...ref, itemId: otherItem.itemId, path: otherCache }] }, { actor });
+            const cacheScan = await service.scanStart({ machineId: 'machine', target: { folderPath: otherCache } }, { actor });
+            await waitForStorageScan(service, cacheScan.scanId, actor);
+            const indexedCache = (await service.scanGet({ machineId: 'machine', scanId: cacheScan.scanId }, { actor })).root!;
+            const measurementsBeforeCacheCollection = diskMeasurements();
+            const otherCollected = await service.pileSet({ machineId: 'machine', add: [{ itemId: indexedCache.nodeId, path: otherCache }] }, { actor });
+            expect(otherItem.size.freesBytes).toBeGreaterThan(0);
+            expect.soft(otherCollected.summary.freesBytes).toBe(otherItem.size.freesBytes);
+            expect.soft((await service.summary({ actor })).volumes.find(volume => volume.volume.volumeId === 'other-volume'))
+                .toMatchObject({ pileBytes: otherItem.size.allocatedBytes, pileFreesBytes: otherItem.size.freesBytes });
+            expect(diskMeasurements()).toBe(measurementsBeforeCacheCollection);
             const otherReview = await service.itemsCheck(otherCollected.items, { actor });
             const otherMoved = await service.trashMove({ machineId: 'machine', items: otherReview.items.map(item => ({ ref: item.ref,
                 expect: item.expect, claimedVerdict: item.verdict })) }, { actor });
