@@ -141,7 +141,7 @@ async function loadHarness() {
 
 type Harness = Awaited<ReturnType<typeof loadHarness>>;
 
-it('reads frozen Action choices by their saved names through the editor options owner', async () => {
+it.each(['main', 'end'])('reads frozen Action choices by their saved names through the editor options owner (%s)', async (section) => {
     const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
     const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
     const { WorkflowRunSteps } = await import('../run/WorkflowRunSteps');
@@ -149,10 +149,11 @@ it('reads frozen Action choices by their saved names through the editor options 
     const definitionId = '00000000-0000-4000-8000-000000000061';
     await createWorkflowDefinition({ definitionId, definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review release', references: [], attachments: [] } }] }),
         metadata: { title: 'Release rehearsal' }, context: { serverId: MACHINE_COMPOSER_SCOPE.serverId } });
-    const definition = createWorkflowDefinitionFixture({ blocks: Array.from({ length: 8 }, (_, index) => ({
+    const actions = Array.from({ length: section === 'main' ? 8 : 1 }, (_, index) => ({
         kind: 'action' as const, id: `saved-${index}`, actionId: 'workflow.definition.get',
         input: { definitionId: { kind: 'literal' as const, value: definitionId } },
-    })) });
+    }));
+    const definition = createWorkflowDefinitionFixture(section === 'main' ? { blocks: actions } : { alwaysAtEnd: actions });
     const requestsBeforeOpen = home.requests.length;
     const screen = await renderScreen(<WorkflowRunSteps runId="saved-names" machineId="machine-1" serverId={MACHINE_COMPOSER_SCOPE.serverId}
         definition={definition} invocations={[]} structure={new Map()} selectedInvocationId={null}

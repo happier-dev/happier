@@ -17,6 +17,7 @@ import type {
   WorkflowMaterializedLeafV1,
 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import {
+  workflowDefinitionInvocationBlocksV1,
   workflowInputToFieldHint,
   type WorkflowInputDefinition,
 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -1081,7 +1082,7 @@ export function WorkflowRunComposer(
                   {targetReview.map((leaf) => {
                     const block =
                       leaf.sourceKey === '$root' && props.definition
-                        ? walkWorkflowBlocks(props.definition.blocks).find(
+                        ? walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(props.definition)).find(
                             (candidate) => candidate.id === leaf.blockId,
                           )
                         : null;

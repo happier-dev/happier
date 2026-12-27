@@ -4,6 +4,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { ActionIdSchema, getActionSpec } from '@happier-dev/protocol/actions';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { Item } from '@/components/ui/lists/Item';
 import { t } from '@/text';
@@ -51,6 +53,29 @@ it.each([
     await screen.pressByTestIdAsync('workflow-run-inputs-targets-chip');
     if (backgroundCount > 0) expect(screen.getTextContent()).toContain(t('workflows.page.sections.aBackgroundRun'));
     expect(screen.getTextContent()).toContain(t('workflows.page.sections.aSession'));
+});
+
+it.each([false, true])('names the end Action in the Targets review (repeat=%s)', async (repeat) => {
+    const definition = createWorkflowDefinitionFixture({
+        defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+        alwaysAtEnd: [{
+            kind: 'action', id: 'list-computers', name: 'List release computers', actionId: 'machines.list', input: {},
+            execution: { executionTarget: { kind: 'detached_run' } },
+        }],
+    });
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
+        effects: { resolveTargetAvailability: async () => true,
+            readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-1', executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+    });
+    if (!accepted.ok) throw new Error(`fixture_materialization_failed:${accepted.error.code}`);
+    const screen = await renderScreen(<WorkflowRunComposer inputs={[]} values={{}} definition={definition}
+        onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}}
+        {...(repeat ? { materializedLeaves: accepted.snapshot.materializedLeaves } : {})} />);
+    await screen.pressByTestIdAsync('workflow-run-inputs-targets-chip');
+    expect(screen.getTextContent()).toContain('List release computers');
 });
 
 it('names every accepted execution kind in the read-only targets chip', async () => {

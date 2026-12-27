@@ -4095,7 +4095,7 @@ async function executeStepBlock(
 ): Promise<WorkflowJsonValue> {
   // The step's visible number in this frame's definition (a nested workflow numbers its own), the one
   // the editor heading and the Run map show; titles read it, never the persisted sibling slot.
-  const stepOrdinal = workflowBlockOrdinalV1(context.definition.blocks, step.id);
+  const stepOrdinal = workflowBlockOrdinalV1(workflowDefinitionInvocationBlocksV1(context.definition), step.id);
   const current = await context.deps.store.readCurrent({ runId: context.runId, blockId: step.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}) });
   const candidateKey = workflowInvocationKey({ runId: context.runId, blockId: step.id, scope, attempt: 0 });
   const existing = current;

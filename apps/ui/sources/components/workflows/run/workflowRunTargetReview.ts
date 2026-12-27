@@ -1,4 +1,4 @@
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { t } from '@/text';
@@ -22,7 +22,8 @@ export function projectWorkflowRunTargetReview(params: Readonly<{
     materializedLeaves?: readonly WorkflowMaterializedLeafV1[];
 }>): readonly WorkflowRunTargetReview[] {
     if (params.materializedLeaves !== undefined) return params.materializedLeaves;
-    return walkWorkflowBlocks(params.definition?.blocks ?? []).flatMap(block => {
+    if (!params.definition) return [];
+    return walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(params.definition)).flatMap(block => {
         switch (block.kind) {
             case 'step':
             case 'action':

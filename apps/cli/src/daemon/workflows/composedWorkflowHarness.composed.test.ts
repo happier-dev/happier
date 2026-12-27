@@ -2867,13 +2867,14 @@ describe('composed Workflow front door and claimed execution', () => {
     { label: 'R36b incompatible retained effort', freshThird: false, catalog: false, appliedMode: null, succeeds: false, nativeMetadata: true, effort: 'low' as const, retainedEffort: 'high' },
     { label: 'R36b mis-wired retained reader', freshThird: false, catalog: false, appliedMode: null, succeeds: false, nativeMetadata: true, effort: 'low' as const, miswireReader: true },
     { label: 'native fresh third', freshThird: true, catalog: false, appliedMode: null, succeeds: true },
+    { label: 'fresh Session at the end', freshThird: true, thirdAtEnd: true, catalog: false, appliedMode: null, succeeds: true },
     { label: 'concrete default applied', freshThird: false, catalog: true, appliedMode: 'default', succeeds: true },
     { label: 'concrete default not applied', freshThird: false, catalog: true, appliedMode: null, succeeds: false },
     { label: 'different concrete mode applied', freshThird: false, catalog: true, appliedMode: 'plan', succeeds: false },
     { label: 'no mode chosen, Agent reports its own', freshThird: false, catalog: true, appliedMode: 'plan', succeeds: true, chosenMode: null },
     { label: 'second step chooses another mode', freshThird: false, catalog: true, appliedMode: 'default', succeeds: false, chosenMode: null, secondMode: 'plan' },
     { label: 'only the first step chose a mode', freshThird: false, catalog: true, appliedMode: 'plan', succeeds: false, chosenMode: null, firstMode: 'plan' },
-  ])('continues three Agent steps only with a compatible default mode ($label)', async ({ freshThird, catalog, appliedMode, succeeds, nativeMetadata, effort, retainedEffort, miswireReader, chosenMode = 'default', firstMode, secondMode }) => {
+  ])('continues three Agent steps only with a compatible default mode ($label)', async ({ freshThird, thirdAtEnd, catalog, appliedMode, succeeds, nativeMetadata, effort, retainedEffort, miswireReader, chosenMode = 'default', firstMode, secondMode }) => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
     const runId = '15151515-1515-4515-8515-151515151515';
     const directory = await projectDirectory();
@@ -2894,6 +2895,9 @@ describe('composed Workflow front door and claimed execution', () => {
           : nativeMetadata ? { execution: { connectedServices,
             ...(effort ? { agentTarget, sessionConfigOptionOverrides: { v: 1 as const, updatedAt: 0, overrides: { reasoning_effort: { value: effort, updatedAt: 0 } } } } : {}) } } : {}) })],
     };
+    const runDefinition = thirdAtEnd
+      ? { ...definition, blocks: definition.blocks.slice(0, -1), alwaysAtEnd: definition.blocks.slice(-1) }
+      : definition;
     // R31's saved-source.json pins the authored Haiku/profile choices above.
     // R37b's private child was deleted before diagnosis. Exercise the actual
     // native metadata producer below rather than reconstructing its controls.
@@ -2960,7 +2964,7 @@ describe('composed Workflow front door and claimed execution', () => {
       return { ok: true, sessionId: request.sessionId, localId: request.localId,
         result: { kind: 'final_text', text: `QA_FIN28_${request.localId.toUpperCase()}` } };
     });
-    const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory });
+    const acceptedEnvelope = await sealDirectAccepted({ runId, definition: runDefinition, directory });
     const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
     const result = await workflowDaemonProcess({ storage: kit, sessionInput, directory, readActualConversation: !miswireReader })({
       runId, attempt: 0, expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope,
