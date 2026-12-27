@@ -82,6 +82,8 @@ function directShareWhere(input: AccessWhereInput, activeAccountResolved: boolea
         ...grantCapabilityWhere(input.capability) } satisfies Prisma.SessionGrantWhereInput;
 }
 
+export type SessionRecipientRelationshipBranches = Readonly<Partial<Record<'direct' | 'team' | 'group', Prisma.SessionWhereInput>>>;
+
 /**
  * `directShareSessionIds` is the same direct-share arm already read through its
  * viewer-keyed index in the consuming snapshot. An ordered page cannot use any
@@ -89,27 +91,25 @@ function directShareWhere(input: AccessWhereInput, activeAccountResolved: boolea
  * Account's Sessions; exact ids let PostgreSQL combine the owner index with the
  * primary key. Row-bounded callers keep the EXISTS form.
  */
-function composeAccessWhereBranches(input: AccessWhereInput, collective: Prisma.SessionWhereInput[] = [], activeAccountResolved = false,
+function composeAccessWhereBranches(input: AccessWhereInput, collective: SessionRecipientRelationshipBranches = {}, activeAccountResolved = false,
     directShareSessionIds?: readonly string[]) {
     const rule = SESSION_CAPABILITY_RULES[input.capability];
     const owner = { accountId: input.accountId,
         ...(activeAccountResolved ? {} : { account: { status: "active" as const } }) } satisfies Prisma.SessionWhereInput;
-    if (rule.level === "owner") return { owner, recipient: undefined };
-    const recipientBranches = [...collective];
-    if (directShareSessionIds === undefined) {
-        recipientBranches.unshift({ grants: { some: directShareWhere(input, activeAccountResolved) } });
-    } else if (directShareSessionIds.length > 0) {
-        recipientBranches.unshift({ id: { in: [...new Set(directShareSessionIds)] } });
-    }
+    if (rule.level === "owner") return { owner, recipient: undefined, recipientRelationships: undefined };
+    const direct = directShareSessionIds === undefined
+        ? { grants: { some: directShareWhere(input, activeAccountResolved) } }
+        : directShareSessionIds.length > 0 ? { id: { in: [...new Set(directShareSessionIds)] } } : undefined;
+    const recipientRelationships: SessionRecipientRelationshipBranches = { ...(direct ? { direct } : {}), ...collective };
+    const recipientBranches = Object.values(recipientRelationships).filter(branch => branch !== undefined);
     const recipient: Prisma.SessionWhereInput | undefined = recipientBranches.length
         ? { accountId: { not: input.accountId }, AND: [createSessionTranscriptShareableWhere(), { OR: recipientBranches }] }
         : undefined;
-    return { owner, recipient };
+    return { owner, recipient, recipientRelationships };
 }
 
-function composeAccessWhere(input: AccessWhereInput, collective: Prisma.SessionWhereInput[] = [], activeAccountResolved = false,
-    directShareSessionIds?: readonly string[]): Prisma.SessionWhereInput {
-    const { owner, recipient } = composeAccessWhereBranches(input, collective, activeAccountResolved, directShareSessionIds);
+function composeAccessWhere(input: AccessWhereInput): Prisma.SessionWhereInput {
+    const { owner, recipient } = composeAccessWhereBranches(input);
     return recipient ? { OR: [owner, recipient] } : owner;
 }
 
@@ -134,7 +134,7 @@ export async function resolveLegacySessionPageAccessQueryInTx(tx: Tx, input: Acc
         const where = { id: { in: [] } };
         return { where, queryBranches: [where] };
     }
-    const { owner, recipient } = composeAccessWhereBranches(input, [], true, directShareSessionIdsFor(input.capability, shares));
+    const { owner, recipient } = composeAccessWhereBranches(input, {}, true, directShareSessionIdsFor(input.capability, shares));
     const queryBranches = recipient ? [owner, recipient] : [owner];
     return { where: recipient ? { OR: queryBranches } : owner, queryBranches };
 }
@@ -168,6 +168,7 @@ export async function resolveEffectiveSessionAccessWhere(
     /** The admitted owner arm, including an exact Session for a runtime principal. */
     ownedScope?: OwnedSessionScope;
     recipientWhere?: Prisma.SessionWhereInput;
+    recipientRelationships?: SessionRecipientRelationshipBranches;
     qualifiedTeamIds: ReadonlySet<string>;
     collectiveAccessSnapshot: SessionCollectiveAccessSnapshot;
 }>> {
@@ -218,7 +219,7 @@ export async function resolveEffectiveSessionAccessWhere(
         {},
     );
     const directShares = collectiveAccessSnapshot.directShares;
-    const { owner, recipient } = composeAccessWhereBranches(input, collective, true,
+    const { owner, recipient, recipientRelationships } = composeAccessWhereBranches(input, collective, true,
         directShares && directShareSessionIdsFor(input.capability, directShares));
     const queryBranches = recipient ? [owner, recipient] : [owner];
     return {
@@ -229,6 +230,7 @@ export async function resolveEffectiveSessionAccessWhere(
             accountId: owner.accountId,
         } satisfies Record<Exclude<keyof typeof owner, "accountId" | "account">, never>,
         recipientWhere: recipient,
+        recipientRelationships,
         qualifiedTeamIds: collectiveAccessSnapshot.qualifiedTeamIds,
         collectiveAccessSnapshot,
     };
@@ -354,8 +356,8 @@ async function buildCollectiveAccessBranches(
     input: EffectiveAccessWhereInput | Omit<EffectiveAccessWhereInput, "authentication">,
     scope: CollectiveScope = {},
     options: Readonly<{ includeCredentialRestrictedTeamEntitlements?: boolean }> = {},
-): Promise<Prisma.SessionWhereInput[]> {
-    if (SESSION_CAPABILITY_RULES[input.capability].level === "owner" || !isSessionCollaborationEnabled()) return [];
+): Promise<SessionRecipientRelationshipBranches> {
+    if (SESSION_CAPABILITY_RULES[input.capability].level === "owner" || !isSessionCollaborationEnabled()) return {};
     const snapshot = "collectiveAccessSnapshot" in input ? input.collectiveAccessSnapshot : undefined;
     if (snapshot && snapshot.accountId !== input.accountId) {
         throw new Error("Session collective access snapshot belongs to another Account");
@@ -436,14 +438,14 @@ async function buildCollectiveAccessBranches(
             teamMembership: { ...currentMembership, id: { in: [...bucket.membershipIds] } },
         } } },
     }));
-    return [
+    return {
         ...(teamGrantAlternatives.length > 0
-            ? [{ grants: { some: { principalKind: 'team', OR: teamGrantAlternatives } } }]
-            : []),
+            ? { team: { grants: { some: { principalKind: 'team', OR: teamGrantAlternatives } } } }
+            : {}),
         ...(groupGrantAlternatives.length > 0
-            ? [{ grants: { some: { principalKind: 'group', OR: groupGrantAlternatives } } }]
-            : []),
-    ];
+            ? { group: { grants: { some: { principalKind: 'group', OR: groupGrantAlternatives } } } }
+            : {}),
+    };
 }
 
 /** Complete viewer-relative audience predicate; never derived from bounded row display. */
@@ -471,7 +473,7 @@ export async function createApplicableAudienceWhere(input: {
         topology: Prisma.SessionWhereInput = {},
     ): Promise<Prisma.SessionWhereInput> => {
         if (!isSessionCollaborationEnabled()) return { id: { in: [] } };
-        const collective = await buildCollectiveAccessBranches(accessInput, scope);
+        const collective = Object.values(await buildCollectiveAccessBranches(accessInput, scope));
         return { OR: [
             { AND: [manage, topology] },
             ...(collective.length > 0 ? [{ AND: [createSessionTranscriptShareableWhere(), { OR: collective }] }] : []),
@@ -563,10 +565,10 @@ export async function buildMembershipHistorySessionAccessWhereInTx(tx: Tx, input
         scope = { teamId: subject.teamId, groupId: subject.groupId, membershipId: resolved.groupMembership.teamMembershipId };
     }
     const actor = { tx, accountId: input.actorAccountId, mode: "effective_access_v1", authentication: input.authentication } as const;
-    const collective = await buildCollectiveAccessBranches({
+    const collective = Object.values(await buildCollectiveAccessBranches({
         tx, accountId: recipientAccountId, capability: "readTranscript", mode: "effective_access_v1",
         authentication: input.authentication,
-    }, scope, { includeCredentialRestrictedTeamEntitlements: true });
+    }, scope, { includeCredentialRestrictedTeamEntitlements: true }));
     return { ok: true, recipientAccountId, where: { AND: [
         await buildSessionAccessWhere({ ...actor, capability: "readTranscript" }),
         await buildSessionAccessWhere({ ...actor, capability: "manageAccess" }),

@@ -218,6 +218,59 @@ it.each(['credentials', 'account'] as const)('admits a row-only rule candidate o
     expect(hook.getCurrent().membership.followRulesByServerId?.[serverId]?.status).not.toBe('ready');
 });
 
+it('keeps the wider candidate query idle while all Follow choices are Off', async () => {
+    const serverId = await homes.addHome({ name: 'Follow preferences', serverUrl, accountId: 'alice', currentAccount: true });
+    const features = createRootLayoutFeaturesResponse();
+    expect(tryWriteServerEnabledBitInPlace(features, 'sessions.filteredListing', true)).toBe(true);
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    const foreign = createSessionFixture({ id: 'default-only', serverId, ownerAccountId: 'bob', encryptionMode: 'plain',
+        access: createSessionAccessFixture('view'), viewer: createSessionViewerFixture() });
+    const row = { ...createPlainSessionByIdResponseFixture(foreign).session, ownerAccountId: 'bob', viewer: foreign.viewer };
+    const wider = (input: unknown) => SessionListQueryV1Schema.safeParse(input).data?.scope === 'all_accessible';
+    homes.answer(serverId, '/v2/sessions/query', { select: input => ({ body: createSessionListSourceFixture({
+        sessions: wider(input) ? [row] : [], hasNext: false, nextCursor: null, attentionHasNext: false, attentionNextCursor: null,
+    }) }) });
+    const off = { assigned: false, direct: false, team: false, group: false };
+    homes.answer(serverId, '/v2/account/session-follow-preferences', { body: off });
+    homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [] } });
+    homes.answer(serverId, mutePath, { body: { scopes: [] } });
+    restored = await restoreServerAccountForTest({ serverUrl, accountId: 'alice',
+        credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) },
+        configureSocket: configureConnectedServerSocketBoundary,
+        request: createSessionReadBatchFetchBoundary(homes.request) });
+    await vi.waitFor(() => expect(getStorage().getState().isDataReady).toBe(true));
+    const { useActivityAttentionSummarySource } = await import('./useActivityAttentionSource');
+    const { collectActivitySourceSessionAddresses } = await import('./activitySourceSessionAddresses');
+    const hook = await renderHook(() => ({ membership: useActivityPersonalSessionMembership(), source: useActivityAttentionSummarySource() }), {
+        wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled receiverBackgroundReady>{children}</ActivityPersonalSessionMembershipProvider>,
+    });
+    const addresses = () => collectActivitySourceSessionAddresses(hook.getCurrent().source, false);
+    const reads = () => homes.requests.filter(request => request.path === '/v2/sessions/query' && wider(request.input));
+    await vi.waitFor(() => expect(hook.getCurrent().membership.followRulesByServerId?.[serverId]).toMatchObject({
+        status: 'ready', defaultPreferences: off, rules: [],
+    }));
+    await flushHookEffects();
+    expect(reads()).toHaveLength(0);
+    expect(addresses()).not.toContainEqual({ serverId, sessionId: foreign.id });
+
+    const assignedOnly = { ...off, assigned: true };
+    homes.answer(serverId, '/v2/account/session-follow-preferences', { body: assignedOnly });
+    await act(async () => publishHomeAccountChange(serverId, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] }));
+    await vi.waitFor(() => expect(hook.getCurrent().membership.followRulesByServerId?.[serverId]).toMatchObject({
+        status: 'ready', defaultPreferences: assignedOnly,
+    }));
+    await flushHookEffects();
+    expect(reads()).toHaveLength(0);
+
+    homes.answer(serverId, '/v2/account/session-follow-preferences', { body: { ...assignedOnly, team: true } });
+    await act(async () => publishHomeAccountChange(serverId, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] }));
+    await vi.waitFor(() => expect(addresses()).toContainEqual({ serverId, sessionId: foreign.id }));
+    expect(reads()).toHaveLength(1);
+});
+
 it.each(['follow', 'rule', 'pending'] as const)('settles a foreign original only when the incumbent Inbox represents it (%s)', async representation => {
     const represented = representation !== 'pending';
     const serverId = await homes.addHome({ name: 'Receiver', serverUrl, accountId: 'alice', currentAccount: true });

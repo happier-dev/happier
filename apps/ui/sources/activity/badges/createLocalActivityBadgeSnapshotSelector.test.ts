@@ -3,6 +3,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 
 import { createStorageStoreMock } from '@/dev/testkit/mocks/storage';
 import { createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { ABSENT_SESSION_FOLLOW_FACTS_V1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { buildActivityOverviewSummaryFromSource } from '@/activity/source/buildActivityOverviewFromSource';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization';
@@ -199,6 +200,30 @@ describe('createLocalActivityBadgeSnapshotSelector', () => {
         const after = selector(settled);
         expect(after.localBadgeState.count).toBe(0);
         expect(selector({ ...settled, lastSyncAt: 2_000 })).toBe(after);
+    });
+
+    it('counts a request held only by the Team default, without a rule made by hand', () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(1_000);
+        const session = createSessionFixture({ id: 'team-default-source', serverId: 'server1', active: true, activeAt: 950, updatedAt: 950,
+            access: createSessionAccessFixture('edit'),
+            viewer: createSessionViewerFixture({ follow: { ...ABSENT_SESSION_FOLLOW_FACTS_V1,
+                defaultRelationships: { assigned: false, direct: false, team: true, group: false } } }),
+            agentState: { controlledByUser: null, requests: { request_1: {
+                tool: 'Read', kind: 'user_action', arguments: {}, createdAt: 950,
+            } } } });
+        const state = createStorageState({ sessions: {},
+            sessionListRowsByServerId: { server1: { [session.id]: buildSessionListRenderableFromSession(session) } },
+            ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {} });
+        const selector = createLocalActivityBadgeSnapshotSelector({
+            accountSettingsByServerId: { server1: accountSettingsParse({}) }, friendRequestCount: 0,
+            hasNonNumericInboxAttention: false, localSettings: localSettingsDefaults,
+            personalSessionListMembershipByServerId: { server1: [] },
+            ruleSessionMembershipByServerId: { server1: [session.id] },
+            personalFollowRulesByServerId: { server1: { status: 'ready', accountId: 'account1', rules: [],
+                defaultPreferences: { assigned: false, direct: false, team: true, group: false } } },
+        });
+        expect(selector(state).localBadgeState.count).toBe(1);
     });
 
     it('recounts rule-only requests after held Section assignment changes without unrelated invalidation', () => {

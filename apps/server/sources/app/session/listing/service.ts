@@ -630,9 +630,10 @@ async function listFilteredSessionsForAccount(params: Readonly<{
         const ruleRows = await readAccountFollowRuleProjectionRowsInTx(tx, {
             accountId: params.userId, authentication: params.authentication,
             collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,
+            includeDefaultPreferences: query.accountFollowCandidates,
         });
         if (query.accountFollowCandidates) {
-            const candidates = await resolveAccountFollowCandidateWhereInTx(tx, params.userId, ruleRows);
+            const candidates = await resolveAccountFollowCandidateWhereInTx(tx, params.userId, ruleRows, accessResolution.recipientRelationships);
             if (candidates) scopeWhere = conjoinSessionListWhereInputs(scopeWhere, candidates);
         }
         const ruleReceiverCounts = projectAccountFollowRuleReceiverCounts(ruleRows);

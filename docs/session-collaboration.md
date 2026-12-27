@@ -965,10 +965,12 @@ Unfollow takes precedence, and loss of transcript access retires the recipient's
 A re-granted default starts again on first open. Owner tracking remains implicit.
 
 Activity on a Home advertising Account Follow candidates pages through readable
-Sessions with retained Account Changes since rule inception or possible open
-requests in the live published view. Only a Session's owning Account can match
-through its private Agent state. The device applies its private rule selectors
-to those rows. A Home that lacks the candidate query or can no longer prove its
+Sessions in enabled default relationships, or Sessions with retained Account Changes
+since authored rule inception or possible open requests in the live published view.
+Only a Session's owning Account can match through its private Agent state. The
+device applies the default and private rule policies to those rows. When the share
+defaults are Off and there are no enabled authored Account rules, Activity uses its
+personal Session list, which already includes assignments. A Home that lacks the candidate query or can no longer prove its
 retained Changes coverage serves the ordinary readable corpus for catch-up.
 In current development source, a browser tab holds this private receiver open
 while a surface presents Follow results. Native and desktop hosts also admit

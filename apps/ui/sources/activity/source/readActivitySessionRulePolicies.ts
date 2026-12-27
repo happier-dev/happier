@@ -1,7 +1,8 @@
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { matchSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
-import { normalizeSessionFollowDefaultRulesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import type { SessionFollowRulesSnapshot } from '@/sync/api/session/sessionFollowRulesApi';
+import { normalizeSessionFollowDefaultRulesV1, SESSION_AUTO_FOLLOW_TRIGGERS_V1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { buildSessionListRowFilterFacts } from '@/sync/domains/session/listing/sessionListWorkFilter';
 import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -59,17 +60,7 @@ function preparePersonalRuleSnapshot(snapshot: ReadyPersonalRuleSnapshot): Prepa
         if (!includeSource && ruleNeedsSource(rule)) includeSource = true;
         if (includeStatus && includeAgent && includeSource) break;
     }
-    let hasActiveDefaultPreferences = false;
-    const defaultPreferences = snapshot.defaultPreferences;
-    if (defaultPreferences) {
-        for (const key in defaultPreferences) {
-            if (Object.prototype.hasOwnProperty.call(defaultPreferences, key)
-                && Boolean((defaultPreferences as Record<string, unknown>)[key])) {
-                hasActiveDefaultPreferences = true;
-                break;
-            }
-        }
-    }
+    const hasActiveDefaultPreferences = SESSION_AUTO_FOLLOW_TRIGGERS_V1.some(key => snapshot.defaultPreferences?.[key] === true);
     const prepared: PreparedPersonalRuleSnapshot = {
         enabledAccountRules,
         includeStatus,
@@ -79,6 +70,17 @@ function preparePersonalRuleSnapshot(snapshot: ReadyPersonalRuleSnapshot): Prepa
     };
     preparedSnapshotCache.set(snapshot, prepared);
     return prepared;
+}
+
+export function hasActiveActivityAuthoredFollowRule(snapshot: SessionFollowRulesSnapshot | null | undefined): boolean {
+    return snapshot?.status === 'ready' && preparePersonalRuleSnapshot(snapshot).enabledAccountRules.length > 0;
+}
+
+/** Assignment already belongs to the personal list, even when its default is Important. */
+export function hasActiveActivityFollowChoice(snapshot: SessionFollowRulesSnapshot | null | undefined): boolean {
+    return hasActiveActivityAuthoredFollowRule(snapshot)
+        || (snapshot?.status === 'ready' && SESSION_AUTO_FOLLOW_TRIGGERS_V1.some(key =>
+            key !== 'assigned' && snapshot.defaultPreferences?.[key] === true));
 }
 
 export function readActivityPersonalRuleSnapshot(source: Pick<ActivityAttentionSource, 'personalFollowRulesByServerId'>, serverId: string) {

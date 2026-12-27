@@ -20,6 +20,7 @@ import { sealSessionFollowRuleContentV1 } from '@happier-dev/protocol/sessions/f
 import { encodeAccountScopedKvJson } from '@/app/kv/accountScopedKv';
 import { decodeBase64 } from 'privacy-kit';
 import { updateAccountFollowCreationPreferencesInTx } from './accountFollowCreationPreferences';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 
 describe('private Follow rule service (SQLite)', () => {
     let harness: LightSqliteHarness;
@@ -27,12 +28,84 @@ describe('private Follow rule service (SQLite)', () => {
     beforeAll(async () => {
         previousStoragePolicy = process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY;
         process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = 'optional';
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-follow-rule-undo-', initAuth: false, env: { METRICS_ENABLED: '1' } });
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-follow-rule-undo-', initAuth: false, env: {
+            METRICS_ENABLED: '1', HAPPIER_SQL_TELEMETRY: '1', HAPPIER_FEATURE_SHARING__SESSION__ENABLED: '1',
+            HAPPIER_FEATURE_TEAMS__ENABLED: '1',
+        } });
     }, 180_000);
     afterAll(async () => {
         await harness?.close();
         if (previousStoragePolicy === undefined) delete process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY;
         else process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = previousStoragePolicy;
+    });
+
+    it.each(['plain', 'e2ee'] as const)('adds enabled relationship candidates without enrolling %s viewers', async encryptionMode => {
+        const viewer = await db.account.create({ data: {
+            encryptionMode, ...(encryptionMode === 'e2ee' ? createSignedAccountContentBinding() : {}),
+            sessionAutoFollowAssigned: false,
+        } });
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Default Follow Team' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: viewer.id, role: 'member' } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: '{"t":"plain","v":"Group"}' } });
+        await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id } });
+        const create = (accountId: string, extra: { responsibleAccountId?: string; pendingBlockedCount?: number } = {}) => db.session.create({
+            data: { accountId, tag: randomUUID(), encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: '{"v":1}',
+                ownerMetadata: '{"t":"plain","v":{"v":1}}', ...extra },
+        });
+        const assigned = await create(owner.id, { responsibleAccountId: viewer.id });
+        await create(owner.id, { responsibleAccountId: viewer.id });
+        const direct = await create(owner.id);
+        const teamShared = await create(owner.id);
+        const groupShared = await create(owner.id);
+        await create(viewer.id);
+        const effectiveAt = new Date();
+        await db.sessionGrant.createMany({ data: [
+            { principalKind: 'account', sessionId: assigned.id, accountId: viewer.id, createdByAccountId: owner.id },
+            { principalKind: 'account', sessionId: direct.id, accountId: viewer.id, createdByAccountId: owner.id },
+            { principalKind: 'team', sessionId: teamShared.id, teamId: team.id, createdByAccountId: owner.id, effectiveAt },
+            { principalKind: 'group', sessionId: groupShared.id, teamGroupId: group.id, createdByAccountId: owner.id, effectiveAt },
+        ] });
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const read = () => listSessionsForAccount({ userId: viewer.id, authentication,
+            source: { kind: 'query', query: { v: 1, storage: 'active', scope: 'all_accessible', includeInactive: true,
+                attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
+                includeAttention: false, accountFollowCandidates: true } },
+            rowRepresentabilityWhere: {}, timing: createV2SessionListServerTiming({}) });
+        const readIds = async () => (await read())?.sessions.map(session => session.id).sort();
+        expect(await readIds()).toEqual([]);
+        const off = { sessionAutoFollowAssigned: false, sessionAutoFollowDirect: false,
+            sessionAutoFollowTeam: false, sessionAutoFollowGroup: false };
+        for (const [field, ids] of [
+            ['sessionAutoFollowAssigned', [assigned.id]],
+            ['sessionAutoFollowDirect', [assigned.id, direct.id]],
+            ['sessionAutoFollowTeam', [teamShared.id]],
+            ['sessionAutoFollowGroup', [groupShared.id]],
+        ] as const) {
+            await db.account.update({ where: { id: viewer.id }, data: { ...off, [field]: true } });
+            expect.soft(await readIds(), field).toEqual([...ids].sort());
+        }
+        await db.account.update({ where: { id: viewer.id }, data: { ...off, sessionAutoFollowTeam: true } });
+        const measured = await captureSqlTelemetry(read);
+        console.info('Default-only candidate SQL statements', encryptionMode, measured.summary?.sqlCount, measured.summary?.ormCount);
+        expect.soft(measured.result?.sessions.map(session => session.id)).toEqual([teamShared.id]);
+        const unrelated = await create(viewer.id, { pendingBlockedCount: 1 });
+        const receiver = { kind: 'account' } as const;
+        const ruleId = randomUUID();
+        const content = sealSessionFollowRuleContentV1({
+            writePolicy: admitAccountWritePolicy({ mode: encryptionMode, accountScopedWriteV2At: null }),
+            ruleId, receiver, mode: encryptionMode,
+            material: encryptionMode === 'e2ee' ? { type: 'legacy', secret: new Uint8Array(32).fill(7) } : null,
+            definition: { v: 1, enabled: true, filter: normalizeSessionListFilterV1({ scope: 'all_accessible', startedBy: ['you'] }),
+                policy: { preset: 'everything' } },
+        });
+        expect(await setAccountFollowRule({ accountId: viewer.id, authentication, ruleId,
+            mutation: { receiver, expectedVersion: -1, content } })).toMatchObject({ ok: true });
+        expect.soft(await readIds()).toEqual([teamShared.id, unrelated.id].sort());
+        await db.account.update({ where: { id: viewer.id }, data: off });
+        expect(await readIds()).toEqual([unrelated.id]);
+        expect(await db.accountSessionFollow.count({ where: { accountId: viewer.id } })).toBe(0);
     });
 
     it.each(['plain', 'e2ee'] as const)('scopes %s Account receiver coverage and reports a pruned frontier', async (encryptionMode) => {

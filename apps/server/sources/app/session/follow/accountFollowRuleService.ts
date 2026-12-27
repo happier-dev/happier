@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { SESSION_AUTO_FOLLOW_TRIGGERS_V1, type SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { isActiveHomeAccountStatus, type AccountStatusV1 } from '@happier-dev/protocol/home/governance';
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SessionFollowRuleStoredRowV1Schema, SetSessionFollowRuleRequestV1Schema, buildSessionFollowRulePhysicalKeyV1,
@@ -21,7 +22,7 @@ import { readSessionMessageSeqBeforeBySessionInTx } from '@/app/session/messages
 import { createSessionTranscriptPublicationLiveFactsWhere, resolveSessionTranscriptPublicationCeiling,
     SESSION_TRANSCRIPT_PUBLICATION_SELECT } from '@/app/session/sessionTranscriptPublicationPolicy';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import type { SessionCollectiveAccessSnapshot } from '@/app/session/access/sessionAccessWhere';
+import type { SessionCollectiveAccessSnapshot, SessionRecipientRelationshipBranches } from '@/app/session/access/sessionAccessWhere';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -46,6 +47,7 @@ export const accountFollowRuleRowDomain: ReservedAccountScopedKvRowDomain<Sessio
 type Scope = Readonly<{ accountId: string; authentication: SessionAccessAuthentication }>;
 type ProjectionScope = Scope & Readonly<{
     collectiveAccessSnapshot?: SessionCollectiveAccessSnapshot;
+    includeDefaultPreferences?: boolean;
 }>;
 type RuleResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: SessionFollowRuleFailureV1 }>;
 
@@ -83,6 +85,10 @@ type JoinedAccountFollowRuleRow = Readonly<{
     publicKey: string | null;
     contentPublicKey: Uint8Array | null;
     contentPublicKeySig: Uint8Array | null;
+    sessionAutoFollowAssigned?: boolean | number | bigint;
+    sessionAutoFollowDirect?: boolean | number | bigint;
+    sessionAutoFollowTeam?: boolean | number | bigint;
+    sessionAutoFollowGroup?: boolean | number | bigint;
     kvKey: string | null;
     kvVersion: number | bigint | null;
     kvValue: Uint8Array | null;
@@ -115,6 +121,12 @@ async function tryReadJoinedAccountFollowRuleProjectionRowsInTx(
     const prefixPredicate = dialect === 'sqlite'
         ? prisma.sql`kv.${identifier('key')} >= ${SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1} AND kv.${identifier('key')} < ${FOLLOW_RULE_PREFIX_UPPER_BOUND}`
         : prisma.sql`kv.${identifier('key')} LIKE ${`${SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1}%`}`;
+    const defaultsSelect = input.includeDefaultPreferences ? prisma.sql`
+        a.${identifier('sessionAutoFollowAssigned')},
+        a.${identifier('sessionAutoFollowDirect')},
+        a.${identifier('sessionAutoFollowTeam')},
+        a.${identifier('sessionAutoFollowGroup')},
+    ` : prisma.empty;
     const rawRows = await tx.$queryRaw<JoinedAccountFollowRuleRow[]>(prisma.sql`
         SELECT
             CAST(a.${identifier('status')} AS ${prisma.raw(dialect === 'mysql' ? 'CHAR' : 'TEXT')}) AS ${identifier('status')},
@@ -123,6 +135,7 @@ async function tryReadJoinedAccountFollowRuleProjectionRowsInTx(
             a.${identifier('publicKey')},
             a.${identifier('contentPublicKey')},
             a.${identifier('contentPublicKeySig')},
+            ${defaultsSelect}
             kv.${identifier('key')} AS ${identifier('kvKey')},
             kv.${identifier('version')} AS ${identifier('kvVersion')},
             kv.${identifier('value')} AS ${identifier('kvValue')},
@@ -182,6 +195,12 @@ async function tryReadJoinedAccountFollowRuleProjectionRowsInTx(
             complete: true,
             diagnostics: [],
             changesFloor: Number(first.changesFloor ?? 0),
+            ...(input.includeDefaultPreferences ? { defaultPreferences: {
+                assigned: Boolean(first.sessionAutoFollowAssigned),
+                direct: Boolean(first.sessionAutoFollowDirect),
+                team: Boolean(first.sessionAutoFollowTeam),
+                group: Boolean(first.sessionAutoFollowGroup),
+            } } : {}),
         },
     };
 }
@@ -193,6 +212,7 @@ export async function readAccountFollowRuleReceiverCountsInTx(tx: Tx, input: Pro
 
 type AccountFollowRuleListedRows = Extract<Awaited<ReturnType<typeof listAccountFollowRuleRowsInTx>>, { status: 'listed' }> & Readonly<{
     changesFloor?: number;
+    defaultPreferences?: SessionAutoFollowPreferencesV1;
 }>;
 export type AccountFollowRuleProjectionRows = Exclude<Awaited<ReturnType<typeof listAccountFollowRuleRowsInTx>>, { status: 'listed' }>
     | AccountFollowRuleListedRows
@@ -268,18 +288,40 @@ async function readRuleSourceChangeWindowInTx(
 }
 
 /** A coarse candidate filter. The containing list independently admits effective transcript access. */
-export async function resolveAccountFollowCandidateWhereInTx(tx: Tx, accountId: string, listed: AccountFollowRuleProjectionRows): Promise<Prisma.SessionWhereInput | undefined> {
+export async function resolveAccountFollowCandidateWhereInTx(
+    tx: Tx,
+    accountId: string,
+    listed: AccountFollowRuleProjectionRows,
+    recipientRelationships?: SessionRecipientRelationshipBranches,
+): Promise<Prisma.SessionWhereInput | undefined> {
     if (listed?.status !== 'listed') return undefined;
+    const defaults: Prisma.SessionWhereInput[] = [];
+    if (listed.defaultPreferences) {
+        const shared: Prisma.SessionWhereInput[] = [];
+        for (const trigger of SESSION_AUTO_FOLLOW_TRIGGERS_V1) {
+            if (!listed.defaultPreferences[trigger]) continue;
+            if (trigger === 'assigned') {
+                defaults.push({ responsibleAccountId: accountId });
+            } else {
+                const relationship = recipientRelationships?.[trigger];
+                if (relationship) shared.push(relationship);
+            }
+        }
+        // The containing query supplies transcript publication and access. An owner's
+        // own rows never project a recipient relationship, even if a grant also matches.
+        if (shared.length) defaults.push({ accountId: { not: accountId }, OR: shared });
+    }
     const rules = listed.rows.flatMap(row => {
         if (row.envelope?.receiver.kind !== 'account' || parseSessionFollowRulePhysicalKeyV1(row.physicalKey) === null) return [];
         const { content } = row.envelope;
         // E2EE rule selectors and enabled state remain private to the client.
         return content.t === 'plain' && !content.v.enabled ? [] : [row.envelope];
     });
-    if (!rules.length) return { id: { in: [] } };
+    if (!rules.length) return defaults.length ? { OR: defaults } : { id: { in: [] } };
     const window = await readRuleSourceChangeWindowInTx(tx, accountId, rules, listed.changesFloor);
     if (!window.covered) return undefined;
     return { OR: [
+        ...defaults,
         { accountChanges: { some: window.where } },
         { AND: [createSessionTranscriptPublicationLiveFactsWhere(), { OR: [
             // Older active runtimes can expose transcript-only pending requests.

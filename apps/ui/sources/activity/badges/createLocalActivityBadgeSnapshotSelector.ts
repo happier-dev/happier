@@ -269,7 +269,7 @@ export function createLocalActivityBadgeSnapshotSelector(
             ruleMembershipByServerId: params.ruleSessionMembershipByServerId },
     ) : null;
     const personalSessionListMembershipByServerId = params.personalSessionListMembershipByServerId ?? {};
-    const ruleSessionMembershipByServerId = includesRuleFacts ? params.ruleSessionMembershipByServerId ?? {} : {};
+    const ruleSessionMembershipByServerId = params.ruleSessionMembershipByServerId ?? {};
     const personalSource = {
         personalSessionListCoverageComplete: params.personalSessionListCoverageComplete,
         personalSessionListMembershipByServerId,
