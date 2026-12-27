@@ -65,8 +65,13 @@ describe('Cursor CLI store.db conversations', () => {
       expect(newest.items.map(item => item.messageRole)).toEqual(['event', 'user']);
       expect(newest.hasMore).toBe(true);
       const older = value(await contribution.pageTranscript({ ...request, direction: 'older', cursor: newest.nextCursor! }));
+      expect(older.items.map(item => item.messageRole)).toEqual(['agent', 'event']);
+      expect(older.hasMore).toBe(true);
+      const first = value(await contribution.pageTranscript({ ...request, direction: 'older', cursor: older.nextCursor! }));
       // System prompt and reasoning are not transcript rows.
-      expect(older.items.map(item => item.messageRole)).toEqual(['user', 'agent', 'event']);
+      expect(first.items.map(item => item.messageRole)).toEqual(['user']);
+      expect(first.hasMore).toBe(false);
+      expect(first.nextCursor).toBeNull();
       sqliteOpens.paths.length = 0;
       expect(value(await contribution.readAfterTranscript({ ...request, cursor: newest.tailCursor! }))).toEqual({ outcome: 'already_current' });
       expect(sqliteOpens.paths).toEqual([]);

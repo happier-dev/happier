@@ -220,6 +220,10 @@ async function readOrderedChatRecordWindow<T>(
     request.signal.throwIfAborted();
     const i = older ? rangeEnd - 1 - step : rangeStart + step;
     const decoded = readMessage(i);
+    if (totalItemCount + decoded.items.length > request.maxItems) {
+      if (selected.length === 0) return createAgentExternalSessionsProducerOverflowFailure(overflowMessage);
+      break;
+    }
     let sliceBytes = 0;
     for (const item of decoded.items) sliceBytes += Buffer.byteLength(JSON.stringify(item), 'utf8');
     const commaBytes = decoded.items.length === 0 ? 0 : (totalItemCount > 0 ? decoded.items.length : decoded.items.length - 1);
