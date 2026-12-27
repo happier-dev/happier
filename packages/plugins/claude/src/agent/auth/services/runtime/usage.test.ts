@@ -155,6 +155,21 @@ describe('mapClaudeRateLimitEventToUsageDetails', () => {
       ...event.error, providerLimitId: 'seven_day_opus',
     } })?.providerLimitId).toBe('seven_day_opus');
   });
+  it.each([
+    ['Context limit reached \u00b7 /compact or /clear to continue', false],
+    ["You've hit your context window limit", false],
+    ["You've reached your output token limit", false],
+    ['Max turns limit reached', false],
+    ["You've hit your session limit \u00b7 resets 3pm", true],
+    ['Usage limit reached', true],
+    ['5-hour limit reached', true],
+    ['Monthly token limit reached', true],
+  ] as const)('reads only an account allowance as a used-up account: %s', (text, usedUp) => {
+    for (const error of [
+      { type: 'result', subtype: 'success', is_error: true, result: text, session_id: 'session' },
+      { type: 'assistant', isApiErrorMessage: true, error: 'invalid_request', message: { role: 'assistant', content: [{ type: 'text', text }] } },
+    ]) expect(mapClaudeProviderFailureToUsageDetails(error)?.limitCategory === 'usage_limit').toBe(usedUp);
+  });
   it.each([undefined, 0.95])('uses the matching rejected unified window even with conflicting top-level utilization %s', (utilization) => {
     const event = { type: 'rate_limit_event', rate_limit_info: {
       status: 'rejected', rateLimitType: 'five_hour', utilization, unifiedWindows: {

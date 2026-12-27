@@ -265,7 +265,8 @@ function containsRateLimitEvidence(value: unknown): boolean {
 }
 
 function containsUsageLimitEvidence(value: unknown): boolean {
-  return containsClaudeFailureText(value, /usage\s+limit|limit\s+reached|\b(?:weekly|daily)\s+limit\b|\byou(?:'ve| have)?\s+(?:hit|reached)\s+your\s+(?:\S+\s+){0,3}limit\b/iu);
+  // A full conversation, an answer's length and a turn count are not the account's allowance.
+  return containsClaudeFailureText(value, /usage\s+limit|(?<!\b(?:context(?:\s+window)?|output\s+tokens?|turns?)\s+)limit\s+reached|\b(?:weekly|daily)\s+limit\b|\byou(?:'ve| have)?\s+(?:hit|reached)\s+your\s+(?!(?:\S+\s+){0,2}(?:context|output|turns?)\b)(?:\S+\s+){0,3}limit\b/iu);
 }
 
 function containsTransientThrottleEvidence(value: unknown): boolean {
