@@ -3,7 +3,7 @@ import { projectMachineInstallationRecipient, readStoredEnrolledInstallationBind
 import { isArmedActionV1 } from '@happier-dev/protocol/automations/armedActionCommitmentV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { isManagedEnrollmentPolicyChildActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { readAdmittedManagedCreationChildInTx, type ManagedCreationChildAdmission, type ManagedCreationEnrollmentPolicy } from '@/app/auth/externalActionManagedAdmission';
+import { readAdmittedManagedCreationChildInTx, readManagedCreationEnrollmentPolicy, type ManagedCreationChildAdmission, type ManagedCreationEnrollmentPolicy } from '@/app/auth/externalActionManagedAdmission';
 import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
 import { MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1, MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1, isManagedEnrollmentRecoveryChildV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -698,8 +698,8 @@ function requireManagedCreationChild(row: StoredManagedMachine, actionId: string
     }
     if ((administrator || isolation) && body.envelope.requestId !== parent.requestId) throw new ManagedMachineError('request_conflict');
     if (administrator && enrollmentPolicy?.kind !== 'sealed') {
-        const enrollmentIdentity = enrollmentPolicy?.enrollmentIdentity ?? projectManagedMachine(row).enrollmentIdentity;
-        if (!enrollmentPolicy && !resolveManagedMachineEnrollmentAdminAccessV1(enrollmentIdentity)) throw new ManagedMachineError('request_conflict');
+        const enrollmentIdentity = enrollmentPolicy?.enrollmentIdentity;
+        if (!resolveManagedMachineEnrollmentAdminAccessV1(enrollmentIdentity)) throw new ManagedMachineError('request_conflict');
         if (body.envelope.v === 1) {
             const input = MachineAdminAccessSetInputV1Schema.safeParse(body.envelope.input);
             if (!input.success || !matchesManagedMachineEnrollmentAdminAccessV1({ homeId: row.homeId, machineId: body.machineId,
@@ -707,8 +707,8 @@ function requireManagedCreationChild(row: StoredManagedMachine, actionId: string
         }
     }
     if (isolation && enrollmentPolicy?.kind !== 'sealed') {
-        const enrollmentIdentity = enrollmentPolicy?.enrollmentIdentity ?? projectManagedMachine(row).enrollmentIdentity;
-        if (!enrollmentPolicy && !resolveManagedMachineEnrollmentAgentIsolationV1(enrollmentIdentity)) throw new ManagedMachineError('request_conflict');
+        const enrollmentIdentity = enrollmentPolicy?.enrollmentIdentity;
+        if (!resolveManagedMachineEnrollmentAgentIsolationV1(enrollmentIdentity)) throw new ManagedMachineError('request_conflict');
         if (body.envelope.v === 1) {
             const input = (actionId === MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1 ? MachineAgentIsolationPreviewInputV1Schema : MachineAgentIsolationSetInputV1Schema).safeParse(body.envelope.input);
             if (!input.success || !matchesManagedMachineEnrollmentAgentIsolationV1({ homeId: row.homeId, machineId: body.machineId,
@@ -784,8 +784,9 @@ async function readManagedGuestContinuation(
             if (!controller && (portablePresentUser || ownCreationSetup)) {
                 const requestEnvelopeDigest = readManagedCreationSetup(row).requestEnvelopeDigest;
                 if (!requestEnvelopeDigest) throw new ManagedMachineError('request_conflict');
+                const enrollmentPolicy = isManagedEnrollmentPolicyChildActionIdV1(actionId) ? readManagedCreationEnrollmentPolicy(row) : undefined;
                 if (!requireManagedCreationChild(row, actionId, body, { accountId: originalPrincipal.accountId,
-                    custodianAccountId: originalPrincipal.accountId, requestId: body.managedContinuation!.creationRequestId, requestEnvelopeDigest })) return null;
+                    custodianAccountId: originalPrincipal.accountId, requestId: body.managedContinuation!.creationRequestId, requestEnvelopeDigest }, enrollmentPolicy)) return null;
                 return { requestEnvelopeDigest };
             }
             if (!isolationCreation || !controller && !ownCreation) throw new ManagedMachineError('permission_denied');

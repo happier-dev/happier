@@ -1,24 +1,29 @@
 import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ManagedAcquireInputV1Schema, ManagedControllerReportV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { applyMachineSetupEffectPlans, checkMachineSetupEffectPlan, type MachineSetupBackend } from '@happier-dev/cli-common/machineSetup';
 import { MachineEffectInternalRequestSchema } from '@happier-dev/cli-common/machineSetup/effectInternalProtocol';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { createManagedMachinePresetAcquireOverrideV1, projectManagedMachinePresetForRecipientV1,
+    sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import signedRelease from './managedMachineOrigination.signedRelease.fixture.json';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createManagedPresetRecipientCensusFixture, sealManagedPresetForFixtureAccount, withManagedPresetFixtureDataKey } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
-import { encodeBase64 } from '@/encryption/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import nacl from 'tweetnacl';
-import { createPlainMachineRowFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import type { NativeSshModule, NativeSshHostKeyVerification } from '@happier-dev/ssh-native';
 
 const packaged = vi.hoisted(() => ({ artifacts: [] as unknown[], declarations: [] as unknown[],
@@ -90,9 +95,12 @@ afterEach(async () => {
     vi.restoreAllMocks();
 });
 
-it.each(['pinned', 'dedicated-server', 'substituted', 'browser', 'retained', 'registered'] as const)('Account SSH %s preserves credential custody through shared enrollment', async scenario => {
+it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-preset', 'substituted', 'browser', 'retained', 'registered'] as const)('Account SSH %s preserves credential custody through shared enrollment', async scenario => {
     const retainedGuest = scenario === 'retained' || scenario === 'registered';
-    const dedicated = scenario === 'dedicated-server';
+    const encryptedPreset = scenario === 'dedicated-encrypted-preset';
+    const preset = scenario === 'dedicated-preset' || encryptedPreset;
+    const presetMode = encryptedPreset ? 'e2ee' : 'plain';
+    const dedicated = scenario === 'dedicated-server' || preset;
     native.trustPrompts = 0;
     native.hostKeyListeners.clear();
     native.stdoutListeners.clear();
@@ -127,11 +135,14 @@ it.each(['pinned', 'dedicated-server', 'substituted', 'browser', 'retained', 're
     const { replacePluginAccountAvailabilityProjection, readPluginAccountAvailability } = await import('@/sync/domains/plugins/availability/projection');
     const { createPluginUiCommonJsLoaderBackend } = await import('@/components/plugins/reactNative/commonJsLoaderBackend');
     const accountId = 'native-managed-creator';
-    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    const token = createAccountTokenForTests(accountId, { currentAccount: true });
+    const e2eeCredentials = { token, secret: encodeBase64(new Uint8Array(32).fill(41), 'base64url') };
+    const credentials = encryptedPreset ? e2eeCredentials : { token };
+    const encryption = encryptedPreset ? await createEncryptionFromAuthCredentials(e2eeCredentials) : null;
     const serverUrl = 'https://native-managed-account.test';
     const homeId = 'srv_native_managed_account';
     const serverId = await homes.addHome({ name: 'Native managed', serverUrl, accountId, credentials, serverIdentityId: homeId,
-        accountEncryptionMode: 'plain', credentialResourcesEnabled: true });
+        accountEncryptionMode: presetMode, credentialResourcesEnabled: true });
     // Model the current Home connection's observed descriptor, rather than the
     // harness's legacy URL-only profile. Enrollment transfers this same Home.
     const { reconcileServerProfileHomeConnectionDescriptor } = await import('@/sync/domains/server/serverProfiles');
@@ -146,15 +157,24 @@ it.each(['pinned', 'dedicated-server', 'substituted', 'browser', 'retained', 're
     homeFeatures.capabilities.guestCli = { source: 'public-release', line: '0.2', channel: 'stable' };
     homes.answer(serverId, '/v1/features', { body: homeFeatures });
     homes.answer(serverId, '/v1/features/authenticated', { body: homeFeatures });
-    homes.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+    const sealingCurrentness = encryption ? await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId, homeId,
+        secret: decodeBase64(e2eeCredentials.secret, 'base64url') }) : null;
+    const recipient = encryption && sealingCurrentness && createManagedPresetRecipientCensusFixture({
+        accountId, contentPublicKey: encryption.contentDataKey, currentness: sealingCurrentness,
+    });
+    homes.answer(serverId, '/v1/account/encryption/currentness', {
+        body: sealingCurrentness ?? createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
     const provisioner = PLUGIN_MANIFEST.contributes.machineProvisioners?.[0];
     if (!provisioner) throw new Error('Missing SSH provisioner declaration');
     const secretMaterials = new Map<string, ReturnType<typeof SavedSecretResourceMaterialsResponseV1Schema.parse>['resources'][number]>();
     const retainCredential = (input: unknown) => {
         const created = SharedSavedSecretCreateInputV1Schema.parse(input);
+        const envelope = created.keyEnvelopes?.find(envelope => envelope.recipientAccountId === accountId);
         const material = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{
             resourceId: created.resourceId, encryptionMode: created.encryptionMode, storedContent: created.storedContent,
-            recipientEnvelope: null, entry: { ref: `happier:shared-secret:v1:${created.resourceId}`, source: 'shared_resource',
+            recipientEnvelope: envelope ? { encryptedDataKey: envelope.encryptedDataKey,
+                recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } : null,
+            entry: { ref: `happier:shared-secret:v1:${created.resourceId}`, source: 'shared_resource',
                 relationship: 'owner', ownerAccountId: accountId, name: created.displayName, kind: created.kind, revision: 1,
                 materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
         }] }).resources[0]!;
@@ -170,20 +190,52 @@ it.each(['pinned', 'dedicated-server', 'substituted', 'browser', 'retained', 're
     let hostPublicKey = '';
     let bootstrapKey = '';
     let retainedLoginKey = '';
+    const presetId = 'linux-server-preset';
+    let sourcePreset: ReturnType<typeof sealManagedMachinePresetContentV1> | undefined;
+    let presetContent: typeof sourcePreset;
     const verifications: unknown[] = [];
-    let acquireDigest: string | undefined;
     const guestPolicies: string[] = [];
     let adminPolicy: unknown;
     let isolationEnabled = false;
+    let interruptPolicy = preset;
     const bootstrapEffects: string[] = [];
     const guestSetup: MachineSetupBackend = {
         observe: async step => ({ stepId: step.id, status: 'satisfied', facts: {} }),
         apply: async () => { throw new Error('Already provisioned fixture should only verify bootstrap effects'); },
     };
-    const installationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+    const policies = ['machines.setup.adminAccess.set', 'machines.agentIsolation.preview', 'machines.agentIsolation.set'] as const;
+    const guestActions = new Map(await Promise.all(policies.map(async actionId => [actionId,
+        await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId: homeId, accountId,
+            machineId: 'joined', actionId, tokenEpoch: 0, ...(encryption ? { encryption } : {}), requesterInvocation: 'optional',
+            failure: result => result === null
+                ? { errorCode: 'project_requester_home_unavailable', error: 'project_requester_home_unavailable' } : null,
+            execute: (policy, context) => {
+                expect(context.requestId).toBe('native-managed-create');
+                expect(policy).toMatchObject({ serverId: homeId, machineId: 'joined' });
+                guestPolicies.push(actionId);
+                if (actionId === 'machines.setup.adminAccess.set') {
+                    expect(policy).toMatchObject({ expectedAdminAccess: { version: 1, mode: 'none' },
+                        adminAccess: { version: 1, mode: 'preauthorized' } });
+                    adminPolicy = { version: 1, mode: 'preauthorized' };
+                    return { status: 'applied', policy: adminPolicy, metadataVersion: 1 };
+                }
+                if (actionId === 'machines.agentIsolation.preview') {
+                    return { kind: 'ready', metadataVersion: 1, policy: { enabled: false }, status: { kind: 'disabled' },
+                        plan: { roots: [], ancestorAcls: [], sessionsToReplace: 0, requiresAdmin: false, planDigest: 'creation-setup' } };
+                }
+                expect(policy).toMatchObject({ expectedPlanDigest: 'creation-setup', enabled: true, memberProvisioning: 'linuxUsersV1' });
+                if (interruptPolicy) {
+                    interruptPolicy = false;
+                    return null;
+                }
+                isolationEnabled = true;
+                return { kind: 'accepted', operationId: 'agent-isolation', metadataVersion: 2, status: { kind: 'disabled' } };
+            } }),
+    ] as const)));
+    const adminBoundary = guestActions.get('machines.setup.adminAccess.set')!;
+    const installationKeys = nacl.sign.keyPair.fromSecretKey(adminBoundary.installationPrivateKey);
     const installationPublicKey = encodeBase64(installationKeys.publicKey, 'base64url');
-    const guest = { ...createPlainMachineRowFixture({ id: 'joined', accountId }),
-        installationPublicKey: encodeBase64(installationKeys.publicKey, 'base64') };
+    const guest = adminBoundary.machine;
     const guestAccess = MachineAccessGrantsListResponseV1Schema.parse({ machineId: guest.id,
         custodian: { accountId, displayName: 'Test Account' }, access: guest.access,
         canManage: true, grants: [], ownDirectGrant: true, ownAccessSources: [],
@@ -212,48 +264,34 @@ it.each(['pinned', 'dedicated-server', 'substituted', 'browser', 'retained', 're
             if (address.origin === 'https://cloud-ssh.test') return native.fetch(url, init);
             if (address.origin === 'https://api.github.com') return requestRelease(address);
             const path = address.pathname;
-            if (path === '/v1/machines/managed/actions/get') return Response.json(managed);
+            if (path + address.search === PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH && recipient) {
+                return Response.json(PrivateLabelRecipientCensusResponseV1Schema.parse({
+                    contentEncryptionMode: 'e2ee', recipients: [recipient],
+                }));
+            }
+            if (path === '/v1/machines/presets/get' && sourcePreset) {
+                return Response.json({ kind: 'found', preset: { id: presetId, homeId, revision: 1,
+                    owner: { kind: 'account', accountId }, contentEncryptionMode: presetMode, ...sourcePreset,
+                    retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+            }
+            if (path === '/v1/machines/managed/actions/get') return Response.json(presetContent
+                ? { machine: managed, presetContent: projectManagedMachinePresetForRecipientV1({ ...presetContent, recipientAccountId: accountId }) }
+                : managed);
             if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === 'joined' ? guest : null);
             if (path === '/v1/machines/joined') return Response.json({ machine: guest });
             if (path === '/v1/machines/joined/access') return Response.json(guestAccess);
-            const policyAction = /^\/v1\/actions\/(machines\.(?:setup\.adminAccess\.set|agentIsolation\.(?:preview|set)))(\/execution-authorization)?$/u.exec(path);
+            const actionId = /^\/v1\/actions\/([^/]+)(?:\/execution-authorization)?$/u.exec(path)?.[1];
+            const policyAction = policies.find(action => action === actionId);
             if (policyAction) {
-                const [, actionId, mint] = policyAction;
                 expect(dedicated).toBe(true);
-                if (mint) {
-                    const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(await new Response(init?.body).json());
-                    expect(acquireDigest).toBeDefined();
+                if (path.endsWith('/execution-authorization')) {
+                    const body = await new Response(init?.body).json();
                     expect(body.managedContinuation).toEqual({ managedId: 'managed-1',
                         creationRequestId: 'native-managed-create', expectedIntentRevision: 0 });
-                    expect(body.envelope).toMatchObject({ v: 1, requestId: 'native-managed-create', target: { kind: 'machine', machineId: 'joined' } });
-                    return Response.json({ v: 1, token: 'guest-creation-proof', installationRecipient: installationRecipientAnswerFixture(installationKeys, guest.installationId!), binding: {
-                        serverIdentityId: homeId, accountId, authentication: { kind: 'account', tokenEpoch: 0 },
-                        actionId, requestId: body.envelope.requestId, target: body.envelope.target,
-                        machineId: 'joined', installationId: guest.installationId, custodianAccountId: accountId,
-                        accountEncryptionMode: 'plain', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope),
-                        managedContinuation: { ...body.managedContinuation, acquireRequestEnvelopeDigest: acquireDigest },
-                    } });
                 }
-                const body = await new Response(init?.body).json();
-                const envelope = body.envelope;
-                const policy = envelope.input;
-                expect(envelope.requestId).toBe('native-managed-create');
-                expect(policy).toMatchObject({ serverId: homeId, machineId: 'joined' });
-                guestPolicies.push(actionId!);
-                let result;
-                if (actionId === 'machines.setup.adminAccess.set') {
-                    expect(policy.expectedAdminAccess).toEqual({ version: 1, mode: 'none' });
-                    adminPolicy = policy.adminAccess;
-                    result = { status: 'applied', policy: adminPolicy, metadataVersion: 1 };
-                } else if (actionId === 'machines.agentIsolation.preview') {
-                    result = { kind: 'ready', metadataVersion: 1, policy: { enabled: false }, status: { kind: 'disabled' },
-                        plan: { roots: [], ancestorAcls: [], sessionsToReplace: 0, requiresAdmin: false, planDigest: 'creation-setup' } };
-                } else {
-                    expect(policy).toMatchObject({ expectedPlanDigest: 'creation-setup', enabled: true, memberProvisioning: 'linuxUsersV1' });
-                    isolationEnabled = true;
-                    result = { kind: 'accepted', operationId: 'agent-isolation', metadataVersion: 2, status: { kind: 'disabled' } };
-                }
-                return Response.json({ v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result } });
+                const response = await guestActions.get(policyAction)?.handle(address, init);
+                if (!response) throw new Error('Missing guest enrollment policy Action');
+                return response;
             }
             if (path === '/v1/account/saved-secrets/resources/materials') {
                 return Response.json(SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [...secretMaterials.values()] }));
@@ -261,7 +299,14 @@ it.each(['pinned', 'dedicated-server', 'substituted', 'browser', 'retained', 're
             if (path.endsWith('/controller/admit')) {
                 admissions++;
                 const body = await new Response(init?.body).json();
-                acquireDigest = body.requestEnvelopeDigest;
+                if (preset && presetContent) {
+                    if (managed) return Response.json({ machine: managed, presetContent, replayed: true });
+                    managed = ManagedMachineV1Schema.parse({ id: 'managed-1', homeId, custodianAccountId: accountId,
+                        enrollmentAccountId: accountId, preset: { id: presetId, revision: 1, contentEncryptionMode: presetMode },
+                        allocation: 'unsubmitted', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
+                        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+                    return Response.json({ machine: managed, presetContent, presetContentOverride: body.input.presetContentOverride, replayed: false });
+                }
                 managed = ManagedMachineV1Schema.parse({ id: 'managed-1', homeId, custodianAccountId: accountId,
                     enrollmentAccountId: accountId, enrollmentIdentity: body.input.enrollmentIdentity,
                     launch: body.input.selection.launch, retention: body.input.selection.retention,
@@ -284,6 +329,16 @@ it.each(['pinned', 'dedicated-server', 'substituted', 'browser', 'retained', 're
             }
             if (path.endsWith('/controller/report')) {
                 const body = await new Response(init?.body).json();
+                if (preset && presetContent) {
+                    const report = ManagedControllerReportV1Schema.parse(body);
+                    if (!('presetContent' in report)) throw new Error('Expected retained preset content');
+                    presetContent = { ...presetContent, content: report.presetContent };
+                    managed = ManagedMachineV1Schema.parse({ ...managed,
+                        ...(report.result.kind === 'bound' ? { allocation: 'bound' } : {}),
+                        ...(report.bootstrapInstalled ? { bootstrapInstalled: true } : {}),
+                        ...(report.observation ? { observation: report.observation } : {}) });
+                    return Response.json({ machine: managed });
+                }
                 if (body.result.kind === 'bound') managed = ManagedMachineV1Schema.parse({ ...managed, allocation: 'bound', resource: body.result.resource,
                     ...(body.bootstrapInstalled ? { bootstrapInstalled: true } : {}) });
                 if (body.observation) managed = ManagedMachineV1Schema.parse({ ...managed, observation: body.observation });
@@ -291,6 +346,7 @@ it.each(['pinned', 'dedicated-server', 'substituted', 'browser', 'retained', 're
             }
             if (path.endsWith('/controller/current') || path.endsWith('/controller/enrollment-context')) return Response.json({ machine: managed });
             if (path.endsWith('/controller/context')) return Response.json({ machine: managed, requestId: 'native-managed-create',
+                ...(presetContent ? { presetContent } : {}),
                 enrollmentInstallation: { machineId: 'joined', ...installationRecipientAnswerFixture(installationKeys, guest.installationId!) } });
             if (path === '/v1/auth/response') {
                 approvals++;
@@ -432,7 +488,23 @@ it.each(['pinned', 'dedicated-server', 'substituted', 'browser', 'retained', 're
             choices: { region: 'ams' },
             credentials: [] };
         const retention = { kind: 'until-delete' as const };
-        const input = ManagedAcquireInputV1Schema.parse({ selection: { kind: 'one-off', homeId, launch, retention, wakeOnAcceptedMessage: false },
+        let presetContentOverride;
+        if (preset) {
+            const seal = { presetId, content: { v: 1 as const, name: launch.name, launch }, randomBytes: nacl.randomBytes };
+            sourcePreset = encryption && recipient ? await sealManagedPresetForFixtureAccount({ homeId, accountId, encryption,
+                preset: { ...seal, recipientCensus: [recipient] } })
+                : sealManagedMachinePresetContentV1({ ...seal, mode: 'plain' });
+            presetContent = sourcePreset;
+            const override = { presetId, enrollmentIdentity: MANAGED_SERVER_ENROLLMENT_IDENTITY_V1,
+                projection: projectManagedMachinePresetForRecipientV1({ ...sourcePreset, recipientAccountId: accountId }) };
+            presetContentOverride = encryption ? await withManagedPresetFixtureDataKey({ serverId: homeId, accountId, encryption,
+                projection: override.projection }, dataKey => createManagedMachinePresetAcquireOverrideV1({
+                ...override, mode: 'e2ee', dataKey, randomBytes: nacl.randomBytes }))
+                : createManagedMachinePresetAcquireOverrideV1({ ...override, mode: 'plain' });
+        }
+        const input = ManagedAcquireInputV1Schema.parse(preset ? {
+            selection: { kind: 'preset', homeId, id: presetId, revision: 1 }, retention, wakeOnAcceptedMessage: false, presetContentOverride,
+        } : { selection: { kind: 'one-off', homeId, launch, retention, wakeOnAcceptedMessage: false },
             enrollmentIdentity: dedicated
                 ? { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'server', adminAccessAtCreation: 'preauthorized' }
                 : { kind: 'existingUser', role: 'personal' }, reviewedFacts: { launch, provisioner, retention,
@@ -501,11 +573,27 @@ it.each(['pinned', 'dedicated-server', 'substituted', 'browser', 'retained', 're
             if (dedicated) {
                 expect(managed?.controller).toBeUndefined();
                 expect(bootstrapEffects).toEqual(['check', 'apply']);
-                expect(guestPolicies).toEqual(['machines.setup.adminAccess.set', 'machines.agentIsolation.preview', 'machines.agentIsolation.set']);
                 expect(adminPolicy).toEqual({ version: 1, mode: 'preauthorized' });
-                expect(isolationEnabled).toBe(true);
+                if (preset) {
+                    expect(managed?.observation).toMatchObject({ availability: 'unavailable' });
+                    expect(isolationEnabled).toBe(false);
+                } else expect(isolationEnabled).toBe(true);
             } else {
                 expect(guestPolicies).toEqual([]);
+            }
+            if (preset) {
+                const retry = { homeId, managedId: 'managed-1', expectedIntentRevision: 0 };
+                const retried = await executor.execute('machines.managed.bootstrap.retry', retry,
+                    bindPresentUserActionConfirmation('machines.managed.bootstrap.retry', retry, {
+                        ...context, actionRequestId: 'native-managed-retry',
+                    }));
+                expect(retried, JSON.stringify(retried)).toMatchObject({ ok: true, result: { managedId: 'managed-1' } });
+                expect({ allocations, approvals }).toEqual({ allocations: 1, approvals: 1 });
+                expect(managed?.observation).toMatchObject({ availability: 'present' });
+                expect(isolationEnabled).toBe(true);
+            }
+            if (dedicated) {
+                expect(guestPolicies).toEqual(preset ? [...policies, ...policies] : policies);
             }
             expect(verifications.length).toBeGreaterThan(0);
             if (retainedGuest) expect(native.trustPrompts).toBeGreaterThan(0);

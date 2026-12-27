@@ -477,9 +477,7 @@ host: 'browser' | 'native', normalizer?: UiManagedAccountMachineNormalizer) {
                     if (action !== 'machines.managed.acquire' || host !== 'browser' || !machine.preset) {
                         requireUiManagedBootstrapSupport(provisioner, hostedSsh !== undefined);
                     }
-                    // Home's Account continuation derives policy from its readable enrollment identity.
-                    if ((action !== 'machines.managed.acquire' || machine.preset) && machine.reviewedFacts?.setup !== undefined
-                        || (normalizer && machine.enrollmentIdentity?.kind === 'dedicatedDaemonUser')) {
+                    if ((action !== 'machines.managed.acquire' || machine.preset) && machine.reviewedFacts?.setup !== undefined) {
                         throw new ManagedMachineControllerError('admission_unavailable');
                     }
                     await hostedSsh?.preflight(client.home.correlation(current));

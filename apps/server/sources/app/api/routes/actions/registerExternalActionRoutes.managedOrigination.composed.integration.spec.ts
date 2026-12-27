@@ -44,6 +44,7 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionE
     prepareExternalActionResponseEnvelopeV1, prepareExternalActionResponseV2, openExternalActionRequestV2, openExternalActionResponseV2, sealExternalActionRequestV2,
     computeActionInputApprovalDigestV1, computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { openManagedControllerActionCodecV1, openManagedCreationActionCodecV1, sealManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { deriveSessionCreationTagV1, SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
@@ -51,7 +52,8 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { type ManagedAcquireInputV1, ManagedAcceptedV1Schema, ManagedAcquireInputV1Schema, ManagedAdmissionInputV1Schema, ManagedAdmissionOutputV1Schema, ManagedControlAdmissionInputV1Schema, ManagedControllerSubmitOutputV1Schema, managedMachineActionEndpointPathV1, managedWorkspaceAttachmentIdV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { resolveManagedMachineEnrollmentAgentIsolationV1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
+import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1, resolveManagedMachineEnrollmentAdminAccessV1,
+    resolveManagedMachineEnrollmentAgentIsolationV1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import type { ExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
@@ -1835,6 +1837,97 @@ describe('composed CLI managed Action origination', () => {
         };
         return { actionId, agentTarget, acquisition, spawn, target, issue, acquire };
     }
+
+    it.each(['plain', 'e2ee'] as const)('delivers reviewed policy to an App-created %s preset guest', async mode => {
+        const owner = await fixture(true, mode);
+        const presetId = crypto.randomUUID();
+        const enrollmentIdentity = MANAGED_SERVER_ENROLLMENT_IDENTITY_V1;
+        const authored = { v: 1 as const, name: 'App-created server', launch: owner.input.selection.launch };
+        if (mode === 'e2ee') await enrollE2eeFixtureAccount(owner.account.id, owner.recoverySecret);
+        const census = mode === 'e2ee' ? await readMachinePresetRecipientCensus({ accountId: owner.account.id,
+            authentication: { authenticationAuthority: 'present_user' },
+            input: { homeId, owner: { kind: 'account', accountId: owner.account.id } } }) : null;
+        if (mode === 'e2ee' && census?.kind !== 'ready') throw new Error('Expected encrypted recipient census');
+        const dataKey = tweetnacl.randomBytes(32);
+        const stored = census?.kind === 'ready'
+            ? await sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee', homeId, actor: null, content: authored,
+                recipientCensus: census.recipients, randomBytes: length => length === dataKey.length ? dataKey : tweetnacl.randomBytes(length) })
+            : sealManagedMachinePresetContentV1({ presetId, mode: 'plain', content: authored });
+        const projection = projectManagedMachinePresetForRecipientV1({ ...stored, recipientAccountId: owner.account.id });
+        const input = { presetId, projection, enrollmentIdentity };
+        const admitted = createManagedMachinePresetAcquireOverrideV1(mode === 'plain' ? { ...input, mode }
+            : { ...input, mode, dataKey, randomBytes: tweetnacl.randomBytes });
+        if (!admitted) throw new Error('Expected to retain the reviewed enrollment identity');
+        const machineId = owner.controller.machineId;
+        const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: owner.account.id, enrolledMachineId: machineId,
+            allocation: 'bound', presetId, presetRevision: 0,
+            launch: storeOpaquePresetLaunch({ contentEncryptionMode: mode, content: admitted.content, recipients: stored.recipients }),
+            admittedActionRequestId: owner.requestId, admittedInput: { enrollmentAccountId: owner.account.id,
+                requestEnvelopeDigest: Buffer.from(tweetnacl.randomBytes(32)).toString('base64url') },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+        const target = { kind: 'machine' as const, machineId };
+        const authentication = { kind: 'account' as const, tokenEpoch: owner.account.tokenEpoch };
+        const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(owner.recoverySecret),
+            contentRoot: deriveAccountContentRootV2(owner.recoverySecret) };
+        const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: owner.account.id },
+            select: { accountScopedWriteV2At: true } });
+        const actionBinding = (actionId: string) => ({ serverIdentityId: homeId, accountId: owner.account.id,
+            authentication, actionId, requestId: owner.requestId, target });
+        const adminInput = { serverId: homeId, machineId, comparison: 'initial', expectedMetadataVersion: 0,
+            expectedAdminAccess: { version: 1, mode: 'none' },
+            adminAccess: resolveManagedMachineEnrollmentAdminAccessV1(enrollmentIdentity) };
+        const isolation = { serverId: homeId, machineId, ...resolveManagedMachineEnrollmentAgentIsolationV1(enrollmentIdentity) };
+        const isolationSet = { ...isolation, expectedMetadataVersion: 1, expectedPolicy: { enabled: false },
+            expectedPlanDigest: 'creation-setup' };
+        const received = new Map<string, unknown>();
+        const instance = await app(async request => {
+            const dispatched = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
+            expect(dispatched.executionAuthorization?.binding).toMatchObject({ machineId,
+                managedContinuation: { managedId: row.id, creationRequestId: owner.requestId } });
+            const binding = actionBinding(dispatched.actionId);
+            const envelope = dispatched.envelope;
+            const input = envelope.v === 1 ? envelope.input : openExternalActionRequestV2({
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, envelope, material })?.input;
+            received.set(dispatched.actionId, input);
+            const execution = { ok: true as const, result: { received: true } };
+            const response = envelope.v === 1 ? prepareExternalActionResponseEnvelopeV1({
+                v: 1, actionId: dispatched.actionId, requestId: owner.requestId, execution })
+                : prepareExternalActionResponseV2({ binding, executedMachineId: machineId, request: envelope, execution,
+                    material, randomBytes: tweetnacl.randomBytes });
+            return { ok: true, result: createExternalActionDaemonDispatchResponse(response) };
+        }, () => {}, []);
+        try {
+            const issue = async (actionId: string, input: unknown, relay = true) => {
+                const binding = actionBinding(actionId);
+                const envelope = mode === 'plain' ? { v: 1 as const, requestId: owner.requestId, target, input }
+                    : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null }),
+                        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input,
+                        material, randomBytes: tweetnacl.randomBytes });
+                const headers = { authorization: `Bearer ${owner.token}` };
+                const minted = await instance.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
+                    headers, payload: { v: 1, machineId, envelope,
+                        managedContinuation: { managedId: row.id, creationRequestId: owner.requestId, expectedIntentRevision: 0 } } });
+                if (!relay) return minted;
+                expect(minted.statusCode, minted.body).toBe(200);
+                const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+                return instance.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers,
+                    payload: { v: 1, machineId, envelope, executionAuthorization } });
+            };
+            for (const [actionId, input] of [['machines.setup.adminAccess.set', adminInput],
+                ['machines.agentIsolation.preview', isolation], ['machines.agentIsolation.set', isolationSet]] as const) {
+                const response = await issue(actionId, input);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(received.get(actionId)).toEqual(input);
+            }
+            if (mode === 'plain') {
+                const substituted = await issue('machines.setup.adminAccess.set', {
+                    ...adminInput, adminAccess: { version: 1, mode: 'none' },
+                }, false);
+                expect(substituted.statusCode).toBe(409);
+                expect(substituted.json()).toMatchObject({ code: 'target_unavailable' });
+            }
+        } finally { await instance.close(); }
+    });
 
     /** Makes `caller`'s computer a cloud computer of its own person, with the full sign-in. */
     async function asCloudComputer(caller: Awaited<ReturnType<typeof fixture>>, custodianAccountId = caller.account.id) {

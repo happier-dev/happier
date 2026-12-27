@@ -22,8 +22,8 @@ import type { Tx } from '@/storage/inTx';
 import { resolveHomeMadeSessionCallerInTx, resolveSignedManagedAccountExecutorInTx } from '@/app/machines/managed/managedRequestAuthority';
 
 import { MANAGED_MACHINE_CREATION_CHILD_ACTION_IDS_V1, resolveManagedMachineEnrollmentAdminAccessV1, resolveManagedMachineEnrollmentAgentIsolationV1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
-import { projectManagedMachine, hasBoundManagedLifecycle, readManagedController, readManagedCreationSetup, readManagedEnrollmentAccountId, requireCurrentManagedMachineInTx } from '@/app/machines/managed/managedRows';
-import { isStoredOpaquePresetMachine } from '@/app/machines/managed/managedMachineProjection';
+import { projectManagedMachine, hasBoundManagedLifecycle, readManagedController, readManagedCreationSetup, readManagedEnrollmentAccountId, readPlainPresetEnrollmentIdentity, requireCurrentManagedMachineInTx } from '@/app/machines/managed/managedRows';
+import { isStoredOpaquePresetMachine, readAdmittedOpaquePresetLaunch } from '@/app/machines/managed/managedMachineProjection';
 import type { ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { readAdmittedExternalActionMachineInTx } from './externalActionHandoffAdmission';
 
@@ -54,10 +54,16 @@ export type ManagedCreationEnrollmentPolicy = Readonly<{ kind: 'sealed' } | {
     kind: 'readable'; enrollmentIdentity: ManagedMachineEnrollmentIdentityV1 | undefined;
 }>;
 
+export function readManagedCreationEnrollmentPolicy(row: StoredManagedMachine): ManagedCreationEnrollmentPolicy {
+    if (!isStoredOpaquePresetMachine(row)) return { kind: 'readable', enrollmentIdentity: projectManagedMachine(row).enrollmentIdentity };
+    if (readAdmittedOpaquePresetLaunch(row.launch).contentEncryptionMode === 'e2ee') return { kind: 'sealed' };
+    return { kind: 'readable', enrollmentIdentity: readPlainPresetEnrollmentIdentity(row) };
+}
+
 /** Signed creation custody admits bounded children; live grants belong to the next root admission. */
 export async function readAdmittedManagedCreationChildInTx(reader: Tx, binding: ManagedCreationChildScope): Promise<Readonly<{
     row: StoredManagedMachine; machineAdmission: Extract<MachineAdmission, { kind: 'admitted' }>;
-    enrollmentPolicy: ManagedCreationEnrollmentPolicy;
+    enrollmentPolicy?: ManagedCreationEnrollmentPolicy;
 }> | null> {
     const continuation = binding.managedContinuation;
     if (!continuation || !MANAGED_MACHINE_CREATION_CHILD_ACTION_IDS_V1.some(id => id === binding.actionId)
@@ -69,11 +75,7 @@ export async function readAdmittedManagedCreationChildInTx(reader: Tx, binding: 
             { requestAuthority: 'creation' });
         const state = readManagedAdmissionState(row.admittedInput);
         const policyChild = isManagedEnrollmentPolicyChildActionIdV1(binding.actionId);
-        const legacyPolicyChild = binding.actionId === 'machines.setup.adminAccess.set'
-            || binding.actionId === 'machines.agentIsolation.preview' || binding.actionId === 'machines.agentIsolation.set';
-        const machine = !policyChild || legacyPolicyChild ? projectManagedMachine(row) : undefined;
-        const enrollmentPolicy: ManagedCreationEnrollmentPolicy = isStoredOpaquePresetMachine(row)
-            ? { kind: 'sealed' } : { kind: 'readable', enrollmentIdentity: machine?.enrollmentIdentity };
+        const enrollmentPolicy = policyChild ? readManagedCreationEnrollmentPolicy(row) : undefined;
         const setupAction = binding.actionId === 'machines.setup.apply' || binding.actionId === 'machines.setup.plan';
         const creationSetup = policyChild ? undefined : readManagedCreationSetup(row);
         const digest = policyChild ? continuation.acquireRequestEnvelopeDigest
@@ -81,9 +83,9 @@ export async function readAdmittedManagedCreationChildInTx(reader: Tx, binding: 
         if (readManagedEnrollmentAccountId(row) !== binding.accountId || binding.custodianAccountId !== binding.accountId
             || row.enrolledMachineId !== binding.machineId || !hasBoundManagedLifecycle(row)
             || row.desired === 'delete' || digest !== continuation.acquireRequestEnvelopeDigest
-            || enrollmentPolicy.kind === 'readable' && binding.actionId === 'machines.setup.adminAccess.set'
+            || enrollmentPolicy?.kind === 'readable' && binding.actionId === 'machines.setup.adminAccess.set'
                 && !resolveManagedMachineEnrollmentAdminAccessV1(enrollmentPolicy.enrollmentIdentity)
-            || enrollmentPolicy.kind === 'readable'
+            || enrollmentPolicy?.kind === 'readable'
                 && (binding.actionId === 'machines.agentIsolation.preview' || binding.actionId === 'machines.agentIsolation.set')
                 && !resolveManagedMachineEnrollmentAgentIsolationV1(enrollmentPolicy.enrollmentIdentity)
             || binding.actionId === 'machines.setup.apply' && (!creationSetup?.runnable && creationSetup?.state !== 'succeeded')
