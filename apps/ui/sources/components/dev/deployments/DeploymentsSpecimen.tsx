@@ -801,7 +801,7 @@ const SPECIMEN_SECRET_SAVES: Readonly<Record<string, Readonly<{ recipients: read
 
 /**
  * The Action owner's answers, by `?deploy=`: `unsupported` (the own-server producer cannot build), `denied`,
- * `offline`, `start-first` (the Compose file can't run two releases at once), `started` (accepted, the rail shows it) or `conflict`. A held review is not drawn here: it opens
+ * `offline`, `start-first` (the Compose file can't run two releases at once), `started` (accepted, the rail shows it), `unknown` (its answer never arrived) or `conflict`. A held review is not drawn here: it opens
  * the real approval page, which only a real request has.
  */
 function specimenActions(deploy: string, restore: string | undefined, tabs: string | undefined) {
@@ -877,7 +877,8 @@ function specimenActions(deploy: string, restore: string | undefined, tabs: stri
       if (deploy === 'started') return { ok: true as const, kind: 'pending' as const } as never;
       return refusal(deploy === 'denied' ? 'deployment_access_denied'
         : deploy === 'start-first' ? 'deployment_start_first_unavailable'
-        : deploy === 'offline' ? 'machine_unavailable' : 'deployment_conflict');
+        : deploy === 'offline' ? 'machine_unavailable'
+        : deploy === 'unknown' ? 'outcome_unknown' : 'deployment_conflict');
     },
     prepareCreate: async () => {
       await pause();
