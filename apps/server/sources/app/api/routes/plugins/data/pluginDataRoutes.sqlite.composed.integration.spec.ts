@@ -1795,6 +1795,19 @@ describe("plugin collection UI query route", () => {
         });
     });
 
+    it("refuses a schema-required field on an optional nullifying relation at writer admission", async () => {
+        const [project, task] = NULLIFY_RELATION_COLLECTION_MANIFEST.contributes.accountCollections;
+        const manifest = {
+            ...NULLIFY_RELATION_COLLECTION_MANIFEST,
+            contributes: { accountCollections: [project, {
+                ...task,
+                schema: { ...task.schema, required: [...task.schema.required, "project-id"] },
+            }] },
+        };
+        await expect(inTx(tx => materializePluginCollectionContractsFromManifestTx({ tx, manifest })))
+            .rejects.toMatchObject({ code: "collection_contract_invalid" });
+    });
+
     it("refuses editor host relation probes while allowing content edits with an unchanged host reference", async () => {
         const owner = "collection-host-owner", recipient = "collection-host-editor";
         const { ref } = await seedReadyHostMachineRelationCollectionAccount(owner);

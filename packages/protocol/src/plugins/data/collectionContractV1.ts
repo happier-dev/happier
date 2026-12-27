@@ -370,6 +370,9 @@ export function preparePluginAccountCollectionContractV1(input: Readonly<{
     if (getPluginCollectionScalarKindV1({ schema, field: relation.field }) !== 'string') {
       throw new Error(`Relation "${relation.id}" must use a string identity field.`);
     }
+    if (relation.kind === 'collection' && relation.onDelete === 'nullify' && schema.required?.includes(relation.field)) {
+      throw new Error(`Relation "${relation.id}" cannot nullify schema-required field "${relation.field}".`);
+    }
   }
   const indexes = contribution.indexes
     .map((index) => ({ id: index.id, fields: index.fields.map((field) => ({ ...field })) }))
