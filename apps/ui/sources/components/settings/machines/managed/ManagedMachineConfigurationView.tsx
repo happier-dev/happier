@@ -790,7 +790,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 : optionsInput.kind === 'unavailable' ? optionsInput.error : null, 'read', result.failure
                     ? resolveActionExecutionFailureMessage({ ...result.failure, ok: false, errorCode: result.failure.code },
                         result.failure.code === 'controller_unavailable' ? t('managedMachines.controller.requiredUnnamed')
-                            : t('managedMachines.options.unavailable')) ?? undefined : undefined, undefined, result.failure, credentials,
+                            : t('managedMachines.options.error')) ?? undefined : undefined, undefined, result.failure, credentials,
                 result.failure ? { binding, controller: input.controller, occurrenceId: catalogProvisioner.occurrenceId } : undefined);
         });
     }, [props.presetOnly, presetReads, catalogCurrent, presetQuery.sameScope, catalog.binding, catalog.homeId, catalog.client, catalogProvisioner, catalogController, catalogPlacementAvailable, controller?.machineId, controller?.installationId,
@@ -1758,7 +1758,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         : draft.check?.available === false ? checkRefusalShown ? null : <SurfaceStateCard kind="warning" size="line" testID="managed-config.unavailable" title={t('managedMachines.providers.unavailable')}
             diagnosticCode={draft.check.nativeCause ? describeManagedNativeFailureDiagnostic(draft.check.code ?? 'provider_unavailable', draft.check.nativeCause) : undefined}
             reason={draft.check.status ? localized(provisioner.contribution.pluginId, draft.check.status) : undefined} />
-        : facts?.optionStatus === 'unavailable' && !refusalOnField ? <SurfaceStateCard kind="warning" size="line" title={t('managedMachines.options.unavailable')} />
+        : facts?.optionStatus === 'unavailable' && !refusalOnField && error?.during !== 'read' ? <SurfaceStateCard kind="warning" size="line" title={t('managedMachines.options.unavailable')} />
         // A re-read keeps the last answer in place: only a first read shows that choices are being checked.
         // Until the launch form is known, which choices it holds is unknown too: the checking line stands for both.
         // Nothing is being checked while the machine to ask through is still to be chosen: the footer says to choose it.

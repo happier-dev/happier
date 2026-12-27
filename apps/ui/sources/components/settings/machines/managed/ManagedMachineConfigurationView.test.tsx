@@ -2486,8 +2486,8 @@ describe('mounted managed configurator', () => {
     try {
       await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.error')).not.toBeNull());
       const expected = code === 'credential_unavailable'
-        ? resolveActionExecutionFailureMessage({ ok: false, errorCode: code }, t('managedMachines.options.unavailable'))
-        : t('managedMachines.options.unavailable');
+        ? resolveActionExecutionFailureMessage({ ok: false, errorCode: code }, t('managedMachines.options.error'))
+        : t('managedMachines.options.error');
       expect(screen.findByTestId('managed-config.summary')?.props).toBeDefined();
       await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.summary')?.props.accessibilityLabel).toContain(expected));
       expect(screen.findByTestId('managed-config.create')?.props.disabled).toBe(true);
@@ -6314,6 +6314,10 @@ describe('mounted managed configurator', () => {
       expect(screen.getTextContent()).not.toContain(
         t('managedMachines.options.empty', { provider: 'Virtual machine' }),
       );
+      if (role !== 'check') {
+        expect(screen.getTextContent()).not.toContain(t('managedMachines.options.unavailable'));
+        expect(screen.findByTestId('managed-config.error-action')).not.toBeNull();
+      }
       const count = harness.requestsFor(
         `/v1/actions/machines.provisioners.${role === 'options-action' ? 'options' : role}`,
       ).length;
