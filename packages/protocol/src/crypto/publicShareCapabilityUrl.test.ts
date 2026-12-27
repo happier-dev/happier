@@ -23,6 +23,12 @@ describe('redactPublicShareCapabilityUrl', () => {
       .toBe('https://public.example/s/:lookup');
     expect(redactPublicShareCapabilityUrl('/v1/public-shares/lookup/content?consent=true'))
       .toBe('/v1/public-shares/:lookup/content?consent=true');
+    for (const rest of ['comments', 'comments/c1?consent=true', 'comments/c1/reactions', 'visual/message-1?referenceIndex=2']) {
+      expect(redactPublicShareCapabilityUrl(`/v1/public-shares/lookup/${rest}`)).toBe(`/v1/public-shares/:lookup/${rest}`);
+    }
+    for (const owned of ['/v1/public-shares/share-1/review-comments?artifactId=a1', '/v1/public-shares/share-1/access-log']) {
+      expect(redactPublicShareCapabilityUrl(owned)).toBe(owned);
+    }
   });
   it('templates Team invitation tokens while preserving the nonsecret Home target', () => {
     for (const token of ['SENTINEL_TEAM_INVITATION', 'malformed%2Ftoken']) {

@@ -16,7 +16,7 @@ export function redactPublicShareCapabilityUrl(rawUrl: string): string {
     /(\/s\/)([^/?#\s]+)(?:[?#][^\s]*)?/g,
     '$1:lookup',
   ).replace(/(\/a\/)([^/?#\s]+)(?:[?#][^\s]*)?/g, '$1:artifact')
-    .replace(/(\/v1\/public-shares\/)([^/?#\s]+)(\/content)(?=[/?#\s]|$)/g, '$1:lookup$3')
+    .replace(/(\/v1\/public-shares\/)([^/?#\s]+)(\/(?:content|comments|visual))(?=[/?#\s]|$)/g, '$1:lookup$3')
     .replace(/(\/v1\/artifact-signed-in-links\/)([^/?#\s]+)(\/join)(?=[/?#\s]|$)/g, '$1:lookup$3');
   const publicShareRedacted = storedContentRedacted.replace(
     /(\/(?:v1\/public-share|v1\/plugins\/webhooks|share(?!\/artifact\/)|join)\/)([^/?#\s]+)/g,
