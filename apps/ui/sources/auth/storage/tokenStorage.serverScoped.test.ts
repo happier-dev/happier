@@ -12,7 +12,7 @@ import nacl from 'tweetnacl';
 installTokenStorageWebPlatformMocks();
 installTokenStorageTestIsolation('token_storage_server_scoped');
 
-const { TokenStorage, subscribeHomeCredentialMutations } = await import('./tokenStorage');
+const { holdsAccountE2eeMaterial, TokenStorage, subscribeHomeCredentialMutations } = await import('./tokenStorage');
 const { setServerUrl } = await import('@/sync/domains/server/serverConfig');
 const { getActiveServerUrl, setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
 const { withHomeMutationAuthority } = await import('@/sync/domains/server/homeMutationLock');
@@ -116,7 +116,10 @@ describe('TokenStorage (web) server-scoped credentials', () => {
         const endpoint = 'https://key-arrival-storage.test';
         const target = { serverId: 'srv_key_arrival_storage' };
         const signIn = { ...target, preserveHistoricalEncryption: true };
-        const marker = async () => (await TokenStorage.getCredentialsForServerUrl(endpoint, target))?.encryptionOffAtMs;
+        const marker = async () => {
+            const credentials = await TokenStorage.getCredentialsForServerUrl(endpoint, target);
+            return credentials && holdsAccountE2eeMaterial(credentials) ? credentials.encryptionOffAtMs : undefined;
+        };
         const keyed = { token: token('first'), secret: encodeBase64(new Uint8Array(32).fill(8), 'base64url') };
         const before = Date.now();
         expect(await TokenStorage.setCredentialsForServerUrl(endpoint, signIn, keyed)).toBe(true);

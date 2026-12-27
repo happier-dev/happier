@@ -39,6 +39,7 @@ describe('Network exposure through the shared admitted Deployment reads', () => 
       createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1, observedAtMs: 100,
       networkExposure: [{ machineId: 'machine-a', installationId: 'installation-a', nativeServer: 'https', listener: 'public',
         observation: { kind: 'unavailable', reason: 'route_absent' } }] });
+    if (!domain.contentArtifactId) throw new Error('Expected the Domain content Artifact');
     await account.createArtifactDocument({ artifactId: domain.contentArtifactId,
       header: { kind: 'deployment-domain.v1', title: 'Shop domain' }, body: JSON.stringify(content) });
     let inventoryReads = 0;

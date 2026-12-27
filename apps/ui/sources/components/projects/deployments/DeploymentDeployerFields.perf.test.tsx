@@ -87,7 +87,6 @@ it('batches direct source group names through useTeamGroups with stable groups a
     kind: 'git',
     name: 'app',
     createdByAccountId: 'acct-1',
-    owner: { kind: 'account', accountId: 'acct-1' },
     audience: [
       { principal: { kind: 'group', teamId: 'team-1', groupId: 'group-1' }, role: 'viewer' },
       { principal: { kind: 'group', teamId: 'team-1', groupId: 'group-2' }, role: 'viewer' },

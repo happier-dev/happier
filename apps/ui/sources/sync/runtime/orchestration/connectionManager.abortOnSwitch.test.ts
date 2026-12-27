@@ -1084,6 +1084,7 @@ describe('switchConnectionToActiveServer', () => {
             const options = { includeAuth: false, retry: 'none' } as const;
             await expect.soft(action.request(path, undefined, { retry: 'none' })).resolves.toMatchObject({ status: 200 });
             await expect.soft(action.request(path, inherited, options)).resolves.toMatchObject({ status: 200 });
+            if (!action.requestHomeAction) throw new Error('Expected the Home Action transport');
             await expect.soft(action.requestHomeAction(path, inherited, options, async response => response.status)).resolves.toBe(200);
             await expect.soft(action.request(path, { headers: { Authorization: 'Bearer ' + unrelated } }, options))
                 .resolves.toMatchObject({ status: 401 });

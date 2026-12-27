@@ -96,7 +96,7 @@ vi.mock('@/utils/system/runtimeFetch', async () => {
     createLegacyAccountEncryptionCurrentnessFixture,
     createPlainAccountEncryptionCurrentnessFixture,
   } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
-  return { runtimeFetch: createSessionReadBatchFetchBoundary((input: RequestInfo | URL, init?: RequestInit) => {
+  const runtimeFetch = createSessionReadBatchFetchBoundary((input: RequestInfo | URL, init?: RequestInit) => {
     // Account admission precedes Session reads. Mirror its independent HTTP
     // resource rather than returning a Session row to the strict mode parser.
     const path = new URL(String(input)).pathname;
@@ -115,9 +115,8 @@ vi.mock('@/utils/system/runtimeFetch', async () => {
       }));
     }
     return globalThis.fetch(input, init);
-  }) ,
-      get runtimeFetchManualResponse() { return this.runtimeFetch; },
-  };
+  });
+  return { runtimeFetch, runtimeFetchManualResponse: runtimeFetch };
 });
 
 vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation((...args) => getCredentialsSpy(...args));

@@ -289,7 +289,7 @@ describe('Project destination instance titles', () => {
         await hook.unmount();
     });
 
-    it('derives cold approval tab labels from known headers over saved or null titles, withholds an outcome only the body proves, and follows status changes without saving them', async () => {
+    it('derives cold approval tab labels from known headers over saved or missing titles, withholds an outcome only the body proves, and follows status changes without saving them', async () => {
         const request = { v: 1 as const, status: 'executed' as const, createdAtMs: 1, updatedAtMs: 3,
             createdBy: { surface: 'system' as const }, actionId: 'session.title.set' as const,
             actionArgs: { sessionId: 'A1', title: 'Release notes' }, summary: 'Rename session' };
@@ -298,7 +298,7 @@ describe('Project destination instance titles', () => {
             headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 3 };
         storage.getState().applyArtifacts([artifact], storage.getState().artifacts);
         const ref = destination('/inbox/approvals/cold-decision');
-        const entries = [{ key: 'saved', ref, fallbackTitle: 'Previous subject' }, { key: 'synced', ref, fallbackTitle: null }];
+        const entries = [{ key: 'saved', ref, fallbackTitle: 'Previous subject' }, { key: 'synced', ref }];
         const hook = await renderHook(() => useDestinationInstanceTitles(catalog, entries));
         // A stored header carries the lifecycle, not the outcome: the body can still read Executed as Failed.
         expect([...hook.getCurrent().values()]).toEqual(entries.map(() => request.summary));
@@ -308,7 +308,7 @@ describe('Project destination instance titles', () => {
         await act(async () => storage.getState().updateArtifact({ ...artifact,
             header: buildApprovalRequestArtifactHeaderV1({ ...request, status: 'canceled' }), headerVersion: 2 }));
         expect([...hook.getCurrent().values()]).toEqual(entries.map(() => `${request.summary} · ${t('approvals.status.canceled')}`));
-        expect(entries.map(entry => entry.fallbackTitle)).toEqual(['Previous subject', null]);
+        expect(entries.map(entry => entry.fallbackTitle)).toEqual(['Previous subject', undefined]);
         expect(storage.getState().artifacts[artifact.id].title).toBe(request.summary);
         await hook.unmount();
     });
@@ -358,7 +358,7 @@ describe('Project destination instance titles', () => {
             execution: { executedAtMs: 3, ok: true as const, result: { outcome: 'delivery_unknown' } } };
         const header = { id: 'uncertain-withdrawal', isDecrypted: true, title: request.summary,
             header: buildApprovalRequestArtifactHeaderV1(request),
-            createdAt: 1, updatedAt: 3, headerVersion: 1, seq: 1 } as unknown as DecryptedArtifact;
+            createdAt: 1, updatedAt: 3, headerVersion: 1, seq: 1 } satisfies DecryptedArtifact;
         const before = storage.getState().artifacts;
         try {
             storage.setState((state) => ({ ...state, artifacts: { ...state.artifacts, [header.id]: header } }));
@@ -390,9 +390,9 @@ describe('Project destination instance titles', () => {
             decision: { kind: 'approve', decidedAtMs: 2 },
             execution: { executedAtMs: 3, ok: true, result: { published: true } },
         });
-        const artifact = { id: 'plugin-executed', isDecrypted: true, title: request.summary,
+        const artifact: DecryptedArtifact = { id: 'plugin-executed', isDecrypted: true, title: request.summary,
             header: buildTargetActionApprovalArtifactHeaderV1(request),
-            createdAt: 1, updatedAt: 3, headerVersion: 1, seq: 1 } as unknown as DecryptedArtifact;
+            createdAt: 1, updatedAt: 3, headerVersion: 1, seq: 1 };
         const before = storage.getState().artifacts;
         try {
             storage.setState((state) => ({ ...state, artifacts: { ...state.artifacts, [artifact.id]: artifact } }));

@@ -970,11 +970,11 @@ describe('hosted system Session key format', () => {
             const enrolledInput = {
                 credentials, encryption, homeIdentityId: homeId,
                 currentness: {
-                    mode: 'e2ee' as const, accountScopedWriteV2At: null, pqEnrollmentAvailable: true,
+                    mode: 'e2ee', accountScopedWriteV2At: null, pqEnrollmentAvailable: true,
                     contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(decodeBase64(credentials.encryption.publicKey, 'base64')),
                     signedXWingRecipient: enrollment,
                 },
-            };
+            } satisfies Parameters<typeof ensureHistorySession>[0];
             const candidate = await ensureHistorySession({ ...enrolledInput, retainedEnvelope: posted.dataEncryptionKey });
             expect(candidate.dataEncryptionKey !== posted.dataEncryptionKey).toBe(true);
             await ensureHistorySession({ ...enrolledInput, refuseFresh: true });

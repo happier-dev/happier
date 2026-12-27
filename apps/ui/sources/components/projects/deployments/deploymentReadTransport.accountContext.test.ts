@@ -176,6 +176,7 @@ describe('deploymentReadTransport account context lifecycle (PATTERN-HIT #4)', (
                 header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Build' },
                 body: JSON.stringify(receiptFixture.content),
             });
+            if (!domain.contentArtifactId) throw new Error('Expected a Domain content artifact');
             await writer.createArtifactDocument({
                 artifactId: domain.contentArtifactId,
                 header: { kind: 'deployment-domain.v1', title: 'app.example.test' },

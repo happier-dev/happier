@@ -629,7 +629,8 @@ describe('Environment Build Logs', () => {
       },
     } });
     const screen = await renderScreen(<EnvironmentLogsCompanion open onClose={() => {}} services={[]} service={null}
-      serverId={scope.serverId} environmentId={detail.environment.id} machineId={null} machineName="Controller"
+      serverId={scope.serverId} environmentId={detail.environment.id}
+      controllerMachineId={receipt.deployment.acceptedExecution?.controller.machineId} machineId={null} machineName="Controller"
       machineNames={{}} controller={controller} deploymentId={receipt.deployment.id}
       demand={{ mounted: true, visible: true, focused: true }} readLogs={null} />);
     try {
@@ -781,7 +782,8 @@ describe('Receipt → upload provenance', () => {
       readLogs={null} onBack={() => {}} rollback={null} cancel={null} deploy={null} phone={false} linkPath={null}
       review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} onOpenRecoveryDestination={navigate} />
       <EnvironmentLogsCompanion open onClose={() => {}} services={[]} service={null} serverId={scope.serverId}
-        environmentId={detail.environment.id} machineId={null} machineName="Controller" machineNames={{}}
+        environmentId={detail.environment.id} controllerMachineId={receipt.deployment.acceptedExecution?.controller.machineId}
+        machineId={null} machineName="Controller" machineNames={{}}
         controller={controller} deploymentId={receipt.deployment.id}
         demand={{ mounted: true, visible: true, focused: true }} readLogs={null} />
     </AccountNoticeInvestigationBoundary>);

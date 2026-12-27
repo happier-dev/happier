@@ -459,7 +459,10 @@ describe('fetchAndApplySessionById locked continuity', () => {
             name: 'Account-owned locked title', path: '', host: '', systemSessionV1: { v: 1, key, hidden },
         });
         expect(result.session?.metadata).toBeNull();
-        expect(result.session?.[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.workspace).toMatchObject({
+        if (!result.session || !(SESSION_OWNER_METADATA_PROJECTION in result.session)) {
+            throw new Error('Expected the Session owner metadata projection');
+        }
+        expect(result.session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.workspace).toMatchObject({
             name: 'Account-owned locked title', path: '/private/worktree', host: 'private-host',
         });
         // Owner fallback installs a reader; the deliberately invalid metadata fails authentication.

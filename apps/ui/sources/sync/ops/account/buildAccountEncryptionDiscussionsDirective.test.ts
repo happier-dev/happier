@@ -145,7 +145,7 @@ describe('Account Discussion conversion client', () => {
         expect(targetBytes).not.toContain('Private title');
         // From now on the title says which Discussion it belongs to, so a later share can rely on it.
         const targetKey = await encryption.decryptEncryptionKey(converted.dataEncryptionKey, { ...scope.scope, dataKeyPurpose: 'discussion' });
-        expect(await openSessionStoredContent(resourceStoredContentContext({ mode: 'e2ee', dataKey: targetKey!, dataEncryptionKey: null }), converted.titleContent))
+        expect(await openSessionStoredContent(resourceStoredContentContext({ mode: 'e2ee', dataKey: targetKey!, dataEncryptionKey: converted.dataEncryptionKey }), converted.titleContent))
             .toEqual({ status: 'ready', value: { v: 1, title: 'Private title', discussionId: 'discussion' } });
         expect(targetBytes).not.toContain('Private message');
         const reverseInventory = DiscussionAccountEncryptionInventoryV1Schema.parse({ items: [{ ...original,

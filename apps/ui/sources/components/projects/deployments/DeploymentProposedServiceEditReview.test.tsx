@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { renderScreen } from '@/dev/testkit';
@@ -15,6 +16,7 @@ function makeDetail(revision = 4) {
   const detail = createDeploymentEnvironmentDetailV1();
   return {
     ...detail,
+    runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [],
     environment: { ...detail.environment, revision },
     content: {
       ...detail.content,
@@ -27,7 +29,7 @@ function makeDetail(revision = 4) {
         services: ['database', 'web'],
       },
     },
-  };
+  } satisfies DeploymentEnvironmentReadDetailV1;
 }
 
 const proposedPreloadEdit = {

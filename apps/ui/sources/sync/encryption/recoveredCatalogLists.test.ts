@@ -48,7 +48,7 @@ const accountId = 'catalog-reader';
 const homeId = 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z';
 const workflowKind = workflowDefinitionArtifactSharingAdapterV1.kind;
 const profile = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1,
-    profile: { name: 'Earlier approvals', actions: {}, unlistedDefault: 'off' as const } };
+    profile: { name: 'Earlier approvals', actions: {}, unlistedDefault: 'off' } } satisfies Parameters<typeof buildApprovalProfileArtifactHeaderV1>[0];
 
 async function withCatalog(name: string, rotated: boolean, read: (fixture: Awaited<ReturnType<typeof catalogFixture>>) => Promise<void>) {
     const locks = installWebLockManagerMock();

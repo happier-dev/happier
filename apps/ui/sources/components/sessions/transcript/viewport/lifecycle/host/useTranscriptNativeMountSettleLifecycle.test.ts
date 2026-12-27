@@ -49,6 +49,9 @@ function createHarness(overrides?: Readonly<{ platformOS?: string }>) {
     const sampleMountSettle = vi.spyOn(lifecycleHost, 'sampleMountSettle');
 
     const params = {
+        committedListContentHeight: 900,
+        entryRestoreOwner: createEntryRestoreOwner(),
+        transcriptFindOpenRef: { current: false },
         composerInsetHeightRef: { current: 0 },
         jumpToSeqActive: false,
         lastPinOffsetForIntentRef: { current: 0 as number | null },

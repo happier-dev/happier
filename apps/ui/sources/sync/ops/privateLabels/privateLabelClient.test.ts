@@ -53,7 +53,7 @@ it('opens a directory Team Group label through the captured Account after rotati
     try {
         const client = createPrivateLabelClientForActionAccountContext({ accountId, serverId,
             assertCurrent: () => undefined, request: async () => { throw new Error('Unneeded transport'); },
-            resolveAccountEncryption: async () => ({ accountMode: 'e2ee', encryption }),
+            resolveAccountEncryption: async () => ({ accountMode: 'e2ee' as const, encryption }),
         });
         await expect(client.open({ binding, label, readPolicy: { kind: 'team-resource' } })).resolves.toBe('Rotated label');
     } finally {

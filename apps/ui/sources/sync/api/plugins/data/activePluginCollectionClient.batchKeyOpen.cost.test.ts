@@ -821,10 +821,11 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
             const prepared = await harness.client.prepareCollectionOperation(undefined);
             expect(prepared.status).toBe('ready');
             if (prepared.status !== 'ready') return;
+            const { operation } = prepared;
             try {
                 type OpenCollectionResourceKeysFn = (
                     envelopes: readonly (string | null | undefined)[],
-                    operation: typeof prepared.operation,
+                    preparedOperation: typeof operation,
                 ) => Promise<Array<Uint8Array | null>>;
                 const openCollectionResourceKeys = (
                     harness.client as unknown as { openCollectionResourceKeys?: OpenCollectionResourceKeysFn }
@@ -837,7 +838,7 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
                     ...foreignRows.map((entry) => entry.encryptedDataKey),
                     corruptedEnvelope,
                 ];
-                const opened = await openCollectionResourceKeys!(mixedEnvelopes, prepared.operation);
+                const opened = await openCollectionResourceKeys!(mixedEnvelopes, operation);
 
                 expect(opened).toHaveLength(8);
                 expect(opened.filter((key) => key !== null)).toHaveLength(5);

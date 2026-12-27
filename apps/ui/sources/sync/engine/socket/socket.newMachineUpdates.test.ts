@@ -4,7 +4,7 @@ import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rota
 import { createScopedRecoveryHistoryReader } from '@/sync/encryption/readScopedRecoveryHistory';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ApiUpdateContainer } from '@/sync/api/types/apiTypes';
+import { ApiUpdateContainerSchema, type ApiUpdateContainer } from '@/sync/api/types/apiTypes';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { storage } from '@/sync/domains/state/storage';
@@ -695,10 +695,10 @@ describe('socket update handling: update-machine (missing encryption)', () => {
         const sourceServerId = getActiveServerSnapshot().serverId;
         const pushed = await build('earlier-socket-machine', 'Earlier socket computer', 23);
         const inventoried = await build('earlier-census-machine', 'Earlier census computer', 24);
-        await handleUpdateContainer({ ...buildBaseParams({ encryption, credentials, sourceServerId }), updateData: {
+        await handleUpdateContainer({ ...buildBaseParams({ encryption, credentials, sourceServerId }), updateData: ApiUpdateContainerSchema.parse({
             id: 'earlier-machine-update', seq: 2, createdAt: pushed.updatedAt + 1,
             body: { ...pushed, t: 'new-machine', machineId: pushed.id },
-        } });
+        }) });
         await handleUpdateContainer({ ...buildBaseParams({ encryption, credentials, sourceServerId }), updateData: {
             id: 'earlier-machine-metadata', seq: 3, createdAt: pushed.updatedAt + 2,
             body: { t: 'update-machine', machineId: pushed.id,

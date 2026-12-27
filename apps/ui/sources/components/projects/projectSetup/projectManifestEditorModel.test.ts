@@ -86,7 +86,7 @@ describe('project manifest editor model', () => {
         const document = readProjectManifestDocument(request.bytes);
         if (document.status !== 'valid') throw new Error('Invalid save');
         return { status: 'saved', basis: { kind: 'personal', revision: request.expectedRevision === 'absent' ? 1 : request.expectedRevision + 1 }, document };
-      } } } satisfies Parameters<typeof createProjectManifestEditorModel>[0] & { inheritedRequirements: readonly unknown[] };
+      } } } satisfies Extract<Parameters<typeof createProjectManifestEditorModel>[0], { target: 'personal' }>;
     const personal = createProjectManifestEditorModel(personalInput);
     personal.importEnvironmentRequirements([
       { name: 'TOKEN', kind: 'secret', required: true }, { name: 'DATABASE_URL', kind: 'config', required: false },

@@ -134,9 +134,9 @@ describe('compactAppDestinationCatalog subscription scope cost contract', () => 
 
         // Control 1a: empty entry list (e.g. closed overflow strip) subscribes to 0 collections and receives 0 wakes/commits.
         let emptyCommits = 0;
-        let latestEmptyTitles: ReadonlyMap<string, string> | null = null;
+        const emptyStrip: { titles: ReadonlyMap<string, string> | null } = { titles: null };
         function EmptyStripProbe() {
-            latestEmptyTitles = useDestinationInstanceTitles(catalog, []);
+            emptyStrip.titles = useDestinationInstanceTitles(catalog, []);
             return null;
         }
         const emptyScreen = await renderScreen(
@@ -144,7 +144,7 @@ describe('compactAppDestinationCatalog subscription scope cost contract', () => 
                 <EmptyStripProbe />
             </React.Profiler>,
         );
-        expect(latestEmptyTitles?.size).toBe(0);
+        expect(emptyStrip.titles?.size).toBe(0);
 
         storeDeliveries = 0;
         emptyCommits = 0;

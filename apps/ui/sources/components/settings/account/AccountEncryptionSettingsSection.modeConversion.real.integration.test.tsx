@@ -859,7 +859,7 @@ it.each(['1', '0'])('round trips every Account-owned draft with draft sync set t
                 routing: { recipient: { mode: 'manual', recipient: { kind: 'execution_run', runId: run.runId } } },
             } });
 
-            const drafts = [];
+            const drafts: Pick<NonNullable<ReturnType<typeof authoring.getSessionDraftSnapshot>>, 'address' | 'document'>[] = [];
             for (const address of [newSession, projectOpen, discussion, newDiscussion, run]) {
                 const document = authoring.getSessionDraftSnapshot(scope, address)?.document;
                 if (!document) throw new Error('Expected the authored draft');
@@ -1243,7 +1243,8 @@ it.each([
                     result,
                     vi.waitFor(() => {
                         const review = vi.mocked(Modal.show).mock.calls.filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal').at(-1);
-                        expect(review?.[0].chrome?.subtitle).toContain('settingsAccount.turnOffEncryptionSummary');
+                        const chrome = review?.[0].chrome;
+                        expect(chrome?.kind === 'card' ? chrome.subtitle : undefined).toContain('settingsAccount.turnOffEncryptionSummary');
                         return 'reviewed';
                     }, { timeout: 5000 }),
                 ])).resolves.toBe('reviewed');

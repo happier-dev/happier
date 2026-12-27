@@ -96,11 +96,11 @@ describe('useBoardAddSources and useInvestigationSessionResult subscription scop
             isHomeMounted: (id) => id === 'home-b',
         };
 
-        let latest: ReturnType<typeof useBoardAddSources> | null = null;
+        const probe: { latest: ReturnType<typeof useBoardAddSources> | null } = { latest: null };
         let profilerCommits = 0;
 
         function Harness({ homes }: Readonly<{ homes: BoardHomes }>) {
-            latest = useBoardAddSources(homes);
+            probe.latest = useBoardAddSources(homes);
             return null;
         }
 
@@ -119,7 +119,7 @@ describe('useBoardAddSources and useInvestigationSessionResult subscription scop
 
         const screen = await renderScreen(<Tree homes={homesA} />);
         try {
-            expect(latest?.machineLists['home-a']?.map((machine) => machine.id)).toEqual(['mach-a1']);
+            expect(probe.latest?.machineLists['home-a']?.map((machine) => machine.id)).toEqual(['mach-a1']);
 
             // Control 1: Unrelated store mutations (15 unmounted-Home machine writes + 10 unrelated session writes + 5 daemon-resource-only writes) -> 0 commits.
             profilerCommits = 0;
@@ -164,7 +164,7 @@ describe('useBoardAddSources and useInvestigationSessionResult subscription scop
                 profilerCommits,
                 'unmounted-Home machine writes, unrelated sessions, and resource-only ticks must cause 0 commits',
             ).toBe(0);
-            expect(latest?.machineLists['home-unmounted']).toBeUndefined();
+            expect(probe.latest?.machineLists['home-unmounted']).toBeUndefined();
 
             // Control 2: Changed-row positive control — adding a visible machine (and filtering a revoked tombstone) updates immediately.
             const machineA2 = createMachineFixture({
@@ -190,12 +190,12 @@ describe('useBoardAddSources and useInvestigationSessionResult subscription scop
                 }));
             });
             expect(profilerCommits).toBeGreaterThan(0);
-            expect(latest?.machineLists['home-a']?.map((machine) => machine.id)).toEqual(['mach-a1', 'mach-a2']);
+            expect(probe.latest?.machineLists['home-a']?.map((machine) => machine.id)).toEqual(['mach-a1', 'mach-a2']);
 
             // Control 3: Scope / Home switch cleanly moves from home-a to home-b with zero stale home-a data and 0 wakes on retired home-a.
             await screen.update(<Tree homes={homesB} />);
-            expect(latest?.machineLists['home-b']?.map((machine) => machine.id)).toEqual(['mach-b1']);
-            expect(latest?.machineLists['home-a']).toBeUndefined();
+            expect(probe.latest?.machineLists['home-b']?.map((machine) => machine.id)).toEqual(['mach-b1']);
+            expect(probe.latest?.machineLists['home-a']).toBeUndefined();
 
             profilerCommits = 0;
             await act(async () => {
@@ -221,7 +221,7 @@ describe('useBoardAddSources and useInvestigationSessionResult subscription scop
                 });
             });
             expect(profilerCommits).toBeGreaterThan(0);
-            expect(latest?.machineLists['home-b']).toBeUndefined();
+            expect(probe.latest?.machineLists['home-b']).toBeUndefined();
 
             profilerCommits = 0;
             await act(async () => {
@@ -252,7 +252,7 @@ describe('useBoardAddSources and useInvestigationSessionResult subscription scop
                 }));
             });
             expect(profilerCommits).toBeGreaterThan(0);
-            expect(latest?.machineLists['home-b']?.map((machine) => machine.id)).toEqual(['mach-b-recovered']);
+            expect(probe.latest?.machineLists['home-b']?.map((machine) => machine.id)).toEqual(['mach-b-recovered']);
 
             profilerCommits = 0;
             await act(async () => {
@@ -386,11 +386,11 @@ describe('useBoardAddSources and useInvestigationSessionResult subscription scop
             },
         });
 
-        let latest: ReturnType<typeof useInvestigationSessionResult> = null;
+        const probe: { latest: ReturnType<typeof useInvestigationSessionResult> } = { latest: null };
         let profilerCommits = 0;
 
         function Harness({ subject }: Readonly<{ subject: TriageFailureSubjectV1 }>) {
-            latest = useInvestigationSessionResult(owner, subject, null);
+            probe.latest = useInvestigationSessionResult(owner, subject, null);
             return null;
         }
 
@@ -409,8 +409,8 @@ describe('useBoardAddSources and useInvestigationSessionResult subscription scop
 
         const screen = await renderScreen(<Tree subject={subject1} />);
         try {
-            await vi.waitFor(() => expect(latest?.session.sessionId).toBe('sess-inv-1'));
-            expect(latest?.result.output).toBeUndefined();
+            await vi.waitFor(() => expect(probe.latest?.session.sessionId).toBe('sess-inv-1'));
+            expect(probe.latest?.result.output).toBeUndefined();
 
             // Control 1: 15 non-result writes on linked sess-inv-1 + 10 writes on unrelated session -> 0 commits.
             profilerCommits = 0;
@@ -470,8 +470,8 @@ describe('useBoardAddSources and useInvestigationSessionResult subscription scop
                     },
                 }]);
             });
-            await vi.waitFor(() => expect(latest?.result.output?.text).toBe(msg1.text));
-            expect(latest?.messageRef?.messageId).toBe('msg-inv-1');
+            await vi.waitFor(() => expect(probe.latest?.result.output?.text).toBe(msg1.text));
+            expect(probe.latest?.messageRef?.messageId).toBe('msg-inv-1');
             expect(profilerCommits).toBeGreaterThan(0);
 
             // Control 3: Scope / subject switch moves cleanly to subject2 / home-inv-b with 0 wakes on retired sess-inv-1.
@@ -480,9 +480,9 @@ describe('useBoardAddSources and useInvestigationSessionResult subscription scop
             });
             await screen.update(<Tree subject={subject2} />);
             await vi.waitFor(() => {
-                expect(latest?.session.sessionId).toBe('sess-inv-2');
-                expect(latest?.result.output?.text).toBe(msg2.text);
-                expect(latest?.messageRef?.messageId).toBe('msg-inv-2');
+                expect(probe.latest?.session.sessionId).toBe('sess-inv-2');
+                expect(probe.latest?.result.output?.text).toBe(msg2.text);
+                expect(probe.latest?.messageRef?.messageId).toBe('msg-inv-2');
             });
 
             profilerCommits = 0;
@@ -506,8 +506,8 @@ describe('useBoardAddSources and useInvestigationSessionResult subscription scop
                 storage.getState().deleteSession('sess-inv-2', 'home-inv-b');
             });
             await vi.waitFor(() => {
-                expect(latest?.result.output).toBeUndefined();
-                expect(latest?.messageRef).toBeNull();
+                expect(probe.latest?.result.output).toBeUndefined();
+                expect(probe.latest?.messageRef).toBeNull();
             });
             expect(profilerCommits).toBeGreaterThan(0);
 
@@ -545,8 +545,8 @@ describe('useBoardAddSources and useInvestigationSessionResult subscription scop
                 storage.getState().applySessions([completed2]);
             });
             await vi.waitFor(() => {
-                expect(latest?.result.output?.text).toBe(msg2.text);
-                expect(latest?.messageRef?.messageId).toBe('msg-inv-2');
+                expect(probe.latest?.result.output?.text).toBe(msg2.text);
+                expect(probe.latest?.messageRef?.messageId).toBe('msg-inv-2');
             });
             expect(profilerCommits).toBeGreaterThan(0);
 

@@ -636,7 +636,7 @@ describe('workflow library page anatomy', () => {
             const details = input?.details === true;
             const query = details ? AutomationDefinitionDetailsRequestSchema.parse(input) : AutomationDefinitionListRequestSchema.parse(input);
             const rows = details ? automations : list.automations;
-            return Response.json({ automations: rows.filter(row => row.workflowDefinitionId === null ? query.scope !== 'account_saved'
+            return Response.json({ automations: rows.filter(row => row.workflowDefinitionId == null ? query.scope !== 'account_saved'
                 : query.scope !== 'account_inline'
                     && (query.workflowDefinitionId === undefined || query.workflowDefinitionId === row.workflowDefinitionId)
                     && (query.workflowDefinitionIds === undefined || query.workflowDefinitionIds.includes(row.workflowDefinitionId))), nextCursor: null });
@@ -676,15 +676,16 @@ describe('workflow library page anatomy', () => {
         const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
         const previousWidth = windowSize.width;
         try {
-            for (const [width, presentation] of [[1440, 'table'], [390, 'list'], [1440, 'grid']] as const) {
+            for (const [width, preference, presentation] of [[1440, 'table', 'table'], [390, 'table', 'list'], [1440, 'grid', 'grid']] as const) {
                 windowSize.width = width;
                 await act(async () => {
                     const { settings } = storage.getState();
                     storage.setState({ settings: { ...settings, collectionDisplayPreferencesV1: {
                         ...settings.collectionDisplayPreferencesV1,
-                        workflow: { presentation, lines: 3, details: { trigger: true, steps: false, nextRun: false, lastRun: true } },
+                        workflow: { presentation: preference, lines: 3, details: { trigger: true, steps: false, nextRun: false, lastRun: true } },
                     } } });
                 });
+                await screen.update(<WorkflowsLibraryHome />);
                 const collection = () => screen.findAllByType(HostCollection).find(node => node.props.testID === 'workflows-home:collection');
                 const row = (definitionId: string) => {
                     const rowId = `workflows-home:row:${definitionId}`;
@@ -991,7 +992,7 @@ describe('workflow library page anatomy', () => {
     it('reveals the second failed Run in presented order without opening it', async () => {
         const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
         const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
-        const { isJsonObject } = await import('@happier-dev/protocol/json/strictJsonValue');
+        const { isJsonObject, StrictJsonValueSchema } = await import('@happier-dev/protocol/json/strictJsonValue');
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const { WorkflowRunsHome } = await import('./WorkflowRunsHome');
         const { CompactSearchField } = await import('@/components/ui/forms/CompactSearchField');
@@ -1020,7 +1021,8 @@ describe('workflow library page anatomy', () => {
             const readContext = async () => {
                 const result = await action.execute('ui.current_context.read', { includeRevealTargets: true }, context);
                 expect(result).toMatchObject({ ok: true });
-                return result.ok && isJsonObject(result.result) ? result.result : null;
+                const snapshot = result.ok ? StrictJsonValueSchema.parse(result.result) : null;
+                return isJsonObject(snapshot) ? snapshot : null;
             };
             const runRevealTargets = (snapshot: Awaited<ReturnType<typeof readContext>>) => {
                 const targets = Array.isArray(snapshot?.revealableTargets) ? snapshot.revealableTargets : [];
@@ -2504,7 +2506,7 @@ describe('workflow library page anatomy', () => {
         const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
         const { workflowDefinitionPreviewReviewScopesV1 } = await import('@happier-dev/protocol/workflows/workflowStepLabel');
         const seed = readWorkflowDefinitionDraftSeed(opened?.params?.definitionDraftSeedId ?? '');
-        expect(seed && workflowDefinitionPreviewReviewScopesV1(seed.definition.blocks)).toContain('repository');
+        expect(seed?.definition && workflowDefinitionPreviewReviewScopesV1(seed.definition.blocks)).toContain('repository');
         await act(async () => {
             await action.execute('workflow.library.view.set', { filters: { view: 'all' }, searchQuery: 'no matching workflow' }, context);
         });

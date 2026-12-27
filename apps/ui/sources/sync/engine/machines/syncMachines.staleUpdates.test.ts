@@ -528,6 +528,7 @@ describe('a daemon state this device cannot open', () => {
         try {
             await refresh()
             expect(shownPid()).toBe(1)
+            if (row.daemonStateVersion === undefined) throw new Error('Expected a daemon state version');
             const next = row.daemonStateVersion + 1
             await publish('!!!', next)
             expect(shownPid()).toBe(1)

@@ -151,7 +151,7 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
                 return folder;
             },
             deleteFolder: async () => { throw new Error('unexpected_delete'); },
-            setAssignment: async () => { throw new Error('unexpected_assignment'); },
+            setAssignments: async () => { throw new Error('unexpected_assignment'); },
         });
         expect(folders[0]?.display).toEqual({ t: 'plain', v: { name: 'Leads', icon: null } });
         const snapshot = { schemaVersion: 1 as const, version: 1, pins: [], tags: [], labels: [],

@@ -78,6 +78,8 @@ describe('Send now on an inactive shared Session', () => {
         });
         const localId = 'queued-original';
         const original = createPendingMessageFixture({ localId, source: 'server_pending', deliveryStatus: 'accepted' });
+        const originalId = original.localId;
+        if (originalId === null) throw new Error('Expected the queued message local ID');
         let acceptedOriginal: string | undefined;
         const delivered: string[] = [];
         const guestWakes: string[] = [];
@@ -120,12 +122,12 @@ describe('Send now on an inactive shared Session', () => {
                     return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
                 }
                 if (url.pathname === `/v2/sessions/${sessionId}`) return Response.json({ session: wireSession });
-                if (url.pathname === `/v2/sessions/${sessionId}/pending/${original.localId}/action`) {
+                if (url.pathname === `/v2/sessions/${sessionId}/pending/${originalId}/action`) {
                     expect(init?.method).toBe('PATCH');
                     // The press asks for the start itself, so the Home must not ask for a second one that may be refused.
                     expect(JSON.parse(String(init?.body))).toEqual({ requestedAction: { v: 1, kind: 'send_now' },
                         ...(startsByItself ? { resumeWhenAvailable: false } : {}) });
-                    acceptedOriginal = original.localId;
+                    acceptedOriginal = originalId;
                     return Response.json({ didUpdate: true, requestedAction: { v: 1, kind: 'send_now' } });
                 }
                 const action = await resume.handle(url, init);

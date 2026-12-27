@@ -49,6 +49,7 @@ describe('Environment tab data through Home transport', () => {
         const domain = DeploymentDomainHeaderV1Schema.parse({ v: 1, id: 'domain', environmentId: environment.id,
             targetLinkId: 'target', revision: 1, state: 'active', contentArtifactId: 'domain-content',
             contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: 'alice', createdAtMs: 1, updatedAtMs: 1 });
+        if (!domain.contentArtifactId) throw new Error('Expected a Domain content artifact');
         await account.createArtifactDocument({ artifactId: domain.contentArtifactId, header: { kind: 'deployment-domain.v1', title: 'Web' },
             body: JSON.stringify({ hostname: 'web.example.test', target: { service: 'web', containerPort: 8080 },
                 healthCheck: { path: '/', expectStatus: 200 } }) });

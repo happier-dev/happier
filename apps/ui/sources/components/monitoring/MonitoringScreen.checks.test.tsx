@@ -294,6 +294,7 @@ it('scopes Monitoring Domain reads to the referenced domainIds instead of readin
     await writer.createArtifactDocument({ artifactId: detail.environment.contentArtifactId,
       header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Shop' },
       body: JSON.stringify({ ...detail.content, name: 'Shop' }) });
+    if (!domain.contentArtifactId) throw new Error('Expected a Domain content artifact');
     await writer.createArtifactDocument({ artifactId: domain.contentArtifactId,
       header: { kind: DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, title: 'shop.example' },
       body: JSON.stringify({ hostname: 'shop.example', target: { service: 'web', containerPort: 80 } }) });

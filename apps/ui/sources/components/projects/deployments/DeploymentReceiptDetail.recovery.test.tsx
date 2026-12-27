@@ -368,7 +368,10 @@ describe('failed deployment migration recovery', () => {
         [detail.environment, 'deployment-environment.v1', detail.content],
         [detail.targetLinks[0]!.targetLink, 'deployment-target-link.v1', detail.targetLinks[0]!.content],
         [incumbent.deployment, 'deployment-receipt.v1', incumbent.content],
-      ] as const) await account.createArtifactDocument({ artifactId: row.contentArtifactId, header: { kind, title: 'Recovery' }, body: JSON.stringify(document) });
+      ] as const) {
+        if (!row.contentArtifactId) throw new Error('Expected a deployment content artifact');
+        await account.createArtifactDocument({ artifactId: row.contentArtifactId, header: { kind, title: 'Recovery' }, body: JSON.stringify(document) });
+      }
       homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}`, { body: { ok: true,
         environment: detail.environment, targetLinks: detail.targetLinks.map(link => link.targetLink) } });
       homes.answer(serverId, `/v1/deployments/receipts/${incumbent.deployment.id}`, { body: { ok: true, deployment: incumbent.deployment } });

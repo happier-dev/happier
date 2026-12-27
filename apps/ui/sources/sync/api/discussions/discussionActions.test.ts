@@ -411,14 +411,17 @@ describe('Discussion attention transport', () => {
         await owner({ actionId: 'discussion.create', input, context });
         const stored = transport.readStored()!;
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
-        const discussionKey = await encryption.decryptEncryptionKey(stored.discussion.dataEncryptionKey!, { ...scope, dataKeyPurpose: 'discussion' });
+        const dataEncryptionKey = stored.discussion.dataEncryptionKey;
+        if (!dataEncryptionKey) throw new Error('Expected the stored Discussion key envelope');
+        const discussionKey = await encryption.decryptEncryptionKey(dataEncryptionKey, { ...scope, dataKeyPurpose: 'discussion' });
+        if (!discussionKey) throw new Error('Expected to open the stored Discussion key');
         const taskDataKey = new Uint8Array(32).fill(9);
         const taskKey = {
-            wrappedDiscussionKey: await createUiTaskResourceCrypto(encryption).seal(encodeBase64(discussionKey!), taskDataKey),
+            wrappedDiscussionKey: await createUiTaskResourceCrypto(encryption).seal(encodeBase64(discussionKey), taskDataKey),
             encryptedTaskKey: encodeBase64((await encryption.encryptEncryptionKey(taskDataKey, { suite: 'legacy', purpose: 'task' }))!),
         };
         // The thread of a Task belongs to the Task's key, so its title names no Discussion.
-        const titleContent = await createDiscussionStoredContentCodec({ mode: 'e2ee', dataKey: discussionKey!, dataEncryptionKey: null }).seal({ v: 1, title: input.title });
+        const titleContent = await createDiscussionStoredContentCodec({ mode: 'e2ee', dataKey: discussionKey, dataEncryptionKey }).seal({ v: 1, title: input.title });
         if (!titleContent) throw new Error('Expected a sealed title');
         const discussion = { ...stored.discussion, titleContent, dataEncryptionKey: null, taskKey,
             anchor: { kind: 'task', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('todo-1', scope.accountId) } } };
@@ -1226,15 +1229,21 @@ describe('Discussion UI Action adapter', () => {
                     }
                     return transport.request(path, init);
                 } });
+            const readStoredTitleCodec = async (dataEncryptionKey: string | null | undefined) => {
+                if (!dataEncryptionKey) throw new Error('Expected the stored Discussion key envelope');
+                const dataKey = await encryption.decryptEncryptionKey(dataEncryptionKey, { ...scope, dataKeyPurpose: 'discussion' });
+                if (!dataKey) throw new Error('Expected to open the stored Discussion key');
+                return createDiscussionStoredContentCodec({ mode: 'e2ee', dataKey, dataEncryptionKey });
+            };
             /** What a title sealed with this Discussion's key says. */
             const open = async (titleContent: DiscussionCreateRequestV1['titleContent']) => {
-                const dataKey = await encryption.decryptEncryptionKey(transport.readStored()!.discussion.dataEncryptionKey!, { ...scope, dataKeyPurpose: 'discussion' });
-                return createDiscussionStoredContentCodec({ mode: 'e2ee', dataKey: dataKey!, dataEncryptionKey: null }).open(titleContent);
+                const codec = await readStoredTitleCodec(transport.readStored()?.discussion.dataEncryptionKey);
+                return codec.open(titleContent);
             };
             const retitle = async (title: Record<string, unknown>) => {
                 const stored = transport.readStored()!;
-                const dataKey = await encryption.decryptEncryptionKey(stored.discussion.dataEncryptionKey!, { ...scope, dataKeyPurpose: 'discussion' });
-                const titleContent = await createDiscussionStoredContentCodec({ mode: 'e2ee', dataKey: dataKey!, dataEncryptionKey: null }).seal(title);
+                const codec = await readStoredTitleCodec(stored.discussion.dataEncryptionKey);
+                const titleContent = await codec.seal(title);
                 if (!titleContent) throw new Error('Expected a sealed title');
                 transport.replaceStored({ ...stored, discussion: { ...stored.discussion, titleContent } });
             };
