@@ -152,6 +152,7 @@ import { useEventCallback } from "@/hooks/ui/useEventCallback";
 import { createDeferredOnce } from '@/modal/async/createDeferredOnce';
 import { Modal } from "@/modal";
 import { useSessionModelUnarm } from "@/providers/session/useSessionModelUnarm";
+import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from "@/sync/ops/actions/resolveActionExecutionFailureMessage";
 import { admitTeamCredentialSelection } from "@/components/sessions/teamCredentials/teamCredentialSelection";
 import { resourceHasAvailableTeamCredentialProviderModel } from "@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness";
@@ -5173,6 +5174,8 @@ export function useSessionComposerController({
 
             if (!result.ok) {
                 if (result.errorCode === 'cancelled' || !canPresentResumeResult()) return false;
+                // The queued input already carries the recovery shown when Resuming clears.
+                if (result.effectAttempted === true && isActionRefusedWithoutRequesterSignInV1(result)) return false;
                 if (isEmbedWindowContext() && result.errorCode === 'held_by_person') {
                     if (!silent) Modal.alert(t('session.embedded.stoppedByPerson'));
                     return false;

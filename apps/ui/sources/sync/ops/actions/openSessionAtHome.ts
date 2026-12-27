@@ -1,8 +1,10 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
 import { enqueueSessionOpenRequest } from '@/sync/api/session/sessionOpenRequestApi';
 import { observeServerScopedMachine } from '@/sync/domains/machines/observeServerScopedMachine';
 import { resolveMachineReachability, subscribeMachineRequestReachability } from '@/sync/domains/machines/reachability/machineReachability';
+import { isPendingOutboxProjectionForIdentity } from '@/sync/engine/pending/pendingOutboxProjectionIdentity';
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
@@ -11,7 +13,7 @@ type OpenedAtHome = Readonly<{ ok: true }> | ActionExecuteFailure;
 
 /**
  * Resume through a request that waits at the Home. While the computer is there, it is done once the Session runs, its start
- * failed or nothing waits for it any more. While the computer is away it is done too: the request stays waiting, which the
+ * failed, its own request is held for sign-in, or nothing waits for it any more. While the computer is away it is done too: the request stays waiting, which the
  * Session shows, and starts it when the computer is back. So `ok` alone doesn't say that the Session runs.
  */
 export async function openSessionAtHome({ account, sessionId, machineId, onAccepted, readActive, signal }: Readonly<{
@@ -29,15 +31,16 @@ export async function openSessionAtHome({ account, sessionId, machineId, onAccep
     const earlier = readSession()?.pendingActivationAuthorization;
     const waiting = await enqueueSessionOpenRequest({ accountLifetime, sessionId });
     if (!waiting.ok) return waiting;
+    const identity = { sessionId, outboxScope: accountLifetime.scope, localId: waiting.localId };
     onAccepted();
-    if (!readSession()) return waiting;
+    if (!readSession()) return { ok: true };
 
     return await withActionAccountRequestSignal(account, signal, async ended => {
         let check = () => {};
         const machine = observeServerScopedMachine(serverId, machineId, () => check());
         const stops = [
             machine.stop,
-            storage.subscribe(() => check(), { sessions: [sessionId] }),
+            storage.subscribe(() => check(), { sessions: [sessionId], sessionPending: [sessionId] }),
             subscribeMachineRequestReachability(() => check(), { scope: accountLifetime.scope, machineId }),
         ];
         const unavailable = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable:session.open' } as const;
@@ -47,6 +50,10 @@ export async function openSessionAtHome({ account, sessionId, machineId, onAccep
             const session = readSession();
             if (!session) return unavailable;
             if (session.active) return { ok: true };
+            const admitted = storage.getState().sessionPending[sessionId]?.messages.find(row => isPendingOutboxProjectionForIdentity(row, identity));
+            if (admitted?.pendingActivationHoldReason === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1) {
+                return { ...refuseActionOnSessionWithoutRequesterSignInV1(), effectAttempted: true };
+            }
             const start = session.pendingActivationAuthorization;
             if (start?.status === 'failed' && !(earlier?.status === 'failed'
                 && earlier.requestId === start.requestId && earlier.requestedAt === start.requestedAt)) {

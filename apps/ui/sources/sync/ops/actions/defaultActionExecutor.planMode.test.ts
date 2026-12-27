@@ -701,7 +701,7 @@ describe('default Action executor mode and catalog contracts', () => {
     } finally { daemonAnswer = previousAnswer; }
   });
 
-  it.each(['text', 'text to a conversation', 'text, Machine list not settled', 'text, managed folder', 'text while starting', 'text after Stop', 'composer Send after Stop', 'text after Stop, Machine list not settled', 'text after a crash', 'text queued after Stop', 'resume', 'resume, Machine list not settled', 'resume, managed folder', 'resume by an automation', 'resume, start refused', 'resume, computer goes away', 'resume, request cancelled', 'resume, taken before the Session shows', 'resume, access ends', 'reply', 'files', 'files in the composer', 'files gone', 'files after Stop', 'delete'] as const)('sends nothing to a Machine that runs the Session without the person\'s sign-in (%s)', async kind => {
+  it.each(['text', 'text to a conversation', 'text, Machine list not settled', 'text, managed folder', 'text while starting', 'text after Stop', 'composer Send after Stop', 'text after Stop, Machine list not settled', 'text after a crash', 'text queued after Stop', 'resume', 'resume, Machine list not settled', 'resume, managed folder', 'resume by an automation', 'resume, start refused', 'resume, waits for sign-in', 'resume, computer goes away', 'resume, request cancelled', 'resume, taken before the Session shows', 'resume, access ends', 'reply', 'files', 'files in the composer', 'files gone', 'files after Stop', 'delete'] as const)('sends nothing to a Machine that runs the Session without the person\'s sign-in (%s)', async kind => {
     const sessionId = `session-without-sign-in-${kind.replaceAll(/[^a-z]+/g, '-')}`;
     const composer = kind === 'composer Send after Stop';
     const recipient = kind === 'text to a conversation' ? { kind: 'execution_run', runId: 'private-conversation' } as const : undefined;
@@ -801,6 +801,38 @@ describe('default Action executor mode and catalog contracts', () => {
       await new Promise(resolve => setTimeout(resolve, 20));
       expect(settled, 'Resume is done once the Session runs, not once the request waits').toBe(false);
       if (kind === 'resume, start refused') show({ pendingActivationAuthorization: { ...failed, requestId: 'this-one', requestedAt: 2 } });
+      else if (kind === 'resume, waits for sign-in') {
+        const request = waitingInputs[0];
+        const localId = request && typeof request === 'object' && 'localId' in request ? request.localId : null;
+        if (typeof localId !== 'string') throw new Error('Expected the submitted pending row identity');
+        const { fetchAndApplyPendingMessagesV2 } = await import('@/sync/engine/pending/pendingQueueV2');
+        const { resolvePendingActivationBanner } = await import('@/components/sessions/pending/resolvePendingActivationBanner');
+        const hold = (id: string) => ({ localId: id, status: 'queued', deliveryStatus: { status: 'queued' }, messageRole: 'user',
+          requestedAction: { v: 1, kind: 'enqueue' }, activationHoldReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1,
+          content: { t: 'plain', v: id === localId ? SESSION_OPEN_REQUEST_V1 : { role: 'user', content: { type: 'text', text: 'Previous input' } } },
+          updatedAt: 1, createdAt: 1, position: id === localId ? 1 : 0 });
+        const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+        const account = await captureLazyActionAccountContext(serverId);
+        const publish = (...ids: string[]) => fetchAndApplyPendingMessagesV2({ sessionId, outboxScope: account.accountOnlyLifetime.scope,
+          isOutboxScopeCurrent: account.accountOnlyLifetime.isCurrent, encryption: null,
+          request: async () => Response.json({ pending: ids.map(hold) }) });
+        try {
+          await publish('another-input');
+          expect(storage.getState().sessionPending[sessionId]?.messages.map(row => row.localId)).toEqual(['another-input']);
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(settled).toBe(false);
+          await publish('another-input', localId);
+          const pendingMessages = storage.getState().sessionPending[sessionId]?.messages ?? [];
+          expect(pendingMessages.map(row => row.localId)).toEqual(['another-input', localId]);
+          expect(resolvePendingActivationBanner({ activeAt: 0, active: false, machineReachable: true, canWrite: true,
+            pendingMessages })).toMatchObject({ kind: 'queued', holdReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 });
+          await vi.waitFor(() => expect(settled).toBe(true));
+        } finally {
+          await publish();
+          account.dispose();
+          if (!settled) { show({ active: true }); await opening; }
+        }
+      }
       else if (kind === 'resume, computer goes away') storage.getState().applyMachineActivityUpdates(
         [{ id: 'machine-a', active: false, activeAt: Date.now() }], { sourceServerId: serverId, sourceAccountId: 'alice' });
       else if (kind === 'resume, access ends') storage.getState().applyMachines([], true, { sourceServerId: serverId, sourceAccountId: 'alice' });
@@ -821,6 +853,7 @@ describe('default Action executor mode and catalog contracts', () => {
         ...(hasFiles ? { structuredInput: { v: 1, sessionAttachments: kind === 'files in the composer' ? [handle] : [] } } : {}) }, context());
     daemonAnswer = previousAnswer;
     expect(result, JSON.stringify(result)).toMatchObject(kind === 'resume, start refused' ? { ok: false, errorCode: 'runtime_start_failed' }
+      : kind === 'resume, waits for sign-in' ? { ok: false, effectAttempted: true, failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } }
       : kind === 'resume, request cancelled' || kind === 'resume, access ends' ? { ok: false, errorCode: 'target_unavailable' }
       : isText || isResume || filesWait || kind === 'delete' ? { ok: true }
       : kind === 'files gone' ? { ok: false, errorCode: 'session_attachment_upload_checkpoint_stale' }
