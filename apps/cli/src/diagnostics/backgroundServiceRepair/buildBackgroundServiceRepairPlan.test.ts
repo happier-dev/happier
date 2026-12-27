@@ -361,6 +361,50 @@ describe('buildBackgroundServiceRepairPlan', () => {
     ]);
   });
 
+  it.each(['stable', 'alpha'] as const)('leaves other namespaces alone while repairing %s', (channel) => {
+    const isolated = channel === 'stable' ? 'alpha' : 'stable';
+    const installed = {
+      serverId: 'default',
+      name: 'Default background service',
+      verification: 'verified',
+      installed: true,
+      platform: 'linux',
+      mode: 'user',
+      targetMode: 'default-following',
+    } as const;
+    const plan = buildBackgroundServiceRepairPlan({
+      currentReleaseChannel: channel,
+      currentHappierHomeDir: '/home/test/.happier',
+      currentServerId: 'default',
+      preferredMode: 'user',
+      services: [{
+        ...installed,
+        path: '/tmp/obsolete.service',
+        label: channel === 'alpha' ? 'happier-daemon-alpha.obsolete' : 'happier-daemon.preview.default',
+        releaseChannel: channel === 'alpha' ? 'alpha' : 'preview',
+        happierHomeDir: '/home/test/obsolete',
+      }, {
+        ...installed,
+        path: '/tmp/isolated.service',
+        label: isolated === 'alpha' ? 'happier-daemon-alpha.default' : 'happier-daemon.default',
+        releaseChannel: isolated,
+        happierHomeDir: '/home/test/isolated',
+      }, {
+        ...installed,
+        path: '/tmp/local-isolated.service',
+        label: isolated === 'alpha' ? 'happier-daemon-alpha.old' : 'happier-daemon.old',
+        releaseChannel: isolated,
+        happierHomeDir: '/home/test/.happier',
+      }],
+    });
+
+    expect(plan.existingServices).toHaveLength(3);
+    expect(plan.actions).toEqual([
+      expect.objectContaining({ kind: 'remove-service', service: expect.objectContaining({ installedPath: '/tmp/obsolete.service' }) }),
+      expect.objectContaining({ kind: 'install-default-following-service', releaseChannel: channel }),
+    ]);
+  });
+
   it('does not remove or replace services from another Happier home when a foreign pinned service targets the current server', () => {
     const plan = buildBackgroundServiceRepairPlan({
       currentReleaseChannel: 'preview',

@@ -2,6 +2,7 @@ import {
   buildBackgroundServiceRepairPlan as buildSharedBackgroundServiceRepairPlan,
   type HappierService,
 } from '@happier-dev/cli-common/happierRuntime';
+import { resolveDaemonServiceNamespace } from '@happier-dev/cli-common/service';
 import { getReleaseRingCatalogEntry, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import type { DaemonServiceListEntry } from '@/daemon/service/cli';
@@ -204,9 +205,13 @@ export function buildBackgroundServiceRepairPlan(params: Readonly<{
   preferredMode: DaemonServiceMode;
   services: readonly DaemonServiceListEntry[];
 }>): BackgroundServiceRepairPlan {
+  const namespace = resolveDaemonServiceNamespace(getReleaseRingCatalogEntry(params.currentReleaseChannel).publicLabel);
+  const servicesInNamespace = params.services.filter((service) =>
+    resolveDaemonServiceNamespace(getReleaseRingCatalogEntry(service.releaseChannel).publicLabel) === namespace,
+  );
   const currentHappierHomeDir = resolveHappierHomeDirComparableKey(params.currentHappierHomeDir);
   const repairableExternalDefaultServices = currentHappierHomeDir
-    ? params.services.filter((service) =>
+    ? servicesInNamespace.filter((service) =>
       isSameModeDefaultFollowingService(service, params.preferredMode)
       && (
         resolveHappierHomeDirComparableKey(service.happierHomeDir, service.platform) === null
@@ -219,7 +224,7 @@ export function buildBackgroundServiceRepairPlan(params: Readonly<{
     : [];
   const repairableExternalDefaultServicesSet = new Set(repairableExternalDefaultServices);
   const unknownHomeRepairableServices = currentHappierHomeDir
-    ? params.services.filter((service) => {
+    ? servicesInNamespace.filter((service) => {
       if (repairableExternalDefaultServicesSet.has(service)) {
         return false;
       }
@@ -248,7 +253,7 @@ export function buildBackgroundServiceRepairPlan(params: Readonly<{
     };
   }
 
-  const foreignHomeDefaultServices = params.services.filter((service) =>
+  const foreignHomeDefaultServices = servicesInNamespace.filter((service) =>
     isForeignHomeService({
       entry: service,
       currentHappierHomeDir: params.currentHappierHomeDir,
@@ -267,7 +272,7 @@ export function buildBackgroundServiceRepairPlan(params: Readonly<{
     };
   }
 
-  const foreignHomePinnedCurrentServerServices = params.services.filter((service) =>
+  const foreignHomePinnedCurrentServerServices = servicesInNamespace.filter((service) =>
     isForeignHomeService({
       entry: service,
       currentHappierHomeDir: params.currentHappierHomeDir,
@@ -285,7 +290,7 @@ export function buildBackgroundServiceRepairPlan(params: Readonly<{
     };
   }
 
-  const repairableServices = params.services.filter((service) => (
+  const repairableServices = servicesInNamespace.filter((service) => (
     !repairableExternalDefaultServicesSet.has(service)
     &&
     !isForeignHomeService({
