@@ -946,27 +946,35 @@ describe('managed server durability owner', () => {
         }
     });
 
-    it('reaps confirmed stale runner projections when resolving a current contribution', async () => {
+    it.each(['linux', 'darwin'] as const)('reaps confirmed stale runner projections on %s when resolving a current contribution', async platform => {
         const root = await mkdtemp(join(tmpdir(), 'happier-managed-runner-projection-capacity-'));
+        const terminateProcessTree = vi.fn(async () => undefined);
+        const startIdentity = (pid: number) => platform === 'darwin' ? `darwin-proc:${pid}:1754041400:123456` : processIdentity(pid);
+        const projection = (instanceId: string, pid: number) => {
+            const base = endpointProjection(record(instanceId, pid));
+            return { ...base, process: { pid, startIdentity: startIdentity(pid) }, custodyOwner: 'sessionRunner' as const };
+        };
         const owner = createManagedServiceDurabilityOwner({
             rootDir: root,
-            observeProcessStartIdentity: async (pid) => pid === 41 ? null : processIdentity(pid),
+            platform,
+            observeProcessGroupPresence: async () => 'absent',
+            terminateProcessTree,
+            observeProcessStartIdentity: async (pid) => pid === 41 ? null : startIdentity(pid),
         });
-        await owner.publishEndpointProjection({
-            ...endpointProjection(record('crashed-runner', 41)),
-            custodyOwner: 'sessionRunner',
-        });
+        try {
+            await owner.publishEndpointProjection(projection('crashed-runner', 41));
 
-        await expect(owner.publishEndpointProjection({
-            ...endpointProjection(record('replacement-runner', 42)),
-            custodyOwner: 'sessionRunner',
-        })).resolves.toMatch(/^[a-f0-9]{64}$/u);
-        await expect(owner.resolveEndpointProjection({
-            pluginId: 'opencode',
-            contributionId: 'opencode/agent',
-            selector: { kind: 'currentContribution' },
-        })).resolves.toMatchObject({ instanceId: 'replacement-runner' });
-        expect(await readdir(join(root, 'endpoint-projections'))).toHaveLength(1);
+            await expect(owner.publishEndpointProjection(projection('replacement-runner', 42))).resolves.toMatch(/^[a-f0-9]{64}$/u);
+            await expect(owner.resolveEndpointProjection({
+                pluginId: 'opencode',
+                contributionId: 'opencode/agent',
+                selector: { kind: 'currentContribution' },
+            })).resolves.toMatchObject({ instanceId: 'replacement-runner' });
+            expect(await readdir(join(root, 'endpoint-projections'))).toHaveLength(1);
+            expect(terminateProcessTree).not.toHaveBeenCalled();
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
     });
 
     it('enforces private directory permissions and a hard per-log byte bound', async () => {

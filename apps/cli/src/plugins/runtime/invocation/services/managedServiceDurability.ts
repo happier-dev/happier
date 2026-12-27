@@ -349,13 +349,6 @@ export function createManagedServiceDurabilityOwner(params: Readonly<{
                 // custody inherited from the retired process.
                 return 'stale';
             }
-            if (platform === 'darwin') {
-                // Darwin predecessor records carry only a whole-second `ps lstart`
-                // birthday. Once their root is absent, a same-number process group
-                // cannot prove it is the original owned containment rather than a
-                // later recycled group. Retain custody without signalling.
-                return 'unknown';
-            }
             // POSIX managed spawns are launched in a dedicated process
             // group whose id is the root pid. Root turnover is not stale while
             // that owned containment still has descendants. Group absence is
@@ -368,7 +361,8 @@ export function createManagedServiceDurabilityOwner(params: Readonly<{
                     probeProcessGroupLiveness(processGroupId)
                 ));
             const groupLiveness = await observeGroup(projection.process.pid);
-            return groupLiveness === 'alive'
+            // Once the Darwin root is gone, a same-number group does not identify its generation.
+            return groupLiveness === 'alive' && platform !== 'darwin'
                 ? 'live_group'
                 : groupLiveness === 'absent'
                     ? 'stale'
