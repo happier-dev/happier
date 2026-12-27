@@ -327,14 +327,33 @@ function readErasedProviderSpend(value: string) {
     return erasedProviderSpendSchema.parse(JSON.parse(value));
 }
 
+/** The spend measured in this UTC month. */
+function measuredThisMonth(now: Date) {
+    return { kind: measuredSpendKind, createdAt: { gte: utcMonthStart(now), lt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)) } };
+}
+
+/** What a computer that is on used in this UTC month so far. */
+function runningThisMonth(lease: Readonly<{ startedAt: Date | null; resourceTier: string }>, now: Date): number {
+    return lease.startedAt ? sandboxCreditsForAwakeSeconds(Math.ceil(Math.max(0,
+        now.getTime() - Math.max(utcMonthStart(now).getTime(), lease.startedAt.getTime())) / 1000), lease.resourceTier) : 0;
+}
+
+/** What each person's computers on a Team's hours used this UTC month, in millicredits, those that are on included. */
+export async function readTeamComputerUsageInTx(tx: Tx, teamId: string, now: Date): Promise<Map<string, number>> {
+    const measured = await tx.sandboxCreditEntry.groupBy({ by: ['accountId'], where: { teamId, ...measuredThisMonth(now) }, _sum: { credits: true } });
+    const active = await tx.hostedSandboxLease.findMany({ where: { teamId, status: { in: [...activeStatuses] } },
+        select: { accountId: true, resourceTier: true, startedAt: true } });
+    const usage = new Map(measured.map(entry => [entry.accountId, entry._sum.credits ?? 0]));
+    for (const lease of active) usage.set(lease.accountId, (usage.get(lease.accountId) ?? 0) + runningThisMonth(lease, now));
+    return new Map([...usage].filter(([, millicredits]) => millicredits > 0));
+}
+
 async function readMeasuredProviderUsageInTx(tx: Tx, now: Date,
     scope: { accountId: string } | { providers: readonly string[]; includeUnusedHolds?: boolean }) {
-    const monthStart = utcMonthStart(now);
-    const monthEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
     const account = 'accountId' in scope ? { accountId: scope.accountId } : {};
     const providerIds = 'providers' in scope ? { in: [...scope.providers] } : undefined;
     const measured = await tx.sandboxCreditEntry.groupBy({ by: ['bucket'],
-        where: { ...account, kind: measuredSpendKind, bucket: providerIds, createdAt: { gte: monthStart, lt: monthEnd } },
+        where: { ...account, ...measuredThisMonth(now), bucket: providerIds },
         _sum: { credits: true } });
     const includeUnusedHolds = 'providers' in scope && scope.includeUnusedHolds === true;
     const active = await tx.hostedSandboxLease.findMany({ where: { ...account, provider: providerIds, status: { in: [...activeStatuses] } },
@@ -344,8 +363,7 @@ async function readMeasuredProviderUsageInTx(tx: Tx, now: Date,
     for (const lease of active) {
         const own = usage.get(lease.provider) ?? { on: 0, millicredits: 0, unusedHoldMillicredits: 0 };
         own.on += 1;
-        if (lease.startedAt) own.millicredits += sandboxCreditsForAwakeSeconds(Math.ceil(Math.max(0,
-            now.getTime() - Math.max(monthStart.getTime(), lease.startedAt.getTime())) / 1000), lease.resourceTier);
+        own.millicredits += runningThisMonth(lease, now);
         if (includeUnusedHolds) own.unusedHoldMillicredits += lease.reservedCredits - usedOfHold(lease, now);
         usage.set(lease.provider, own);
     }

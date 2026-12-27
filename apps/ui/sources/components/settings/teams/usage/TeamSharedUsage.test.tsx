@@ -468,10 +468,16 @@ describe('Team usage on a Home without plans', () => {
   it('keeps the plan’s use below the overview on a Home with plans', async () => {
     const serverId = await home(ADMIN, true);
     harness.answer(serverId, SHARED_PATH, { body: { members: [member({ accountId: 'account-nora', days: [1] })] } });
-    harness.answer(serverId, PLAN_PATH, { body: { quota: { period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [] }, members: [] } });
+    harness.answer(serverId, PLAN_PATH, { body: { quota: { period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [] }, members: [
+      { accountId: 'account-jun', meters: [{ metric: 'sandbox_credits', reserved: 0, settled: 12_480 }] },
+    ] } });
     const screen = await usagePage(serverId);
     await vi.waitFor(() => expect(ids(screen)).toEqual(expect.arrayContaining(['team-shared-usage-total', 'team-usage-pooled'])));
     expect(ids(screen).indexOf('team-shared-usage-total')).toBeLessThan(ids(screen).indexOf('team-usage-pooled'));
+    // Cloud computers are hours of each member's own, so they stand beside the person and never in the pool.
+    await vi.waitFor(() => expect(names(screen, 'team-usage-table')).toMatch(/cloudComputers\.hours\(hours=12\.5/));
+    expect(names(screen, 'team-usage-table')).toMatch(/Jun[^"]*cloudComputers\.titlePlural/);
+    expect(ids(screen)).toContain('team-usage-cloud-hours');
     await screen.unmount();
   });
 });

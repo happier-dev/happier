@@ -92,7 +92,10 @@ it('keeps three sources and each UTC month separate when a member leaves a Team 
         const { id: teamId } = await db.team.create({ data: { name, paidSeats: 2, memberships: {
             create: [{ accountId: ownerId, role: 'owner' }, { accountId, role: 'member' }],
         } } });
-        return { ownerId, teamId };
+        const { id: adminId } = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { id: guestId } = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.teamMembership.createMany({ data: [{ teamId, accountId: adminId, role: 'admin' }, { teamId, accountId: guestId, role: 'guest' }] });
+        return { ownerId, adminId, guestId, teamId };
     };
     const amber = await makeTeam('Amber');
     const violet = await makeTeam('Violet');
@@ -140,6 +143,13 @@ it('keeps three sources and each UTC month separate when a member leaves a Team 
     expect(priced(mayProviders).reduce((sum, value) => sum + value, 0)).toBeCloseTo(1.40);
     expect(priced(juneProviders).reduce((sum, value) => sum + value, 0)).toBeCloseTo(3.00);
 
+    // An owner of one Team who works in the other: a computer that still runs, and one on their own hours.
+    const colleague = amber.ownerId;
+    await db.teamMembership.create({ data: { teamId: violet.teamId, accountId: colleague, role: 'member' } });
+    await db.account.update({ where: { id: colleague }, data: { plan: 'pro', planSource: 'admin' } });
+    const running = await start({ accountId: colleague, teamId: violet.teamId, provider: 'violet', now: june('00:25:00') });
+    const private_ = await start({ accountId: colleague, provider: 'personal', now: june('00:25:00') });
+
     const app = createAuthenticatedTestApp();
     registerTeamRoutes(app, teamEnv);
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -148,16 +158,26 @@ it('keeps three sources and each UTC month separate when a member leaves a Team 
         const usage = (actor: string, teamId: string) => app.inject({
             method: 'POST', url: '/v1/teams/usage', headers: { 'x-test-user-id': actor }, payload: { v: 1, teamId },
         });
-        expect((await usage(amber.ownerId, violet.teamId)).statusCode).toBe(404);
+        for (const team of [amber, violet]) expect((await usage(team.guestId, team.teamId)).statusCode).toBe(403);
+        expect((await usage(amber.ownerId, violet.teamId)).statusCode).toBe(403);
         expect((await usage(violet.ownerId, amber.teamId)).statusCode).toBe(404);
         expect((await usage(accountId, amber.teamId)).statusCode).toBe(404);
         expect((await usage(accountId, violet.teamId)).statusCode).toBe(403);
-        for (const team of [amber, violet]) {
-            const response = await usage(team.ownerId, team.teamId);
+        const cloud = (millicredits: number) => [{ metric: 'sandbox_credits', reserved: 0, settled: millicredits }];
+        const expected = [
+            // Only June's part of the night, also for somebody who has left.
+            { team: amber, members: [{ accountId, meters: cloud(600) }] },
+            { team: violet, members: [{ accountId, meters: cloud(300) }, { accountId: colleague, meters: cloud(200) }] },
+        ];
+        for (const { team, members } of expected) for (const reader of [team.ownerId, team.adminId]) {
+            const response = await usage(reader, team.teamId);
             expect(response.statusCode, response.body).toBe(200);
             const view = TeamUsageResponseV1Schema.parse(response.json());
             expect(view.quota.period).toBe('2029-06');
-            for (const lease of [personal, overnight, other]) expect(response.body).not.toContain(lease.managedMachineId);
+            expect(view.members).toHaveLength(members.length);
+            expect(view.members).toEqual(expect.arrayContaining(members));
+            for (const lease of [personal, overnight, other, running, private_]) expect(response.body).not.toContain(lease.managedMachineId);
+            expect(response.body).not.toContain((team === amber ? violet : amber).teamId);
         }
     } finally {
         vi.useRealTimers();

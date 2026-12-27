@@ -13,8 +13,6 @@ import { PlanLimitCell } from '@/components/plans/PlanLimitCell';
 import {
   buildQuotaMonthRows,
   formatQuotaResetDay,
-  metricCopy,
-  type PlanQuotaMetric,
 } from '@/components/plans/planQuotaRows';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Avatar } from '@/components/ui/avatar/Avatar';
@@ -35,7 +33,7 @@ import { TeamReadFailureRows } from '../TeamReadFailureRows';
 import { useTeamOverviewDestinations } from '../teamOverviewDestinations';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { TeamSharedUsageOverview } from '../usage/TeamSharedUsageOverview';
-import { teamMemberMeterUse, teamUsageMemberMetrics } from './teamPlanOverviewSummary';
+import { teamMemberMeterUse, teamMemberMetricLabel, teamUsageMemberMetrics, type TeamMemberMetric } from './teamPlanOverviewSummary';
 import { useTeamPlanRead, type TeamPlanRead } from './useTeamPlanRead';
 
 const AVATAR = 22;
@@ -94,7 +92,7 @@ function TeamUsageBody(props: Readonly<{ context: TeamSectionContext }>) {
   );
 }
 
-/** How much of the Team's pooled plan is used this month, and by whom. No Happier costs, no content. */
+/** How much of the Team's pooled plan is used this month, and by whom, with each member's cloud computer hours. No Happier costs, no content. */
 function TeamPlanUsageSections(props: Readonly<{ context: TeamSectionContext; usage: TeamPlanRead<TeamUsageResponseV1> }>) {
   const { context, usage } = props;
   const { theme } = useUnistyles();
@@ -152,6 +150,9 @@ function TeamPlanUsageSections(props: Readonly<{ context: TeamSectionContext; us
       </ItemGroup>
       {usage.value ? (
         <ItemGroup surface="none">
+          {teamUsageMemberMetrics(usage.value, locale).includes('sandbox_credits') ? (
+            <Text variant="meta" style={styles.foot} testID="team-usage-cloud-hours">{t('cloudComputers.countedAs')}</Text>
+          ) : null}
           <Text variant="meta" style={styles.foot} testID="team-usage-privacy">
             {t('teams.usage.privacy', { team: context.team.name })}
           </Text>
@@ -173,8 +174,8 @@ function MemberUsageTable(
   const pluginTheme = usePluginUiTheme(theme);
   const locale = getAppFormattingLocale();
   const { usage, roster, viewerAccountId } = props;
-  // One column per pooled meter someone used this month, in the pool's order; the name keeps the rest of the width.
-  const metrics = React.useMemo<readonly PlanQuotaMetric[]>(
+  // One column per meter someone used this month, the pool's first; the name keeps the rest of the width.
+  const metrics = React.useMemo<readonly TeamMemberMetric[]>(
     () => (usage ? teamUsageMemberMetrics(usage, locale) : []),
     [usage, locale],
   );
@@ -197,9 +198,10 @@ function MemberUsageTable(
     const columns: HappierDataColumn[] = [
       { label: t('teams.usage.member') },
       { label: t('teams.usage.kind'), priority: 'secondary' },
+      // On a phone one figure fits: the cloud computer hours where there are any, because the pool's own use stands above.
       ...metrics.map((metric, index): HappierDataColumn => ({
-        label: metricCopy(metric).label,
-        priority: index === 0 ? 'primary' : 'secondary',
+        label: teamMemberMetricLabel(metric),
+        priority: metric === 'sandbox_credits' || (index === 0 && !metrics.includes('sandbox_credits')) ? 'primary' : 'secondary',
       })),
     ];
     const ids: string[] = [];
@@ -218,7 +220,7 @@ function MemberUsageTable(
       rows.push([
         who.name,
         t('teams.usage.seat'),
-        ...metrics.map((metric) => teamMemberMeterUse(member, metric)),
+        ...metrics.map((metric) => teamMemberMeterUse(member, metric, locale)),
       ]);
     }
     // Guests join once the figures have: until then the table keeps its placeholder rows.

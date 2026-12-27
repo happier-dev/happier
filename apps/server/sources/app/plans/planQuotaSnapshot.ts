@@ -3,7 +3,7 @@ import { ACCOUNT_PLAN_MONTHLY_QUOTA_LIMIT_KEYS, readAccountPlanMonthlyQuotaLimit
 
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { readHostedVoiceQuota } from '@/app/voice/hostedVoiceQuota';
-import { readHomeComputerSourcesInTx, readSandboxWalletInTx } from '@/app/sandboxes/sandboxLedger';
+import { readHomeComputerSourcesInTx, readSandboxWalletInTx, readTeamComputerUsageInTx } from '@/app/sandboxes/sandboxLedger';
 import { readBackupVaultGenerationStartInTx } from '@/app/backupVault/lifecycle';
 import { measuredVaultBytes } from '@/app/economics/operatorCosts';
 import { countConcurrentAutomationRunsInTx, countConcurrentInteractiveRunsInTx, countRegisteredPersistentMachinesInTx,
@@ -138,8 +138,11 @@ export async function readTeamQuotaSnapshotInTx(tx: Tx, input: Readonly<{
         limits: entitlement.value.pooledLimits, selfHosted: false, now });
     const attribution = await tx.hostedUsageAttribution.findMany({ where: { ownerKind: 'team', ownerId: input.teamId, period },
         select: { accountId: true, metric: true, reserved: true, settled: true } });
+    // Cloud computers are each member's own hours, not a pool: the ledger already measured them, running ones up to now.
+    const computers = [...await readTeamComputerUsageInTx(tx, input.teamId, now)]
+        .map(([accountId, settled]) => ({ accountId, metric: 'sandbox_credits', reserved: 0, settled }));
     const members = new Map<string, { accountId: string; meters: Array<{ metric: string; reserved: number; settled: number }> }>();
-    for (const row of attribution) {
+    for (const row of [...attribution, ...computers]) {
         const member = members.get(row.accountId) ?? { accountId: row.accountId, meters: [] };
         member.meters.push({ metric: row.metric, reserved: row.reserved, settled: row.settled });
         members.set(row.accountId, member);

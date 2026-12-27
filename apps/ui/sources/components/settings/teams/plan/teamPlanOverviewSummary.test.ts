@@ -82,6 +82,14 @@ describe('Team use by member', () => {
     expect(teamMemberUsageLine(usage, 'chloe', 'en')).toBe('Inbound events 3,900 · Voice minutes 30');
   });
 
+  it('adds each member’s cloud computer hours after the pool, also for somebody who used nothing else', () => {
+    const cloud: TeamUsageResponseV1 = { ...usage, members: [...usage.members,
+      { accountId: 'jun', meters: [{ metric: 'sandbox_credits', reserved: 0, settled: 12_480 }] }] };
+    expect(teamUsageMemberMetrics(cloud, 'en')).toEqual(['hosted_ingress_events', 'voice_seconds', 'sandbox_credits']);
+    expect(teamMemberUsageLine(cloud, 'jun', 'en')).toBe('Cloud computers 12.5 h');
+    expect(teamMemberUsageLine(cloud, 'chloe', 'en')).toBe('Inbound events 3,900 · Voice minutes 30');
+  });
+
   it('says so when a member used none of the pool', () => {
     expect(teamMemberUsageLine(usage, 'omar', 'en')).toBe('No use of the Team plan this month');
     expect(teamMemberUsageLine(usage, 'nobody', 'en')).toBe('No use of the Team plan this month');

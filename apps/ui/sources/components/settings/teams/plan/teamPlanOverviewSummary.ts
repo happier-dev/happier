@@ -1,4 +1,4 @@
-import type { AccountPlanQuotaV1, TeamUsageResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR, type AccountPlanQuotaV1, type TeamUsageResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import type { TeamSeatsV1 } from '@happier-dev/protocol/teams';
 
 import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
@@ -78,19 +78,34 @@ export function teamUsageOverviewSummary(
 
 type TeamUsageMember = TeamUsageResponseV1['members'][number];
 
-/** The pooled meters someone used this month, in the pool's order: what "By member" compares people on. */
-export function teamUsageMemberMetrics(usage: TeamUsageResponseV1, _locale: string): PlanQuotaMetric[] {
+/** What "By member" compares people on: the pooled meters, and the cloud computer hours each member has of their own. */
+export type TeamMemberMetric = PlanQuotaMetric | 'sandbox_credits';
+
+export function teamMemberMetricLabel(metric: TeamMemberMetric): string {
+  return metric === 'sandbox_credits' ? t('cloudComputers.titlePlural') : metricCopy(metric).label;
+}
+
+/** The meters someone used this month: the pooled ones in the pool's order, then cloud computers. */
+export function teamUsageMemberMetrics(usage: TeamUsageResponseV1, _locale: string): TeamMemberMetric[] {
   const used = new Set<string>();
   for (const member of usage.members) {
     for (const meter of member.meters) used.add(meter.metric);
   }
-  return selectIncludedQuotaMonthMetrics(usage.quota).filter((metric) => used.has(metric));
+  const metrics: TeamMemberMetric[] = [...selectIncludedQuotaMonthMetrics(usage.quota), 'sandbox_credits'];
+  return metrics.filter((metric) => used.has(metric));
 }
 
-/** One member's use of a pooled meter (held and settled), as the plan counts it: voice in whole minutes. */
-export function teamMemberMeterUse(member: TeamUsageMember, metric: PlanQuotaMetric): number {
+/** One member's use of a meter (held and settled), as the plan counts it: voice in whole minutes, cloud computers in hours. */
+function memberUse(member: TeamUsageMember, metric: TeamMemberMetric): number {
   const meter = member.meters.find((entry) => entry.metric === metric);
-  return meter ? toDisplayUnits(metric, meter.reserved + meter.settled) : 0;
+  const used = meter ? meter.reserved + meter.settled : 0;
+  return metric === 'sandbox_credits' ? Math.round(used / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR * 10) / 10 : toDisplayUnits(metric, used);
+}
+
+/** That use as it reads: "3,900", "12.5 h". */
+export function teamMemberMeterUse(member: TeamUsageMember, metric: TeamMemberMetric, locale: string): string {
+  const use = formatWithCachedNumberFormatter(memberUse(member, metric), locale);
+  return metric === 'sandbox_credits' ? t('cloudComputers.hours', { hours: use }) : use;
 }
 
 /** Member detail › This month: this member's figures from the by-member table, or that they used none of the pool. */
@@ -98,9 +113,8 @@ export function teamMemberUsageLine(usage: TeamUsageResponseV1, accountId: strin
   const member = usage.members.find((entry) => entry.accountId === accountId);
   const parts = member
     ? teamUsageMemberMetrics(usage, locale).flatMap((metric) => {
-        const value = teamMemberMeterUse(member, metric);
-        return value > 0
-          ? [t('teams.billing.memberMeter', { label: metricCopy(metric).label, value: formatWithCachedNumberFormatter(value, locale) })]
+        return memberUse(member, metric) > 0
+          ? [t('teams.billing.memberMeter', { label: teamMemberMetricLabel(metric), value: teamMemberMeterUse(member, metric, locale) })]
           : [];
       })
     : [];
