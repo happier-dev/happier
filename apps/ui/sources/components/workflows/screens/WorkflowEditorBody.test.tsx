@@ -2558,6 +2558,25 @@ describe('workflow editor body', () => {
         expect(screen.findByTestId('workflow-editor-step-io-step-analyze-issue')).not.toBeNull();
     });
 
+    it('says a missing prompt under the prompt and a missing Agent under the Agent picker', async () => {
+        const harness = await loadHarness();
+        viewport.window = { width: 390, height: 844 };
+        paneState.detailsAvailable = false;
+        const screen = await renderBody(harness, {
+            draft: { ...buildDraft(harness, { text: '' }), defaults: {} },
+            projectTarget: { machineId: 'machine-1', directory: '/Users/me/project' },
+            onRunNow: () => {},
+            onSave: () => {},
+        });
+        await screen.pressByTestIdAsync('workflow-editor-run-now');
+        await screen.pressByTestIdAsync('workflow-editor-validity');
+
+        const issues = (testID: string) => screen.findAllByTestId(testID)
+            .filter((node) => typeof node.type === 'string').map((node) => [node.props.children].flat().join(''));
+        expect(issues('workflow-editor-step-io-step-analyze-issue')).toEqual(['workflows.issue.emptyPrompt']);
+        expect(issues('workflow-editor-step-io-step-analyze-agent-issue')).toEqual(['workflows.issue.target_unavailable']);
+    });
+
     it('counts every issue at once: an unwritten prompt and a blank required Action field (DESIGN-7 P3)', async () => {
         const harness = await loadHarness();
         const base = buildDraft(harness, { text: '' });

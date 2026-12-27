@@ -119,6 +119,9 @@ function StepTabBody(
   const issues = props.revealIssues
     ? workflowIssuesForBlock(props.readValidation(draft), step.id, draft)
     : [];
+  // Each message stands under what repairs it: a missing or unusable Agent under its picker, the rest under the prompt.
+  const agentIssues = issues.filter((issue) => issue.path.endsWith('/execution/agentTarget'));
+  const promptIssues = issues.filter((issue) => !agentIssues.includes(issue));
   const referenceStates = resolveWorkflowPromptReferenceStates(step, issues);
   const readCurrentDraft = React.useCallback(
     () => draftStore.get(),
@@ -173,9 +176,9 @@ function StepTabBody(
           <WorkflowQuietAction testID={`${testIDPrefix}-step-add-input`} leadingPlus label={t('workflows.inputs.addInput')}
             onPress={() => writeStep(current => ({ ...current, input: [...current.input, { kind: 'literal', value: '' }] }))} />
         )}
-        {!props.editable || issues.length === 0 ? null : (
+        {!props.editable || promptIssues.length === 0 ? null : (
           <View style={workflowEditorStyles.stepIssues}>
-            {issues.map((issue) => (
+            {promptIssues.map((issue) => (
               <Text
                 key={`${issue.code}:${issue.path}`}
                 testID={`${testIDPrefix}-step-${step.id}-issue`}
@@ -193,6 +196,15 @@ function StepTabBody(
             label={t('workflows.run.stepIo.agent')}
             trackKey="agent"
             labelAlign="control"
+            note={!props.editable || agentIssues.length === 0 ? null : agentIssues.map((issue) => (
+              <Text
+                key={`${issue.code}:${issue.path}`}
+                testID={`${testIDPrefix}-step-${step.id}-agent-issue`}
+                style={workflowEditorStyles.issueText}
+              >
+                {formatWorkflowIssueText(issue, draft)}
+              </Text>
+            ))}
           >
             <WorkflowStepEngineChip
               presentation="selects"
