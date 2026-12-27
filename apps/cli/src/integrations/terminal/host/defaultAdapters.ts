@@ -100,23 +100,23 @@ export async function createDefaultTerminalHostAdapterInventory(params: Readonly
   const acquireZellij = params.preference === 'zellij' && !params.forExistingAttachments
     && !(platform === 'win32' && (params.arch ?? process.arch) === 'arm64');
   let zellijUnavailableMessage: string | undefined;
-  const zellijBinary = shouldConfigureZellij
-    ? await dependencies.resolveZellijRuntimeBinary(acquireZellij ? { acquire: true } : undefined).catch((error: unknown) => {
-        if (!acquireZellij) throw error;
-        zellijUnavailableMessage = error instanceof Error ? error.message : String(error);
-        return null;
-      })
-    : null;
-  if (zellijBinary) {
-    const socketDir = dependencies.resolveZellijSocketDir(params.happyHomeDir);
-    await dependencies.prepareZellijSocketDir(socketDir);
-    adapters.push(dependencies.createZellijTerminalHostAdapter({
-      zellijBinary,
-      socketDir,
-      ...(params.promptSubmitVerification
-        ? { promptSubmitVerification: params.promptSubmitVerification }
-        : {}),
-    }));
+  if (shouldConfigureZellij) {
+    try {
+      const zellijBinary = await dependencies.resolveZellijRuntimeBinary(acquireZellij ? { acquire: true } : undefined);
+      if (zellijBinary) {
+        const socketDir = dependencies.resolveZellijSocketDir(params.happyHomeDir);
+        await dependencies.prepareZellijSocketDir(socketDir);
+        adapters.push(dependencies.createZellijTerminalHostAdapter({
+          zellijBinary,
+          socketDir,
+          ...(params.promptSubmitVerification
+            ? { promptSubmitVerification: params.promptSubmitVerification }
+            : {}),
+        }));
+      }
+    } catch (error) {
+      zellijUnavailableMessage = error instanceof Error ? error.message : String(error);
+    }
   }
 
   if (platform !== 'win32' && (params.preference === 'herdr_core' || params.forExistingAttachments)) {
@@ -149,10 +149,11 @@ export async function createDefaultTerminalHostAdapterInventory(params: Readonly
     }
   }
 
+  const registry = createTerminalHostRegistry(adapters);
   return {
-    adapters: createTerminalHostRegistry(adapters),
+    adapters: registry,
     tmuxAvailable,
-    zellijAvailable: zellijBinary !== null,
+    zellijAvailable: registry.zellij !== undefined,
     ...(zellijUnavailableMessage ? { zellijUnavailableMessage } : {}),
   };
 }

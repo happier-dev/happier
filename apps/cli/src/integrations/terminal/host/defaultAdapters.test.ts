@@ -8,6 +8,7 @@ import type { createHerdrTerminalHostAdapter } from '@/integrations/herdr/adapte
 
 import type { TerminalHostAdapter } from './_types';
 import { createDefaultTerminalHostAdapterInventory } from './defaultAdapters';
+import { resolveTerminalHost } from './resolveTerminalHost';
 
 function adapter(kind: TerminalHostAdapter['kind']): TerminalHostAdapter {
   return {
@@ -66,6 +67,44 @@ describe('default terminal host adapter inventory', () => {
     });
     const binary = createHerdr.mock.calls[0]?.[0].binary;
     await expect(typeof binary === 'function' ? binary() : binary).resolves.toBe('/managed/herdr');
+  });
+
+  it.each([
+    { failure: 'socket setup', preference: 'zellij', forExistingAttachments: false },
+    { failure: 'binary lookup', preference: 'auto', forExistingAttachments: true },
+  ] as const)('keeps tmux available when Zellij fails at $failure', async ({
+    failure, preference, forExistingAttachments,
+  }) => {
+    const tmux = adapter('tmux');
+    const denied = new Error('Zellij setup denied', { cause: { code: 'EACCES' } });
+    const inventory = await createDefaultTerminalHostAdapterInventory({
+      happyHomeDir: '/tmp/happier',
+      platform: 'linux',
+      preference,
+      forExistingAttachments,
+      dependencies: {
+        isTmuxAvailable: async () => true,
+        resolveZellijRuntimeBinary: async () => {
+          if (failure === 'binary lookup') throw denied;
+          return '/managed/zellij';
+        },
+        prepareZellijSocketDir: async () => { throw denied; },
+        resolveZellijSocketDir: () => '/tmp/happier/zellij',
+        createTmuxTerminalHostAdapter: () => tmux,
+        createZellijTerminalHostAdapter: () => adapter('zellij'),
+        createPtyTerminalHostAdapter: () => adapter('pty'),
+        resolveHerdrRuntimeBinary: async () => null,
+        createHerdrTerminalHostAdapter: () => adapter('herdr'),
+      },
+    });
+
+    const platform = { os: 'linux', arch: 'x64' } as const;
+    expect(resolveTerminalHost({ ...inventory, platform, preference: 'tmux' })).toMatchObject({
+      status: 'resolved', adapter: tmux,
+    });
+    expect(resolveTerminalHost({ ...inventory, platform, preference: { kind: 'zellij' } })).toMatchObject({
+      status: 'disabled', reason: 'zellij_unavailable', message: denied.message,
+    });
   });
 
   it('builds one shared Unix inventory for plugin selection and daemon recovery', async () => {
