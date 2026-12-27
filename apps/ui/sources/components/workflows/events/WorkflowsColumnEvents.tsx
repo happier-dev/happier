@@ -116,7 +116,8 @@ export const WorkflowsColumnEventsRows = React.memo(
         hrefForKey={createWorkflowEventRoute}
         surface={props.surface}
         active={props.active}
-        emptyAction={watchFolder}
+        // Beside the Events page itself, that page makes the offer.
+        emptyAction={props.surface === 'plane' && selectedKey === null ? undefined : watchFolder}
       />
     );
   },

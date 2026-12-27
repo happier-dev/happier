@@ -578,11 +578,16 @@ it('opens the existing Folder Watch setup from the empty Events feed', async () 
     expect(actionId).toBe('workflow.run.list');
     return { ok: true, result: { runs: [], metadataByRunId: {}, projection: 'activity' } };
   };
-  function Events() {
+  function Events({ surface }: Readonly<{ surface: 'plane' | 'page' }>) {
     const { feed, scope } = useWorkflowEventsFeed(true);
-    return <WorkflowsColumnEventsRows feed={feed} scope={scope} filter="all" surface="plane" active />;
+    return <WorkflowsColumnEventsRows feed={feed} scope={scope} filter="all" surface={surface} active />;
   }
-  const screen = await renderScreen(<Events />);
+  // Beside the empty Events page the column leaves the offer to that page.
+  const column = await renderScreen(<Events surface="plane" />);
+  await vi.waitFor(() => expect(column.findByTestId('workflows-column:events:empty')).not.toBeNull());
+  expect(column.findByTestId('workflows-column:events:watch-folder')).toBeNull();
+  await column.unmount();
+  const screen = await renderScreen(<Events surface="page" />);
   await vi.waitFor(() => expect(screen.findByTestId('workflows-column:events:empty')).not.toBeNull());
   expect(screen.findByTestId('workflows-column:events:watch-folder')).not.toBeNull();
   await screen.pressByTestIdAsync('workflows-column:events:watch-folder');
@@ -595,7 +600,7 @@ it('opens the existing Folder Watch setup from the empty Events feed', async () 
   await screen.unmount();
 });
 
-it.each([{ events: 'none' }, { events: 'some' }] as const)('offers what the list offers beside it, and picking only once there is an event: $events', async ({ events }) => {
+it.each([{ events: 'none' }, { events: 'some' }] as const)('offers to watch a folder beside the list, and picking only once there is an event: $events', async ({ events }) => {
   const { WorkflowEventDetailPage } = await import('./WorkflowEventDetail');
   const { EmptyState } = await import('@/components/ui/empty/EmptyState');
   routerPush.mockClear();
