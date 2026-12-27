@@ -354,10 +354,11 @@ export async function requestTemporaryComputerLaunchCancel(
     controller: TemporaryComputerLaunchController,
 ): Promise<void> {
     const state = controller.projection?.state;
-    if (state === 'materialized' || state === 'closed' || controller.status === 'canceling' || controller.status === 'succeeded') {
+    const { status } = controller;
+    if (state === 'materialized' || state === 'closed' || status === 'canceling' || status === 'succeeded') {
         return;
     }
-    if (state === 'claimed' || state === 'consented') {
+    if ((state === 'claimed' || state === 'consented') && status !== 'failed' && status !== 'cancel_failed') {
         const confirmed = await Modal.confirm(
             t('newSession.temporaryComputer.cancelConnectedTitle'),
             t('newSession.temporaryComputer.cancelConnectedBody'),

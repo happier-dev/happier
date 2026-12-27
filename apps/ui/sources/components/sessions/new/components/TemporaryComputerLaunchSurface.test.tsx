@@ -353,6 +353,22 @@ describe('TemporaryComputerLaunchSurface', () => {
         expect(value.cancel).toHaveBeenCalledOnce();
     });
 
+    it.each([
+        ['failed', 'claimed'],
+        ['cancel_failed', 'consented'],
+    ] as const)('closes a %s request with one press after the endpoint reached %s', async (status, state) => {
+        modalMock.confirm.mockReset().mockResolvedValue(false);
+        const value = controller(status, state);
+        const { TemporaryComputerLaunchSurface } = await import('./TemporaryComputerLaunchSurface');
+        const screen = await renderScreen(<TemporaryComputerLaunchSurface controller={value} />);
+
+        await screen.pressByTestIdAsync('temporary-computer-cancel');
+
+        expect(modalMock.confirm).not.toHaveBeenCalled();
+        expect(value.cancel).toHaveBeenCalledOnce();
+        await screen.unmount();
+    });
+
     it('requires explicit confirmation after the endpoint connected or consented', async () => {
         modalMock.confirm.mockReset().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
         const value = controller('waiting_for_approval', 'claimed');
