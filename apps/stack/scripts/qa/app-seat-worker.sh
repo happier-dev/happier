@@ -293,7 +293,11 @@ stop_seat() {
   release_seat_stack_ports "$storage" "$stack" || fail "Could not release the Stack ports for $label"
   rm -f -- "$seat/ports" || fail "Could not remove the port claim for $label"
   # Databases, identities and logs stay. These two are made again at the next start and took up to 2 GB for each stopped seat.
-  if [[ $keep_checkout != --keep-checkout ]]; then rm -rf -- "${storage:?}/$stack/cache" "$storage/$stack/expo-dev"; fi
+  # The guest package among them is read-only.
+  if [[ $keep_checkout != --keep-checkout ]]; then
+    [[ ! -d "$storage/$stack/cache" ]] || find "$storage/$stack/cache" -type d ! -perm -u+w -exec chmod u+w {} +
+    rm -rf -- "${storage:?}/$stack/cache" "$storage/$stack/expo-dev"
+  fi
   # Older checkouts may have borrowers that do not take a checkout lock.
   if [[ $keep_checkout != --keep-checkout && -f "$seat/checkout.lock" ]]; then (
     if ! flock -n 7; then

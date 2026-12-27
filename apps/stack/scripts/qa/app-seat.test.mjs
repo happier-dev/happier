@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -450,8 +450,15 @@ test('owned stop retires a disposable checkout after its last user and can keep 
   writeFileSync(join(mine, 'install.log'), 'install evidence');
   writeFileSync(join(checkout, 'install-output'), 'disposable');
   writeFileSync(join(root, 'stack-state', 'retained.sqlite'), 'retained Home state');
+  // A Home that offered a guest package keeps it read-only.
+  const cache = join(root, 'stack-state', 'app-seat-mine', 'cache');
+  const payload = join(cache, 'direct-source.guest-payload');
+  mkdirSync(payload, { recursive: true });
+  writeFileSync(join(payload, 'payload.json'), '{}');
+  chmodSync(payload, 0o555);
   writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\nexit 3\n', { mode: 0o755 });
-  const opts = { env: { ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_QA_SEAT_PROC_ROOT: proc }, encoding: 'utf8' };
+  const opts = { env: { ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_QA_SEAT_PROC_ROOT: proc,
+    HAPPIER_QA_SEAT_STACK_REPO: new URL('../../../../', import.meta.url).pathname }, encoding: 'utf8' };
   const stop = ['bash', worker, 'stop', root, 'lane-a', 'mine'];
   let result = spawnSync(stop[0], [...stop.slice(1), '--keep-checkout'], opts);
   assert.equal(result.status, 0, result.stderr);
@@ -476,6 +483,7 @@ test('owned stop retires a disposable checkout after its last user and can keep 
 
   assert.equal(result.status, 0, result.stderr);
   assert.equal(existsSync(checkout), false);
+  assert.equal(existsSync(cache), false);
   assert.equal(existsSync(join(theirs, 'checkout')), true);
   assert.equal(existsSync(join(mine, 'ports')), false);
   assert.equal(readFileSync(join(theirs, 'ports'), 'utf8'), pair);
