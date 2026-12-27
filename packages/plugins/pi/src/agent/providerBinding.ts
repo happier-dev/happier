@@ -38,11 +38,10 @@ export const PI_PROVIDER_BINDING_ADAPTER = {
     // Pi's Anthropic client appends /v1/messages itself and sends the key as x-api-key.
     const anthropicBearer = anthropic && input.credential.kind === 'apiKey'
       && readAnthropicNativeCredentialOptionV1(input.credential.transport.destination) === 'authToken';
-    // Claude models that offer the effort "max" refuse the older thinking budget Pi sends by default.
     const effortOptions = readProviderReasoningEffortOption(model)?.options;
-    const adaptiveThinking = anthropic && effortOptions?.some(({ value }) => value === 'max') === true;
-    const offeredThinkingLevels = protocol === 'openai-chat' && effortOptions
-      ? new Set(effortOptions.map(({ value }) => value)) : undefined;
+    const offeredThinkingLevels = effortOptions ? new Set(effortOptions.map(({ value }) => value)) : undefined;
+    // Pi sends extended Anthropic effort values through the adaptive thinking API.
+    const adaptiveThinking = anthropic && (offeredThinkingLevels?.has('xhigh') || offeredThinkingLevels?.has('max'));
     // Pi enables extended levels only when mapped. Null removes an unoffered default level.
     const thinkingLevelMap = offeredThinkingLevels && PI_THINKING_LEVELS.some(level => offeredThinkingLevels.has(level))
       ? Object.fromEntries(PI_THINKING_LEVELS.filter(level => level !== 'off')
