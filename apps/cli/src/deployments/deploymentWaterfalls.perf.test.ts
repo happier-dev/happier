@@ -1512,7 +1512,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
             const proof = mounted.registry.currentDomainEdgeObservation;
             if (!proof) throw new Error('Expected currentDomainEdgeObservation');
             const publish = (status: 'up' | 'down', observedAt: number) => proof.publish({
-                sourceInstanceId: 'saved', sourceRevision: '1', checkId: check.checkId, kind: 'http',
+                sourceInstanceId: 'saved', checkId: check.checkId, kind: 'http',
                 caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'installed' },
                 occurrenceId: 'occurrence', check, environment, targetLink, domain: domains[0]!, observer,
                 result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'http', observedAt, observedAt - 5, status),

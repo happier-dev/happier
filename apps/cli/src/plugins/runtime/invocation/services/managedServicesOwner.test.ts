@@ -1217,7 +1217,7 @@ describe('managed-services SVC09 owner', () => {
             kind: { pluginId: 'happier.machine.services', localId: 'http' },
             binding: { kind: 'environmentHealth', domainId: domain.id, targetLinkId: domain.targetLinkId },
             config: {}, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 });
-        const publishEdge = (status: 'up' | 'down') => edge.publish({ sourceInstanceId: 'saved-domain', sourceRevision: '1',
+        const publishEdge = (status: 'up' | 'down') => edge.publish({ sourceInstanceId: 'saved-domain',
             checkId: check.checkId, kind: 'http', caller: { pluginId: 'happier.machine.services', machineId: 'machine-a', materializationId: 'installed' },
             occurrenceId: 'current-observation', check, environment: environment.environment, targetLink: environment.targetLinks[0].targetLink,
             domain, observer: { machineId: 'machine-a' }, result: finiteHealthCheckResult({ observer: {
