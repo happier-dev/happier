@@ -251,8 +251,9 @@ const SessionMemoryBody = React.memo(function SessionMemoryBody(props: Readonly<
                     testID="session-work-memory.attachment"
                     entry={botMemory.entry}
                     title={botMemory.title ?? t('memoryContext.memory.title')}
+                    lead="budget"
                     on={botMemory.on}
-                    loading={botMemory.presentationStatus === 'loading'}
+                    loading={botMemory.presentationStatus === 'loading' || attachment.saving}
                     unavailable={botMemory.presentationStatus === 'unavailable'}
                     disabled={attachment.saving}
                     showDivider={false}

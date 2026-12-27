@@ -2464,11 +2464,13 @@ describe('MemoryDocumentBody', () => {
     const screen = await renderScreen(work('both'));
     expect(screen.findByTestId('session-work-context.entry.session.session.memory')).toBeNull();
     const menu = 'session-work-memory.attachment.more';
+    await settled(() => expect(screen.getTextContent()).toContain('contextPages.load.title  ·  contextPages.load.everything'));
     await screen.pressByTestIdAsync(menu);
     await settled(() => expect(screen.findByTestId('budget.3000')).toBeTruthy());
     await screen.pressByTestIdAsync('budget.3000');
     await settled(() => expect(stack()).toEqual([expect.objectContaining({ id: 'session.memory', maxChars: 3000 })]));
     await screen.update(work('both'));
+    await settled(() => expect(screen.getTextContent()).toContain('contextPages.load.title  ·  contextPages.load.words'));
     await screen.pressByTestIdAsync(menu);
     await screen.pressByTestIdAsync('delete');
     await settled(() => expect(stack()).toEqual([]));

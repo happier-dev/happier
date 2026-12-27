@@ -30,6 +30,8 @@ export const PromptStackEntryRow = React.memo(function PromptStackEntryRow(props
     title: string;
     /** Appended to the placement word: "Shared with Acme", "Only you", "Can read". */
     access?: string;
+    /** What the second line leads with: where the text goes, or how much of it is loaded where the place is fixed. */
+    lead?: 'placement' | 'budget';
     /** Replaces the whole second line (an owner-private or unreadable document). */
     note?: string;
     /** Lead glyph for a row that cannot be opened (a lock). */
@@ -59,6 +61,9 @@ export const PromptStackEntryRow = React.memo(function PromptStackEntryRow(props
     showDivider?: boolean;
 }>) {
     const { entry, onOpen, onMove, onRemove, onShare } = props;
+    const budgetChoices = React.useMemo(() => promptStackBudgetChoices(entry.maxChars, {
+        everything: t('contextPages.load.everything'), words: count => t('contextPages.load.words', { count: formatWithCachedNumberFormatter(count) }),
+    }), [entry.maxChars]);
     const actions = React.useMemo((): ItemAction[] => {
         const list: ItemAction[] = [];
         if (onOpen) list.push({ id: 'edit', title: t('common.edit'), icon: 'pencil', onPress: onOpen });
@@ -69,9 +74,7 @@ export const PromptStackEntryRow = React.memo(function PromptStackEntryRow(props
             list.push({ id: 'moveDown', title: t('common.moveDown'), icon: 'caret-down', disabled: !props.canMoveDown || props.disabled, onPress: () => onMove(1) });
         }
         if (props.onBudgetChange) {
-            for (const choice of promptStackBudgetChoices(entry.maxChars, {
-                everything: t('contextPages.load.everything'), words: count => t('contextPages.load.words', { count: formatWithCachedNumberFormatter(count) }),
-            })) list.push({ id: `budget.${choice.maxChars ?? 'all'}`, title: choice.title, icon: 'file-text',
+            for (const choice of budgetChoices) list.push({ id: `budget.${choice.maxChars ?? 'all'}`, title: choice.title, icon: 'file-text',
                 group: { id: 'budget', title: t('contextPages.load.title') },
                 selected: (entry.maxChars ?? null) === choice.maxChars, disabled: props.disabled,
                 onPress: () => props.onBudgetChange?.(choice.maxChars) });
@@ -84,12 +87,14 @@ export const PromptStackEntryRow = React.memo(function PromptStackEntryRow(props
         if (onRemove) list.push({ id: 'delete', title: props.removeLabel ?? t('common.remove'), icon: 'trash', destructive: true, disabled: props.disabled, onPress: onRemove });
         // A menu holding only Edit repeats the row's own press (an inherited entry in a Session): no "⋯".
         return list.length === 1 && list[0]?.id === 'edit' ? [] : list;
-    }, [entry.maxChars, onMove, onOpen, onRemove, onShare, props.canMoveDown, props.canMoveUp, props.disabled, props.removeLabel, props.onBudgetChange, props.plan]);
+    }, [budgetChoices, entry.maxChars, onMove, onOpen, onRemove, onShare, props.canMoveDown, props.canMoveUp, props.disabled, props.removeLabel, props.onBudgetChange, props.plan]);
     const off = props.on === undefined ? entry.enabled === false : !props.on;
     // With a switch on the row, the switch says "off"; the word is only for rows that have none.
     const subtitle = props.note ?? [
         props.plan?.marked ? t('memoryContext.session.planNote') : null,
-        promptStackPlacementLabel(entry.placement),
+        ...(props.lead === 'budget'
+            ? [t('contextPages.load.title'), budgetChoices.find(choice => choice.maxChars === (entry.maxChars ?? null))?.title]
+            : [promptStackPlacementLabel(entry.placement)]),
         props.access,
         off && !props.onEnabledChange ? t('contextPages.off') : null,
     ].filter(Boolean).join('  ·  ');
