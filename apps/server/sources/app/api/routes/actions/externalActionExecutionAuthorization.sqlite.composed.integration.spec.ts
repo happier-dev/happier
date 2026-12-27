@@ -11644,7 +11644,7 @@ describe("external Action execution authorization", () => {
         const collectorAction = parseQualifiedPluginActionId(TELEMETRY_COSTS_READ_ACTION_ID_V1);
         const since = 100;
         const until = 200;
-        const collectorInput = { action: collectorAction, input: { source: collectorSource, since, until, granularity: 'day' } };
+        const collectorInput = { action: collectorAction, input: { source: collectorSource, since, until, granularity: 'day', timeZoneOffsetMinutes: 0 } };
         const tokens = { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 1_000_000 };
         const hops: { method: string; path: string; effect: unknown; status: number }[] = [];
         const { app } = await createApp(fixture.team.id, false, undefined, async request => {
