@@ -870,6 +870,32 @@ describe('SelectionTiles', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  it('shows every visual tile\'s own operations where a finger cannot hover, without choosing the tile', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' || query === '(hover: none)' }));
+    try {
+      const screen = await renderScreen(
+        <SelectionTiles
+          variant="visual"
+          accessibilityLabel="Themes"
+          options={[
+            { id: 'paper', title: 'Paper', preview: React.createElement('Preview') },
+            { id: 'ink', title: 'Ink', preview: React.createElement('Preview') },
+          ]}
+          value="ink"
+          onChange={vi.fn()}
+          renderOptionAccessory={({ option, revealed }) => revealed
+            ? React.createElement('Accessory', { testID: `menu:${option.id}` })
+            : null}
+        />,
+      );
+      expect(screen.findByTestId('menu:paper')).not.toBeNull();
+      expect(screen.findByTestId('menu:ink')).not.toBeNull();
+      await screen.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('renders action tiles as buttons that run their action and never hold a selection', async () => {
     const onPress = vi.fn();
     const screen = await renderScreen(

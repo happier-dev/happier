@@ -14,7 +14,7 @@ import type { HappierPageRowMetrics } from '../layout/pageRowMetrics.js';
 import { HAPPIER_PAINT_FADE_DURATION_CSS, HAPPIER_PRESS_FEEDBACK_V1 } from '../interaction/pressFeedback.js';
 import { HAPPIER_MOTION_V1 } from '../interaction/motion.js';
 import { useHappierHitArea } from '../interaction/hitArea.js';
-import type { HappierHitReach } from '../../environment/interactiveTarget.js';
+import { useHappierTouchPrimaryPointer, type HappierHitReach } from '../../environment/interactiveTarget.js';
 import { HAPPIER_PAGE_METRICS, isHappierPageRowNarrow } from '../layout/pageMetrics.js';
 import { resolveHappierTabKeySelection } from '../navigation/Tabs.js';
 import { HAPPIER_FIELD_BOX_METRICS } from './FieldBox.js';
@@ -302,7 +302,7 @@ type HappierChoiceTilesBaseProps<T extends string, I extends string> = HappierSe
   /**
    * Visual variant. A tile's own quiet operations (its "…" menu), drawn over the preview's top-right corner as a
    * sibling of the choice, never inside it. `revealed` is true while the pointer is over the tile, focus is
-   * inside it, or the tile is chosen; touch devices, which have no hover, see it on the chosen tile.
+   * inside it, or the tile is chosen; where a finger is the pointer and nothing hovers, it is true on every tile.
    */
   renderOptionAccessory?: (params: Readonly<{ option: HappierSelectionTileOption<T, I>; selected: boolean; revealed: boolean }>) => ReactNode;
   /**
@@ -809,6 +809,7 @@ function VisualTileAccessoryFrame(props: Readonly<{
 }>) {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
+  const touch = useHappierTouchPrimaryPointer(Platform.OS);
   return (
     <View style={props.style}
       {...{ onFocus: () => setFocused(true), onBlur: () => setFocused(false) }}
@@ -816,7 +817,7 @@ function VisualTileAccessoryFrame(props: Readonly<{
       {...{ onMouseEnter: () => setHovered(true), onMouseLeave: () => setHovered(false) }}>
       {props.children}
       <View style={visualAccessoryStyles.slot} pointerEvents="box-none">
-        {props.renderAccessory(hovered || focused || props.selected)}
+        {props.renderAccessory(touch || hovered || focused || props.selected)}
       </View>
     </View>
   );
