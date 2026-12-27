@@ -206,12 +206,14 @@ export function resolveWorkflowRunHomeCoverage(input: Readonly<{
     mountedHomeServerIds: readonly string[];
     answersByServerId: ReadonlyMap<string, WorkflowRunHomeAnswer>;
     runFactsUnavailable?: boolean;
+    pagination?: Readonly<{ hasMore: boolean }>;
 }>): Readonly<{
     coversSelection: boolean;
     loading: boolean;
+    pagination?: Readonly<{ hasMore: boolean }>;
     unavailableHomes: readonly Readonly<{ serverId: string; reason: 'not_selected' | 'offline' | 'error' }>[];
 }> {
-    let coversSelection = !input.runFactsUnavailable;
+    let coversSelection = !input.runFactsUnavailable && input.pagination === undefined;
     let loading = false;
     const unavailableHomes: Array<Readonly<{ serverId: string; reason: 'not_selected' | 'offline' | 'error' }>> = [];
     for (const serverId of input.selectedHomeServerIds) {
@@ -226,7 +228,7 @@ export function resolveWorkflowRunHomeCoverage(input: Readonly<{
             loading = true;
         }
     }
-    return { coversSelection, loading, unavailableHomes };
+    return { coversSelection, loading, unavailableHomes, ...(input.pagination && { pagination: input.pagination }) };
 }
 
 /** Run-native evidence shared by strict rules/preview; no list attention admission is a fact. */

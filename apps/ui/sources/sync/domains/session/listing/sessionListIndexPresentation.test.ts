@@ -25,8 +25,6 @@ type QueryPresentationResolver = (input: Readonly<{
     workflowRunWindow?: Readonly<{
         serverId?: string;
         status: 'loading' | 'loaded' | 'failed';
-        hasMore: boolean;
-        loadingMore: boolean;
         loadMoreFailed: boolean;
     }>;
     workflowRunCoverage?: ReturnType<typeof resolveWorkflowRunHomeCoverage>;
@@ -175,7 +173,7 @@ describe('resolveSessionListQueryPresentation', () => {
             coverageComplete: false,
             retainedRowCount: 0,
             sessionsEnabled: false,
-            workflowRunWindow: { status: 'loaded', hasMore: false, loadingMore: false, loadMoreFailed: false },
+            workflowRunWindow: { status: 'loaded', loadMoreFailed: false },
         })).toEqual({ kind: 'ready', complete: true });
     });
 
@@ -197,8 +195,8 @@ describe('resolveSessionListQueryPresentation', () => {
             retainedRowCount: 2,
         };
         for (const window of [
-            { status: 'failed' as const, hasMore: false, loadingMore: false, loadMoreFailed: false },
-            { status: 'loaded' as const, hasMore: true, loadingMore: false, loadMoreFailed: true },
+            { status: 'failed' as const, loadMoreFailed: false },
+            { status: 'loaded' as const, loadMoreFailed: true },
         ]) {
             expect(resolve({ ...input, workflowRunWindow: window })).toEqual({ kind: 'error', retainedRows: true });
         }
@@ -211,11 +209,14 @@ describe('resolveSessionListQueryPresentation', () => {
             coverageComplete: true,
             retainedRowCount: 2,
         };
+        expect(resolve({ ...input, workflowRunCoverage: resolveWorkflowRunHomeCoverage({
+            selectedHomeServerIds: ['home-a'],
+            mountedHomeServerIds: ['home-a'],
+            answersByServerId: new Map([['home-a', 'ready']]),
+            pagination: { hasMore: true },
+        }) })).toEqual({ kind: 'ready', complete: false, hasMore: true });
         expect(resolve({ ...input, workflowRunWindow: {
-            status: 'loaded', hasMore: true, loadingMore: false, loadMoreFailed: false,
-        } })).toEqual({ kind: 'ready', complete: false, hasMore: true });
-        expect(resolve({ ...input, workflowRunWindow: {
-            status: 'loading', hasMore: false, loadingMore: false, loadMoreFailed: false,
+            status: 'loading', loadMoreFailed: false,
         } })).toEqual({ kind: 'refreshing', retainedRows: true });
     });
 
@@ -225,7 +226,7 @@ describe('resolveSessionListQueryPresentation', () => {
             statesByServerId: {},
             coverageComplete: false,
             retainedRowCount: 1,
-            workflowRunWindow: { status: 'loaded', hasMore: false, loadingMore: false, loadMoreFailed: false },
+            workflowRunWindow: { status: 'loaded', loadMoreFailed: false },
         })).toEqual({ kind: 'refreshing', retainedRows: true });
     });
 
@@ -246,7 +247,7 @@ describe('resolveSessionListQueryPresentation', () => {
                 coverageComplete: true,
                 retainedRowCount: 1,
                 sessionsEnabled: false,
-                workflowRunWindow: { status: 'loaded', hasMore: false, loadingMore: false, loadMoreFailed: false },
+                workflowRunWindow: { status: 'loaded', loadMoreFailed: false },
                 workflowRunCoverage: { coversSelection: false, loading: false, unavailableHomes },
             })).toEqual({ kind: 'partial', unavailableHomes });
         }
@@ -382,7 +383,7 @@ describe('resolveSessionListQueryPresentation', () => {
         for (const failure of [{ status: 'failed' as const, loadMoreFailed: false }, { status: 'loaded' as const, loadMoreFailed: true }]) {
             const input = { selectedServerIds: ['home-a', 'home-b'], statesByServerId: {}, sessionsEnabled: false,
                 coverageComplete: false, retainedRowCount: 0,
-                workflowRunWindow: { ...failure, serverId: 'home-b', hasMore: false, loadingMore: false } };
+                workflowRunWindow: { ...failure, serverId: 'home-b' } };
             expect(resolve({ ...input, settlingHomeServerId: 'home-a' })).toEqual({ kind: 'error', retainedRows: false });
             expect(resolve({ ...input, settlingHomeServerId: 'home-b' })).toEqual({ kind: 'initial_loading' });
             expect(resolve({ ...input, retainedRowCount: 2, settlingHomeServerId: 'home-b' })).toEqual({ kind: 'refreshing', retainedRows: true });
@@ -394,7 +395,7 @@ describe('resolveSessionListQueryPresentation', () => {
             settlingHomeServerId: 'home-a', statesByServerId: {
                 'home-a': queryState({ phase: 'ready', appliedQueryKey: 'query' }),
                 'home-b': queryState({ phase: 'error', failureReason: 'network' }),
-            }, workflowRunWindow: { serverId: 'home-a', status: 'failed', hasMore: false, loadingMore: false, loadMoreFailed: false },
+            }, workflowRunWindow: { serverId: 'home-a', status: 'failed', loadMoreFailed: false },
         })).toEqual({ kind: 'error', retainedRows: false });
     });
 });

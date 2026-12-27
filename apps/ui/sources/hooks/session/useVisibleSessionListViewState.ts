@@ -106,6 +106,7 @@ export type VisibleSessionListViewState = Readonly<{
     query?: ReturnType<typeof useVisibleSessionListSourceState>['query'];
     workflowRunWindow?: WorkflowRunWindow;
     addressedWorkflowRunWindows?: ReadonlyMap<string, AddressedWorkflowRunWindow>;
+    loadMoreWorkflowRunHomes?: ReturnType<typeof useAddressedWorkflowRunWindows>['loadMore'];
     retryWorkflowRunHomes?: ReturnType<typeof useAddressedWorkflowRunWindows>['retryFailed'];
     workflowRunCoverage?: ReturnType<typeof resolveWorkflowRunHomeCoverage>;
 }>;
@@ -746,7 +747,7 @@ export function useVisibleSessionListViewState(
         }
         return [...next];
     }, [observesRunSupport, runAvailability, runHomes, runSelectionId, viewerBindings]);
-    const { addressedWindows, retryFailed } = useAddressedWorkflowRunWindows(windowId, lifetimes);
+    const { addressedWindows, loadMore: loadMoreAddressedRuns, retryFailed } = useAddressedWorkflowRunWindows(windowId, lifetimes);
     const addressedWorkflowRunWindows = React.useMemo(() => addressedWindows.length > 0
         ? new Map(addressedWindows.map(window => [normalizeCredentialScopeServerId(window.lifetime.scope.serverId), window]))
         : undefined, [addressedWindows]);
@@ -762,6 +763,7 @@ export function useVisibleSessionListViewState(
             const addressedWindow = addressedWorkflowRunWindows?.get(scopeId);
             const activeReader = serverId === runSelectionId && workflowRunsEnabled;
             const status = activeReader ? workflowWindow.status : addressedWindow?.status;
+            if (addressedWindow?.loadMoreFailed) { answers.set(serverId, 'error'); continue; }
             if ((activeReader && workflowWindow.unsupported) || status === 'loaded' || status === 'unsupported') {
                 answers.set(serverId, 'ready');
                 continue;
@@ -786,12 +788,16 @@ export function useVisibleSessionListViewState(
         ]);
         return results.find(result => result !== undefined);
     }, [credentialStates, retryFailed, runAvailability, runHomes]);
+    const hasMoreRuns = workflowRunWindow?.hasMore === true || addressedWindows.some(window => window.hasMore);
+    const loadingMoreRuns = workflowRunWindow?.loadingMore === true || addressedWindows.some(window => window.loadingMore);
+    const loadMoreWorkflowRunHomes = includesWorkflowRuns ? loadMoreAddressedRuns : undefined;
     const resolveRunCoverage = (runFactsUnavailable: boolean) => {
         if (!observesRunSupport || !includesWorkflowRuns) return undefined;
         return resolveWorkflowRunHomeCoverage({
             selectedHomeServerIds: workFilter.homeServerIds,
             mountedHomeServerIds: mountedHomes,
             answersByServerId,
+            pagination: hasMoreRuns || loadingMoreRuns ? { hasMore: hasMoreRuns } : undefined,
             runFactsUnavailable: runFactsUnavailable || workflowWindow.rows.some(row => row.summary === null)
                 || addressedWindows.some(window => window.rows.some(row => row.summary === null)),
         });
@@ -1052,8 +1058,7 @@ export function useVisibleSessionListViewState(
     const runSourceCoverage = resolveRunCoverage(false);
     const groupCoverage = (!workFilter.show.includes('sessions') || query.coverageComplete)
         && (!includesWorkflowRuns || options.corpusStorage === 'archived'
-            || (runSourceCoverage?.coversSelection === true && !workflowRunWindow?.hasMore
-                && !workflowRunWindow?.loadingMore && !addressedWindows.some(window => window.hasMore)))
+            || runSourceCoverage?.coversSelection === true)
         ? 'complete' as const : 'partial' as const;
 
     const recordingHiddenSessionKeys = useSessionListRecordingPrivacy(organizationListViewState, surfaceDataActive);
@@ -1345,7 +1350,7 @@ export function useVisibleSessionListViewState(
     const { visibleSessionListIndex, nextRuntimeFreshnessAtMs, hasHiddenInactiveSessions, filterResult, conditionValueCounts, availableKinds: discoveredKinds, filterMatchedEntityIds, filterAttentionSupplementEntityIds, runFactsUnavailable } = useSessionListRowsByServerId(surfaceDataActive ? undefined : EMPTY_SERVER_IDS, selectProjection);
     const availableKinds = options.discoverAvailableKinds ? options.workKindOptions ?? discoveredKinds : undefined;
     const workflowRunCoverage = React.useMemo(() => resolveRunCoverage(runFactsUnavailable),
-        [addressedWindows, answersByServerId, includesWorkflowRuns, mountedHomes, observesRunSupport, runFactsUnavailable, workflowWindow.rows, workFilter.homeServerIds]);
+        [addressedWindows, answersByServerId, hasMoreRuns, includesWorkflowRuns, loadingMoreRuns, mountedHomes, observesRunSupport, runFactsUnavailable, workflowWindow.rows, workFilter.homeServerIds]);
     React.useEffect(() => {
         previousVisibleSessionListIndexRef.current = visibleSessionListIndex;
     }, [visibleSessionListIndex]);
@@ -1368,7 +1373,8 @@ export function useVisibleSessionListViewState(
         query,
         workflowRunWindow,
         addressedWorkflowRunWindows,
+        loadMoreWorkflowRunHomes,
         retryWorkflowRunHomes: workflowRunCoverage?.unavailableHomes.some(home => home.reason === 'offline' || home.reason === 'error') ? retryWorkflowRunHomes : undefined,
         workflowRunCoverage,
-    }), [addressedWorkflowRunWindows, availableKinds, baseFolderSource, conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, hasHiddenInactiveSessions, organizationListViewState, organizationProjectionsByServerId, query, retryWorkflowRunHomes, visibleSessionListIndex, workflowRunWindow, workflowRunCoverage, workspaceRefs]);
+    }), [addressedWorkflowRunWindows, availableKinds, baseFolderSource, conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, hasHiddenInactiveSessions, loadMoreWorkflowRunHomes, organizationListViewState, organizationProjectionsByServerId, query, retryWorkflowRunHomes, visibleSessionListIndex, workflowRunWindow, workflowRunCoverage, workspaceRefs]);
 }

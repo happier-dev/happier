@@ -1195,10 +1195,12 @@ export type AddressedWorkflowRunWindow = Readonly<{
     lifetime: ServerAccountScopeLifetime;
     status: WorkflowLibraryReadStatus | 'unsupported';
     hasMore: boolean;
+    loadingMore: boolean;
+    loadMoreFailed: boolean;
     rows: readonly WorkflowRunListRow[];
 }>;
 
-/** Observe first pages in the same Run store used by the single-Home window. */
+/** Observe addressed pages in the same Run store used by the single-Home window. */
 export function useAddressedWorkflowRunWindows(
     windowId: WorkflowRunListWindowId,
     lifetimes: readonly ServerAccountScopeLifetime[],
@@ -1230,15 +1232,17 @@ export function useAddressedWorkflowRunWindows(
             const bodies = rows.slice(start, start + size).filter(row => row !== undefined);
             start += size;
             if (!lifetime.isCurrent() || status.scopeKey !== serverAccountScopeKeySuffix(lifetime.scope)) {
-                return { lifetime, status: 'loading', hasMore: false, rows: [] };
+                return { lifetime, status: 'loading', hasMore: false, loadingMore: false, loadMoreFailed: false, rows: [] };
             }
             if (status.listFailure?.reason === 'unsupported') {
-                return { lifetime, status: 'unsupported', hasMore: false, rows: [] };
+                return { lifetime, status: 'unsupported', hasMore: false, loadingMore: false, loadMoreFailed: false, rows: [] };
             }
             return {
                 lifetime,
                 status: status.status,
                 hasMore: (windows[index]?.nextCursor ?? null) !== null,
+                loadingMore: status.loadingMore,
+                loadMoreFailed: status.loadMoreFailed,
                 rows: status.knownAt === null ? [] : bodies,
             };
         });
@@ -1263,12 +1267,21 @@ export function useAddressedWorkflowRunWindows(
         }
     }, [lifetimes, windowId]);
 
+    const continuable = React.useMemo(() => addressedWindows.filter(window =>
+        window.status === 'loaded' && window.hasMore && !window.loadingMore && !window.loadMoreFailed), [addressedWindows]);
+    const loadMore = React.useCallback(async () => {
+        const results = await Promise.all(continuable.map(({ lifetime }) => loadMoreRunWindow(windowId, lifetime)));
+        return results.find(result => result !== undefined);
+    }, [continuable, windowId]);
     const retryFailed = React.useCallback(async () => {
-        const results = await Promise.all(addressedWindows.filter(window => window.status === 'failed')
-            .map(({ lifetime }) => retryRunWindow(windowId, lifetime)));
+        const results = await Promise.all(addressedWindows.map(window => {
+            if (window.status === 'failed') return retryRunWindow(windowId, window.lifetime);
+            if (window.loadMoreFailed) return loadMoreRunWindow(windowId, window.lifetime);
+            return undefined;
+        }));
         return results.find(result => result !== undefined);
     }, [addressedWindows, windowId]);
-    return { addressedWindows, retryFailed };
+    return { addressedWindows, loadMore: continuable.length > 0 ? loadMore : undefined, retryFailed };
 }
 
 /**

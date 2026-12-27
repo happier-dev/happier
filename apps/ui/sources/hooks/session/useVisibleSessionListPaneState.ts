@@ -41,6 +41,7 @@ export type VisibleSessionListPaneState = Readonly<{
     queryPresentation?: SessionListQueryPresentation;
     workflowRunWindow?: VisibleSessionListViewState['workflowRunWindow'];
     addressedWorkflowRunWindows?: VisibleSessionListViewState['addressedWorkflowRunWindows'];
+    loadMoreWorkflowRunHomes?: VisibleSessionListViewState['loadMoreWorkflowRunHomes'];
     retryWorkflowRunHomes?: VisibleSessionListViewState['retryWorkflowRunHomes'];
 }>;
 
@@ -75,18 +76,21 @@ export type VisibleSessionListPaneStateOptions = Readonly<{
 
 /** Both Sessions presenters advance and recover their admitted sources here. */
 export function useSessionListPaneCommands(
-    pane: Pick<VisibleSessionListPaneState, 'query' | 'workflowRunWindow' | 'retryWorkflowRunHomes'>,
+    pane: Pick<VisibleSessionListPaneState, 'query' | 'workflowRunWindow' | 'loadMoreWorkflowRunHomes' | 'retryWorkflowRunHomes'>,
     sessionsEnabled: boolean,
 ) {
-    const { query, workflowRunWindow: runs, retryWorkflowRunHomes } = pane;
+    const { query, workflowRunWindow: runs, loadMoreWorkflowRunHomes, retryWorkflowRunHomes } = pane;
     const canContinueRuns = runs?.hasMore === true && !runs.loadingMore && !runs.loadMoreFailed;
     const loadNext = React.useCallback(async () => {
-        const runsRead = canContinueRuns ? runs.loadMore() : undefined;
+        const runsRead = Promise.all([
+            canContinueRuns ? runs.loadMore() : undefined,
+            loadMoreWorkflowRunHomes?.(),
+        ]).then(results => results.find(result => result !== undefined));
         if (!sessionsEnabled) return await runsRead;
         if (query?.active) return await query.loadNext() ?? await runsRead;
         await sync.fetchMoreSessions();
         return await runsRead;
-    }, [canContinueRuns, query, runs, sessionsEnabled]);
+    }, [canContinueRuns, loadMoreWorkflowRunHomes, query, runs, sessionsEnabled]);
     const refresh = React.useCallback(async (failedOnly: boolean) => {
         const runsRead = Promise.all([
             retryWorkflowRunHomes?.(),
@@ -98,7 +102,7 @@ export function useSessionListPaneCommands(
         await sync.refreshSessions();
         return await runsRead;
     }, [query, retryWorkflowRunHomes, runs, sessionsEnabled]);
-    return { loadNext, refresh, canContinue: canContinueRuns || (sessionsEnabled && query?.hasContinuation === true) };
+    return { loadNext, refresh, canContinue: canContinueRuns || loadMoreWorkflowRunHomes !== undefined || (sessionsEnabled && query?.hasContinuation === true) };
 }
 
 function countVisibleSessions(index: ReadonlyArray<SessionListIndexItem> | null): number {
@@ -123,7 +127,7 @@ export function useVisibleSessionListPaneState(
     const { summary: ordinarySummary } = useVisibleSessionListSummaryState(
         storageFilter, options.sessionListSurfaceDataActive !== false && !options.queryOnly,
     );
-    const { visibleSessionListIndex, folderProjection, organizationListViewState, workspaceRefs, organizationProjectionsByServerId, sessionTags, filterResult: localFilterResult, conditionValueCounts, availableKinds, filterMatchedEntityIds, filterAttentionSupplementEntityIds, hasHiddenInactiveSessions, folderFeatureEnabledServerIds, query, workflowRunWindow, workflowRunCoverage, addressedWorkflowRunWindows, retryWorkflowRunHomes } = useVisibleSessionListViewState(storageFilter, {
+    const { visibleSessionListIndex, folderProjection, organizationListViewState, workspaceRefs, organizationProjectionsByServerId, sessionTags, filterResult: localFilterResult, conditionValueCounts, availableKinds, filterMatchedEntityIds, filterAttentionSupplementEntityIds, hasHiddenInactiveSessions, folderFeatureEnabledServerIds, query, workflowRunWindow, workflowRunCoverage, addressedWorkflowRunWindows, loadMoreWorkflowRunHomes, retryWorkflowRunHomes } = useVisibleSessionListViewState(storageFilter, {
         layout: options.layout,
         conditionValueCountRequest: activeCountRequest,
         collapseContextKey: options.collapseContextKey,
@@ -223,6 +227,7 @@ export function useVisibleSessionListPaneState(
         queryPresentation,
         workflowRunWindow,
         addressedWorkflowRunWindows,
+        loadMoreWorkflowRunHomes,
         retryWorkflowRunHomes,
-    }), [activeCountRequest, addressedWorkflowRunWindows, availableKinds, conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, folderProjection, hasHiddenInactiveSessions, organizationListViewState, organizationProjectionsByServerId, query, queryActive, queryPresentation, retryWorkflowRunHomes, sessionTags, showEmptyState, summary, visibleSessionListIndex, workflowRunWindow, workspaceRefs]);
+    }), [activeCountRequest, addressedWorkflowRunWindows, availableKinds, conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, folderProjection, hasHiddenInactiveSessions, loadMoreWorkflowRunHomes, organizationListViewState, organizationProjectionsByServerId, query, queryActive, queryPresentation, retryWorkflowRunHomes, sessionTags, showEmptyState, summary, visibleSessionListIndex, workflowRunWindow, workspaceRefs]);
 }

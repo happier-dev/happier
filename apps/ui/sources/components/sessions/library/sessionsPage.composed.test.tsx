@@ -746,8 +746,9 @@ it('continues a healthy Home with older Active Sessions while another Home remai
     }
 });
 
-it('retains the first Run and exposes only Retry when its next page fails', async () => {
+it.each(['main', 'peer'] as const)('continues the %s Home Run window and retries a refused cursor', async (runHome) => {
     const accountId = 'run-continuation';
+    const activeAccountId = runHome === 'main' ? accountId : 'run-active';
     const nextCursor = 'older-runs';
     const sourceArtifactId = '10000000-0000-4000-8000-000000000001';
     const definition = createWorkflowDefinitionFixture({
@@ -764,7 +765,10 @@ it('retains the first Run and exposes only Retry when its next page fails', asyn
     const older = await page('older-run', 'Older Run');
     let refuseContinuation = true;
     const homes = await serveSessionActionHome({
-        homes: [{ key: 'main', serverUrl: 'https://sessions-run-continuation.test', accountId, currentAccount: true }],
+        homes: [
+            ...(runHome === 'peer' ? [{ key: 'peer', serverUrl: 'https://sessions-run-peer.test', accountId }] : []),
+            { key: 'main', serverUrl: 'https://sessions-run-continuation.test', accountId: activeAccountId, currentAccount: true },
+        ],
         route(request) {
             if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
                 return Response.json(createRootLayoutFeaturesResponse({ features: {
@@ -775,6 +779,7 @@ it('retains the first Run and exposes only Retry when its next page fails', asyn
                 sessions: [], hasNext: false, nextCursor: null, attentionNextCursor: null, attentionHasNext: false,
             }));
             if (request.path === WORKFLOW_RUN_STORAGE_HTTP_PATH && request.method === 'POST') {
+                if (request.home !== runHome) return serveEmptyRunWindow(request, activeAccountId);
                 expect(request.accountId).toBe(accountId);
                 expect(request.body).toMatchObject({ operation: 'list' });
                 const requestCursor = (request.body as { request?: { cursor?: unknown } }).request?.cursor;
@@ -788,6 +793,8 @@ it('retains the first Run and exposes only Retry when its next page fails', asyn
         },
     });
     let disposeExecutor: (() => void) | undefined;
+    let leaveHomeView: (() => Promise<unknown>) | undefined;
+    let stopConcurrentCache: (() => void) | undefined;
     try {
         disposeExecutor = await installRealActionExecutorModuleLoader();
         const { clearSessionListViewFilterRetentionForTests } = await import('../shell/search/useSessionListViewFilters');
@@ -798,6 +805,24 @@ it('retains the first Run and exposes only Retry when its next page fails', asyn
         const { default: SessionsRoute } = await import('@/app/(app)/sessions');
         const home = homes.homes.main;
         if (!home) throw new Error('The Run continuation Home must be available');
+        const runServer = homes.homes[runHome];
+        if (!runServer) throw new Error('The Home serving the Run must be available');
+        if (runHome === 'peer') {
+            const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+            const { updateEffectiveHomeViewState, loadEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+            const previousHomeView = loadEffectiveHomeViewState();
+            leaveHomeView = () => updateEffectiveHomeViewState(current => previousHomeView ?? {
+                ...current, activeTargetKind: null, activeTargetId: null,
+                groups: current.groups.filter(group => group.id !== 'run-continuation-homes'),
+            }, { scope: 'tab' });
+            await updateEffectiveHomeViewState(current => ({
+                ...current, activeTargetKind: 'group', activeTargetId: 'run-continuation-homes',
+                groups: [{ id: 'run-continuation-homes', name: 'Run Continuation Homes',
+                    serverIds: [home.profileId, runServer.profileId], presentation: 'grouped' }],
+            }), { scope: 'tab' });
+            startConcurrentSessionCacheSync();
+            stopConcurrentCache = stopConcurrentSessionCacheSync;
+        }
         const screen = await renderMountedCurrentUiContext(
             <DestinationInstanceHost tabId="sessions-run-continuation" ref={{ ...view, params: {} }} pathname="/sessions" focused visible stackOwned>
                 <CorePluginUiPresentationScope><SessionsRoute /></CorePluginUiPresentationScope>
@@ -805,7 +830,7 @@ it('retains the first Run and exposes only Retry when its next page fails', asyn
         );
         try {
             const executor = createDefaultActionExecutor();
-            const context = { surface: 'ui', serverId: home.id, expectedAccountId: accountId } as const;
+            const context = { surface: 'ui', serverId: home.id, expectedAccountId: activeAccountId } as const;
             const continueId = 'sessions-library:continue';
             const retryId = 'sessions-library:retry';
             const getView = () => executor.execute('session.list.view.get', { view }, context);
@@ -814,13 +839,21 @@ it('retains the first Run and exposes only Retry when its next page fails', asyn
                 await measureMountedCollections(screen);
                 expect(screen.getTextContent()).toContain('Retained Run');
                 expect(screen.findHostByTestId(continueId)).not.toBeNull();
+                expect(screen.findHostByTestId(retryId)).toBeNull();
             });
-            await screen.pressByTestIdAsync(continueId);
+            expect(await getView()).toMatchObject({ ok: true, result: { coverage: 'partial', operations: ['continue'] } });
+            const beforeContinue = reads().length;
+            await act(async () => {
+                expect(await executor.execute('session.list.view.set', { view, operation: 'continue' }, context))
+                    .toMatchObject({ ok: false, errorCode: 'storage_unavailable' });
+            });
             await waitForHomeGovernance(() => {
                 expect(screen.findHostByTestId(retryId)).not.toBeNull();
                 expect(screen.getTextContent()).toContain('Retained Run');
             });
-            expect(reads().at(-1)?.body).toMatchObject({ operation: 'list', request: { cursor: nextCursor } });
+            expect(reads().slice(beforeContinue)).toEqual([
+                expect.objectContaining({ home: runHome, body: expect.objectContaining({ request: expect.objectContaining({ cursor: nextCursor }) }) }),
+            ]);
             expect.soft(screen.findHostByTestId(continueId), 'the retained failed Run cursor has no Continue control').toBeNull();
             expect.soft(await getView()).toMatchObject({ ok: true, result: { operations: ['retry'] } });
             await act(async () => {
@@ -842,18 +875,25 @@ it('retains the first Run and exposes only Retry when its next page fails', asyn
                 expect(screen.getTextContent()).toContain('Older Run');
                 expect(screen.getTextContent()).toContain('Retained Run');
             });
-            expect(reads().slice(beforeRejectedContinue).map(request => request.body)).toEqual([
-                expect.objectContaining({ operation: 'list', request: expect.objectContaining({ cursor: nextCursor }) }),
+            expect(reads().slice(beforeRejectedContinue)).toEqual([
+                expect.objectContaining({ home: runHome, body: expect.objectContaining({ request: expect.objectContaining({ cursor: nextCursor }) }) }),
             ]);
             expect(screen.findHostByTestId(continueId)).toBeNull();
-            expect(await getView()).toMatchObject({ ok: true, result: { operations: [] } });
+            expect(await getView()).toMatchObject({ ok: true, result: { coverage: 'complete', operations: [] } });
+            const { router } = await import('expo-router');
+            const { buildSessionListIndexNodeId } = await import('@/sync/domains/sessionList/sessionListIndex');
+            const row = buildSessionListIndexNodeId({ type: 'workflow_run', serverId: runServer.id, runId: 'older-run' });
+            await screen.pressByTestIdAsync(`sessions-library-row:${row}`);
+            expect(router.push).toHaveBeenLastCalledWith(`/workflows/runs/older-run?serverId=${encodeURIComponent(runServer.id)}`);
         } finally {
             await screen.unmount();
             clearSessionListViewFilterRetentionForTests();
         }
     } finally {
         disposeExecutor?.();
+        stopConcurrentCache?.();
         standardCleanup();
+        await leaveHomeView?.();
         await homes.dispose();
     }
 });

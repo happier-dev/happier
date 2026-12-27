@@ -63,8 +63,6 @@ export function resolveSessionListQueryPresentation(input: Readonly<{
     workflowRunWindow?: Readonly<{
         serverId?: string | null;
         status: 'loading' | 'loaded' | 'failed';
-        hasMore: boolean;
-        loadingMore: boolean;
         loadMoreFailed: boolean;
     }>;
     /**
@@ -99,8 +97,6 @@ function resolveSettledSessionListQueryPresentation(input: Readonly<{
     workflowRunWindow?: Readonly<{
         serverId?: string | null;
         status: 'loading' | 'loaded' | 'failed';
-        hasMore: boolean;
-        loadingMore: boolean;
         loadMoreFailed: boolean;
     }>;
 }>): ScopedQueryPresentation {
@@ -134,8 +130,9 @@ function resolveSettledSessionListQueryPresentation(input: Readonly<{
             ? { kind: 'refreshing', retainedRows: true }
             : sessions;
     }
-    if (window && sessions.kind === 'ready' && (window.hasMore || window.loadingMore)) {
-        return { ...sessions, complete: false, hasMore: window.hasMore };
+    if (runCoverage?.pagination && sessions.kind === 'ready') {
+        return { ...sessions, complete: sessions.complete && runCoverage.coversSelection,
+            hasMore: sessions.hasMore === true || runCoverage.pagination.hasMore };
     }
     if (runCoverage?.coversSelection === false && sessions.kind === 'ready'
         && sessions.complete && !sessions.historicalSharesWithheld) {
