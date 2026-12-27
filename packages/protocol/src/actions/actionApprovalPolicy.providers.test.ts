@@ -163,14 +163,16 @@ describe('Provider Settings present-user approval policy', () => {
         actionCaller: { kind: 'plugin', pluginId: 'unrelated-plugin' } } }).required).toBe(true);
     }, 60_000,
   );
-  it('admits first writes and attempt drafts while retaining established replacement and automation review', async () => {
+  it('admits direct configuration saves and preserves explicit, policy and automation review', async () => {
     const { getActionSpec } = await import('./actionSpecs.js');
     const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
+    const { ActionsSettingsV1Schema } = await import('./actionSettings.js');
     const actionId = 'connectedServices.configuration.replace';
     const spec = getActionSpec(actionId);
-    for (const { target, established } of [
-      { target: { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, modeId: 'token' }, established: true },
-      { target: { target: { kind: 'attempt', attemptId: 'attempt' } }, established: false },
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } });
+    for (const target of [
+      { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, modeId: 'token' },
+      { target: { kind: 'attempt', attemptId: 'attempt' } },
     ]) {
       const input = { ...target, expectedRevision: null, values: {}, secretValues: {} };
       expect(spec.inputSchema.safeParse(input).success).toBe(true);
@@ -178,10 +180,13 @@ describe('Provider Settings present-user approval policy', () => {
       const firstWrite = resolveActionApprovalRouting({ actionId, spec, input, context });
       expect(firstWrite.required).toBe(false);
       expect(firstWrite.uiConfirmationRequired).toBeUndefined();
-      const savedWrite = resolveActionApprovalRouting({ actionId, spec, input: { ...input, expectedRevision: 'existing' }, context });
+      const savedInput = { ...input, expectedRevision: 'existing' };
+      const savedWrite = resolveActionApprovalRouting({ actionId, spec, input: savedInput, context });
       expect(savedWrite.required).toBe(false);
-      expect(savedWrite.uiConfirmationRequired === true).toBe(established);
-      expect(resolveActionApprovalRouting({ actionId, spec, input, context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
+      expect(savedWrite.uiConfirmationRequired).toBeUndefined();
+      expect(resolveActionApprovalRouting({ actionId, spec, input: savedInput, context, settings }).uiConfirmationRequired).toBe(true);
+      expect(resolveActionApprovalRouting({ actionId, spec, input: savedInput, context, requiredByPolicy: true }).uiConfirmationRequired).toBe(true);
+      expect(resolveActionApprovalRouting({ actionId, spec, input: savedInput, context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
     }
   }, 60_000);
   it('uses the same safe label-write approval floor for connected-account rename and labels.set', async () => {

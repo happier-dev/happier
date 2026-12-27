@@ -176,17 +176,8 @@ function createConnectedServiceConfigurationActionSpecs() {
       { path: 'service', title: 'Service', widget: 'json' }, { path: 'modeId', title: 'Authentication mode', widget: 'text' },
       { path: 'machineId', title: 'Native account configuration machine', widget: 'text' }, { path: 'target', title: 'Account or attempt target', widget: 'json' },
     ] } },
-  { ...common, id: 'connectedServices.configuration.replace', changesAccount: true, approval: {result: 'required'}, approvalPolicy: {
-    uiConfirmation: 'policy',
-    uiConfirmationForInput: input => {
-      const parsed = inputs['connectedServices.configuration.replace'].safeParse(input);
-      if (!parsed.success) return true;
-      // Attempt settings are a draft for the active connection, even after the
-      // provider has staged defaults. Established configuration still requires review.
-      return !('target' in parsed.data && parsed.data.target.kind === 'attempt')
-        && parsed.data.expectedRevision !== null;
-    },
-  }, title: 'Replace connected-service configuration',
+  { ...common, id: 'connectedServices.configuration.replace', changesAccount: true, approval: {result: 'required'},
+    approvalPolicy: { uiConfirmation: 'direct' }, title: 'Replace connected-service configuration',
     executionPlacementForInput: input => isConnectedServiceConfigurationMachineRequiredV1('connectedServices.configuration.replace', input) ? 'machine' : 'account',
     approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('values', 'secretValues'),
     description: 'Replace the exact service, account or attempt configuration revision through its incumbent owner, committing new SavedSecrets and references atomically.',
