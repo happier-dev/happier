@@ -7893,7 +7893,8 @@ export async function readArtifactViewThroughAction(
     const result = await executor.execute('artifact.get', { artifactId }, { surface: 'ui', serverId, runtimeAccountId: accountId, signal });
     const artifact = opened.artifact;
     if (!result.ok) {
-      if (result.errorCode === 'content_unavailable' && artifact?.isDecrypted === false) return { artifact };
+      if (artifact?.isDecrypted === false
+        && (result.errorCode === 'content_unavailable' || result.errorCode === 'recipient_key_unavailable')) return { artifact };
       if (result.errorCode === 'not_found') return null;
       const failure = createActionExecuteFailureError(result);
       // The Home opened this row for this person and the read then refused its kind. Only the header leaves, so the
