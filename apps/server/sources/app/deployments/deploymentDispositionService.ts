@@ -54,9 +54,9 @@ function targetDisposition(now: Date, disposition: 'keep-running' | 'transferred
 }
 
 async function hasTransferredDeploymentCustodyInTx(tx: Tx, link: Link, runtimeTargetLinkId: string | null,
-    knownLinks?: readonly DeploymentTargetLinkHeaderV1[]) {
+    knownLinks?: readonly DeploymentTargetLinkHeaderV1[], lineage?: Parameters<typeof readDeploymentTeardownSubjectsInTx>[5]) {
     return link.machines.length > 0
-        && (await readDeploymentTeardownSubjectsInTx(tx, link, null, runtimeTargetLinkId, knownLinks)).length === 0;
+        && (await readDeploymentTeardownSubjectsInTx(tx, link, null, runtimeTargetLinkId, knownLinks, lineage)).length === 0;
 }
 
 const teardownRequired = () => ({ ok: false as const, error: 'deployment_teardown_required' as const });
@@ -159,7 +159,7 @@ async function readDeploymentTargetRemovalsInTx(tx: Tx, environmentId: string, l
     return { transferredLinkIds };
 }
 
-/** Native absence and released management custody are separate facts. */
+/** Account erasure disclosure checks native absence and released management custody. */
 export async function readDeploymentTargetCleanupBlockerInTx(tx: Tx, link: Link, runtimeTargetLinkId: string | null,
     hasManagedDomain: boolean,
     preloaded?: Readonly<{
@@ -175,7 +175,8 @@ export async function readDeploymentTargetCleanupBlockerInTx(tx: Tx, link: Link,
     const { latest } = teardown;
     if (latest?.operation === 'teardown' && latest.startedAt && latest.state !== 'succeeded') return 'teardown_incomplete' as const;
     if (hasManagedDomain) return 'provider_resource' as const;
-    if (await hasTransferredDeploymentCustodyInTx(tx, link, runtimeTargetLinkId, preloaded?.knownLinks)) return null;
+    // A relink after detach can tear down retained receipt history, but gives erasure no evidence that it has.
+    if (await hasTransferredDeploymentCustodyInTx(tx, link, runtimeTargetLinkId, preloaded?.knownLinks, 'continuousCustody')) return null;
     if (state === 'provisioned' || state === 'deployed') return 'provider_resource' as const;
     return await hasCompleteTeardownProofInTx(tx, link, undefined, runtimeTargetLinkId, teardown, preloaded?.knownLinks,
         'accountCleanup', preloaded?.readInstallations, preloaded?.hasEarlierNonSkipped) ? null : 'provider_resource' as const;
