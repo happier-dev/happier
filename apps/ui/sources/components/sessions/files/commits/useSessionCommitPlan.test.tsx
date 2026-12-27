@@ -14,6 +14,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { t } from '@/text';
 
 const boundary = vi.hoisted(() => ({
     saved: null as ScmDiffSummaryResult | null,
@@ -463,6 +464,23 @@ describe('exact workspace commit plans', () => {
         expect(screen.getTextContent()).not.toContain('Native model provisioning failed');
     });
 
+    it('explains an unreadable saved proposal and leaves Propose commits available', async () => {
+        const failed = ScmDiffSummaryResultSchema.parse({ ...savedResult(1, 'complete'), application: undefined,
+            output: { ...savedResult(1, 'complete').output, outputs: { commitPlan: { state: 'failed', reason: 'The completed turn did not contain valid structured output.', reasonCode: 'invalid_output' } } } });
+        boundary.listSaved = false;
+        boundary.generate = async () => failed.output;
+        const { latest, screen } = await mountWorkspaceProposal(failed, true, true);
+        await vi.waitFor(() => expect(latest.current?.binding.launch.canLaunchExecutionRuns).toBe(true));
+        await act(async () => { await latest.current!.binding.onStart(['commitPlan']); });
+        await vi.waitFor(() => expect(latest.current?.binding.viewModel?.status).toBe('failed'));
+        expect(latest.current?.binding.generationFailure, proposalDiagnostic(latest.current)).toMatchObject({ nextAction: 'retry', messageKey: 'session.startFailure.cause.invalid_output' });
+        expect(latest.current?.isGenerating).toBe(false);
+        expect(screen.findByTestId('commit-proposal-writing')).toBeNull();
+        expect(screen.findByTestId('commit-proposal-start-options-refusal')).toBeTruthy();
+        expect(screen.findByTestId('commit-proposal-start')?.props.disabled).toBe(false);
+        expect(screen.getTextContent()).toContain(t('session.startFailure.cause.invalid_output'));
+    });
+
     it('shows admission progress for exact captured evidence and retains its failure through the real Action transport', async () => {
         boundary.listSaved = false;
         const admission = createDeferred<unknown>();
@@ -531,6 +549,43 @@ describe('exact workspace commit plans', () => {
             await act(async () => { admission.resolve(pending.output); await start; });
             expect(latest.current?.binding.generationFailure).toMatchObject({ nextAction: 'chooseModel' });
             expect(screen.findByTestId('commit-proposal-writing')).toBeNull();
+        } finally {
+            await act(async () => { admission.resolve(pending.output); await start; });
+            await screen.unmount();
+        }
+    });
+
+    it('adopts a saved Run published at the same revision as the pending receipt while the Action response is outstanding', async () => {
+        const admission = createDeferred<unknown>();
+        boundary.generate = () => admission.promise;
+        const previous = savedProgressResult(1, 'complete');
+        const initial = ScmDiffSummaryResultSchema.parse({
+            ...previous, application: undefined,
+            output: { ...previous.output, requestedOutputs: ['walkthrough'],
+                outputs: { walkthrough: previous.output.outputs?.walkthrough } },
+        });
+        const resultId = '52f99b19-a6f6-4d6e-b086-64aa375ecdb0';
+        const pending = ScmDiffSummaryResultSchema.parse({
+            ...initial, resultId, revision: 0, application: undefined,
+            output: { ...initial.output, resultId, revision: 0, requestedOutputs: ['commitPlan'], outputs: { commitPlan: { state: 'pending' } } },
+        });
+        const { latest, screen, home, machine } = await mountWorkspaceProposal(initial, true, true);
+        await vi.waitFor(() => expect(latest.current?.binding.launch.canLaunchExecutionRuns).toBe(true));
+        await vi.waitFor(() => expect(latest.current?.binding.restoreState).toBe('ready'));
+        let start!: ReturnType<ReturnType<typeof useSessionCommitPlan>['binding']['onStart']>;
+        await act(async () => { start = latest.current!.binding.onStart(['commitPlan']); });
+        await vi.waitFor(() => expect(boundary.requests.some(request => request.method === RPC_METHODS.SCM_DIFF_SUMMARY_GENERATE)).toBe(true));
+        try {
+            boundary.saved = pending;
+            boundary.savedAtMs = Date.now();
+            await act(async () => { await pushResultUpdate(home.id, pending.revision, resultId, machine.id); });
+
+            await vi.waitFor(() => expect(latest.current?.binding.viewModel?.savedResult?.resultId).toBe(resultId));
+            boundary.saved = ScmDiffSummaryResultSchema.parse({
+                ...pending, output: { ...pending.output, runId: 'admitted-run', inputId: 'admitted-input' },
+            });
+            await act(async () => { await pushResultUpdate(home.id, pending.revision, resultId, machine.id); });
+            await vi.waitFor(() => expect(latest.current?.binding.viewModel?.savedResult?.output.runId).toBe('admitted-run'));
         } finally {
             await act(async () => { admission.resolve(pending.output); await start; });
             await screen.unmount();

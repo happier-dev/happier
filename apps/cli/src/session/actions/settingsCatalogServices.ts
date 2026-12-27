@@ -282,8 +282,7 @@ export function createCliSettingsCatalogServices(params: Readonly<{
                 // Agents without authored models still need their native catalog when
                 // the Session supplies a connected binding instead of a native login.
                 for (const entry of registry.agentDefinitionsById.values()) {
-                    if (!entry.identity || getAgentStaticModels(entry.id, { catalogOnly: true }).length
-                        || !readAgentStructuredOutputCapabilities(entry.richDefinition?.definition)?.formats.includes('json')) continue;
+                    if (!entry.identity || getAgentStaticModels(entry.id, { catalogOnly: true }).length) continue;
                     for (const target of listAgentExecutionTargetsV1(entry.identity)) {
                         const key = buildBackendTargetKeyV2(target);
                         if (unavailableTargetKeys.has(key) && discoveryTargetKeys.includes(key)) requestedTargets.add(key);

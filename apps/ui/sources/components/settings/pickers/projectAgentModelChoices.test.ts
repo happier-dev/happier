@@ -29,7 +29,7 @@ describe('shared background Agent/model choices', () => {
             runnerCapable: true, discoverable: true }], selected, defaultModelTitle: 'Default' });
         const [group] = result.groups;
         expect(group?.targetKey).toBe(canonicalKey);
-        expect(group?.offered.every(profile => profile.modelSelector?.backendTargetKey === canonicalKey)).toBe(true);
+        expect(group?.profiles.every(profile => profile.modelSelector?.backendTargetKey === canonicalKey)).toBe(true);
         expect(result.defaultProfile?.modelSelector).toEqual({ backendTargetKey: canonicalKey, modelId: 'default' });
         expect([...result.selections.values()].find(choice => choice.modelSelector.modelId === 'custom/model')?.modelSelection).toEqual(selected);
     });
@@ -39,7 +39,7 @@ describe('shared background Agent/model choices', () => {
             sources: sources.map(source => ({ ...source, selectable: source.entry.kind !== 'configuredBackend' })),
             defaultModelTitle: 'Default' });
         const group = result.groups.find(candidate => candidate.targetKey === configuredKey)!;
-        expect(group.offered.length).toBeGreaterThan(0);
+        expect(group.profiles.length).toBeGreaterThan(0);
         expect(group.selectable).toBe(false);
         expect([...result.selections.values()].some(selection => selection.modelSelection.agentTargetKey === configuredKey)).toBe(false);
         expect(result.groups.find(candidate => candidate.entry.kind === 'builtInAgent')?.selectable).toBe(true);
@@ -65,17 +65,17 @@ describe('shared background Agent/model choices', () => {
         }
     });
 
-    it('shares grouping, cost/default facts and exact configured identity while filtering by purpose', () => {
+    it('shares grouping, cost/default facts and exact configured identity while offering explicit text models', () => {
         const selected = ProviderBoundModelRefSchema.parse({ agentTargetKey: configuredKey, providerConnectionId: null, modelId: 'custom/model' });
         const executableProfiles = sources.flatMap(source => buildScmDiffSummaryModelProfiles({ endpointProtocol: null, backendTarget: readBackendTargetRefV2(source.entry.backendTarget), models }));
         const walkthrough = projectAgentModelChoices({ purpose: 'walkthrough', sources, executableProfiles, automaticProfiles: executableProfiles, selected, defaultModelTitle: 'Default' });
         expect(walkthrough.groups).toHaveLength(2);
-        expect(walkthrough.groups.every(group => group.offered.length === 1 && group.hiddenModelCount === 1)).toBe(true);
+        expect(walkthrough.groups.every(group => group.profiles.length === 2)).toBe(true);
         expect(walkthrough.defaultProfile).toMatchObject({ costTier: 'low', modelSelector: { modelId: 'structured' } });
         expect([...walkthrough.selections.values()].some(choice => choice.modelSelection.modelId === 'custom/model')).toBe(false);
         const runner = projectAgentModelChoices({ purpose: 'runner', sources, selected, defaultModelTitle: 'Default' });
         const group = runner.groups.find(candidate => candidate.targetKey === configuredKey)!;
-        expect(group.offered.map(model => model.modelSelector?.modelId)).toEqual(['default', 'structured', 'text-only', 'custom/model']);
+        expect(group.profiles.map(model => model.modelSelector?.modelId)).toEqual(['default', 'structured', 'text-only', 'custom/model']);
         expect(group.customModelIdAllowed).toBe(true);
         const custom = [...runner.selections.values()].find(choice => choice.modelSelection.modelId === 'custom/model')!;
         expect(custom.backendTarget).toMatchObject({ backendId: 'codex', configuredBackendId: 'codex' });

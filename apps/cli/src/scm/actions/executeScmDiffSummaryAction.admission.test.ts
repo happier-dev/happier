@@ -280,7 +280,8 @@ describe('SCM generation through real host admission', () => {
             await writeFile(join(fixture.rootPath, fixture.trackedPath), 'Pending change\n');
             const sessionId = `c${randomUUID().replaceAll('-', '').slice(0, 24)}`;
             const models = getAgentStaticModels('claude', { catalogOnly: true });
-            const modelId = models.find(model => model.id === 'claude-haiku-4-5')?.id;
+            const modelId = investigateSurroundingFiles ? 'freeform-not-in-native-catalog'
+                : models.find(model => model.id === 'claude-haiku-4-5')?.id;
             if (!modelId) throw new Error('Native structured model fixture is unavailable');
             let manager: ExecutionRunHostBridge | undefined;
             let observedModel: string | undefined;
@@ -405,11 +406,13 @@ describe('SCM generation through real host admission', () => {
                             accept(input);
                             emit({ kind: 'turn-start', turnId, startedBy: 'host' });
                             await checkPermissions?.();
-                            emit({ kind: 'message-delta', turnId, channel: 'assistant', text: JSON.stringify({
+                            const reply = JSON.stringify({
                                 walkthrough: { title: 'Pending changes', intro: '',
                                     stops: [{ id: 'stop', title: 'Change', explanationMarkdown: 'Pending edit.', changeRefs: aliases }], otherChangeRefs: [] },
                                 commitPlan: { groups: [{ id: 'group', message: 'fix: pending edit', rationale: 'Pending change.', changeRefs: aliases }], leftOutChangeRefs: [] },
-                            }) });
+                            });
+                            emit({ kind: 'message-delta', turnId, channel: 'assistant', text: investigateSurroundingFiles
+                                ? 'Here are the changes.\n```json\n' + reply + '\n```' : reply });
                             emit({ kind: 'turn-complete', turnId });
                             return { status: 'admitted' as const };
                         },
@@ -641,12 +644,6 @@ describe('SCM generation through real host admission', () => {
                         const stale = await client.call<unknown, unknown>(method, { ...startRequest,
                             intentInput: { ...intentInput, expectedRevision: intentInput.expectedRevision + 1 } });
                         expect(stale).toMatchObject({ ok: false, errorCode: 'execution_run_profile_preparation_failed',
-                            error: expect.any(String),
-                            details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
-                        expect(ExecutionRunListResponseSchema.parse(await client.call('execution.run.list', {})).runs).toEqual([]);
-                        const unsupported = await client.call<unknown, unknown>(method, { ...startRequest,
-                            modelId: 'freeform-not-in-native-catalog' });
-                        expect(unsupported).toMatchObject({ ok: false, errorCode: 'model_structured_output_unsupported',
                             error: expect.any(String),
                             details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
                         expect(ExecutionRunListResponseSchema.parse(await client.call('execution.run.list', {})).runs).toEqual([]);

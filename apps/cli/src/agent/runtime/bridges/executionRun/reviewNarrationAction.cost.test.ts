@@ -58,7 +58,6 @@ it.each([false, true])('reuses captured evidence and refreshes freshness only af
     }, async () => {
       const result = await applyReviewWalkthroughAction({ runId: run.runId, cwd: fixture.rootPath, runs, controllers, nativeModelRegistry,
         input: { reviewRunIds: [run.runId], comparisonId: captured.comparison.id, narrator: { engineId: 'claude' } },
-        readNativeOfferedModel: async ({ modelId }) => ({ id: modelId, name: modelId, capabilities: { structuredOutput: 'supported' } }),
         ensureRun: async () => { throw new Error('Ephemeral review cannot continue'); },
         // Native Run creation is the external boundary; input preparation and saved-result admission remain real.
         startRun: async params => {

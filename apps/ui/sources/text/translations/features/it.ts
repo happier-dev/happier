@@ -22788,7 +22788,6 @@ const walkthroughSettingsTranslations = { it: copy({
             cannotRun: { title: "Non può essere eseguito su questa macchina", next: "Controlla i permessi di esecuzione, poi riprova." },
             other: { title: "Impossibile avviarlo su questa macchina", next: "Riprova tra un momento." },
         },
-        hiddenModels: ({ count }: { count: number }) => `${count} ${count === 1 ? 'modello non può' : 'modelli non possono'} scrivere percorsi`,
         automaticUnavailable: {
             signIn: "Non viene scelto automaticamente finché non accedi su questa macchina.",
             authUnknown: "Non è stato possibile verificare l’accesso, quindi non viene scelto automaticamente. Riprova.",

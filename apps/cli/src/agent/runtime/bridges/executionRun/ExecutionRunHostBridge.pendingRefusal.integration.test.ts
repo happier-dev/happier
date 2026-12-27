@@ -32,6 +32,7 @@ import { createExecutionRunTranscriptCustodyError } from './executionRunTranscri
 import { resolveExecutionRunInitialInputLocalId } from './initialInput';
 import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { ApiClient } from '@/api/api';
+import { CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES } from '@/daemon/connectedServices/runs/materializeContract';
 import type { Credentials } from '@/persistence';
 import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
 import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPreflightCatalog';
@@ -196,11 +197,11 @@ describe('retained Run provider-effect refusal', () => {
     const sent = vi.fn<AgentSessionRuntime['send']>(async () => ({ status: 'admitted' }));
     let emit: ((event: AgentSessionRuntimeEvent) => void) | undefined;
     let nativeSessionId = '';
-    const open = async (request: AgentSessionOpenRequest): Promise<AgentSessionRuntime> => ({
+    const open = vi.fn(async (request: AgentSessionOpenRequest): Promise<AgentSessionRuntime> => ({
       watch(next) { nativeSessionId = request.sessionId; emit = next; next({ kind: 'provider-session-id', providerSessionId: 'refusal-provider-session',
         sessionId: request.sessionId, sequence: 1, emittedAtMs: 1 }); return { dispose() {} }; },
       send: sent, async dispose() {},
-    });
+    }));
     const plugin = definePlugin({ id: 'test.pending-refusal', version: '0.0.0', displayName: 'Refusal fixture',
       hostAccess: { required: [{ id: 'session-runtime', capability: 'sessions', reason: 'Use the current Session.',
         scope: { access: ['read', 'write', 'control'] } }], optional: [] }, entrypoints: { daemon: './daemon.mjs' },
@@ -256,12 +257,17 @@ describe('retained Run provider-effect refusal', () => {
       const profileCatalog = await engineRegistry.resolveExecutionRunProfileCatalog({ resolveAgentIdentity: () => agent });
       const sourceCustody = fixture.registry.readPluginSourceCustody?.(agent.pluginId);
       if (!sourceCustody) throw new Error('Missing admitted Agent source');
-      materialize.mockImplementation(async (request: { runId: string; connectedServices: unknown }) => ({ ok: true, result: {
-        activationId: '11111111-1111-4111-8111-111111111111', env: {}, connectedServicesBindings: request.connectedServices,
-        registration: { v: 1, activationId: '11111111-1111-4111-8111-111111111111', runKey: request.runId, agentId,
-          agentContribution: { ...agent, sourceCustody }, materializationKey: request.runId,
-          connectedServicesBindings: request.connectedServices, connectedServiceSelectionsEnv: {}, sessionDirectory: directory, materializedRoot: null },
-      } }));
+      materialize.mockImplementation(async (request: { runId: string; connectedServices: unknown }) => {
+        if (phase === 'missing_requester') {
+          return { ok: false, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable };
+        }
+        return { ok: true, result: {
+          activationId: '11111111-1111-4111-8111-111111111111', env: {}, connectedServicesBindings: request.connectedServices,
+          registration: { v: 1, activationId: '11111111-1111-4111-8111-111111111111', runKey: request.runId, agentId,
+            agentContribution: { ...agent, sourceCustody }, materializationKey: request.runId,
+            connectedServicesBindings: request.connectedServices, connectedServiceSelectionsEnv: {}, sessionDirectory: directory, materializedRoot: null },
+        } };
+      });
       sent.mockClear();
       sent.mockImplementation(async () => ({ status: 'admitted' }));
       let current = true;
@@ -301,13 +307,15 @@ describe('retained Run provider-effect refusal', () => {
         connectedServices: { v: 2, bindingsByServiceId: { [`${service.pluginId}/${service.localId}`]: {
           source: 'connected', selection: 'profile', profileId: 'fixture-profile' } } },
         intentInput: { cwd: directory, source: comparison.comparison.source, comparisonId: comparison.comparison.id, outputs: ['commitPlan'] } });
+      const started = await start;
       if (phase === 'missing_requester') {
-        await expect(start).rejects.toMatchObject({ code: 'model_catalog_unavailable',
-          details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+        await harness.manager.waitForTerminal(started.runId);
+        expect(harness.manager.get(started.runId)).toMatchObject({ status: 'failed',
+          error: { code: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable } });
+        expect(open).not.toHaveBeenCalled();
         expect(sent).not.toHaveBeenCalled();
         return;
       }
-      const started = await start;
       while (harness.manager.getPublic(started.runId)?.status === 'running'
         && !harness.manager.getPublic(started.runId)?.interaction) {
         await harness.manager.waitForRunStateChange(started.runId);

@@ -34,7 +34,7 @@ it.each([
   ['retained reviewer', undefined, false],
   ['seeded narrator', 'different-unoffered-model', false],
   ['retained Provider reviewer', undefined, true],
-] as const)('preserves model admission at the owner for %s', async (_path, narratorModelId, provider) => {
+] as const)('prepares the requested model for %s', async (_path, narratorModelId, provider) => {
   const definition = PluginAgentContributionV2Schema.parse({
     id: 'claude', title: 'Claude', primary: 'sessions', runtime: { kind: 'custom' },
     capabilities: { sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
@@ -80,29 +80,26 @@ it.each([
     getNowMs: () => 3, budgetRegistry: null, writeActivityMarker: async () => {},
   };
   try {
-    const probedTargets: unknown[] = [];
     const result = await runWithScmAccountScope('folder-member', () => applyReviewWalkthroughAction({
       runId: run.runId, cwd, runs, controllers,
       nativeModelRegistry,
-      ...(narratorModelId ? { readNativeOfferedModel: async ({ backendTarget }: Parameters<NonNullable<Parameters<typeof applyReviewWalkthroughAction>[0]['readNativeOfferedModel']>>[0]) => {
-        probedTargets.push(backendTarget); return undefined;
-      } } : {}),
       input: { reviewRunIds: [run.runId], comparisonId: captured.comparison.id,
         ...(narratorModelId ? { narrator: { engineId: 'agent:happier.agent.claude/claude', modelId: narratorModelId } } : {}) },
       ensureRun: async runId => ensureExecutionRun({ ...shared, runId, params: { resume: true } }),
       startRun: async params => startExecutionRun({ ...shared, params, enqueueMarkerWrite: async () => {},
         finishRun: async () => {}, executeBoundedRun: async () => {}, send: async () => ({ ok: true }) }),
       waitForTerminal: async () => {},
-      // This is the Session transport boundary; an unsupported model must never reach it.
+      // Session input crosses the transport boundary.
       enqueueInput: async input => ({ status: 'accepted', localId: input.localId }),
       onStateUpdated: () => {}, failNarration: async () => {},
     }));
-    expect(result).toMatchObject({ ok: false, errorCode: provider ? 'provider_connection_not_found' : 'model_structured_output_unsupported' });
-    if (narratorModelId) expect(probedTargets).toHaveLength(1);
-    // A recovered Provider Run must reach its runtime preparation, where its
-    // own binding can be admitted, rather than borrowing a native catalog fact.
-    expect(nativeStartup).toBe(provider);
-    if (!provider) expect(runs.get(run.runId)).toEqual(run);
+    if (narratorModelId) {
+      expect(result).toMatchObject({ ok: true, result: { runId: expect.any(String) } });
+      expect([...runs.values()]).toContainEqual(expect.objectContaining({ launch: expect.objectContaining({ modelId: narratorModelId }) }));
+    } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'provider_connection_not_found' });
+      expect(nativeStartup).toBe(true);
+    }
   } finally {
     await voiceAgentManager.dispose();
   }

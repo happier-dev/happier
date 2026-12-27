@@ -482,6 +482,8 @@ export type ScmActionExecute = (args: Readonly<{
     input: unknown,
     options?: Readonly<{
       requiredContributedActionDangerLevel?: 'safe';
+      /** A saved generation receipt owns the nested Start after the caller disconnects. */
+      startOwnedBySavedResult?: true;
       /** Host-composed question shown instead of its evidence-bearing Agent prompt. */
       sessionMessageDisplayText?: string;
       /** Saved-scope proof stamped by the admitted SCM host, never public Action input. */

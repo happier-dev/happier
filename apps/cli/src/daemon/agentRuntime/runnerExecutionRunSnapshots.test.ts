@@ -18,7 +18,7 @@ import { reloadConfiguration } from '@/configuration';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import type { AgentRuntimeDaemonServiceRoutes } from '@/daemon/controlServer';
 import { createRunnerExecutionRunSnapshots } from './runnerExecutionRunSnapshots';
-import { assertExecutionRunStructuredOutputModelAllowed } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
+import { readExecutionRunSelectedModelStructuredOutputSupport } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
 import { resolvePluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -216,7 +216,7 @@ describe('runner execution-run snapshot SCM preparation', () => {
         await expect(result).resolves.toMatchObject({ ok: true,
           result: { kind: 'execution_run.native_offered_model', model: { id: 'default',
             contextWindowTokens: 32768, capabilities: { structuredOutput: 'unknown' } } } });
-        await expect(assertExecutionRunStructuredOutputModelAllowed({
+        await expect(readExecutionRunSelectedModelStructuredOutputSupport({
           backendTarget: { kind: 'builtInAgent', agentId }, modelId: 'default', cwd: runtime.happyHomeDir,
           readNativeOfferedModel: async () => {
             const response = await dispatch({ kind: 'execution_run.native_offered_model.read_v1', backendTarget,
@@ -224,7 +224,7 @@ describe('runner execution-run snapshot SCM preparation', () => {
             if (!response.ok || response.result.kind !== 'execution_run.native_offered_model') throw new Error('Missing model fact');
             return response.result.model ?? undefined;
           },
-        })).rejects.toMatchObject({ code: 'model_structured_output_unsupported' });
+        })).resolves.toBe(false);
         const modelSnapshotId = acquired.result.snapshotId;
         const readModel = async (modelId: string) => {
           const response = await dispatch({ kind: 'execution_run.native_offered_model.read_v1', backendTarget,
@@ -239,10 +239,10 @@ describe('runner execution-run snapshot SCM preparation', () => {
         });
         expect(await readModel('claude-sonnet-4-6[1m]')).not.toHaveProperty('contextWindowTokens');
         await expect(readModel('claude-sonnet-4-6')).resolves.toMatchObject({ contextWindowTokens: 200000 });
-        await expect(assertExecutionRunStructuredOutputModelAllowed({
+        await expect(readExecutionRunSelectedModelStructuredOutputSupport({
           backendTarget: { kind: 'builtInAgent', agentId }, modelId: 'claude-sonnet-4-6[1m]',
           cwd: runtime.happyHomeDir, readNativeOfferedModel: ({ modelId }) => readModel(modelId),
-        })).resolves.toBeUndefined();
+        })).resolves.toBe(true);
         await expect(readModel('claude-sonnet-4-6[2m]')).rejects.toMatchObject({ code: 'model_catalog_unavailable' });
         await dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId: acquired.result.snapshotId });
       }

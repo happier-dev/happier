@@ -88,6 +88,7 @@ function completeScmDiffSummaryTurn({ start, previousStructuredMeta }: Pick<Exec
           ...(previous?.success ? previous.data.outputs?.[kind] : {}),
           state: previous?.success && previous.data.outputs?.[kind]?.value ? 'partial' : 'failed',
           reason: 'The completed turn did not contain valid structured output.',
+          ...(!parsed ? { reasonCode: 'invalid_output' } : {}),
         }])),
       } : {}),
     });
@@ -343,10 +344,12 @@ export const ScmDiffSummaryProfile: ExecutionRunIntentProfile = bindScmExecution
     if (generator.success && start.connectedServices !== undefined) {
       generator.data.connectedServices = start.connectedServices;
     }
-    const bound = oldRunId === start.runId ? { success: true as const, result: saved.result }
+    // The Start receipt can expose a Run ID before the profile binds its producer and revision.
+    const bound = oldRunId === start.runId && saved.result.output.producer?.runId
+      ? { success: true as const, result: saved.result }
       : await scmDiffSummaryResultStore.bindRun({ ...saved.scope, expectedRevision: baseRevision, runId: start.runId,
         ...(generator.success ? { generator: generator.data } : {}),
-        ...(oldRunId ? { seededFromRunId: oldRunId } : {}) });
+        ...(oldRunId && oldRunId !== start.runId ? { seededFromRunId: oldRunId } : {}) });
     if (!bound.success) throw new Error(bound.error);
     let currentResult = bound.result;
     const partProgress = readDiffSummaryPartProgress(input);

@@ -22816,7 +22816,6 @@ const walkthroughSettingsTranslations = { pl: copy({
             cannotRun: { title: "Nie można uruchomić na tej maszynie", next: "Sprawdź uprawnienia do wykonywania, a potem spróbuj ponownie." },
             other: { title: "Nie udało się uruchomić na tej maszynie", next: "Spróbuj ponownie za chwilę." },
         },
-        hiddenModels: ({ count }: { count: number }) => `Modele, które nie mogą pisać przewodników: ${count}`,
         automaticUnavailable: {
             signIn: "Nie jest wybierany automatycznie, dopóki nie zalogujesz się na tej maszynie.",
             authUnknown: "Nie udało się sprawdzić logowania, więc nie jest wybierany automatycznie. Spróbuj ponownie.",

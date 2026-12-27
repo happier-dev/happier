@@ -22861,7 +22861,6 @@ const walkthroughSettingsTranslations = { fr: copy({
             cannotRun: { title: "Impossible de l’exécuter sur cette machine", next: "Vérifie ses autorisations d’exécution, puis réessaie." },
             other: { title: "Impossible de le démarrer sur cette machine", next: "Réessaie dans un instant." },
         },
-        hiddenModels: ({ count }: { count: number }) => `${count} ${count === 1 ? 'modèle ne peut' : 'modèles ne peuvent'} pas rédiger de parcours`,
         automaticUnavailable: {
             signIn: "Non choisi automatiquement tant que tu ne te connectes pas sur cette machine.",
             authUnknown: "La connexion n’a pas pu être vérifiée, il n’est donc pas choisi automatiquement. Réessaie.",

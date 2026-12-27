@@ -199,7 +199,7 @@ export type ScmDiffSummaryFailurePresentation =
     | Readonly<{ reason: 'machineUnavailable'; messageKey: 'walkthrough.generationFailure.machineUnavailable'; nextAction: 'reconnectMachine'; nextActionKey: 'walkthrough.generationFailure.reconnectMachine' }>
     | Readonly<{ reason: 'disabled'; messageKey: 'walkthrough.generationFailure.disabled'; nextAction: 'enableExplain'; nextActionKey: 'walkthrough.generationFailure.enableExplain' }>
     | Readonly<{ reason: 'cancelled'; messageKey: 'walkthrough.notice.cancelled'; nextAction: 'retry'; nextActionKey: 'walkthrough.notice.tryAgain' }>
-    | Readonly<{ reason: 'generationFailed'; messageKey: 'walkthrough.notice.failedGeneric'; nextAction: 'retry'; nextActionKey: 'walkthrough.notice.tryAgain' }>
+    | Readonly<{ reason: 'generationFailed'; messageKey: 'walkthrough.notice.failedGeneric' | 'session.startFailure.cause.invalid_output'; nextAction: 'retry'; nextActionKey: 'walkthrough.notice.tryAgain' }>
     | Readonly<{ reason: 'inputTooLarge'; messageKey: 'walkthrough.generationFailure.inputTooLarge'; nextAction: 'narrowChange'; nextActionKey: 'walkthrough.generationFailure.narrowChange' }>
     | Readonly<{ reason: 'contextTooSmall'; messageKey: 'walkthrough.generationFailure.contextTooSmall'; nextAction: 'chooseModel'; nextActionKey: 'walkthrough.notice.chooseModel' }>
     | Readonly<{ reason: 'endedPartway'; messageKey: 'walkthrough.notice.endedPartway'; nextAction: 'retry'; nextActionKey: 'walkthrough.notice.tryAgain' }>;
@@ -239,7 +239,9 @@ function presentScmDiffSummaryFailure(error: NonNullable<ScmDiffSummaryEntry['er
         return { reason: 'invalidRequest', messageKey: 'walkthrough.generationFailure.invalidRequest',
             nextAction: 'reviewRequest', nextActionKey: 'walkthrough.generationFailure.reviewRequest' };
     }
-    switch (error.code) {
+    switch (error.reasonCode === 'invalid_output' ? error.reasonCode : error.code) {
+        case 'invalid_output':
+            return { ...SCM_DIFF_SUMMARY_GENERIC_FAILURE, messageKey: 'session.startFailure.cause.invalid_output' };
         case 'generation_cancelled':
             return { reason: 'cancelled', messageKey: 'walkthrough.notice.cancelled',
                 nextAction: 'retry', nextActionKey: 'walkthrough.notice.tryAgain' };
@@ -337,7 +339,7 @@ function errorFromOutput(output: ScmDiffSummaryGenerateOutput | null | undefined
     if (!output.success) {
         const failed = (input.outputs ?? ['summary'])
             .map((kind) => output.outputs?.[kind])
-            .find((progress) => progress?.state === 'failed' && progress.reasonCode);
+            .find((progress) => (progress?.state === 'failed' || progress?.state === 'partial') && progress.reasonCode);
         return {
             message: failed?.reason ?? output.error,
             code: output.errorCode,

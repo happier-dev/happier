@@ -406,8 +406,7 @@ it('uses admitted requester credentials and purpose ports for detached native st
     machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'machine',
       installationId: h.installation.installationId, role: 'manage', encryptionMode: 'plain' },
     verifyMachineAdmissionCurrent: h.bootstrap.isCurrent } });
-  expect(response, JSON.stringify(response)).toMatchObject({ ok: false, errorCode: 'model_structured_output_unsupported',
-    details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+  expect(response, JSON.stringify(response)).toMatchObject({ runId: expect.any(String), requestedConfiguration: { modelId: 'native-model' } });
   expect(new Set(qualifiedAccountAuthorizations)).toEqual(new Set([`Bearer ${h.bootstrap.credentials.token}`]));
 });
 

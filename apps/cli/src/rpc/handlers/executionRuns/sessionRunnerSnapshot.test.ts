@@ -66,7 +66,7 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
-import { assertExecutionRunStructuredOutputModelAllowed } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
+import { readExecutionRunSelectedModelStructuredOutputSupport } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
@@ -755,18 +755,18 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
         if (!preview.readNativeOfferedModel) throw new Error('Missing retained native model reader');
         const nativeRequest = { backendTarget, modelId: 'snapshot-native-review', cwd: home };
         const native = { ...nativeRequest, readNativeOfferedModel: preview.readNativeOfferedModel };
-        await expect(assertExecutionRunStructuredOutputModelAllowed(native)).resolves.toBeUndefined();
-        await expect(assertExecutionRunStructuredOutputModelAllowed({ ...native, modelId: 'snapshot-native-unknown' }))
-          .rejects.toMatchObject({ code: 'model_structured_output_unsupported' });
-        await expect(assertExecutionRunStructuredOutputModelAllowed({ ...native, modelId: 'not-offered' }))
-          .rejects.toMatchObject({ code: 'model_structured_output_unsupported' });
+        await expect(readExecutionRunSelectedModelStructuredOutputSupport(native)).resolves.toBe(true);
+        await expect(readExecutionRunSelectedModelStructuredOutputSupport({ ...native, modelId: 'snapshot-native-unknown' }))
+          .resolves.toBe(false);
+        await expect(readExecutionRunSelectedModelStructuredOutputSupport({ ...native, modelId: 'not-offered' }))
+          .resolves.toBe(false);
         for (const route of [
           { modelSelection: ProviderBoundModelRefSchema.parse({ agentTargetKey: 'agent:acme.snapshot/parent', providerConnectionId: 'snapshot-provider', modelId: native.modelId }) },
           { teamCredentialModel: { kind: 'team_credential_provider_model' as const, resourceId: 'snapshot-resource', teamId: 'snapshot-team',
             expectedResourceRevision: 1, agentTargetKey: 'agent:acme.snapshot/parent', modelId: native.modelId, deliveryMode: 'brokered' as const } },
         ]) {
-          await expect(assertExecutionRunStructuredOutputModelAllowed({ ...native, ...route }))
-            .rejects.toMatchObject({ code: 'model_structured_output_unsupported' });
+          await expect(readExecutionRunSelectedModelStructuredOutputSupport({ ...native, ...route }))
+            .resolves.toBe(false);
         }
         await expect(preview.readNativeOfferedModel({ ...nativeRequest, backendTarget: childTarget }))
           .rejects.toMatchObject({ code: 'execution_run_contribution_snapshot_unavailable' });

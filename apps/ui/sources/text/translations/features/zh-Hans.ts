@@ -22664,7 +22664,6 @@ const walkthroughSettingsTranslations = { 'zh-Hans': copy({
             cannotRun: { title: "无法在这台机器上运行", next: "请检查其执行权限，然后重试。" },
             other: { title: "无法在这台机器上启动", next: "请稍后重试。" },
         },
-        hiddenModels: ({ count }: { count: number }) => `${count} 个模型无法编写变更导览`,
         automaticUnavailable: {
             signIn: "在这台机器上登录之前，不会自动选用。",
             authUnknown: "无法确认登录状态，因此不会自动选用。请重试。",

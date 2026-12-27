@@ -3,11 +3,10 @@ import { ProviderBoundModelRefSchema, type ProviderBoundModelRef } from '@happie
 import type { SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import { buildScmDiffSummaryModelProfiles } from '@happier-dev/protocol/actions/settings/scmDiffSummaryModels';
-import { selectAgentModelProfilesForPurpose, type AgentModelChoicePurpose } from '@happier-dev/protocol/actions/settings/scmDiffSummaryModels';
+import type { AgentModelChoicePurpose } from '@happier-dev/protocol/actions/settings/scmDiffSummaryModels';
 import { resolveScmDiffSummaryDefaultModelProfile, type ScmDiffSummaryCatalogProfile } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 
-/** Purpose changes capability admission, never Agent identity. */
 export type { AgentModelChoicePurpose } from '@happier-dev/protocol/actions/settings/scmDiffSummaryModels';
 export type AgentModelSelection = Readonly<{
     backendTarget: BackendTargetRefV2;
@@ -59,16 +58,14 @@ export function projectAgentModelChoices(params: Readonly<{
             : buildScmDiffSummaryModelProfiles({ endpointProtocol: null, backendTarget: source.entry.backendTarget, models, catalogModels: source.catalogModels, agentFormats: source.agentFormats });
         const discoverable = params.purpose === 'walkthrough' ? params.discoveryTargetKeys?.includes(targetKey) === true : source.discoverable;
         if (params.purpose === 'walkthrough' && profiles.length === 0 && !discoverable && params.probeFailureTargetKeys?.includes(targetKey) !== true) return [];
-        const offered = selectAgentModelProfilesForPurpose(profiles, params.purpose);
         const selectable = source.selectable !== false;
-        for (const profile of selectable ? offered : []) {
+        for (const profile of selectable ? profiles : []) {
             const modelSelector = profile.modelSelector;
             if (!modelSelector?.modelId) continue;
             const modelSelection = ProviderBoundModelRefSchema.parse({ agentTargetKey: targetKey, providerConnectionId: null, modelId: modelSelector.modelId });
             selections.set(profile.catalogId, { backendTarget: target, modelSelection, modelSelector });
         }
-        return [{ entry: source.entry, target, targetKey, profiles, offered, selectable,
-            hiddenModelCount: profiles.length - offered.length, discoverable,
+        return [{ entry: source.entry, target, targetKey, profiles, selectable, discoverable,
             customModelIdAllowed: params.purpose === 'runner' }];
     });
     const catalogProfiles = params.purpose === 'walkthrough' ? params.executableProfiles ?? [] : groups.flatMap(group => group.profiles);
@@ -76,6 +73,6 @@ export function projectAgentModelChoices(params: Readonly<{
     const defaultProfile = params.purpose === 'walkthrough'
         ? resolveScmDiffSummaryDefaultModelProfile((params.automaticProfiles ?? []).filter(profile => selectableTargets.has(profile.modelSelector?.backendTargetKey ?? '')), params.defaultBackendTarget)
         : groups.find(group => group.selectable && group.targetKey === (params.selected?.agentTargetKey
-            ?? (params.defaultBackendTarget ? buildBackendTargetKeyV2(params.defaultBackendTarget) : null)))?.offered.find(profile => profile.modelSelector?.modelId === 'default') ?? null;
+            ?? (params.defaultBackendTarget ? buildBackendTargetKeyV2(params.defaultBackendTarget) : null)))?.profiles.find(profile => profile.modelSelector?.modelId === 'default') ?? null;
     return { groups, selections, catalogProfiles, defaultProfile };
 }

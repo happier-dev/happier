@@ -24,8 +24,6 @@ import { readScmDiffSummaryIntent } from './kinds/scmDiffSummary/readScmDiffSumm
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { ExecutionRunEnsureResult } from './ensureExecutionRun';
 import type { ExecutionRunActionResult, ExecutionRunManagerStartParams, ExecutionRunStartResult, ExecutionRunState } from './executionRunTypes';
-import { assertExecutionRunStructuredOutputModelAllowed, usesExecutionRunProviderModel } from './structuredOutputAdmission';
-import { readExecutionRunErrorCode } from './errors';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { resolve } from 'node:path';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
@@ -40,7 +38,6 @@ export type ReviewNarrationInputAdmission = SessionInputAdmissionResultV1 | Read
 type Host = Readonly<{
   runId: string; input: unknown; cwd: string;
   acpCatalogSnapshot?: AcpCatalogSnapshotV1;
-  readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
   nativeModelRegistry?: ResolvedContributionRegistry;
   runs: Map<string, ExecutionRunState>; controllers: ReadonlyMap<string, ExecutionRunController>;
   startRun: (params: ExecutionRunManagerStartParams) => Promise<ExecutionRunStartResult>;
@@ -203,8 +200,7 @@ async function applyReviewWalkthroughActionInAccountScope(host: Host): Promise<E
   const inventory = await buildReviewEngineInventoryItems({ acpCatalogSnapshot: host.acpCatalogSnapshot,
     ...(request.narrator ? { engineIds: [request.narrator.engineId] } : {}),
     registrySnapshot: host.nativeModelRegistry, accountSettings: first.runtimeSettings?.accountSettings
-    ? AccountSettingsSchema.parse(first.runtimeSettings.accountSettings) : null,
-    cwd: host.cwd, readNativeOfferedModel: host.readNativeOfferedModel });
+    ? AccountSettingsSchema.parse(first.runtimeSettings.accountSettings) : null });
   const policy = resolveReviewNarratorPolicy({ selectedEngineIds: runs.map(run =>
     inventory.find(engine => engine.backendId === run.backendId)?.value ?? run.backendId), engines: inventory });
   const firstEngine = runs.length === 1 && first.retentionPolicy === 'resumable'
@@ -223,25 +219,6 @@ async function applyReviewWalkthroughActionInAccountScope(host: Host): Promise<E
     || (first.status === 'running' && lifecycle.projection.state === 'current' && incumbent?.kind === 'backend'
       && incumbent.backend.interaction?.kind === 'retained_agent_session.v1' && !incumbent.turnInFlight));
   if (canContinue) {
-    try {
-      // A retained Provider Run was admitted against its runtime binding;
-      // recovery prepares and admits that binding before opening the backend.
-      if (!usesExecutionRunProviderModel(first.launch ?? {})) await assertExecutionRunStructuredOutputModelAllowed({
-        backendTarget: first.backendTarget,
-        modelId: first.launch?.modelId ?? first.effectiveEngine?.modelId,
-        modelSelection: first.launch?.modelSelection,
-        teamCredentialModel: first.launch?.teamCredentialModel,
-        cwd: first.launch?.cwd ?? host.cwd,
-        accountSettings: first.runtimeSettings?.accountSettings,
-        runtimeDescriptorV1: first.launch?.runtimeDescriptorV1,
-        connectedServices: first.launch?.connectedServicesSelection,
-        secretReferenceOverlay: first.launch?.secretReferenceOverlay,
-        readNativeOfferedModel: host.readNativeOfferedModel,
-      });
-    } catch (error) {
-      return failure(readExecutionRunErrorCode(error) ?? 'model_structured_output_unsupported',
-        error instanceof Error ? error.message : 'Structured output support is unavailable.');
-    }
     host.runs.set(first.runId, { ...first, runClass: 'long_lived', ioMode: 'streaming' });
     const ensured = await host.ensureRun(first.runId);
     if (ensured.ok) {
@@ -269,7 +246,7 @@ async function applyReviewWalkthroughActionInAccountScope(host: Host): Promise<E
   }
   const selectedId = request.narrator?.engineId ?? policy.defaultNarratorEngineId;
   const selected = inventory.find(engine => engine.enabled && (engine.value === selectedId || engine.engineId === selectedId));
-  if (!selected) return failure('review_narrator_required', 'Select an available structured narration engine.');
+  if (!selected) return failure('review_narrator_required', 'Select an available narration engine.');
   const target = resolveExecutionRunRuntimeBackendTarget(selected.value);
   if (!target) return failure('review_narrator_unavailable', 'The selected narrator target is unavailable.');
   const settledFingerprint = runs.every(run => run.status !== 'running')
@@ -295,10 +272,6 @@ async function applyReviewWalkthroughActionInAccountScope(host: Host): Promise<E
     intentInput: { cwd: host.cwd, source: captured.comparison.source, comparisonId: captured.comparison.id, outputs: ['walkthrough'] },
     reviewNarration: { phase: 'writing', provenance: basis },
   }); } catch (error) {
-    if (readExecutionRunErrorCode(error) === 'model_structured_output_unsupported'
-      || readScmDiffSummaryIntent(error).code === 'model_structured_output_unsupported') {
-      return failure('model_structured_output_unsupported', error instanceof Error ? error.message : 'Structured output support is unavailable.');
-    }
     return failure(readExecutionRunStartRunCreation(readScmDiffSummaryIntent(error).details) === 'noRunCreated' ? 'admission_failed' : 'admission_unknown',
       'The narrator admission did not confirm a created Run.');
   }

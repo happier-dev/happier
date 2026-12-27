@@ -1323,9 +1323,10 @@ describe('ScmDiffSummaryProfile', () => {
     } });
     const malformed = await ScmDiffSummaryProfile.onTurnComplete?.({ ...await admitInitial(start({ ...input(), comparison: partial })),
       turnId: 'turn-invalid', finishedAtMs: 3, rawText: 'Malformed first generation.' });
-    expect(malformed?.toolResultOutput).toMatchObject({ analysis: {
-      suppliedChangeRefs: ['change-1'], analysedChangeRefs: [], remainingChangeRefs: ['change-1', 'change-2'],
-    } });
+    expect(malformed?.toolResultOutput).toMatchObject({
+      outputs: { summary: { state: 'failed', reason: expect.any(String), reasonCode: 'invalid_output' } },
+      analysis: { suppliedChangeRefs: ['change-1'], analysedChangeRefs: [], remainingChangeRefs: ['change-1', 'change-2'] },
+    });
     });
   });
 

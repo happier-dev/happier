@@ -19,12 +19,12 @@ describe('SCM diff-summary settings', () => {
             modelSelector: { backendTargetKey: CODEX_MODEL.agentTargetKey, modelId: CODEX_MODEL.modelId },
         });
     });
-    it('refuses a stored runner whose catalog model has unsupported structured output instead of using it', () => {
+    it('keeps a stored runner whose model uses text output', () => {
         const catalogId = encodeScmDiffSummaryModelOverride({ backendTargetKey: CODEX_MODEL.agentTargetKey, modelId: CODEX_MODEL.modelId });
         expect(resolveScmDiffSummarySettings({
             storedSettings: { [SCM_DIFF_SUMMARY_SETTING_KEYS.runner]: { v: 1, modelSelection: CODEX_MODEL } },
             catalogProfiles: [{ catalogId, title: 'Unsupported model', structuredOutput: 'unsupported' }],
-        })).toMatchObject({ modelOverride: null, modelOverrideError: 'SCM_DIFF_SUMMARY_MODEL_UNSUPPORTED' });
+        })).toMatchObject({ modelOverride: { catalogId, structuredOutput: 'unsupported' } });
     });
     it('keeps an explicit runner the catalog cannot vouch for visible as a choice rather than silently using Auto', () => {
         expect(resolveScmDiffSummarySettings({

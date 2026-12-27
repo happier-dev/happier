@@ -267,7 +267,7 @@ describe('SCM diff summary operations', () => {
         expect(getScmDiffSummaryOperationState(ops.getState(), otherMachine!).revision).toBe(3);
         expect(getScmDiffSummaryOperationState(ops.getState(), workspace!).revision).toBe(4);
     });
-    it('rejects an explicitly unsupported stored choice without silently admitting the caller default', async () => {
+    it('passes the explicitly chosen text model on to generation', async () => {
         const generate = vi.fn<ScmDiffSummaryGenerateRpc>(async () => pending);
         const ops = createScmDiffSummaryOperations({ generateSummary: generate });
         const modelSelection = { agentTargetKey: buildBackendTargetKeyV2(backendTarget),
@@ -275,10 +275,10 @@ describe('SCM diff summary operations', () => {
         const settings = settingsParse({ [SCM_DIFF_SUMMARY_SETTING_KEYS.runner]: { v: 1, modelSelection } });
         const catalogId = encodeScmDiffSummaryModelOverride({ modelSelection, modelId: modelSelection.modelId });
         const result = await ops.generateFromUserAction({ ...params, settings,
-            catalogProfiles: [{ catalogId, title: 'Unavailable model', structuredOutput: 'unsupported' }],
+            catalogProfiles: [{ catalogId, title: 'Text model', structuredOutput: 'unsupported' }],
         });
-        expect(result).toMatchObject({ ok: false, errorCode: 'model_structured_output_unsupported' });
-        expect(generate).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ ok: true });
+        expect(generate.mock.calls[0]?.[1]).toMatchObject({ modelSelector: { modelId: modelSelection.modelId } });
     });
     it('consumes the shared picker preference as a canonical model selector rather than a raw backend key', async () => {
         const generate = vi.fn<ScmDiffSummaryGenerateRpc>(async () => pending);

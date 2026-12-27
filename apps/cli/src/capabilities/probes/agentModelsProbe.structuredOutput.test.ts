@@ -4,7 +4,7 @@ import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import { readAgentStructuredOutputCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { probeAgentModelsBestEffort, probeModelsFromAcpBackend, resetAgentModelsProbeCacheForTests } from './agentModelsProbe';
-import { assertExecutionRunStructuredOutputModelAllowed, readNativeExecutionRunOfferedModel, readExecutionRunSelectedModelStructuredOutputSupport } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
+import { readNativeExecutionRunOfferedModel, readExecutionRunSelectedModelStructuredOutputSupport } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
 
 // The fixture imports the publication policy, which itself imports node:fs.
 // Load it before registering that boundary to avoid a circular mock factory.
@@ -160,10 +160,10 @@ describe('model probe structured output evidence', () => {
     const catalog = await probeAgentModelsBestEffort({ agentId: 'codex', backendTarget, catalogEntry, cwd: '/picker-read' });
     expect(catalog.availableModels.find(model => model.id === 'gpt-6-luna'))
       .toMatchObject({ capabilities: { structuredOutput: 'supported' } });
-    const readNativeOfferedModel: NonNullable<Parameters<typeof assertExecutionRunStructuredOutputModelAllowed>[0]['readNativeOfferedModel']>
+    const readNativeOfferedModel: NonNullable<Parameters<typeof readExecutionRunSelectedModelStructuredOutputSupport>[0]['readNativeOfferedModel']>
       = request => readNativeExecutionRunOfferedModel({ ...request, catalogEntry });
-    await expect(assertExecutionRunStructuredOutputModelAllowed({ backendTarget, modelId: 'gpt-6-luna',
-      cwd: '/review-read-supported', readNativeOfferedModel })).resolves.toBeUndefined();
+    await expect(readExecutionRunSelectedModelStructuredOutputSupport({ backendTarget, modelId: 'gpt-6-luna',
+      cwd: '/review-read-supported', readNativeOfferedModel })).resolves.toBe(true);
 
     available = false;
     const lastGood = await probeAgentModelsBestEffort({ agentId: 'codex', backendTarget, catalogEntry,
@@ -171,11 +171,8 @@ describe('model probe structured output evidence', () => {
     expect(lastGood).toMatchObject({ refreshError: true, availableModels: expect.arrayContaining([
       expect.objectContaining({ id: 'gpt-6-luna', capabilities: { structuredOutput: 'supported' } }),
     ]) });
-    await expect(assertExecutionRunStructuredOutputModelAllowed({ backendTarget, modelId: 'gpt-6-luna',
-      cwd: '/review-read-supported', readNativeOfferedModel })).resolves.toBeUndefined();
-    await expect(assertExecutionRunStructuredOutputModelAllowed({ backendTarget, modelId: 'gpt-6-luna',
-      cwd: '/review-read-unavailable', readNativeOfferedModel }))
-      .rejects.toMatchObject({ code: 'model_catalog_unavailable', details: { modelId: 'gpt-6-luna' } });
+    await expect(readExecutionRunSelectedModelStructuredOutputSupport({ backendTarget, modelId: 'gpt-6-luna',
+      cwd: '/review-read-supported', readNativeOfferedModel })).resolves.toBe(true);
     await expect(readExecutionRunSelectedModelStructuredOutputSupport({ backendTarget, modelId: 'gpt-6-luna',
       cwd: '/review-read-unavailable', readNativeOfferedModel }))
       .rejects.toMatchObject({ code: 'model_catalog_unavailable', details: { modelId: 'gpt-6-luna' } });
@@ -196,8 +193,8 @@ describe('model probe structured output evidence', () => {
     const readNativeOfferedModel = (request: Parameters<typeof readNativeExecutionRunOfferedModel>[0]) =>
       readNativeExecutionRunOfferedModel({ ...request, catalogEntry });
     await expect(readNativeExecutionRunOfferedModel(native)).resolves.toMatchObject(model);
-    await expect(assertExecutionRunStructuredOutputModelAllowed({ ...native, readNativeOfferedModel }))
-      .rejects.toMatchObject({ code: 'model_structured_output_unsupported' });
+    await expect(readExecutionRunSelectedModelStructuredOutputSupport({ ...native, readNativeOfferedModel }))
+      .resolves.toBe(false);
     available = false;
     // Refresh through the same preflight owner so its resolved plugin/runtime
     // context addresses the observation published by the native reader.
@@ -209,8 +206,8 @@ describe('model probe structured output evidence', () => {
       refreshError: true, availableModels: expect.arrayContaining([expect.objectContaining(model)]),
     } });
     await expect(readNativeExecutionRunOfferedModel(native)).resolves.toMatchObject(model);
-    await expect(assertExecutionRunStructuredOutputModelAllowed({ ...native, readNativeOfferedModel }))
-      .rejects.toMatchObject({ code: 'model_structured_output_unsupported' });
+    await expect(readExecutionRunSelectedModelStructuredOutputSupport({ ...native, readNativeOfferedModel }))
+      .resolves.toBe(false);
   });
 
   it.each(['unknown', 'unsupported'] as const)('preserves explicit native default %s evidence', async structuredOutput => {

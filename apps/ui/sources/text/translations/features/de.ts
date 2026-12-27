@@ -22303,7 +22303,6 @@ const walkthroughSettingsTranslations = { de: copy({
             cannotRun: { title: "Auf diesem Rechner nicht ausführbar", next: "Prüfe die Ausführungsberechtigungen, dann versuche es erneut." },
             other: { title: "Start auf diesem Rechner fehlgeschlagen", next: "Versuche es gleich noch einmal." },
         },
-        hiddenModels: ({ count }: { count: number }) => `${count} ${count === 1 ? 'Modell kann' : 'Modelle können'} keine Rundgänge schreiben`,
         automaticUnavailable: {
             signIn: "Wird nicht automatisch gewählt, bis du dich auf diesem Rechner anmeldest.",
             authUnknown: "Die Anmeldung konnte nicht geprüft werden, daher wird es nicht automatisch gewählt. Versuche es erneut.",

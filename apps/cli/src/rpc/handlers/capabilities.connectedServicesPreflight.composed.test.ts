@@ -762,7 +762,7 @@ describe('capabilities.invoke connected-service preflight', () => {
       expect(activation.lease.listPurposeBindings()).toEqual([]);
     }
     phase = 'selected-account structured Run admission';
-    const { assertExecutionRunStructuredOutputModelAllowed } = await import('@/agent/runtime/bridges/executionRun/structuredOutputAdmission');
+    const { readExecutionRunSelectedModelStructuredOutputSupport } = await import('@/agent/runtime/bridges/executionRun/structuredOutputAdmission');
     const { createRunnerExecutionRunSnapshots } = await import('@/daemon/agentRuntime/runnerExecutionRunSnapshots');
     const { AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResponseV1Schema } = await import('@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol');
     const connectedServices = { v: 2, bindingsByServiceId: {
@@ -801,22 +801,22 @@ describe('capabilities.invoke connected-service preflight', () => {
     const persistence = await import('@/persistence');
     const foregroundCredentials = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(null);
     try {
-      const admit = () => assertExecutionRunStructuredOutputModelAllowed({ ...nativeRequest,
+      const readSupport = () => readExecutionRunSelectedModelStructuredOutputSupport({ ...nativeRequest,
         readNativeOfferedModel: async request => {
           const result = await dispatch({ ...request, kind: 'execution_run.native_offered_model.read_v1', backendTarget }, snapshotId);
           if (!result.ok || result.result.kind !== 'execution_run.native_offered_model') throw new Error('Missing selected native model');
           return result.result.model ?? undefined;
         },
       });
-      await expect(admit()).resolves.toBeUndefined();
+      await expect(readSupport()).resolves.toBe(true);
       const methodsPath = join(tempDir, 'captured-methods.json');
       writeFileSync(methodsPath, '[]');
-      await expect(admit()).resolves.toBeUndefined();
+      await expect(readSupport()).resolves.toBe(true);
       expect(JSON.parse(readFileSync(methodsPath, 'utf8'))).not.toContain('model/list');
       // Same occurrence and selected profile, different Happier Account:
       // native catalog evidence must be acquired in that Account's scope.
       nativeRequesterCredentials = { ...credentials, token: 'other-happier-account-token' };
-      await expect(admit()).resolves.toBeUndefined();
+      await expect(readSupport()).resolves.toBe(true);
       expect(JSON.parse(readFileSync(methodsPath, 'utf8'))).toContain('model/list');
     } finally { foregroundCredentials.mockRestore(); await snapshots.dispose(); }
     expect(credentialReads).not.toHaveLength(0);

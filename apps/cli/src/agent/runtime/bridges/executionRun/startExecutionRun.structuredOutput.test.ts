@@ -36,8 +36,6 @@ describe('structured analysis Run admission', () => {
     });
     let preparations = 0;
     let opened = false;
-    let cleaned = false;
-    let terminal: unknown;
     const runs = new Map<string, ExecutionRunState>();
     const controllers: Parameters<typeof startExecutionRun>[0]['controllers'] = new Map();
     const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Unused Voice boundary'); } });
@@ -69,21 +67,17 @@ describe('structured analysis Run admission', () => {
             preparations++;
             return { environment: {}, unsetEnvKeys: [], providerBinding: binding, additionalRedactionValues: [],
               sanitizeDiagnosticText: value => value, revalidateBeforeCommit: async () => ({ ok: true }),
-              cleanupOnExit: async () => { cleaned = true; } };
+              cleanupOnExit: async () => {} };
           } },
         }), getNowMs: () => 1, budgetRegistry: null, runs, controllers,
-        enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {}, finishRun: async (_runId, result) => { terminal = result; },
+        enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {}, finishRun: async () => {},
         executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
       });
       const controller = controllers.get(result.runId);
       if (controller?.kind !== 'backend') throw new Error('Missing backend controller');
       await controller.provisioningPromise;
       expect(preparations).toBe(1);
-      expect(opened).toBe(structuredOutput === 'supported');
-      if (structuredOutput === 'unknown') {
-        expect(terminal).toMatchObject({ status: 'failed', error: { code: 'model_structured_output_unsupported' } });
-        expect(cleaned).toBe(true);
-      }
+      expect(opened).toBe(true);
     } finally {
       await Promise.all([...controllers.values()].flatMap(controller => controller.kind === 'backend' ? [controller.backend.dispose()] : []));
       await voiceAgentManager.dispose();
@@ -145,10 +139,9 @@ describe('structured analysis Run admission', () => {
       expect(runtimeCreated).toBe(false);
     } finally { await voiceAgentManager.dispose(); }
   });
-  it('preserves a failed native catalog read when admitting a structured diff summary', async () => {
+  it('admits a diff summary after the optional native model catalog fails', async () => {
     const intent = 'scm_diff_summary' as const;
     const runs = new Map<string, ExecutionRunState>();
-    let runtimeCreated = false;
     const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Unused Voice boundary'); } });
     try {
       await expect(startExecutionRun({
@@ -160,13 +153,11 @@ describe('structured analysis Run admission', () => {
           instructions: '', permissionMode: 'read_only', retentionPolicy: 'resumable',
           runClass: 'long_lived', ioMode: 'request_response' },
         parentProvider: 'codex', sendAcp: async () => {}, streamedTranscriptSession: null,
-        createRuntime: () => { runtimeCreated = true; return createTestExecutionRunHostRuntime(); }, getNowMs: () => 1,
+        createRuntime: () => createTestExecutionRunHostRuntime(), getNowMs: () => 1,
         budgetRegistry: null, runs, controllers: new Map(), enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {},
         finishRun: async () => {}, executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
-      })).rejects.toMatchObject({ code: 'execution_run_contribution_snapshot_unavailable',
-        details: { executionRunStart: { runCreation: 'noRunCreated' } } });
-      expect(runs.size).toBe(0);
-      expect(runtimeCreated).toBe(false);
+      })).resolves.toMatchObject({ runId: expect.any(String) });
+      expect(runs.size).toBe(1);
     } finally { await voiceAgentManager.dispose(); }
   });
   it('joins an already accepted request while new Run admission is drained', async () => {
@@ -203,7 +194,6 @@ describe('structured analysis Run admission', () => {
     if (allowed && !selectedModelId) throw new Error('The native Claude offered-model catalog is unavailable');
     const runs = new Map<string, ExecutionRunState>();
     const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Unused Voice boundary'); } });
-    let dispatched = false;
     try {
       const reviewer = intent === 'review' ? resolveRoleSelectionV1({ roleId: 'reviewer' }) : null;
       if (reviewer && !reviewer.ok) throw new Error('The canonical reviewer role is unavailable');
@@ -221,17 +211,11 @@ describe('structured analysis Run admission', () => {
         createRuntime: () => createTestExecutionRunHostRuntime(), getNowMs: () => 1,
         budgetRegistry: null, runs, controllers: new Map(),
         enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {}, finishRun: async () => {},
-        executeBoundedRun: async () => {}, send: async () => { dispatched = true; return { ok: true }; },
+        executeBoundedRun: async () => {}, send: async () => ({ ok: true }),
         voiceAgentManager,
       });
-      if (allowed || intent === 'review') {
-        await expect(result).resolves.toMatchObject({ runId: expect.any(String) });
-        expect(runs.size).toBe(1);
-      } else {
-        await expect(result).rejects.toMatchObject({ code: 'model_structured_output_unsupported' });
-        expect(runs.size).toBe(0);
-        expect(dispatched).toBe(false);
-      }
+      await expect(result).resolves.toMatchObject({ runId: expect.any(String) });
+      expect(runs.size).toBe(1);
     } finally {
       await voiceAgentManager.dispose();
     }

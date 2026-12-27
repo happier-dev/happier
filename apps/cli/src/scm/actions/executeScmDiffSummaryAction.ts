@@ -26,9 +26,12 @@ import { projectSessionModelRefToExecutionModelSelection } from '@happier-dev/pr
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { resolveExecutionRunRuntimeBackendTarget } from '@/agent/runtime/bridges/executionRun/backendTargets';
 
+type ScmStartOptions = Parameters<Parameters<import('@happier-dev/protocol/actions').ScmActionExecute>[0]['executeCanonicalAction']>[2];
+
 type ExecuteCanonicalAction = (
     actionId: 'execution.run.start' | 'scm.pullRequest.openCompose',
     input: unknown,
+    options?: ScmStartOptions,
 ) => Promise<ActionExecuteResult>;
 
 /** Capture once at the host, then admit the canonical retained analysis run. */
@@ -172,6 +175,7 @@ async function executeScmDiffSummaryActionInAccountScope(
             }
         }
         const saved = await scmDiffSummaryResultStore.create({ cwd: params.request.cwd,
+            signal: params.signal,
             ...(sessionId ? { sessionId } : {}), output: envelope('pending'),
             ...(pullRequestDraftEvidence !== undefined ? { pullRequestDraftEvidence } : {}),
             ...(backendTarget ? { generator: { backendTarget,
@@ -233,7 +237,7 @@ async function executeScmDiffSummaryActionInAccountScope(
             let outcomeClass: 'started' | 'deferredApproval' | 'refused' | 'threw' | 'malformed';
             let errorClass: string | null = null;
             try {
-                result = await params.executeCanonicalAction('execution.run.start', input);
+                result = await params.executeCanonicalAction('execution.run.start', input, { startOwnedBySavedResult: true });
                 const approval = result.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(result.result) : null;
                 if (approval?.success) {
                     outcomeClass = 'deferredApproval';
@@ -277,9 +281,6 @@ async function executeScmDiffSummaryActionInAccountScope(
             // The typed refusal and its reason travel together; the code alone is not a reason.
             const refusal = startResult.error.includes(startResult.errorCode) ? startResult.error
                 : `${startResult.errorCode}: ${startResult.error}`;
-            if (startResult.errorCode === 'model_structured_output_unsupported') {
-                return failed(refusal, 'MODEL_UNAVAILABLE');
-            }
             const reasonCode = ScmDiffSummaryFailureReasonCodeSchema.safeParse(startResult.errorCode);
             return failed(refusal, startResult.errorCode === 'DIFF_UNAVAILABLE' ? 'DIFF_UNAVAILABLE' : undefined,
                 reasonCode.success ? reasonCode.data : 'SUMMARY_FAILED');

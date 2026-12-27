@@ -165,8 +165,8 @@ export function useAgentModelChoices(params: Readonly<{
         return { entry, models: staticModels, catalogModels: staticModels, agentFormats,
             selectable: entry.kind !== 'configuredBackend' || catalogReady,
             runnerCapable: capability === null || (capability.success && capability.data.supported),
-            discoverable: purpose === 'runner' || entry.kind === 'configuredBackend' || entry === discoveryEntry || entry === selectedEntry || agentFormats?.includes('json') === true };
-    }), [entries, catalogReady, purpose, discoveryEntry, selectedEntry]);
+            discoverable: purpose === 'runner' };
+    }), [entries, catalogReady, purpose]);
     // Runner discovery follows the selected target or its explicit default;
     // finding that target does not need a first full model projection.
     const defaultTarget = React.useMemo(() => ({ target: params.defaultBackendTarget,
@@ -201,21 +201,18 @@ export function useAgentModelChoices(params: Readonly<{
     const customModelTargets = new Map<string, string>();
     const costTierLabels = { low: t('walkthroughSettings.costLow'), standard: t('walkthroughSettings.costStandard'), premium: t('walkthroughSettings.costPremium') } as const;
     const items: DropdownMenuItem[] = [];
-    const sections: Record<string, Readonly<{ icon: React.ReactNode; note?: string }>> = {};
+    const sections: Record<string, Readonly<{ icon: React.ReactNode }>> = {};
     // Agents that offer no model yet (they can be asked for one, or could not start) share one section when there are
     // several, so a long list of empty Agents reads as one line per Agent and a reason most of them share is said once.
-    const modelLessGroups = purpose === 'walkthrough' && params.machineId ? projected.groups.filter(group => group.offered.length === 0
+    const modelLessGroups = purpose === 'walkthrough' && params.machineId ? projected.groups.filter(group => group.profiles.length === 0
         && (group.discoverable || probeFailures.has(group.targetKey)) && !group.customModelIdAllowed) : [];
     const groupedTargetKeys = new Set(modelLessGroups.length >= 2 ? modelLessGroups.map(group => group.targetKey) : []);
-    for (const { entry, target, targetKey, offered: usable, hiddenModelCount: hidden, discoverable, customModelIdAllowed, selectable } of projected.groups) {
+    for (const { entry, target, targetKey, profiles, discoverable, customModelIdAllowed, selectable } of projected.groups) {
         if (groupedTargetKeys.has(targetKey)) continue;
-        // Only models that can write a walkthrough are offered. An agent with none keeps its section only where a
-        // machine can ask it for models that could: one whose format supports it, a configured agent, or the one asked.
         const startFailure = probeFailures.get(targetKey);
-        if (usable.length === 0 && !(params.machineId && discoverable) && !startFailure) continue;
-        sections[entry.title] = { icon: React.createElement(AgentIcon, { agentId: entry.agentId, size: 18 }),
-            ...(hidden > 0 ? { note: t('walkthroughSettings.hiddenModels', { count: hidden }) } : {}) };
-        for (const profile of usable) {
+        if (profiles.length === 0 && !(params.machineId && discoverable) && !startFailure) continue;
+        sections[entry.title] = { icon: React.createElement(AgentIcon, { agentId: entry.agentId, size: 18 }) };
+        for (const profile of profiles) {
             // One row per model; the default is that row, marked, and the quiet line carries the catalog's relative cost when it has one.
             const meta = [profile.catalogId === defaultProfile?.catalogId ? t('walkthroughSettings.defaultModel') : null,
                 profile.costTier ? costTierLabels[profile.costTier] : null].filter(Boolean).join(' · ') || undefined;
@@ -262,16 +259,15 @@ export function useAgentModelChoices(params: Readonly<{
             const copy = describeGroupedUnavailable(shared, sharedCount);
             items.push({ id: SCM_SUMMARY_GROUPED_AGENTS_RETRY_ITEM_ID, category, title: copy.title, subtitle: copy.next });
         }
-        for (const { entry, targetKey, hiddenModelCount: hidden } of modelLessGroups) {
+        for (const { entry, targetKey } of modelLessGroups) {
             const id = `backend-discovery:${targetKey}`;
             discoveryTargets.set(id, targetKey);
             // Each Agent is one row named for itself; pressing it asks that Agent for its models. Only a reason the
-            // section has not already said, or the count of models it hides, stays on its row.
+            // section has not already said stays on its row.
             const startFailure = probeFailures.get(targetKey);
             const failure = startFailure ? describeAgentStartFailure(startFailure) : null;
             const reason = unavailableTargets.get(targetKey);
-            const own = failure ? `${failure.title}. ${failure.next}` : reason && reason !== shared ? describeAutomaticUnavailable(reason) : null;
-            const subtitle = own ?? (hidden > 0 ? t('walkthroughSettings.hiddenModels', { count: hidden }) : undefined);
+            const subtitle = failure ? `${failure.title}. ${failure.next}` : reason && reason !== shared ? describeAutomaticUnavailable(reason) : null;
             items.push({ id, category, title: entry.title, icon: React.createElement(AgentIcon, { agentId: entry.agentId, size: 18 }),
                 accessibilityLabel: t('walkthroughSettings.findModelsFor', { agent: entry.title }), ...(subtitle ? { subtitle } : {}) });
         }

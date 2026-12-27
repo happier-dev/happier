@@ -9,7 +9,7 @@ import { createBrokerProviderRegistry } from '@/providers/broker/providerBroker.
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 import { projectObservedNativeModelCatalog } from '@/providers/modelManagement/nativeModelObservation';
-import { assertExecutionRunStructuredOutputModelAllowed, findNativeExecutionRunOfferedModel, readNativeExecutionRunOfferedModel } from './structuredOutputAdmission';
+import { readExecutionRunSelectedModelStructuredOutputSupport, findNativeExecutionRunOfferedModel, readNativeExecutionRunOfferedModel } from './structuredOutputAdmission';
 
 it('preserves exact and explicitly offered extended-context model facts', () => {
   const base = { id: 'base', name: 'Base', extendedContextModelId: 'extended', contextWindowTokens: 32_768,
@@ -77,14 +77,14 @@ it('admits the selected source model using the same observed descriptor as the n
         catalogEntry: fixture.lease.registry.contributes.agentDefinitionsById.get(fixture.agentId)?.catalogEntry };
       const readNativeOfferedModel = (request: Parameters<typeof readNativeExecutionRunOfferedModel>[0]) =>
         readNativeExecutionRunOfferedModel({ ...native, ...request });
-      await expect(assertExecutionRunStructuredOutputModelAllowed({ ...native, readNativeOfferedModel }))
-        .resolves.toBeUndefined();
+      await expect(readExecutionRunSelectedModelStructuredOutputSupport({ ...native, readNativeOfferedModel }))
+        .resolves.toBe(true);
       for (const support of ['unknown', 'unsupported'] as const) {
         structuredOutput = support;
-        await expect(assertExecutionRunStructuredOutputModelAllowed({ ...native, readNativeOfferedModel }))
-          .rejects.toMatchObject({ code: 'model_structured_output_unsupported', details: { modelId, structuredOutput: support } });
+        await expect(readExecutionRunSelectedModelStructuredOutputSupport({ ...native, readNativeOfferedModel }))
+          .resolves.toBe(false);
       }
-      // One selected-source read per admission, with no native re-probe after
+      // One selected-source read per capability lookup, with no native re-probe after
       // the source established an unknown or unsupported model fact.
       const query = { machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, connectedServices, mode: 'native_inventory' };
       expect(queries).toEqual([query, query, query]);

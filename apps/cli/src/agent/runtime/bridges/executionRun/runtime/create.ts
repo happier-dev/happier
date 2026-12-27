@@ -85,7 +85,7 @@ import {
     type PreparedExecutionRunProviderLaunch,
 } from './providerLaunch';
 import { assertExecutionRunProviderLaunchPlacement, prepareExecutionRunRuntimeProviderLaunch, type ExecutionRunBroughtProvider } from './providerPreparation';
-import { assertExecutionRunStructuredAnalysisModelAllowed, readExecutionRunSelectedModelStructuredOutputSupport, usesExecutionRunProviderModel } from '../structuredOutputAdmission';
+import { readExecutionRunSelectedModelStructuredOutputSupport, usesExecutionRunProviderModel } from '../structuredOutputAdmission';
 import { createBackgroundTaskRuntime } from './backgroundTaskRuntime';
 import { resolveNestedRunnerExecutable } from '@/packagedRuntime/managedTools/nestedRunnerExecutable';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -479,17 +479,6 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 if (providerSource?.kind === 'connected_account' && providerLaunch?.connectedServices) {
                     materializedConnectedServicesSelection = await resolveConnectedServicesSelection(providerLaunch.connectedServices);
                 }
-                if (credentialBackendTarget && usesExecutionRunProviderModel(opts)) {
-                    await assertExecutionRunStructuredAnalysisModelAllowed({
-                        backendTarget: convertBackendTargetRefV2ToV1(credentialBackendTarget),
-                        intent: opts.start?.intent,
-                        modelId: opts.modelId,
-                        modelSelection: opts.modelSelection,
-                        teamCredentialModel: opts.teamCredentialModel,
-                        prepared: providerLaunch ?? undefined,
-                        signal,
-                    });
-                }
                 // The Run owner learns its exact selection before the daemon
                 // materializes it: direct Team material is opened inside that
                 // materialization, and the Home asks the Run owner to attest it.
@@ -881,7 +870,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 if (providerCurrent && !providerCurrent.ok) {
                     throw createExecutionRunProviderRefusal(providerCurrent.error);
                 }
-                const selectedModelSupportsStructuredOutput = opts.start?.intent === 'review'
+                const selectedModelSupportsStructuredOutput = opts.start?.intent === 'review' || opts.start?.intent === 'scm_diff_summary'
                     ? providerLaunch?.providerBinding && effectiveBackendTarget
                         ? await readExecutionRunSelectedModelStructuredOutputSupport({ backendTarget: convertBackendTargetRefV2ToV1(credentialBackendTarget ?? effectiveBackendTarget),
                             prepared: providerLaunch, signal })

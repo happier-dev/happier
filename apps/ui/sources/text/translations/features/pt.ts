@@ -22773,7 +22773,6 @@ const walkthroughSettingsTranslations = { pt: copy({
             cannotRun: { title: "Não pode ser executado nesta máquina", next: "Verifique as permissões de execução e tente novamente." },
             other: { title: "Não foi possível iniciar nesta máquina", next: "Tente novamente em instantes." },
         },
-        hiddenModels: ({ count }: { count: number }) => `${count} ${count === 1 ? 'modelo não pode' : 'modelos não podem'} escrever guias`,
         automaticUnavailable: {
             signIn: "Não é escolhido automaticamente até você entrar nesta máquina.",
             authUnknown: "Não foi possível verificar o login, então ele não é escolhido automaticamente. Tente novamente.",

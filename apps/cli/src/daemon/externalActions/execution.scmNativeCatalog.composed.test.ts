@@ -244,8 +244,7 @@ it.each(['supported', 'unknown', 'unsupported'] as const)(
     // Admission consumes current observations. A cold catalog never starts a
     // source listing; the public Refresh is the person's recovery boundary.
     const cold = await admitted.executor.execute('scm.diffSummary.generate', input, context);
-    expect(cold, JSON.stringify(cold)).toMatchObject({ ok: true, result: { success: false, error: 'model_structured_output_unsupported',
-      outputs: { walkthrough: { state: 'failed', reasonCode: 'SUMMARY_FAILED' } } } });
+    expect(cold, JSON.stringify(cold)).toMatchObject({ ok: true, result: { success: true, runId: expect.any(String) } });
     expect(projections).toEqual(expect.arrayContaining([expect.objectContaining({ status: 'error',
       error: expect.objectContaining({ code: 'provider_catalog_unavailable' }) })]));
     expect(boundary.nativeCatalogReads).toBe(0);
@@ -310,8 +309,6 @@ it.each(['supported', 'unknown', 'unsupported'] as const)(
             }) })]),
         }),
     ] }]);
-    if (support === 'supported') expect(result).toMatchObject({ ok: true, result: { success: true, runId: expect.any(String) } });
-    else expect(result).toMatchObject({ ok: true, result: { success: false, error: 'model_structured_output_unsupported',
-      outputs: { walkthrough: { state: 'failed', reasonCode: 'SUMMARY_FAILED' } } } });
+    expect(result).toMatchObject({ ok: true, result: { success: true, runId: expect.any(String) } });
   } finally { await admitted.dispose(); }
 });

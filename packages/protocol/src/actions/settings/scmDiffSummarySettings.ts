@@ -86,7 +86,6 @@ export type ResolvedScmDiffSummarySettings = Readonly<{
     investigateSurroundingFiles: boolean;
     outputLanguage: string | null;
     modelOverride: ScmDiffSummaryCatalogProfile | null;
-    modelOverrideError?: 'SCM_DIFF_SUMMARY_MODEL_UNSUPPORTED' | 'SCM_DIFF_SUMMARY_MODEL_UNAVAILABLE';
 }>;
 
 function readBooleanSetting(settings: Readonly<Record<string, unknown>>, key: string, defaultValue: boolean): boolean {
@@ -198,13 +197,12 @@ export function resolveScmDiffSummaryModelSelection(params: Readonly<{
     runner: LlmTaskRunnerChoiceV1 | null; defaultBackendTarget?: BackendTargetRefV2 | null;
     catalogProfiles?: readonly ScmDiffSummaryCatalogProfile[];
 }>): Readonly<{ success: true; backendTarget: PersistedBackendTargetRefV2; modelSelector: ScmDiffSummaryModelSelector }>
-    | Readonly<{ success: false; errorCode: 'SCM_DIFF_SUMMARY_MODEL_UNAVAILABLE' | 'SCM_DIFF_SUMMARY_MODEL_UNSUPPORTED' }> {
+    | Readonly<{ success: false; errorCode: 'SCM_DIFF_SUMMARY_MODEL_UNAVAILABLE' }> {
     const explicit = params.runner && !isLlmTaskRunnerAutoV1(params.runner) ? params.runner : null;
     const resolved = resolveScmDiffSummarySettings({ storedSettings: { [SCM_DIFF_SUMMARY_SETTING_KEYS.runner]: explicit }, catalogProfiles: params.catalogProfiles ?? [] });
-    if (resolved.modelOverrideError) return { success: false, errorCode: resolved.modelOverrideError };
     const override = resolved.modelOverride ?? (!explicit
         ? resolveScmDiffSummaryDefaultModelProfile(params.catalogProfiles ?? [], params.defaultBackendTarget) : null);
-    if (!override || override.structuredOutput !== 'supported') return { success: false, errorCode: 'SCM_DIFF_SUMMARY_MODEL_UNAVAILABLE' };
+    if (!override) return { success: false, errorCode: 'SCM_DIFF_SUMMARY_MODEL_UNAVAILABLE' };
     const selector = override.modelSelector ?? (override.catalogId.startsWith('profile:')
         ? { profileId: override.catalogId.slice('profile:'.length) } : { backendTargetKey: override.catalogId });
     const key = BackendTargetKeyV2Schema.safeParse(selector.backendTargetKey);
@@ -223,7 +221,6 @@ export function resolveScmDiffSummarySettings(params: Readonly<{
     const selector = runner ? projectScmDiffSummaryModelSelector(runner) : null;
     const override: ScmDiffSummaryCatalogProfile | null = catalogOverride ?? (runner && selector
         ? { catalogId: readScmDiffSummaryRunnerCatalogId(runner), title: runner.modelSelection.modelId, modelSelector: selector } : null);
-    const unsupported = override?.structuredOutput === 'unsupported' || override?.structuredOutput === 'unknown';
     const language = [params.storedSettings[SCM_DIFF_SUMMARY_SETTING_KEYS.outputLanguage], params.uiLocale,
         params.storedSettings.preferredLanguage].map(value => ScmDiffSummaryOutputLanguageSchema.safeParse(value))
         .find(parsed => parsed.success);
@@ -232,9 +229,7 @@ export function resolveScmDiffSummarySettings(params: Readonly<{
         prefetch: readBooleanSetting(params.storedSettings, SCM_DIFF_SUMMARY_SETTING_KEYS.prefetch, false),
         investigateSurroundingFiles: readBooleanSetting(params.storedSettings, SCM_DIFF_SUMMARY_SETTING_KEYS.investigateSurroundingFiles, false),
         outputLanguage: language?.success ? language.data : null,
-        modelOverride: unsupported ? null : override,
-        ...(unsupported ? { modelOverrideError: 'SCM_DIFF_SUMMARY_MODEL_UNSUPPORTED' as const }
-            : runner && !override ? { modelOverrideError: 'SCM_DIFF_SUMMARY_MODEL_UNAVAILABLE' as const } : {}),
+        modelOverride: override,
     };
 }
 
@@ -253,7 +248,7 @@ export function scmDiffSummarySettingBinding<T extends ScmDiffSummarySettingsV1 
                 && !ScmDiffSummaryOutputLanguageSchema.safeParse(parsed.data).success) return { success: false };
             return { success: true, value: parsed.data };
         },
-        // Support comes from the catalog prepare phase; the schema alone never admits a model.
+        // Selection comes from the catalog prepare phase.
         mutate: () => null,
         prepare: async (settings, value, services, context) => {
             const parsed = ACCOUNT_SETTING_DEFINITIONS[key].parseMutationValue(value);
@@ -277,7 +272,7 @@ export function scmDiffSummarySettingBinding<T extends ScmDiffSummarySettingsV1 
             const catalog = await services.readScmDiffSummaryCatalog?.(settings, readScmDiffSummaryRunnerCatalogId(runner));
             const profile = runner ? resolveModelOverride(runner, catalog?.profiles ?? [])
                 : resolveScmDiffSummaryDefaultModelProfile(catalog?.profiles ?? []);
-            if (!catalog || profile?.structuredOutput !== 'supported'
+            if (!catalog || !profile
                 || !resolveScmDiffSummaryModelSelection({ runner, catalogProfiles: catalog.profiles }).success) return null;
             const runnerId = readScmDiffSummaryRunnerCatalogId(runner);
             return current => {

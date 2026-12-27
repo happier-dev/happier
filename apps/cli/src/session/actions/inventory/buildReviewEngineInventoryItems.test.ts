@@ -12,7 +12,6 @@ import { createInMemoryReviewRecordPortV1 } from '../../../../../../packages/pro
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
-import { resolveMuseModelCapabilities } from '../../../../../../packages/plugins/muse/src/modelFacts';
 
 const registryMocks = vi.hoisted(() => ({
   getReloadState: vi.fn<() => { activeRegistry: object | null }>(() => ({ activeRegistry: null })),
@@ -58,12 +57,10 @@ describe('buildReviewEngineInventoryItems', () => {
       definition: { id: 'review', intent: 'review', title: 'Saved review', promptAsset: 'prompt', compatibleAgents: ['reviewer'],
         defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' }, metadata: { savedReviewImport: true } },
     }], { resolveAgentIdentity: id => id === agent.id || id === 'reviewer' ? agent.identity ?? null : null });
-    const readNativeOfferedModel = vi.fn(async () => undefined);
     const inventory: Parameters<typeof buildReviewEngineInventory>[0] = {
       acpCatalogSnapshot: emptyCatalog, profileCatalog,
       registrySnapshot: { agentDefinitionsById: new Map([[agent.id, agent]]), executionRunProfiles: [] },
       readReadiness: async () => ['notInstalled'],
-      readNativeOfferedModel,
     };
     const records = createInMemoryReviewRecordPortV1();
     const executor = createActionExecutor({
@@ -85,7 +82,6 @@ describe('buildReviewEngineInventoryItems', () => {
     }, { surface: 'cli', authority: 'present_user', serverId: machine.serverId });
     expect(options).toMatchObject({ ok: true, result: { options: [disabled
       ? { label: 'Reviewer', disabled: true } : { label: 'Reviewer' }] } });
-    expect(readNativeOfferedModel).not.toHaveBeenCalled();
     const outcome = await executor.execute(REVIEW_IMPORT_ACTION_ID_V1, { engineId: agent.id, document: '{"findings":[]}' }, {
       surface: 'cli', authority: 'present_user', runtimeAccountId: 'requester', executionRunTargetMachineId: 'review-machine',
     });
@@ -353,24 +349,18 @@ describe('buildReviewEngineInventoryItems', () => {
     expect(items.find(item => item.engineId === 'codex')?.value).toBe(buildBackendTargetKeyV2({ kind: 'agent', identity: codex.identity! }));
   });
 
-  it.each([undefined, false])('reads the native narration catalog only when requested (%s)', async includeNarrationCapabilities => {
+  it.each([undefined, false])('projects narration eligibility only when requested (%s)', async includeNarrationCapabilities => {
     const registrySnapshot = reviewRegistry([runCapableAgent('codex')]);
-    const probe = vi.fn(async ({ modelId }: { modelId: string }) => modelId === 'default'
-      ? { id: modelId, name: 'Default', capabilities: { structuredOutput: 'supported' as const } } : undefined);
-    const items = await buildReviewEngineInventoryItems({ registrySnapshot, includeNarrationCapabilities, readNativeOfferedModel: probe });
-    expect(probe).toHaveBeenCalledTimes(includeNarrationCapabilities === false ? 0 : 1);
+    const items = await buildReviewEngineInventoryItems({ registrySnapshot, includeNarrationCapabilities });
     expect(items).toMatchObject([{ engineId: 'codex', capabilities: { structuredNarration: includeNarrationCapabilities !== false } }]);
     expect(items[0]).not.toHaveProperty('launchModelId');
   });
 
   it.each([
-    ['muse-spark-1.3-contributor', null, null, true],
-    ['muse-spark-1.3', null, null, false],
-    ['muse-spark-1.3-contributor', 'pc_fixture', null, true],
-    ['muse-spark-1.3', 'pc_fixture', null, false],
-    ['responses-only', 'pc_fixture', 'openai-chat', false],
-    ['responses-only', 'pc_fixture', 'openai-responses', true],
-  ] as const)('offers narration for selected model %s on connection %s and protocol %s', async (modelId, providerConnectionId, protocol, structuredNarration) => {
+    null,
+    'pc_fixture',
+  ] as const)('offers a selected text-only narrator on connection %s', async providerConnectionId => {
+    const modelId = 'muse-spark-1.3';
     const agent = projectManifestAgentContribution({
       pluginId: 'happier.agent.muse', provenance: 'first_party', source: { kind: 'bundled' },
       definition: PluginAgentContributionV2Schema.parse({
@@ -379,20 +369,11 @@ describe('buildReviewEngineInventoryItems', () => {
       }),
     });
     const targetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: agent.identity! });
-    const offeredModel = (offeredId: string) => ({
-      id: offeredId, name: offeredId,
-      ...(protocol ? { apiCapabilities: { openaiResponses: { structuredOutput: 'supported' as const } } }
-        : { capabilities: resolveMuseModelCapabilities(offeredId) }),
-    });
     const input = {
       accountSettings: AccountSettingsSchema.parse({ providerDefaultModelSelectionsByAgentTargetKeyV1: {
         [targetKey]: { v: 1, updatedAt: 1, ref: { agentTargetKey: targetKey, modelId, providerConnectionId } },
       } }),
       registrySnapshot: { agentDefinitionsById: new Map([[agent.id, agent]]), executionRunProfiles: [] },
-      readNativeOfferedModel: vi.fn(async ({ modelId: offeredId }: { modelId: string }) => offeredModel(offeredId)),
-      readProviderOfferedModel: vi.fn(async (ref: { providerConnectionId: string | null; modelId: string }) =>
-        ref.providerConnectionId === 'pc_fixture'
-          ? { model: offeredModel(ref.modelId), endpointProtocol: protocol ?? 'openai-chat' } : undefined),
     };
     const executor = createActionExecutor({
       reviewEnginesList: async args => buildReviewEngineInventory({ acpCatalogSnapshot: emptyCatalog, ...input, ...args }),
@@ -402,16 +383,10 @@ describe('buildReviewEngineInventoryItems', () => {
     const target = { sessionId: null, machineId };
     const native = await executor.execute('review.engines.list', target, context);
     expect(native).toMatchObject({ ok: true, result: { items: [
-      { engineId: agent.id, launchModelId: modelId, capabilities: { structuredNarration, sessionTranscript: true } },
+      { engineId: agent.id, launchModelId: modelId, capabilities: { structuredNarration: true, sessionTranscript: true } },
     ] } });
-    expect(input.readNativeOfferedModel).toHaveBeenCalledTimes(providerConnectionId === null ? 1 : 0);
-    expect(input.readProviderOfferedModel).toHaveBeenCalledTimes(providerConnectionId === null ? 0 : 1);
-    input.readNativeOfferedModel.mockClear();
-    input.readProviderOfferedModel.mockClear();
     const saved = await executor.execute('review.engines.list', { ...target, requireNativeStartReadiness: false }, context);
     expect(saved).toMatchObject({ ok: true, result: { items: [{ engineId: agent.id, capabilities: { structuredNarration: false } }] } });
-    expect(input.readNativeOfferedModel).not.toHaveBeenCalled();
-    expect(input.readProviderOfferedModel).not.toHaveBeenCalled();
   });
 
   it('projects review engines from cold bundled Agent manifests without executable runtimes', async () => {

@@ -232,8 +232,11 @@ export function useScmWalkthroughStates(host: ScmWalkthroughHost, selections: re
         const invalidated = new Map<string, number>();
         const readResult = async (resultId: string, revision?: number): Promise<void> => {
             const value = getSnapshot().find(value => value?.resultId === resultId);
-            // The generator's own output can carry this revision before its saved record was ever read.
-            if (!current() || !value || (revision !== undefined && (value.savedResult?.revision ?? -1) >= revision)) return;
+            if (!current() || !value) return;
+            const savedRevision = value.savedResult?.revision ?? -1;
+            // Start can settle the Run handle on an already observed pending revision.
+            const awaitsRunId = !value.executionRunId && (value.status === 'running' || value.status === 'unknown');
+            if (revision !== undefined && (savedRevision > revision || (savedRevision === revision && !awaitsRunId))) return;
             if (pending.has(resultId)) {
                 if (revision !== undefined) invalidated.set(resultId, Math.max(invalidated.get(resultId) ?? -1, revision));
                 return;

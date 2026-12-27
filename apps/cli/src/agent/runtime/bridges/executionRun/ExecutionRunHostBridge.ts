@@ -424,7 +424,7 @@ async function prepareExecutionRunManagerStartParams(
     ? params.intentInput as Readonly<Record<string, unknown>> : {};
   const offeredModel = (params.intent === 'scm_diff_summary'
     || (params.intent === 'review' && Array.isArray(input.outputs) && input.outputs.includes('walkthrough')))
-    ? await readExecutionRunOfferedModel({ ...params, cwd }) : undefined;
+    ? await readExecutionRunOfferedModel({ ...params, cwd, optionalCatalog: params.intent === 'scm_diff_summary' }) : undefined;
   const startProfilePatch = await runWithScmExecutionRunAccountScope({
     requesterWorkAttributionV1: params.requesterWorkAttributionV1,
     executionAuthorization: params.requesterExecutionAuthorization ?? params.projectLaunchContext?.ingress?.callerInputAuthorization,
@@ -5662,7 +5662,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           if (run?.sessionId !== null && !enqueue) return { ok: false, errorCode: 'execution_run_host_action_unavailable', error: 'Canonical Session Pending admission is unavailable' };
           const host = {
             runId, input, cwd: this.cwd, runs: this.runs, controllers: this.controllers,
-            readNativeOfferedModel: resolution.readNativeOfferedModel,
             nativeModelRegistry: resolution.nativeModelRegistry,
             acpCatalogSnapshot: (await accountSnapshotResolver?.())?.acpCatalog,
             startRun: (params: ExecutionRunManagerStartParams) => this.startWithRetainedRuntime({ ...params, requestedBy,

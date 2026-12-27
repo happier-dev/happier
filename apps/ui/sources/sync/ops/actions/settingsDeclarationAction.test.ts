@@ -2801,17 +2801,21 @@ describe('declared settings owner', () => {
         expect(owner.account()).toEqual(settingsDefaults);
     });
 
-    it('rejects offered Summary models without proven support and unknown choices without changing the scalar preference', async () => {
+    it('saves offered Summary models that answer in text and keeps the last choice when a model is unavailable', async () => {
         const profiles = (await offeredSummaryProfiles()).filter(profile => profile.structuredOutput !== 'supported');
         expect(profiles.length).toBeGreaterThan(0);
         const owner = createOwner(undefined, true);
-        for (const value of [...profiles.map(summaryRunner), UNAVAILABLE_SUMMARY_RUNNER]) {
+        for (const value of profiles.map(summaryRunner)) {
             expect(await owner.action({ actionId: 'settings.set', input: { anchor: 'sourceControl.summaryModel', value } }))
-                .toMatchObject({ ok: false, errorCode: 'setting_value_unavailable' });
-            expect(owner.account()['scm.diffSummary.runnerV1']).toBeNull();
+                .toEqual({ anchor: 'sourceControl.summaryModel', value });
+            expect(owner.account()['scm.diffSummary.runnerV1']).toEqual(value);
         }
+        const selected = owner.account()['scm.diffSummary.runnerV1'];
+        expect(await owner.action({ actionId: 'settings.set', input: { anchor: 'sourceControl.summaryModel', value: UNAVAILABLE_SUMMARY_RUNNER } }))
+            .toMatchObject({ ok: false, errorCode: 'setting_value_unavailable' });
+        expect(owner.account()['scm.diffSummary.runnerV1']).toEqual(selected);
     });
-    it('refuses enabling preparation after turns when no supported Summary model is selected', async () => {
+    it('refuses enabling preparation after turns when the saved Summary model is unavailable', async () => {
         await offeredSummaryProfiles();
         const owner = createOwner(undefined, true, true, applySettings(settingsDefaults, {
             'scm.diffSummary.runnerV1': UNAVAILABLE_SUMMARY_RUNNER,

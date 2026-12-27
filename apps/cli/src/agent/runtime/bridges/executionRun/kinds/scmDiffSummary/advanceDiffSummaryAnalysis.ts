@@ -391,7 +391,10 @@ export function advanceDiffSummaryAnalysis(params: ExecutionRunProfileTurnComple
   } else if (state.phase === 'merge') {
     const integrated = parseDiffSummaryModelOutput(params.rawText, { comparison, requestedOutputs: outputs, requireCompleteCoverage: true });
     if (integrated) { value = integrated; complete = state.failures.length === 0; }
-    else state.failures.push('The integration turn did not return valid structured output');
+    else {
+      state.failures.push('The integration turn did not return valid structured output');
+      state.failureReasonCode ??= 'invalid_output';
+    }
     state.phase = 'done';
   } else {
     state.completed = (state.completed ?? state.parts.length) + 1;
@@ -408,6 +411,7 @@ export function advanceDiffSummaryAnalysis(params: ExecutionRunProfileTurnComple
     state.supplied = [...new Set([...state.supplied, ...supplied])];
     if (!parsed) {
       state.failures.push('An analysis part did not return valid structured output');
+      state.failureReasonCode ??= 'invalid_output';
       state.failedRefs.push(...state.current);
     } else {
       state.parts.push(parsed);

@@ -91,7 +91,7 @@ export type ScmDiffSummaryResultStore = Readonly<{
     generate: () => Promise<ScmDiffSummaryGenerateOutput>): Promise<ScmDiffSummaryGenerateOutput>;
   list(options?: ListOptions): Promise<Readonly<{ results: readonly ScmDiffSummarySavedResultItem[]; count: number; bytes: number }>>;
   create(input: Readonly<{ cwd: string; sessionId?: string; output: ScmDiffSummaryGenerateOutput; generator?: ScmDiffSummaryGeneratorSelection;
-    pullRequestDraftEvidence?: string }>): Promise<ScmDiffSummaryResult>;
+    pullRequestDraftEvidence?: string; signal?: AbortSignal }>): Promise<ScmDiffSummaryResult>;
   read(scope: ScmDiffSummaryResultScope, options?: Readonly<{ admitScope: (scope: AdmittedScope) => Promise<boolean> }>): Promise<ScmDiffSummaryResultResponse>;
   prepareInvestigation(scope: ScmDiffSummaryResultScope): Promise<Readonly<{ beforeDirectory: string; afterDirectory: string }>>;
   readStoredScope(scope: ScmDiffSummaryResultScope): Promise<Readonly<{ cwd: string; sessionId?: string; sourceSessionId?: string;
@@ -222,19 +222,20 @@ export function createScmDiffSummaryResultStore(options: Readonly<{ directory: s
       throw error;
     }
   }
-  async function save(stored: Stored, publish = true) {
+  async function save(stored: Stored, publish = true, signal?: AbortSignal) {
     // Return the same JSON data that readers reload. Optional native members
     // must not escape as undefined into strict Action/approval responses.
     const saved = storedSchema.parse(projectNativeJsonValueForTransport(resolveStoredCapturedSources(stored)));
     await withSelection(async () => {
       const entries = (await readSelection()).filter(entry => entry.item.resultId !== saved.result.resultId);
       const raw = JSON.stringify(saved);
+      signal?.throwIfAborted();
       await writeProtectedLocalStateFileAtomic(path(saved.result.resultId), raw);
       try {
         entries.push(projectSelection(saved, raw, Math.floor((await stat(path(saved.result.resultId))).mtimeMs)));
         await writeSelection(entries);
       } catch { /* The body committed; inventory still repairs missing rows. */ }
-    });
+    }, signal);
     if (publish) {
       try { options.onChanged?.({ resultId: saved.result.resultId, revision: saved.result.revision }); }
       catch { /* A failed observation cannot revoke a persisted revision. */ }
@@ -399,10 +400,12 @@ export function createScmDiffSummaryResultStore(options: Readonly<{ directory: s
         }
         const output = await generate();
         if (output.resultId) {
-          await locked({ ...input, resultId: output.resultId }, async (stored) => {
+          // The saved result now owns settlement, including after the requesting socket closes.
+          await locked({ cwd: input.cwd, sessionId: input.sessionId, resultId: output.resultId }, async (stored) => {
             if (stored) await save({ ...stored, generation: { key: input.key, ...(output.runId ? { runId: output.runId } : {}),
               ...(output.admission ? { admission: output.admission } : {}),
-              ...(output.success && output.inputId ? { inputId: output.inputId } : {}) } }, false);
+              ...(output.success && output.inputId ? { inputId: output.inputId } : {}) } },
+              Boolean(output.runId && !stored.result.output.runId));
           });
         }
         return output;
@@ -475,14 +478,15 @@ export function createScmDiffSummaryResultStore(options: Readonly<{ directory: s
           ...(stored.sessionId ? { sessionId: stored.sessionId } : {}), directory: `${path(scope.resultId)}.investigation` });
       });
     },
-    async create({ cwd, sessionId, output, generator, pullRequestDraftEvidence }) {
+    async create({ cwd, sessionId, output, generator, pullRequestDraftEvidence, signal }) {
+      signal?.throwIfAborted();
       if (!output.comparison) throw new Error('Saved results require captured comparison evidence');
       const resultId = randomUUID();
       const result = ScmDiffSummaryResultSchema.parse({ resultId, revision: 0, output: withRevision(output, resultId, 0), canUndo: false,
         ...(generator ? { generator } : {}) });
       await ensureProtectedLocalStateDirectory(directory);
       return (await save({ result, cwd: resolve(cwd), ...(sessionId ? { sessionId } : {}), inputs: [],
-        ...(pullRequestDraftEvidence !== undefined ? { pullRequestDraftEvidence } : {}) })).result;
+        ...(pullRequestDraftEvidence !== undefined ? { pullRequestDraftEvidence } : {}) }, true, signal)).result;
     },
     async read(scope, options) {
       const stored = await load(scope);

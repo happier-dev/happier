@@ -22,6 +22,8 @@ type ModelAdmissionParams = Pick<ExecutionRunManagerStartParams,
   | 'accountSettings' | 'promptCredentials' | 'runtimeDescriptorV1' | 'readNativeOfferedModel' | 'nativeOfferedModel'
   | 'connectedServices' | 'secretReferenceOverlay' | 'signal'> & Readonly<{
     backendTarget: Parameters<ExecutionRunNativeOfferedModelReader>[0]['backendTarget'];
+    /** SCM can plan and generate from the prompt when catalog evidence is unavailable. */
+    optionalCatalog?: boolean;
     /** Already prepared for this exact Provider/Team runtime; never a new acquisition. */
     prepared?: Readonly<{ providerBinding?: Readonly<{
       model: AgentSessionProviderBinding['model'];
@@ -31,12 +33,6 @@ type ModelAdmissionParams = Pick<ExecutionRunManagerStartParams,
 
 export function usesExecutionRunProviderModel(params: Pick<ModelAdmissionParams, 'modelSelection' | 'teamCredentialModel'>): boolean {
   return Boolean(params.teamCredentialModel || (params.modelSelection && isSessionModelRefSourceBound(params.modelSelection)));
-}
-
-export async function assertExecutionRunStructuredAnalysisModelAllowed(params: ModelAdmissionParams & Readonly<{ intent?: string }>): Promise<void> {
-  // Reviews retain the prompt/parse/repair path when native JSON is unavailable.
-  if (params.intent !== 'scm_diff_summary') return;
-  await assertExecutionRunStructuredOutputModelAllowed(params);
 }
 
 export function modelCatalogUnavailable(modelId: string, reason: string, causeCode?: string): Error {
@@ -108,7 +104,7 @@ export async function readNativeExecutionRunOfferedModel(params: Parameters<NonN
   }
   const model = findNativeExecutionRunOfferedModel(catalog.data.availableModels, params.modelId);
   // A failed refresh does not erase a published model fact. Structured-output
-  // support is a separate admission decision, not a condition for reading it.
+  // support is a separate model fact.
   if (catalog.data.refreshError && !model) {
     throw modelCatalogUnavailable(params.modelId, 'catalog_refresh_failed');
   }
@@ -138,27 +134,16 @@ export async function readExecutionRunOfferedModel(params: ModelAdmissionParams)
         ...params, ...request, ...context,
       }));
     } catch (error) {
-      if (readExecutionRunErrorCode(error) || (error instanceof Error && error.name === 'AbortError')) throw error;
+      params.signal?.throwIfAborted();
+      if (error instanceof Error && error.name === 'AbortError') throw error;
+      if (params.optionalCatalog) return undefined;
+      const code = readExecutionRunErrorCode(error);
+      if (code) throw error;
       throw modelCatalogUnavailable(modelId, 'catalog_read_failed');
     }
   }
   const model = params.prepared?.providerBinding?.model;
   return model?.id === modelId ? model : undefined;
-}
-
-export async function assertExecutionRunStructuredOutputModelAllowed(params: ModelAdmissionParams): Promise<void> {
-  const modelId = params.teamCredentialModel?.modelId ?? params.modelSelection?.modelId ?? params.modelId ?? 'default';
-  const model = await readExecutionRunOfferedModel(params);
-  const support = resolveModelStructuredOutputSupport({ model, catalogModel: Boolean(model),
-    endpointProtocol: params.prepared?.providerBinding?.upstream?.protocol ?? null });
-  if (support !== 'supported') {
-    const code = 'model_structured_output_unsupported';
-    throw Object.assign(new Error('The selected model does not establish structured JSON output support.'), {
-      code,
-      rpcErrorCode: code,
-      details: { modelId, structuredOutput: support },
-    });
-  }
 }
 
 /** Models may receive a schema hint; only transports with a mapping apply it. */

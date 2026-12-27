@@ -368,25 +368,6 @@ export function createScmDiffSummaryOperations(deps: ScmDiffSummaryOperationsDep
         });
         if (!current()) return retired();
         const intent = params.intent ?? 'generate';
-        const resolvedSettings = resolveScmDiffSummarySettings({
-            storedSettings: params.settings ?? {},
-            catalogProfiles: params.catalogProfiles ?? [],
-        });
-        if (resolvedSettings.modelOverrideError) {
-            const error = resolvedSettings.modelOverrideError === 'SCM_DIFF_SUMMARY_MODEL_UNSUPPORTED'
-                ? 'Structured output is unavailable for the selected model.'
-                : 'The selected model is unavailable.';
-            const errorCode = resolvedSettings.modelOverrideError === 'SCM_DIFF_SUMMARY_MODEL_UNSUPPORTED'
-                ? 'model_structured_output_unsupported'
-                : 'SCM_DIFF_SUMMARY_MODEL_UNAVAILABLE';
-            setState(applyScmDiffSummaryEvent(state, {
-                type: 'request_failed', key, sessionId: params.sessionId ?? null, ...(params.machineId ? { machineId: params.machineId } : {}),
-                scopeKey: params.scope ? serverAccountScopeKeySuffix(params.scope) : undefined,
-                actionId: SCM_DIFF_SUMMARY_GENERATE_ACTION_ID, input: params.input,
-                error, errorCode, failedAtMs: nowMs(), intent,
-            }), [key]);
-            return { ok: false, key, error, errorCode, state, viewModel: selectScmDiffSummaryViewModel(state, key) };
-        }
         const requestedAtMs = nowMs();
         setState(applyScmDiffSummaryEvent(state, {
             type: 'request_started', key,

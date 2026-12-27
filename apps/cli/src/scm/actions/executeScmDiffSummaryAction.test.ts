@@ -21,7 +21,7 @@ import { gitCheckpointAdapter, resolveGitCheckpointBackendContext } from '@/scm/
 import { buildRepositoryCheckpointRefs } from '@/scm/checkpoints/refs';
 import { retainRepositoryCheckpointTurnEvidence } from '@/scm/checkpoints/sessionEvidence';
 import { executeScmDiffSummaryAction } from './executeScmDiffSummaryAction';
-import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
+import { createScmDiffSummaryResultStore, runWithScmDiffSummaryResultStore, scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -162,18 +162,18 @@ describe('executeScmDiffSummaryAction', () => {
                 admitted = ExecutionRunStartRequestSchema.parse(input);
                 const resolved = resolveExecutionRunChildSelection({ ...admitted, lifecycle: 'attached' });
                 expect(resolved.teamCredentialModel).toMatchObject({ resourceId: 'selected-resource', modelId: 'team-model' });
-                if (refused) return { ok: false, errorCode: 'model_structured_output_unsupported', error: 'Refused Start fixture',
+                if (refused) return { ok: false, errorCode: 'execution_run_target_unavailable', error: 'Refused Start fixture',
                     details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
                 return { ok: true, result: { runId: 'team-summary-run', callId: 'call', sidechainId: 'sidechain' } };
             } });
-        expect(output).toMatchObject(refused ? { success: false, errorCode: 'MODEL_UNAVAILABLE', nextAction: 'chooseModel' } : { success: true, runId: 'team-summary-run' });
+        expect(output).toMatchObject(refused ? { success: false, errorCode: 'SUMMARY_FAILED' } : { success: true, runId: 'team-summary-run' });
         expect(admitted).toMatchObject({ teamCredentialModel: { resourceId: 'selected-resource', teamId: 'selected-team',
             expectedResourceRevision: 3, deliveryMode: 'brokered', modelId: 'team-model' } });
         expect(admitted).not.toHaveProperty('modelSelection');
         const saved = await scmDiffSummaryResultStore.read({ cwd: fixture.rootPath, sessionId: 'team-summary-parent', resultId: output.resultId! });
         expect(saved).toMatchObject({ success: true, result: { generator: { modelSelection, sessionConfigOptionOverrides } } });
-        if (refused) expect(saved).toMatchObject({ success: true, result: { output: { success: false, errorCode: 'MODEL_UNAVAILABLE',
-            outputs: { commitPlan: { state: 'failed', reasonCode: 'MODEL_UNAVAILABLE' } } } } });
+        if (refused) expect(saved).toMatchObject({ success: true, result: { output: { success: false, errorCode: 'SUMMARY_FAILED',
+            outputs: { commitPlan: { state: 'failed', reasonCode: 'execution_run_target_unavailable' } } } } });
     }));
 
     function savedSummaryOutput(captured: Awaited<ReturnType<typeof captureScmComparison>>, summaryMarkdown: string) {
@@ -556,7 +556,7 @@ describe('executeScmDiffSummaryAction', () => {
                 sessionId: null, machineId: 'machine', cwd: fixture.rootPath,
                 localInputId: generated.success ? generated.inputId : undefined,
                 intentInput: expect.objectContaining({ resultId: generated.resultId, comparisonId: captured.comparison.id }),
-            }));
+            }), { startOwnedBySavedResult: true });
             const admitted = ExecutionRunStartRequestSchema.parse(executeCanonicalAction.mock.calls[0]?.[1]);
             expect(admitted.modelId).toEqual(expect.any(String));
             expect(admitted.modelId).not.toBe('default');
@@ -663,7 +663,7 @@ describe('executeScmDiffSummaryAction', () => {
             sessionId: 'pinned-first', backendTarget: BACKEND_TARGET, readPullRequestComparisonPage, executeCanonicalAction });
         expect(output).toMatchObject({ success: true, comparison: captured.comparison, outputs: { walkthrough: { state: 'pending' } } });
         expect(executeCanonicalAction).toHaveBeenCalledWith('execution.run.start', expect.objectContaining({
-            intentInput: expect.objectContaining({ comparisonId: captured.comparison.id }) }));
+            intentInput: expect.objectContaining({ comparisonId: captured.comparison.id }) }), { startOwnedBySavedResult: true });
         expect(readPullRequestComparisonPage).toHaveBeenCalledTimes(kind === 'pullRequest' ? 1 : 0);
     });
 
@@ -695,7 +695,7 @@ describe('executeScmDiffSummaryAction', () => {
             kind: 'scm_diff_summary.v1', intent: 'scm_diff_summary', permissionMode: 'read_only',
             retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', waitForCompletion: false,
             intentInput: expect.objectContaining({ comparisonId: expect.any(String) }),
-        }));
+        }), { startOwnedBySavedResult: true });
         expect(executeCanonicalAction.mock.calls[0]?.[1]).not.toHaveProperty('intentInput.comparison');
     });
 
@@ -837,6 +837,53 @@ describe('executeScmDiffSummaryAction', () => {
             outcomeClass: outcome === 'deferred approval' ? 'deferredApproval' : 'refused' });
         expect(JSON.stringify(logs)).not.toContain('Private preflight content');
         expect(JSON.stringify(logs)).not.toContain('Private preparation content');
+    });
+
+    it.each(['started', 'refused'] as const)('settles the saved Start receipt after request cancellation (%s)', async outcome => {
+        const fixture = await changedRepository();
+        const sessionId = 'cancelled-generation-session';
+        const caller = new AbortController();
+        const resultScope = { cwd: fixture.rootPath, sessionId };
+        const changed = vi.fn<(hint: { resultId: string; revision: number }) => void>();
+        const directory = createTempDirSync('summary-start-receipt-');
+        directories.push(directory);
+        const store = createScmDiffSummaryResultStore({ directory, onChanged: changed });
+        let resultId: string | undefined;
+        const executor = createActionExecutor({
+            ...createUnavailableActionTransportDeps(),
+            readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+                approvalWaivedSurfaces: { 'scm.diffSummary.generate': ['cli'] } }),
+            executionRunCheckProtocolV2: async () => ({ ok: true }),
+            executionRunStart: async (_sessionId, request, options) => {
+                const start = ExecutionRunStartRequestSchema.parse(request);
+                resultId = ExecutionRunScmDiffSummaryInputV1Schema.parse(start.intentInput).resultId;
+                const pending = await scmDiffSummaryResultStore.read({ ...resultScope, resultId: resultId! });
+                expect(pending).toMatchObject({ success: true, result: { output: { outputs: { commitPlan: { state: 'pending' } } } } });
+                caller.abort();
+                options?.signal?.throwIfAborted();
+                return outcome === 'started'
+                    ? { runId: 'admitted-run', callId: 'call', sidechainId: 'sidechain' }
+                    : { ok: false, errorCode: 'target_unavailable', error: 'Selected machine went offline',
+                        details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+            },
+            scmActionExecute: async ({ input, executeCanonicalAction, context }) => executeScmDiffSummaryAction({
+                request: ScmDiffSummaryGenerateInputSchema.parse(input), sessionId, backendTarget: BACKEND_TARGET,
+                executeCanonicalAction, signal: context.signal,
+            }),
+        });
+        await runWithScmDiffSummaryResultStore(store, () => executor.execute('scm.diffSummary.generate', { ...resultScope,
+            source: { kind: 'workingTree' }, modelSelector: { modelId: 'explicit' }, outputs: ['commitPlan'] },
+        { surface: 'cli', defaultSessionId: sessionId, signal: caller.signal }));
+        expect(caller.signal.aborted).toBe(true);
+        expect(await store.read({ ...resultScope, resultId: resultId! })).toMatchObject({
+            success: true, result: { output: outcome === 'started'
+                ? { runId: 'admitted-run', inputId: expect.any(String) }
+                : { success: false, outputs: { commitPlan: { state: 'failed',
+                    reasonCode: 'target_unavailable', reason: expect.stringContaining('Selected machine went offline') } } } },
+        });
+        expect(changed.mock.calls.map(([hint]) => hint)).toEqual([
+            { resultId, revision: 0 }, { resultId, revision: outcome === 'started' ? 0 : 1 },
+        ]);
     });
 
     it.each(['success', 'lost transport reply', 'malformed transport reply'] as const)(

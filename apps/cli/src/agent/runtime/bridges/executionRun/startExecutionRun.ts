@@ -106,7 +106,7 @@ import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPu
 import { buildExecutionRunTranscriptCall, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
-import { assertExecutionRunStructuredAnalysisModelAllowed, usesExecutionRunProviderModel, readExecutionRunOfferedModel, readExecutionRunSelectedModelStructuredOutputSupport } from './structuredOutputAdmission';
+import { usesExecutionRunProviderModel, readExecutionRunOfferedModel, readExecutionRunSelectedModelStructuredOutputSupport } from './structuredOutputAdmission';
 import { executionRunChildSelectionNeedsAppliedParent, readExecutionRunParentChoiceModel, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ExecutionRunAppliedParentSelection, type ExecutionRunAppliedParentSelectionReader, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
 import { createExecutionRunCodedError, projectExecutionRunError, readExecutionRunErrorMessage } from './errors';
 import { describeUnknownToolListActions } from '@/agent/permissions/toolListActions';
@@ -240,17 +240,6 @@ function assertPreparedReviewRunStartAllowed(params: ExecutionRunManagerStartPar
     ?? parsedScope.data.diagnostics[0]?.message
     ?? 'Review scope is unsupported for this session.';
   throw executionRunNotAllowed(diagnosticMessage);
-}
-
-async function assertStructuredAnalysisModelAllowed(params: ExecutionRunManagerStartParams): Promise<void> {
-  // Provider/Team admission belongs to runtime preparation, where the exact
-  // binding used for native open is available. Native catalogs stay here.
-  if (usesExecutionRunProviderModel(params)) return;
-  try {
-    await assertExecutionRunStructuredAnalysisModelAllowed(params);
-  } catch (error) {
-    throw markExecutionRunStartFailure(error, 'noRunCreated');
-  }
 }
 
 type ExecuteBoundedRun = (args: {
@@ -763,7 +752,6 @@ async function startAdmittedExecutionRunInWorkspace(
   const backgroundTaskDirect = task !== undefined && args.params.permissionMode === 'no_tools'
     && (teamCredentialModel ? teamCredentialModel.deliveryMode === 'brokered'
       : modelSelection !== undefined && isSessionModelRefSourceBound(modelSelection));
-  await assertStructuredAnalysisModelAllowed(args.params);
   let initialSecretReferenceEnvironment:
     Readonly<Record<string, string>> | undefined;
   if (args.admitSecretReferenceOverlay || args.params.secretReferenceOverlay || args.params.requiredMachineSecretNames?.length) {
@@ -796,17 +784,18 @@ async function startAdmittedExecutionRunInWorkspace(
   }
   // A detached Action's requester catalog port is invocation-scoped. Consume
   // it at admission and give the later runtime only the admitted schema hint.
-  let admittedNativeReviewSupport: boolean | undefined;
-  if (args.params.intent === 'review' && args.params.sessionId === null
+  const scmSummary = args.params.intent === 'scm_diff_summary';
+  const usesStructuredOutputHint = scmSummary || args.params.intent === 'review';
+  let admittedNativeSchemaSupport: boolean | undefined;
+  if (usesStructuredOutputHint && args.params.sessionId === null
     && args.params.readNativeOfferedModel && !usesExecutionRunProviderModel(args.params)) {
     try {
-      admittedNativeReviewSupport = await readExecutionRunSelectedModelStructuredOutputSupport({ ...args.params, profile });
+      admittedNativeSchemaSupport = await readExecutionRunSelectedModelStructuredOutputSupport({ ...args.params, profile, optionalCatalog: scmSummary });
     } catch (error) {
       throw markExecutionRunStartFailure(error, 'noRunCreated');
     }
     args = { ...args, params: { ...args.params, readNativeOfferedModel: undefined } };
   }
-  const nativeReviewSupport = admittedNativeReviewSupport;
   const pageOutput = resolveExecutionRunPageOutput(profile, args.params);
   const sendAcp: ExecutionRunTranscriptPublisher = pageOutput.writesSteps ? args.sendAcp : async () => {};
   const computeSidechainStreamText = createExecutionRunSidechainStreamText(profile);
@@ -1083,10 +1072,10 @@ async function startAdmittedExecutionRunInWorkspace(
             return binding?.localInputId === localInputId ? binding.sink.openInputImages : undefined;
           } } : {}),
           ...(sideQuestionNativeFork ? { sideQuestionNativeFork } : {}),
-          ...(args.params.intent === 'review' ? {
-            readSelectedModelStructuredOutputSupport: nativeReviewSupport === undefined
-              ? (signal: AbortSignal) => readExecutionRunSelectedModelStructuredOutputSupport({ ...args.params, profile, signal })
-              : async () => nativeReviewSupport,
+          ...(usesStructuredOutputHint ? {
+            readSelectedModelStructuredOutputSupport: admittedNativeSchemaSupport === undefined
+              ? (signal: AbortSignal) => readExecutionRunSelectedModelStructuredOutputSupport({ ...args.params, profile, signal, optionalCatalog: scmSummary })
+              : async () => admittedNativeSchemaSupport ?? false,
           } : {}),
           profileId: profileId ?? undefined,
           ...(startProfileSourceCustody

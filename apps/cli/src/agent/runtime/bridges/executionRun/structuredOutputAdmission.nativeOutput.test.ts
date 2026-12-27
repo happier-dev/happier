@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
-import { assertExecutionRunStructuredAnalysisModelAllowed, readExecutionRunSelectedModelStructuredOutputSupport } from './structuredOutputAdmission';
+import { readExecutionRunSelectedModelStructuredOutputSupport } from './structuredOutputAdmission';
 
 describe('Review native output selection', () => {
   it.each(['supported', 'unsupported', 'unknown'] as const)('uses the selected native model fact: %s', async structuredOutput => {
@@ -90,10 +90,10 @@ it('admits strict Walkthrough output only on the prepared Responses endpoint', a
   const using = (protocol: 'openai-responses' | 'openai-chat' | 'anthropic') => ({
     ...input, prepared: { providerBinding: { model, upstream: { protocol } } },
   });
-  await expect(assertExecutionRunStructuredAnalysisModelAllowed(using('openai-responses'))).resolves.toBeUndefined();
+  await expect(readExecutionRunSelectedModelStructuredOutputSupport(using('openai-responses'))).resolves.toBe(true);
   for (const protocol of ['openai-chat', 'anthropic'] as const) {
-    await expect(assertExecutionRunStructuredAnalysisModelAllowed(using(protocol)))
-      .rejects.toMatchObject({ code: 'model_structured_output_unsupported' });
+    await expect(readExecutionRunSelectedModelStructuredOutputSupport(using(protocol)))
+      .resolves.toBe(false);
   }
 });
 
@@ -112,9 +112,9 @@ it('admits strict Claude Walkthrough output only on the prepared Messages endpoi
     modelSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: ProviderConnectionIdSchema.parse('pc_test'), modelId: model.id },
     prepared: { providerBinding: { model, upstream: { protocol } } },
   });
-  await expect(assertExecutionRunStructuredAnalysisModelAllowed(using('anthropic'))).resolves.toBeUndefined();
+  await expect(readExecutionRunSelectedModelStructuredOutputSupport(using('anthropic'))).resolves.toBe(true);
   for (const protocol of ['openai-chat', 'openai-responses'] as const) {
-    await expect(assertExecutionRunStructuredAnalysisModelAllowed(using(protocol)))
-      .rejects.toMatchObject({ code: 'model_structured_output_unsupported' });
+    await expect(readExecutionRunSelectedModelStructuredOutputSupport(using(protocol)))
+      .resolves.toBe(false);
   }
 });

@@ -35,7 +35,6 @@ export const en = {
         cannotRun: { title: 'Can’t run on this machine', next: 'Check its execution permissions, then try again.' },
         other: { title: 'Couldn’t start on this machine', next: 'Try again in a moment.' },
     },
-    hiddenModels: ({ count }: { count: number }) => `${count} ${count === 1 ? 'model' : 'models'} can’t write walkthroughs`,
     automaticUnavailable: {
         signIn: 'Not picked automatically until you sign in on this machine.',
         authUnknown: 'Sign-in couldn’t be checked, so it isn’t picked automatically. Try again.',

@@ -8565,6 +8565,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               ? { ...ctx, executionRunTargetMachineId: ctx.externalActionTarget.machineId } : ctx;
             return await executeHostChild(nestedActionId, nestedInput, {
               ...withScmRefineInputAuthorizationV1(nestedContext, options?.scmRefineInputAuthorization),
+              ...(nestedActionId === 'execution.run.start' && options?.startOwnedBySavedResult ? { signal: undefined } : {}),
               ...(options?.requiredContributedActionDangerLevel
                 ? { requiredContributedActionDangerLevel: options.requiredContributedActionDangerLevel } : {}),
               ...(nestedActionId === 'session.message.send' && options?.sessionMessageDisplayText !== undefined

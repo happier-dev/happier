@@ -394,15 +394,18 @@ For accepted Project checkouts, `useWorkspaceScmDiffSummaryBinding` supplies bot
 Walkthrough and commit-proposal consumers with the existing Execution Run
 admission. Disabled `execution.runs` carries `launchUnavailableReason:
 'notEnabled'` into the common presenter, which explains that Agents cannot start
-on this Home. Machine reachability and structured-output model availability are
-separate prerequisites; neither substitutes for the feature decision. This is
+on this Home. Machine reachability and model availability are separate prerequisites for
+the feature decision. This is
 unreleased 0.3 behavior and does not establish that a particular Home is enabled.
 
-Attached Review and generation admission use the existing Execution Run start
-RPC under the caller's cancellation lifetime, without the generic Session RPC
-acknowledgement deadline. The response identifies the admitted Run; existing
-Run and saved-result observation reports progress and completion. A delayed
-acknowledgement does not authorize another start.
+Attached Review and generation admission use the existing Execution Run Start
+RPC without the generic Session RPC acknowledgement deadline. Cancellation
+ends SCM generation before the pending receipt is saved. From then on the
+receipt owns Start, so a caller disconnect leaves admission running. The receipt
+records the Run and input IDs or a refusal with its reason. Receiving the Run ID
+notifies the App through the saved result, which enables the normal Run Stop
+while generation is still pending. A delayed
+acknowledgement does not authorize another Start.
 The Review dialog carries its mounted Action lifetime through the launcher.
 Dismissing or unmounting ends that caller's wait and suppresses late local
 navigation; it does not prove that an admitted Run was cancelled. A late receipt
@@ -561,6 +564,7 @@ choices retain precedence. An unknown admission outcome is never retried. The br
 selection before summary-profile preparation so the saved generator and Run agree.
 This is development-source behavior pending daemon and runner reload validation.
 
+An explicit choice can use native JSON or return JSON in a text reply.
 Standalone generation resolves an unset preference to a catalog model in the `low` cost tier
 with admitted structured-output support. Automatic native candidates also require
 the Agent's existing sign-in probe to report signed in on the executing machine;
@@ -578,8 +582,8 @@ default ranking. The catalog owner also reads admitted configured ACP definition
 and selected-model evidence through its existing configured/explicit probe branch.
 `discoveryTargetKey` requests fresh model evidence for that admitted target, and
 `modelSelector` carries the selected model for Settings admission. The returned
-`discoveryTargetKeys` keep discovery reachable when a configured target has no
-proven JSON model. Unknown ACP capability evidence never becomes JSON support.
+`discoveryTargetKeys` keep discovery reachable for configured targets. Only
+known JSON support qualifies a model for Auto.
 All Account reads and currentness checks use the invocation's captured operation
 context and Home; Connected Account purpose requests retain its request
 authorization. These observations do not replace the daemon's ambient Account.
@@ -1331,8 +1335,9 @@ with existing Session-owned or detached Run interaction. It is not a new retenti
 A settled output can leave a healthy generator idle. Per-turn structured output
 is published by the host, not by observing arbitrary transcript JSON or prose.
 The host reads a turn's reply through the shared Run-output JSON reader, so a reply a model
-wraps in prose or a code fence still publishes; the strict protocol schema and complete
-coverage check remain the contract.
+wraps in prose or a code fence still publishes when it meets the strict protocol
+schema and coverage checks. A reply that cannot be read settles as a failed
+output with a reason. The person can generate again.
 The commit-message Run reads its reply through the same reader and keeps its plain-text title and body fallback.
 The host remains the lifecycle, input-custody and streaming owner.
 Fresh pending results retain their generation prompt; an existing usable
@@ -1425,9 +1430,10 @@ the same captured comparison, requested outputs, backend/model/profile and
 Session identity through its existing filesystem exclusion owner. Matching
 requests reuse the saved result, including manual edits, and its actual admitted
 Run; failed or unknown admission is not silently retried by prefetch. Explicit
-Regenerate bypasses that reuse. Summary model and Start share the offered model catalog and
-structured-output capability admission. Unknown/unsupported capability cannot be
-made supported by a default model name; continuation is a separate capability.
+Regenerate bypasses that reuse. An explicit Summary model runs on its selected
+route. The selected model's capability evidence enables native JSON where
+supported. The same text-reply path serves review narration. Auto still needs a
+known JSON-capable model and asks the person to choose one when none is ready.
 An explicit comparison model may carry `modelSelector.sessionConfigOptionOverrides`
 for this Run, including its selected reasoning effort. Protocol's existing
 `AcpConfigOptionOverridesV1Schema` owns that payload; comparison dispatch forwards
@@ -1445,12 +1451,12 @@ classifier. A missing method or unsupported protocol reports
 reports `execution_run_target_unavailable`; cancellation reports `cancelled`.
 The Summary model and Prepare after each turn declarations use domain admission
 before the Account settings CAS write. UI and `settings.set` use that same owner:
-unsupported or unavailable model choices and preparation without a supported
-selection are refused. Turning preparation off remains possible when the
-previous model is unavailable.
+explicit choices require a current offered selection. Auto preparation requires
+a ready JSON-capable selection. Turning preparation off remains possible when
+the previous model is unavailable.
 In 0.3 development, background model choices share `useAgentModelChoices` and
-`projectAgentModelChoices`: walkthroughs require admitted structured output;
-Replay summaries can use text-only models and custom native model ids. Both use
+`projectAgentModelChoices`. Walkthroughs and Replay summaries can use explicitly
+chosen text-only models. Replay also offers its custom native model IDs. Both use
 Protocol's `ProviderBoundModelRef` payload (`agentTargetKey`,
 `providerConnectionId: null`, `modelId`). The Summary scalar preference encodes
 that payload with its existing `model:` carrier; Replay's runner wrapper stores

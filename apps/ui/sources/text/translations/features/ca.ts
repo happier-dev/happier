@@ -22801,7 +22801,6 @@ const walkthroughSettingsTranslations = { ca: copy({
             cannotRun: { title: "No es pot executar en aquesta màquina", next: "Comprova’n els permisos d’execució i torna-ho a provar." },
             other: { title: "No s’ha pogut iniciar en aquesta màquina", next: "Torna-ho a provar d’aquí a una estona." },
         },
-        hiddenModels: ({ count }: { count: number }) => `${count} ${count === 1 ? 'model no pot' : 'models no poden'} escriure guies de canvis`,
         automaticUnavailable: {
             signIn: "No es tria automàticament fins que inicies la sessió en aquesta màquina.",
             authUnknown: "No s’ha pogut comprovar l’inici de sessió, així que no es tria automàticament. Torna-ho a provar.",

@@ -22724,7 +22724,6 @@ const walkthroughSettingsTranslations = { ja: copy({
             cannotRun: { title: "このマシンでは実行できません", next: "実行権限を確認して、もう一度お試しください。" },
             other: { title: "このマシンで起動できませんでした", next: "しばらくしてからもう一度お試しください。" },
         },
-        hiddenModels: ({ count }: { count: number }) => `${count} 件のモデルはウォークスルーを作成できません`,
         automaticUnavailable: {
             signIn: "このマシンでサインインするまで、自動では選ばれません。",
             authUnknown: "サインイン状態を確認できないため、自動では選ばれません。もう一度お試しください。",

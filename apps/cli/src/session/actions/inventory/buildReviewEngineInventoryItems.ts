@@ -10,8 +10,7 @@ import { isAgentStartReadinessBlockingV1 } from '@happier-dev/protocol/actions/e
 
 import { readAgentContributionDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import { resolveExecutionRunAgentDefaultSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
-import { isNativeAutomaticModelSelectionInputV1, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/selection/v1';
-import { resolveModelStructuredOutputSupport, type AgentModelDescriptor } from '@happier-dev/protocol/models/descriptor';
+import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/selection/v1';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import {
   ExecutionRunProfileSelectionError,
@@ -20,7 +19,6 @@ import {
   type ExecutionRunProfileContributionCatalog,
 } from '@/agent/executionRuns/profiles/intentRegistry';
 import { readAgentExecutionRunCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
-import type { ExecutionRunManagerStartParams } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import type {
   ResolvedAgentContribution,
 } from '@/plugins/projection/registry/types';
@@ -133,13 +131,6 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
   scope?: ReviewEngineScope;
   registrySnapshot?: ReviewAgentCatalog;
   profileCatalog?: ExecutionRunProfileContributionCatalog;
-  cwd?: string;
-  signal?: AbortSignal;
-  readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
-  readProviderOfferedModel?: (ref: ProviderBoundModelRef) => Promise<Readonly<{
-    model: AgentModelDescriptor;
-    endpointProtocol: string;
-  }> | undefined>;
   /** One batched observation from the existing Machine inventory readiness owner. */
   readReadiness?: (targetKeys: readonly string[]) => Promise<readonly (MachineAgentExecutionStateV1 | undefined)[] | null>;
 }>, defaultScope = params.scope): Promise<readonly ActionReviewEngineInventoryItem[]> {
@@ -199,41 +190,20 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
     .map((item, index) => ({ item, state: readinessUnreadable ? 'unknown' as const : readiness?.[index] }))
     .filter(({ item }) => includeDisabled || item.enabled);
   const items = limit ? visible.slice(0, limit) : visible;
-  let offeredModelReaderPromise: Promise<typeof import('@/agent/runtime/bridges/executionRun/structuredOutputAdmission')> | undefined;
-  const readStructuredOutputAdmission = () => offeredModelReaderPromise ??= import('@/agent/runtime/bridges/executionRun/structuredOutputAdmission');
-  return await Promise.all(items.map(async ({ item, state }): Promise<ActionReviewEngineInventoryItem> => {
+  return items.map(({ item, state }) => {
     const backendTarget = item.engineId === item.backendId ? { kind: 'backend' as const, backendId: item.backendId } : item.value;
     const selection = resolveExecutionRunAgentDefaultSelection({ backendTarget, accountSettings });
     const launchModelId = selection && !isNativeAutomaticModelSelectionInputV1(selection) ? selection.modelId : undefined;
     const unavailableCode = params.scope && !item.reviewScopes?.includes(params.scope) ? REVIEW_ENGINE_SCOPE_UNSUPPORTED
       : !item.enabled ? 'account_disabled' : readinessUnreadable || isAgentStartReadinessBlockingV1(state) ? state : undefined;
-    let model: Awaited<ReturnType<typeof import('@/agent/runtime/bridges/executionRun/structuredOutputAdmission').readExecutionRunOfferedModel>> | AgentModelDescriptor;
-    let endpointProtocol: string | null = null;
-    if (!unavailableCode && params.includeNarrationCapabilities !== false) {
-      try {
-        if (selection?.providerConnectionId) {
-          const offer = await params.readProviderOfferedModel?.(selection);
-          model = offer?.model;
-          endpointProtocol = offer?.endpointProtocol ?? null;
-        } else if (params.readNativeOfferedModel) {
-          const { readExecutionRunOfferedModel } = await readStructuredOutputAdmission();
-          model = await readExecutionRunOfferedModel({
-            backendTarget, modelSelection: selection, cwd: params.cwd, accountSettings,
-            readNativeOfferedModel: params.readNativeOfferedModel, signal: params.signal,
-          });
-        }
-      } catch {
-        // A failed model read still leaves a findings-only reviewer.
-        params.signal?.throwIfAborted();
-      }
-    }
-    const structuredNarration = resolveModelStructuredOutputSupport({ model, catalogModel: Boolean(model), endpointProtocol }) === 'supported';
+    const structuredNarration = !unavailableCode && params.includeNarrationCapabilities !== false
+      && item.retentionPolicy !== 'ephemeral';
     return { ...ReviewEngineListItemSchema.parse({ ...item, enabled: !unavailableCode, available: !unavailableCode,
       capabilities: { ...item.capabilities, structuredNarration },
       ...(state ? { readiness: state } : {}), ...(unavailableCode ? { unavailableCode } : {}),
       ...(launchModelId ? { launchModelId } : {}) }),
       value: item.value, backendId: item.backendId };
-  }));
+  });
 }
 
 export async function buildReviewEngineInventory(

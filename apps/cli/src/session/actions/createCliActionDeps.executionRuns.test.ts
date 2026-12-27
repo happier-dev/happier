@@ -1110,7 +1110,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       waitForCompletion: false,
       backendTarget: { kind: 'backend', backendId: 'fixture-model', configuredBackendId: 'fixture-model', sourceKind: 'configured' },
       intentInput: expect.objectContaining({ sessionId: 'session-1', comparisonId: expect.any(String) }),
-    }));
+    }), { startOwnedBySavedResult: true });
     expect(executeCanonicalAction.mock.calls[0]?.[1]).toHaveProperty('sessionId', 'session-1');
     expect(executeCanonicalAction).toHaveBeenCalledTimes(1);
     expect(callSessionRpc).not.toHaveBeenCalled();

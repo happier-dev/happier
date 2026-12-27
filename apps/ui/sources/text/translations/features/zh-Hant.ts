@@ -22684,7 +22684,6 @@ const walkthroughSettingsTranslations = { 'zh-Hant': copy({
             cannotRun: { title: "無法在這台機器上執行", next: "請檢查其執行權限，然後重試。" },
             other: { title: "無法在這台機器上啟動", next: "請稍後重試。" },
         },
-        hiddenModels: ({ count }: { count: number }) => `${count} 個模型無法編寫變更導覽`,
         automaticUnavailable: {
             signIn: "在這台機器上登入之前，不會自動選用。",
             authUnknown: "無法確認登入狀態，因此不會自動選用。請重試。",
