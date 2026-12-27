@@ -277,6 +277,14 @@ describe("Home governance policy singleton", () => {
             teamJitAllowed: true,
             approvedGitHubEnterpriseOrigins: ["https://github.corp.example:8443"],
         };
+        await expect(inTx(tx => setHomeGovernancePolicyInTx(tx, {
+            emailDeliveryReady: false,
+            actorAccountId: owner,
+            env: POLICY_ENV,
+            patch: { expectedRevision: 0, teamProviderPolicy: providerPolicy },
+        }))).resolves.toEqual({ status: "invalid_policy" });
+        await expect(db.homeGovernancePolicy.count()).resolves.toBe(0);
+
         const created = await inTx(async (tx) => await setHomeGovernancePolicyInTx(tx, {
             emailDeliveryReady: false,
             actorAccountId: owner,
@@ -326,7 +334,7 @@ describe("Home governance policy singleton", () => {
         });
     });
 
-    it("preserves edits to an already narrowed Team-provider policy", async () => {
+    it("retains existing Team providers when a deployment loses its public URL", async () => {
         const owner = await createAccount("owner");
         await db.homeGovernancePolicy.create({
             data: {
@@ -334,7 +342,7 @@ describe("Home governance policy singleton", () => {
                 revision: 4,
                 teamProviderPolicy: {
                     v: 1,
-                    allowedTeamProviderKinds: ["oidc"],
+                    allowedTeamProviderKinds: ["oidc", "github_app_identity"],
                     teamJitAllowed: false,
                     approvedGitHubEnterpriseOrigins: [],
                 },
@@ -342,7 +350,7 @@ describe("Home governance policy singleton", () => {
         });
         const providerPolicy: HomeTeamProviderPolicyV1 = {
             v: 1,
-            allowedTeamProviderKinds: ["oidc"],
+            allowedTeamProviderKinds: ["oidc", "github_app_identity"],
             teamJitAllowed: false,
             approvedGitHubEnterpriseOrigins: ["https://github.corp.example:8443"],
         };

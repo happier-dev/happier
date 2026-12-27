@@ -30,7 +30,7 @@ export function resolveTeamProviderKindDeploymentAvailability(
     if (kind === "workos_sso") {
         return resolveWorkosPlatformRuntimeMetadata(env).available ? "available" : "workos_platform_unavailable";
     }
-    return resolveConfiguredPublicServerUrl(env) !== null ? "available" : "provider_setup_unavailable";
+    return resolveConfiguredPublicServerUrl(env) !== undefined ? "available" : "provider_setup_unavailable";
 }
 
 /** The Team provider kinds this deployment can run, in canonical order. */
