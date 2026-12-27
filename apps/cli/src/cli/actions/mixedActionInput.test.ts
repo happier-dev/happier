@@ -128,7 +128,7 @@ it('joins the friendly Workflow retry operand to its canonical invocation', () =
 it('keeps canonical Follow rules when a friendly policy is also supplied', () => {
   const managerPolicy = { preset: 'quiet' };
   const composed = compose(['follow', 'preferences', 'set'], ['--manager-policy-json', JSON.stringify(managerPolicy),
-    ...json({ defaultRules: { assigned: true } })]);
+    ...json({ defaultRules: { assigned: true, direct: false, team: false, group: false } })]);
   expect(composed, JSON.stringify(composed))
     .toMatchObject({ ok: true, input: { assigned: true, managerPolicy } });
 });
