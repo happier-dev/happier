@@ -2,6 +2,7 @@
   "extends": "expo/tsconfig.base.json",
   "compilerOptions": {
     "strict": true,
+    "types": ["node"],
     // React Native 0.88 still publishes the pre-0.87 declaration surface.
     "customConditions": ["react-native", "react-native-legacy-deep-imports"],
     "paths": {
