@@ -2180,7 +2180,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
       expect(output.json()).toMatchObject({
         ok: false,
         kind: 'session_create',
-        error: { code: 'not_authenticated', sessionId: exactSessionId, message: expect.stringContaining('signed-in') },
+        error: { code: 'not_authenticated', sessionId: exactSessionId, message: expect.stringContaining('API token') },
       });
       expect(otherRequests).toEqual([]);
       expect(fetchSessionById).not.toHaveBeenCalled();
