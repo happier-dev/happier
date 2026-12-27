@@ -94,10 +94,7 @@ async function readPixabay(url: URL, key: string, signal: AbortSignal) {
         const body = pixabayPage.safeParse(await providerJson(url, sharedSignal));
         if (!body.success) throw new StockMediaRequestError(502);
         if (isCurrent()) {
-            for (const previousKey of pixabayResponses.keys()) {
-                const entry = pixabayResponses.get(previousKey);
-                if (previousKey !== cacheKey && entry && !pixabayResponses.isFresh(entry)) pixabayResponses.delete(previousKey);
-            }
+            pixabayResponses.deleteExpired();
             pixabayResponses.setSuccess(cacheKey, body.data);
         }
         return body.data;
