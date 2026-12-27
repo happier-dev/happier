@@ -527,6 +527,8 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
     const [controllerAccountScopesRef] = React.useState(() => ({ current: new Map<string, ServerCredentialAccountScopeBinding>() }));
     const [controllerRetirementsRef] = React.useState(() => ({ current: new Map<string, Readonly<{ dispose(): void }>>() }));
     const [controllerInputsRef] = React.useState(() => ({ current: new Map<string, Readonly<{ home: NormalizedQueryHome; input: ControllerUpdateInput }>>() }));
+    // A hidden surface parks its controllers but still renders: it keeps reading what each had settled.
+    const [parkedStatesRef] = React.useState(() => ({ current: new Map<string, Readonly<{ binding: ServerCredentialAccountScopeBinding; state: SessionListQueryHomeState }>>() }));
     const [controllerRevision, forceRender] = React.useReducer((value) => value + 1, 0);
     const detachController = React.useCallback((serverId: string): void => {
         controllerRetirementsRef.current.get(serverId)?.dispose();
@@ -556,6 +558,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
             return;
         }
         detachController(serverId);
+        parkedStatesRef.current.set(serverId, { binding, state: snapshot });
         void controller.update({ ...last.input, selected: false });
         releaseParkedSessionListQueryController(parkingKey)?.controller.dispose();
         parkedSessionListQueryControllers.set(parkingKey, {
@@ -618,6 +621,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
                     ),
                 });
                 controllersRef.current.set(home.serverId, controller);
+                parkedStatesRef.current.delete(home.serverId);
                 controllerAccountScopesRef.current.set(home.serverId, binding);
                 const retirement = binding.onRetire(() => {
                     if (disposeController(home.serverId, controller)) forceRender();
@@ -689,7 +693,10 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
         const identityRefusal = identityRefusals.get(home.serverId);
         if (identityRefusal) return identityRefusal;
         if (!managedOrdinaryHomes.has(home.serverId)) {
-            return controllersRef.current.get(home.serverId)?.getSnapshot();
+            const controller = controllersRef.current.get(home.serverId);
+            if (controller) return controller.getSnapshot();
+            const parked = parkedStatesRef.current.get(home.serverId);
+            return parked?.binding.isCurrent() && accountScopesByServerId.get(home.serverId) === parked.binding ? parked.state : undefined;
         }
         const availability = getSessionListQueryHomeAvailability(home.serverId);
         return readOrdinarySessionListHomeState({
@@ -697,7 +704,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
             requestedQueryKey: home.queryKey,
             online: availability === 'pending' ? null : availability === 'online',
         });
-    }, [identityRefusals, managedOrdinaryHomes]);
+    }, [accountScopesByServerId, identityRefusals, managedOrdinaryHomes]);
     const canContinueHome = React.useCallback((home: NormalizedQueryHome, state: SessionListQueryHomeState | undefined) => (
         input.enabled && !home.deferRead
         && state?.phase === 'ready'
