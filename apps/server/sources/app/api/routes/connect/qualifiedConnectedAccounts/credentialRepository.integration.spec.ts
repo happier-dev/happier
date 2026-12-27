@@ -2,6 +2,8 @@ import type { InjectOptions } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { buildConnectedServicesAccountChangeV1 } from '@happier-dev/protocol/changes';
 import { QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { AccountProfileSchema } from '@happier-dev/protocol';
 
 import { db } from "@/storage/db";
@@ -1005,6 +1007,51 @@ describe("qualified Connected Account credential repository", () => {
         expect(JSON.stringify(stored.metadata)).not.toMatch(
             /accessToken|refreshToken|password|apiKey/i,
         );
+    });
+
+    it("retains omitted and clears null export contracts on reconnect", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const ref = { service, accountId: "reconnect" };
+        const app = createAuthenticatedTestApp();
+        registerQualifiedConnectedAccountCredentialRoutesV4(app);
+        await app.ready();
+        try {
+            const submit = async (payload: InjectOptions["payload"]) => {
+                const response = await app.inject({
+                    method: "POST", url: "/v4/connect/qualified/credential",
+                    headers: { "x-test-user-id": owner.id }, payload,
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(response.json());
+            };
+            const offers = () => inTx(tx => listQualifiedConnectedAccountSourceOffersInTx(tx, { accountId: owner.id }));
+            const credential = {
+                ref, authenticationModeId: "oauth", metadata: { ...metadata, kind: "oauth" },
+                content: { t: "plain", v: { v: 1, values: { accessToken: "fixture-token" } } },
+            };
+            const created = await submit({
+                ...credential, expectedCredentialRevision: null,
+                directExportContract: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1,
+                contributionContractVersion: "fixture-contribution",
+            });
+            expect(await offers()).toMatchObject([{ directExportSupport: "supported" }]);
+
+            const retained = await submit({
+                ...credential, reconnect: {},
+                expectedCredentialRevision: created.credentialRevision,
+                expectedConfigurationRevision: created.configurationRevision,
+            });
+            expect(await offers()).toMatchObject([{ directExportSupport: "supported" }]);
+
+            await submit({
+                ...credential, reconnect: {}, directExportContract: null,
+                expectedCredentialRevision: retained.credentialRevision,
+                expectedConfigurationRevision: retained.configurationRevision,
+            });
+            expect(await offers()).toMatchObject([{ directExportSupport: "unsupported" }]);
+        } finally {
+            await app.close();
+        }
     });
 
     it("refreshes a pre-declaration account's export support through health publication without reconnecting", async () => {

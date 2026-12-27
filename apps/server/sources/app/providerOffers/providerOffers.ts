@@ -2,9 +2,9 @@ import { z } from 'zod/mini';
 import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { PROVIDER_OFFER_KINDS_V1, PROVIDER_OFFER_PLATFORM_MODES_V1, type PublicProviderOfferV1 } from '@happier-dev/protocol/plans/providerOffersV1';
 
-const httpsUrl = z.string().check(z.url(), z.refine(value => {
-    const url = new URL(value);
-    return url.protocol === 'https:' && !url.username && !url.password;
+const httpsUrl = z.string().check(z.refine(value => {
+    const url = URL.parse(value);
+    return url !== null && url.protocol === 'https:' && !url.username && !url.password;
 }, 'Offer URLs must be credential-free HTTPS URLs'));
 
 export const ProviderOfferV1Schema = z.strictObject({

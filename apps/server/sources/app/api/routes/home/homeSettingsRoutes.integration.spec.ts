@@ -834,6 +834,27 @@ mOvMdRJP81r2IOKlyrTv1776KSzPjLQ=
         expect(body.message).toContain(collectionMaxAccountRows);
     });
 
+    it('identifies the Home setting when a provider offer URL is invalid', async () => {
+        const key = 'HAPPIER_PROVIDER_OFFERS__CONFIG';
+        vi.stubEnv(key, '');
+        const app = createTestApp();
+        const owner = await createAccount('owner');
+        const submit = (expectedRevision: number, url: string) => post(app, '/v1/home/settings/set', owner.token, {
+            expectedRevision,
+            values: {},
+            secrets: { [key]: { replace: JSON.stringify({ v: 1, offers: [{
+                pluginId: 'happier.machine.example', descriptorId: 'account', kind: 'affiliate',
+                url, audience: 'all', platformModes: ['web'],
+                approvedAt: '2020-01-01T00:00:00.000Z', validUntil: '2099-01-01T00:00:00.000Z',
+            }] }) } },
+        });
+        const saved = await submit(0, 'https://example.test/offer');
+        expect(saved.statusCode, saved.body).toBe(200);
+        const invalid = await submit(saved.json().revision, 'example.test/offer');
+        expect(invalid.statusCode, invalid.body).toBe(400);
+        expect(invalid.json()).toMatchObject({ error: 'home_settings_invalid', key });
+    });
+
     it('reserves the commerce config for its owners and still saves unrelated Home settings', async () => {
         vi.stubEnv('HAPPIER_PLANS__CONFIG', '');
         try {
