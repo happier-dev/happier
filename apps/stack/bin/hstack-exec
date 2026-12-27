@@ -223,6 +223,10 @@ run_scoped() { # memory-limit folders(newline separated) command...
   # esbuild and the TypeScript compiler let their memory grow far beyond what they need: a whole CLI build
   # took 19.9 GB without this limit, 13.7 GB with it, in the same time.
   export GOMEMLIMIT="${GOMEMLIMIT:-7GiB}"
+  # Vitest starts several thread pools of one thread per CPU core, and pnpm asks for huge pages.
+  # On a large host both cost more system time than the test itself.
+  export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-8}" TOKIO_WORKER_THREADS="${TOKIO_WORKER_THREADS:-4}"
+  export MIMALLOC_ALLOW_THP="${MIMALLOC_ALLOW_THP:-0}" VITE_CONFIG_NATIVE_IGNORE_WARNING=true
   if systemctl --user show-environment >/dev/null 2>&1; then
     # The system may kill one process of a run for memory, and the rest then looks like a failed test.
     # The scope counts such kills; the shell in it reads the number.
@@ -293,10 +297,6 @@ run_here() {
   # A test takes a few seconds to reach its size. When memory is short, the next one waits for that.
   if [ "$memory" -lt $((keep + 30)) ]; then (sleep 4) >/dev/null 2>&1 & fi
   exec 8>&-
-  # Vitest starts several thread pools of one thread per CPU core, and pnpm asks for huge pages.
-  # On a large host both cost more system time than the test itself.
-  export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-8}" TOKIO_WORKER_THREADS="${TOKIO_WORKER_THREADS:-4}"
-  export MIMALLOC_ALLOW_THP="${MIMALLOC_ALLOW_THP:-0}" VITE_CONFIG_NATIVE_IGNORE_WARNING=true
   # All runs share the modules Vitest transformed, one folder per installed set of dependencies. The folder in
   # place of _metadata.json stops Vitest from emptying the cache when a test runs a Vitest of its own.
   VITEST_FS_MODULE_CACHE_PATH="$state/cache/$(cksum 2>/dev/null <"$root/node_modules/.pnpm/lock.yaml" | tr ' ' -)"
@@ -512,13 +512,13 @@ serve() { # checkout-id folder wait size places needs command...
   [ -z "$why" ] || { say "$(hostname): $why"; exit 1; }
   command -v pnpm >/dev/null || { say "$(hostname) has no pnpm"; exit 1; }
   base=$HOME/.happier-stack/run; mirror=$base/mirrors/$id
-  mkdir -p "$base/places" "$base/runs" "$base/files" "$mirror" && cd "$base" || exit 1
+  mkdir -p "$base/places" "$base/runs" "$base/files" "$base/cache" "$mirror" && cd "$base" || exit 1
   # Folders of runs that ended without cleaning up, and the installations of checkouts that nobody used for three days.
   for old in runs/*; do place=${old##*/}; [ ! -d "$old" ] || (lock -n 5 && discard "$old") 5>"places/${place%%.*}"; done
   touch "$mirror/used"
   find mirrors -mindepth 2 -maxdepth 2 -name used -mtime +3 | while IFS= read -r old; do rm -rf "${old%/used}"; done
   # What a run uses it holds by links of its own, so a kept file can go at any time.
-  [ "$(free_disk_mb "$base")" -ge 30000 ] || find files -type f -cmin +1440 -delete
+  [ "$(free_disk_mb "$base")" -ge 30000 ] || { find files -type f -cmin +1440 -delete; find cache -type f -cmin +240 -delete; }
   if [ "$(free_disk_mb "$base")" -lt 8600 ]; then say 'this worker has less than 8.6 GB of free disk'; exit 75; fi
   places=${places:-$(default_places "$size")} needed=$(needed_memory "$size")
   said=''
@@ -640,8 +640,9 @@ serve() { # checkout-id folder wait size places needs command...
   (cd "$run" && git init -q && git add -N .) >/dev/null 2>&1
   rm -rf "$list"
   temporary=$(mktemp -d /tmp/hs.XXXXXX); export TMPDIR="$temporary" HSTACK_RUNNING=worker
-  # Every run starts without Vitest's cache on disk: writing it takes 175 MB and saves no time.
-  export VITEST_FS_MODULE_CACHE="${VITEST_FS_MODULE_CACHE:-0}"
+  # Translating the sources takes most of the time of a test run. What Vitest keeps names the files by their full path, so
+  # each place has a cache of its own: the runs in it have the same folder.
+  export VITEST_FS_MODULE_CACHE_PATH="$base/cache/$place"; mkdir -p "$VITEST_FS_MODULE_CACHE_PATH/_metadata.json"
   cd "$run/$folder" || exit 1
   exec 3<&0
   ( while read -r _ <&3; do :; done; kill -TERM $$ ) 5>&- 7>&- >/dev/null 2>&1 &

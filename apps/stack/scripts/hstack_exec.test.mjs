@@ -1047,6 +1047,23 @@ test('a worker keeps disk free for the runs that have just started there', { ski
   assert.doesNotMatch(run('--worker', '--', 'echo', 'a.test.mjs').stderr, /waiting/);
 });
 
+test('what Vitest translated stays on a worker for the next run in the same place, and a run has few threads', { skip }, t => {
+  const { base, run, worker } = checkout(t);
+  const command = ['sh', '-c', 'cd "$VITEST_FS_MODULE_CACHE_PATH" && ls && echo made >module && echo "$PWD ${VITEST_FS_MODULE_CACHE-on} $RAYON_NUM_THREADS $TOKIO_WORKER_THREADS $MIMALLOC_ALLOW_THP"'];
+  const [first, second] = [run('--worker', '--', ...command), run('--worker', '--', ...command)].map(({ stdout, stderr }) => { assert.ok(stdout, stderr); return stdout.trim().split('\n'); });
+  // The folder in place of _metadata.json stops Vitest from emptying the cache when a test runs a Vitest of its own.
+  assert.deepEqual(first.slice(0, -1), ['_metadata.json']);
+  assert.deepEqual(second.slice(0, -1), ['_metadata.json', 'module']);
+  assert.equal(first.at(-1), second.at(-1));
+  assert.match(first.at(-1), /cache\/large-1 on 8 4 0$/);
+  // It goes when the disk gets short, unless it is new.
+  const cached = join(worker, '.happier-stack/run/cache/large-1/module');
+  writeFileSync(join(base, 'worker-bin/find'), '#!/bin/bash\nexec /usr/bin/find "${@/#+240/-1}"\n', { mode: 0o755 });
+  writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 29000000 0% /\n', { mode: 0o755 });
+  assert.equal(run('--worker', '--', 'echo', 'ran').stdout, 'ran\n');
+  assert.equal(existsSync(cached), false);
+});
+
 test('a worker keeps memory free for the runs that have just started there', { skip, timeout: 60_000 }, async t => {
   const { base, start, run, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3, smallPlaces: 3 }] }));
