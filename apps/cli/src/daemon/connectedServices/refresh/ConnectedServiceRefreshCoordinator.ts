@@ -1204,7 +1204,7 @@ export class ConnectedServiceRefreshCoordinator {
         }
         const expiry = typeof expiresAt === 'number' ? expiresAt - this.params.refreshWindowMs : Infinity;
         if (!signal?.aborted) this.scheduledHealthProbeAtByKey.set(key, {
-          ...identity, basis, ...this.scheduledHealthProbeAtByKey.get(key), at: expiry > this.params.now() ? expiry : Infinity,
+          ...identity, basis, ...this.scheduledHealthProbeAtByKey.get(key), at: expiry > now ? expiry : Infinity,
         });
       }
     } };

@@ -881,6 +881,10 @@ Requester background hydration starts when the requester's bound Session has a
 live quota target. Bound credential refresh continues while quota hydrates.
 In-band work and manual recovery keep their own admission.
 
+If an OAuth status check succeeds after the renewal window opens, the next
+scheduled tick can renew the credential immediately, subject to any existing
+recovery backoff.
+
 Quota observations retain their source's `staleAfterMs` through Pool selection
 and lifecycle projection. The daemon polls a qualified account every freshness
 interval (`DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS`) and publishes each polled
