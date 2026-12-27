@@ -131,7 +131,7 @@ export type ConnectedServiceUxDiagnosticPresentationAction = Readonly<{
 export type ConnectedServiceUxDiagnosticPresentation = Readonly<{
     code: ConnectedServiceUxDiagnosticV1['code'];
     titleKey: DiagnosticTitleKey;
-    bodyKey: DiagnosticBodyKey;
+    bodyKey: DiagnosticBodyKey | 'workflows.problem.conversationUnavailable';
     statusKey: DiagnosticStatusKey;
     actions: ReadonlyArray<ConnectedServiceUxDiagnosticPresentationAction>;
 }>;
@@ -172,7 +172,10 @@ export function resolveConnectedServiceUxDiagnosticPresentation(
     return {
         code: diagnostic.code,
         titleKey: DIAGNOSTIC_TITLE_KEYS[diagnostic.code],
-        bodyKey: connectedServiceUxDiagnosticBodyKey(diagnostic.code),
+        bodyKey: diagnostic.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.providerSessionStateUnavailableForResume
+            && diagnostic.diagnostics?.reason === 'AGENT_RESUME_PROVIDER_STATE_MISSING'
+            ? 'workflows.problem.conversationUnavailable'
+            : connectedServiceUxDiagnosticBodyKey(diagnostic.code),
         statusKey: DIAGNOSTIC_STATUS_KEYS[diagnostic.code],
         actions: diagnostic.suggestedActions.map((action) => ({
             kind: action,

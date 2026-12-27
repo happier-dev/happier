@@ -1,4 +1,6 @@
 import type { AccountSettings, ConnectedAccountServiceKey, ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1, RuntimeDescriptorV1 } from '@happier-dev/protocol';
+import { resolveConnectedServicesProviderStateSharingPolicyV1 } from '@happier-dev/protocol/account/settings/connected-services';
+import { verifyResumeReachabilityByAgent } from '@/daemon/connectedServices/verifyResumeReachabilityByAgent';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { resolveConnectedServiceSwitchContinuity } from '@/daemon/connectedServices/catalogHooks';
 import type { CatalogAgentId, ConnectedServiceSwitchEffectiveBinding } from '@/agent/catalog/types';
@@ -80,6 +82,45 @@ export async function resolveSessionConnectedServiceSwitchContinuity(
   );
   if (continuity.mode === 'hot_apply') {
     return { mode: 'hot_apply' as const };
+  }
+  const selection = input.runtimeAuthSelection;
+  const unchangedNativeHome = selection && typeof selection === 'object' && 'unchangedNativeHome' in selection
+    && typeof selection.unchangedNativeHome === 'string' ? selection.unchangedNativeHome : null;
+  if (unchangedNativeHome
+    && (continuity.mode === 'restart_same_home' || continuity.mode === 'restart_shared_state_required')) {
+    if (!vendorResumeId && (continuity.mode === 'restart_same_home' || input.failedFirstLaunch === 'retry_original_transition')
+      && !input.candidatePersistedSessionFile) {
+      return { mode: 'restart_rematerialize' };
+    }
+    const reachability = await verifyResumeReachabilityByAgent({
+      agentId: input.agentId,
+      input: {
+        targetMaterializedRoot: unchangedNativeHome,
+        vendorResumeId,
+        runtimeDescriptorV1: input.runtimeDescriptorV1 ?? undefined,
+        candidatePersistedSessionFile: input.candidatePersistedSessionFile,
+      },
+    });
+    if (reachability.ok) return { mode: 'restart_rematerialize' };
+    const { stateMode } = resolveConnectedServicesProviderStateSharingPolicyV1(
+      input.accountSettings?.connectedServicesProviderStateSharingSettingsV1, input.agentId,
+    );
+    const reason = reachability.proof === 'conversation_gone' ? 'AGENT_RESUME_PROVIDER_STATE_MISSING' : reachability.reason;
+    return {
+      mode: 'unsupported',
+      errorCode: 'provider_session_state_unavailable_for_resume',
+      warnings: [reason],
+      diagnostics: {
+        materializationIdentityId: connectedServiceMaterializationIdentityV1?.id ?? null,
+        targetMaterializedRoot: unchangedNativeHome,
+        vendorResumeId,
+        cwd: input.cwd ?? null,
+        candidatePersistedSessionFile: input.candidatePersistedSessionFile ?? null,
+        requestedStateMode: stateMode,
+        effectiveStateMode: stateMode,
+        reachabilityMissReason: reason,
+      },
+    };
   }
   if (continuity.mode === 'restart_same_home') {
     return { mode: 'restart_rematerialize' as const };

@@ -109,6 +109,18 @@ describe('session resume failure presentation', () => {
         });
     });
 
+    it('explains a removed login in Resume and in the compact start failure', () => {
+        const code = 'connected_service_profile_missing';
+        const errorDetail = { kind: 'launch_error' as const, code, message: 'Private diagnostic' };
+        const sentence = 'The selected login is no longer available.';
+        expect(resolveResumeFailurePresentation({
+            errorCode: 'SPAWN_VALIDATION_FAILED', details: { errorDetail },
+        }, 'Resume failed')).toMatchObject({ kind: 'alert', errorCode: code, message: expect.stringContaining(sentence) });
+        expect(resolveSessionSpawnNewResultFailureMessage({
+            type: 'error', code: 'spawn_failed', retryable: false, launchError: errorDetail,
+        }, undefined, 'unknown-only')).toContain(sentence);
+    });
+
     it('uses the owner message for a typed retained refusal with no dedicated copy', () => {
         const code = 'retained_reauthorization';
         const message = 'Retained managed Provider authority could not be reauthorized';

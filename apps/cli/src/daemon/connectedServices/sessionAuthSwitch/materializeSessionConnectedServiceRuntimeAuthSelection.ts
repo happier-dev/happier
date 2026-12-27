@@ -1,5 +1,6 @@
 import type { AgentPluginAccountSettingsSource } from '@/plugins/runtime/agentPluginSettings';
 import { randomUUID } from 'node:crypto';
+import { resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
 
 import type { ApiClient } from '@/api/api';
 import { resolveConnectedServiceCredentialResolutions } from '@/cloud/connectedServices/resolveConnectedServiceCredentials';
@@ -168,6 +169,7 @@ export async function materializeSessionConnectedServiceRuntimeAuthSelection(par
     return true;
   };
   let targetMaterializedRoot: string | null = null;
+  let unchangedNativeHome: string | null = null;
   let targetMaterializedEnv: Readonly<Record<string, string>> | null = null;
   let diagnostics: readonly ConnectedServicesMaterializationDiagnostic[] = [];
   if (params.activeServerDir) {
@@ -264,6 +266,18 @@ export async function materializeSessionConnectedServiceRuntimeAuthSelection(par
               await materialized?.cleanupOnExit?.();
             }
           }
+          if (nativeHomeDeclaration.materializedDirectoryName && !targetMaterializedRoot && params.allowNativeAccountState === true
+            && params.input.previous?.source === 'connected'
+            && params.input.previous.serviceId === params.input.next.serviceId) {
+            // An environment-only account change keeps the owner's launch home.
+            const { environmentKey, fallbackEnvironmentKeys, defaultRelativePath } = nativeHomeDeclaration;
+            unchangedNativeHome = resolveConfiguredNativeHomePath({
+              environmentKey, fallbackEnvironmentKeys, defaultRelativePath,
+            }, {
+              ...(params.processEnv ?? process.env),
+              ...params.input.tracked?.spawnOptions?.environmentVariables,
+            });
+          }
         } finally {
           purposeLease.dispose();
         }
@@ -296,6 +310,7 @@ export async function materializeSessionConnectedServiceRuntimeAuthSelection(par
     },
     ...(targetMaterializedRoot ? { targetMaterializedRoot } : {}),
     ...(targetMaterializedEnv ? { targetMaterializedEnv } : {}),
+    ...(unchangedNativeHome ? { unchangedNativeHome } : {}),
     ...(diagnostics.length ? { diagnostics } : {}),
     ...(nativeHome ? { nativeHome } : {}),
   };

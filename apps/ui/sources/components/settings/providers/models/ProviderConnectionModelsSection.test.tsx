@@ -45,7 +45,7 @@ const probeProviderConnection = vi.hoisted(() => vi.fn<(_input: unknown) => Prom
     status: 'success';
     models: readonly DaemonProviderModelRowV1[];
     requestFingerprint: string;
-}>>>(async (_input) => ({ status: 'success', models: [], requestFingerprint: 'probe-request:v1:test' })));
+}> | Readonly<{ status: 'error'; error: ReturnType<typeof createProviderErrorV1> }>>>(async (_input) => ({ status: 'success', models: [], requestFingerprint: 'probe-request:v1:test' })));
 const routerPush = vi.hoisted(() => vi.fn());
 const routerBack = vi.hoisted(() => vi.fn());
 const navigationDispatch = vi.hoisted(() => vi.fn());

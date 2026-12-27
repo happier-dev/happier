@@ -1,11 +1,12 @@
 import { findCatalogEntry } from '@/agent/catalog/registry';
 import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { accountSettingsParse, buildConnectedServiceCredentialRecord, type ConnectedServiceBindingsV2, QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol';
+import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SessionConnectedServiceAuthApplyGenerationRequestV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 
@@ -46,6 +47,8 @@ import { createSessionConnectedServiceAccountAdoptionVerifier } from './sessionC
 import { createConnectedServiceSessionAuthSwitchCore } from '../runtimeAuth/connectedServiceSessionAuthSwitchCore';
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { resolveSessionConnectedServiceSwitchContinuity } from './continuity';
+import { resolveTrackedConnectedServiceSwitchContinuityContext } from './resolveTrackedConnectedServiceSwitchContinuityContext';
+import { materializeConnectedServicesForSpawn } from '../materialize/materializeConnectedServicesForSpawn';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { SessionTranscriptRuntimeUnavailableError } from '@/session/transport/rpc/localSessionRpcChannel';
 import { bindToHostedSessionScope, runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -114,6 +117,131 @@ afterAll(async () => await runtimeFixture?.dispose());
 
 describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
   afterEach(() => { vi.restoreAllMocks(); io.mockReset(); });
+  it.each(['default', 'configured', 'stopped', 'missing'] as const)('switches an own Claude API key using the %s conversation home', async scenario => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-claude-own-account-switch-'));
+    const sessionId = 'c1234567890123456789012345';
+    const vendorResumeId = 'f7bb4130-61a7-414f-8184-50555d3516fc';
+    const activeServerDir = join(root, 'server');
+    const baseDir = join(root, 'materialized');
+    const directory = join(root, 'project');
+    const processEnv = { HOME: root, ...(scenario === 'configured' || scenario === 'stopped' ? { CLAUDE_CONFIG_DIR: join(root, 'my-claude') } : {}) };
+    const accountSettings = accountSettingsParse({ connectedServicesProviderStateSharingSettingsV1: {
+      v: 1, defaults: { configMode: 'isolated', stateMode: 'isolated' }, byAgentId: {},
+    } });
+    const service = resolveFirstPartyQualifiedConnectedAccountServiceForLegacyServiceId('anthropic');
+    if (!service) throw new Error('Anthropic fixture service unavailable');
+    const bindings = (profileId: string): ConnectedServiceBindingsV2 => ({
+      v: 2, bindingsByServiceId: { [ANTHROPIC_SERVICE_KEY]: { source: 'connected', selection: 'profile', profileId } },
+    });
+    const setRecord = (profileId: string) => {
+      materializationRecord = buildConnectedServiceCredentialRecord({
+        now: 1_000, serviceId: 'anthropic', profileId, kind: 'token',
+        token: { token: `fixture-key-${profileId}`, providerAccountId: null, providerEmail: null },
+      });
+    };
+    const launch = async (profileId: string) => {
+      setRecord(profileId);
+      const contributions = runtimeFixture.registry.contributes;
+      const agent = contributions.agentDefinitionsById.get('claude');
+      const snapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
+        agentId: 'claude', bindings: bindings(profileId), contributions, catalogEntry: agent?.catalogEntry,
+      });
+      if (!agent?.identity || !snapshot) throw new Error('Claude fixture launch bindings unavailable');
+      const purposeLease = purposeOwner.activatePurposeBindings({
+        subject: { kind: 'operation', operationId: `launch-${profileId}`, consumer: agent.identity,
+          sessionId, isCurrent: () => true },
+        purposes: snapshot.purposes, bindings: snapshot.bindings, directMaterialOrigins: snapshot.directMaterialOrigins,
+      });
+      try {
+        const materialized = await materializeConnectedServicesForSpawn({
+          agentId: 'claude', materializationKey: sessionId, activeServerDir, baseDir, sessionDirectory: directory,
+          recordsByServiceId: new Map(), connectedAccountsOwner: purposeOwner,
+          connectedAccountMaterializationAuthority: { kind: 'qualified', purposeBindings: snapshot.bindings, requestAuthPurposeBindings: [] },
+          qualifiedPurposeBindingSnapshot: snapshot, exactPurposeBindingSubjectId: purposeLease.subjectId,
+          processEnv, accountSettings, allowNativeAccountState: true,
+        });
+        if (!materialized) throw new Error('Claude fixture launch did not materialize');
+        await materialized.cleanupOnExit?.();
+        return materialized.env;
+      } finally { purposeLease.dispose(); }
+    };
+    const transcript = (overlay: Readonly<Record<string, string>>) => {
+      const env = { ...processEnv, ...overlay };
+      return join(env.CLAUDE_CONFIG_DIR ?? join(env.HOME, '.claude'),
+        'projects', directory.replace(/[^a-zA-Z0-9]/g, '-'), `${vendorResumeId}.jsonl`);
+    };
+    const conversation = JSON.stringify({ sessionId: vendorResumeId, type: 'user', message: { role: 'user', content: 'Keep this conversation' } });
+    try {
+      await mkdir(directory);
+      const launchEnv = await launch('first');
+      expect(launchEnv).toMatchObject({ ANTHROPIC_API_KEY: 'fixture-key-first' });
+      const sessionFile = transcript(launchEnv);
+      await mkdir(dirname(sessionFile), { recursive: true });
+      if (scenario !== 'missing') await writeFile(sessionFile, conversation + '\n');
+      const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(123), startedBy: 'daemon', happySessionId: sessionId,
+        pid: 123, vendorResumeId, spawnOptions: {
+          directory, backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+          connectedServices: bindings('first'), environmentVariables: launchEnv,
+        } };
+      setRecord('second');
+      const api = qualifiedApiForRecord(materializationRecord);
+      const verifyContinuation = async (actual: ConnectedServiceBindingsV2) => {
+        expect(actual).toEqual(bindings('second'));
+        const selected = actual.bindingsByServiceId[ANTHROPIC_SERVICE_KEY];
+        if (selected?.source !== 'connected' || selected.selection !== 'profile') throw new Error('Expected a Connected Account profile');
+        const env = await launch(selected.profileId);
+        expect(env).toMatchObject({ ANTHROPIC_API_KEY: 'fixture-key-second' });
+        await expect(readFile(transcript(env), 'utf8')).resolves.toContain(conversation);
+      };
+      const restartSession = vi.fn(async (restarting: TrackedSession) => {
+        const selected = restarting.spawnOptions?.connectedServices;
+        await verifyContinuation(ConnectedServiceBindingsV2IngressSchema.parse(selected));
+      });
+      const persistSessionBindings = vi.fn(async (_input: { normalizedBindings: ConnectedServiceBindingsV2 }) => {});
+      const result = await switchSessionConnectedServiceAuth({
+        core: createConnectedServiceSessionAuthSwitchCore(), getChildren: () => scenario === 'stopped' ? [] : [tracked], api,
+        resolveInactiveSession: async () => ({ agentId: 'claude', connectedServices: bindings('first'), cwd: directory, vendorResumeId }),
+        qualifiedConnectedAccountApi: { readGroup: unexpectedAccountBoundary, listAccounts: async () => ({ service, accounts: [{
+          ref: { service, accountId: 'second' }, status: 'connected', authenticationModeId: 'api-key',
+          revisionSemantics: 'revisioned', credentialRevision: CREDENTIAL_REVISION,
+          configurationReady: true, configurationRevision: null, scopes: [],
+        }] }) },
+        materializeRuntimeAuthSelection: input => materializeSessionConnectedServiceRuntimeAuthSelection({
+          credentials: { token: 'fixture-token', encryption: null }, api: api as unknown as ApiClient,
+          registerSessionTranscriptSecrets: createSessionRunnerStandIn().registerSessionTranscriptSecrets,
+          activeServerDir, baseDir, connectedAccountsOwner: purposeOwner, activatePurposeBindings: purposeOwner.activatePurposeBindings,
+          processEnv, accountSettings, allowNativeAccountState: true, input,
+        }),
+        resolveContinuity: input => resolveSessionConnectedServiceSwitchContinuity({
+          ...resolveTrackedConnectedServiceSwitchContinuityContext({ ...input, baseDir }),
+          sessionId, agentId: input.agentId, serviceId: input.serviceId, previousBinding: input.previous, nextBinding: input.next,
+          tracked: input.tracked, fromBindingsRaw: input.previousBindings, toBindings: input.normalizedBindings,
+          runtimeAuthSelection: input.runtimeAuthSelection, accountSettings,
+        }),
+        hotApply: unexpectedAccountBoundary, restartSession, persistSessionBindings,
+        emitSessionEvent: () => {}, registerHotApplyTargets: () => {},
+        postSwitchVerificationMode: { kind: 'disabled_for_test_only', reason: 'The runner stand-in verifies the launched key and conversation' },
+        request: { sessionId, agentId: 'claude', bindings: bindings('second') },
+      });
+      if (scenario === 'missing') {
+        expect(result).toMatchObject({ ok: false, errorCode: 'provider_session_state_unavailable_for_resume',
+          diagnostics: { uxDiagnostic: { diagnostics: { reason: 'AGENT_RESUME_PROVIDER_STATE_MISSING' } } } });
+        expect(restartSession).not.toHaveBeenCalled();
+        expect(persistSessionBindings).not.toHaveBeenCalled();
+      } else if (scenario === 'stopped') {
+        expect(result).toMatchObject({ ok: true, action: 'metadata_updated' });
+        expect(persistSessionBindings).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ normalizedBindings: bindings('second') }));
+        expect(restartSession).not.toHaveBeenCalled();
+        const saved = persistSessionBindings.mock.calls[0]?.[0].normalizedBindings;
+        if (!saved) throw new Error('Stopped session has no saved Connected Account binding');
+        await verifyContinuation(saved);
+      } else {
+        expect(result).toMatchObject({ ok: true, action: 'restart_requested' });
+        expect(restartSession).toHaveBeenCalledOnce();
+      }
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it.each(['accepted', 'refused', 'invalid', 'unverified'] as const)('preserves the runner adoption result through an exhausted-account switch (%s)', async (outcome) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-account-switch-transport-'));
     const sessionId = 'c1234567890123456789012345';

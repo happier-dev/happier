@@ -172,6 +172,7 @@ function resolveSessionStartupFailureCause(
     }
     if (code === 'cloud_account_required') return t('session.startFailure.cloudAccountRequired', { connect: t('settings.connectAccount') });
     if (code === 'context_source_unavailable') return t('session.startFailure.cause.context_source_unavailable');
+    if (code === 'connected_service_profile_missing') return t('connectedServices.authSwitch.errors.profileMissing');
     // The account a member picked for a start on another person's Machine (the export owner's refusals).
     if (code === 'connected_account_not_lendable' || code === 'access_only_expired' || code === 'access_only_expiry_unavailable') {
         return t(`session.startFailure.cause.${code}`);

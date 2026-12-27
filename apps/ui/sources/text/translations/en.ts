@@ -5259,7 +5259,7 @@ const enConnectedServices = {
       profileDisconnected:
         'The selected connected account needs to be re-authenticated before it can be used.',
       profileMissing:
-        'The selected connected account is no longer available. Refresh the account list and choose another account.',
+        'The selected login is no longer available. Refresh the account list and choose another account.',
       groupMissing:
         'The selected account pool is no longer available. Refresh the account list and choose another pool.',
       notGroupSelection: 'Choose a connected account pool for this switch.',

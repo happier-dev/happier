@@ -590,7 +590,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         );
     });
 
-    it.each(['ready', 'retry', 'timeout', 'empty', 'lagging profile', 'pinned legs', 'pinned Session retarget'] as const)('renders the Muse route options with %s', async (scenario) => {
+    it.each(['ready', 'retry', 'timeout', 'empty', 'lagging profile', 'removed account', 'pinned legs', 'pinned Session retarget'] as const)('renders the Muse route options with %s', async (scenario) => {
         const service = { pluginId: 'happier.agent.muse', localId: 'muse-account' };
         const serviceId = buildQualifiedPluginContributionKey(service);
         const consumer = { pluginId: service.pluginId, localId: 'muse' };
@@ -698,7 +698,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                             reply.reject(Object.assign(new Error('Machine RPC timed out'), { code: MACHINE_RPC_TIMEOUT_ERROR_CODE }));
                         } else {
                             reply.resolve(scenario === 'retry' ? { ok: false, errorCode: 'unavailable' }
-                                : { ok: true, options: scenario === 'empty' ? [] : options,
+                                : { ok: true, options: scenario === 'empty' ? [] : scenario === 'removed account' ? options.slice(1) : options,
                                     ...(scenario === 'pinned legs' ? { manualPinnedLegs: {
                                         label: pin.pool.label, agentId: 'muse', choices: [{ legIndex: 2, serviceId }],
                                     } } : {}) });
@@ -727,6 +727,8 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                     const rowId = `new-session.connected-services.selection-list:new-session-connected-services-root:option:connected-service:${encodeURIComponent(serviceId)}:profile:${healthyBinding.profileId}`;
                     await vi.waitFor(() => expect(picker.findByTestId(rowId)).toBeTruthy());
                     expect(picker.getTextContent()).not.toContain(empty);
+                    expect(Boolean(picker.findByTestId(rowId.replace(':option:', ':option-selected-mark:'))))
+                        .toBe(false);
                     await picker.pressByTestIdAsync(rowId);
                     expect(setSessionConnectedServiceAuthBindingMock).toHaveBeenCalledWith(expect.objectContaining({
                         routing: options[1]?.routing,
@@ -2416,7 +2418,10 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         expect(modalConfirmMock).not.toHaveBeenCalled();
     });
 
-    it('surfaces provider session-state resume gaps with executable diagnostic actions', async () => {
+    it.each([
+        ['no_resumable_session_file', 'connectedServices.diagnostics.body.provider_session_state_unavailable_for_resume'],
+        ['AGENT_RESUME_PROVIDER_STATE_MISSING', 'workflows.problem.conversationUnavailable'],
+    ] as const)('explains provider session-state resume gaps (%s) and keeps recovery actions', async (reason, bodyKey) => {
         setSessionConnectedServiceAuthBindingMock.mockResolvedValueOnce({
             ok: false,
             errorCode: 'provider_session_state_unavailable_for_resume',
@@ -2439,7 +2444,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                         CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS.dismiss,
                     ],
                     diagnostics: {
-                        reason: 'no_resumable_session_file',
+                        reason,
                     },
                 },
             },
@@ -2499,7 +2504,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         }));
         expect(modalAlertMock).toHaveBeenCalledWith(
             'connectedServices.diagnostics.title.provider_session_state_unavailable_for_resume',
-            'connectedServices.diagnostics.body.provider_session_state_unavailable_for_resume',
+            bodyKey,
             expect.any(Array),
         );
 
@@ -2542,7 +2547,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         hook.getCurrent().statusBadges[0]?.onPress?.();
         expect(modalAlertMock).toHaveBeenCalledWith(
             'connectedServices.diagnostics.title.provider_session_state_unavailable_for_resume',
-            'connectedServices.diagnostics.body.provider_session_state_unavailable_for_resume',
+            bodyKey,
             expect.any(Array),
         );
 

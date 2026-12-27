@@ -504,6 +504,7 @@ function SessionConnectedServicesSwitchSelection({
     return (
         <NewSessionConnectedServicesSelectionContent
             {...props}
+            allowDefaultProfileFallback={false}
             accountOptionsNotice={accountOptionsNotice}
             accountOptionsHeader={pinnedPool && pinned.legs && machineId
                 ? <PinnedPoolLegChoices legs={pinned.legs} lifetime={pinnedPool.lifetime}
