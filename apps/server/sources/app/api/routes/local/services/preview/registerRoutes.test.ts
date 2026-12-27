@@ -1151,12 +1151,22 @@ describe('local service preview routes', () => {
         if (!exposure.ok) throw new Error('public exposure failed');
         const url = new URL(kind === 'private' ? registered.accessUrl : exposure.exposure.publicUrl);
         const network = tunnelBoundary('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n');
+        const relayFrame = Buffer.from([0x81, 0x05, ...Buffer.from('relay')]);
         // The remote machine takes longer than Socket.IO's default unclaimed-upgrade deadline (1 s) to answer.
         const slowTunnel: OpenLocalServicePreviewTunnel = async (input) => {
             await new Promise<void>(resolve => setTimeout(resolve, 1_500));
-            return network.openTunnel(input);
+            const tunnel = await network.openTunnel(input);
+            return {
+                ...tunnel,
+                async *read() {
+                    yield* tunnel.read();
+                    yield relayFrame;
+                },
+            };
         };
         const app = fastify({ logger: false });
+        const upgradedSockets: Duplex[] = [];
+        app.server.on('upgrade', (_request, socket) => upgradedSockets.push(socket));
         app.decorate('authenticate', async () => {});
         try {
             for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
@@ -1167,20 +1177,25 @@ describe('local service preview routes', () => {
             const exchange = await app.inject({ method: 'GET', url: url.pathname + url.search, headers: { host: url.host } });
             const cookie = String(exchange.headers['set-cookie']).split(';')[0]!;
             const listener = new URL(await app.listen({ port: 0, host: '127.0.0.1' }));
-            const upgrade = async (path: string, host: string) => {
-                const socket = connect(Number(listener.port), '127.0.0.1');
+            const upgrade = async (path: string, host: string, signal?: AbortSignal) => {
+                const socket = connect({ port: Number(listener.port), host: '127.0.0.1', signal });
                 let response = '';
+                const expectedFrame = host === url.host ? relayFrame.toString('latin1') : '';
                 try {
-                    return await new Promise<{ response: string; closedAfterMs: number | null }>((resolve) => {
+                    const result = await new Promise<{ response: string; closedAfterMs: number | null }>((resolve, reject) => {
                         const startedAt = Date.now();
-                        socket.on('error', () => resolve({ response, closedAfterMs: Date.now() - startedAt }));
+                        socket.on('error', reject);
                         socket.on('close', () => resolve({ response, closedAfterMs: Date.now() - startedAt }));
                         socket.on('data', chunk => {
-                            response += chunk.toString();
-                            if (response.includes('\r\n\r\n')) resolve({ response, closedAfterMs: null });
+                            response += chunk.toString('latin1');
+                            if (response.includes('\r\n\r\n') && response.includes(expectedFrame)) {
+                                resolve({ response, closedAfterMs: null });
+                            }
                         });
                         socket.on('connect', () => socket.write(`GET ${path} HTTP/1.1\r\nHost: ${host}\r\nCookie: ${cookie}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`));
                     });
+                    if (expectedFrame) expect(result.response).toContain(expectedFrame);
+                    return result;
                 } finally { socket.destroy(); }
             };
             expect((await upgrade('/socket', url.host)).response).toContain('101 Switching Protocols');
@@ -1190,7 +1205,11 @@ describe('local service preview routes', () => {
             const unclaimed = await upgrade('/not-a-claimed-route', 'unclaimed.happier.test');
             expect(unclaimed.response).not.toContain('101 Switching Protocols');
             expect(unclaimed.closedAfterMs).not.toBeNull();
+            const slashless = await upgrade('/v1/updates?EIO=4&transport=websocket', 'app.happier.test', AbortSignal.timeout(1_000));
+            expect(slashless.response).not.toContain('101 Switching Protocols');
+            expect(slashless.closedAfterMs).not.toBeNull();
         } finally {
+            for (const socket of upgradedSockets) socket.destroy();
             await app.close();
             vi.unstubAllEnvs();
         }

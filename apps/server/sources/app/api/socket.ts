@@ -140,7 +140,7 @@ import {
 } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 
 import { resolveSocketMaxHttpBufferSizeFromEnv } from './socket/transportBudget';
-import { destroyUnclaimedHttpUpgrades } from './utils/httpUpgradeOwnership';
+import { claimHttpUpgrade, destroyUnclaimedHttpUpgrades } from './utils/httpUpgradeOwnership';
 import { registerEngineHeartbeatDiagnostics } from './socket/engineHeartbeatDiagnostics';
 import { registerClientDisconnectCleanup } from './socket/clientDisconnect';
 import { dispatchSocketPacket } from './socket/dispatchSocketPacket';
@@ -350,7 +350,13 @@ export function startSocket(app: Fastify, options: Readonly<{
         // Opt-in only; emit at warn so the flag works under the default warn log level.
         warn({ module: 'socket-heartbeat-diagnostic', ...diagnostic }, 'Engine.IO heartbeat diagnostic');
     });
-    destroyUnclaimedHttpUpgrades(app.server, SOCKET_IO_PATH);
+    // Engine.IO has matched its upgrade path before invoking this handler.
+    const handleEngineUpgrade = io.engine.handleUpgrade.bind(io.engine);
+    io.engine.handleUpgrade = (request, socket, head) => {
+        claimHttpUpgrade(request);
+        handleEngineUpgrade(request, socket, head);
+    };
+    destroyUnclaimedHttpUpgrades(app.server);
     registerSocketRoomDiscovery(io);
     app.machineDaemonPresence = io;
     const resolveCurrentSessionMachine = (input: Readonly<{ accountId: string; sessionId: string }>) => resolveCurrentSessionMachineFromServer({

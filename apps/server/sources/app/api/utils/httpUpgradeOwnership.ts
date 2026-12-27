@@ -15,11 +15,11 @@ export function claimHttpUpgrade(request: object): void {
     claimedUpgrades.add(request);
 }
 
-export function destroyUnclaimedHttpUpgrades(server: Server, socketIoPath: string): void {
+export function destroyUnclaimedHttpUpgrades(server: Server): void {
     server.on('upgrade', (request: IncomingMessage, socket: Duplex) => {
         // Every listener has run its synchronous claim by the next turn of the event loop.
         setImmediate(() => {
-            if (request.url?.startsWith(socketIoPath) || claimedUpgrades.has(request)) return;
+            if (claimedUpgrades.has(request)) return;
             socket.destroy();
         });
     });
