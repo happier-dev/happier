@@ -22490,6 +22490,7 @@ settingsSession: {
         failureActivate: "Nowa wersja nie uruchomiła się",
         failureMigration: "Migracja nie powiodła się",
         failureKeptServing: ({ sha }: { sha: string }) => `${sha} działała dalej.`,
+        failureMigrationKeepsChanges: "To, co migracja zdążyła zmienić w bazie danych, pozostaje zmienione.",
         failureObserve: "Nowa wersja nie przeszła kontroli stanu",
         failureInterrupted: "Wdrożenie zostało przerwane, zanim można było potwierdzić aktywację.",
         failureRestore: "Przywrócenie poprzedniej wersji nie powiodło się",

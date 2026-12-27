@@ -22620,6 +22620,7 @@ settingsSession: {
         failureActivate: "Новая версия не запустилась",
         failureMigration: "Миграция не удалась",
         failureKeptServing: ({ sha }: { sha: string }) => `${sha} продолжала работать.`,
+        failureMigrationKeepsChanges: "То, что миграция уже изменила в базе данных, остаётся изменённым.",
         failureObserve: "Новая версия не прошла проверку состояния",
         failureInterrupted: "Развёртывание было прервано до подтверждения активации.",
         failureRestore: "Не удалось вернуть предыдущую версию",

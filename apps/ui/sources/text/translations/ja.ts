@@ -22590,6 +22590,7 @@ settingsSession: {
         failureActivate: "新しいバージョンが起動しませんでした",
         failureMigration: "マイグレーションに失敗しました",
         failureKeptServing: ({ sha }: { sha: string }) => `${sha} は動き続けています。`,
+        failureMigrationKeepsChanges: "マイグレーションがデータベースですでに変更した内容は、そのまま残ります。",
         failureObserve: "新しいバージョンがヘルスチェックに合格しませんでした",
         failureInterrupted: "有効化を確認する前にデプロイが中断されました。",
         failureRestore: "前のバージョンへの復元に失敗しました",

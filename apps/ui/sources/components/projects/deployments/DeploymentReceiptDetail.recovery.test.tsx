@@ -408,6 +408,8 @@ describe('failed deployment migration recovery', () => {
         () => screen.findByTestId('project-deployments.receipt.outcome.failed'), value => value !== null); });
       const offered = () => screen.findAllByType(AgentActionButton);
       if (choice === 'unavailable') {
+        // Nothing put the data back: the person has to know that the migration's own changes are still there.
+        expect(screen.getTextContent()).toContain(t('projects.deployments.failureMigrationKeepsChanges'));
         // While the catalog reads, the default Investigate keeps its place, pending (R10 D7).
         expect(screen.findByTestId('investigation.agentActions.loading-action')).toBeNull();
         expect(offered().map(button => button.props.pending)).toEqual([true]);

@@ -16523,6 +16523,7 @@ settingsSession: {
             databaseBackupsElsewhere: "這個環境的備份是為其他資料設定的，無法包含這個資料庫。",
             databaseBackupsLeftBehind: "先前的備份不在此備份目標中。如果你更改過目標，改回原來的目標即可還原它們。",
             databaseHistoryEarlierSettings: "以先前的備份設定建立",
+            failureMigrationKeepsChanges: "遷移已對資料庫做出的更改會保留。",
             databaseNotInBackups: "這個資料庫不在備份中",
             databaseAddToBackups: "新增…",
             backupExcludedSchemas: ({ schemas }: { schemas: string }) => `此備份排除的供應商託管結構描述 · ${schemas}`,

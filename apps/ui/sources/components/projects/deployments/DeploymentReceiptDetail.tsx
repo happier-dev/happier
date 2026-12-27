@@ -809,6 +809,9 @@ export const DeploymentReceiptDetail = React.memo(
                   issue.path.length ? `${issue.path.join('.')} · ${issue.code}` : issue.code) ?? []),
                   // What it left behind is over once a later release serves; the facts below name that one.
                   laterReleaseServes ? null : failureConsequence(facts, deployment, platform ? platformTitle : firstMachine),
+                  // Without a recovery nothing put the data back; the version that kept serving meets it as the migration left it.
+                  !laterReleaseServes && !automaticRecovery && facts.failure?.code === 'deployment_migration_failed'
+                    ? t('projects.deployments.failureMigrationKeepsChanges') : null,
                   recoveryDataLine, recoveryCodeLine,
                   causeInLog ? null : recovery?.remedy, rollbackUnavailable,
                   missingRecoveryBackup && codeTarget ? t('projects.deployments.review.rollbackKeepsData', { machine: null }) : null]
