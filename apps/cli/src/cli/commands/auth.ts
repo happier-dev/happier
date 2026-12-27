@@ -146,7 +146,8 @@ export async function handleAuthCliCommand(context: CommandContext): Promise<voi
         category,
         // These texts are the CLI's own next step, never Home or credential data.
         ...(registrationRefusal ? { message: registrationRefusal.message }
-          : diagnostic.code === 'HOME_TOO_OLD' ? { message: diagnostic.message } : {}),
+          : diagnostic.code === 'HOME_TOO_OLD' || (phase === 'wait' && diagnostic.code === 'AUTH_REQUEST_DECLINED')
+            ? { message: diagnostic.message } : {}),
         ...(carrierFailure ? { carrierFailure } : {}),
         ...(diagnostic.status !== undefined ? { status: diagnostic.status } : {}),
         ...(diagnostic.serverCode !== undefined ? { serverCode: diagnostic.serverCode } : {}),
