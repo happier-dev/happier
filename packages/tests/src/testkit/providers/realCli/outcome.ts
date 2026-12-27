@@ -23,6 +23,11 @@ export function isMissingAccount(state: MachineAgentExecutionStateV1, issue: Par
     || issue?.failureCause?.failureReason === 'authentication_required');
 }
 
+/** Codex has several routes; only its app server is what the check stands for. */
+export function assertCheckedRoute(agentId: string, route: string | null | undefined): void {
+  if (agentId === 'codex' && route !== 'appServer') throw new Error(`Codex ran over ${route ?? 'a route that was not recorded'}, not its app server`);
+}
+
 /** Every chosen Agent must have run. `all` allows Agents this computer lacks and names them; one without any result is never green. */
 export function summarizeRealCliOutcomes(outcomes: readonly RealCliOutcome[], chosen: readonly string[],
   options: Readonly<{ all?: boolean }> = {}): Readonly<{ ok: boolean; table: string }> {

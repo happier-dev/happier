@@ -4,10 +4,11 @@ import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/contr
 import {
   listRealCliAgentIds,
   REAL_CLI_CHECK_MODELS,
+  realCliDaemonEnv,
   resolveCheckModelId,
   selectRealCliAgentIds,
 } from '../../src/testkit/providers/realCli/agents';
-import { isMissingAccount, readUnavailableStatus, summarizeRealCliOutcomes, type RealCliOutcome } from '../../src/testkit/providers/realCli/outcome';
+import { assertCheckedRoute, isMissingAccount, readUnavailableStatus, summarizeRealCliOutcomes, type RealCliOutcome } from '../../src/testkit/providers/realCli/outcome';
 
 const authIssue: SessionRuntimeIssueV1 = {
   v: 1, scope: 'primary_session', status: 'failed', code: 'provider_endpoint_auth_required', source: 'auth_error', occurredAt: 1,
@@ -27,6 +28,11 @@ describe('real CLI check selection', () => {
     expect(selectRealCliAgentIds('cursor, codex')).toEqual(['codex', 'cursor']);
     expect(() => selectRealCliAgentIds('codex,nobody')).toThrow(/nobody/);
     expect(() => selectRealCliAgentIds(',')).toThrow(/none named/);
+  });
+
+  it('starts the daemon without a Codex route from the shell', () => {
+    const inherited = { HAPPIER_CODEX_BACKEND_MODE: 'acp', CLAUDE_CONFIG_DIR: '/claude' };
+    expect({ ...inherited, ...realCliDaemonEnv(inherited) }).toMatchObject({ HAPPIER_CODEX_BACKEND_MODE: undefined, HAPPIER_CLAUDE_CONFIG_DIR: '/claude' });
   });
 
   it('uses the low-cost model unless the environment names one', async () => {
@@ -52,6 +58,13 @@ describe('real CLI check result', () => {
     expect(isMissingAccount('ready', authIssue)).toBe(false);
     expect(isMissingAccount('unknown', { ...authIssue, source: 'stream_error' })).toBe(false);
     expect(isMissingAccount('unknown', null)).toBe(false);
+  });
+
+  it('accepts Codex only through its app server', () => {
+    expect(() => assertCheckedRoute('codex', 'appServer')).not.toThrow();
+    expect(() => assertCheckedRoute('codex', 'acp')).toThrow(/acp/);
+    expect(() => assertCheckedRoute('codex', undefined)).toThrow(/not recorded/);
+    expect(() => assertCheckedRoute('cursor', undefined)).not.toThrow();
   });
 
   it('succeeds only when nothing failed and at least one Agent ran', () => {

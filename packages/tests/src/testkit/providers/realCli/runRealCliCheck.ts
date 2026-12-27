@@ -1,7 +1,5 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 
 import { getAgentCliBinaryNames, resolveVendorResumeIdFromSessionMetadata, type AgentId } from '@happier-dev/agents';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
@@ -17,8 +15,8 @@ import { startProjectDaemonFixture } from '../../daemon/projectDaemon';
 import { fetchSessionV2 } from '../../sessions';
 import { createUserScopedSocketCollector } from '../../socketClient';
 import { sleep, waitFor } from '../../timing';
-import { resolveCheckModelId, TRUST_FOLDER_ARGS } from './agents';
-import { isMissingAccount, readUnavailableStatus, type RealCliOutcome } from './outcome';
+import { realCliDaemonEnv, resolveCheckModelId, TRUST_FOLDER_ARGS } from './agents';
+import { assertCheckedRoute, isMissingAccount, readUnavailableStatus, type RealCliOutcome } from './outcome';
 
 const TURN_TIMEOUT_MS = 180_000;
 
@@ -27,10 +25,7 @@ export async function startRealCliCheck(testDir: string) {
   const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction' });
   try {
     const account = await fixture.createAccount('real-cli-check');
-    const machine = await fixture.enrollDaemon(account, { env: {
-      // The fixture gives Claude an empty config folder; this check needs the one that is signed in.
-      HAPPIER_CLAUDE_CONFIG_DIR: process.env.HAPPIER_CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'),
-    } });
+    const machine = await fixture.enrollDaemon(account, { env: realCliDaemonEnv(process.env) });
     const { machineId } = machine.target;
     type Execute = Parameters<Parameters<typeof account.withPersonActionClient>[0]>[0];
 
@@ -211,7 +206,9 @@ export async function startRealCliCheck(testDir: string) {
         const conversation = await readConversation();
         const ran = await account.readSessionMetadata(sessionId);
         // What the Session itself recorded, not what was asked for; most Agents have one route and record none.
-        about += `, ran ${readSessionModelCatalogV1(ran)?.currentModelId ?? 'a model it did not name'}, route ${readRuntimeDescriptorV1(ran.runtimeDescriptorV1)?.agent.backendMode ?? 'not recorded'}`;
+        const route = readRuntimeDescriptorV1(ran.runtimeDescriptorV1)?.agent.backendMode;
+        about += `, ran ${readSessionModelCatalogV1(ran)?.currentModelId ?? 'a model it did not name'}, route ${route ?? 'not recorded'}`;
+        assertCheckedRoute(agentId, route);
         if (!conversation) throw new Error('First turn: the Session has no vendor conversation id');
 
         const answeredTurnId = (await readSession()).latestTurnId;

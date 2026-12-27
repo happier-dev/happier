@@ -1,6 +1,19 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
 import { AGENT_IDS, getAgentCliBinaryNames, getAgentCore, type AgentId } from '@happier-dev/agents';
 
 import { resolveProviderModelOverride } from '../harness/commandArgs';
+
+/** What the check's daemon must not take from the shell or from the fixture. */
+export function realCliDaemonEnv(env: NodeJS.ProcessEnv) {
+  return {
+    // The fixture gives Claude an empty config folder; this check needs the one that is signed in.
+    HAPPIER_CLAUDE_CONFIG_DIR: env.HAPPIER_CLAUDE_CONFIG_DIR ?? env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'),
+    // The check covers the route a person gets without this setting.
+    HAPPIER_CODEX_BACKEND_MODE: undefined,
+  };
+}
 
 /**
  * The model the check uses for each Agent when the environment names none.
