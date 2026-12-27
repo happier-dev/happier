@@ -4,11 +4,11 @@ import { io as connect, type Socket } from 'socket.io-client';
 import { expect, it } from 'vitest';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 
-import { getSocketRooms } from '@/app/api/socketRooms';
+import { getAccountChangeRowsSocketRoom, getSocketRooms } from '@/app/api/socketRooms';
 import { evaluateAccountStoredContentSocketCompatibility, writeAccountStoredContentCompatibilityForSocket } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { eventRouter } from './eventRouter';
 import { buildAccountChangeWakeUpdate, buildMachineActivityEphemeral } from './eventPayloadBuilders';
-import type { LocalSocketRoomEmitter } from './socketRoomEmitter';
+import { ACCOUNT_CHANGE_ROWS_DELIVERY_EVENT, type LocalSocketRoomEmitter } from './socketRoomEmitter';
 
 it('keeps Machine and other Session wakes when current-view sockets are already covered', async () => {
     const http = createServer();
@@ -99,6 +99,78 @@ it('delivers one publication once per subscribed socket even when its rooms over
         eventRouter.clearIo();
         for (const client of clients) client.disconnect();
         await new Promise<void>(resolve => io.close(() => resolve()));
+    }
+});
+
+it('delivers each routing hint once to row-demand sockets on both Homes', async () => {
+    const accountId = 'routing-owner';
+    const nodes = [1, 2].map(() => {
+        const http = createServer();
+        const io = new Server(http, { transports: ['websocket'] });
+        io.on('connection', socket => {
+            Object.assign(socket.data, { userId: accountId, clientType: 'user-scoped', clientPurpose: 'sync',
+                accountChangeRows: { kinds: ['account'] } });
+            writeAccountStoredContentCompatibilityForSocket(socket, evaluateAccountStoredContentSocketCompatibility({
+                accountStoredContentCompatibility: { v: 1, protocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION_PROTOCOL_VERSION },
+            }));
+            void socket.join([...getSocketRooms({ userId: accountId, clientType: 'user-scoped',
+                includeAccountStoredContentV3Room: true }), getAccountChangeRowsSocketRoom(accountId)]);
+            socket.on('barrier', acknowledge => acknowledge());
+        });
+        return { http, io };
+    });
+    const [publisher, relay] = nodes;
+    const clients: Socket[] = [];
+    const deliveries: unknown[][] = nodes.map(() => []);
+    try {
+        for (const [index, { http }] of nodes.entries()) {
+            await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+            const address = http.address();
+            if (!address || typeof address === 'string') throw new Error('Missing test listener');
+            const client = connect(`http://127.0.0.1:${address.port}`, {
+                transports: ['websocket'], forceNew: true, autoConnect: false,
+            });
+            clients.push(client);
+            client.on('update', payload => deliveries[index]!.push(payload));
+            await new Promise<void>((resolve, reject) => {
+                client.once('connect', resolve); client.once('connect_error', reject); client.connect();
+            });
+        }
+        let relayed: Promise<void> | undefined;
+        eventRouter.setIo(publisher!.io, {
+            // The inter-node transport is the boundary. The receiver and both room emitters are real.
+            broadcastServerSideEvent: (event, payload) => {
+                if (event === ACCOUNT_CHANGE_ROWS_DELIVERY_EVENT) {
+                    relayed = eventRouter.receiveAccountChangeRowsDelivery(relay!.io.local, JSON.parse(JSON.stringify(payload)));
+                }
+            },
+        });
+        const hints = [
+            { discussionSettingsChangedIds: ['discussion-settings'] },
+            { discussionAppend: { discussionId: 'discussion-append', seq: 4 } },
+            { teamIds: ['team'] },
+            { deploymentSavedCheckEnvironmentIds: ['environment'] },
+            { managedMachineChanges: ['machine'] },
+        ];
+        const wakes = [];
+        for (const [index, hint] of hints.entries()) {
+            const seq = index + 1;
+            const wake = buildAccountChangeWakeUpdate(seq, `wake-${seq}`, {
+                changeKinds: ['account'], entityIds: [`account-${seq}`], ...hint,
+            });
+            wakes.push(wake);
+            eventRouter.emitUpdate({ userId: accountId, accountChangeFromCursor: seq,
+                recipientFilter: { type: 'account-stored-content-v3' },
+                payload: { ...wake, body: { ...wake.body, rows: { page: 'foreign projection' } } } });
+            expect(relayed).toBeDefined();
+            await relayed;
+        }
+        await Promise.all(clients.map(client => client.emitWithAck('barrier')));
+        expect(deliveries).toEqual([wakes, wakes]);
+    } finally {
+        eventRouter.clearIo();
+        clients.forEach(client => client.disconnect());
+        await Promise.all(nodes.map(({ io }) => io.close()));
     }
 });
 

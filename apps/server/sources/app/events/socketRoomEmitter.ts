@@ -185,10 +185,8 @@ export function parseAccountChangeRowsDelivery(value: unknown): AccountChangeRow
         fromCursor: record.fromCursor,
         toCursor: record.toCursor,
         ...(rows ? { rows } : {}),
-        // Each socket's page is projected by the receiving node, never carried on the payload.
-        payload: { id: update.id, seq: update.seq, createdAt: update.createdAt,
-            ...(update.teamSharedResourcesAffect === false ? { teamSharedResourcesAffect: false } : {}),
-            body: sanitizedBody },
+        // Preserve the wake's routing hints. The receiving node projects each socket's rows.
+        payload: { ...update, id: update.id, seq: update.seq, createdAt: update.createdAt, body: sanitizedBody },
         recipientFilter: filter as AccountChangeRowsDeliveryV1["recipientFilter"],
     };
 }
