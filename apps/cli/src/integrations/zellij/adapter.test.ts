@@ -1753,21 +1753,49 @@ describe('createZellijTerminalHostAdapter', () => {
     expect(actions.closePane).toHaveBeenLastCalledWith(expect.objectContaining({ paneId: 'terminal_42' }));
   });
 
-  it('types into and closes its own pane when a plugin pane has the same number', async () => {
-    let closed = false;
+  it('controls the recorded socket and closes its session when only a plugin pane remains', async () => {
+    const socketDir = '/tmp/recorded-zellij';
+    const defaultSocketDir = '/tmp/default-zellij';
     const plugin = { id: 42, is_plugin: true, terminal_command: null };
+    let closed = false;
+    let stopped = false;
     const actions = createActions({
-      listPanes: vi.fn(async () => closed ? [plugin] : [plugin, { id: 42, is_plugin: false, terminal_command: '/managed/node' }]),
+      listPanes: vi.fn(async ({ env }) => {
+        if (env.ZELLIJ_SOCKET_DIR !== socketDir) throw new Error('Unrelated socket');
+        return closed ? [plugin] : [plugin, { id: 42, is_plugin: false, terminal_command: '/managed/node' }];
+      }),
       closePane: vi.fn(async () => { closed = true; }),
+      killSession: vi.fn(async () => {
+        stopped = true;
+        return { exitCode: 0, stdout: '', stderr: '' };
+      }),
     });
-    const adapter = createTestZellijAdapter({ zellijBinary: '/tools/zellij', socketDir: '/tmp/zellij-sock', actions, wait: async () => {} });
+    const adapter = createTestZellijAdapter({ zellijBinary: '/tools/zellij', socketDir, actions });
     const handle = await adapter.createOrAttachHost({ sessionName: 'session-a', workingDirectory: '/workspace/project',
       spawnArgv: ['/managed/node'], spawnEnv: {}, isolatedEnv: true });
+    const control = createZellijTerminalHostAdapter({
+      zellijBinary: '/tools/zellij', socketDir: defaultSocketDir, actions, wait: async () => {},
+      inspectSocketPresence: async (target) => target.socketDir === socketDir && !stopped ? 'present' : 'absent',
+    });
+    const pane = expect.objectContaining({
+      paneId: 'terminal_42', env: { ZELLIJ_SOCKET_DIR: socketDir, ZELLIJ_SESSION_NAME: handle.sessionName },
+    });
 
-    await adapter.interruptTurn(handle);
-    expect(actions.sendEscape).toHaveBeenCalledWith(expect.objectContaining({ paneId: 'terminal_42' }));
-    await adapter.dispose(handle);
-    expect(actions.closePane).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ paneId: 'terminal_42' }));
+    await expect(control.injectUserPrompt(handle, {
+      text: 'queued prompt', multiline: false,
+      origin: { kind: 'ui_pending', nonce: 'nonce-1' },
+      scheduling: { timeoutMs: 1_000 },
+    })).resolves.toMatchObject({ status: 'injected' });
+    expect(actions.pasteText).toHaveBeenCalledWith(pane);
+    expect(actions.sendEnter).toHaveBeenCalledWith(pane);
+    await control.interruptTurn(handle);
+    expect(actions.sendEscape).toHaveBeenCalledWith(pane);
+    await control.dispose(handle);
+    expect(actions.closePane).toHaveBeenCalledExactlyOnceWith(pane);
+    expect(actions.killSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionName: handle.sessionName, env: { ZELLIJ_SOCKET_DIR: socketDir, ZELLIJ_SESSION_NAME: handle.sessionName },
+    }));
+    await expect(control.evaluateLiveness(handle)).resolves.toMatchObject({ paneDead: true });
   });
 
   it('starts a new session with the command as its only pane and removes the layout file', async () => {

@@ -31,6 +31,9 @@ describe.skipIf(process.env.HAPPIER_CLI_ZELLIJ_INTEGRATION !== '1' || process.pl
     const socketDir = join(home, 'sock');
     await prepareZellijSocketDir(socketDir);
     const adapter = createZellijTerminalHostAdapter({ zellijBinary, socketDir });
+    const defaultSocketDir = join(home, 'different-sock');
+    await prepareZellijSocketDir(defaultSocketDir);
+    const controlAdapter = createZellijTerminalHostAdapter({ zellijBinary, socketDir: defaultSocketDir });
     const handles: TerminalHostHandle[] = [];
     const serverEnv = { ZELLIJ_SOCKET_DIR: socketDir };
     // One name for both starts: the second must not bring back the first one's saved command.
@@ -38,11 +41,18 @@ describe.skipIf(process.env.HAPPIER_CLI_ZELLIJ_INTEGRATION !== '1' || process.pl
     const specs: TerminalLaunchSpec[] = [];
     try {
       const child = join(home, 'observe-env.cjs');
-      await writeFile(child, `require('node:fs').writeFileSync(process.argv[2], JSON.stringify({ suggestion: process.env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION, value: process.env.HAPPIER_TEST_LAUNCH_VALUE, pid: process.pid })); process.stdin.resume();`);
+      await writeFile(child, `
+        const { appendFileSync, writeFileSync } = require('node:fs');
+        process.stdin.setRawMode(true);
+        process.stdin.on('data', data => appendFileSync(process.argv[3], data));
+        writeFileSync(process.argv[2], JSON.stringify({ suggestion: process.env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION, value: process.env.HAPPIER_TEST_LAUNCH_VALUE, pid: process.pid }));
+      `);
       for (const value of ['first value with spaces and $literal', 'second value "quoted"']) {
         const result = join(home, `observed-${handles.length}.json`);
+        const inputFile = `${result}.input`;
+        await writeFile(inputFile, '');
         const spec = await createTerminalLaunchSpec({
-          spawnArgv: [process.execPath, child, result], workingDirectory: home, spawnEnv: {},
+          spawnArgv: [process.execPath, child, result, inputFile], workingDirectory: home, spawnEnv: {},
           envPassthroughKeys: ['CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION', 'HAPPIER_TEST_LAUNCH_VALUE'],
         });
         specs.push(spec);
@@ -65,7 +75,18 @@ describe.skipIf(process.env.HAPPIER_CLI_ZELLIJ_INTEGRATION !== '1' || process.pl
             throw error;
           }
         }).toEqual({ suggestion: 'false', value, pid: expect.any(Number) });
-        await expect(adapter.evaluateLiveness(handle)).resolves.toMatchObject({ paneAlive: true, paneDead: false });
+        await expect(controlAdapter.evaluateLiveness(handle)).resolves.toMatchObject({ paneAlive: true, paneDead: false });
+        if (handles.length === 1) {
+          await expect(controlAdapter.injectUserPrompt(handle, {
+            text: 'recorded pane prompt', multiline: false,
+            origin: { kind: 'ui_pending', nonce: 'recorded-pane' },
+            scheduling: {},
+          })).resolves.toMatchObject({ status: 'injected' });
+          await expect.poll(() => readFile(inputFile, 'utf8')).toMatch(/recorded pane prompt[\r\n]/);
+          const inputBeforeInterrupt = await readFile(inputFile, 'utf8');
+          await controlAdapter.interruptTurn(handle);
+          await expect.poll(async () => (await readFile(inputFile, 'utf8')).slice(inputBeforeInterrupt.length)).toBe('\x1b');
+        }
         const personPane = handles.length === 2;
         if (personPane) {
           // A server that is still starting accepts this and may do nothing, so ask until the pane is there.
@@ -79,7 +100,7 @@ describe.skipIf(process.env.HAPPIER_CLI_ZELLIJ_INTEGRATION !== '1' || process.pl
         // Stop ends the command, and the session with it unless a person has a pane there. A server
         // with an empty cache is busy with its plugins first and hangs up a good quarter minute later.
         const { pid } = JSON.parse(await readFile(result, 'utf8')) as { pid: number };
-        await adapter.dispose(handle);
+        await controlAdapter.dispose(handle);
         // In a session that goes on, Zellij hangs up a closed pane only after it has loaded the other
         // pane's plugins: 48 to over 69 seconds measured on a busy computer, with or without our own close.
         await expect.poll(() => isPidAlive(pid), { timeout: personPane ? 150_000 : 60_000 }).toBe(false);
