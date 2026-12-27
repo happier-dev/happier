@@ -22,6 +22,7 @@ import { createDiscussion, postDiscussionMessage } from './mutations';
 import { getDiscussion, listDiscussions, readAdmittedTaskDiscussionIdForAnchorInTx, readDiscussionMessages } from './queries';
 import { commitDiscussionRecipientKeyEnvelopes, readDiscussionRecipientCensus, setDiscussionGrant } from './accessService';
 import { createHash } from 'node:crypto';
+import { DISCUSSION_UPLOAD_CONTENT_TYPE_V1 } from '@happier-dev/transfers';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 
@@ -39,7 +40,7 @@ describe('Task Discussion first comment', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
-            tempDirPrefix: 'happier-task-discussions-', initAuth: true,
+            tempDirPrefix: 'happier-task-discussions-', initAuth: true, initEncrypt: true, initFiles: true,
             env: {
                 HAPPIER_FEATURE_SESSIONS__ENABLED: '1',
                 HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1',
@@ -85,6 +86,45 @@ describe('Task Discussion first comment', () => {
         expect(await db.discussionKeyEnvelope.count({ where: { discussionId } })).toBe(0);
         await db.taskGrant.deleteMany({ where: { taskId: task.id } });
         expect(await getDiscussion({ discussionId, actorAccountId: member.id, authentication })).toEqual({ ok: false, error: 'discussion_not_found' });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('streams the first Task file from an editor using a %s Account', async encryptionMode => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const editor = await db.account.create({ data: { encryptionMode } });
+        const taskId = crypto.randomUUID();
+        const task = await db.userKVStore.create({ data: { accountId: owner.id, key: `todo.${taskId}`,
+            value: new TextEncoder().encode(JSON.stringify({ t: 'plain', v: { id: taskId, title: 'Shared Task' } })) } });
+        const grant = await db.taskGrant.create({ data: { taskId: task.id, principalKind: 'account', accountId: editor.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+        const request = requestFor({ kind: 'task', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, owner.id) } });
+        const bytes = Buffer.from('First Task file');
+        const blobId = crypto.randomUUID();
+        const attachment = { blobId, t: 'plain' as const };
+        const frame = {
+            operation: 'create',
+            input: { ...request, firstMessage: { ...request.firstMessage, attachments: [attachment],
+                content: { t: 'plain', v: { v: 1, parts: [{ t: 'attachment', attachment: { kind: 'file', id: blobId, name: 'task.txt',
+                    file: { blobId, mime: 'text/plain', sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') } } }] } } } },
+            attachments: [{ ...attachment, storedSizeBytes: bytes.length }],
+        };
+        await withAuthenticatedTestApp(registerDiscussionRoutes, async app => {
+            const upload = () => app.inject({ method: 'POST', url: DISCUSSION_HTTP_PATHS_V1.upload, headers: {
+                'x-test-user-id': editor.id, 'content-type': DISCUSSION_UPLOAD_CONTENT_TYPE_V1,
+            }, payload: Buffer.concat([Buffer.from(JSON.stringify(frame) + '\n'), bytes]) });
+            const viewOnly = await upload();
+            expect.soft(viewOnly.statusCode, viewOnly.body).toBe(400);
+            expect.soft(viewOnly.json()).toEqual({ error: 'discussion_publication_read_only' });
+            await db.taskGrant.update({ where: { id: grant.id }, data: { accessLevel: 'edit' } });
+            const created = await upload();
+            expect(created.statusCode, created.body).toBe(200);
+            const { discussion, firstMessage } = created.json();
+            expect(discussion).toMatchObject({ ownerAccountId: owner.id, encryptionMode: 'plain' });
+            expect(firstMessage).toMatchObject({ authorAccountId: editor.id });
+            const file = await app.inject({ method: 'GET', headers: { 'x-test-user-id': owner.id },
+                url: `/v1/discussions/${discussion.id}/messages/${firstMessage.id}/attachments/${blobId}` });
+            expect(file.statusCode, file.body).toBe(200);
+            expect(file.json()).toEqual({ blobId, content: { t: 'plain', v: bytes.toString('base64') } });
+        });
     });
 
     it('requires restricted Team authentication to read or post to a Task Discussion', async () => {

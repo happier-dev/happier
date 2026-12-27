@@ -12,10 +12,11 @@ import { TransferSessionStore, createTransferSessionLifecycle, readFiniteTransfe
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { assertPrivateStorageAvailable, PrivateStorageUnavailableError } from '@/storage/blob/files';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
+import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { resolveDiscussionCreationModeV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import { readDiscussionCreationItemInTx } from '@/app/discussions/docPassages';
 import { resolveDiscussionContextInTx } from '@/app/discussions/access';
-import { createDiscussion, postDiscussionMessage, createDiscussionInTx, postPreparedDiscussionMessageInTx,
+import { admitTaskDiscussionCreationInTx, createDiscussion, postDiscussionMessage, createDiscussionInTx, postPreparedDiscussionMessageInTx,
     prepareDiscussionCreationMutationAccounts, prepareDiscussionPostMutationAccounts } from '@/app/discussions/mutations';
 import { reconcileDiscussionCreationIdentityRace } from '@/app/discussions/createIdentityReconciliation';
 import { hasCurrentSessionActionRpcSourceBinding } from '@/app/api/socket/sessionScopedBinding';
@@ -103,15 +104,25 @@ async function admitUpload(accountId: string, authentication: SessionAccessAuthe
         if (metadata.operation === 'create') {
             const account = await tx.account.findUnique({ where: { id: accountId }, select: { encryptionMode: true, status: true } });
             if (!account || account.status !== 'active') throw new DiscussionUploadRefusal('discussion_post_denied');
-            const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(account);
-            if (mode.status !== 'ready') throw new DiscussionUploadRefusal('discussion_content_unavailable');
-            const item = await readDiscussionCreationItemInTx(tx, { actorAccountId: accountId, authentication, request: metadata.input });
-            if (!item.ok) throw new DiscussionUploadRefusal(item.error);
-            const storageMode = resolveDiscussionCreationModeV1(mode.mode, item.value.encryptionMode);
+            const { anchor } = metadata.input;
+            let ownerAccountId = accountId;
+            let storageMode: 'plain' | 'e2ee';
+            if (anchor?.kind === 'task' && isInternalTaskReferenceV1(anchor.entry)) {
+                const task = await admitTaskDiscussionCreationInTx(tx, { actorAccountId: accountId, authentication, ref: anchor.entry });
+                if (!task.ok) throw new DiscussionUploadRefusal(task.error);
+                ownerAccountId = task.value.address.ownerAccountId;
+                storageMode = task.value.access.encryptionMode;
+            } else {
+                const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(account);
+                if (mode.status !== 'ready') throw new DiscussionUploadRefusal('discussion_content_unavailable');
+                const item = await readDiscussionCreationItemInTx(tx, { actorAccountId: accountId, authentication, request: metadata.input });
+                if (!item.ok) throw new DiscussionUploadRefusal(item.error);
+                storageMode = resolveDiscussionCreationModeV1(mode.mode, item.value.encryptionMode);
+            }
             const envelope = storageMode === 'plain' ? 'plain' : 'encrypted';
             if (envelope !== metadata.input.titleContent.t || envelope !== metadata.input.firstMessage.content.t)
                 throw new DiscussionUploadRefusal('discussion_encryption_mode_mismatch');
-            return accountId;
+            return ownerAccountId;
         }
         const context = await resolveDiscussionContextInTx(tx, { discussionId: metadata.input.discussionId, accountId, authentication });
         if (!context) throw new DiscussionUploadRefusal('discussion_post_denied');

@@ -47,7 +47,7 @@ import { admitDiscussionAttachmentsInTx, bindDiscussionAttachmentsInTx, type Pre
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import * as privacyKit from 'privacy-kit';
-import { resolveTaskAnchorInTx, resolveTaskGrantAccessForAccountsInTx, type TaskAnchorContext } from '@/app/todos/taskGrantStorageAdapter';
+import { resolveTaskAnchorInTx, resolveTaskGrantAccessForAccountsInTx, type TaskAnchorAdmission, type TaskAnchorContext } from '@/app/todos/taskGrantStorageAdapter';
 import { promoteTaskResourceInTx } from '@/app/todos/taskAccessService';
 import { lockTaskMutationInTx } from '@/app/todos/taskResourceService';
 import { deriveDiscussionIdV1, personalExternalTaskDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
@@ -265,6 +265,19 @@ type DiscussionCreationInput = Actor & Readonly<{
     preparedAttachments?: readonly PreparedDiscussionAttachmentWrite[];
 }>;
 
+/** The first message uses the Task's edit admission, custody and storage mode. */
+export async function admitTaskDiscussionCreationInTx(
+    tx: Tx,
+    input: Parameters<typeof resolveTaskAnchorInTx>[1],
+    prepared?: TaskAnchorAdmission,
+): Promise<DiscussionResult<TaskAnchorContext>> {
+    const task = prepared ?? await resolveTaskAnchorInTx(tx, input);
+    if (!task.ok) return discussionFailure(task.error === 'team_authentication_required' ? task.error
+        : task.error === 'task_content_unavailable' ? 'discussion_content_unavailable' : 'discussion_not_found');
+    if (task.value.access.level === 'view') return discussionFailure('discussion_publication_read_only');
+    return task;
+}
+
 /** One census serves creation's prepared entry and in-transaction recheck. */
 async function readDiscussionCreationAdmissionInTx(tx: Tx, input: DiscussionCreationInput) {
     const request = input.request;
@@ -414,21 +427,18 @@ export async function createDiscussionInTx(
         if (discussionArtifactSource(request.firstMessage.replyTarget)) return discussionFailure('discussion_invalid_reply_target');
         if (isInternalTaskReferenceV1(anchor.entry)) {
             if (request.participants?.some(participant => participant.kind === 'account')) return discussionFailure('discussion_task_share_required');
-            const taskInput = { actorAccountId: input.actorAccountId, authentication: creatorAuthentication, ref: anchor.entry };
-            const admitted = creationAdmission.task ?? await resolveTaskAnchorInTx(tx, { ...taskInput, includeAudience: true, includeKey: true });
-            if (!admitted.ok) return discussionFailure(admitted.error === 'team_authentication_required' ? admitted.error
-                : admitted.error === 'task_content_unavailable' ? 'discussion_content_unavailable' : 'discussion_not_found');
-            if (admitted.value.access.level === 'view') return discussionFailure('discussion_publication_read_only');
+            const taskInput = { actorAccountId: input.actorAccountId, authentication: creatorAuthentication, ref: anchor.entry,
+                includeAudience: true, includeKey: true };
+            const admitted = await admitTaskDiscussionCreationInTx(tx, taskInput, creationAdmission.task);
+            if (!admitted.ok) return admitted;
             if (!await lockTaskMutationInTx(tx, { ...admitted.value.address, actorAccountId: input.actorAccountId })) return discussionFailure('discussion_not_found');
             const reuseAdmittedTask = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite'
                 && input.authentication.sessionRuntimePrincipal === undefined
                 && admitted.value.key !== undefined;
             const current = reuseAdmittedTask
                 ? admitted
-                : await resolveTaskAnchorInTx(tx, { ...taskInput, includeAudience: true, includeKey: true });
-            if (!current.ok) return discussionFailure(current.error === 'team_authentication_required' ? current.error
-                : current.error === 'task_content_unavailable' ? 'discussion_content_unavailable' : 'discussion_not_found');
-            if (current.value.access.level === 'view') return discussionFailure('discussion_publication_read_only');
+                : await admitTaskDiscussionCreationInTx(tx, taskInput);
+            if (!current.ok) return current;
             task = current.value;
             ownerAccountId = task.address.ownerAccountId;
             anchorId = taskDiscussionId(task.row.id);
