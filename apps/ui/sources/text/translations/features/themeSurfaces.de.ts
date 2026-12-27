@@ -37,6 +37,7 @@ export const themeSurfaces = {
     unknown: "unbekannter Bereich",
   },
   customThemeCss: {
+    reloadWithoutCss: "Ohne eigenes CSS neu laden",
     title: "Eigenes CSS",
     description: "Deine eigenen Stile, über dem jeweils aktiven Theme. Sie folgen deinem Konto auf jedes Gerät.",
     applyTitle: "Über dem Theme anwenden",

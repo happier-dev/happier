@@ -16,6 +16,7 @@ pub const STOP_SERVICES_AND_QUIT_MENU_ID: &str = "stop-services-and-quit";
 pub const OPEN_UPDATES_MENU_ID: &str = "open-updates";
 /// Reveals the main window at Settings.
 pub const OPEN_SETTINGS_MENU_ID: &str = "open-settings";
+pub const RELOAD_WITHOUT_CUSTOM_CSS_MENU_ID: &str = "reload-without-custom-css";
 /// The tray's "Start at login" check item — the one login-start setting (R16 b).
 pub const TOGGLE_START_AT_LOGIN_MENU_ID: &str = "toggle-start-at-login";
 pub const CAPTURE_SCREEN_MENU_ID: &str = "capture-screen";
@@ -68,6 +69,7 @@ pub enum DesktopMenuAction {
     NewWindow,
     OpenUpdates,
     OpenSettings,
+    ReloadWithoutCustomCss,
     QuitApp,
     StopServicesAndQuit,
     ToggleStartAtLogin,
@@ -90,6 +92,7 @@ pub fn resolve_desktop_menu_action(menu_item_id: &str) -> Option<DesktopMenuActi
         NEW_WINDOW_MENU_ID => Some(DesktopMenuAction::NewWindow),
         OPEN_UPDATES_MENU_ID => Some(DesktopMenuAction::OpenUpdates),
         OPEN_SETTINGS_MENU_ID => Some(DesktopMenuAction::OpenSettings),
+        RELOAD_WITHOUT_CUSTOM_CSS_MENU_ID => Some(DesktopMenuAction::ReloadWithoutCustomCss),
         QUIT_APP_MENU_ID => Some(DesktopMenuAction::QuitApp),
         STOP_SERVICES_AND_QUIT_MENU_ID => Some(DesktopMenuAction::StopServicesAndQuit),
         TOGGLE_START_AT_LOGIN_MENU_ID => Some(DesktopMenuAction::ToggleStartAtLogin),
@@ -143,6 +146,14 @@ mod tests {
     #[test]
     fn new_window_is_an_owned_menu_intent() {
         assert_eq!(resolve_desktop_menu_action("new-window"), Some(DesktopMenuAction::NewWindow));
+    }
+
+    #[test]
+    fn css_recovery_menu_id_is_routed() {
+        assert_eq!(
+            resolve_desktop_menu_action(RELOAD_WITHOUT_CUSTOM_CSS_MENU_ID),
+            Some(DesktopMenuAction::ReloadWithoutCustomCss)
+        );
     }
 
     #[test]

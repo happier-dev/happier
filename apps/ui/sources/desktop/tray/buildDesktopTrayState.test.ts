@@ -115,6 +115,24 @@ describe('buildDesktopTrayState', () => {
             detail: 'status.online · 2/2',
         });
     });
+    it('forwards the localized CSS recovery label even when the tray needs attention', () => {
+        const health = {
+            kind: 'healthy',
+            machineCount: 1,
+            onlineCount: 1,
+            statusLabelKey: 'status.connected',
+            machineLabelKey: 'status.online',
+        } as const;
+        const params = { health, t: translate };
+        const reloadWithoutCssLabel = 'Recharger sans CSS personnalisé';
+        expect(buildDesktopTrayState({
+            ...params,
+            relayDriftBannerTitle: 'Home needs attention',
+            reloadWithoutCssLabel,
+        })).toMatchObject({ status: 'attention_required', reloadWithoutCssLabel });
+        expect(buildDesktopTrayState(params)).not.toHaveProperty('reloadWithoutCssLabel');
+    });
+
     it('carries the Updates item label and its enabled bit, and omits both when there is nothing to update', () => {
         const health = {
             kind: 'healthy',

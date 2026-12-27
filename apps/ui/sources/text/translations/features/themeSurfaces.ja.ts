@@ -37,6 +37,7 @@ export const themeSurfaces = {
     unknown: "不明な領域",
   },
   customThemeCss: {
+    reloadWithoutCss: "カスタム CSS なしで再読み込み",
     title: "カスタム CSS",
     description: "使用中のテーマの上に重ねる自分だけのスタイル。アカウントと一緒にすべてのデバイスに届きます。",
     applyTitle: "テーマの上に適用",

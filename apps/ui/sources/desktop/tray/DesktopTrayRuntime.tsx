@@ -29,6 +29,7 @@ import { useStorage } from '@/sync/domains/state/storageStore';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import { useSharedUpdatesSummary } from '@/updates/useUpdatesSummary';
 import { t } from '@/text';
+import { hasAppliedThemeStylesheet, subscribeThemeStylesheet } from '@/theme/css/themeStylesheet';
 import { isDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -82,6 +83,8 @@ function TauriDesktopTrayRuntime(): React.ReactElement | null {
     const updatesItem = describeUpdatesTrayItem(useSharedUpdatesSummary());
     const updatesLabel = updatesItem?.label ?? null;
     const updatesEnabled = updatesItem?.enabled ?? true;
+    const cssApplied = React.useSyncExternalStore(subscribeThemeStylesheet, hasAppliedThemeStylesheet, hasAppliedThemeStylesheet);
+    const reloadWithoutCssLabel = cssApplied ? t('customThemeCss.reloadWithoutCss') : undefined;
     const router = useRouter();
     const activeServer = useActiveServerSnapshot();
     const { accountId } = useAppAccountIdentity();
@@ -159,6 +162,7 @@ function TauriDesktopTrayRuntime(): React.ReactElement | null {
                 },
                 relayDriftBannerTitle: relayDriftBanner?.title ?? null,
                 updates: updatesLabel ? { label: updatesLabel, enabled: updatesEnabled } : null,
+                reloadWithoutCssLabel,
                 t,
             }),
             ...buildDesktopTrayMenuState({
@@ -194,6 +198,7 @@ function TauriDesktopTrayRuntime(): React.ReactElement | null {
         connectionHealth.onlineCount,
         connectionHealth.statusLabelKey,
         relayDriftBanner?.title,
+        reloadWithoutCssLabel,
         status,
         taskParams,
         updatesEnabled,

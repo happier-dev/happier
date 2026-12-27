@@ -593,6 +593,9 @@ pub struct DesktopTrayStatePayload {
     /// `false` while the item only reports ("Updating…"). Absent = enabled.
     #[serde(default)]
     pub updates_enabled: Option<bool>,
+    /// Present while the webview has an applied stylesheet. This label is kept in memory.
+    #[serde(default)]
+    pub reload_without_css_label: Option<String>,
     #[serde(default)]
     pub services: Option<DesktopTrayServices>,
     /// Full-inventory running count; relay rows can hide another managed service.
@@ -636,6 +639,10 @@ fn apply_web_state_to_inner(
             label: label.to_string(),
             enabled: payload.updates_enabled.unwrap_or(true),
         });
+    let reload_without_css_label = payload
+        .reload_without_css_label
+        .map(|label| label.trim().to_owned())
+        .filter(|label| !label.is_empty());
     let mut services = match payload.services {
         Some(DesktopTrayServices::Listed { rows, complete }) => {
             Some(ServiceList::Listed { rows, complete })
@@ -698,6 +705,10 @@ fn apply_web_state_to_inner(
     }
     if inner.model.updates != updates {
         inner.model.updates = updates;
+        model_changed = true;
+    }
+    if inner.model.reload_without_css_label != reload_without_css_label {
+        inner.model.reload_without_css_label = reload_without_css_label;
         model_changed = true;
     }
     if let Some(ref mut incoming_services) = services {
@@ -1029,6 +1040,45 @@ mod tests {
     }
 
     #[test]
+    fn css_recovery_label_is_ephemeral_and_appears_after_settings_on_every_platform() {
+        use crate::menu::ids::{OPEN_SETTINGS_MENU_ID, RELOAD_WITHOUT_CUSTOM_CSS_MENU_ID};
+
+        for platform in [MenuPlatform::MacOs, MenuPlatform::Windows, MenuPlatform::Linux] {
+            let state = test_tray_state(None);
+            let mut inner = state.0.lock().unwrap();
+            inner.model.platform = platform;
+            let payload = |label: Option<&str>| serde_json::from_value(serde_json::json!({
+                "label": "Connected",
+                "detail": "Online",
+                "reloadWithoutCssLabel": label,
+            })).unwrap();
+            let recovery_item = |entry: &MenuEntry| matches!(entry, MenuEntry::Item {
+                id: Some(id), ..
+            } if id == RELOAD_WITHOUT_CUSTOM_CSS_MENU_ID);
+            assert!(!build_menu_entries(&inner.model).iter().any(recovery_item));
+            let (persisted, changed, _) =
+                apply_web_state_to_inner(&mut inner, payload(Some("Recharger sans CSS personnalisé")));
+            assert!(changed);
+            assert!(!persisted);
+
+            let entries = build_menu_entries(&inner.model);
+            let settings = entries.iter().position(|entry| matches!(entry, MenuEntry::Item {
+                id: Some(id), ..
+            } if id == OPEN_SETTINGS_MENU_ID)).unwrap();
+            assert!(matches!(&entries[settings + 1], MenuEntry::Item {
+                text, enabled: true, ..
+            } if recovery_item(&entries[settings + 1]) && text == "Recharger sans CSS personnalisé"));
+
+            let (persisted, changed, _) =
+                apply_web_state_to_inner(&mut inner, payload(Some("Recharger sans CSS personnalisé")));
+            assert!(!changed && !persisted);
+
+            apply_web_state_to_inner(&mut inner, payload(None));
+            assert!(!build_menu_entries(&inner.model).iter().any(recovery_item));
+        }
+    }
+
+    #[test]
     fn coalesces_burst_menu_rebuild_requests_into_one_pending_schedule() {
         let state = test_tray_state(None);
         let mut scheduled = 0usize;
@@ -1169,6 +1219,7 @@ mod tests {
             labels: None,
             updates_label: Some("Updates available (1)".into()),
             updates_enabled: Some(true),
+            reload_without_css_label: None,
             services: Some(DesktopTrayServices::Listed {
                 rows: vec![ServiceRow {
                     relay_url: "https://relay.example.test".into(),

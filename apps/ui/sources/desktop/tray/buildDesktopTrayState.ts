@@ -22,19 +22,12 @@ export type DesktopTrayState = Readonly<{
     updatesLabel?: string;
     /** Absent means enabled; `false` while an update is already running. */
     updatesEnabled?: boolean;
+    /** Already localized. Absent when neither CSS layer is applied. */
+    reloadWithoutCssLabel?: string;
 }>;
 
 /** The Updates item the tray should show, already localized by the Updates summary owner. */
 export type DesktopTrayUpdatesItem = Readonly<{ label: string; enabled: boolean }>;
-
-function withUpdatesItem(
-    state: DesktopTrayState,
-    updates: DesktopTrayUpdatesItem | null | undefined,
-): DesktopTrayState {
-    const label = updates?.label.trim() ?? '';
-    if (!updates || !label) return state;
-    return { ...state, updatesLabel: label, updatesEnabled: updates.enabled };
-}
 
 export function buildDesktopTrayState(params: Readonly<{
     health: Readonly<{
@@ -46,17 +39,25 @@ export function buildDesktopTrayState(params: Readonly<{
     }>;
     relayDriftBannerTitle?: string | null;
     updates?: DesktopTrayUpdatesItem | null;
+    reloadWithoutCssLabel?: string;
     t: (key: ConnectionHealthStatusLabelKey | ConnectionHealthMachineLabelKey) => string;
 }>): DesktopTrayState {
+    const updatesLabel = params.updates?.label.trim();
+    const reloadWithoutCssLabel = params.reloadWithoutCssLabel?.trim();
+    const optionalItems = {
+        ...(params.updates && updatesLabel ? { updatesLabel, updatesEnabled: params.updates.enabled } : {}),
+        ...(reloadWithoutCssLabel ? { reloadWithoutCssLabel } : {}),
+    };
     const driftTitle = typeof params.relayDriftBannerTitle === 'string'
         ? params.relayDriftBannerTitle.trim()
         : '';
     if (params.health.kind === 'healthy' && driftTitle) {
-        return withUpdatesItem({
+        return {
             status: 'attention_required',
             label: params.t('status.actionRequired'),
             detail: driftTitle,
-        }, params.updates);
+            ...optionalItems,
+        };
     }
 
     const label = params.t(params.health.statusLabelKey);
@@ -68,9 +69,10 @@ export function buildDesktopTrayState(params: Readonly<{
             ? 'connecting'
         : params.health.kind;
 
-    return withUpdatesItem({
+    return {
         status,
         label,
         detail: showCounts ? `${machineLabel} · ${params.health.onlineCount}/${params.health.machineCount}` : machineLabel,
-    }, params.updates);
+        ...optionalItems,
+    };
 }

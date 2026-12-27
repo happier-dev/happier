@@ -12,5 +12,6 @@ export function applyThemeStylesheet(_prepared: ThemeStylesheetInput | null, _mo
     return { available: false, stripped: [], error: 'Native uses compiled surface styles' };
 }
 
+export const hasAppliedThemeStylesheet = (): boolean => false;
 export const getThemeStylesheetCss = (): null => null;
 export const subscribeThemeStylesheet = (_listener: () => void): (() => void) => () => {};

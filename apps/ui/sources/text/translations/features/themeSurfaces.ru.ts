@@ -37,6 +37,7 @@ export const themeSurfaces = {
     unknown: "неизвестная область",
   },
   customThemeCss: {
+    reloadWithoutCss: "Перезагрузить без пользовательского CSS",
     title: "Свой CSS",
     description: "Ваши собственные стили поверх активной темы. Они следуют за аккаунтом на все устройства.",
     applyTitle: "Применять поверх темы",

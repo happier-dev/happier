@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::menu::ids::{
     resolve_desktop_menu_action, service_menu_id, DesktopMenuAction, ServiceMenuAction,
     OPEN_SETTINGS_MENU_ID, OPEN_UPDATES_MENU_ID, QUIT_APP_MENU_ID, SHOW_MAIN_WINDOW_MENU_ID,
-    STOP_SERVICES_AND_QUIT_MENU_ID, TOGGLE_START_AT_LOGIN_MENU_ID,
+    RELOAD_WITHOUT_CUSTOM_CSS_MENU_ID, STOP_SERVICES_AND_QUIT_MENU_ID, TOGGLE_START_AT_LOGIN_MENU_ID,
 };
 
 /// The tray's platform theme; macOS instead uses AppKit's template tint.
@@ -504,6 +504,7 @@ pub struct TrayMenuModel {
     /// Full-inventory count, independent of which service represents each displayed relay.
     pub running_managed_service_count: Option<u64>,
     pub updates: Option<UpdatesItem>,
+    pub reload_without_css_label: Option<String>,
     /// The login-start setting; `None` while unknown (nothing to flip).
     pub start_at_login: Option<bool>,
     /// A tray action is running; the service actions wait for it.
@@ -533,6 +534,7 @@ impl TrayMenuModel {
             services: ServiceList::Unread,
             running_managed_service_count: None,
             updates: None,
+            reload_without_css_label: None,
             start_at_login: None,
             busy: false,
             notice: None,
@@ -798,6 +800,7 @@ fn service_submenu(model: &TrayMenuModel, row: &ServiceRow) -> MenuEntry {
 /// Open Happier                  ⌘O
 /// Updates available (2)…
 /// Settings…                     ⌘,
+/// Reload without custom CSS              (when a stylesheet is applied)
 /// ───
 /// ✓ Start at login
 /// ───
@@ -908,6 +911,9 @@ fn build_menu_entries_at(model: &TrayMenuModel, now_ms: u64) -> Vec<MenuEntry> {
         true,
         accelerator(model.platform, "CmdOrCtrl+,"),
     ));
+    if let Some(label) = &model.reload_without_css_label {
+        entries.push(action(RELOAD_WITHOUT_CUSTOM_CSS_MENU_ID, label, true, None));
+    }
     entries.push(MenuEntry::Separator);
 
     entries.push(MenuEntry::Check {

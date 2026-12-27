@@ -8,6 +8,9 @@ import { UPDATES_ROUTE } from '@/components/updates/updatesRoute';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 
+// The Tauri renderer uses the web stylesheet adapter; the source test resolver defaults to native.
+vi.mock('@/theme/css/themeStylesheet', () => import('@/theme/css/themeStylesheet.web'));
+
 installDisconnectedServerSocketBoundary();
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -244,6 +247,40 @@ describe('DesktopTrayRuntime — this computer\'s services (R16 c)', () => {
         } finally {
             await act(async () => screen.tree.unmount());
             storage.setState(previous, true);
+        }
+    });
+
+    it('offers CSS recovery while personal CSS is applied and pushes only when availability changes', async () => {
+        const { JSDOM } = await import('jsdom');
+        const { applyThemeStylesheet } = await import('@/theme/css/themeStylesheet.web');
+        const { resolveThemeCssLaunch } = await import('@/theme/css/themeCssLaunch');
+        const screen = await mountTray();
+        const layers = { source: '', personal: 'body { display: none; }' };
+        const { window } = new JSDOM();
+        vi.stubGlobal('document', window.document);
+        try {
+            expect(host.trayStates.at(-1)).not.toHaveProperty('reloadWithoutCssLabel');
+            const before = host.trayStates.length;
+            await act(async () => { applyThemeStylesheet(layers, 'light'); });
+            expect(host.trayStates.at(-1)?.reloadWithoutCssLabel).toBe('customThemeCss.reloadWithoutCss');
+            expect(host.trayStates).toHaveLength(before + 1);
+
+            await act(async () => {
+                applyThemeStylesheet({ ...layers, personal: 'body { visibility: hidden; }' }, 'light');
+            });
+            expect(host.trayStates).toHaveLength(before + 1);
+
+            await act(async () => {
+                const recovery = resolveThemeCssLaunch('?noCustomCss=1');
+                applyThemeStylesheet(recovery.select(() => layers), 'light');
+            });
+            expect(host.trayStates.at(-1)).not.toHaveProperty('reloadWithoutCssLabel');
+            expect(host.trayStates).toHaveLength(before + 2);
+        } finally {
+            await act(async () => screen.tree.unmount());
+            applyThemeStylesheet(null, 'light');
+            vi.unstubAllGlobals();
+            window.close();
         }
     });
 

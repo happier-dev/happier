@@ -74,6 +74,14 @@ pub fn handle_menu_event(app: &AppHandle, event: MenuEvent) {
             app,
             crate::menu_bar::MainWindowDestination::Settings,
         ),
+        DesktopMenuAction::ReloadWithoutCustomCss => {
+            if let Some(window) = app.get_webview_window(crate::desktop_window::MAIN_WINDOW_LABEL) {
+                if let Err(error) = window.url().and_then(|url| window.navigate(css_recovery_url(url))) {
+                    log::warn!("failed to reload without custom CSS: {error}");
+                }
+            }
+            crate::window_chrome::request_show_main_window(app, crate::window_chrome::MainWindowRevealRequest::User);
+        }
         // Held once by `crate::desktop_lifecycle` so the webview can honour the background-service
         // preference before the app goes.
         DesktopMenuAction::QuitApp => crate::menu_bar::quit(app),
@@ -85,6 +93,44 @@ pub fn handle_menu_event(app: &AppHandle, event: MenuEvent) {
             crate::tray::recording_control(app, action),
         DesktopMenuAction::Service { action, relay_url } => {
             crate::menu_bar::run_service_action(app, action, relay_url)
+        }
+    }
+}
+
+#[cfg(desktop)]
+fn css_recovery_url(mut url: url::Url) -> url::Url {
+    // Match DISABLE_THEME_CSS_QUERY in packages/protocol/src/themeCssLaunch.ts.
+    const DISABLE_THEME_CSS_QUERY: &str = "noCustomCss";
+    let other_pairs: Vec<_> = url
+        .query_pairs()
+        .into_owned()
+        .filter(|(key, _)| key != DISABLE_THEME_CSS_QUERY)
+        .collect();
+    url.query_pairs_mut()
+        .clear()
+        .extend_pairs(other_pairs)
+        .append_pair(DISABLE_THEME_CSS_QUERY, "1");
+    url
+}
+
+#[cfg(all(test, desktop))]
+mod tests {
+    use super::css_recovery_url;
+    use url::Url;
+
+    #[test]
+    fn css_recovery_url_replaces_existing_flags_and_keeps_navigation_context() {
+        for input in [
+            "https://tauri.localhost/s/session?home=office&tag=a&tag=b#latest",
+            "https://tauri.localhost/s/session?home=office&noCustomCss=0&tag=a&noCustomCss=1&tag=b#latest",
+        ] {
+            let url = Url::parse(input).unwrap();
+            let recovered = css_recovery_url(url);
+            assert_eq!(
+                recovered.as_str(),
+                "https://tauri.localhost/s/session?home=office&tag=a&tag=b&noCustomCss=1#latest",
+            );
+            assert_eq!(css_recovery_url(recovered.clone()), recovered);
         }
     }
 }
@@ -162,7 +208,11 @@ pub fn build_app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> 
         app,
         "View",
         true,
-        &[&PredefinedMenuItem::fullscreen(app, None)?],
+        &[
+            &PredefinedMenuItem::fullscreen(app, None)?,
+            &MenuItemBuilder::with_id(ids::RELOAD_WITHOUT_CUSTOM_CSS_MENU_ID, "Reload without custom CSS")
+                .build(app)?,
+        ],
     )?;
 
     let window_menu = Submenu::with_id_and_items(

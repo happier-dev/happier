@@ -37,6 +37,7 @@ export const themeSurfaces = {
     unknown: "未知區域",
   },
   customThemeCss: {
+    reloadWithoutCss: "重新載入，不使用自訂 CSS",
     title: "自訂 CSS",
     description: "疊加在目前主題之上的個人樣式。它們隨你的帳號同步到每台裝置。",
     applyTitle: "疊加在主題之上",

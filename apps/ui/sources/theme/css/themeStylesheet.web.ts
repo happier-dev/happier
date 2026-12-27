@@ -16,15 +16,19 @@ let previousSheet: CSSStyleSheet | null = null;
 let activeCss: string | null = null;
 const subscribers = new Set<() => void>();
 
+/** Whether either layer is attached. The CSS snapshot below contains only shareable theme CSS. */
+export const hasAppliedThemeStylesheet = (): boolean => activeCss !== null || personalStyle !== null;
 export const getThemeStylesheetCss = (): string | null => activeCss;
 export function subscribeThemeStylesheet(listener: () => void): () => void {
     subscribers.add(listener);
     return () => { subscribers.delete(listener); };
 }
-function publishCss(css: string | null): void {
-    if (css === activeCss) return;
+function publishCss(css: string | null, wasApplied: boolean): void {
+    const cssChanged = css !== activeCss;
     activeCss = css;
-    for (const listener of subscribers) listener();
+    if (cssChanged || wasApplied !== hasAppliedThemeStylesheet()) {
+        for (const listener of subscribers) listener();
+    }
 }
 
 function sanitizeThemeSheet(sheet: CSSStyleSheet, stripped: Stripping[]): void {
@@ -133,6 +137,7 @@ function showAuthoredBackgrounds(container: Readonly<{ cssRules: CSSRuleList }> 
 export function applyThemeStylesheet(prepared: ThemeStylesheetInput | null, _mode: 'light' | 'dark'): ThemeStylesheetResult {
     // Unistyles owns the root mode class, including when no custom stylesheet is selected.
     if (typeof document === 'undefined') return { available: false, stripped: [], error: 'CSS is unavailable in this runtime' };
+    const wasApplied = hasAppliedThemeStylesheet();
     if (prepared === null) {
         if (installed) document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => sheet !== installed);
         fallback?.remove();
@@ -144,7 +149,7 @@ export function applyThemeStylesheet(prepared: ThemeStylesheetInput | null, _mod
         previousSource = null;
         previousResult = null;
         previousSheet = null;
-        publishCss(null);
+        publishCss(null, wasApplied);
         return { available: true, stripped: [] };
     }
     const personal = prepared.personal ?? '';
@@ -215,6 +220,6 @@ export function applyThemeStylesheet(prepared: ThemeStylesheetInput | null, _mod
         // A transient editing failure keeps the previous sheet and its appearance.
         return { available: false, stripped: [], error: error instanceof Error ? error.message : 'CSS could not be applied' };
     }
-    publishCss(sanitizedText || null);
+    publishCss(sanitizedText || null, wasApplied);
     return result;
 }

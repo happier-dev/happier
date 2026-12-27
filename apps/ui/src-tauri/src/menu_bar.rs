@@ -149,8 +149,11 @@ fn activate(app: &AppHandle) {
     if let Err(error) = app.set_activation_policy(tauri::ActivationPolicy::Accessory) {
         log::warn!("failed to hide the Dock icon for menu-bar mode: {error}");
     }
-    // The web UI's connection line describes an app that is no longer open.
-    crate::tray::update_model(app, |model| model.status_line = None);
+    // These describe the web UI that is no longer open.
+    crate::tray::update_model(app, |model| {
+        model.status_line = None;
+        model.reload_without_css_label = None;
+    });
     start_timer_if_needed(app);
     read_status(app, StatusReadTrigger::EnteredMenuBar);
 }
