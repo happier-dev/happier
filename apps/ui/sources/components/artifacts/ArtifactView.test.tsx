@@ -67,6 +67,7 @@ import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionAc
 import { SESSION_RPC_METHODS, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import { reviewViewRoute } from './artifactViewRoute';
+import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { openReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
@@ -1382,6 +1383,60 @@ describe('Artifact composed view reads', () => {
             expect(served.requests.filter(request => request.path === '/v1/artifacts')).toHaveLength(0);
         } finally {
             pending.resolve(Response.json(head));
+            await screen.unmount();
+        }
+    });
+
+    it.each([
+        { order: 'the Doc is shared with a Team the reader is in', entityIds: ['document'], changeKinds: ['artifact'] },
+        { order: 'the reader joins the Team or Group it is shared with', entityIds: [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1], changeKinds: ['account'] },
+    ] as const)('opens a Doc that was not found once $order, without a reload', async ({ entityIds, changeKinds }) => {
+        let shared = false;
+        const { served, head, row } = await setup('document', undefined, false, request => request.path !== '/v1/artifacts/document' ? undefined
+            : shared ? Response.json({ ...head, ownerAccountId: 'colleague', access: 'view' }) : Response.json({ error: 'not_found' }, { status: 404 }), true);
+        const reads = () => served.requests.filter(request => request.path === '/v1/artifacts/document').length;
+        const wake = (ids: readonly string[], kinds: readonly ('artifact' | 'account')[]) => act(async () => {
+            publishHomeAccountChange(getActiveServerSnapshot().serverId, ids, { changeKinds: kinds });
+        });
+        const screen = await renderScreen(<OpenView id="document" />);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('artifact:notFound')).not.toBeNull());
+            // Another Doc's change says nothing about this one.
+            await wake(['another-document'], ['artifact']);
+            await flushHookEffects();
+            expect(reads()).toBe(1);
+
+            shared = true;
+            // A new share of a Doc whose key is already here arrives as a readable row without its text.
+            if (changeKinds[0] === 'artifact') await act(async () => {
+                getStorage().getState().addArtifact({ ...row, ownerAccountId: 'colleague', access: 'view' });
+            });
+            await wake(entityIds, changeKinds);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('The garden keeps one cedar tree.'));
+            expect(screen.findByTestId('artifact:notFound')).toBeNull();
+            const opened = reads();
+            await wake(entityIds, changeKinds);
+            await flushHookEffects();
+            expect(reads(), 'an opened Doc is not read again by the same notice').toBe(opened);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('reads a Doc again when it was shared while its first read was still under way', async () => {
+        const first = createDeferred<Response>();
+        let reads = 0;
+        const { head } = await setup('document', undefined, false,
+            request => request.path !== '/v1/artifacts/document' ? undefined : ++reads === 1 ? first.promise : Response.json(head), true);
+        const screen = await renderScreen(<OpenView id="document" />);
+        try {
+            await vi.waitFor(() => expect(reads).toBe(1));
+            await act(async () => { publishHomeAccountChange(getActiveServerSnapshot().serverId, ['document'], { changeKinds: ['artifact'] }); });
+            await act(async () => { first.resolve(Response.json({ error: 'not_found' }, { status: 404 })); });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('The garden keeps one cedar tree.'));
+            expect(reads).toBe(2);
+        } finally {
+            first.resolve(Response.json(head));
             await screen.unmount();
         }
     });

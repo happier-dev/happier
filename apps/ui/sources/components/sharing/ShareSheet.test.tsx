@@ -721,15 +721,19 @@ describe('ShareSheet full presentation', () => {
             expect(owner.props.subtitle).toBe('@mika');
         });
 
-        it('invites the person the field names through the people directory, then clears the field', async () => {
+        it('invites the person the field names through the people directory, then clears the field once they have access', async () => {
             const added: unknown[] = [];
             const queries: string[] = [];
-            const screen = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST}
-                model={{ ...peopleModel, directory: { ...directory(() => [ari]), query: 'ari' } }}
+            const sheet = (grants: ShareSheetModel['grants']) => <ShareSheet host={SHARE_SHEET_HOST}
+                model={{ ...peopleModel, grants, directory: { ...directory(() => [ari]), query: 'ari' } }}
                 actions={{ ...actions, addPrincipal: ref => { added.push(ref); }, setQuery: query => { queries.push(query); } }}
-                adapter={peopleAdapter} onRequestClose={() => {}} presentation="full" testID="document-share-editor" />);
+                adapter={peopleAdapter} onRequestClose={() => {}} presentation="full" testID="document-share-editor" />;
+            const screen = await renderScreen(sheet([]));
             await screen.pressByTestIdAsync('document-share-invite');
             await vi.waitFor(() => expect(added).toEqual([{ kind: 'account', accountId: 'ari' }]));
+            expect(queries).toEqual([]);
+            await screen.update(sheet([{ grant: { kind: 'account', accountId: 'ari' }, principal: ari, level: { kind: 'editable', value: 'view', options: ['view'] },
+                removal: { kind: 'allowed' }, operation: { kind: 'idle' } }]));
             expect(queries).toEqual(['']);
         });
 
@@ -768,6 +772,24 @@ describe('ShareSheet full presentation', () => {
             await none.pressByTestIdAsync('document-share-invite');
             await flushHookEffects();
             expect(added).toHaveLength(1);
+        });
+
+        it('keeps a typed Group and its refusal in view when Invite could not share with it', async () => {
+            const reviewers = presentSharePrincipal({ ref: { kind: 'group', teamId: 'acme', groupId: 'reviewers' }, name: 'Release Reviewers' });
+            function Sheet() {
+                const [query, setQuery] = React.useState('release reviewers');
+                const [refused, setRefused] = React.useState(false);
+                return <ShareSheet host={SHARE_SHEET_HOST} model={{ ...peopleModel, revision: refused ? 1 : 0, directory: { query, sections: [{
+                    kind: 'group', title: 'Groups', status: 'idle', cursor: null, hasMore: false, loadingMore: false,
+                    candidates: [{ principal: reviewers, addition: { kind: 'allowed' }, operation: refused
+                        ? { kind: 'error', error: { code: 'artifact_access_failed', message: 'The Doc was not shared.', retryable: true } } : { kind: 'idle' } }],
+                }] } }} actions={{ ...actions, setQuery, addPrincipal: () => setRefused(true) }}
+                    adapter={peopleAdapter} onRequestClose={noop} presentation="full" testID="document-share-editor" />;
+            }
+            const screen = await renderScreen(<Sheet />);
+            await screen.pressByTestIdAsync('document-share-invite');
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('The Doc was not shared.'));
+            expect(screen.findByTestId(`document-share-candidate-${reviewers.key}`)).not.toBeNull();
         });
 
         it('hands Copy link and the level meanings to the presenting head, not the footer or a resting row', async () => {

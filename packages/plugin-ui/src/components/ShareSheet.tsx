@@ -191,7 +191,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
             if (request.signal.aborted) return;
             if (matches === null) { setAddingStarted(true); return; }
             const [match] = matches;
-            if (match && matches.length === 1) { actions.addPrincipal(match.principal.ref); actions.setQuery(''); }
+            if (match && matches.length === 1) { adding.current = match.principal.key; actions.addPrincipal(match.principal.ref); }
             else if (match) setAddingStarted(true);
             else host.announce(host.noMatchingPeople(query));
         }).finally(() => { if (inviteRequest.current === request) { inviteRequest.current = null; setInviting(false); } });
