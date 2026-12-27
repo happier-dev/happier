@@ -22,7 +22,7 @@ export async function executeOwnServerBackupOperationForHost(
     operands: Pick<OwnServerBackupRepositoryOperandsForHost, 'configuration'> | OwnServerPreMigrationBackupOperandsForHost | OwnServerBackupRunOperandsForHost,
     operationId: string,
 ): Promise<DeploymentBackupActionResultV1> {
-    const destinations = 'destinations' in operands ? operands.destinations : 'destination' in operands ? [operands.destination] : undefined;
+    const destinations = 'destinations' in operands ? operands.destinations : undefined;
     const restoreTargets = destinations?.map(({ environmentId: _environmentId, ...target }) => target);
     const common = { environmentId: request.input.environmentId, configuration: operands.configuration,
         access: native.access, signal: native.signal, execute: native.executeBackup };
@@ -75,7 +75,7 @@ export async function executeOwnServerBackupForHost(request: OwnServerBackupRequ
     input: OwnServerNativeRestoreInput,
     operands: Pick<OwnServerBackupRepositoryOperandsForHost, 'configuration'> | OwnServerPreMigrationBackupOperandsForHost | OwnServerBackupRunOperandsForHost,
     operationId: string): Promise<DeploymentBackupActionResultV1> {
-    const destinations = 'destinations' in operands ? operands.destinations : 'destination' in operands ? [operands.destination] : undefined;
+    const destinations = 'destinations' in operands ? operands.destinations : undefined;
     return withOwnServerNativeBackup<DeploymentBackupActionResultV1>(input, destinations, native =>
         executeOwnServerBackupOperationForHost(request, native, operands, operationId));
 }
