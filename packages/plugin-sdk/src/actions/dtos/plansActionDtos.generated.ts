@@ -296,6 +296,11 @@ export type PlansActionResultById = {
             apple: boolean;
             google: boolean;
         };
+        backupVaultSubscription?: undefined | {
+            storageBytes: number;
+            renews?: boolean | undefined;
+            endsAt?: null | number | undefined;
+        };
         backupVaultReplacement?: undefined | {
             previousDeletedAt: string;
             renewed: boolean;
@@ -392,6 +397,7 @@ export type PlansActionResultById = {
     };
     readonly "billing.plan.change": {
         status: 'changed' | 'unchanged';
+        vaultChange?: 'resumed' | 'scheduled' | undefined;
     };
     readonly "billing.plan.cancel": {
         status: 'scheduled';
