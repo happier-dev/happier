@@ -3516,13 +3516,13 @@ describe('isApprovalRequiredByActionsSettings', () => {
     }
   });
 
-  it('retains Account service replacement review and Agent Ask without a separate prompt', () => {
+  it('saves Account service configuration directly and keeps explicit UI Ask and default Agent Ask', () => {
     const actionId = 'connectedServices.configuration.replace' as const;
     const context = { surface: 'ui', authority: 'present_user' } as const;
     expect(
       isApprovalRequiredByActionsSettings(actionId, EMPTY_SETTINGS, context),
     ).toBe(false);
-    expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), settings: EMPTY_SETTINGS, context }), true);
+    expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), settings: EMPTY_SETTINGS, context }), false);
     expect(
       isApprovalRequiredByActionsSettings(
         'connectedServices.configuration.get',
@@ -3530,18 +3530,13 @@ describe('isApprovalRequiredByActionsSettings', () => {
         context,
       ),
     ).toBe(false);
-    const waived = normalizeActionsSettingsV1({
+    const uiAsk = normalizeActionsSettingsV1({
       v: 1,
-      approvalWaivedSurfaces: { [actionId]: ['ui'] },
+      actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } },
     });
-    expect(isApprovalRequiredByActionsSettings(actionId, waived, context)).toBe(
-      false,
-    );
-    expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), settings: waived, context }), false);
+    expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), settings: uiAsk, context }), true);
     expect(
-      isApprovalRequiredByActionsSettings(actionId, waived, {
-        surface: 'agent',
-      }),
+      isApprovalRequiredByActionsSettings(actionId, EMPTY_SETTINGS, { surface: 'agent' }),
     ).toBe(true);
   });
   it('admits direct notification endpoint edits through the canonical surface policy', () => {

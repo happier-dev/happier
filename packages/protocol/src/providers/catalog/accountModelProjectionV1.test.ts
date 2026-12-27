@@ -168,11 +168,12 @@ describe('Account Provider model projection', () => {
     const input = { catalog, definitions, agent, request: { agentTargetKey, currentSelection } };
     const result = projectAccountProviderModelsV1(input);
     expect(result).toMatchObject({ status: 'success', currentSelectionRecovery: null,
-      groups: [{ rows: expect.arrayContaining([{ ref: currentSelection,
+      groups: [{ rows: expect.arrayContaining([expect.objectContaining({ ref: currentSelection,
         descriptor: { id: 'unlisted-model', name: 'unlisted-model' },
         sources: { manual: false, static: false, probe: false }, confidence: 'account_unverified',
-        compatibility: expect.any(Object), endpointHealth: 'not_checked', catalog: { stale: true },
-        loadState: 'unknown', visibility: 'visible' }]) }] });
+        compatibility: expect.any(Object), endpointHealth: 'not_checked',
+        catalog: expect.objectContaining({ stale: true, selectionRecovery: true }),
+        loadState: 'unknown', visibility: 'visible' })]) }] });
     expect(projectAccountProviderModelsV1({ ...input, definitions: [] })).toMatchObject({ status: 'success',
       currentSelectionRecovery: { kind: 'contribution_unavailable', ref: currentSelection,
         error: { code: 'provider_contribution_unavailable', connectionId: connection.id } } });

@@ -733,7 +733,9 @@ describe('Action operation v1 contract', () => {
     expect(ActionOperationGetV1RequestSchema.safeParse({ operationId: 'operation', waitForTerminal: true }).success).toBe(true);
     expect(ActionOperationGetV1RequestSchema.safeParse({ operationId: 'operation', waitForTerminal: true, includeSetupReview: true }).success).toBe(true);
     expect(ActionOperationGetV1RequestSchema.safeParse({ operationId: 'operation', includeSetupReview: true }).success).toBe(false);
-    expect(ActionOperationGetV1RequestSchema.safeParse({ operationId: 'operation', waitForTerminal: false }).success).toBe(false);
+    const withoutWaiting = { operationId: 'operation', waitForTerminal: false };
+    expect(ActionOperationGetV1RequestSchema.parse(withoutWaiting)).toEqual(withoutWaiting);
+    expect(ActionOperationGetV1RequestSchema.safeParse({ ...withoutWaiting, includeSetupReview: true }).success).toBe(false);
     expect(ActionOperationCancelV1RequestSchema.safeParse({ operationId: 'operation', waitForTerminal: true }).success).toBe(false);
   });
   it('retains a strict qualified project command before launch and after failure or cancellation', () => {
