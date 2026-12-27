@@ -137,7 +137,8 @@ publishing, linking and new execution consume the `deployments` decision. Bot
 creation, template drafting, release, instantiation and update admission consume
 `bots`. The Action family mapping lives in `actionRequiredServerFeature.ts` and
 server admission uses `serverFeatureGate`. Reads, receipts, cancellation,
-delete/unlink and teardown remain reachable. Signed
+delete/unlink and teardown remain reachable. Existing Bots can be demoted or have
+their pause changed with the expected Bot marker. Signed
 continuations use their existing admitted execution authority rather than
 re-evaluating the feature decision.
 

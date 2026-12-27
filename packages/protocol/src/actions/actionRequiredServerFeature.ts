@@ -11,6 +11,9 @@ import { isRemoteHostActionIdV1, isRemoteHostDeviceLocalActionIdV1 } from '../re
 import type { ActionExecutorContext } from './executor/types.js';
 import { isDeploymentAccountPageActionIdV1, isDeploymentActionIdV1, isDeploymentSuggestionActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { isBrowserNavigationActionId } from './actionIdsBrowser.js';
+import { readRecord } from '../inputs/inputRecords.js';
+import { readSessionBotV1 } from '../sessions/identity/sessionBotV1.js';
+import { writesSessionBotPauseV1 } from './sessionStateFieldActions.js';
 
 const browserAutomationActionIds: ReadonlySet<string> = new Set(ACTION_ID_FAMILIES_V1.browser_automation);
 
@@ -109,7 +112,9 @@ export function getActionRequiredServerFeatureId(
     }
   }
   if (actionId === 'session.bot.set') {
-    return input !== null && typeof input === 'object' && Reflect.get(input, 'bot') === null ? null : 'bots';
+    const { bot, expectedBot } = readRecord(input);
+    // The writer's expected marker makes a pause edit conditional on an existing Bot.
+    return writesSessionBotPauseV1(input) && (bot === null || readSessionBotV1(expectedBot)) ? null : 'bots';
   }
   if (actionId === 'session.bot.face.set') return 'bots';
   if (actionId === 'template.draft' || actionId === 'template.release'
