@@ -679,6 +679,56 @@ describe('a Session watched by speaking', () => {
 });
 
 describe('a result that still waits to be said', () => {
+    it('says only the replacement Run result when Voice was busy as the first Run ended', async () => {
+        const firstEnded = createDeferred<void>();
+        const secondEnded = createDeferred<void>();
+        sessionRpc.mockImplementation(async (method, params) => {
+            if (!method.startsWith(`${SESSION_ID}:execution.run.`)) return undefined;
+            const runId = (params as { runId: string }).runId;
+            const run = { runId, callId: `call_${runId}`, sidechainId: `side_${runId}`, intent: 'delegate',
+                backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+                permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1 };
+            if (method.endsWith('.get')) return { run: { ...run, status: 'running' } };
+            const first = runId === 'run_first';
+            await (first ? firstEnded : secondEnded).promise;
+            const status = first ? 'cancelled' : 'succeeded';
+            return { ok: true, status, result: { run: { ...run, status, finishedAtMs: 2 } } };
+        });
+        await withCall(async call => {
+            const target = (runId: string) => ({ target: { kind: 'run', runId, sessionId: SESSION_ID } });
+            expect(await call.askFor('Tell me when the first Run is done', 'startVoiceWatch', target('run_first')))
+                .toMatchObject({ status: 'completed' });
+            call.beginReply('first_confirmed');
+            call.endReply('first_confirmed');
+            await settled();
+            const { getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
+            const feature = await getRegisteredVoiceVisualFeature();
+            if (!feature?.available) throw new Error('Expected the mounted visual attempt');
+
+            const before = call.replyRequests();
+            call.personSays('Tell me when the second Run is done');
+            await vi.waitFor(() => expect(call.replyRequests()).toBe(before + 1));
+            call.beginReply('replace');
+            call.playReply('replace');
+            await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('speaking'));
+            firstEnded.resolve();
+            await vi.waitFor(() => expect(feature.runWatch.read()).toMatchObject({ status: 'finished', runStatus: 'cancelled' }));
+            expect(call.spokenTexts()).toEqual([]);
+
+            call.endReply('replace', [{ type: 'function_call', call_id: 'replace_call', name: 'startVoiceWatch',
+                arguments: JSON.stringify(target('run_second')) }]);
+            const output = () => call.sent().find(event => event.item?.call_id === 'replace_call')?.item.output;
+            await vi.waitFor(() => expect(output()).toBeDefined());
+            expect(JSON.parse(output())).toMatchObject({ status: 'completed' });
+            for (const source of call.speaker.sources) source.onended?.();
+            call.beginReply('second_confirmed');
+            call.endReply('second_confirmed');
+            secondEnded.resolve();
+            await vi.waitFor(() => expect(call.spokenTexts()).not.toEqual([]));
+            expect(call.spokenTexts()).toEqual([expect.stringContaining(t('voicePresence.runWatch.finished'))]);
+        });
+    });
+
     it('is not said after the person says Stop watching', async () => {
         const run = { runId: 'run_docs', callId: 'call_docs', sidechainId: 'side_docs', intent: 'delegate',
             backendTarget: { kind: 'builtInAgent', agentId: 'claude' },

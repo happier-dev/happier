@@ -386,6 +386,17 @@ export async function registerVoiceVisualFeature(
         hasConcealedBrowserDraft,
         mergeSignals: mergeAbortSignals,
     });
+    const createReportingWatch: typeof registered.createVoiceWatch = (publish, reportCleanupError, signal) =>
+        registered.createVoiceWatch(state => {
+            // A new watch replaces even a finished watch whose result is still waiting for speech.
+            if (state.status === 'watching') {
+                const reports = {};
+                runReports = reports;
+                regionReports = reports;
+                browserReports = reports;
+            }
+            publish(state);
+        }, reportCleanupError, signal);
     function settleBrowserResult(result: ActionExecuteResult): ActionExecuteResult {
         if (!result.ok) return result;
         const engine = BrowserAutomationActionResultV1Schema.safeParse(result.result);
@@ -521,7 +532,7 @@ export async function registerVoiceVisualFeature(
     let runWatchState: VoiceRunWatchState | null = null;
     let watchedSession: VoiceWatchedSession | null = null;
     let runWatchSpoken = false;
-    const runWatch = registered.createVoiceWatch(state => {
+    const runWatch = createReportingWatch(state => {
         const name = watchedSession && !watchedSession.runId ? voiceHooks.readSessionName(watchedSession.address) : undefined;
         runWatchState = name === undefined ? state : { ...state, sessionName: name };
         if (watchedSession) {
@@ -545,7 +556,7 @@ export async function registerVoiceVisualFeature(
     let watchedBrowser: VoiceVisualSelection | null = null;
     let browserWatchState: VoiceVisualWatchState | null = null;
     let browserWatchSpoken = false;
-    const browserWatch = registered.createVoiceWatch(state => {
+    const browserWatch = createReportingWatch(state => {
         browserWatchState = state;
         if (state.status === 'stopped') browserReports = {};
         const reports = browserReports;
@@ -567,7 +578,6 @@ export async function registerVoiceVisualFeature(
             textWatch?.armed('tool_cancelled');
             return;
         }
-        browserReports = {};
         watchedBrowser = selection;
         const dispatch = bindMountedBrowserTools(selection, execute);
         let baseline: { text: string; revision: number } | undefined;
@@ -643,7 +653,7 @@ export async function registerVoiceVisualFeature(
         regionWatchSpoken = report(resolveComputerRegionWatchMessage(state), () => regionReports === reports);
         for (const listener of regionWatchListeners) listener();
     };
-    const regionWatch = registered.createVoiceWatch(state => {
+    const regionWatch = createReportingWatch(state => {
         const watched = watchedRegion;
         if (state.status === 'changed' && watched?.continuing) {
             publishRegion({ kind: 'region', status: 'watching', changes: ++watched.changes });
