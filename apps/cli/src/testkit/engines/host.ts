@@ -194,7 +194,7 @@ export interface EngineConversation {
   sendWhileBusy(text: string, choice: BusyChoice): Promise<void>;
   /** Answers the one request that is open now. */
   answer(answer: PersonAnswer, feedback?: string): Promise<void>;
-  answerQuestions?(labels: readonly string[]): Promise<void>;
+  answerQuestions?(labels: readonly string[] | null): Promise<void>;
   /** Whether the App shows the Agent at work. */
   readonly working: boolean;
   /** How many requests wait for the person now. */
@@ -314,7 +314,7 @@ export async function openSession(
   readRefusals(): readonly string[];
   readOutcomes(): readonly Awaited<ReturnType<EngineConversation['outcome']>>[];
   /** Answers the one open question form with a choice for each of its questions, as the App sends it. */
-  answerQuestions(labels: readonly string[]): Promise<void>;
+  answerQuestions(labels: readonly string[] | null): Promise<void>;
   chooseEffort(effort: string): Promise<void>;
   updateConfiguration: HostSessionRuntimeHookRuntime['updateSessionRuntimeConfig'];
 }> {
@@ -502,8 +502,9 @@ export async function openSession(
     readAppTranscriptSources: readTranscriptSources,
     async answerQuestions(labels) {
       const { requestId: id } = await readAnswer(readState, 'approved');
-      const answers = readQuestionAnswers(readState().requests![id]!.arguments, labels);
-      const result = await rpc.handlers.get('session.user_action.answer')!({ id, approved: true, answers });
+      const response = labels === null ? { approved: false }
+        : { approved: true, answers: readQuestionAnswers(readState().requests![id]!.arguments, labels) };
+      const result = await rpc.handlers.get('session.user_action.answer')!({ id, ...response });
       if ((result as { ok?: boolean })?.ok === false) throw new Error(`The answer was refused: ${JSON.stringify(result)}`);
       answered++;
     },
@@ -750,8 +751,9 @@ export async function startRun(
       sendWhileBusy: (text, choice) => send(text, choice ? { delivery: RUN_CHOICE[choice] } : {}),
       async answerQuestions(labels) {
         const { requestId } = await readAnswer(readAskState, 'approved');
-        const answers = readQuestionAnswers(readAskState().requests![requestId]!.arguments, labels);
-        const result = await host.completePermissionRequest(runId, { requestId, answers });
+        const response = labels === null ? { approved: false }
+          : { answers: readQuestionAnswers(readAskState().requests![requestId]!.arguments, labels) };
+        const result = await host.completePermissionRequest(runId, { requestId, ...response });
         if (!result.ok) throw new Error(`The answer was refused: ${result.errorCode}`);
         answered++;
       },

@@ -1617,7 +1617,7 @@ export abstract class BasePermissionHandler {
         }
     }
 
-    private buildPermissionResult(response: PermissionResponse): PermissionResult {
+    private buildPermissionResult(response: PermissionResponse, context?: PermissionRequestCoordinatorContext | null): PermissionResult {
         if (response.nativeChoice && response.decision) {
             return nativePermissionResult({ ...response, decision: response.decision });
         }
@@ -1639,7 +1639,8 @@ export abstract class BasePermissionHandler {
             return { decision: 'approved' };
         }
 
-        return { decision: response.decision === 'denied' ? 'denied' : 'abort' };
+        const dismissesQuestion = response.decision === undefined && context && isAgentStructuredQuestionRequest(context);
+        return { decision: response.decision === 'denied' || dismissesQuestion ? 'denied' : 'abort' };
     }
 
     private buildCompletedRequestForResponse(
@@ -3863,7 +3864,7 @@ export abstract class BasePermissionHandler {
                 if (!canonical) return { status: 'invalid' };
                 response = canonical;
             } else if (response.nativeChoice !== undefined) return { status: 'not_found' };
-            const result = actor ? this.buildPermissionResult(response) : null;
+            const result = actor ? this.buildPermissionResult(response, context) : null;
             const responseTurnId = TurnIdSchema.safeParse(response.turnId);
             const contextTurnId = context?.turnId;
             const hasMatchingTurnCustody = context
@@ -4083,7 +4084,7 @@ export abstract class BasePermissionHandler {
         const responseAllowedTools = effectiveResponse.allowedTools ?? effectiveResponse.allowTools;
         const updatedPermissions = effectiveResponse.updatedPermissions;
         const result = markPermissionRefusalByPerson(
-            this.buildPermissionResult(effectiveResponse),
+            this.buildPermissionResult(effectiveResponse, context),
             currentDecisionBlocksApproval ? undefined : permissionDecisionActorV1,
         );
         if (!this.applyPermissionResponseAnswers(effectiveResponse, result)) {

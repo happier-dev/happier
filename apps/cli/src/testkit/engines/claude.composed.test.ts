@@ -250,6 +250,44 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
   }));
 });
 
+describe.each([
+  { surface: 'Session', start: openSession },
+  { surface: 'kept Run', start: startRun },
+])('$surface question dismissal', ({ start }) => {
+  it('lets the Agent continue the turn and answer the next message', () => withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const conversation = await start(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      const answer = vendor.askQuestions([{ header: 'Target', question: 'Where should it go?', multiSelect: false, options: [
+        { label: 'Preview', description: 'For the team' }, { label: 'Production', description: 'For everybody' },
+      ] }]);
+      await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+      await conversation.answerQuestions!(null);
+      expect(await answer).toBeNull();
+      await vi.waitFor(() => expect(conversation.openAsks).toBe(0));
+      if (conversation.working) {
+        await vendor.say('I can continue without an answer');
+        await vendor.finishTurn();
+      }
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+      expect(conversation.shown()).toContain('I can continue without an answer');
+      if ('sendAppRun' in conversation) {
+        expect(await conversation.sendAppRun('Next message')).toMatchObject({ ok: true });
+      } else {
+        await conversation.send('Next message');
+      }
+      await vi.waitFor(() => expect(vendor.prompts.map(({ text }) => text)).toEqual([
+        expect.stringMatching(/First message$/), expect.stringMatching(/Next message$/),
+      ]));
+      await vendor.say('Here is the next reply');
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+      expect(conversation.shown()).toContain('Here is the next reply');
+    } finally { await conversation.dispose(); }
+  }));
+});
+
 it('shows a question as one row with its answer, live and after reopening', () => withClaudeEngine(async engine => {
   const { vendor } = engine;
   const conversation = await openSession(engine, 'First message');

@@ -21,7 +21,7 @@ export type ClaudeVendor = SimulatedVendor & {
 
 type WireRecord = Readonly<{ type?: string; request_id?: string; uuid?: string; message?: { content?: unknown };
   tool_use_result?: { answers?: Readonly<Record<string, string>> };
-  request?: { subtype?: string; cancel_queued?: boolean }; response?: { request_id?: string; response?: { behavior?: string; updatedPermissions?: readonly unknown[]; updatedInput?: { answers?: Readonly<Record<string, string>> } } } }>;
+  request?: { subtype?: string; cancel_queued?: boolean }; response?: { request_id?: string; response?: { behavior?: string; interrupt?: boolean; message?: string; updatedPermissions?: readonly unknown[]; updatedInput?: { answers?: Readonly<Record<string, string>> } } } }>;
 
 const flag = (args: readonly string[], name: string) => {
   const at = args.findIndex(arg => arg === name || arg.startsWith(`${name}=`));
@@ -195,12 +195,16 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
       const message = (content: object) => sdk.emit({ type: 'assistant', uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
         message: { id: randomUUID(), role: 'assistant', type: 'message', model: flag(args, '--model'), content: [content] } });
       await message({ type: 'tool_use', id: toolUseId, name: 'AskUserQuestion', input: { questions } });
-      const { behavior, updatedInput } = await askPermission('AskUserQuestion', { questions }, toolUseId);
+      const { behavior, updatedInput, interrupt, message: denial } = await askPermission('AskUserQuestion', { questions }, toolUseId);
       const answers = behavior === 'allow' ? updatedInput?.answers ?? {} : null;
       await sdk.emit({ type: 'user', uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
         message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, ...(answers ? {} : { is_error: true }),
-          content: answers ? `Your questions have been answered: ${Object.entries(answers).map(([asked, label]) => `"${asked}"="${label}"`).join(', ')}.` : 'Permission denied' }] },
+          content: answers ? `Your questions have been answered: ${Object.entries(answers).map(([asked, label]) => `"${asked}"="${label}"`).join(', ')}.` : denial ?? 'Permission denied' }] },
         ...(answers ? { tool_use_result: { questions, answers } } : {}) });
+      if (behavior === 'deny' && interrupt) {
+        await result({ subtype: 'error_during_execution', is_error: true,
+          errors: ['[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use'], queued_turn_count: 0 });
+      }
       return answers;
     },
     refuseStart(reason) { refusal = reason; },

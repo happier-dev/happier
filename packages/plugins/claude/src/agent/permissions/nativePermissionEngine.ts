@@ -134,6 +134,9 @@ async function answerClaudeQuestions(
       ...remainingQuestions.map(toHostQuestion),
     ],
   }, { ...(options.signal ? { signal: options.signal } : {}), ...(toolCallId ? { toolCallId } : {}) });
+  if (result.status === 'userCancelled') {
+    return { behavior: 'deny', message: 'The user dismissed this question', interrupt: false };
+  }
   if (result.status !== 'answered') {
     return { behavior: 'deny', message: 'Permission denied', interrupt: true };
   }
