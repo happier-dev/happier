@@ -584,6 +584,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             }
             await submitComposerSnapshot({
                 snapshot: composerSnapshot,
+                additionalSendableContent: hasAttachments || frozenReviewComments !== null,
                 attachmentDraftIds: draftSnapshot.map(draft => draft.id),
                 signal: composerDocument.scopeSignal,
                 route: {

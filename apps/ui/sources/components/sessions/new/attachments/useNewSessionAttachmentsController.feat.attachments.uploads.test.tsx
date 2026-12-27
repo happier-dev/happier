@@ -1249,7 +1249,7 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         }
     });
 
-    it('runs the shared upload and follow-up flow and clears drafts after success', async () => {
+    it.each(['Investigate this bug', ''])('uploads and sends the staged file with prompt %j', async (text) => {
         const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
         const handleCreateSession = vi.fn();
         uploadAttachmentDraftsToSessionSpy.mockResolvedValue({
@@ -1258,10 +1258,13 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
             attachmentHandle: { v: 1, sessionId: 'session-1', id: 'issued-note' },
         });
 
+        const promptStore = createNewSessionPromptStore('Investigate this bug');
+        const { composerDocument } = createComposerDocument({ attachments: [], snapshot: createComposerSnapshot({ text, attachments: [] }) });
         const hook = await renderHook(() => useNewSessionAttachmentsController({
             flowId: 'flow-success',
+            composerDocument,
             isCreating: false,
-            promptStore: createNewSessionPromptStore('Investigate this bug'),
+            promptStore,
             handleCreateSession,
             selectedProfileId: 'profile-work',
             targetServerId: 'server-b',
@@ -1280,6 +1283,8 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         });
 
         await act(async () => {
+            promptStore.setPrompt(text);
+            expect(hook.getCurrent().drafts).toHaveLength(1);
             hook.getCurrent().handleSend();
             await flushHookEffects({ cycles: 1, turns: 1 });
         });
@@ -1312,7 +1317,7 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         expect(followUpSpawnedSessionWithServerScopeSpy).toHaveBeenCalledWith({
             sessionId: 'session-1',
             targetServerId: 'server-a',
-            initialMessageText: 'Investigate this bug',
+            initialMessageText: text,
             displayText: undefined,
             messageLocalId: 'new-session-attachment-local-1',
             profileId: 'profile-work',
@@ -1321,6 +1326,9 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
             },
         });
 
+        await act(async () => {
+            handleCreateSession.mock.calls[0]?.[0]?.onAfterCreatedSettled?.({ status: 'accepted', sessionId: 'session-1' });
+        });
         await hook.unmount();
 
         const remounted = await renderHook(() => useNewSessionAttachmentsController({
