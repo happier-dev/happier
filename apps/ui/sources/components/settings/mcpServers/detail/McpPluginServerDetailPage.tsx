@@ -87,8 +87,9 @@ const McpPluginServerDetail = React.memo(function McpPluginServerDetail(
   const { server } = props;
   const detail = useMcpServerDetail(server, null, NO_SECRETS);
   const name = server.title ?? server.name;
-  const { list, effectiveTokensPerTurn } = detail.tools;
-  const toolCount = list?.snapshot?.tools.length;
+  const { effectiveTokensPerTurn } = detail.tools;
+  const { lastSuccessfulTools } = detail;
+  const toolCount = lastSuccessfulTools ? undefined : detail.snapshot?.tools.length;
   return (
     <ItemList keyboardShouldPersistTaps="handled">
       <CapabilityDetailHeader
@@ -102,6 +103,7 @@ const McpPluginServerDetail = React.memo(function McpPluginServerDetail(
             server.transport === 'stdio'
               ? t('capabilities.mcp.local')
               : t('capabilities.mcp.remote'),
+            ...(lastSuccessfulTools ? [lastSuccessfulTools] : []),
           ],
           ...(toolCount !== undefined
             ? {

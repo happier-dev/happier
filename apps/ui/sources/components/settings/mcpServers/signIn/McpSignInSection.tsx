@@ -39,6 +39,7 @@ type Props = Readonly<{
     Readonly<{ view: McpSignInView }>;
   /** Client refused: the Configuration's headers can carry an API key instead. */
   onUseApiKey?: () => void;
+  onEditAddress?: () => void;
 }>;
 
 const MCP_SIGN_IN_DAY_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ month: 'short', day: 'numeric' });
@@ -533,6 +534,19 @@ export function McpSignInSection(props: Props) {
         />
       );
       break;
+    case 'https_address_required':
+      body = (
+        <Resting
+          testID={`${testID}:https-address-required`}
+          body={t('capabilities.mcpSignIn.httpsAddressBody')}
+          action={props.onEditAddress ? {
+            label: t('capabilities.mcpSignIn.editAddress'),
+            display: 'secondary',
+            onPress: props.onEditAddress,
+          } : undefined}
+        />
+      );
+      break;
     case 'did_not_finish':
       body = (
         <Resting
@@ -578,7 +592,7 @@ export function McpSignInSection(props: Props) {
       );
       break;
   }
-  if (editingApp && view.state !== 'signing' && view.state !== 'finishing') {
+  if (editingApp && view.state !== 'signing' && view.state !== 'finishing' && view.state !== 'https_address_required') {
     body = <SectionContentRow testID={`${testID}:own-app-form`}>
       <View style={styles.form}>
         <View style={styles.stack}>

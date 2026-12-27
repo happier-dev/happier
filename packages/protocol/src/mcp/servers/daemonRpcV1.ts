@@ -109,6 +109,9 @@ export const DaemonMcpServersTestErrorCodeSchema = lazyZodSchema(() => z.enum([
 ]));
 export type DaemonMcpServersTestErrorCode = z.infer<typeof DaemonMcpServersTestErrorCodeSchema>;
 
+const McpRemoteTestFailureSchema = lazyZodSchema(() => z.enum(['not_found', 'connection_refused', 'not_mcp', 'timeout']));
+export type McpRemoteTestFailure = z.infer<typeof McpRemoteTestFailureSchema>;
+
 /** Current callers test saved servers; unsaved drafts are released RPC ingress only. */
 export const DaemonMcpServersTestAuthoringRequestSchema = lazyZodSchema(() => z.strictObject({
   t: z.literal('byId'),
@@ -165,6 +168,7 @@ export const DaemonMcpServersTestResponseSchema = lazyZodSchema(() => z.union([
     error: z.string().check(z.minLength(1)),
     durationMs: z.number().check(z.int(), z.minimum(0)),
     runtimeMissing: z.optional(z.string().check(z.minLength(1))),
+    remoteFailure: z.optional(McpRemoteTestFailureSchema),
     stderrTail: z.optional(z.string()),
   }),
 ]));

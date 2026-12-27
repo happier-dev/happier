@@ -82,7 +82,8 @@ const IDLE: Local = { kind: 'idle' };
 
 function failureView(
   code: string | undefined,
-): Extract<McpSignInView, { state: 'did_not_finish' | 'no_machine_online' | 'client_refused' | 'invalid_client' }> {
+): Extract<McpSignInView, { state: 'did_not_finish' | 'https_address_required' | 'no_machine_online' | 'client_refused' | 'invalid_client' }> {
+  if (code === 'mcp_oauth_resource_requires_https') return { state: 'https_address_required' };
   if (code === 'no_machine_online' || code === 'client_refused' || code === 'invalid_client') return { state: code };
   return { state: 'did_not_finish', ...(code ? { diagnosticCode: code } : {}) };
 }

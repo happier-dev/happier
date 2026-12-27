@@ -117,6 +117,7 @@ export function useMcpServerMachineTests(serverId: string, pluginDefinition?: Mc
             const result: McpServerMachineTest = response ? response.ok
                 ? { ok: true, toolCount: response.toolCount, checkedAt, durationMs: response.durationMs, ...(response.stderrTail ? { stderrTail: response.stderrTail } : {}) }
                 : { ok: false, errorCode: response.errorCode, message: response.error, checkedAt, durationMs: response.durationMs,
+                    ...(response.remoteFailure ? { remoteFailure: response.remoteFailure } : {}),
                     ...(response.runtimeMissing ? { runtimeMissing: response.runtimeMissing } : {}), ...(response.stderrTail ? { stderrTail: response.stderrTail } : {}) }
                 : { ok: false, errorCode: receipt && !receipt.ok ? receipt.errorCode ?? 'test_failed' : 'test_failed',
                     ...(receipt && !receipt.ok && receipt.error ? { message: receipt.error } : {}), checkedAt };

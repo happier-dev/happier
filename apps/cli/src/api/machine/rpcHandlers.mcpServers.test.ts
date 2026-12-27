@@ -111,6 +111,30 @@ function register(conflict = false, env: NodeJS.ProcessEnv = process.env, stored
 }
 
 describe('Machine MCP Test pipeline', () => {
+  it('carries safe reasons from a wrong remote endpoint through the Test response', async () => {
+    const query = 'fixture-query-value';
+    const header = 'fixture-header-value';
+    const remote = createServer((request, response) => {
+      response.writeHead(request.url?.startsWith('/missing') ? 404 : 200, { 'Content-Type': 'text/html' });
+      response.end(`${request.url} ${request.headers['x-fixture']}`);
+    });
+    await new Promise<void>(resolve => remote.listen(0, '127.0.0.1', resolve));
+    const address = remote.address();
+    if (!address || typeof address === 'string') throw new Error('fixture address unavailable');
+    try {
+      for (const [path, remoteFailure] of [['missing', 'not_found'], ['page', 'not_mcp']] as const) {
+        const owner = register(false, process.env, { ...catalog, servers: [{ id: 'server', name: 'fixture', env: {}, createdAt: 1, updatedAt: 1,
+          transport: 'http', remote: { url: `http://127.0.0.1:${address.port}/${path}?view=${query}`,
+            headers: { 'X-Fixture': { t: 'literal', v: header } } } }] });
+        const result = await owner.test({ t: 'byId', machineId: 'm1', directory: tmpdir(), serverId: 'server' });
+        expect(result, result.ok ? undefined : result.error).toMatchObject({ ok: false, errorCode: 'mcp_connect_failed', remoteFailure });
+        expect(JSON.stringify(result)).not.toContain(query);
+        expect(JSON.stringify(result)).not.toContain(header);
+        expect(owner.writes).toEqual([]);
+      }
+    } finally { await new Promise<void>((resolve, reject) => remote.close(error => error ? reject(error) : resolve())); }
+  });
+
   it('decodes a real remote Bearer challenge as the typed sign-in repair without writing a tool snapshot', async () => {
     const remote = createServer((_request, response) => {
       response.writeHead(401, { 'WWW-Authenticate': 'Bearer resource_metadata="https://issuer.example.test/metadata"' });

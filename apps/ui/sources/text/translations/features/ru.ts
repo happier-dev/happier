@@ -2579,6 +2579,13 @@ const ru: Shared_mcpPageTranslations.McpPageBase = {
     machinesDescription: 'Happier подключается с каждой машины, поэтому проверяется каждая.',
     test: 'Проверить',
     onNowhere: 'Пока не включён ни на одной машине.',
+    remoteTest: {
+      not_found: "Адрес сервера не найден (HTTP 404).",
+      connection_refused: "Сервер отклонил подключение.",
+      not_mcp: "Адрес не ответил как сервер MCP.",
+      timeout: "Сервер слишком долго не отвечал.",
+      lastSuccessful: ({ tools }) => `При последней успешной проверке — ${tools}`,
+    },
     toolsOn: ({ count }) => `${count} ${ruPlural(count, 'инструмент', 'инструмента', 'инструментов')}`,
     checked: ({ time }) => `проверено ${time}`,
     notChecked: 'ещё не проверено',

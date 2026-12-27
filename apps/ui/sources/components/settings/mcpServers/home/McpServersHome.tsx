@@ -391,6 +391,8 @@ function needsConsequence(server: McpHomeServer): string | null {
       switch (server.signIn?.state) {
         case 'did_not_finish':
           return t('capabilities.mcpSignIn.didNotFinishBody');
+        case 'https_address_required':
+          return t('capabilities.mcpSignIn.httpsAddressBody');
         case 'no_machine_online':
           return t('capabilities.mcpSignIn.noMachineBody');
         case 'client_refused':

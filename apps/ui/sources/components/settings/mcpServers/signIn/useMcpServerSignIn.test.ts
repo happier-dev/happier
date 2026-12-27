@@ -120,6 +120,15 @@ afterEach(async () => {
 });
 
 describe('useMcpServerSignIn', () => {
+  it('keeps the HTTPS address refusal from the real sign-in mapper', async () => {
+    const code = 'mcp_oauth_resource_requires_https';
+    boundary.execute.mockResolvedValueOnce({ ok: false, errorCode: code, error: code });
+    const insecure = { ...server, remote: { ...server.remote!, url: 'http://example.test/mcp' } };
+    const hook = await renderHook(() => useMcpServerSignIn(insecure, online));
+    await act(async () => { await hook.getCurrent().start(); });
+    expect(hook.getCurrent().view).toEqual({ state: 'https_address_required' });
+  });
+
   it('uses the incumbent sign-in action for a challenged remote without an OAuth marker', async () => {
     boundary.execute.mockResolvedValueOnce({ ok: true, result: started });
     const unmarked = { ...server, remote: { ...server.remote!, auth: undefined } };

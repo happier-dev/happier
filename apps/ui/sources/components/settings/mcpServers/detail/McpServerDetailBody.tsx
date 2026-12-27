@@ -81,6 +81,8 @@ export function useMcpServerDetail(
   onMachines: readonly (McpServerMachineFact & Readonly<{ lastSeenAt: number | null }>)[];
   tests: ReturnType<typeof useMcpServerMachineTests>;
   tools: ReturnType<typeof useMcpServerTools>;
+  snapshot: McpServerCatalogEntryV1['toolsSnapshot'];
+  lastSuccessfulTools?: string;
   update: ReturnType<typeof useMcpServerUpdate>;
   execution: ReturnType<typeof useMountedActionExecution>;
   signIn: ReturnType<typeof useMcpServerSignIn>;
@@ -110,6 +112,11 @@ export function useMcpServerDetail(
     [machines],
   );
   const tools = useMcpServerTools(serverId, catalogRevision, agentIds);
+  const snapshot = tools.list?.snapshot ?? server.toolsSnapshot;
+  const latestSnapshotMachineTest = snapshot && tests.results[snapshot.machineId];
+  const lastSuccessfulTools = server.transport !== 'stdio' && snapshot && latestSnapshotMachineTest?.ok === false
+    ? formatLastSuccessfulTools(snapshot.tools.length)
+    : undefined;
   const { names, projects } = useWhereItsOnNames({
     agentIds,
     machines: machineNames,
@@ -207,6 +214,8 @@ export function useMcpServerDetail(
     onMachines,
     tests,
     tools,
+    snapshot,
+    lastSuccessfulTools,
     update,
     execution: updateExecution,
     signIn,
@@ -259,7 +268,7 @@ function bannerCopy(
           name,
           machine: status.machineName ?? '',
         }),
-        body: t('capabilities.mcp.detail.banner.errorBody'),
+        body: status.detail ?? t('capabilities.mcp.detail.banner.errorBody'),
       };
     case 'cantrun':
       return {
@@ -345,6 +354,7 @@ export function McpServerWhereAndTools(
         onLoadingChange={detail.tools.setLoading}
         errorCode={detail.tools.errorCode}
         onRetry={detail.tools.reload}
+        lastSuccessfulTools={detail.lastSuccessfulTools}
         readOnly={props.readOnly}
       />
     </>
@@ -359,21 +369,30 @@ function rowStatus(status: CapabilityStatus | undefined): CapabilityStatus | nul
   return rest;
 }
 
+function formatLastSuccessfulTools(count: number): string {
+  return t('capabilities.mcp.detail.remoteTest.lastSuccessful', {
+    tools: t('capabilities.mcp.detail.toolsOn', { count }),
+  });
+}
+
 export function McpServerMachinesAndDetails(
   props: Readonly<{ detail: McpServerDetail; server: McpServerCatalogEntryV1 }>,
 ) {
   const { detail, server } = props;
   const { theme } = useUnistyles();
   const [detailsOpen, setDetailsOpen] = React.useState(false);
-  const snapshotCount =
-    detail.tools.list?.snapshot?.tools.length ??
-    server.toolsSnapshot?.tools.length;
+  const { snapshot } = detail;
   const rows = detail.onMachines.map((machine): CapabilityMachineTruthRow => {
     const test = detail.tests.results[machine.machineId];
+    const snapshotCount = snapshot && (server.transport === 'stdio' || snapshot.machineId === machine.machineId)
+      ? snapshot.tools.length
+      : undefined;
     const count = test?.ok ? test.toolCount : snapshotCount;
     const who = [
       count !== undefined
-        ? t('capabilities.mcp.detail.toolsOn', { count })
+        ? server.transport !== 'stdio' && test?.ok === false
+          ? formatLastSuccessfulTools(count)
+          : t('capabilities.mcp.detail.toolsOn', { count })
         : null,
       !machine.online
         ? null
@@ -412,11 +431,10 @@ export function McpServerMachinesAndDetails(
     else if (test.ok) counts.ready += 1;
     else counts.problems += 1;
   }
-  const lastOutput = Object.values(detail.tests.results)
+  const lastOutput = server.transport === 'stdio' ? Object.values(detail.tests.results)
     // The machine's own words: its stderr tail, else the error it answered with.
     .map((result) => result?.stderrTail ?? (result && !result.ok ? result.message : undefined))
-    .find((tail): tail is string => Boolean(tail));
-  const snapshot = detail.tools.list?.snapshot ?? server.toolsSnapshot;
+    .find((tail): tail is string => Boolean(tail)) : undefined;
   const version = snapshot?.serverInfo?.version;
   const running = detail.tests.running.size > 0;
   const hasDetails = Boolean(version || snapshot?.instructions || lastOutput);

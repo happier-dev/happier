@@ -58,6 +58,7 @@ export type FieldValueItemProps = Omit<ItemProps, 'rightElement' | 'onPress' | '
     placeholder?: string;
     /** Test id of the text input (its error is `<fieldTestID>.error`). */
     fieldTestID?: string;
+    fieldRef?: React.Ref<React.ComponentRef<typeof FieldTextInput>>;
     /** A bounded value such as a clock time can use the field owner's compact width. */
     fieldStyle?: React.ComponentProps<typeof FieldTextInput>['style'];
     monospace?: boolean;
@@ -110,6 +111,7 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
         allowEmpty,
         placeholder,
         fieldTestID,
+        fieldRef,
         fieldStyle,
         monospace,
         secureTextEntry,
@@ -141,7 +143,7 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
     // The subtitle sits beside the field, so it is attached for a screen reader focused on the field.
     const description = typeof itemProps.subtitle === 'string' ? itemProps.subtitle : undefined;
     const input = (
-        <FieldValueInputView field={field} inputTestID={fieldTestID} title={title} unit={unit} description={error || (unsaved && saveButton?.note) || description}
+        <FieldValueInputView field={field} inputTestID={fieldTestID} inputRef={fieldRef} title={title} unit={unit} description={error || (unsaved && saveButton?.note) || description}
             commitOnBlur={!saveButton}
             placeholder={placeholder} kind={kind} signed={signed} monospace={monospace} secureTextEntry={secureTextEntry}
             autoCapitalize={autoCapitalize} autoComplete={autoComplete} accessibilityLabel={fieldAccessibilityLabel}
@@ -151,6 +153,7 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
     const compact = stepper !== undefined && compactStepper === true;
     const compactValue = compact ? (
         <TextInput
+            ref={fieldRef}
             testID={fieldTestID}
             value={field.draft}
             onChangeText={field.change}
@@ -198,6 +201,7 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
 });
 
 type FieldValueInputViewProps = Readonly<{
+    inputRef?: FieldValueItemProps['fieldRef'];
     field: ReturnType<typeof useHappierFieldValueDraft>;
     /** `false` leaves saving to Enter and the row's Save button. */
     commitOnBlur?: boolean;
@@ -228,6 +232,7 @@ function FieldValueInputView(props: FieldValueInputViewProps) {
     const { field, unit, title, kind } = props;
     return (
         <FieldTextInput
+            ref={props.inputRef}
             testID={props.inputTestID}
             value={field.draft}
             onChangeText={field.change}

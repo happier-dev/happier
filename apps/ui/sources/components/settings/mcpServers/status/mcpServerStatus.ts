@@ -1,17 +1,19 @@
 import type { McpServerCatalogEntryV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import type { McpRemoteTestFailure } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
 import { listValueRefSecretIdsV1 } from '@happier-dev/protocol/valueRefs/valueRefV1';
 import type { SavedSecretCatalogProjection } from '@/components/secrets/useSavedSecretCatalog';
 
 import { capabilityStatusNeedsPerson, pickMostBlockingCapabilityStatus, type CapabilityStatus } from '@/components/capabilities/status/capabilityStatusPresentation';
 import type { SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { describeCapabilityNoticeReason, readCapabilityNoticeReason } from '@/components/capabilities/status/capabilityNoticeReason';
+import { t } from '@/text';
 
 /**
  * A server's sign-in as the status owner reads it (T2 states, U7.9's `useMcpServerSignIn`). `null`: the
  * server does not sign in (no OAuth), so sign-in never speaks.
  */
 export type McpServerSignInFact =
-    | Readonly<{ state: 'not_connected' | 'did_not_finish' | 'no_machine_online' | 'client_refused' | 'invalid_client' }>
+    | Readonly<{ state: 'not_connected' | 'did_not_finish' | 'https_address_required' | 'no_machine_online' | 'client_refused' | 'invalid_client' }>
     | Readonly<{ state: 'signing' }>
     | Readonly<{ state: 'connected' }>
     | Readonly<{ state: 'needs_more_access' }>
@@ -22,7 +24,7 @@ export type McpServerSignInFact =
 /** One machine's latest Test answer, held for the app session (T7). */
 export type McpServerTestFact =
     | Readonly<{ ok: true; toolCount: number; checkedAt: number }>
-    | Readonly<{ ok: false; errorCode: string; runtimeMissing?: string; checkedAt: number }>;
+    | Readonly<{ ok: false; errorCode: string; runtimeMissing?: string; remoteFailure?: McpRemoteTestFailure; checkedAt: number }>;
 
 /** A machine where the server is on (P2 projection), with REACH's presence. */
 export type McpServerMachineFact = Readonly<{ machineId: string; name: string; online: boolean | null; lastSeen?: string }>;
@@ -77,6 +79,7 @@ export function mcpServerStatus(input: McpServerStatusInput): readonly Capabilit
         switch (signIn.state) {
             case 'not_connected':
             case 'did_not_finish':
+            case 'https_address_required':
             case 'no_machine_online':
             case 'client_refused':
             case 'invalid_client':
@@ -164,7 +167,9 @@ export function mcpServerMachineStatuses(input: Pick<McpServerStatusInput, 'test
             ? { kind: 'signin', machineName: machine.name, fix: { kind: 'sign_in', onPress: input.fixes.signIn } }
             : test.runtimeMissing
             ? { kind: 'cantrun', machineName: machine.name, detail: test.runtimeMissing, fix: { kind: 'how_to_fix', onPress: () => input.fixes.howToFix(machine.machineId) } }
-            : { kind: 'error', machineName: machine.name, fix: { kind: 'try_again', onPress: () => input.fixes.tryAgain(machine.machineId) } });
+            : { kind: 'error', machineName: machine.name,
+                ...(test.remoteFailure ? { detail: t(`capabilities.mcp.detail.remoteTest.${test.remoteFailure}`) } : {}),
+                fix: { kind: 'try_again', onPress: () => input.fixes.tryAgain(machine.machineId) } });
     }
     return result;
 }

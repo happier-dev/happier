@@ -2558,6 +2558,13 @@ const ja: Shared_mcpPageTranslations.McpPageBase = {
     machinesDescription: 'Happier は各マシンから接続するため、それぞれを確認します。',
     test: 'テスト',
     onNowhere: 'まだどのマシンでもオンになっていません。',
+    remoteTest: {
+      not_found: "サーバーのアドレスが見つかりませんでした（HTTP 404）。",
+      connection_refused: "サーバーが接続を拒否しました。",
+      not_mcp: "指定のアドレスは MCP サーバーとして応答しませんでした。",
+      timeout: "サーバーからの応答がタイムアウトしました。",
+      lastSuccessful: ({ tools }) => `前回の確認成功時は${tools}`,
+    },
     toolsOn: ({ count }) => `${count} 個のツール`,
     checked: ({ time }) => `${time}に確認`,
     notChecked: '未確認',

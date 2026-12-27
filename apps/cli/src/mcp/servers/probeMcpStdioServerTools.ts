@@ -1,6 +1,7 @@
 import type { Tool, Transport } from "@/mcp/sdk/server";
 import type { Readable, Stream } from 'node:stream';
 import type { McpToolAnnotationsV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import type { McpRemoteTestFailure } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
 import { readMcpToolVisibilityV1, type McpToolVisibilityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolVisibilityV1';
 
 import type { McpServerConfig } from '@/agent';
@@ -29,14 +30,16 @@ export class McpServerProbeError extends Error {
   readonly phase: 'connect' | 'list_tools';
   readonly stderrTail: string | undefined;
   readonly spawnFailure: StdioMcpServerStartupFailure | undefined;
+  readonly remoteFailure: McpRemoteTestFailure | undefined;
 
-  constructor(cause: unknown, phase: 'connect' | 'list_tools', stderrTail: string | undefined, spawnFailure?: StdioMcpServerStartupFailure, authenticationRequired = false) {
+  constructor(cause: unknown, phase: 'connect' | 'list_tools', stderrTail: string | undefined, spawnFailure?: StdioMcpServerStartupFailure, authenticationRequired = false, remoteFailure?: McpRemoteTestFailure) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
     this.name = 'McpServerProbeError';
     this.code = authenticationRequired ? 'mcp_sign_in_required' : 'mcp_tool_catalog_unavailable';
     this.phase = phase;
     this.stderrTail = stderrTail;
     this.spawnFailure = spawnFailure;
+    this.remoteFailure = remoteFailure;
   }
 }
 

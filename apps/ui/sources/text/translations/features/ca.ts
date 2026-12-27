@@ -2593,6 +2593,13 @@ const ca: Shared_mcpPageTranslations.McpPageBase = {
     machinesDescription: 'Happier es connecta des de cada màquina, així que cadascuna es comprova.',
     test: 'Prova',
     onNowhere: 'Encara no està activat en cap màquina.',
+    remoteTest: {
+      not_found: "No s’ha trobat l’adreça del servidor (HTTP 404).",
+      connection_refused: "El servidor ha rebutjat la connexió.",
+      not_mcp: "L’adreça no ha respost com a servidor MCP.",
+      timeout: "El servidor ha trigat massa a respondre.",
+      lastSuccessful: ({ tools }) => `${tools} a l’última comprovació correcta`,
+    },
     toolsOn: ({ count }) => `${count} ${count === 1 ? 'eina' : 'eines'}`,
     checked: ({ time }) => `comprovat ${time}`,
     notChecked: 'encara no comprovat',

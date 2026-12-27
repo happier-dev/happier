@@ -8,7 +8,7 @@ import {
 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
+import { FieldValueItem, type FieldValueItemProps } from '@/components/ui/forms/FieldValueItem';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ValueRefRowsEditor } from '@/components/ui/forms/valueRefs/ValueRefRowsEditor';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -61,6 +61,7 @@ export const McpServerConfigurationSection = React.memo(function McpServerConfig
     /** A value was committed (field blur, a type or secret chosen, a row removed): save now. */
     onCommit?: () => Promise<boolean> | void;
     saveState?: McpConfigurationSaveState;
+    addressFieldRef?: FieldValueItemProps['fieldRef'];
     /** Names whose value is missing (the banner's "Add key" lands here). */
     attentionKeys?: ReadonlySet<string>;
     onChangeServer: (updater: (current: McpServerCatalogEntryV1) => McpServerCatalogEntryV1) => void;
@@ -236,6 +237,7 @@ export const McpServerConfigurationSection = React.memo(function McpServerConfig
                 <FieldValueItem
                     testID="mcp.server.config.address"
                     fieldTestID="mcp.server.editor.url"
+                    fieldRef={props.addressFieldRef}
                     title={t('capabilities.mcp.config.address')}
                     subtitle={props.mode === 'machine' ? undefined : t('capabilities.mcp.config.addressDescription')}
                     // An address is long: it takes the row's width under its label.

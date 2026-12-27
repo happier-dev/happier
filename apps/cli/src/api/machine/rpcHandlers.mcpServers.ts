@@ -77,7 +77,8 @@ async function probeMcpRemoteServerTools(params: Readonly<{
   params.signal?.throwIfAborted();
   await params.assertCurrent?.();
   params.signal?.throwIfAborted();
-  const [{ getDisplayName }, { connectRemoteMcpClient, createRemoteMcpOutputRedaction }] = await Promise.all([
+  const [{ getDisplayName, ProtocolError, ProtocolErrorCode, SdkError, SdkErrorCode, SdkHttpError },
+    { connectRemoteMcpClient, createRemoteMcpOutputRedaction }] = await Promise.all([
     import('@/mcp/sdk/client'),
     import('@/mcp/bridges/connectRemoteMcpClient'),
   ]);
@@ -146,9 +147,21 @@ async function probeMcpRemoteServerTools(params: Readonly<{
   } catch (error) {
     await client?.close().catch(() => undefined);
     const authRequired = error instanceof RemoteMcpAuthenticationRequiredError;
-    const rawMessage = error instanceof Error ? error.message : String(error);
-    const redactedError = new Error(outputRedaction.redact(rawMessage), { cause: error });
-    throw new McpServerProbeError(redactedError, phase, undefined, undefined, authRequired);
+    const cause = error instanceof Error ? error.cause : undefined;
+    const networkCode = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined;
+    const remoteFailure = error instanceof SdkHttpError && error.status === 404 ? 'not_found'
+      : networkCode === 'ECONNREFUSED' ? 'connection_refused'
+      : networkCode === 'ETIMEDOUT' || networkCode === 'UND_ERR_CONNECT_TIMEOUT'
+        || (error instanceof SdkError && error.code === SdkErrorCode.RequestTimeout)
+        || (error instanceof Error && error.message === 'happier_mcp_bridge_connect_timeout') ? 'timeout'
+      : phase === 'connect' && ((error instanceof SdkHttpError && error.code === SdkErrorCode.ClientHttpUnexpectedContent
+        && typeof error.status === 'number' && error.status < 500)
+        || error instanceof SyntaxError
+        || (error instanceof ProtocolError && error.code === ProtocolErrorCode.MethodNotFound)) ? 'not_mcp'
+      : undefined;
+    // A remote endpoint may echo the request in its response. Only publish bounded reasons.
+    const safeCause = new Error(authRequired ? 'mcp_sign_in_required' : phase === 'connect' ? 'mcp_connect_failed' : 'mcp_list_tools_failed');
+    throw new McpServerProbeError(safeCause, phase, undefined, undefined, authRequired, remoteFailure);
   } finally {
     await client?.close().catch(() => undefined);
     outputRedaction.close();
@@ -590,12 +603,14 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             && 'code' in cause && cause.code === 'ENOENT' && 'path' in cause && cause.path === configuredCommand
             ? configuredCommand : undefined;
           const stderrTail = error instanceof McpServerProbeError ? error.stderrTail : undefined;
+          const remoteFailure = error instanceof McpServerProbeError ? error.remoteFailure : undefined;
           const code = error instanceof McpServerProbeError && error.code === 'mcp_sign_in_required' ? error.code
             : probeCompleted ? 'materialization_failed'
             : error instanceof McpServerProbeError ? error.phase === 'connect' ? 'mcp_connect_failed' : 'mcp_list_tools_failed'
               : message.includes('mcp_connect_timeout') ? 'mcp_connect_failed' : 'mcp_list_tools_failed';
           return { ok: false, errorCode: code, error: message, durationMs,
-            ...(runtimeMissing ? { runtimeMissing } : {}), ...(stderrTail ? { stderrTail } : {}) };
+            ...(runtimeMissing ? { runtimeMissing } : {}), ...(stderrTail ? { stderrTail } : {}),
+            ...(remoteFailure ? { remoteFailure } : {}) };
         } finally {
           await mcpConfig.cleanup();
         }

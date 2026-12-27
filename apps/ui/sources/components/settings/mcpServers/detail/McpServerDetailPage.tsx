@@ -5,6 +5,7 @@ import { BUILT_IN_REGISTRY_SOURCES_V1, registrySourceSupportsKindV1 } from '@hap
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
 import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { PageLeaveActions } from '@/components/ui/layout/PageLeaveActions';
+import type { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import type { SavedSecretName } from '@/sync/domains/settings/savedSecretTypes';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
@@ -121,9 +122,11 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
     [secretAvailability, server],
   );
   const name = mcpServerDisplayName(server);
-  const { list, effectiveTokensPerTurn } = detail.tools;
-  const toolCount =
-    list?.snapshot?.tools.length ?? server.toolsSnapshot?.tools.length;
+  const { effectiveTokensPerTurn } = detail.tools;
+  const { lastSuccessfulTools } = detail;
+  const toolCount = lastSuccessfulTools ? undefined : detail.snapshot?.tools.length;
+  const addressField = React.useRef<React.ComponentRef<typeof FieldTextInput>>(null);
+  const editAddress = React.useCallback(() => addressField.current?.focus(), []);
   // Built-in names are available before the Account catalog is read.
   const registrySourceId = server.origin?.kind === 'registry' ? server.origin.provenance.sourceId : null;
   const builtInRegistrySource = registrySourceId === null
@@ -154,6 +157,7 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
         server.transport === 'stdio'
           ? t('capabilities.mcp.local')
           : t('capabilities.mcp.remote'),
+        ...(lastSuccessfulTools ? [lastSuccessfulTools] : []),
       ],
       ...(toolCount !== undefined
         ? {
@@ -164,7 +168,7 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
           }
         : {}),
     }),
-    [detail.names, effectiveTokensPerTurn, registryTitle, server.origin, server.transport, toolCount],
+    [detail.names, effectiveTokensPerTurn, lastSuccessfulTools, registryTitle, server.origin, server.transport, toolCount],
   );
   const registryId =
     server.origin?.kind === 'registry'
@@ -208,7 +212,8 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
       ) : null}
       <McpServerBanner detail={detail} name={name} toolCount={toolCount} />
       {signInSectionProps ? (
-        <McpSignInSection key={JSON.stringify([props.scope?.serverId, props.scope?.accountId, server.id])} name={name} signIn={signInSectionProps} onUseApiKey={recovery.useApiKey} />
+        <McpSignInSection key={JSON.stringify([props.scope?.serverId, props.scope?.accountId, server.id])} name={name} signIn={signInSectionProps}
+          onUseApiKey={recovery.useApiKey} onEditAddress={editAddress} />
       ) : null}
       <McpServerWhereAndTools detail={detail} />
       <McpServerConfigurationSection
@@ -221,6 +226,7 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
         mode="edit"
         onCommit={props.onCommitConfiguration}
         saveState={props.configurationSaveState}
+        addressFieldRef={addressField}
         attentionKeys={missingKeys}
         onChangeServer={props.onChangeServer}
       />

@@ -2543,6 +2543,13 @@ const zhHant: Shared_mcpPageTranslations.McpPageBase = {
     machinesDescription: 'Happier 會從每台機器進行連線，因此會逐台檢查。',
     test: '測試',
     onNowhere: '尚未在任何機器上啟用。',
+    remoteTest: {
+      not_found: "找不到伺服器位址（HTTP 404）。",
+      connection_refused: "伺服器拒絕了連線。",
+      not_mcp: "此位址未以 MCP 伺服器的方式回應。",
+      timeout: "伺服器回應逾時。",
+      lastSuccessful: ({ tools }) => `上次檢查成功時有 ${tools}`,
+    },
     toolsOn: ({ count }) => `${count} 個工具`,
     checked: ({ time }) => `${time}檢查`,
     notChecked: '尚未檢查',

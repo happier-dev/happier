@@ -2491,6 +2491,13 @@ const es: Shared_mcpPageTranslations.McpPageBase = {
     machinesDescription: 'Happier se conecta desde cada máquina, así que se comprueba cada una.',
     test: 'Probar',
     onNowhere: 'Todavía no está activado en ninguna máquina.',
+    remoteTest: {
+      not_found: "No se encontró la dirección del servidor (HTTP 404).",
+      connection_refused: "El servidor rechazó la conexión.",
+      not_mcp: "La dirección no respondió como un servidor MCP.",
+      timeout: "El servidor tardó demasiado en responder.",
+      lastSuccessful: ({ tools }) => `${tools} en la última comprobación exitosa`,
+    },
     toolsOn: ({ count }) => `${count} ${count === 1 ? 'herramienta' : 'herramientas'}`,
     checked: ({ time }) => `comprobado ${time}`,
     notChecked: 'aún sin comprobar',

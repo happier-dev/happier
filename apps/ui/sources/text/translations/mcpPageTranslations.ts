@@ -1,5 +1,7 @@
 // MCP servers page family copy (P7 U7.8): the rail, the server detail and its sections. Mounted under `capabilities.mcp`.
 
+import type { McpRemoteTestFailure } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
+
 type Count = Readonly<{ count: number }>;
 
 export type McpPageTranslation = Readonly<{
@@ -66,6 +68,9 @@ export type McpPageTranslation = Readonly<{
     test: string;
     onNowhere: string;
     toolsOn: (params: Count) => string;
+    remoteTest: Readonly<Record<McpRemoteTestFailure, string> & {
+      lastSuccessful: (params: Readonly<{ tools: string }>) => string;
+    }>;
     checked: (params: Readonly<{ time: string }>) => string;
     notChecked: string;
     lastKnown: (params: Readonly<{ time: string }>) => string;
@@ -280,6 +285,13 @@ const en: McpPageBase = {
     machinesDescription: 'Happier connects from each machine, so each one is checked.',
     test: 'Test',
     onNowhere: 'It isn’t on for any machine yet.',
+    remoteTest: {
+      not_found: "The server address wasn’t found (HTTP 404).",
+      connection_refused: "The server refused the connection.",
+      not_mcp: "The address didn’t respond as an MCP server.",
+      timeout: "The server took too long to respond.",
+      lastSuccessful: ({ tools }) => `${tools} at the last successful check`,
+    },
     toolsOn: ({ count }) => `${count} ${count === 1 ? 'tool' : 'tools'}`,
     checked: ({ time }) => `checked ${time}`,
     notChecked: 'not checked yet',

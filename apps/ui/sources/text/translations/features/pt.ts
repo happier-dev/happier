@@ -2591,6 +2591,13 @@ const pt: Shared_mcpPageTranslations.McpPageBase = {
     machinesDescription: 'O Happier se conecta a partir de cada máquina, então cada uma é verificada.',
     test: 'Testar',
     onNowhere: 'Ainda não está ativado em nenhuma máquina.',
+    remoteTest: {
+      not_found: "O endereço do servidor não foi encontrado (HTTP 404).",
+      connection_refused: "O servidor recusou a ligação.",
+      not_mcp: "O endereço não respondeu como um servidor MCP.",
+      timeout: "O servidor demorou demasiado a responder.",
+      lastSuccessful: ({ tools }) => `${tools} na última verificação bem-sucedida`,
+    },
     toolsOn: ({ count }) => `${count} ${count === 1 ? 'ferramenta' : 'ferramentas'}`,
     checked: ({ time }) => `verificado ${time}`,
     notChecked: 'ainda não verificado',
