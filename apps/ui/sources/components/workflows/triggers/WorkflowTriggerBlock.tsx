@@ -236,6 +236,10 @@ export function WorkflowTriggerBlock(
   const hostedStep = React.useContext(TriggerEventStepContext);
   const [stepping, setStepping] = React.useState<boolean | null>(null);
   const eventStep: TriggerEventStep = hostedStep ?? { editing: stepping ?? (props.folderSetup === true), onEditingChange: setStepping };
+  const eventMachineId = props.eventMachineId ?? props.machineId;
+  const setupNeedsMachine = when?.kind === 'pluginEvent' && when.value === null && props.eventEdit === undefined
+    && props.initialEventEditSeed === undefined && !props.initialEventSeed?.monitoringMachineId && !eventMachineId;
+  const editingEvent = eventStep.editing && !setupNeedsMachine;
   const [namedSubject, setNamedSubject] = React.useState<Readonly<{ key: string; label: string }> | null>(null);
   const title = when?.kind === 'action' && isDeployFinishedTrigger(when)
     ? formatTriggerSummary(when, { subjectTitle: subject => namedSubject?.key === automationSubjectKeyV1(subject) ? namedSubject.label : undefined })
@@ -287,7 +291,7 @@ export function WorkflowTriggerBlock(
       testID={props.testID}
       when={when}
       onChange={props.onChangeWhen}
-      machineId={props.eventMachineId ?? props.machineId}
+      machineId={eventMachineId}
       serverId={props.serverId}
       accountLifetime={props.accountLifetime}
       eventEdit={props.eventEdit}
@@ -295,7 +299,7 @@ export function WorkflowTriggerBlock(
       initialEventSeed={props.initialEventSeed}
       initialEventEditSeed={props.initialEventEditSeed}
       onEditSeedApplied={props.onEditSeedApplied}
-      editing={eventStep.editing}
+      editing={editingEvent}
       onEditingChange={eventStep.onEditingChange}
       editorMaxHeight={eventStep.maxHeight}
       editorPresentation={hostedStep && !props.folderSetup ? 'floating' : 'inFlow'}
@@ -309,9 +313,10 @@ export function WorkflowTriggerBlock(
             <FieldButton
               testID={`${props.testID}-configure-event`}
               label={t('workflows.triggers.card.source')}
-              value={props.eventSourceIssue ? t('workflows.triggers.activity.history.sourceUnavailable')
-                : entry.detail ?? t(props.folderSetup ? 'session.composerBanners.promptLink.chooseFolder' : 'workflows.triggers.card.setUp')}
-              onPress={entry.onPress}
+              value={setupNeedsMachine ? t('automations.form.trigger.eventCatalogNeedsMachine')
+                : props.eventSourceIssue ? t('workflows.triggers.activity.history.sourceUnavailable')
+                  : entry.detail ?? t(props.folderSetup ? 'session.composerBanners.promptLink.chooseFolder' : 'workflows.triggers.card.setUp')}
+              onPress={setupNeedsMachine ? undefined : entry.onPress}
             />
           </View>
         </TrackRow>
@@ -342,7 +347,7 @@ export function WorkflowTriggerBlock(
     </View>
   );
   // The setup step stands alone: the When select above it would repeat the Event it sets up.
-  if (eventStep.editing && eventRows) {
+  if (editingEvent && eventRows) {
     return hostedStep ? eventRows : <View testID={props.testID} style={styles.block}>{eventRows}</View>;
   }
   return (
@@ -762,7 +767,7 @@ export function FieldButton(
     testID: string;
     label: string;
     value: string;
-    onPress: () => void;
+    onPress?: () => void;
     fill?: boolean;
   }>,
 ) {
@@ -772,6 +777,7 @@ export function FieldButton(
     <HappierPressable
       testID={props.testID}
       onPress={props.onPress}
+      disabled={!props.onPress}
       accessibilityRole="button"
       accessibilityLabel={`${props.label}: ${props.value}`}
       style={styles.fieldButton}

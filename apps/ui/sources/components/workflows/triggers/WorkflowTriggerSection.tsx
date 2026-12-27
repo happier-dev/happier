@@ -557,7 +557,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     : catalog.status === 'ready' && selected !== null ? null : catalogReason;
         const folderWatch = eventRef !== undefined && isFolderFileArrivedEventRefV1(eventRef);
         return { item, reason, unsaved: folderWatch,
-            folderSetup: folderWatch && native === undefined && item.eventEditSeed === undefined,
+            folderSetup: folderWatch && native === undefined && item.eventEditSeed === undefined
+                && (eventMachineId !== null || Boolean(item.eventSeed?.monitoringMachineId)),
             title: native !== undefined ? formatWorkflowMachineEventTitle(native, name)
                 : startTitle(item.when) || (environment !== undefined ? t('workflows.triggers.guided.starter.deploymentFailed')
                     : item.when.kind === 'pluginEvent' ? t('automations.form.trigger.chooseEvent') : ''),

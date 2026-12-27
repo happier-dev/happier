@@ -240,27 +240,31 @@ describe('the sentence When clause as labelled rows (phone builder sheet)', () =
 
   // MF-4: an Event's setup opened from the detail chip is the popover's own step, as in the Link sheet, never a
   // card nested under the trigger's When (which would repeat the Event it sets up).
-  it('sets up an Event as the chip popover\'s own step and comes back on Cancel', async () => {
+  it('keeps Event setup closed until a Machine is chosen, then comes back on Cancel', async () => {
     const eventRef = { pluginId: 'acme.deploy', localId: 'released' };
-    const block = (
-      <WorkflowTriggerBlock testID="b" title="Released" when={{ kind: 'pluginEvent', value: null, eventRef }}
-        enabled incomplete startOptions={[]} onSelectStart={() => {}} onChangeWhen={() => {}} onRemove={() => {}}
-        machineId={null} serverId={null} />
-    );
-    const screen = await renderScreen(
+    const build = (machineId: string | null) => (
       <WorkflowTriggerSentenceLines
         testIDPrefix="p"
         lines={[{ key: 'e', startId: null, startTitle: 'Released', detail: null, enabled: true, incomplete: true,
-          onSelectStart: () => {}, onRemove: () => {}, renderRows: () => block }]}
+          onSelectStart: () => {}, onRemove: () => {}, renderRows: () => (
+            <WorkflowTriggerBlock testID="b" title="Released" when={{ kind: 'pluginEvent', value: null, eventRef }}
+              enabled incomplete startOptions={[]} onSelectStart={() => {}} onChangeWhen={() => {}} onRemove={() => {}}
+              machineId={machineId} serverId={null} />
+          ) }]}
         startOptions={[]}
         onAdd={() => {}}
         onStartsOpenChange={() => {}}
         editable={false}
-      />,
+      />
     );
+    const screen = await renderScreen(build(null));
     try {
       await screen.pressByTestIdAsync('p-sentence-trigger:e-detail');
       expect(screen.findByTestId('b-toggle')).not.toBeNull();
+      expect(screen.getTextContent()).toContain(t('automations.form.trigger.eventCatalogNeedsMachine'));
+      expect(screen.findAllByType(TriggerPluginEventRows)[0]!.props.editing).toBe(false);
+      expect(screen.findByTestId('automation-plugin-event-cancel')).toBeNull();
+      await screen.update(build('studio'));
       await screen.pressByTestIdAsync('b-configure-event');
       const rows = screen.findAllByType(TriggerPluginEventRows)[0]!;
       expect(rows.props.editing).toBe(true);
@@ -282,7 +286,7 @@ describe('an Event trigger set up in flow (Steps card)', () => {
     const screen = await renderScreen(
       <WorkflowTriggerBlock testID="b" title="Event trigger" when={{ kind: 'pluginEvent', value: null, eventRef }}
         enabled incomplete startOptions={[]} onSelectStart={() => {}} onChangeWhen={() => {}} onRemove={() => {}}
-        machineId={null} serverId={null} folderSetup={folderSetup} />,
+        machineId="studio" serverId={null} folderSetup={folderSetup} />,
     );
     try {
       if (!folderSetup) await screen.pressByTestIdAsync('b-configure-event');
