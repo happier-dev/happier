@@ -65,6 +65,15 @@ describe('files a literal Project command runs', () => {
     ['python3 -cprint(1) ignored.py', []],
     ['node - ignored.js', []],
     ['node -- -entry.js', ['-entry.js']],
+    // Quotes may stand inside a word, and what they hold neither ends the word nor the command.
+    ['FOO="a;b" node scripts/setup.js', ['scripts/setup.js']],
+    ['FOO="a b" node scripts/setup.js', ['scripts/setup.js']],
+    ['NODE_OPTIONS="--max-old-space-size=4096 --no-warnings" node scripts/setup.js', ['scripts/setup.js']],
+    ["FOO='a b' ./x.sh", ['x.sh']],
+    ['bash "r&d/setup.sh"', ['r&d/setup.sh']],
+    ['node --import="./register.js" main.js', ['register.js', 'main.js']],
+    // A lone quote holds nothing.
+    ["echo don't && ./x.sh", ['x.sh']],
   ] as const)('%s', (command, expected) => {
     expect(listLiteralCommandExecutedFiles(root, root, command)).toEqual(
       expected,
