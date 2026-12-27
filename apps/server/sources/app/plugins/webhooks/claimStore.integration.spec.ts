@@ -434,7 +434,7 @@ describe("plugin webhook claim/lease settlement", () => {
             machine: MACHINE_CLAIM,
             now: NOW,
             randomBytes: () => new Uint8Array(16).fill(9),
-        })).resolves.toEqual({ kind: "none", retryAfterMs: 5_000 });
+        })).resolves.toEqual({ kind: "none", retryAfterMs: null });
         await expect(db.pluginWebhookDelivery.findUniqueOrThrow({
             where: { id: "delivery-claim" },
         })).resolves.toMatchObject({
@@ -1451,6 +1451,46 @@ describe("plugin webhook claim/lease settlement", () => {
             });
     });
 
+    it("records a disabled target once and claims immediately when it becomes available", async () => {
+        const queued = await seedDelivery();
+        const future = await db.pluginWebhookDelivery.create({
+            data: {
+                ...queued,
+                id: "delivery-future-retry",
+                deliveryIdentityDigest: "c".repeat(64),
+                payload: ENVELOPE,
+                automationAdmissionUnresolved: undefined,
+                nextAttemptAt: new Date(NOW.getTime() + 10_000),
+            },
+        });
+        const accountId = "account-claim";
+        const setEnabled = (enabled: boolean) => db.accountPluginIntent.update({
+            where: { accountId_pluginId: { accountId, pluginId: TARGET.materialization.pluginId } },
+            data: { enabled },
+        });
+        const claimAt = (now: Date) => claimPluginWebhookDeliveryV1({ accountId, machine: MACHINE_CLAIM, now });
+        const readDelivery = () => db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: "delivery-claim" } });
+
+        await setEnabled(false);
+        const first = await claimAt(NOW);
+        const offline = await readDelivery();
+        expect(offline).toMatchObject({ state: "queued", offlineSinceAt: NOW, lastErrorCode: "target_offline", nextAttemptAt: queued.nextAttemptAt });
+        expect(first).toEqual({ kind: "none", retryAfterMs: null });
+        const change = await readWebhookChange();
+
+        const later = new Date(NOW.getTime() + 5_000);
+        await expect(claimAt(later)).resolves.toEqual({ kind: "none", retryAfterMs: null });
+        await expect(readDelivery()).resolves.toEqual(offline);
+        await expect(readWebhookChange()).resolves.toEqual(change);
+
+        await setEnabled(true);
+        await expect(claimAt(later)).resolves.toMatchObject({ kind: "delivery", deliveryId: offline.id, attempt: 1 });
+        await expect(readDelivery()).resolves.toMatchObject({ state: "claimed", offlineSinceAt: null });
+        await expect(db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: future.id } }))
+            .resolves.toMatchObject({ state: "queued", offlineSinceAt: null, nextAttemptAt: future.nextAttemptAt });
+        await expect(claimAt(later)).resolves.toEqual({ kind: "none", retryAfterMs: 5_000 });
+    });
+
     it.each([
         ["disabled", { enabled: false }],
         ["selected version changed", { desiredVersion: "2.0.0" }],
@@ -1475,7 +1515,7 @@ describe("plugin webhook claim/lease settlement", () => {
                 randomByteCalls += 1;
                 return new Uint8Array(16).fill(7);
             },
-        })).resolves.toEqual({ kind: "none", retryAfterMs: 5_000 });
+        })).resolves.toEqual({ kind: "none", retryAfterMs: null });
         expect(randomByteCalls).toBe(0);
         await expect(db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: "delivery-claim" } }))
             .resolves.toMatchObject({
@@ -1505,12 +1545,27 @@ describe("plugin webhook claim/lease settlement", () => {
             });
         }
 
-        await expect(claimPluginWebhookDeliveryV1({
+        const claimAt = (now: Date) => claimPluginWebhookDeliveryV1({
             accountId: "account-claim",
             machine: MACHINE_CLAIM,
-            now: NOW,
+            now,
             randomBytes: () => new Uint8Array(16).fill(8),
-        })).resolves.toMatchObject({
+        });
+        const healthyRetryAt = new Date(NOW.getTime() + 2_000);
+        await db.pluginWebhookDelivery.update({ where: { id: healthy.id }, data: { nextAttemptAt: healthyRetryAt } });
+        await db.pluginWebhookDelivery.create({
+            data: {
+                ...healthy,
+                id: "delivery-retired-retry",
+                deliveryIdentityDigest: "f".repeat(64),
+                payload: ENVELOPE,
+                automationAdmissionUnresolved: undefined,
+                endpointWebhookContributionId: "retired-webhook",
+                nextAttemptAt: new Date(NOW.getTime() + 1_000),
+            },
+        });
+        await expect(claimAt(NOW)).resolves.toEqual({ kind: "none", retryAfterMs: 2_000 });
+        await expect(claimAt(healthyRetryAt)).resolves.toMatchObject({
             kind: "delivery",
             deliveryId: "delivery-healthy",
             envelope: ENVELOPE,
@@ -1521,7 +1576,7 @@ describe("plugin webhook claim/lease settlement", () => {
                 attemptCount: 0,
                 offlineSinceAt: NOW,
                 lastErrorCode: "target_offline",
-                nextAttemptAt: new Date(NOW.getTime() + 5_000),
+                nextAttemptAt: NOW,
             });
         await expect(db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: "delivery-stale-b" } }))
             .resolves.toMatchObject({

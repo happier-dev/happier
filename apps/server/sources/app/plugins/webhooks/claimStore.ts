@@ -227,6 +227,17 @@ async function resolveEligibleClaimPathsTxV1(params: Readonly<{
     })]);
 }
 
+function eligibleClaimPathDeliveryFields(path: EligibleClaimPathV1) {
+    return {
+        endpointWebhookContributionId: path.webhookContributionId,
+        endpointHandlerActionId: path.handlerActionId,
+        verifierKind: path.verifierKind,
+        targetMaterializationId: path.materializationId,
+        targetPluginId: path.pluginId,
+        targetPluginVersion: path.version,
+    };
+}
+
 /**
  * Reads the ordered due head delivery for the authenticated machine
  * installation, optionally restricted to exact current target/contribution/
@@ -263,12 +274,7 @@ async function readServerSelectedClaimCandidateTx(params: Readonly<{
             endpoint: activePluginWebhookEndpointWithRouteWhereV1,
             ...(params.eligiblePaths === undefined ? {} : {
                 OR: params.eligiblePaths.map((eligible) => ({
-                    endpointWebhookContributionId: eligible.webhookContributionId,
-                    endpointHandlerActionId: eligible.handlerActionId,
-                    verifierKind: eligible.verifierKind,
-                    targetMaterializationId: eligible.materializationId,
-                    targetPluginId: eligible.pluginId,
-                    targetPluginVersion: eligible.version,
+                    ...eligibleClaimPathDeliveryFields(eligible),
                     endpoint: {
                         ...activePluginWebhookEndpointWithRouteWhereV1,
                         routingKind: eligible.routingKind,
@@ -345,8 +351,9 @@ async function readNextOwnedClaimDeadlineMsTx(params: Readonly<{
     accountId: string;
     machine: ClaimMachineInstallationV1;
     now: Date;
+    eligiblePaths?: readonly EligibleClaimPathV1[];
 }>): Promise<number | null> {
-    const { sql, raw } = getActivePrismaRuntime();
+    const { sql, raw, join, empty } = getActivePrismaRuntime();
     const mysql = getDbProviderFromEnv(process.env, "postgres") === "mysql";
     const name = (identifier: string) => raw(mysql ? `\`${identifier}\`` : `"${identifier}"`);
     const eligible = sql`
@@ -359,6 +366,19 @@ async function readNextOwnedClaimDeadlineMsTx(params: Readonly<{
           AND delivery.${name("payloadBytes")} > 0
           AND endpoint.enabled AND endpoint.${name("revokedAt")} IS NULL AND endpoint.${name("releasedAt")} IS NULL
           AND route_row.enabled AND route_row.${name("revokedAt")} IS NULL`;
+    let retryEligibility = empty;
+    if (params.eligiblePaths !== undefined) {
+        const paths = params.eligiblePaths.map(path => {
+            const deliveryFields = Object.entries(eligibleClaimPathDeliveryFields(path))
+                .map(([field, value]) => sql`delivery.${name(field)} = ${value}`);
+            return sql`(
+                ${join(deliveryFields, " AND ")}
+                AND endpoint.${name("routingKind")} = ${path.routingKind}
+                AND route_row.${name("verifierKind")} = ${path.verifierKind}
+            )`;
+        });
+        retryEligibility = paths.length === 0 ? sql`AND FALSE` : sql`AND (${join(paths, " OR ")})`;
+    }
     const retryAt = sql`delivery.${name("nextAttemptAt")}`;
     const leaseAt = sql`delivery.${name("leaseExpiresAt")}`;
     type StoredDate = Date | bigint | number | string | null;
@@ -367,6 +387,7 @@ async function readNextOwnedClaimDeadlineMsTx(params: Readonly<{
             SELECT ${retryAt} ${eligible}
               AND delivery.state = 'queued' AND ${retryAt} > ${params.now}
               AND delivery.${name("metadataDeleteAt")} > ${params.now}
+              ${retryEligibility}
             ORDER BY ${retryAt} LIMIT 1
         ) AS retry_at, (
             SELECT ${leaseAt} ${eligible}
@@ -418,15 +439,15 @@ export async function claimPluginWebhookDeliveryV1(params: Readonly<{
                 if (recovered === "raced") return null;
             }
         };
-        const nothingDue = async () => none(await readNextOwnedClaimDeadlineMsTx({
-            tx, accountId: params.accountId, machine: params.machine, now,
+        const nothingDue = async (eligiblePaths?: readonly EligibleClaimPathV1[]) => none(await readNextOwnedClaimDeadlineMsTx({
+            tx, accountId: params.accountId, machine: params.machine, now, eligiblePaths,
         }));
         const head = await readDueHead();
         if (head === null) return await nothingDue();
-        const deferUnavailableCandidate = async (candidate: ClaimCandidateRowV1): Promise<boolean> => {
-            const offlineSinceAt = candidate.offlineSinceAt ?? now;
-            const expired = now.getTime() - offlineSinceAt.getTime()
-                >= PLUGIN_WEBHOOK_MAX_QUEUED_AGE_MS_V1;
+        const recordUnavailableCandidate = async (candidate: ClaimCandidateRowV1): Promise<boolean> => {
+            const expired = candidate.offlineSinceAt !== null
+                && now.getTime() - candidate.offlineSinceAt.getTime() >= PLUGIN_WEBHOOK_MAX_QUEUED_AGE_MS_V1;
+            if (candidate.offlineSinceAt !== null && !expired) return true;
             const updated = await tx.pluginWebhookDelivery.updateMany({
                 where: {
                     id: candidate.id,
@@ -436,10 +457,9 @@ export async function claimPluginWebhookDeliveryV1(params: Readonly<{
                 data: expired
                     ? deadLetterMutation(now, "target_offline")
                     : {
-                        offlineSinceAt,
+                        offlineSinceAt: now,
                         lastErrorCode: "target_offline",
                         automationAdmissionUnresolved: getActivePrismaRuntime().DbNull,
-                        nextAttemptAt: new Date(now.getTime() + 5_000),
                         revision: { increment: 1 },
                     },
             });
@@ -462,7 +482,7 @@ export async function claimPluginWebhookDeliveryV1(params: Readonly<{
             });
         let selected = head;
         if (!(await hasCurrentClaimAuthority(head))) {
-            if (!(await deferUnavailableCandidate(head.candidate))) return none(250);
+            if (!(await recordUnavailableCandidate(head.candidate))) return none(250);
             // Classify the installation only to find work behind an unavailable head.
             // The batch keeps stale targets from starving eligible deliveries.
             const targets = await resolveCurrentClaimablePluginMachineMaterializationsTx({
@@ -473,12 +493,13 @@ export async function claimPluginWebhookDeliveryV1(params: Readonly<{
                 machineInstallationId: params.machine.machineInstallationId,
                 requiredMachineOperationCapability: "pluginWebhookClaim",
             });
-            const eligible = await readDueHead(await resolveEligibleClaimPathsTxV1({ tx, accountId: params.accountId, targets }));
-            if (eligible === null) return await nothingDue();
+            const eligiblePaths = await resolveEligibleClaimPathsTxV1({ tx, accountId: params.accountId, targets });
+            const eligible = await readDueHead(eligiblePaths);
+            if (eligible === null) return await nothingDue(eligiblePaths);
             // Fallback selection can observe newer rows under Read Committed.
             if (!(await hasCurrentClaimAuthority(eligible))) {
-                if (!(await deferUnavailableCandidate(eligible.candidate))) return none(250);
-                return none(5_000);
+                if (!(await recordUnavailableCandidate(eligible.candidate))) return none(250);
+                return await nothingDue(eligiblePaths);
             }
             selected = eligible;
         }
