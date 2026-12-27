@@ -6,6 +6,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import {
     computePluginUiArtifactFileSetSha256DigestV1,
     computePluginUiArtifactSha256DigestV1,
+    PluginUiArtifactsManifestEntryV2Schema,
 } from '@happier-dev/protocol/plugins/ui';
 import { PluginReleaseFactsV1Schema } from '@happier-dev/protocol/plugins/availability';
 import type { PluginArtifactSourceCandidate } from './artifactLease';
@@ -130,68 +131,69 @@ function createAppExact(): PluginArtifactSourceCandidate & Readonly<{ kind: 'app
 }
 
 describe('candidate Collection migration Artifact loader', () => {
-    it('derives one exact prospective Account-hosted target input without a daemon projection', async () => {
-        const reader = {
-            readTarget: vi.fn(async () => Object.freeze({
-                kind: 'available' as const,
-                value: Object.freeze({
-                    link: Object.freeze({
-                        release: targetFacts.ref,
-                        contributionId: 'tasks',
-                        artifactId: graph.artifactId,
-                        tier: graph.tier,
-                        platform: 'ios',
+    it.each([
+        { hosted: ['ios'], expected: 'ios' },
+        { hosted: ['web'], expected: 'web' },
+        { hosted: ['ios', 'web', 'android'], expected: 'ios' },
+        { hosted: ['ios', 'web'], expected: null },
+    ] as const)('selects one exact hosted migration graph from $hosted ($expected)', async ({ hosted, expected }) => {
+        const facts = PluginReleaseFactsV1Schema.parse({
+            ...targetFacts,
+            uiSlots: (['ios', 'web', 'android'] as const).map(platform => ({
+                ...targetFacts.uiSlots[0]!,
+                platform,
+            })),
+        });
+        const readTarget: ActivePluginAccountHostedArtifactReader['readTarget'] = async ({ slot }) => {
+            if (!hosted.some(platform => platform === slot.platform)) {
+                return { kind: 'unavailable', code: 'artifact_unavailable' };
+            }
+            const artifactGraph = PluginUiArtifactsManifestEntryV2Schema.parse(expected === null && slot.platform === 'web'
+                ? { ...graph, executable: { exports: ['collectionMigrations'] } }
+                : structuredClone(graph));
+            return {
+                kind: 'available',
+                value: {
+                    link: {
+                        release: facts.ref,
+                        ...slot,
                         accountArtifactId: '00000000-0000-4000-8000-000000000001',
                         artifactDigest: graph.digest,
                         hostUiApiRange: graph.hostUiApiRange,
-                    }),
-                    archive: Object.freeze({ artifactGraph: graph }),
-                }),
-            })),
-        } as unknown as ActivePluginAccountHostedArtifactReader;
+                    },
+                    archive: { artifactGraph, files: new Map([[entryPath, entryBytes]]) },
+                },
+            };
+        };
 
         const result = await resolveCandidatePluginCollectionMigrationArtifactAccountHostedTarget({
             accountLifetime,
             isCurrent: () => true,
-            facts: targetFacts,
-            reader,
+            facts,
+            reader: { read: async () => ({ kind: 'unavailable', code: 'artifact_unavailable' }), readTarget },
         });
 
-        expect(result).toMatchObject({
-            kind: 'available',
-            candidateTarget: {
-                release: targetFacts.ref,
+        if (expected === null) {
+            expect(result).toEqual({ kind: 'unavailable' });
+        } else {
+            expect(result).toMatchObject({
+                kind: 'available',
+                candidateTarget: {
+                    release: facts.ref,
+                    artifact: {
+                        contributionId: 'tasks',
+                        artifactId: graph.artifactId,
+                        platform: expected,
+                        digest: graph.digest,
+                        hostUiApiRange: graph.hostUiApiRange,
+                    },
+                },
                 artifact: {
-                    contributionId: 'tasks',
-                    artifactId: graph.artifactId,
-                    platform: 'ios',
-                    digest: graph.digest,
-                    hostUiApiRange: graph.hostUiApiRange,
+                    artifactGraph: graph,
+                    cacheIdentity: { pluginId, contributionId: 'tasks', artifactId, artifactDigest, platform: expected },
                 },
-            },
-            artifact: {
-                artifactGraph: graph,
-                cacheIdentity: {
-                    pluginId,
-                    contributionId: 'tasks',
-                    artifactId: graph.artifactId,
-                    artifactDigest: graph.digest,
-                    platform: 'ios',
-                },
-                accountHosted: {},
-            },
-        });
-        expect((reader.readTarget as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith({
-            accountLifetime,
-            release: targetFacts.ref,
-            slot: {
-                contributionId: 'tasks',
-                artifactId: graph.artifactId,
-                tier: graph.tier,
-                platform: 'ios',
-            },
-            expectedArtifactDigest: graph.digest,
-        });
+            });
+        }
     });
 
     it('rejects an Account-hosted target whose host API range differs from its release slot', async () => {
