@@ -36,6 +36,8 @@ import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActio
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import { useMachineRoleOff } from '@/components/machines/security/useMachineRoleOff';
 import { useHomeChannelApps } from '@/components/plugins/homeChannelApps/useHomeChannelApps';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { useResourceGrantGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 import { createDatabaseActivityController } from '@/hooks/databases/activityController';
 import { useWorktreeDatabaseTargetChanges } from '@/hooks/databases/useWorktreeDatabaseTargetChanges';
@@ -784,6 +786,7 @@ export type PluginUiPrivatePresentationHost = Readonly<
         subscribeProjectRepositoryCatalog?: PluginUiPresentationHost['subscribeProjectRepositoryCatalog'];
         useMachineRoleOff: NonNullable<PluginUiPresentationHost['useMachineRoleOff']>;
         useHomeChannelApps: NonNullable<PluginUiPresentationHost['useHomeChannelApps']>;
+        usePluginSettingsLink: NonNullable<PluginUiPresentationHost['usePluginSettingsLink']>;
         useProjectFolderAudienceGroupNames: NonNullable<PluginUiPresentationHost['useProjectFolderAudienceGroupNames']>;
         renderActionPropertyList?: PluginUiPresentationHost['renderActionPropertyList'];
         renderActionIconButton?: PluginUiPresentationHost['renderActionIconButton'];
@@ -982,6 +985,11 @@ export function createPluginUiPrivatePresentationHost(
             const page = automations?.context?.externalActionTarget;
             return useMachineRoleOff(lifetime?.scope.serverId ?? null,
                 machine !== 'page' ? machine : page?.kind === 'machine' ? page.machineId : null, roleId);
+        },
+        usePluginSettingsLink() {
+            const router = useRouter();
+            const title = t('settingsPlugins.surfaces.navigationTitle');
+            return React.useMemo(() => ({ title, onPress: () => router.push(buildPluginsHomeRoute('settings')) }), [router, title]);
         },
         useHomeChannelApps() {
             const target = automations?.context?.externalActionTarget;

@@ -78,7 +78,7 @@ function answerFeatures(homeChannelApps?: readonly string[], publicWebhooks?: tr
 }
 
 /** The page with no connection yet. The computer's own answers (setup, create) are the boundary; the rest is real. */
-async function mountPage(pluginId = SLACK, needsEndpoint = true, machineId: string | null = MACHINE.machineId) {
+async function mountPage(pluginId = SLACK, needsEndpoint = true, machineId: string | null = MACHINE.machineId, includeProvider = true) {
     const execute = createFrontDoorActionExecute();
     const selections: unknown[] = [];
     const creations: Record<string, unknown>[] = [];
@@ -138,8 +138,8 @@ async function mountPage(pluginId = SLACK, needsEndpoint = true, machineId: stri
     const surface = createPluginSurfaceContextFixture({ mount, target: { kind: 'app' }, machineExecutionReady: machineId !== null,
         requesterExecutionReady: true, targetedContributions: {
         target: { ...target, occurrenceId: 'channels-occurrence' },
-        points: [{ pointId: point.pointId, protocols: [{ protocol: point.protocol, contributions: [{ contributor, descriptor: { v: 1, displayName: pluginId === DISCORD ? 'Discord' : pluginId === TELEGRAM ? 'Telegram' : 'Slack' }, protocol: point.protocol,
-            operations: [operation], surfaces: [] }] }] }] } } as never);
+        points: [{ pointId: point.pointId, protocols: [{ protocol: point.protocol, contributions: includeProvider ? [{ contributor, descriptor: { v: 1, displayName: pluginId === DISCORD ? 'Discord' : pluginId === TELEGRAM ? 'Telegram' : 'Slack' }, protocol: point.protocol,
+            operations: [operation], surfaces: [] }] : [] }] }] } } as never);
     const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface,
         handleRequest: owner.handleRequest, installedMethods: owner.installedMethods });
     adapters.push(adapter);
@@ -221,6 +221,20 @@ it.each([SLACK, DISCORD])('leaves a returned %s approval to the Account that ask
     await waitForHomeGovernance(() => expect(readHomeChannelAppReturn()).toBeNull());
     if (pluginId === SLACK) await waitForHomeGovernance(() => expect(home.requestsFor('/v1/plugins/webhooks/slack/complete')).toHaveLength(1));
     else await waitForHomeGovernance(() => expect(back.selections).toHaveLength(1));
+});
+
+it('opens Plugins settings when the selected computer has no conversation providers', async () => {
+    answerFeatures([]);
+    const { router } = await import('expo-router');
+    const push = vi.spyOn(router, 'push');
+    try {
+        const { screen } = await mountPage(SLACK, true, MACHINE.machineId, false);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('channels-provider-setup-none-available')).not.toBeNull());
+        await screen.pressByTestIdAsync('channels-provider-setup-open-plugins');
+        expect(push).toHaveBeenCalledWith('/settings/plugins');
+    } finally {
+        push.mockRestore();
+    }
 });
 
 describe('connecting Slack with the app this Home runs', () => {

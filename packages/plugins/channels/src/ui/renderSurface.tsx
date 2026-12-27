@@ -105,7 +105,7 @@ import {
   type SessionStateReadV1,
   SetupSteps,
 } from '@happier-dev/plugin-ui';
-import { useHomeChannelApps, useWaitingMachine, type PluginUiHomeChannelApps, type PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
+import { useHomeChannelApps, usePluginSettingsLink, useWaitingMachine, type PluginUiHomeChannelApps, type PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
 import {
   usePluginUiDataClient,
   type PluginUiAccountCollectionForDefinition,
@@ -1961,12 +1961,15 @@ function useChannelsPageNavigation(): Readonly<{
   /** Opens the bots' Settings page, on one bot's row when a bot is named. */
   openSettings: (connectionId?: string) => void;
   openSession?: (sessionId: string) => Promise<boolean>;
+  pluginSettingsLink?: ReturnType<typeof usePluginSettingsLink>;
 }> {
   const hostApi = usePluginHostApi();
   const methods = hostApi.version().methods;
   const canReplace = methods.includes('replacePageLocation');
   const canExecute = methods.includes('executeAction');
+  const pluginSettingsLink = usePluginSettingsLink();
   return React.useMemo(() => ({
+    pluginSettingsLink,
     openConversation: (bindingId: string) => {
       void hostApi.openSurface(CHANNELS_PAGE_VIEW_ID, undefined, { subPath: bindingId }).catch(() => undefined);
     },
@@ -2002,7 +2005,7 @@ function useChannelsPageNavigation(): Readonly<{
         }
       },
     } : {}),
-  }), [canExecute, canReplace, hostApi]);
+  }), [canExecute, canReplace, hostApi, pluginSettingsLink]);
 }
 
 function bindingApprovalSummary(binding: ChannelsBinding, t: Translate): string | undefined {
@@ -13119,6 +13122,7 @@ function ProviderSetupPicker(props: Readonly<{
   const surface = useSurfaceContext();
   const { locale } = surface;
   const homeApps = useHomeChannelApps();
+  const { pluginSettingsLink } = useChannelsPageNavigation();
   const { webhookFirstPluginIds } = homeApps;
   const resolveProviderDisplayName = useConversationProviderDisplayNameResolver();
   const prepareAction = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPrepare);
@@ -13947,11 +13951,15 @@ function ProviderSetupPicker(props: Readonly<{
           'Install and enable a conversation integration plugin on your selected machine, then refresh to begin setup.',
         )}
         action={(
-          <Action.Refresh
-            testID="channels-provider-setup-none-refresh"
-            title={props.t('plugins.channels.surface.refresh', 'Refresh')}
-            onRefresh={props.onRefresh}
-          />
+          <Row gap="small" wrap>
+            {pluginSettingsLink ? <Button testID="channels-provider-setup-open-plugins" variant="secondary"
+              {...pluginSettingsLink} /> : null}
+            <Action.Refresh
+              testID="channels-provider-setup-none-refresh"
+              title={props.t('plugins.channels.surface.refresh', 'Refresh')}
+              onRefresh={props.onRefresh}
+            />
+          </Row>
         )}
       />
     );

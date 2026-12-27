@@ -350,6 +350,7 @@ export type PluginUiPresentationHost = Readonly<{
   useMachineRoleOff?(machine: PluginUiMachineTarget, roleId: string): PluginUiMachineRoleOff | null;
   /** Same-realm hook: the channel apps this Home runs, and adding one to the person's workspace. */
   useHomeChannelApps?(): PluginUiHomeChannelApps;
+  usePluginSettingsLink?(): Readonly<{ title: string; onPress: () => void }>;
   /** Same-realm hook: the app retains source acquisition, Action lifetime and per-path observation. */
   useScmFileViewed?(params: ScmFileViewedRequest, executeAction?: PluginUiHostApi['executeAction']): ScmFileViewedSource | null;
   /** Existing Account preference, read through the host's Setting owner. */
@@ -868,6 +869,11 @@ const NO_HOME_CHANNEL_APPS: PluginUiHomeChannelApps = Object.freeze({
 /** The channel apps this Home runs itself; none where the host doesn't offer them. */
 export function useHomeChannelApps(): PluginUiHomeChannelApps {
   return useOptionalPluginUiPresentationHost()?.useHomeChannelApps?.() ?? NO_HOME_CHANNEL_APPS;
+}
+
+/** Native plugin surfaces use the app's Settings destination owner. */
+export function usePluginSettingsLink(): ReturnType<NonNullable<PluginUiPresentationHost['usePluginSettingsLink']>> | undefined {
+  return useOptionalPluginUiPresentationHost()?.usePluginSettingsLink?.();
 }
 
 export function useOptionalPluginUiPopoverScrollSource(): RefObject<unknown> | null {
