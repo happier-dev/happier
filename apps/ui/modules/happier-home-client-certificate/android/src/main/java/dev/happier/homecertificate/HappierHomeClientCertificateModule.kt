@@ -78,9 +78,12 @@ class HappierHomeClientCertificateModule : Module() {
       }
     }
     AsyncFunction("prepareManagedBinding") {
-        origin: String, reference: String, _: Boolean, policy: String, purpose: String, promise: Promise ->
+        origin: String, reference: String, locked: Boolean, policy: String, purpose: String, promise: Promise ->
       io(promise) {
         val scope = managedScope(origin, policy, purpose) ?: return@io failure("client_certificate_unavailable")
+        if (scope.purpose == "home" && !locked && loadBinding(origin) != null) {
+          return@io failure("client_certificate_unavailable")
+        }
         val (binding) = observeManagedGrant(requireContext(), scope, reference)
         if (binding.id == null) return@io failure(binding.failure ?: "client_certificate_unavailable")
         mapOf("status" to "ready", "bindingId" to binding.id)
@@ -219,12 +222,10 @@ class HappierHomeClientCertificateModule : Module() {
         store.put(origin, binding.json())
         writeStore(store)
         trials.remove(attempt)
-        if (previous != null) stopBindingEndpoints(origin, previous)
-        managedBindings.bindingId(ManagedKeyChainBindings.Scope(origin, "home"))?.let { managed ->
-          stopBindingEndpoints(origin, managed)
-        }
+        val displaced = previous ?: managedBindings.takeBindingId(ManagedKeyChainBindings.Scope(origin, "home"))
+        if (displaced != null) stopBindingEndpoints(origin, displaced)
         sendEvent("bindingChanged", mapOf("origin" to origin))
-        mapOf("status" to "committed", "binding" to binding.display("available"), "previousBindingId" to previous)
+        mapOf("status" to "committed", "binding" to binding.display("available"), "previousBindingId" to displaced)
       }
     }
     AsyncFunction("removeBinding") { origin: String, promise: Promise ->

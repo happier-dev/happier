@@ -253,6 +253,17 @@ public final class HappierHomeClientCertificateModule: Module {
       promise.resolve(HomeCertificateFailure.unavailable.response)
       return
     }
+    if prepare && purpose == .home && !locked {
+      do {
+        guard try store.bindings()[origin] == nil else {
+          promise.resolve(HomeCertificateFailure.unavailable.response)
+          return
+        }
+      } catch {
+        promise.resolve(HomeCertificateFailure.unavailable.response)
+        return
+      }
+    }
     if managedIdentityTask == nil {
       let token = UUID()
       let task = HomeManagedCertificateApp().observeIdentities { [weak self] identifiers, initial in
@@ -551,14 +562,19 @@ public final class HappierHomeClientCertificateModule: Module {
       throw error
     }
     trials.removeValue(forKey: attempt)
-    let previousRetirementFailed = retireBindingEndpoints(origin: origin, bindingId: previous?.id)
-    let managedHome = managedGrants[ManagedScope(origin: origin, purpose: .home)]
-    let managedRetirementFailed = retireBindingEndpoints(origin: origin, bindingId: managedHome?.binding?.id)
+    let displaced: String?
+    if let previous {
+      displaced = previous.id
+    } else {
+      // Removing the grant also invalidates a managed lookup already in flight.
+      displaced = managedGrants.removeValue(forKey: ManagedScope(origin: origin, purpose: .home))?.binding?.id
+    }
+    let retirementFailed = retireBindingEndpoints(origin: origin, bindingId: displaced)
     sendEvent("bindingChanged", ["origin": origin])
-    let cleanupFailed = cleanup(previous, retaining: entries) || previousRetirementFailed || managedRetirementFailed
+    let cleanupFailed = cleanup(previous, retaining: entries) || retirementFailed
     return [
       "status": "committed", "binding": binding.display("available"),
-      "previousBindingId": previous.map { $0.id as Any } ?? NSNull(), "cleanupFailed": cleanupFailed,
+      "previousBindingId": displaced.map { $0 as Any } ?? NSNull(), "cleanupFailed": cleanupFailed,
     ]
   }
 

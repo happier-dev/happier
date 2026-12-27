@@ -97,6 +97,22 @@ class ManagedKeyChainBindingsTest {
   }
 
   @Test
+  fun personalOverrideWithdrawsTheOldHomeAdmissionAndReadmitsWithAFreshId() {
+    val serviceScope = ManagedKeyChainBindings.Scope(origin, "accountService")
+    val previous = checkNotNull(bindings.observe(homeScope, reference, "home", null).id)
+    val service = checkNotNull(bindings.observe(serviceScope, "directory-identity", "service", null).id)
+    val other = checkNotNull(bindings.observe(alternateScope, reference, "home", null).id)
+
+    assertEquals(previous, bindings.takeBindingId(homeScope))
+    assertNull(bindings.find(origin, previous))
+    val readmitted = bindings.observe(homeScope, reference, "home", null).id
+    assertNotNull(readmitted)
+    assertNotEquals(previous, readmitted)
+    assertEquals(serviceScope, bindings.find(origin, service)?.first)
+    assertEquals(alternateScope, bindings.find(alternate, other)?.first)
+  }
+
+  @Test
   fun inaccessibleFirstGrantAndLockedGrantStayDistinctAndCanRecover() {
     assertEquals("client_certificate_unavailable",
       bindings.observe(homeScope, reference, null, "client_certificate_unavailable", grantAbsent = true).failure)
