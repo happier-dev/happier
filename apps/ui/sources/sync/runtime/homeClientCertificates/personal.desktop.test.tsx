@@ -39,6 +39,13 @@ function createHost(input: Readonly<{ identities?: readonly Identity[]; files?: 
             }
             case 'desktop_home_certificate_commit': {
                 if (trial?.origin !== origin) throw 'client_certificate_unavailable';
+                const previous = saved.get(origin);
+                if (previous?.identity === trial.identity && [...leases.values()].some(lease =>
+                    lease.origin === origin && lease.scope === previous.id && lease.reference === trial.identity.reference,
+                )) {
+                    trials.delete(attempt);
+                    return { status: 'unchanged' };
+                }
                 // Before a first choice, the organization's certificate is what the connection used.
                 const previousBindingId = saved.get(origin)?.id ?? 'home';
                 saved.set(origin, { id: attempt, identity: trial.identity });
@@ -147,6 +154,30 @@ describe('a person’s own certificate in the desktop App', () => {
 
         expect(await removeHomeClientCertificate(home)).toBeNull();
         expect(await request()).toBe(false);
+    });
+
+    it('keeps using the saved desktop lease after the native host reconfirms the choice', async () => {
+        const host = createHost();
+        const origin = new URL(home).origin;
+        host.saved.set(origin, { id: 'saved', identity: ana });
+        await installDesktop(host);
+        await pickInApp('store-ana');
+        const { selection, prepareHomeClientCertificateEndpoint, commitVerifiedHomeClientCertificate } = await loadFlow();
+        const held = await prepareHomeClientCertificateEndpoint(home);
+        if (!held) throw new Error('Expected the saved desktop lease');
+        const { createHomeTransportFetch } = await import('@/sync/http/createHomeTransportFetch');
+        try {
+            expect(await selection.choose()).toBe('selected');
+            const attempt = selection.takeCertificateAttempt();
+            await expect(commitVerifiedHomeClientCertificate(home, attempt)).resolves.toBeNull();
+            expect(host.saved.get(origin)?.id).toBe('saved');
+            expect(host.trials.size).toBe(0);
+            const response = await createHomeTransportFetch(null, undefined, undefined, { certificateEndpoint: held })(`${home}/v1/features`);
+            expect(await response.text()).toBe('ok');
+            expect(host.sent).toEqual(['store-ana']);
+        } finally {
+            await held.endpoint.release();
+        }
     });
 
     it('uses the saved choice for a request that knows only the Home’s address', async () => {

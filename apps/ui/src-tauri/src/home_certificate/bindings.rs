@@ -21,6 +21,12 @@ pub(super) struct Binding {
     pub(super) identity: HomeIdentity,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Commit {
+    Unchanged,
+    Replaced(Option<Binding>),
+}
+
 struct Trial {
     origin: String,
     identity: HomeIdentity,
@@ -70,14 +76,25 @@ impl Bindings {
         }
     }
 
-    /// Saves a tried choice and returns the one it replaced. A failed save changes nothing.
-    pub(super) fn commit(&mut self, origin: &str, attempt: &str) -> io::Result<Option<Binding>> {
+    /// Reconfirming the reference already in use consumes the trial without a save.
+    pub(super) fn commit(
+        &mut self,
+        origin: &str,
+        attempt: &str,
+        already_in_use: impl FnOnce(&Binding) -> bool,
+    ) -> io::Result<Commit> {
         let binding = self.find(origin, Some(attempt)).ok_or(io::ErrorKind::NotFound)?;
+        if self.saved.get(origin).is_some_and(|saved| {
+            saved.identity.reference == binding.identity.reference && already_in_use(saved)
+        }) {
+            self.trials.remove(attempt);
+            return Ok(Commit::Unchanged);
+        }
         let mut next = self.saved.clone();
         let previous = next.insert(origin.to_owned(), binding);
         self.save(next)?;
         self.trials.remove(attempt);
-        Ok(previous)
+        Ok(Commit::Replaced(previous))
     }
 
     pub(super) fn remove(&mut self, origin: &str) -> io::Result<Option<Binding>> {
@@ -132,19 +149,22 @@ mod tests {
         let mut bindings = Bindings::load(Some(folder.path()));
         bindings.stage(HOME, "first", identity("ana"));
         assert_eq!(bindings.find(HOME, None), None);
-        assert_eq!(bindings.commit(HOME, "first").unwrap(), None);
+        assert_eq!(bindings.commit(HOME, "first", |_| false).unwrap(), Commit::Replaced(None));
 
         bindings.stage(HOME, "second", identity("ben"));
         assert_eq!(bindings.reference(HOME, "first").as_deref(), Some("reference-ana"));
         assert_eq!(bindings.reference(HOME, "second").as_deref(), Some("reference-ben"));
         bindings.cancel(HOME, "second");
         assert_eq!(bindings.reference(HOME, "second"), None);
-        assert!(bindings.commit(HOME, "second").is_err());
+        assert!(bindings.commit(HOME, "second", |_| false).is_err());
 
         let mut restarted = Bindings::load(Some(folder.path()));
         assert_eq!(restarted.find(HOME, None).unwrap().identity, identity("ana"));
         restarted.stage(HOME, "third", identity("ben"));
-        assert_eq!(restarted.commit(HOME, "third").unwrap().unwrap().id, "first");
+        let Commit::Replaced(Some(previous)) = restarted.commit(HOME, "third", |_| false).unwrap() else {
+            panic!("a new identity must replace the saved choice");
+        };
+        assert_eq!(previous.id, "first");
         assert_eq!(restarted.reference(HOME, "first"), None);
 
         assert_eq!(restarted.remove(HOME).unwrap().unwrap().id, "third");
@@ -158,11 +178,44 @@ mod tests {
         bindings.stage(HOME, "attempt", identity("ana"));
         assert_eq!(bindings.reference(OTHER, "attempt"), None);
         bindings.cancel(OTHER, "attempt");
-        assert!(bindings.commit(OTHER, "attempt").is_err());
-        bindings.commit(HOME, "attempt").unwrap();
+        assert!(bindings.commit(OTHER, "attempt", |_| false).is_err());
+        bindings.commit(HOME, "attempt", |_| false).unwrap();
         assert_eq!(bindings.reference(OTHER, "attempt"), None);
         assert_eq!(bindings.remove(OTHER).unwrap(), None);
         assert!(bindings.find(HOME, None).is_some());
+    }
+
+    #[test]
+    fn recommitting_the_same_identity_consumes_the_trial_without_writing() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut bindings = Bindings::load(Some(folder.path()));
+        bindings.stage(HOME, "first", identity("ana"));
+        bindings.commit(HOME, "first", |_| false).unwrap();
+
+        // Turn any filesystem write into a failure.
+        fs::remove_file(folder.path().join(FILE_NAME)).unwrap();
+        fs::create_dir(folder.path().join(FILE_NAME)).unwrap();
+        bindings.stage(HOME, "again", identity("ana"));
+        assert_eq!(bindings.commit(HOME, "again", |saved| saved.id == "first").unwrap(), Commit::Unchanged);
+        assert_eq!(bindings.find(HOME, None).unwrap().id, "first");
+        assert!(bindings.find(HOME, Some("again")).is_none());
+    }
+
+    #[test]
+    fn the_same_reference_is_saved_again_without_a_matching_live_chain() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut bindings = Bindings::load(Some(folder.path()));
+        bindings.stage(HOME, "first", identity("ana"));
+        bindings.commit(HOME, "first", |_| false).unwrap();
+
+        bindings.stage(HOME, "corrected", identity("ana"));
+        let Commit::Replaced(Some(previous)) =
+            bindings.commit(HOME, "corrected", |_| false).unwrap()
+        else {
+            panic!("a choice without a matching live chain must be saved");
+        };
+        assert_eq!(previous.id, "first");
+        assert_eq!(bindings.find(HOME, None).unwrap().id, "corrected");
     }
 
     #[test]
@@ -170,12 +223,12 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let mut bindings = Bindings::load(Some(folder.path()));
         bindings.stage(HOME, "first", identity("ana"));
-        bindings.commit(HOME, "first").unwrap();
+        bindings.commit(HOME, "first", |_| false).unwrap();
         // A folder in the file's place refuses the save on every system.
         fs::remove_file(folder.path().join(FILE_NAME)).unwrap();
         fs::create_dir(folder.path().join(FILE_NAME)).unwrap();
         bindings.stage(HOME, "second", identity("ben"));
-        assert!(bindings.commit(HOME, "second").is_err());
+        assert!(bindings.commit(HOME, "second", |_| false).is_err());
         assert!(bindings.remove(HOME).is_err());
         assert_eq!(bindings.find(HOME, None).unwrap().id, "first");
         assert!(bindings.find(HOME, Some("second")).is_some());

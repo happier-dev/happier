@@ -111,9 +111,13 @@ export function resolveDesktopCertificateNative(): HomeClientCertificateNative |
             choosing.get(attempt)?.abort();
             await invokeDesktopHost('desktop_home_certificate_cancel', { origin, attempt });
         },
-        commitTrial: (origin, attempt) => ask<{ binding: ChosenIdentity; previousBindingId: string | null }, Awaited<ReturnType<HomeClientCertificateNative['commitTrial']>>>(
-            'desktop_home_certificate_commit', { origin, attempt },
-            ({ binding, previousBindingId }) => ({ status: 'committed', binding: personal(binding), previousBindingId }),
+        commitTrial: (origin, attempt) => ask<
+            { status: 'unchanged' } | { binding: ChosenIdentity; previousBindingId: string | null },
+            Awaited<ReturnType<HomeClientCertificateNative['commitTrial']>>
+        >('desktop_home_certificate_commit', { origin, attempt }, result =>
+            'status' in result ? result : {
+                status: 'committed', binding: personal(result.binding), previousBindingId: result.previousBindingId,
+            },
         ),
         removeBinding: origin => ask<string | null, Awaited<ReturnType<HomeClientCertificateNative['removeBinding']>>>(
             'desktop_home_certificate_remove', { origin },

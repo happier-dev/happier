@@ -12,7 +12,7 @@ use url::Url;
 mod bindings;
 mod proxy;
 
-use bindings::Bindings;
+use bindings::{Bindings, Commit};
 
 pub(crate) const ADMISSION_HEADER: &str = "x-happier-home-client-certificate-admission";
 pub(crate) const UNAVAILABLE: &str = "client_certificate_unavailable";
@@ -191,10 +191,20 @@ impl HomeCertificates {
         })
     }
 
-    /// Saves a tried choice. The answer is the scope of the connections it replaces.
-    fn save_choice(&self, origin: &str, attempt: &str) -> Result<String, &'static str> {
-        let previous = self.bindings()?.commit(origin, attempt).map_err(save_failed)?;
-        Ok(previous.map_or_else(|| ORGANIZATION_SCOPE.to_owned(), |binding| binding.id))
+    /// A replacement returns the scope to retire. Reconfirmation keeps the saved scope and its connections.
+    fn save_choice(&self, origin: &Url, attempt: &str, chain: &[Vec<u8>]) -> Result<Option<String>, &'static str> {
+        let exact = exact_origin(origin)?;
+        let leases = self.leases.lock().map_err(|_| UNAVAILABLE)?;
+        let result = self.bindings()?.commit(&exact, attempt, |saved| {
+            let handles = leases.values()
+                .filter(|lease| &lease.origin == origin && lease.scope == saved.id)
+                .map(|lease| lease.metadata.handle.as_str());
+            native::managed_home_https_uses_chain(handles, chain)
+        }).map_err(save_failed)?;
+        Ok(match result {
+            Commit::Unchanged => None,
+            Commit::Replaced(previous) => Some(previous.map_or_else(|| ORGANIZATION_SCOPE.to_owned(), |binding| binding.id)),
+        })
     }
 
     /// Ends every connection made with what no longer counts and tells the windows using it.
@@ -500,10 +510,10 @@ pub(crate) async fn desktop_home_certificate_saved(
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct SavedChoice {
-    binding: ChosenIdentity,
-    previous_binding_id: String,
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub(crate) enum SavedChoice {
+    Unchanged { status: &'static str },
+    Committed { binding: ChosenIdentity, previous_binding_id: String },
 }
 
 /// Saves a tried choice after the App has confirmed the Home with it.
@@ -516,10 +526,14 @@ pub(crate) async fn desktop_home_certificate_commit<R: Runtime>(
 ) -> Result<SavedChoice, &'static str> {
     let exact = exact_origin(&origin)?;
     let trial = certificates.bindings()?.find(&exact, Some(&attempt)).ok_or(UNAVAILABLE)?;
-    let identity = inspect(trial.identity.reference).await?;
-    let previous_binding_id = certificates.save_choice(&exact, &attempt)?;
+    let (identity, chain) = tauri::async_runtime::spawn_blocking(move || {
+        native::inspect_managed_home_identity_and_chain(&trial.identity.reference)
+    }).await.map_err(|_| UNAVAILABLE)?.map_err(IdentityError::code)?;
+    let Some(previous_binding_id) = certificates.save_choice(&origin, &attempt, &chain)? else {
+        return Ok(SavedChoice::Unchanged { status: "unchanged" });
+    };
     retire(webview, &certificates, origin, previous_binding_id.clone()).await?;
-    Ok(SavedChoice { binding: ChosenIdentity::new(identity, "available"), previous_binding_id })
+    Ok(SavedChoice::Committed { binding: ChosenIdentity::new(identity, "available"), previous_binding_id })
 }
 
 /// Forgets the choice. The certificate itself stays where the person keeps it.
@@ -564,7 +578,7 @@ mod tests {
         let identity =
             HomeIdentity { reference: reference.to_owned(), label: String::new(), issuer: None, expires_at_ms: 1 };
         certificates.bindings().unwrap().stage(HOME, attempt, identity);
-        certificates.save_choice(HOME, attempt).unwrap()
+        certificates.save_choice(&Url::parse(HOME).unwrap(), attempt, &[]).unwrap().unwrap()
     }
 
     fn opened(handle: &str, scope: &str, reference: &str) -> Lease {

@@ -184,12 +184,29 @@ pub fn list_home_identities() -> Result<Vec<HomeIdentity>, IdentityError> {
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub fn inspect_managed_home_identity(reference: &str) -> Result<HomeIdentity, IdentityError> {
+    inspect_managed_home_identity_and_chain(reference).map(|(identity, _)| identity)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub fn inspect_managed_home_identity_and_chain(reference: &str) -> Result<(HomeIdentity, Vec<Vec<u8>>), IdentityError> {
     let identity = acquire_identity(reference)?;
     if binding_expired(identity.expires_at_ms) {
         return Err(IdentityError::Expired);
     }
     let leaf = identity.chain.first().ok_or(IdentityError::Unavailable)?;
-    HomeIdentity::describe(reference.to_owned(), leaf).ok_or(IdentityError::Unavailable)
+    let display = HomeIdentity::describe(reference.to_owned(), leaf).ok_or(IdentityError::Unavailable)?;
+    Ok((display, identity.chain))
+}
+
+/// True when at least one of these forwarders is live and all live forwarders use the chain.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub fn managed_home_https_uses_chain<'a>(handles: impl Iterator<Item = &'a str>, chain: &[Vec<u8>]) -> bool {
+    let Ok(active) = forwarders().lock() else { return false; };
+    let mut live = handles
+        .filter_map(|handle| active.get(&handle.parse::<u64>().ok()?))
+        .filter(|forwarder| !forwarder.job.is_finished() && !binding_expired(forwarder.metadata.expires_at_ms));
+    let matches = |forwarder: &Forwarder| forwarder.managed.as_ref().is_some_and(|binding| binding.chain == chain);
+    live.next().is_some_and(matches) && live.all(matches)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
