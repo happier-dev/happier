@@ -124,8 +124,7 @@ export const QualifiedAccountDetail = React.memo(function QualifiedAccountDetail
                     ) : null}
                     {!signedOut && props.providerUsageProfile && props.serverId ? (
                         <QualifiedAccountProviderUsage profile={props.providerUsageProfile} machineId={props.machineId ?? null}
-                            serverId={props.serverId} planLabel={quota.snapshot?.planLabel ?? null} serviceLabel={props.serviceLabel}
-                            onReconnect={props.onReconnect} />
+                            serverId={props.serverId} planLabel={quota.snapshot?.planLabel ?? null} serviceLabel={props.serviceLabel} />
                     ) : null}
                 </>
             )}

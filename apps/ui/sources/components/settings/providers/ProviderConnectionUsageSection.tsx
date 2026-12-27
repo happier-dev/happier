@@ -10,6 +10,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import {
   UsageMeterRow,
   UsageMeterStack,
@@ -73,7 +74,6 @@ export const ProviderConnectionUsageSection = React.memo(function ProviderConnec
     onChooseBillingKey: ((slotId: string, event?: unknown) => void) | null;
     /** Null when the connection has no API key slot or the selected machine belongs to another Account. */
     onChooseApiKey: ((event?: unknown) => void) | null;
-    onReconnectAccount?: () => void;
     localizeText?: (value: PluginLocalizedStringV2) => string;
 }>) {
     const router = useRouter();
@@ -115,7 +115,7 @@ export const ProviderConnectionUsageSection = React.memo(function ProviderConnec
             isBillingKeySaved={isBillingKeySaved}
             onChooseBillingKey={props.onChooseBillingKey}
             onChooseApiKey={props.onChooseApiKey}
-            onReconnectAccount={props.onReconnectAccount}
+            scope={props.scope}
         />
     );
 });
@@ -136,7 +136,7 @@ export const ProviderConnectionUsageSectionView = React.memo(function ProviderCo
     isBillingKeySaved: (slotId: string) => boolean;
     onChooseBillingKey: ((slotId: string, event?: unknown) => void) | null;
     onChooseApiKey: ((event?: unknown) => void) | null;
-    onReconnectAccount?: () => void;
+    scope?: ServerAccountScope | null;
 }>) {
     const styles = stylesheet;
     const { presentation, websiteUrl } = props;
@@ -156,11 +156,16 @@ export const ProviderConnectionUsageSectionView = React.memo(function ProviderCo
     // A stale Account or Machine grant is said once, by the switch that repairs it (Availability or Machines).
     const presentedConnectionError = presentation.connectionError ? presentProviderError(presentation.connectionError) : null;
     const connectionError = presentedConnectionError?.scope ? null : presentedConnectionError;
-    // A failure the person fixes by choosing a key (the provider's typed recovery action) leads to that key's
-    // picker, the writer its row uses; Retry stays for every other failure, since it cannot supply a key.
     const recover = (error: ProviderErrorV1, billingSlotId: string | null): SurfaceStateAction | undefined => {
-        if (error.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired && props.onReconnectAccount) {
-            return { label: t('connectedServices.detail.actions.reconnect'), onPress: props.onReconnectAccount };
+        const { scope } = props;
+        const target = error.connectedAccountTarget;
+        if (error.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+            && target?.kind === 'account' && scope) {
+            const { account } = target;
+            return {
+                label: t('connectedServices.detail.actions.reconnect'),
+                onPress: () => { void presentConnectSheet({ intent: 'reconnect', service: account.service, account, scope, failureCode: error.code }); },
+            };
         }
         if (error.action !== 'add_secret' && error.action !== 'replace_secret') return undefined;
         const choose = billingSlotId === null ? props.onChooseApiKey
@@ -171,7 +176,7 @@ export const ProviderConnectionUsageSectionView = React.memo(function ProviderCo
         } : undefined;
     };
     const sourceFailures = presentation.sourceErrors.map((failure) => ({ failure, recovery: recover(failure.error, failure.billingSlotId) }));
-    // One Retry refreshes every source: it sits on the first failure that no key picker answers.
+    // One Retry refreshes every source: it sits on the first failure without a specific recovery.
     const retryOwnerIndex = sourceFailures.findIndex(({ recovery }) => !recovery);
     const connectionRecovery = presentation.connectionError ? recover(presentation.connectionError, null) : undefined;
     // Without a machine nothing can be checked; the machine section says so once, with its picker. Usage keeps

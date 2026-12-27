@@ -23,7 +23,6 @@ export function QualifiedAccountProviderUsage(props: Readonly<{
     serverId: string;
     planLabel: string | null;
     serviceLabel: string;
-    onReconnect?: () => void;
 }>) {
     const presented = useLayoutPresentationActive();
     const enabled = useFeatureEnabled('providers', { scopeKind: 'spawn', serverId: props.serverId });
@@ -99,7 +98,6 @@ export function QualifiedAccountProviderUsage(props: Readonly<{
                     active
                     onChooseBillingKey={null}
                     onChooseApiKey={null}
-                    onReconnectAccount={props.onReconnect}
                 />
             ) : selected && machineId ? (
                 <ItemGroup>

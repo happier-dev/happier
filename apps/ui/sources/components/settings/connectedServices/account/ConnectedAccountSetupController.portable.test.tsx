@@ -355,7 +355,7 @@ async function restorePortableFixture(requestedService = service, homeClient = f
                     expect(request.pathname).toBe('/v1/credits');
                     expect(request.searchParams.get('teamId')).toBe('team_fixture');
                     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-vercel-oauth');
-                    return Response.json({ balance: '12.34', total_used: '5.67' });
+                    return Response.json(vendorResults?.[request.pathname] ?? { balance: '12.34', total_used: '5.67' });
                 }
                 if (request.origin === 'https://api.vercel.com') {
                     if (rejectVercelToken && new Headers(init?.headers).get('authorization') === `Bearer ${rejectVercelToken}`) {
@@ -1752,12 +1752,22 @@ it('explains why a pasted Vercel token cannot show Gateway Usage without idle Ma
     }
 }));
 
-it.each([['owner', 'plain', 'missing'], ['owner', 'e2ee', 'expired'], ['team-member', 'plain', 'missing']] as const)(
-    'reads or clears Gateway credits without a Machine for %s on a %s Account (%s credential)', (requester, accountMode, credentialFailure) => withPortableSheetBrowser(async () => {
+it.each([
+    ['owner', 'plain', 'missing', 'balance'],
+    ['owner', 'e2ee', 'expired', 'balance'],
+    ['team-member', 'plain', 'missing', 'missing'],
+    ['owner', 'e2ee', 'expired', 'expired'],
+    ['owner', 'e2ee', 'expired', 'invalid'],
+] as const)(
+    'reads or clears Gateway credits without a Machine for %s on a %s Account (%s credential, %s first result)',
+    (requester, accountMode, credentialFailure, firstResult) => withPortableSheetBrowser(async () => {
     const providerRpc = createProviderSettingsHarness();
     installBundledProviderDeclarationsRpcBoundary(providerRpc);
+    let releaseAccounts: (() => void) | undefined;
+    // The Account profile can render before the separate service description's inventory read completes.
+    const accountsReady = firstResult === 'invalid' ? new Promise<void>(resolve => { releaseAccounts = resolve; }) : undefined;
     const fixture = await restorePortableFixture(vercel, credentialFailure === 'expired', undefined, false,
-        undefined, undefined, undefined, undefined, undefined, providerRpc, false, 200, requester, accountMode);
+        undefined, undefined, accountsReady, undefined, undefined, providerRpc, false, 200, requester, accountMode);
     const account = { service: vercel, accountId: 'credits-vercel' };
     const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
     const configurationRevision = 'configured-vercel';
@@ -1785,7 +1795,8 @@ it.each([['owner', 'plain', 'missing'], ['owner', 'e2ee', 'expired'], ['team-mem
     });
     const notFound = { status: 404, body: { error: 'connect_credential_not_found' } };
     let credentialAvailable = true;
-    let credentialExpired = false;
+    let credentialExpired = firstResult === 'expired';
+    if (firstResult === 'invalid') fixture.answerVendor({ '/v1/credits': {} });
     homes.answer(fixture.serverId, 'GET /v4/connect/qualified/credential', { select: (_input, request) => {
         const authorization = new Headers(request.init?.headers).get('authorization') ?? '';
         credentialRequests.push(authorization);
@@ -1807,7 +1818,13 @@ it.each([['owner', 'plain', 'missing'], ['owner', 'e2ee', 'expired'], ['team-mem
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-provider-usage')).not.toBeNull());
         expect(fixture.vendorRequests).toEqual([]);
         await screen.pressByTestIdAsync('connected-account-provider-usage');
-        if (requester === 'owner') {
+        if (firstResult === 'invalid') {
+            const action = 'provider-connection-usage:error:credits:action';
+            await vi.waitFor(() => expect(screen.findByTestId(action)?.props.accessibilityLabel).toBe(t('common.retry')));
+            expect(screen.getTextContent()).toContain(t('settingsProviders.errors.probeResponseInvalidTitle'));
+            credentialExpired = true;
+            await screen.pressByTestIdAsync(action);
+        } else if (firstResult === 'balance') {
             await vi.waitFor(() => expect(screen.findHostByTestId('provider-connection-usage:meter:balance')).not.toBeNull());
             expect(screen.getTextContent()).toContain('12.34');
             expect(fixture.vendorRequests).toEqual(['https://ai-gateway.vercel.sh/v1/credits?teamId=team_fixture']);
@@ -1817,19 +1834,22 @@ it.each([['owner', 'plain', 'missing'], ['owner', 'e2ee', 'expired'], ['team-mem
         }
         await vi.waitFor(() => expect(screen.findHostByTestId('provider-connection-usage:error:credits')).not.toBeNull());
         expect(screen.findHostByTestId('provider-connection-usage:meter:balance')).toBeNull();
-        expect(fixture.vendorRequests).toHaveLength(requester === 'owner' ? 1 : 0);
-        expect(screen.getTextContent()).toContain(credentialFailure === 'expired'
+        expect(fixture.vendorRequests).toHaveLength(firstResult === 'balance' || firstResult === 'invalid' ? 1 : 0);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(credentialFailure === 'expired'
             ? t('connectedServices.diagnostics.title.connected_service_credential_reconnect_required')
-            : t('connectedServices.errors.profileNotFound'));
+            : t('connectedServices.errors.profileNotFound')));
         expect(new Set(credentialRequests)).toEqual(new Set([`Bearer ${fixture.credentials.token}`]));
         expect(fixture.machineRpcs).toBe(0);
         if (credentialFailure === 'expired') {
-            expect(screen.getTextContent()).toContain(t('connectedServices.detail.actions.reconnect'));
-            await screen.pressByTestIdAsync('provider-connection-usage:error:credits:action');
+            const action = 'provider-connection-usage:error:credits:action';
+            expect(screen.findByTestId(action)?.props.accessibilityLabel).toBe(t('connectedServices.detail.actions.reconnect'));
+            await screen.pressByTestIdAsync(action);
+            await vi.waitFor(() => expect(screen.findHostByTestId('connect-sheet:account')).not.toBeNull());
+            releaseAccounts?.();
             await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-oauth:open'), screen.getTextContent()).not.toBeNull());
             expect([...fixture.transactions.values()].map(({ scope }) => scope.intent)).toEqual(['reconnect']);
         }
-    } finally { await screen.unmount(); }
+    } finally { releaseAccounts?.(); await screen.unmount(); }
 }));
 
 it('explains why Kilo credits need a Machine in a browser', () => withPortableSheetBrowser(async () => {
