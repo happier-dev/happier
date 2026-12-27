@@ -530,7 +530,8 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             expect(envRead.targetLinks.map(l => l.id)).toEqual([linkA.id]);
             expect(envRead.environment.deployerPrincipals).toEqual([]);
             expect(envRead.environment.dataEditors).toEqual([]);
-            expect(envRead.environment.telemetryMachineId).toBeNull();
+            // The running app is shared, so its issues can be read where they are collected.
+            expect(envRead.environment.telemetryMachineId).toBe(buildMachine.id);
             expect(envRead.environment.buildMachineId).toBeUndefined();
             expect(envRead.environment.ingress).toBeUndefined();
             expect(envRead.controller).toBeUndefined();

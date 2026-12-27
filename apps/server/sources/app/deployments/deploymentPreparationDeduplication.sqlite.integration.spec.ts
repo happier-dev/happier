@@ -398,7 +398,7 @@ describe('Item 2 P03 proof conditions', () => {
             stopRelay();
             console.log(`[P03-COND3] Root relay after env delete status=${relayRes.statusCode}, dispatched=${dispatched}, SQL count=${relayQueries.length}, body=${relayRes.body}`);
             expect(dispatched).toBe(0);
-            expect([401, 403]).toContain(relayRes.statusCode);
+            expect(relayRes.statusCode, relayRes.body).toBe(409);
         }, { authentication: 'real' });
     });
 

@@ -814,10 +814,10 @@ it('admits a Workflow backup run root at secret launch like the direct root, onl
     // The admitted root names one Environment and one installation.
     expect((await launch(workflowRoot, sibling)).status).not.toBe(200);
     expect((await launch(workflowRoot, own, { machineId: other.id, installationId: other.installationId })).status).not.toBe(200);
-    // A Workflow step naming an Environment the requester can no longer deploy is refused at mint.
+    // A Workflow step naming a removed Environment is refused at mint, and says that it is gone.
     const retired = await backupEnvironment();
     await db.deploymentEnvironment.update({ where: { id: retired.environment.id }, data: { deletedAt: new Date() } });
-    expect((await requestWorkflowRoot(backupInput(retired))).status).toBe(403);
+    expect((await requestWorkflowRoot(backupInput(retired))).status).toBe(409);
 }, 120_000);
 
 it('admits same-Account accepted Run placement without deciding receiver consent, with receiving installation currentness', async () => {

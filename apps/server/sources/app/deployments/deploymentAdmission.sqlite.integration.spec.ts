@@ -1167,7 +1167,9 @@ describe('current Source deployment authority', () => {
         expect((await db.account.findUniqueOrThrow({ where: { id: actor.id } })).seq).toBe(beforeSequence);
         expect(await db.deploymentEnvironment.count({ where: { projectSourceId: source.source.id } })).toBe(count);
         await db.machineGrant.delete({ where: { principalKind: 'team', machineId_teamId: { machineId: limitedMachine.id, teamId: team.id } } });
-        expect(await run()).toMatchObject({ ok: false });
+        // A runtime computer that is no longer shared keeps its role while another controller is chosen
+        // (deploymentController.sqlite.integration.spec.ts).
+        if (writer !== 'placedController') expect(await run()).toMatchObject({ ok: false });
         await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: custodian.id }), accessLevel: 'admin', machineId: limitedMachine.id } });
         // Custody alone cannot replace the separate Source-management requirement.
         expect(await run(custodian.id)).toMatchObject({ ok: false });
