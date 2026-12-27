@@ -164,7 +164,13 @@ describe('CLI Profile entity Action front door', () => {
       favoriteProfiles: ['private', 'kept'], profileEnabledById: { kept: false }, futurePreference: { keep: true },
     } } });
   });
-  it('cancels the captured Profile Settings refresh after Home acknowledges the built-in preference', async () => {
+  it.each([
+    ['built-in', 'refresh cancelled'],
+    ['built-in', 'refresh unavailable'],
+    ['favorite', 'refresh unavailable'],
+    ['built-in', 'write conflict'],
+    ['favorite', 'write refused'],
+  ] as const)('settles the %s preference when the %s', async (preference, scenario) => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'profiles-account' })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null };
     const serverHttpBaseUrl = 'https://profile-home.test';
@@ -176,6 +182,7 @@ describe('CLI Profile entity Action front door', () => {
       isCurrent: async () => true });
     const cancellation = new AbortController();
     let acknowledged = false;
+    let refreshAttempted = false;
     let settingsReadSignal: Pick<AbortSignal, 'aborted'> | undefined;
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const home = new URL(String(url));
@@ -190,25 +197,49 @@ describe('CLI Profile entity Action front door', () => {
       if (home.pathname === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(url), []) };
       expect(home.pathname).toBe('/v2/account/settings');
       if (!acknowledged) return { status: 200, data: { version: 5, content: { t: 'plain', v: initial } } };
+      refreshAttempted = true;
+      if (scenario === 'refresh unavailable') {
+        return { status: 503, data: { error: 'unavailable' } };
+      }
       settingsReadSignal = config?.signal;
       cancellation.abort();
       return { status: 200, data: { version: 6,
         content: { t: 'plain', v: { ...initial, profileEnabledById: { 'azure-openai': false } } } } };
     });
-    vi.spyOn(axios, 'post').mockImplementation(async url => {
+    const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
       expect(String(url)).toBe(`${serverHttpBaseUrl}/v2/account/settings`);
+      if (scenario === 'write conflict') {
+        return { status: 409, data: { success: false, error: 'version-mismatch', currentVersion: 6,
+          currentContent: { t: 'plain', v: initial } } };
+      }
+      if (scenario === 'write refused') {
+        return { status: 400, data: { success: false, error: 'invalid', reason: 'tooLarge' } };
+      }
       acknowledged = true;
       return { status: 200, data: { success: true, version: 6 } };
     });
     const executor = createActionExecutor(createCliActionDeps({ token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
       serverId: 'profile-home', serverHttpBaseUrl, savedSecretOperationContext: operation }));
-    const result = await executor.execute('launch_profiles.enabled.set',
-      { subject: { kind: 'builtin', id: 'azure-openai' }, enabled: false, expectedSettingsVersion: 5 },
-      { serverId: 'profile-home', surface: 'cli', bypassApprovals: true, signal: cancellation.signal });
-    expect(acknowledged, JSON.stringify({ result, requests: get.mock.calls.map(([url]) => url) })).toBe(true);
-    expect(settingsReadSignal?.aborted).toBe(true);
+    const context = { serverId: 'profile-home', surface: 'cli', bypassApprovals: true, signal: cancellation.signal } as const;
+    const result = preference === 'built-in'
+      ? await executor.execute('launch_profiles.enabled.set',
+        { subject: { kind: 'builtin', id: 'azure-openai' }, enabled: false, expectedSettingsVersion: 5 }, context)
+      : await executor.execute('launch_profiles.favorite.set', { id: 'private', favorite: true }, context);
+    expect(post).toHaveBeenCalledTimes(1);
     expect(operation.readSnapshot()?.settingsVersion).toBe(5);
-    expect(result).toMatchObject({ ok: true, result: { status: 'preference-updated', settingsVersion: 6 } });
+    if (scenario === 'write conflict') {
+      expect(refreshAttempted).toBe(false);
+      expect(result).toMatchObject({ ok: true, result: { status: 'conflict', id: 'azure-openai', revision: 6 } });
+    } else if (scenario === 'write refused') {
+      expect(refreshAttempted).toBe(false);
+      expect(result).toMatchObject({ ok: false });
+    } else {
+      expect(refreshAttempted, JSON.stringify({ result, requests: get.mock.calls.map(([url]) => url) })).toBe(true);
+      if (scenario === 'refresh cancelled') expect(settingsReadSignal?.aborted).toBe(true);
+      expect(result).toMatchObject({ ok: true, result: preference === 'built-in'
+        ? { status: 'preference-updated', id: 'azure-openai', enabled: false, settingsVersion: 6 }
+        : { status: 'updated', id: 'private', favorite: true } });
+    }
   });
   it('uses the captured Home row and binds a SavedSecret revision in the same CAS', async () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'profiles-account' })).toString('base64url')}.signature`;
