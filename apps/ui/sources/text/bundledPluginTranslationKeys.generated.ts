@@ -9018,7 +9018,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.noDeclinesInImpressionsWere'
     | 'plugins.seo.ui.noDeployIsOldEnough'
     | 'plugins.seo.ui.noDestinationSuggested'
-    | 'plugins.seo.ui.noFinishedCrawlYet'
     | 'plugins.seo.ui.noFinishedCrawlYet2'
     | 'plugins.seo.ui.noIssuesEveryPageReads'
     | 'plugins.seo.ui.noIssuesMatch'
@@ -20761,7 +20760,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.noDeclinesInImpressionsWere",
   "plugins.seo.ui.noDeployIsOldEnough",
   "plugins.seo.ui.noDestinationSuggested",
-  "plugins.seo.ui.noFinishedCrawlYet",
   "plugins.seo.ui.noFinishedCrawlYet2",
   "plugins.seo.ui.noIssuesEveryPageReads",
   "plugins.seo.ui.noIssuesMatch",

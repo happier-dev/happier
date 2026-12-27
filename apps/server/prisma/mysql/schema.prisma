@@ -1529,8 +1529,8 @@ model VoiceSessionLease {
     @@index([accountId, providerId, providerConversationKey], map: "VoiceSessionLease_provider_binding_key_lookup_idx")
     @@index([accountId, periodKey])
     @@index([expiresAt])
-    // Native index in the MySQL migration SQL: VoiceSessionLease_hosted_bridge_stale_v2_idx
-    // (providerId, endedAt, expiresAt, id).
+    // Native partial index in the provider migration SQL: VoiceSessionLease_hosted_bridge_stale_v3_idx (expiresAt, id).
+    // WHERE providerId = hosted_realtime_bridge AND claimedAt IS NOT NULL AND endedAt IS NULL.
 }
 
 /// Append-only Voice prepaid pack credit & debit ledger (reconciled idempotently by `key`).
