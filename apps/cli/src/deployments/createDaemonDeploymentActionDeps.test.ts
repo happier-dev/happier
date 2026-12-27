@@ -1678,7 +1678,7 @@ describe('installed deployment storage and target composition', () => {
             expect(childLookups[0]!.receiptReads).toBeGreaterThan(0);
         } finally { await requester.dispose(); }
     });
-    it.each(['controller build failure', 'controller build success', 'Pages controller build progress', 'controller build log write failure', 'provider teardown Cloudflare absence', 'provider teardown Vercel absence', 'provider teardown changed identity', 'provider teardown preview', 'provider teardown linked default', 'provider teardown created default', 'provider teardown explicit unlink', 'provider teardown', 'provider teardown wrong controller', 'provider teardown wrong key', 'provider teardown stale receipt', 'provider teardown ambiguous', 'provider teardown ambiguous unverified', 'provider teardown Home refusal', 'provider teardown recovery', 'provider teardown queued observation', 'provider teardown review', 'provider teardown confirm re-entry', 'provider teardown with reviewed assigned Domain', 'provider teardown with assigned Domain attached after review', 'provider teardown denied', 'promote retained platform', 'rollback retained platform', 'provider Domain add', 'provider Domain Vercel active add', 'provider Domain verify', 'provider Domain remove', 'provider Domain assigned add', 'provider Domain assigned verify', 'provider Domain retained native teardown', 'variable telemetry remote endpoint', 'variable telemetry managed header cleanup', 'variable Vercel telemetry off', 'variable Vercel telemetry acknowledged', 'variable Vercel telemetry provider refused', 'variable Worker destination off', 'variable Worker destination activate', 'variable Worker destination activation refused', 'variable Worker activation custody refused with saved revision', 'variable Worker destination CAS refused', 'variable synchronization', 'variable metadata', 'variable sync storage conflict', 'variable sync storage rollback', 'variable sync transport failure', 'leased target preparation', 'explicit failure policy', 'build logs', 'runtime logs', 'runtime logs follow only', 'teardown without role', 'teardown without role, descriptor unavailable', 'teardown without role, remove Environment', 'teardown with data target', 'compact repository missing SCM provider', 'reviewed child', 'upload source', 'retained receipt observe', 'background receipt observe', 'settlement observation refused', 'uncertain receipt observe', 'terminal provider receipt observe', 'SDK background receipt observe', 'settlement pointer changed', 'provider failure', 'Home source read refusal', 'source admission failure', 'root source custodian', 'root source approval custodian', 'root source approval missing Home', 'root source foreign', 'root source missing proof', 'confirmed repository upload', 'requester revoked', 'receipt Home unavailable', 'receipt source differs', 'admission cause retained approval', 'child policy requires approval', 'qualified child policy requires approval'] as const)(
+    it.each(['controller build failure', 'controller build success', 'Pages controller build progress', 'controller build log write failure', 'provider teardown Cloudflare absence', 'provider teardown Vercel absence', 'provider teardown changed identity', 'provider teardown preview', 'provider teardown linked default', 'provider teardown created default', 'provider teardown explicit unlink', 'provider teardown', 'provider teardown wrong controller', 'provider teardown wrong key', 'provider teardown stale receipt', 'provider teardown ambiguous', 'provider teardown ambiguous unverified', 'provider teardown Home refusal', 'provider teardown recovery', 'provider teardown retry after Domain failure', 'provider teardown queued observation', 'provider teardown review', 'provider teardown confirm re-entry', 'provider teardown with reviewed assigned Domain', 'provider teardown with assigned Domain attached after review', 'provider teardown denied', 'promote retained platform', 'rollback retained platform', 'provider Domain add', 'provider Domain Vercel active add', 'provider Domain verify', 'provider Domain remove', 'provider Domain assigned add', 'provider Domain assigned verify', 'provider Domain retained native teardown', 'variable telemetry remote endpoint', 'variable telemetry managed header cleanup', 'variable Vercel telemetry off', 'variable Vercel telemetry acknowledged', 'variable Vercel telemetry provider refused', 'variable Worker destination off', 'variable Worker destination activate', 'variable Worker destination activation refused', 'variable Worker activation custody refused with saved revision', 'variable Worker destination CAS refused', 'variable synchronization', 'variable metadata', 'variable sync storage conflict', 'variable sync storage rollback', 'variable sync transport failure', 'leased target preparation', 'explicit failure policy', 'build logs', 'runtime logs', 'runtime logs follow only', 'teardown without role', 'teardown without role, descriptor unavailable', 'teardown without role, remove Environment', 'teardown with data target', 'compact repository missing SCM provider', 'reviewed child', 'upload source', 'retained receipt observe', 'background receipt observe', 'settlement observation refused', 'uncertain receipt observe', 'terminal provider receipt observe', 'SDK background receipt observe', 'settlement pointer changed', 'provider failure', 'Home source read refusal', 'source admission failure', 'root source custodian', 'root source approval custodian', 'root source approval missing Home', 'root source foreign', 'root source missing proof', 'confirmed repository upload', 'requester revoked', 'receipt Home unavailable', 'receipt source differs', 'admission cause retained approval', 'child policy requires approval', 'qualified child policy requires approval'] as const)(
     'admits the declared platform target without native history, a builder or an app-host Machine (%s)', async scenario => {
         const pluginId = 'example.platform';
         const receiptId = `platform-receipt-${scenario.replaceAll(' ', '-')}`;
@@ -1690,6 +1690,7 @@ describe('installed deployment storage and target composition', () => {
         });
         onTestFinished(() => actionAutomations.dispose());
         const providerTeardown = scenario.startsWith('provider teardown');
+        const retryAfterDomainFailure = scenario === 'provider teardown retry after Domain failure';
         const reviewedAssignedDomain = scenario === 'provider teardown with reviewed assigned Domain';
         const assignedDomainChanged = scenario === 'provider teardown with assigned Domain attached after review';
         const reviewedDomainDelete = reviewedAssignedDomain || assignedDomainChanged;
@@ -2008,6 +2009,7 @@ describe('installed deployment storage and target composition', () => {
                 });` : ''}
                 ${roles.filter(role => (!vercelActiveDomainAdd || role !== 'domains.add') && (!(telemetryRemoteEndpoint || workerDestination) || role !== 'variables.sync')).map(role => `api.actions.register('${role === 'uploadDeploy' ? 'upload-deploy' : role === 'logs.build' ? 'build-logs-read' : role === 'logs.runtime' ? 'runtime-logs-read' : role === 'variables.read' ? 'variables-read' : role === 'variables.sync' ? 'variables-sync' : role === 'domains.verify' ? 'domains-verify' : role === 'domains.remove' ? 'domains-remove' : role === 'domains.add' ? 'domains-add' : role}', async (input, context) => {
                     ${providerTeardown && (role === 'teardown' || role === 'observe') ? `if (input.providerIdentity.providerResourceId !== 'project' || input.providerIdentity.providerAccountId !== 'provider-account' || input.providerIdentity.providerEnvironment !== 'production' || input.operation !== 'teardown') throw new Error('Wrong exact resource');
+                    ${retryAfterDomainFailure && role === 'observe' ? `return { v: 1, state: 'running', observedAtMs: 1 };` : ''}
                     observationCount++; return { v: 1, ${scenario === 'provider teardown Vercel absence' ? "providerDeploymentId: 'dpl_retained'," : ''} state: '${scenario === 'provider teardown ambiguous unverified' ? 'running_unverified' : 'succeeded'}', observedAtMs: 1, ${scenario.startsWith('provider teardown ambiguous') ? '' : 'providerResourceAbsent: true'} };` : ''}
                     ${role === 'domains.remove' ? `return { v: 1, hostname: input.domain.hostname, state: 'removed', dns: [] };` : ''}
                     ${assignedDomainAdd && role === 'domains.add' ? `if (input.domain.hostname !== null) throw new Error('Expected an unnamed domain'); return { v: 1, hostname: 'assigned.up.railway.app', state: 'active', dns: [] };`
@@ -2464,14 +2466,22 @@ describe('installed deployment storage and target composition', () => {
                 expect(content.sourceMethod).toBeUndefined();
                 expect(content.platform).toMatchObject({ providerIdentity: row.content.providerIdentity,
                     credentialPrincipal: row.content.credentialPrincipal, observation: { state: 'queued' } });
+                if (retryAfterDomainFailure) {
+                    // The preceding attempt failed during Domain cleanup, before deleting the provider resource.
+                    document.body = encodePlainArtifactStoredContent({ body: JSON.stringify({ ...content, failure: {
+                        code: 'deployment_failed', phase: 'cleanup', remedy: 'Domain assigned.up.railway.app: Retry Domain removal.',
+                    } }) });
+                }
                 const mismatchedReceipt = scenario === 'provider teardown wrong controller' || scenario === 'provider teardown wrong key';
                 const staleReceipt = scenario === 'provider teardown stale receipt';
                 const rejectedRevisions: number[] = [];
                 let receipt = createDeploymentReceiptHeaderV1({ id: 'provider-teardown', environmentId: intent.environmentId,
                     targetLinkId: row.targetLink.id, operation: 'teardown',
                     requestKey: scenario === 'provider teardown wrong key' ? 'foreign-request' : intent.requestKey,
-                    actionOperationId: 'provider-delete-operation', state: scenario === 'provider teardown recovery' ? 'outcome_unknown' : 'queued',
-                    startedAtMs: undefined, settledAtMs: undefined, contentArtifactId: input.contentArtifactId,
+                    actionOperationId: 'provider-delete-operation',
+                    state: retryAfterDomainFailure ? 'failed' : scenario === 'provider teardown recovery' ? 'outcome_unknown' : 'queued',
+                    startedAtMs: retryAfterDomainFailure ? 1001 : undefined, settledAtMs: retryAfterDomainFailure ? 1002 : undefined,
+                    contentArtifactId: input.contentArtifactId,
                     acceptedExecution: { v: 1, controller: scenario === 'provider teardown wrong controller'
                         ? { machineId: 'machine-b', installationId: 'installation-b' } : { machineId: 'machine-a', installationId: 'installation-a' } } });
                 const previousHttp = vi.mocked(axios.request).getMockImplementation()!;
@@ -2517,6 +2527,13 @@ describe('installed deployment storage and target composition', () => {
                         if (staleReceipt) {
                             rejectedRevisions.push(transition.expectedRevision);
                             return { status: 409, data: { ok: false, error: 'deployment_conflict' } };
+                        }
+                        if (retryAfterDomainFailure && transition.state === 'running') {
+                            expect(transition.expectedRevision).toBe(receipt.revision);
+                            receipt = { ...receipt, state: transition.state, revision: receipt.revision + 1, settledAtMs: undefined };
+                            return { status: 200, data: { ok: true, environmentId: intent.environmentId,
+                                revision: environment.environment.revision, deploymentId: receipt.id,
+                                deploymentRevision: receipt.revision, state: receipt.state } };
                         }
                         return { status: 200, data: { ok: true, environmentId: intent.environmentId,
                             revision: environment.environment.revision, deploymentId: receipt.id,
@@ -2608,6 +2625,12 @@ describe('installed deployment storage and target composition', () => {
                         serverId: intent.serverId, environmentId: intent.environmentId, deploymentId: receipt.id,
                     }, context)
                     : await executor.execute('deployments.teardown', input, context);
+                if (retryAfterDomainFailure) {
+                    expect(states[0]).toBe('running');
+                    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { state: 'succeeded' } });
+                    expect(states).toEqual(['running', 'succeeded']);
+                    return;
+                }
                 if (homeRefusedTeardown) {
                     expect(result).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
                     expect(await operations.handlers.getV2({ operationId: receipt.actionOperationId })).toMatchObject({

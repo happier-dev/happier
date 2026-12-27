@@ -1515,6 +1515,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     }
     const dispatchReceipt: NonNullable<Parameters<typeof createCliDeploymentActionDeps>[0]['dispatchReceipt']> = async request => {
         let providerTeardownReceipt: DeploymentReceiptDetailV1 | undefined;
+        let teardownResumed = false;
         let admittedTeardownReceipt: DeploymentReceiptDetailV1 | undefined;
         const domainWarnings: DeploymentNativeCleanupWarningV1[] = [];
         if (request.actionId === 'deployments.teardown') {
@@ -1523,6 +1524,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const resumed = await resumeDeploymentTeardownReceiptForHost({ request, receipt, writeTransition: targetHost.writeTransition });
             if (resumed) {
                 if (!resumed.ok) return resumed;
+                teardownResumed = true;
                 receipt = await targetHostReaders.readAnyReceipt({ environmentId: request.input.environmentId,
                     deploymentId: receipt.deployment.id, context: request.context });
             }
@@ -1557,7 +1559,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         if (providerTeardownReceipt && link.role === 'data') return dataTeardown.executeProject(request, providerTeardownReceipt, link);
         if (link.source.kind === 'plugin') {
             const result = await contributedTarget.execute(request, {
-                environment: environment.environment, link, receipt: providerTeardownReceipt,
+                environment: environment.environment, link, receipt: providerTeardownReceipt, resumed: teardownResumed,
             });
             if (!('pendingPlatformReceipt' in result)) return result;
             const { context } = request;

@@ -428,7 +428,8 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
                         ? !host.installationId || accepted.controller.installationId !== host.installationId
                         : !executionEnvironment)) return refuse('machine_unavailable');
                 if (cancel ? ['succeeded', 'running_unverified', 'failed', 'cancelled'].includes(header.state)
-                    : header.state !== 'queued') return refuse('deployment_conflict');
+                    // A retried removal is running again before it reaches the provider.
+                    : header.state !== 'queued' && !(header.state === 'running' && header.operation === 'teardown')) return refuse('deployment_conflict');
                 if (!cancel && header.cancelRequestedAtMs !== undefined) return refuse('cancelled');
                 if (!cancel && request.context.operationAcceptance?.operationId !== input.actionOperationId) return refuse('operation_unavailable');
                 const operations: readonly string[] = candidates.map(({ binding }) => binding.role === 'uploadDeploy' ? 'deploy' : binding.role);

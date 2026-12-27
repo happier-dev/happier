@@ -701,6 +701,8 @@ export function createContributedDeploymentTargetForHost(host: Host) {
 
     async function execute(request: DeploymentReceiptDispatchV1, observed: Readonly<{
         environment: EnvironmentMetadata['environment']; link: DeploymentTargetLinkHeaderV1; receipt?: DeploymentReceiptDetailV1;
+        /** This request took up a removal whose last attempt definitely failed. */
+        resumed?: boolean;
     }>) {
         let receipt: DeploymentReceiptDetailV1 | undefined;
         let providerInvocationStarted = false;
@@ -753,7 +755,8 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             }
             if (!request.context.hostReviewedChild) return refuse('unsupported_action');
             // A retained running/uncertain operation is observed by its exact provider id, never sent again.
-            const role: Role = receipt.deployment.state !== 'queued' ? 'observe'
+            // A resumed removal had failed, so the provider still holds the resource and gets the request again.
+            const role: Role = receipt.deployment.state !== 'queued' && !observed.resumed ? 'observe'
                 : request.actionId === 'deployments.deploy' ? deployRole(deploymentSource?.sourceMethod ?? refuse('deployment_conflict'))
                     : request.actionId === 'deployments.rollback' ? 'rollback'
                         : request.actionId === 'deployments.promote' ? 'promote' : 'teardown';
