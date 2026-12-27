@@ -181,8 +181,9 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     if (ctrl2.directTurnAdmission?.settled === inputAdmission.promise) ctrl2.directTurnAdmission = undefined;
     inputAdmission.resolve();
   };
+  let transportSignal = args.params.signal;
   const waitUntilReady = (settled: Promise<void>) =>
-    raceWithAbort(Promise.race([settled, ctrl2.terminalPromise]), args.params.signal);
+    raceWithAbort(Promise.race([settled, ctrl2.terminalPromise]), transportSignal);
   const busy = { ok: false as const, errorCode: 'execution_run_busy', error: 'Run is busy' };
   const cancelled = { ok: false as const, errorCode: 'cancelled', error: 'Execution run send cancelled' };
   while (ctrl2.turnInFlight || ctrl2.detachedReport || ctrl2.directTurnAdmission) {
@@ -206,9 +207,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     const activeTurn = report?.turn ?? ctrl2.currentInputTurn;
     const completion = report?.publication ?? (directCompletion?.epoch === activeEpoch ? directCompletion.settled : undefined);
     const action = resolveInFlightDeliveryAction({ delivery, hasSteer: typeof ctrl2.backend.steerInput === 'function' });
-    if (args.params.signal?.aborted) {
-      return { ok: false, errorCode: 'cancelled', error: 'Execution run send cancelled' };
-    }
+    if (transportSignal?.aborted) return cancelled;
     if (action === 'steer_unavailable') {
       const { code, message } = projectExecutionRunError(createRunSteerUnavailable(), failureContext);
       return { ok: false, errorCode: code, error: message };
@@ -259,6 +258,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     const interrupt = action === 'cancel_and_send';
     try {
       if (interrupt) {
+        transportSignal = undefined;
         ctrl2.turnCancelReason = 'steer';
         ctrl2.turnCancelEpoch = activeEpoch;
         ctrl2.directTurnAdmission = { epoch: activeEpoch, settled: inputAdmission.promise };
@@ -268,7 +268,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       await waitUntilReady(completion);
     } catch (cause) {
       settleInputAdmission();
-      if (args.params.signal?.aborted) return cancelled;
+      if (transportSignal?.aborted) return cancelled;
       const error = projectExecutionRunError(cause, failureContext);
       return { ok: false, errorCode: error.code, error: error.message,
         ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
@@ -286,9 +286,9 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     if (interrupt) break;
   }
 
-  if (args.params.signal?.aborted || (typeof args.maxTurns === 'number' && ctrl2.turnCount >= args.maxTurns)) {
+  if (transportSignal?.aborted || (typeof args.maxTurns === 'number' && ctrl2.turnCount >= args.maxTurns)) {
     settleInputAdmission();
-    if (args.params.signal?.aborted) return cancelled;
+    if (transportSignal?.aborted) return cancelled;
     return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Turn limit exceeded' };
   }
 

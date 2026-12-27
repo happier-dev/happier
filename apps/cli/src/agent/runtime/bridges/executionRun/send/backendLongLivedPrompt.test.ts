@@ -884,6 +884,40 @@ describe('sendBackendLongLivedRun (resume)', () => {
     }
   });
 
+  it('delivers Stop and send after Home disconnects during the stop', async () => {
+    const firstTurn = Promise.withResolvers<void>();
+    const home = new AbortController();
+    const deliverInput = vi.fn<ExecutionRunHostRuntime['deliverInput']>(async () => ({ status: 'admitted' }));
+    const { runtime } = createTestExecutionRunHostRuntime({
+      deliverInput,
+      waitForTurnCompletion: vi.fn(async () => {}).mockReturnValueOnce(firstTurn.promise),
+      async cancel() {
+        home.abort();
+        firstTurn.resolve();
+      },
+    });
+    const run = createLongLivedResumableRun({ status: 'running' });
+    const controller: ExecutionRunBackendController = {
+      kind: 'backend', controllerOccurrenceId: 'stop-and-send', backend: runtime, backendSupportsResume: true,
+      runtimeId: 'run-runtime', buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '',
+      streamWriter: null, cancelled: false, turnCount: 0, turnEpoch: 0, turnInFlight: false,
+      turnCancelReason: null, turnCancelEpoch: null, admittedLiveInterventions: [], admittedLiveInterventionsSignal: null,
+      lastMarkerWriteAtMs: 0, failureSignal: failureSignal(), pendingHostBarrier: Promise.resolve(),
+      terminalPromise: new Promise(() => {}), resolveTerminal: () => {},
+    };
+    const runs = new Map([[run.runId, run]]);
+    const controllers = new Map([[run.runId, controller]]);
+    const send = (params: Parameters<typeof sendBackendLongLivedRun>[0]['params']) => sendBackendLongLivedRun({
+      runId: run.runId, params, runs, controllers,
+      budgetRegistry: null, createRuntime: () => runtime, maxTurns: null, getNowMs: () => 1,
+      finishRun: async () => {}, sendAcp: async () => {}, parentProvider: 'codex',
+      streamedTranscriptSession: null, writeActivityMarker: async () => {},
+    });
+    await expect(send({ message: 'first' })).resolves.toEqual({ ok: true });
+    await expect(send({ message: 'replacement', delivery: 'interrupt', signal: home.signal })).resolves.toEqual({ ok: true });
+    expect(deliverInput.mock.calls.map(([, input]) => input.text)).toEqual(['first', 'replacement']);
+  });
+
   it('keeps a message that arrives while the Agent is still taking the previous one', async () => {
     let admitFirst!: () => void;
     const firstAdmission = new Promise<void>(resolve => { admitFirst = resolve; });
