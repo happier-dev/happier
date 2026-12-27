@@ -439,9 +439,10 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
                     ...(request.context.signal ? { signal: request.context.signal } : {}) };
             }
             const platform = receipt.content.platform;
-            // Logs read the receipt's recorded deployment; Link edits do not change that identity.
+            // Logs and Stop address the receipt's recorded deployment even after a Link edit.
             // Account/target provenance is still compared against both the live Link and this receipt.
-            if (!platform || !logsRead && platform.targetLinkRevision !== input.expectedTargetLinkRevision)
+            const cancelsRecordedDeployment = cancel && input.providerDeploymentId !== undefined;
+            if (!platform || !logsRead && !cancelsRecordedDeployment && platform.targetLinkRevision !== input.expectedTargetLinkRevision)
                 return refuse('deployment_access_denied', 'deployment.target.admission.receipt.target_link_revision');
             assertProviderProvenance('receipt', platform, input);
             if ('sourceIntent' in input && (!isDeepStrictEqual(receipt.content.sourceIntent, input.sourceIntent)

@@ -59,7 +59,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 // QA cli75: a rev2 running receipt must converge after finite provider observation.
 const receiptCases = [
     { scenario: 'READY', title: 'settles the retained Vercel receipt from READY' },
-    { scenario: 'provider stopped', title: 'Stops the exact Vercel deployment and settles cancelled' },
+    { scenario: 'provider stopped', title: 'Stops the exact Vercel deployment after a saved variable advances the Link' },
     { scenario: 'provider already live', title: 'Reports the exact live Vercel deployment when Stop is too late' },
     { scenario: 'ERROR', title: 'settles the retained Vercel receipt from ERROR' },
     { scenario: 'status access revoked', title: 'stops following a Vercel receipt when the provider refuses its status read' },
@@ -362,6 +362,10 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
         seed(receipt.contentArtifactId, 'deployment-receipt.v1', { ...candidate.content,
             platform: { ...candidate.content.platform, observation: { v: 1, state: 'running',
                 providerDeploymentId: 'dpl_reviewed', observedAtMs: 1 } } });
+        if (scenario === 'provider stopped') {
+            // Home advances the live Link on a variable save. The running receipt keeps its original revision.
+            row.targetLink = { ...row.targetLink, revision: row.targetLink.revision + 1 };
+        }
         if (stopped) {
             receipt = { ...receipt, state: 'outcome_unknown', revision: 3, cancelRequestedAtMs: 2 };
             row.targetLink = { ...row.targetLink, revision: row.targetLink.revision + 1 };
