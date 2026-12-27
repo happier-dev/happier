@@ -10,6 +10,11 @@ import { resolveSessionModelSelectionFromMetadata } from '@happier-dev/agents/se
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectSessionModelTransitionRequestedSelectionV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { createSessionActiveModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { applyActiveModelFacts } from '@/providers/sessions/applyActiveModelFacts';
+import { readSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { PendingQueueWriteBody } from '@/api/session/pendingQueueV2Transport';
 import { projectAgentSessionProviderBindingV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { createSessionModelIntentCandidate } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
@@ -53,8 +58,8 @@ import { createMutableApiSessionClientFixture } from '@/testkit/backends/session
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 
-const { fetchSessionById, patchSessionMetadataEnvelopeTuple, fetchAccountEncryptionCurrentness, callSessionRpc } = vi.hoisted(() => ({
-  fetchSessionById: vi.fn(), patchSessionMetadataEnvelopeTuple: vi.fn(), fetchAccountEncryptionCurrentness: vi.fn(), callSessionRpc: vi.fn(),
+const { fetchSessionById, patchSessionMetadataEnvelopeTuple, fetchAccountEncryptionCurrentness, callSessionRpc, enqueuePending } = vi.hoisted(() => ({
+  fetchSessionById: vi.fn(), patchSessionMetadataEnvelopeTuple: vi.fn(), fetchAccountEncryptionCurrentness: vi.fn(), callSessionRpc: vi.fn(), enqueuePending: vi.fn(),
 }));
 vi.mock('node:dns/promises', async importOriginal => ({
   ...await importOriginal<typeof import('node:dns/promises')>(),
@@ -72,6 +77,11 @@ vi.mock('@/api/client/accountEncryptionCurrentness', async importOriginal => ({
   ...await importOriginal<typeof import('@/api/client/accountEncryptionCurrentness')>(), fetchAccountEncryptionCurrentness,
 }));
 vi.mock('@/session/transport/rpc/sessionRpc', () => ({ callSessionRpc }));
+vi.mock('@/api/session/pendingQueueV2Transport', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/session/pendingQueueV2Transport')>(),
+  enqueuePendingQueueV2MessageViaHttp: enqueuePending,
+}));
+import { sendSessionMessage } from './sendSessionMessage';
 import { setSessionModel } from './setSessionModel';
 
 const purpose = { consumer: { pluginId: 'acme.shared-registry', localId: 'gateway' }, purpose: 'upstream' };
@@ -84,8 +94,10 @@ it.each([
   { route: 'own environment-only account', nativeFiles: false, startedBy: 'terminal', bundledAgent: null },
   { route: 'member native-file account', nativeFiles: true, startedBy: 'terminal', bundledAgent: null },
   { route: 'App-started Pi with its own gateway account', nativeFiles: false, startedBy: 'daemon', bundledAgent: 'pi' },
+  { route: 'App-started Pi with a CLI model override', nativeFiles: false, startedBy: 'daemon', bundledAgent: 'pi', modelViaCli: true },
   { route: 'App-started Oh My Pi with its own gateway account', nativeFiles: false, startedBy: 'daemon', bundledAgent: 'ohMyPi' },
-] as const)('preserves the Session binding and its custody for $route', async ({ nativeFiles, startedBy, bundledAgent }) => {
+] as const)('preserves the Session binding and its custody for $route', async (scenario) => {
+  const { nativeFiles, startedBy, bundledAgent } = scenario;
   const sessionEnvironment: NodeJS.ProcessEnv = {};
   await withConfiguredDaemonTestHome({ prefix: 'session-account-model-',
     env: { [MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV]: undefined, PI_CODING_AGENT_DIR: undefined } }, ({ homeDir }) => runInHostedSessionScope({ environment: sessionEnvironment }, async () => {
@@ -287,7 +299,7 @@ it.each([
           sessionBindingMetadata: null, runtimeBindingBasis: null, revalidateBeforeEffect: async () => true };
       };
       const session = createMutableApiSessionClientFixture({ sessionId: rawSession.id,
-        metadata: createTestMetadata({ modelSelectionIntentV2: kept }), overrides: {
+        metadata: createTestMetadata({ flavor: fixture.agentId, modelSelectionIntentV2: kept }), overrides: {
           enqueueSessionEventCommitted: async () => ({ persisted: true, delivered: false }),
           enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: false }),
         } });
@@ -488,23 +500,74 @@ it.each([
             async sendReady() {
               if (++ready !== 1) { abort.abort(); return; }
               expect(runtime.readSessionIdentity().sessionId).toBe(conversationId);
-              await expect.soft(setSessionModel({ credentials: { token: 'fixture', encryption: null },
-                idOrPrefix: rawSession.id, modelSelection: picked, connectedAccountBinding: row.gatewaySlots?.[0],
-                applyTiming: 'next_prompt' })).resolves.toMatchObject({ ok: true, status: 'armed' });
-              queue.push({ text: 'next message', localId: 'second' }, { permissionMode: 'default' });
+              if ('modelViaCli' in scenario) {
+                const opened = coordinator.readActiveTarget();
+                const active = createSessionActiveModelSelection({
+                  selection: opened.selection, connectedAccountSelection: opened.connectedAccountSelection,
+                  teamCredentialModel: null, source: 'runtime_readback', runner: { pid: 11, processStartTimeMs: 1 },
+                });
+                if (!active) throw new Error('Expected the runner’s model readback');
+                // A launch handoff establishes the working route even when there is no saved model intent.
+                session.updateMetadata(metadata => {
+                  const { modelSelectionIntentV2: _saved, ...withoutIntent } = metadata ?? createTestMetadata();
+                  return applyActiveModelFacts(withoutIntent, opened, fixture.agentId, active);
+                });
+                const owner = createSessionOwnerMetadataV1({ metadata: {
+                  ...session.getMetadataSnapshot(), machineId: fixture.machineId, path: homeDir,
+                } });
+                if (!owner.ok) throw new Error(JSON.stringify(owner));
+                fetchSessionById.mockResolvedValue({
+                  ...rawSession, active: true, share: null,
+                  metadata: JSON.stringify({ v: 1, agentPresentation: { agentId: fixture.agentId } }),
+                  ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
+                });
+                enqueuePending.mockImplementationOnce(async ({ body }: { body: PendingQueueWriteBody }) => {
+                  if (!('content' in body)) throw new Error('Expected a plain Pending message');
+                  const record = body.content.v as { content: { text: string }; meta: Record<string, unknown> };
+                  const selection = readSessionMessageModelSelectionV1(record.meta);
+                  if (selection.status !== 'valid') throw new Error('Expected the CLI to send a model selection');
+                  queue.push({ text: record.content.text, localId: body.localId },
+                    { permissionMode: 'default', modelSelection: selection.selection.ref });
+                  return { didWrite: true, terminal: false, suppressed: false };
+                });
+                const token = `x.${Buffer.from(JSON.stringify({ sub: 'run-account', session: 'terminal', tokenEpoch: 1,
+                  provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+                })).toString('base64url')}.y`;
+                await expect(sendSessionMessage({
+                  credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+                  idOrPrefix: rawSession.id, modelSelectionInput: { modelId: 'second-only' },
+                  message: 'next message', localId: 'second', explicitMessageSend: true,
+                  executionAuthority: 'present_user', inputAdmission: buildTrustedHostSessionInputAdmissionV1('cli'),
+                  requestedAction: { v: 1, kind: 'enqueue' }, wait: false, timeoutMs: 1000,
+                })).resolves.toMatchObject({ ok: true, admissionResult: { status: 'accepted' } });
+              } else {
+                await expect.soft(setSessionModel({ credentials: { token: 'fixture', encryption: null },
+                  idOrPrefix: rawSession.id, modelSelection: picked, connectedAccountBinding: row.gatewaySlots?.[0],
+                  applyTiming: 'next_prompt' })).resolves.toMatchObject({ ok: true, status: 'armed' });
+                queue.push({ text: 'next message', localId: 'second' }, { permissionMode: 'default' });
+              }
             },
             currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
             formatPromptErrorMessage: String, registerProviderAcceptedEffect: () => undefined,
             onPromptFailure: async error => { failures.push(error); },
           });
           expect(failures).toEqual([]);
-          expect(coordinator.readEffectiveModelSelection()).toEqual(picked);
-          expect(bindingProtocols).toEqual(['openai-chat', 'openai-responses']);
+          expect(coordinator.readEffectiveModelSelection()).toEqual('modelViaCli' in scenario
+            ? { ...initialHandoff.selection, modelId: 'second-only' } : picked);
+          expect(bindingProtocols).toEqual(['openai-chat', 'modelViaCli' in scenario ? 'openai-chat' : 'openai-responses']);
           expect(nativeOpens).toEqual([{ kind: 'create', model: 'shared' }, { kind: 'resume', model: 'second-only' }]);
           expect(requests).toEqual([
             { account: 'second-account', model: 'shared', input: 'first message' },
             { account: 'second-account', model: 'second-only', input: 'next message' },
           ]);
+          if ('modelViaCli' in scenario) {
+            const saved = resolveSessionModelSelectionFromMetadata(session.getMetadataSnapshot(), fixture.agentTargetKey);
+            expect(saved?.ref).toEqual({ ...initialHandoff.selection, modelId: 'second-only' });
+            const reopened = await prepareDaemonProviderLaunch({ ...launchInput, modelSelection: saved ?? undefined });
+            expect(reopened).toMatchObject({ ok: true, managedPurpose: {
+              selection: saved?.ref, connectedAccountBinding,
+            } });
+          }
           return;
         }
         await runtime.sendTurnPrompt('first message', { localId: 'first', turnId: 'first' });

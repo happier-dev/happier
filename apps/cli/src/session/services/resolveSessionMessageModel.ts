@@ -3,7 +3,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import type { ModelSelectionApplyPolicy } from '@happier-dev/protocol';
 import { isNativeAutomaticModelSelectionInputV1, ProviderBoundModelRefSchema, type ProviderBoundModelRef, SessionModelSelectionResolutionError, SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
-import { SessionModelSelectionV2Schema, isSessionModelRefSourceBound, type SessionModelRefV2, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { SessionActiveModelSelectionV2Schema, SessionModelSelectionV2Schema, isSessionModelRefSourceBound, type SessionModelRefV2, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { resolveSessionModelSelectionFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
@@ -96,6 +96,19 @@ export function resolveSessionMessageModel(params: Readonly<{
     if (hasExplicitProviderConnectionId) {
       providerConnectionId = requestedProviderConnectionId;
     } else {
+      // The running Agent can have opened a gateway independently of saved intent.
+      // Its readback supplies the request's route; the runner still admits the
+      // concrete model against the actual open Connected Account.
+      const active = params.sessionActive && requestedModelId !== null
+        ? SessionActiveModelSelectionV2Schema.safeParse(asRecord(metadata?.sessionModelsV1)?.activeSelectionV1)
+        : null;
+      if (active?.success && 'connectedAccountSelection' in active.data
+        && active.data.selection.agentTargetKey === agentTargetKey && requestedModelId !== null) {
+        return { modelId: requestedModelId, selection: SessionModelSelectionV2Schema.parse({
+          v: 2, updatedAt: params.nowMs ?? Date.now(),
+          ref: { ...active.data.connectedAccountSelection, modelId: requestedModelId },
+        }) };
+      }
       const teamModel = requestedModelId === null ? null
         : resolveAmbientTeamCredentialModelForModelIntent(metadata, requestedModelId);
       if (teamModel) {
