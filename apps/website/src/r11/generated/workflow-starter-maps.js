@@ -16,12 +16,6 @@ export const WORKFLOW_STARTER_MAPS = {
    "label": "Find the pull request in PRs & Issues"
   },
   {
-   "nodeId": "read-pr-source",
-   "kind": "action",
-   "parentNodeId": null,
-   "label": "Read the connected source"
-  },
-  {
    "nodeId": "observe-pr",
    "kind": "action",
    "parentNodeId": null,
