@@ -113,6 +113,7 @@ import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE, canChangeAccountEncryptionMode 
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { assertUiAccountEncryptionModeAllowed } from '@/sync/domains/settings/clientEncryptionRequirement';
+import { runAccountSettingsMutation } from '@/sync/engine/settings/accountSettingsMutationOrder';
 import { AccountSettingsHistoryRestoreInvalidError, restoreAccountSettingsFromHistorySnapshot } from '@/sync/engine/settings/accountSettingsHistoryRestore';
 import type { SettingOperationResult } from '@/components/settings/catalog/settingDeclarations';
 import type { SettingsDeclarationOperationInputV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
@@ -2991,12 +2992,14 @@ function deferActionPort<T>(create: () => T): () => T {
             throwIfAborted(signal); accountContext.assertCurrent();
             try {
               return await accountContext.runPrepared(async (): Promise<SettingOperationResult> => {
-                const result = await restoreAccountSettingsFromHistorySnapshot({
+                // Earlier edits are saved first: one that followed the restore would undo it.
+                await sync.sendWaitingAccountSettings(accountContext.accountLifetime.scope);
+                const result = await runAccountSettingsMutation(accountContext.accountLifetime.scope, () => restoreAccountSettingsFromHistorySnapshot({
                   credentials: accountContext.credentials, settingsScope: accountContext.accountLifetime.scope,
                   resolveEncryption: async (identity, restoreSignal) =>
                     (await accountContext.resolveAccountEncryption(restoreSignal, identity)).encryption,
                   historyVersion: input.historyVersion, expectedSettingsVersion: input.expectedSettingsVersion, signal,
-                });
+                }), signal);
                 return { status: 'completed', value: result };
               }, 'danger');
             } catch (error) {
