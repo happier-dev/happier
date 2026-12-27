@@ -90,7 +90,7 @@ describe('Recovery key disclosure', () => {
         const screen = await renderScreen(
             <SecretKeyBackupModal
                 secret={secret}
-                onDefer={async () => false}
+                onDefer={async () => false as const}
                 onClose={onClose}
                 setChrome={(chrome) => { footer = chrome?.kind === 'card' ? chrome.footer : null; }}
             />,

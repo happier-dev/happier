@@ -427,8 +427,8 @@ it('shows the signed-in Home notice the trial certificate reply after foreground
         await vi.waitFor(() => expect(screen.findHostByTestId('home-address-decision.choose-certificate')).not.toBeNull());
         nativePicker.beforeChoice = async () => {
             // Reopening the foreground transport gives no new gateway verdict.
-            await act(async () => publish({ ...rejected, phase: 'shutting_down', reason: null, failure: null }, scope));
-            await act(async () => publish({ ...rejected, phase: 'connecting', attempt: 0, reason: null, failure: null }, scope));
+            await act(async () => publish({ ...rejected, phase: 'shutting_down', reason: null, failure: undefined }, scope));
+            await act(async () => publish({ ...rejected, phase: 'connecting', attempt: 0, reason: null, failure: undefined }, scope));
         };
         await screen.pressByTestIdAsync('home-address-decision.choose-certificate');
         await vi.waitFor(() => expect(nativePicker.cancelled).toHaveLength(1));
@@ -449,11 +449,11 @@ it('shows the signed-in Home notice the trial certificate reply after foreground
         await act(async () => publish(rejected, scope));
         expect(screen.getTextContent(screen.findHostByTestId('home-unreachable')!)).toContain(t('homesJourneys.homeUnreachable'));
 
-        await act(async () => publish({ ...rejected, phase: 'online', reason: null, failure: null }, scope));
+        await act(async () => publish({ ...rejected, phase: 'online', reason: null, failure: undefined }, scope));
         expect(screen.findHostByTestId('home-unreachable')).toBeNull();
         await act(async () => publish(rejected, scope));
         expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.rejectedTitle'));
-        await act(async () => publish({ ...rejected, phase: 'connecting', attempt: 0, reason: null, failure: null }, {}));
+        await act(async () => publish({ ...rejected, phase: 'connecting', attempt: 0, reason: null, failure: undefined }, {}));
         expect(screen.findHostByTestId('home-unreachable')).toBeNull();
     } finally {
         unbind();
