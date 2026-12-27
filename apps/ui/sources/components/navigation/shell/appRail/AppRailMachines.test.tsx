@@ -185,22 +185,46 @@ describe('AppRailMachines', () => {
         } finally { storage.setState(previous); }
     });
 
-    it('clears the Guard notice on press where no hover preview can show it', async () => {
+    it.each(['web', 'ios'])('keeps the Guard dot on %s until the notice is on the page a press opens', async platform => {
         const previous = storage.getState();
-        const platform = Platform.OS;
+        const previousPlatform = Platform.OS;
+        const at = Date.now() - 1000;
         const guard = machine('guard-machine', { daemonState: { resources: { ...published('calm', []),
-            lastAutomaticAction: { kind: 'stopped_session', at: Date.now() - 1000, entryId: 'idle-session', undoable: true, facts: { rule: 'idle_sessions' } },
+            lastAutomaticAction: { kind: 'stopped_session', at, entryId: 'idle-session', undoable: true, facts: { rule: 'idle_sessions' } },
         } } });
         try {
-            Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
             await setHomeMachines([guard]);
             const { AppRailMachines } = await import('./AppRailMachines');
-            const screen = await renderScreen(<AppRailMachines destination={destination} />);
-            expect(screen.findByTestId('app-rail-machines-badge')).not.toBeNull();
+            const { AllMachinesIndex } = await import('@/components/machines/index/AllMachinesIndex');
+            const { MachinesDoorProvider } = await import('@/components/machines/page/machinesDoor');
+            const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+            const draw = (page: 'closed' | 'behind' | 'shown') => <>
+                <AppRailMachines destination={destination} />
+                {page === 'closed' ? null : <PluginSurfaceFocusEligibilityProvider active={page === 'shown'}>
+                    <MachinesDoorProvider door="rail"><AllMachinesIndex /></MachinesDoorProvider>
+                </PluginSurfaceFocusEligibilityProvider>}
+            </>;
+            const notice = `sidebar-machines-guard.${servedHome!.homes.rail!.id}.${guard.id}`;
+            const screen = await renderScreen(draw('closed'));
             await screen.pressByTestIdAsync('app-rail-machines');
+            // Only the press depends on the platform; the harness saved the sign-in where the web reads it.
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: previousPlatform });
+            expect(screen.findByTestId('app-rail-machines-badge')).not.toBeNull();
+            // A page kept behind another one has shown nobody anything.
+            await screen.update(draw('behind'));
+            expect(screen.findByTestId('app-rail-machines-badge')).not.toBeNull();
+            await screen.update(draw('shown'));
+            expect(screen.findByTestId(notice)).not.toBeNull();
+            expect(screen.findByTestId(`${notice}.undo`)).not.toBeNull();
             expect(screen.findByTestId('app-rail-machines-badge')).toBeNull();
+            expect(machinesRailSeenState.read(railScopeKey())!.guardSeenAt).toBe(at);
+            // Coming back to the page, it has been said.
+            await screen.update(draw('behind'));
+            await screen.update(draw('shown'));
+            expect(screen.findByTestId(notice)).toBeNull();
         } finally {
-            Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: previousPlatform });
             storage.setState(previous);
         }
     });

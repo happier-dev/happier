@@ -207,7 +207,7 @@ export const MachinesSinceYouLastLooked = React.memo(function MachinesSinceYouLa
     );
 });
 
-const GuardActionRow = React.memo(function GuardActionRow(props: Readonly<{ entry: MachineAttentionEntry; action: MachineResourceAutomaticActionV1 }>) {
+export const GuardActionRow = React.memo(function GuardActionRow(props: Readonly<{ entry: MachineAttentionEntry; action: MachineResourceAutomaticActionV1 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const execution = useMountedActionExecution(props.entry.serverId);

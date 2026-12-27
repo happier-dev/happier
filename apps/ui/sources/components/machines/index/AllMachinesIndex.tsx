@@ -55,6 +55,7 @@ import { useMachineAttentionRow, useMachineAttentionRowReader, type MachineAtten
 import type { MachineAttentionEntry } from '@/components/machines/attention/collectMachineAttention';
 import { useMachineAttention } from '@/sync/domains/machines/resources/useMachineAttention';
 import { MachinesNeedsYouList } from '@/components/machines/attention/MachinesNeedsYouList';
+import { MachinesGuardSinceLastLook } from '@/components/machines/attention/MachinesGuardSinceLastLook';
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
 import { describeFleetDescription, describeFleetTitle, describeMachineAttentionWord, describeMachineReasonDetail, describeMissingMachineReadings, selectHeadlineReason } from '@/components/machines/summary/machineResourceSentences';
 import { MachineEnrollmentRecoveryLine, MachineListRowSummaryContent, useMachinePublishedHeadlineReason } from '@/components/machines/summary/MachineListRowSummary';
@@ -427,6 +428,7 @@ function AllMachinesIndexBody() {
             {/* The list names each reason here; the grid states it in each machine's existing status line. */}
             {view === 'list' ? <MachinesNeedsYouList keys={shownLookKeys} entriesByKey={entriesByKey}
                 onOpen={openAttention} compact={deviceType === 'phone'} testID="machines.index.needs-you" /> : null}
+            <MachinesGuardSinceLastLook entries={attention.guardEntries} />
         </>
     );
     // A Home that could not list its machines ends in that fact; an unread created-machine inventory is
