@@ -246,6 +246,18 @@ describe('Workspace worker settings through the preference Actions', () => {
     expect(home.writes).toEqual([]);
   });
 
+  it('retries the ad hoc change while keeping the fallback saved elsewhere', async () => {
+    const { home, screen } = await setup({ row: { revision: 3, value: base } });
+    home.replace({ revision: 4, value: { ...base, unavailable: 'fail' } });
+    await act(async () => { screen.findByTestId('workers.adHoc.switch')!.props.onValueChange(true); });
+    await vi.waitFor(() => expect(screen.findByTestId('workers.draft.retry')).toBeTruthy());
+    await screen.pressByTestIdAsync('workers.draft.retry');
+    await vi.waitFor(() => expect(home.read()).toEqual({
+      revision: 5, value: { ...base, allowAdHoc: true, unavailable: 'fail' },
+    }));
+    expect(home.writes).toHaveLength(1);
+  });
+
   it('offers primary-only scripts no worker choice and resets a script to Default without touching others', async () => {
     const { home, screen } = await setup({
       row: {

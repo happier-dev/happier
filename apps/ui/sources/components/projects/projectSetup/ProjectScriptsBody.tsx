@@ -816,7 +816,7 @@ function DeclaredScripts(
           testID={`${props.testID}.agents.adHoc`}
           preference={preference}
           disabled={workers.state.kind !== 'ready' || workers.busy}
-          onSave={(next) => { void workers.save(next); }}
+          onSave={workers.save}
         />
         <ProjectAgentGuidanceDisclosure
           testID={`${props.testID}.agents.guide`}
