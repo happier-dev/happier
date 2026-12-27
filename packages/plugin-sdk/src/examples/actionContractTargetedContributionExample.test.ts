@@ -323,7 +323,7 @@ describe('cross-plugin contribution public authoring example', () => {
 
     it('proves a public author command and tool through a registered notification channel and service invocation', async () => {
         const target = await loadExample('action-contract-producer');
-        const send = vi.fn(async () => ({
+        const send = vi.fn(async (_request: Readonly<{ clientRequestId: string }>) => ({
             deliveries: [{
                 deliveryId: 'document-review-delivery',
                 channelId: 'webhook',
@@ -391,10 +391,13 @@ describe('cross-plugin contribution public authoring example', () => {
                 replayed: false,
             });
             expect(send).toHaveBeenCalledWith({
-                clientRequestId: 'document-review-ready',
+                clientRequestId: expect.any(String),
                 categoryId: 'document-review-ready',
                 title: 'Document review ready',
             }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+            await testkit.invokeAction('send-document-review-ready', null, { surface: 'cli' });
+            const requestIds = send.mock.calls.map(([request]) => request.clientRequestId);
+            expect(new Set(requestIds).size).toBe(2);
         } finally {
             await testkit.dispose();
         }

@@ -1,5 +1,6 @@
 import {
   definePlugin,
+  PluginError,
 } from '@happier-dev/plugin-sdk';
 import type { TargetedContributionPointRef } from '@happier-dev/plugin-sdk/contributions';
 import {
@@ -450,11 +451,18 @@ const plugin = definePlugin({
       toolExposure: { agent: 'direct', mcp: 'direct' },
       surfaces: ['cli', 'mcp', 'agent', 'plugin'],
       execution: { target: 'daemon' },
-      run: async (_input, context) => context.services.notifications.send({
-        clientRequestId: 'document-review-ready',
-        categoryId: 'document-review-ready',
-        title: 'Document review ready',
-      }, { signal: context.signal }),
+      run: async (_input, context) => {
+        // Stays the same when an approved request is replayed; a later request notifies again.
+        const clientRequestId = context.invocationId;
+        if (!clientRequestId) {
+          throw new PluginError({ code: 'request_id_missing', message: 'This Action needs a host request id.' });
+        }
+        return context.services.notifications.send({
+          clientRequestId,
+          categoryId: 'document-review-ready',
+          title: 'Document review ready',
+        }, { signal: context.signal });
+      },
     },
     'rotate-document-review-webhook-token': {
       title: 'Rotate the document review webhook token',

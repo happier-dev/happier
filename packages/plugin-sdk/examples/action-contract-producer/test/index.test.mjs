@@ -279,11 +279,14 @@ test('invokes every retained service through declared Actions and keeps the visi
   assert.deepEqual({ ...deletedSecret }, { state: 'missing', revision: 'revision-2' });
 
   await plugin.invokeAction('send-document-review-ready', null);
-  assert.deepEqual(notificationRequest, {
-    clientRequestId: 'document-review-ready',
+  const { clientRequestId: firstSend, ...firstNotification } = notificationRequest;
+  assert.deepEqual(firstNotification, {
     categoryId: 'document-review-ready',
     title: 'Document review ready',
   });
+  await plugin.invokeAction('send-document-review-ready', null);
+  assert.equal(typeof firstSend, 'string');
+  assert.notEqual(notificationRequest.clientRequestId, firstSend);
 
   assert.deepEqual(
     module.manifest.contributes.actions
