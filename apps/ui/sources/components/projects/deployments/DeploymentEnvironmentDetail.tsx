@@ -2379,6 +2379,9 @@ export function DeployOutcomeBanner(
           ? t('projects.deployments.reviewWaitingTitle')
           : unsupported
           ? t('projects.deployments.deployUnavailableTitle')
+          // Lost confirmation is not a failure: the change may have gone through.
+          : isActionOutcomeUnknownErrorCodeV1(outcome.code)
+          ? deploymentStateLabel('outcome_unknown')
           : rollback
             ? t('projects.deployments.rollbackFailedTitle')
             : props.copy === 'promote'
