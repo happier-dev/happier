@@ -60,6 +60,7 @@ const trackHistoryAction = <I extends { siteId: string }, O>(run: (input: I, con
 const trackMachineHistoryAction = <I extends { siteId: string }, O>(run: (input: I, context: PluginInvocationContext) => Promise<O>) =>
     (input: I, context: PluginInvocationContext) => trackMachineHistoryWork(input.siteId, context, () => run(input, context));
 const actions = {
+    [ids.collectorAnalyticsRead]: accountDefinition.actions[ids.collectorAnalyticsRead],
     [ids.searchSync]: { ...writesLocal, title: { key: 'bundledPlugins.seo.text.syncSearchPerformance', fallback: 'Sync search performance' }, inputSchema: searchSyncInput,
         confirmation: { title: { key: 'bundledPlugins.seo.text.syncBingWebmaster', fallback: 'Sync Bing Webmaster' }, body: { key: 'bundledPlugins.seo.text.readSitePerformanceAndUpdateLocalSearch', fallback: 'Read site performance and update local search history.' } },
         hostAccess: [BING_PURPOSE, 'bing-api'],

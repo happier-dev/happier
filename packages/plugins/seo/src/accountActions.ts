@@ -1,6 +1,7 @@
 import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
+import { productAnalyticsCollectorActions, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
+import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion, growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
 import { auditCrawl, collectAuditSource, type AuditSourceError } from './audit.js';
 import { redirectSuggestionResult, seoChecksProtocol } from '@happier-dev/seo-protocol/v1';
 import type { Finding } from './checks.js';
@@ -14,7 +15,7 @@ import { auditKeywordTargets, keywordLists, listKeywords, listKeywordsInput, rea
 import { readPlacedSiteKeywordTracking, reportPlacedSearchPerformance, searchReportInput, searchReportResult } from './searchPerformance.js';
 import { SEO_ACTION_IDS as ids, SEO_PLUGIN_ID, SEO_SITES_RESOURCE_ID } from './seoActionIds.js';
 import { moveSite, moveSiteInput, readSitePlacement } from './siteMove.js';
-import { listSites, listSitesInput, readHistoryPlacement, readSite, readSiteAndPlacement, removeSite, siteInput, sites, sitesResource, type Site } from './sites.js';
+import { listSites, listSitesInput, readHistoryPlacement, readSite, readSiteAndPlacement, removeSite, siteInput, sites, sitesResource, text, type Site } from './sites.js';
 
 const surfaces = ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const;
 export const global = { surfaces, scopes: ['global'] as const, placementBindings: [] };
@@ -101,7 +102,24 @@ export async function readAuditExtensions(site: Site, crawlId: string, context: 
     }
 }
 
+const closed = { policy: 'closed' } as const;
+const analytics = TELEMETRY_ANALYTICS_SCHEMAS_V1;
+const collectorAnalyticsInput = defineProtocolObject({
+    machineId: text,
+    query: defineProtocolUnion([
+        defineProtocolObject({ operation: defineProtocolLiteral('trend'), input: analytics.trend.input }, closed),
+        defineProtocolObject({ operation: defineProtocolLiteral('referralChannels'), input: analytics.referralChannels.input }, closed),
+        defineProtocolObject({ operation: defineProtocolLiteral('webVitals'), input: analytics.webVitals.input }, closed),
+    ]),
+}, closed);
+
 const actions = {
+    [ids.collectorAnalyticsRead]: { ...safe, surfaces: ['plugin'] as const, title: 'Read analytics from the collector',
+        inputSchema: collectorAnalyticsInput, execution,
+        run: ({ machineId, query }: ReturnType<typeof collectorAnalyticsInput.parse>, { services, signal }: PluginAccountActionContext) =>
+            services.actions.execute(productAnalyticsCollectorActions[query.operation], query.input, {
+                signal, machineId, machineAvailability: 'current',
+            }) },
     [ids.redirectSuggestions]: { ...safe, surfaces: ['plugin'] as const, title: 'Find live redirect destinations',
         inputSchema: redirectSuggestionInput, resultSchema: redirectSuggestionResult, execution,
         async run(input: ReturnType<typeof redirectSuggestionInput.parse>, context: PluginAccountActionContext) {

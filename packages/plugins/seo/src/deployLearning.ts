@@ -2,6 +2,7 @@ import { isPluginError, PluginError, type PluginInvocationContext } from '@happi
 import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult } from '@happier-dev/plugin-sdk/actions';
 import { deploymentProductAnalyticsReader, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { seoCollectorAnalyticsReadRef } from '@happier-dev/seo-protocol/v1';
 import { collectPages, openSeoDatabase, readJsonPage } from './database.js';
 import { readCloudDeploySearchEvidence, readDeploySearchEvidence } from './gsc.js';
 import { gscAccountRef } from './gscContract.js';
@@ -67,11 +68,13 @@ function deployConversionReader(event: string, readTrend: ConversionTrendReader,
     };
 }
 
-function siteConversionReader(site: Site, { services, signal }: PluginInvocationContext) {
+function siteConversionReader(site: Site, { chosenMachine, services, signal }: PluginInvocationContext) {
     const { serverId, environmentId, conversionGoalEvent } = site;
     if (!environmentId || !conversionGoalEvent) return undefined;
     const address = { serverId, environmentId };
-    const read = deploymentProductAnalyticsReader(services.actions, address, signal);
+    const read = deploymentProductAnalyticsReader(services.actions, address, signal, {
+        localMachineId: chosenMachine?.machineId, accountAction: seoCollectorAnalyticsReadRef,
+    });
     return deployConversionReader(conversionGoalEvent, window => read({ operation: 'trend', input: { ...address, ...window } }), signal);
 }
 

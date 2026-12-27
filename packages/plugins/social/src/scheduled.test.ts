@@ -4,6 +4,8 @@ import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collect
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/plugin-sdk/manifest';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { productAnalyticsCollectorActions } from '@happier-dev/plugin-sdk/database';
+import { seoCollectorAnalyticsReadRef } from '@happier-dev/seo-protocol/v1';
 import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1, parseQualifiedPluginActionId, pluginActionDeclarationIsReadOnlyForInput } from '@happier-dev/plugin-sdk/actions';
 import { getActionSpec } from '@happier-dev/plugin-sdk/actions';
@@ -1415,41 +1417,6 @@ describe('Social scheduled publication', () => {
         } finally { await host.dispose(); }
     });
 
-    it('leaves a later publication unmeasured when the only site entry was between two posts', async () => {
-        const fixture = harness();
-        const host = await fixture.actionHost();
-        const site = { id: 'coverage-site', baseUrl: 'https://site.example', serverId: 'home', environmentId: 'production' };
-        const execute = fixture.trigger.getMockImplementation()!;
-        fixture.trigger.mockImplementation(async (id, raw, options) => {
-            if (id === 'deployments.environments.get') return { ok: true, environment: { telemetryPlacement: 'hosted' } };
-            if (id === 'deployments.environments.analytics.query') {
-                const { input: { since, until, attribution: { postKeys } } } = raw as {
-                    input: { since: number; until: number; attribution: { postKeys: string[] } };
-                };
-                return { ok: true, result: { rows: [], attribution: { since, until, observedEntries: since <= 1500 ? 1 : 0,
-                    posts: postKeys.map(postKey => ({ postKey, siteClicks: 0, cohortLandings: 0, goals: [] })) } } };
-            }
-            if (typeof id !== 'string' && id.localId === 'sites/list') return { items: [site] };
-            return execute(id, raw, options);
-        });
-        try {
-            for (const [id, publishedAt] of [['first', 1000], ['second', 2000]] as const) {
-                const publicToken = 'post.' + id;
-                await fixture.store.put({ id, account, scheduledAt: publishedAt, automationId: null,
-                    publicToken, attributionSiteId: site.id, parts: [{ text: site.baseUrl + '/?happier_post=' + publicToken }],
-                    outcome: { status: 'published', publishedAt, posts: [{ id, url: 'https://social.example/' + id }] },
-                }, { expectedRevision: 'absent' });
-            }
-            const read = (scheduledPostIds: string[]) =>
-                host.invokeAction(SOCIAL_ACTIONS.siteVisits, { scheduledPostIds }, fixture.context(3000));
-            const second = { scheduledPostId: 'second', siteVisits: { status: 'unavailable' } };
-            await expect(read(['second'])).resolves.toEqual({ items: [second] });
-            await expect(read(['first', 'second'])).resolves.toMatchObject({ items: [
-                { scheduledPostId: 'first', siteVisits: { status: 'available', count: 0, observedEntries: 1 } }, second,
-            ] });
-        } finally { await host.dispose(); }
-    });
-
     it.each(['immediate', 'scheduled'] as const)('measures the %s publication from its bound Site and chosen goal', async mode => {
         const fixture = harness(request => request.method === 'POST'
             ? { data: { id: 'public-1' } }
@@ -1476,14 +1443,24 @@ describe('Social scheduled publication', () => {
             ...measurements, posts: [{ postKey, siteClicks: 7, cohortLandings: 7, goals: [{ event: 'signup', count: 2 }] }],
         } }));
         let telemetryMachineId: string | undefined;
+        let collectorOnline = true;
         const execute = fixture.trigger.getMockImplementation()!;
         fixture.trigger.mockImplementation((id, raw, options) => {
             if (id === 'deployments.environments.get') return Promise.resolve({ ok: true, environment: {
                 telemetryPlacement: telemetryMachineId ? 'machine' : 'hosted', telemetryMachineId,
             } });
+            if (typeof id !== 'string' && id.pluginId === seoCollectorAnalyticsReadRef.pluginId
+                && id.localId === seoCollectorAnalyticsReadRef.localId) {
+                expect(options?.machineId).toBeUndefined();
+                const { machineId, query } = raw as { machineId: string; query: { operation: string; input: JsonValue } };
+                expect(query.operation).toBe('referralChannels');
+                return fixture.trigger(productAnalyticsCollectorActions.referralChannels, query.input, { machineId, machineAvailability: 'current' });
+            }
             if (typeof id !== 'string' && id.pluginId === 'happier.telemetry' && id.localId === 'events/referral-channels') {
-                if (options?.machineId) return Promise.reject(new PluginError({ code: 'plugin_action_execution_placement_unavailable' }));
-                if (telemetryMachineId !== project.machineId) return Promise.reject(new PluginError({ code: 'machine_unavailable' }));
+                if ((options?.machineId ?? project.machineId) !== telemetryMachineId) {
+                    return Promise.reject(new PluginError({ code: 'machine_unavailable' }));
+                }
+                if (!collectorOnline) return Promise.reject(new PluginError({ code: 'machine_offline' }));
                 return collector(raw, options);
             }
             if (id === 'deployments.environments.analytics.query') return grouped(raw);
@@ -1597,7 +1574,11 @@ describe('Social scheduled publication', () => {
             });
             telemetryMachineId = 'different-computer';
             await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, input, fixture.context(3000))).resolves.toMatchObject({
-                siteVisits: { status: 'unavailable', code: 'machine_unavailable' },
+                siteVisits: { status: 'available', count: 7, goals: [{ event: 'signup', count: 2 }] },
+            });
+            collectorOnline = false;
+            await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, input, fixture.context(3000))).resolves.toMatchObject({
+                siteVisits: { status: 'unavailable', code: 'machine_offline' },
             });
             expect(grouped).toHaveBeenCalledTimes(2);
         } finally { clock.mockRestore(); await host.dispose(); }

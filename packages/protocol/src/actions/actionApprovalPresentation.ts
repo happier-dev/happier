@@ -638,7 +638,13 @@ export type ApprovalPostThreadPreview = Readonly<{
 
 export type ApprovalPostLengthUnit = NonNullable<NonNullable<TargetActionApprovalInputField['preview']>['length']>['unit'];
 
-let postGraphemes: Intl.Segmenter | undefined;
+// Phones run without Intl.Segmenter: flags, combining marks and joined or toned emoji still count as one there.
+const POST_GRAPHEME = /\r\n|\p{Regional_Indicator}{2}|[^](?:[\p{M}\u{200D}\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]|(?<=\u{200D})\p{Extended_Pictographic})*/gu;
+function postGraphemes(text: string): string[] {
+  return typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text), ({ segment }) => segment)
+    : text.match(POST_GRAPHEME) ?? [];
+}
 /**
  * A post's length in the network's own unit: UTF-16 `chars`, user-perceived `graphemes`, or X's `weighted` count
  * (a link counts 23, emoji and wide scripts 2). The reviewer's counter and the publisher's `too_long` refusal read
@@ -646,11 +652,10 @@ let postGraphemes: Intl.Segmenter | undefined;
  */
 export function measureApprovalPostLength(text: string, unit: ApprovalPostLengthUnit): number {
   if (unit === 'chars') return text.length;
-  postGraphemes ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-  if (unit === 'graphemes') return [...postGraphemes.segment(text)].length;
+  if (unit === 'graphemes') return postGraphemes(text).length;
   const withoutUrls = text.normalize('NFC').replace(/(?:https?:\/\/|www\.)[^\s<]+/giu, 'x'.repeat(23));
   let length = 0;
-  for (const { segment } of postGraphemes.segment(withoutUrls)) {
+  for (const segment of postGraphemes(withoutUrls)) {
     if (/\p{Extended_Pictographic}|\p{Regional_Indicator}|\u{20E3}/u.test(segment)) { length += 2; continue; }
     for (const char of segment) {
       const point = char.codePointAt(0)!;

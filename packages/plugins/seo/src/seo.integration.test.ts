@@ -1488,9 +1488,9 @@ it('writes editable deploy takeaways and preserves missing evidence as insuffici
     expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('eligible') });
 });
 
-it.each(['hosted', 'machine'] as const)('compares the %s site goal before and after a deployment in its takeaways', async source => {
+it.each(['hosted', 'local collector', 'remote collector'] as const)('compares the %s site goal before and after a deployment in its takeaways', async source => {
     const web = await siteFixture();
-    const { site, action, artifacts, services } = await hostFixture(web.baseUrl, {
+    const { site, action, artifacts, services, host } = await hostFixture(web.baseUrl, {
         siteOptions: { environmentId: 'production', conversionGoalEvent: 'signup' } });
     const day = 86_400_000;
     const deployedAt = Date.now() - 21 * day;
@@ -1503,16 +1503,26 @@ it.each(['hosted', 'machine'] as const)('compares the %s site goal before and af
         expect(event).toBe('signup');
         return { totalEvents: since < deployedAt ? 3 : 11, uniqueActors: null, buckets: [] };
     });
-    vi.spyOn(services.actions, 'execute').mockImplementation(async (ref: string | { localId: string }, input: JsonValue, options?: { machineId?: string }) => {
+    const collector = source === 'remote collector' ? 'collector-b' : placement.chosenMachine.machineId;
+    let collectorOnline = true;
+    vi.spyOn(services.actions, 'execute').mockImplementation(async (ref: string | { localId: string }, input: JsonValue, options?: { machineId?: string; machineAvailability?: 'current' }) => {
         if (ref === 'deployments.environments.get') return { ok: true, environment: {
-            telemetryPlacement: source, ...(source === 'machine' ? { telemetryMachineId: placement.chosenMachine.machineId } : {}),
+            telemetryPlacement: source === 'hosted' ? 'hosted' : 'machine',
+            ...(source === 'hosted' ? {} : { telemetryMachineId: collector }),
         } } as never;
         if (source === 'hosted' && ref === 'deployments.environments.analytics.query') {
             expect(input).toMatchObject({ operation: 'trend' });
             return { ok: true, result: query((input as { input: JsonValue }).input) } as never;
         }
-        if (source === 'machine' && typeof ref !== 'string' && ref.localId === 'events/trend') {
-            if (options?.machineId) throw new PluginError({ code: 'plugin_action_execution_placement_unavailable' });
+        if (typeof ref !== 'string' && ref.localId === SEO_ACTION_IDS.collectorAnalyticsRead) {
+            expect(options?.machineId).toBeUndefined();
+            return await host.invokeAction(ref.localId, input, { surface: 'plugin', requesterAccount: placement.requesterAccount }) as never;
+        }
+        if (source !== 'hosted' && typeof ref !== 'string' && ref.localId === 'events/trend') {
+            const target = options?.machineId ?? placement.chosenMachine.machineId;
+            if (target !== collector) throw new PluginError({ code: 'machine_unavailable' });
+            expect(options?.machineAvailability).toBe('current');
+            if (!collectorOnline) throw new PluginError({ code: 'machine_offline' });
             return query(input) as never;
         }
         return execute(ref, input) as never;
@@ -1521,6 +1531,14 @@ it.each(['hosted', 'machine'] as const)('compares the %s site goal before and af
     expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('signup 3 → 11') });
     expect(artifacts[0]).not.toMatchObject({ body: expect.stringContaining('evidence is unavailable') });
     expect(query).toHaveBeenCalledTimes(2);
+    if (source === 'remote collector') {
+        collectorOnline = false;
+        await expect(action('deploy-impact/learn', { siteId: site.id })).resolves.toMatchObject({
+            status: 'written', insufficientSample: true,
+        });
+        expect(artifacts[1]).toMatchObject({ body: expect.stringContaining('Analytics conversions unavailable (machine\\_offline).') });
+        expect(artifacts[1]).not.toMatchObject({ body: expect.stringContaining('signup 0') });
+    }
 });
 
 it('writes measured Search Console changes for an eligible deployment and exposes the editable takeaways', async () => {

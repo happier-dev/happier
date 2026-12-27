@@ -6,6 +6,7 @@ import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } f
 import { deploymentProductAnalyticsReader, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
+import { seoCollectorAnalyticsReadRef } from '@happier-dev/seo-protocol/v1';
 import { SOCIAL_GRANT_KEY } from './accounts.js';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_PURPOSE } from './actionIds.js';
 import { draftInput } from './postDraft.js';
@@ -300,7 +301,9 @@ function machineSiteVisitReader(context: PluginInvocationContext): SiteVisitRead
         const site = await readAuthorizedSite(siteId, context);
         if (!site.environmentId) return null;
         const address = { serverId: site.serverId, environmentId: site.environmentId };
-        const read = deploymentProductAnalyticsReader(services.actions, address, signal);
+        const read = deploymentProductAnalyticsReader(services.actions, address, signal, {
+            localMachineId: context.chosenMachine?.machineId, accountAction: seoCollectorAnalyticsReadRef,
+        });
         return read({ operation: 'referralChannels', input: { ...address, ...window,
             attribution: { postKeys, goalEvents: site.conversionGoalEvent ? [site.conversionGoalEvent] : [] } } });
     } };
