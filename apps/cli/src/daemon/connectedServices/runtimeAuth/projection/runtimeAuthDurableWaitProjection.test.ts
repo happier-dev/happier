@@ -43,22 +43,25 @@ describe('durable runtime-auth wait presentation', () => {
       expect(projections).toEqual([expect.objectContaining({
         sessionUsageLimitRecoveryV1: expect.objectContaining({
           status: 'waiting', runtimeAuthRecoveryAttemptId: intake.attemptId,
-          nextCheckAtMs: waiting?.nextRetryAtMs, resetAtMs: resetsAtMs,
+          nextCheckAtMs: resetsAtMs, resetAtMs: resetsAtMs,
           selectedAuth: { kind: 'group', serviceId: classification.serviceId, groupId: 'pool', profileId: 'only-member' },
         }),
       })]);
-      expect(waiting?.nextRetryAtMs).toBeGreaterThan(1_000);
+      expect(waiting?.nextRetryAtMs).toBe(resetsAtMs);
       diagnostics.length = 0;
       await scheduler.wake({ sessionId: 'session', reason: 'manual' });
-      expect(diagnostics.some((event) => event.event === 'runtime_auth_recovery_delayed' && event.transcriptEvent)).toBe(true);
-      await scheduler.drainPendingVisibleEvents(async () => {
-        await scheduler.settleResultByKey({
-          sessionId: 'session', ...classification, classificationFailureKind: classification.kind,
-          expectedAttemptId: intake.attemptId,
-          classificationResetsAtMs: 90_000,
-          result: { status: 'no_eligible_member', groupExhausted: true },
-        });
+      expect(diagnostics.some((event) => event.event === 'runtime_auth_recovery_delayed' && event.transcriptEvent))
+        .toBe(resetsAtMs !== null);
+      const recordReset = async (resetAtMs: number) => await scheduler.settleResultByKey({
+        sessionId: 'session', ...classification, classificationFailureKind: classification.kind,
+        expectedAttemptId: intake.attemptId,
+        classificationResetsAtMs: resetAtMs,
+        result: { status: 'no_eligible_member', groupExhausted: true },
       });
+      // Repeated exhaustion without a reset keeps the parked wait without publishing it again.
+      // When a reset arrives, verify that a newer reset survives delivery of the first one.
+      await recordReset(75_000);
+      await scheduler.drainPendingVisibleEvents(async () => { await recordReset(90_000); });
       const delayedProjections: unknown[] = [];
       await scheduler.drainPendingVisibleEvents(async (delivery) => {
         delayedProjections.push({ sessionUsageLimitRecoveryV1: buildRuntimeAuthUsageLimitRecoveryProjection(delivery.recoveryIntent) });
