@@ -1825,6 +1825,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         }))).resolves.toEqual({
             code: 'unavailable',
             diagnostics: ['plugin_surface_client_action_unavailable'],
+            message: expect.any(String),
         });
         expect(executeContributedAction).not.toHaveBeenCalled();
     });
