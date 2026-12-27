@@ -418,6 +418,7 @@ describe('Using the most widget', () => {
       },
     });
     expect(screen.getTextContent()).toContain('1.2 GiB freed');
+    expect(screen.getTextContent()).not.toContain('undefined');
     const notice = readPresentationNotice();
     expect(notice?.undo?.label).toBe('Undo');
 

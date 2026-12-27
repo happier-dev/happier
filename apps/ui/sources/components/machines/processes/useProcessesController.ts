@@ -56,6 +56,7 @@ export type ProcessesMeterNote =
   | Readonly<{ kind: 'preview'; bytes: number }>
   | Readonly<{
       kind: 'freed';
+      name: string;
       bytes: number | null;
       unmeasuredLabel: string;
       startAgain: (() => void) | null;
@@ -380,6 +381,7 @@ export function useProcessesController(
             settledAt.current = Date.now();
             setMeterNote({
               kind: 'freed',
+              name,
               bytes: freedBytes,
               unmeasuredLabel: targetOutcome.outcome === 'gone_before'
                 ? notice.message
