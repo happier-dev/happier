@@ -281,6 +281,7 @@ const AgentUiCloudFieldV1Schema = lazyZodSchema(() => z.strictObject({
   testId: z.optional(AgentUiIdSchema),
   placeholder: z.optional(z.string()),
   pattern: z.optional(z.string()),
+  defaultFromProviderIdentity: z.optional(z.literal('organizationId')),
 }));
 
 const AgentUiCloudHttpsV1Schema = lazyZodSchema(() => z.url({ protocol: /^https$/ }));

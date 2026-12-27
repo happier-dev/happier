@@ -2,6 +2,7 @@ import type { MachineSpawnReadinessV1 } from '@happier-dev/protocol/machines/mac
 import type { SessionCredentialReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
+import type { QualifiedConnectedAccountListResponseV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
@@ -133,14 +134,52 @@ export function readCloudEnvironmentFields(
         return index >= 0 && field ? { [field.key]: savedEnvironmentId.slice(index + 1) } : {};
     }
     const separator = environment.selection.separator;
-    return Object.fromEntries(environment.fields.map((field, index) => {
-        if (!separator) return [field.key, index === 0 ? savedEnvironmentId : ''];
+    const fields: Record<string, string> = {};
+    for (const [index, field] of environment.fields.entries()) {
         // The last field may itself contain the separator (for example owner/repository).
-        const end = index === environment.fields.length - 1 ? -1 : savedEnvironmentId.indexOf(separator);
+        const end = separator && index < environment.fields.length - 1 ? savedEnvironmentId.indexOf(separator) : -1;
         const value = end < 0 ? savedEnvironmentId : savedEnvironmentId.slice(0, end);
-        savedEnvironmentId = end < 0 ? '' : savedEnvironmentId.slice(end + separator.length);
-        return [field.key, value];
-    }));
+        savedEnvironmentId = end < 0 ? '' : savedEnvironmentId.slice(end + (separator?.length ?? 0));
+        if (value || !field.defaultFromProviderIdentity) fields[field.key] = value;
+    }
+    return fields;
+}
+
+type CloudEnvironment = AgentUiCloudDeclarationV1['environment'];
+type CloudEnvironmentFields = Readonly<Record<string, string>>;
+
+export function readCloudEnvironmentDefaults(
+    fields: CloudEnvironment['fields'],
+    identity: QualifiedConnectedAccountListResponseV4['accounts'][number]['providerIdentity'],
+): CloudEnvironmentFields {
+    const defaults: Record<string, string> = {};
+    for (const field of fields) {
+        const value = field.defaultFromProviderIdentity && identity?.[field.defaultFromProviderIdentity];
+        if (value && (!field.pattern || matchesCloudFieldPattern(value, field.pattern))) defaults[field.key] = value;
+    }
+    return defaults;
+}
+
+export function buildCloudEnvironmentSelection(
+    environment: CloudEnvironment,
+    fields: CloudEnvironmentFields,
+    options: Readonly<{ choiceId?: string; allowIncompleteDraft?: boolean }> = {},
+): Record<string, string | Record<string, string>> | undefined {
+    const normalized: Record<string, string> = {};
+    for (const field of environment.fields) {
+        const value = fields[field.key]?.trim() ?? '';
+        if (!value) {
+            if (!options.allowIncompleteDraft || (field.defaultFromProviderIdentity && fields[field.key] !== undefined)) return undefined;
+            continue;
+        }
+        if (field.pattern && !matchesCloudFieldPattern(value, field.pattern)) return undefined;
+        normalized[field.key] = value;
+    }
+    if (Object.keys(normalized).length === 0) return undefined;
+    if (environment.selection.kind === 'object') return { [environment.selection.key]: normalized };
+    // Empty segments keep an authored field in the draft while another field is filled at launch.
+    const id = environment.fields.map(field => normalized[field.key] ?? '').join(environment.selection.separator ?? '');
+    return { savedEnvironmentId: options.choiceId ? options.choiceId + ':' + id : id };
 }
 
 export function readCloudCredential(declaration: AgentUiCloudDeclarationV1 | undefined) {

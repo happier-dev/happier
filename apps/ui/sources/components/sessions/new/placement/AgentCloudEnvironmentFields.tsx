@@ -6,6 +6,7 @@ import { HappierChoiceField, HappierField } from '@happier-dev/plugin-ui/present
 import { readAgentCloudOriginRepository, type AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 import type { ScmRemoteInfo } from '@happier-dev/protocol/scm/workingSnapshot';
 import {
+    buildCloudEnvironmentSelection,
     matchesCloudFieldPattern,
     readCloudEnvironmentFields,
     type TranslateCloudLabel,
@@ -50,6 +51,7 @@ type EnvironmentFieldsProps = Readonly<{
     environment: AgentUiCloudDeclarationV1['environment'];
     savedId: string;
     object?: Readonly<Record<string, string>>;
+    defaults?: Readonly<Record<string, string>>;
     onSelection: (selection: Record<string, string | Record<string, string>> | undefined) => void;
     translate: TranslateCloudLabel;
     /** The Agent's name, for the default environment's words. */
@@ -191,7 +193,7 @@ function SavedEnvironmentChoice({ environment, savedId, onSelection, translate, 
     );
 }
 
-function DeclaredEnvironmentFields({ environment, savedId, object, onSelection, translate }: EnvironmentFieldsProps) {
+function DeclaredEnvironmentFields({ environment, savedId, object, defaults, onSelection, translate }: EnvironmentFieldsProps) {
     const { theme } = useUnistyles();
     const fieldTheme = usePluginUiTheme(theme);
     const selection = environment.selection;
@@ -204,18 +206,10 @@ function DeclaredEnvironmentFields({ environment, savedId, object, onSelection, 
     const changeField = (key: string, value: string) => {
         const next = { ...values, [key]: value };
         setValues(next);
-        const normalized = Object.fromEntries(environment.fields.map(field => [field.key, next[field.key]?.trim() ?? '']));
-        if (!environment.fields.every(field => normalized[field.key]
-            && (!field.pattern || matchesCloudFieldPattern(normalized[field.key], field.pattern)))) {
-            onSelection(undefined);
-            return;
-        }
-        if (selection.kind === 'object') {
-            onSelection({ [selection.key]: normalized });
-            return;
-        }
-        const id = environment.fields.map(field => normalized[field.key]).join(selection.separator ?? '');
-        onSelection({ savedEnvironmentId: choice ? choice.id + ':' + id : id });
+        onSelection(buildCloudEnvironmentSelection(environment, next, {
+            choiceId: choice?.id,
+            allowIncompleteDraft: environment.fields.some(field => field.defaultFromProviderIdentity !== undefined),
+        }));
     };
     return (
         <View style={styles.section}>
@@ -240,7 +234,7 @@ function DeclaredEnvironmentFields({ environment, savedId, object, onSelection, 
                 return <HappierField key={field.key} label={label} theme={fieldTheme} required
                     issue={invalid ? t('newSession.cloudFieldInvalid', { field: label }) : undefined}>
                     <FieldTextInput testID={field.testId} accessibilityLabel={label} placeholder={field.placeholder}
-                        value={values[field.key] ?? ''} autoCapitalize="none" monospace
+                        value={values[field.key] ?? defaults?.[field.key] ?? ''} autoCapitalize="none" monospace
                         onChangeText={next => changeField(field.key, next)} />
                 </HappierField>;
             })}

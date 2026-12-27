@@ -31,6 +31,7 @@ import { getConnectedAccountCatalogValue } from '@/sync/store/settings/connected
 import { ConnectedAccountCatalogOperationError } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { AgentCore } from '@happier-dev/agents';
+import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { resolveAgentConnectedServicesDefaultBindings } from '@/sync/domains/connectedServices/resolveAgentConnectedServicesDefaultBindings';
@@ -80,6 +81,8 @@ export type NewSessionConnectedServicesResult = Readonly<{
   /** The account or pool the selected Agent's own models would run through; null for its own sign-in. */
   nativeSourceLabel: string | null;
   requesterSignInPurposes: readonly string[];
+  readProviderIdentity: (ref: QualifiedConnectedAccountRef) =>
+    ReturnType<typeof useNewSessionConnectedServiceOptions>['accountProfile']['connectedAccountsV4'][number]['providerIdentity'];
   connectedAccountDefaultsStatus: 'loading' | 'ready' | 'unavailable';
   connectedAccountDefaultsBlockLine: AgentSessionStartBlockLine | null;
   requireConnectedAccountDefaultsReady: () => void;
@@ -801,6 +804,10 @@ export function useNewSessionConnectedServices(params: Readonly<{
   const nativeSourceLabel = supportedConnectedServiceIds.length > 0
     ? nativeRoute.unavailable ? nativeRoute.label : presentNativeRouteSourceLabel(nativeRoute) : null;
 
-  return { routePresentation, nativeSourceLabel, requesterSignInPurposes, connectedAccountDefaultsStatus, connectedAccountDefaultsBlockLine, requireConnectedAccountDefaultsReady, presentConnectedAccountPoolFailure, connectedServicesBindingsPayload, hasExplicitBindings, authoredConnectedServices, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip,
+  const readProviderIdentity = React.useCallback((ref: QualifiedConnectedAccountRef) =>
+    accountProfile.connectedAccountsV4.find(account => sameQualifiedConnectedAccountRef(account.ref, ref))?.providerIdentity,
+  [accountProfile.connectedAccountsV4]);
+
+  return { routePresentation, nativeSourceLabel, requesterSignInPurposes, readProviderIdentity, connectedAccountDefaultsStatus, connectedAccountDefaultsBlockLine, requireConnectedAccountDefaultsReady, presentConnectedAccountPoolFailure, connectedServicesBindingsPayload, hasExplicitBindings, authoredConnectedServices, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip,
     selectedCredentialMachineAgent, connectedServicesRecoveryAction };
 }

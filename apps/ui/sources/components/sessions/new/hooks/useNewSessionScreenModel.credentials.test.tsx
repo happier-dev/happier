@@ -21,6 +21,7 @@ import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibi
 import { NewSessionEmbeddedHostProvider } from '../navigation/newSessionHost';
 import type { NewSessionPathSelectionContentProps } from '../components/NewSessionPathSelectionContent';
 import { SelectionList, type SelectionListOption, type SelectionListProps } from '@/components/ui/selectionList';
+import { createConnectedServiceOptionId } from '../components/buildNewSessionConnectedServicesSelectionListModel';
 import { createDeferred, createMachineFixture, createPlainMachineRowFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { AcpCatalogRecordV1Schema, ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -375,7 +376,8 @@ describe('New Session selected credential launch gate', () => {
         async function mountHomeCloudComposer(
             agent: (typeof CLOUD_AGENTS)[number], accountIds: readonly string[],
             choices: { picked?: string; savedDefault?: string; consentRequired?: boolean; encrypted?: boolean; requireEncryption?: boolean;
-                savedComputerDefault?: string; ownOnlineComputer?: Machine; environmentOpen?: boolean; agentUsedLast?: boolean } = {},
+                savedComputerDefault?: string; ownOnlineComputer?: Machine; environmentOpen?: boolean; agentUsedLast?: boolean;
+                organizations?: Readonly<Record<string, string>> } = {},
         ) {
             await prepareSessionDraftPersistenceStorage();
             mountedBridge = await loadSyncSingletonForTests();
@@ -386,7 +388,8 @@ describe('New Session selected credential launch gate', () => {
             const profile = AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: accountIds.map(id => ({
                 ref: { service: cloudService, accountId: id }, revisionSemantics: 'revisioned', credentialRevision: fixtureCredentialRevision,
                 status: 'connected', kind: 'token', authenticationModeId: null, configurationReady: true, configurationRevision: null,
-                displayName: id === 'studio-sign-in' ? 'Studio sign-in' : id, providerIdentity: {}, expiresAt: null,
+                displayName: id === 'studio-sign-in' ? 'Studio sign-in' : id,
+                providerIdentity: choices.organizations?.[id] ? { organizationId: choices.organizations[id] } : {}, expiresAt: null,
             })) });
             const secret = Buffer.alloc(32, 19);
             const machine = choices.ownOnlineComputer;
@@ -615,6 +618,94 @@ describe('New Session selected credential launch gate', () => {
                 expect(composer().canCreate).toBe(false);
                 expect(composer().connectionStatus?.text).not.toBe(t('newSession.noMachineSelected'));
             } finally { await picker?.unmount(); await hook.unmount(); }
+        });
+
+        it('shows why Send is disabled in the Devin Cloud composer', async () => {
+            const { hook, composer } = await mountHomeCloudComposer(CLOUD_AGENTS[1], ['work'], {
+                picked: 'work', environmentOpen: true,
+            });
+            try {
+                await vi.waitFor(() => expect(composer().statusBadges)
+                    .toContainEqual(expect.objectContaining({ label: t('settingsAccount.notEndToEndEncrypted') })));
+                const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
+                const panel = await renderScreen(<NewSessionSimplePanel {...composer()} />);
+                try {
+                    expect(composer().canCreate).toBe(false);
+                    const status = panel.findByTestId('agent-input-connection-status-text');
+                    expect(status?.props.children).toContain(t('newSession.devinCloud.environmentRequired'));
+                    expect(status?.props.numberOfLines).toBeUndefined();
+                } finally { await panel.unmount(); }
+            } finally { await hook.unmount(); }
+        });
+
+        it.each([false, true])('uses the selected Devin Cloud organization unless an explicit environment is saved (%s)', async saved => {
+            const { hook, composer, starts, serviceKey } = await mountHomeCloudComposer(CLOUD_AGENTS[1], ['work', 'personal', 'no-org'], {
+                savedDefault: 'work', environmentOpen: !saved,
+                organizations: { work: 'org-work', personal: 'org-personal' },
+            });
+            const renderWhere = () => {
+                const renderContent = composer().machinePopover?.renderContent;
+                if (typeof renderContent !== 'function') throw new Error('Expected the Cloud Where picker');
+                return <>{renderContent({ maxHeight: 560, requestClose: () => {} })}</>;
+            };
+            const pick = async (accountId: string) => {
+                const renderContent = composer().agentInputExtraActionChips
+                    ?.find(chip => chip.key === 'new-session-connected-services-auth')?.collapsedContentPopover?.renderContent;
+                if (typeof renderContent !== 'function') throw new Error('Expected the account picker');
+                const accounts = await renderScreen(<InjectedAuthProvider credentials={null}>
+                    {renderContent({ maxHeight: 560, requestClose: () => {} })}
+                </InjectedAuthProvider>);
+                try {
+                    const { sections }: SelectionListProps['rootStep'] = accounts.findByType(SelectionList).props.rootStep;
+                    const account = sections.flatMap(section => section.kind === 'static' ? section.options : [])
+                        .find(option => option.id === createConnectedServiceOptionId(serviceKey, accountId));
+                    if (!account?.onSelect) throw new Error('Expected a choice for ' + accountId);
+                    await act(async () => { account.onSelect?.(); });
+                } finally { await accounts.unmount(); }
+            };
+            const organizationId = 'new-session-devin-cloud-organization';
+            const repositoryId = 'new-session-devin-cloud-repository';
+            let where: Awaited<ReturnType<typeof renderScreen>> | undefined;
+            try {
+                await vi.waitFor(() => expect(composer().statusBadges)
+                    .toContainEqual(expect.objectContaining({ label: t('settingsAccount.notEndToEndEncrypted') })));
+                await act(async () => { composer().machinePopover?.onRequestOpen?.(); });
+                where = await renderScreen(renderWhere());
+                const fields = where;
+                const readOrganization = () => fields.findByTestId(organizationId)?.props.value;
+                expect(readOrganization()).toBe(saved ? 'org-1' : 'org-work');
+                if (!saved) await act(async () => fields.changeTextByTestId(repositoryId, 'owner/repo'));
+                await pick('personal');
+                await fields.update(renderWhere());
+                expect(readOrganization()).toBe(saved ? 'org-1' : 'org-personal');
+                await vi.waitFor(() => expect(composer().canCreate, composer().connectionStatus?.text).toBe(true));
+                await act(async () => { composer().handleCreateSession(); });
+                await vi.waitFor(() => expect(starts).toMatchObject([{
+                    configuration: { providerEnvironment: { selection: { savedEnvironmentId: (saved ? 'org-1' : 'org-personal') + '/owner/repo' } } },
+                }]));
+                if (saved) return;
+
+                await pick('no-org');
+                await fields.update(renderWhere());
+                expect(readOrganization()).toBe('');
+                expect(composer().canCreate).toBe(false);
+                expect(composer().connectionStatus?.text).toBe(t('newSession.devinCloud.environmentRequired'));
+
+                await act(async () => fields.changeTextByTestId(organizationId, 'org-manual'));
+                await fields.unmount();
+                where = undefined;
+                await pick('work');
+                where = await renderScreen(renderWhere());
+                expect(where.findByTestId(organizationId)?.props.value).toBe('org-manual');
+                expect(where.findByTestId(repositoryId)?.props.value).toBe('owner/repo');
+                await vi.waitFor(() => expect(composer().canCreate).toBe(true));
+                await act(async () => { composer().handleCreateSession(); });
+                await vi.waitFor(() => expect(starts).toHaveLength(2));
+                expect(starts[1]).toMatchObject({
+                    configuration: { providerEnvironment: { selection: { savedEnvironmentId: 'org-manual/owner/repo' } } },
+                    connectedServices: { bindingsByServiceId: { [serviceKey]: { profileId: 'work' } } },
+                });
+            } finally { await where?.unmount(); await hook.unmount(); }
         });
 
         it.each([

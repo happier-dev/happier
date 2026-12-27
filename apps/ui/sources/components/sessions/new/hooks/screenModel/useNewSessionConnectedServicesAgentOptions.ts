@@ -92,6 +92,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
     routePresentation: NewSessionConnectedServicesResult['routePresentation'];
     nativeSourceLabel: NewSessionConnectedServicesResult['nativeSourceLabel'];
     requesterSignInPurposes: NewSessionConnectedServicesResult['requesterSignInPurposes'];
+    readProviderIdentity: NewSessionConnectedServicesResult['readProviderIdentity'];
     connectedServicesBindingsPayload: NewSessionConnectedServicesResult['connectedServicesBindingsPayload'];
     connectedServicesModelProbeCacheIdentity: NewSessionConnectedServicesResult['connectedServicesModelProbeCacheIdentity'];
     connectedAccountDefaultsStatus: NewSessionConnectedServicesResult['connectedAccountDefaultsStatus'];
@@ -129,7 +130,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
     );
     const { connectedAccountDefaultsStatus, connectedAccountDefaultsBlockLine, requireConnectedAccountDefaultsReady,
         connectedServicesBindingsPayload, hasExplicitBindings, authoredConnectedServices, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip, presentConnectedAccountPoolFailure,
-        selectedCredentialMachineAgent, connectedServicesRecoveryAction, routePresentation, nativeSourceLabel, requesterSignInPurposes } = useNewSessionConnectedServices({
+        selectedCredentialMachineAgent, connectedServicesRecoveryAction, routePresentation, nativeSourceLabel, requesterSignInPurposes, readProviderIdentity } = useNewSessionConnectedServices({
         modelSelection: params.modelSelection,
         emitWhenAllNative: params.emitWhenAllNative,
         providerSources: params.providerSources,
@@ -183,6 +184,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
         routePresentation,
         nativeSourceLabel,
         requesterSignInPurposes,
+        readProviderIdentity,
         setAgentOptionStateForCurrentAgent,
         connectedServicesAuthChip,
         connectedServicesBindingsPayload,

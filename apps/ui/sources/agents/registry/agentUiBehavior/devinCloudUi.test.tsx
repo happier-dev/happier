@@ -8,7 +8,7 @@ import { AgentCloudEnvironmentFields } from '@/components/sessions/new/placement
 import { readAgentCloudHeader } from '../agentCloudDeclarationPresentation';
 import { resolveAgentUiBehavior } from '../registryUiBehavior';
 
-it('keeps Cloud placement incomplete until both Devin fields are valid and links the retained Session', async () => {
+it('retains the typed organization while the repository is incomplete and links the retained Session', async () => {
     const change = vi.fn();
     const cloud = resolveAgentUiBehavior('devin').cloud;
     if (!cloud) throw new Error('Devin Cloud declaration is missing');
@@ -16,7 +16,7 @@ it('keeps Cloud placement incomplete until both Devin fields are valid and links
     const screen = await renderScreen(<AgentCloudEnvironmentFields environment={cloud.environment} savedId="" onSelection={change} translate={translate} />);
     try {
         await act(async () => screen.changeTextByTestId('new-session-devin-cloud-organization', 'org-a'));
-        expect(change).toHaveBeenLastCalledWith(undefined);
+        expect(change).toHaveBeenLastCalledWith({ savedEnvironmentId: 'org-a/' });
         await act(async () => screen.changeTextByTestId('new-session-devin-cloud-repository', 'owner/repo'));
         expect(change).toHaveBeenLastCalledWith({ savedEnvironmentId: 'org-a/owner/repo' });
 
