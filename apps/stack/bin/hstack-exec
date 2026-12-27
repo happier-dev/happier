@@ -404,23 +404,26 @@ lock() {
 
 free_disk_mb() { df -Pk "$1" | awk 'NR == 2 { print int($4 / 1000) }'; }
 
-# The free disk without what the runs of the last ten minutes will still write: 4 GB each, 1.5 for small ones. Without this,
-# many runs that start at the same time all see the same free disk and fill it together.
-disk_left_mb() {
-  left=$(free_disk_mb "$HOME")
-  # Most small runs write 0.3 GB, all of it while they start; a few and the large ones build for minutes.
+# What the runs that just started will still take, given what a small and a large one takes. Without this, many runs that
+# start at the same time all see the same free disk and memory and fill it together. Most small runs are done with
+# starting after three minutes; the large ones build for up to ten.
+still_takes() { # small large
+  local start sum=0
   for start in $(find "$HOME/.happier-stack/run/places" \( -name 'small-*.start' -mmin -3 -o -name 'large-*.start' -mmin -10 \) 2>/dev/null); do
-    (lock -n 5) 5>"${start%.start}" || case "$start" in */small-*) left=$((left - 1500)) ;; *) left=$((left - 4000)) ;; esac
+    (lock -n 5) 5>"${start%.start}" || case "$start" in */small-*) sum=$((sum + $1)) ;; *) sum=$((sum + $2)) ;; esac
   done
-  echo "$left"
+  echo "$sum"
 }
+
+# Most small runs write 0.3 GB, a few and the large ones more.
+disk_left_mb() { echo $(($(free_disk_mb "$HOME") - $(still_takes 1500 4000))); }
 
 memory_gb() { awk -v name="$1:" '$1 == name { print int($2 / 1048576) }' /proc/meminfo 2>/dev/null; }
 
 # Sets memory to the GB a run can get now, and what to the words for it. All runs share a slice. Where that has a limit
 # of its own, it can be full while the host has memory left, and the system then kills a process of any run in it.
 free_memory() {
-  local slice left
+  local slice left starting
   slice=/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/happier.slice/happier-jobs.slice
   memory=$(memory_gb MemAvailable) what='of memory free'
   # The limit less what is used, but files and lists that the system gives up when memory gets short count as free.
@@ -428,6 +431,9 @@ free_memory() {
     $1 == "inactive_file" || $1 == "slab_reclaimable" { left += $2 }
     END { if (seen > 1) print int(left / 1073741824) }' "$slice/memory.max" "$slice/memory.current" "$slice/memory.stat" 2>/dev/null)
   if [ -n "$left" ] && [ "$left" -lt "${memory:-0}" ]; then memory=$left what='left for jobs'; fi
+  # On 27 December 2026 small runs reached 3 to 5 GB and large ones 10 to 11 GB while they started. On average they have half.
+  starting=$(still_takes 2 6)
+  if [ "$starting" -gt 0 ]; then memory=$((${memory:-0} - starting)) what="$what, less what runs that just started will use"; fi
 }
 
 # How many runs a worker takes: one large one per 32 GB, which may use 16 GB (20 with --large), and one small one per
@@ -691,7 +697,7 @@ run_there() {
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1
   answers=$id/direct-tests/answers; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -f say discard end_programs after_me end_run link_modules lock kept_files free_disk_mb disk_left_mb memory_gb free_memory default_places needed_memory needed_disk free_here gives_way lacks probe_worker name_tests run_scoped build_native serve)
+  functions=$(declare -f say discard end_programs after_me end_run link_modules lock kept_files free_disk_mb still_takes disk_left_mb memory_gb free_memory default_places needed_memory needed_disk free_here gives_way lacks probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came, the types of one package before all other small runs. Each holds a lock on its mark, so one that was killed counts no more.
   turn=
   if [ -z "$target" ]; then

@@ -1047,6 +1047,33 @@ test('a worker keeps disk free for the runs that have just started there', { ski
   assert.doesNotMatch(run('--worker', '--', 'echo', 'a.test.mjs').stderr, /waiting/);
 });
 
+test('a worker keeps memory free for the runs that have just started there', { skip, timeout: 60_000 }, async t => {
+  const { base, start, run, worker } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3, smallPlaces: 3 }] }));
+  const free = gb => writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
+case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
+`, { mode: 0o755 });
+  free(25);
+  const first = start('--worker', '--', 'sh', '-c', 'echo runs; sleep 6; echo ended');
+  let said = '';
+  first.stdout.on('data', data => { said += data; });
+  t.after(() => first.kill());
+  while (!said.includes('runs')) await sleep(50, null, { signal: t.signal });
+  const second = run('--worker', '--', 'echo', 'second');
+  assert.match(second.stderr, /w: 19 GB of memory free, less what runs that just started will use, needs 20/);
+  assert.equal(second.stdout, 'second\n', 'the first run has ended, so nothing is kept for it');
+  // Small runs grow to less, and after three minutes they use what they will use.
+  const small = start('--worker', '--', 'sh', '-c', 'echo small; sleep 30', 'a.test.mjs');
+  small.stdout.on('data', data => { said += data; });
+  t.after(() => small.kill());
+  while (!said.includes('small')) await sleep(50, null, { signal: t.signal });
+  free(16);
+  assert.doesNotMatch(run('--worker', '--', 'echo', 'b.test.mjs').stderr, /waiting/);
+  free(21);
+  execFileSync('touch', ['-d', '4 minutes ago', join(worker, '.happier-stack/run/places/small-1.start')]);
+  assert.doesNotMatch(run('--worker', '--', 'echo', 'third').stderr, /waiting/);
+});
+
 test('a run that waits says of each worker why it cannot take it', { skip, timeout: 60_000 }, async t => {
   const { base, repo, launcher: command, worker, env } = checkout(t);
   for (const [name, bytes] of [['disk', 19_400_000], ['taken', 500_000_000]]) {
