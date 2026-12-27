@@ -2425,6 +2425,22 @@ describe('voice tool handlers', () => {
     expect(routerNavigate).toHaveBeenCalledWith(`/session/s_matrix?serverId=${homeA}`, expect.any(Object));
   });
 
+  it('uses the same approval refusal for an exact or named Session on another Home from the bound call', async () => {
+    retainVoiceSessionReferenceCorpus({
+      addresses: [{ serverId: homeB, sessionId: 's_other' }],
+      complete: true,
+    });
+    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1',
+      currentSessionAddress: { serverId: homeA, sessionId: 's1' },
+    });
+
+    const exact = JSON.parse(await tools.openSession({ sessionId: 's_other', serverId: homeB }));
+    expect(exact).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
+    expect(JSON.parse(await tools.openSession({ sessionTitle: 'Other summary' }))).toEqual(exact);
+    expect(getActiveServerSnapshot().serverId).toBe(homeA);
+    expect(routerNavigate).not.toHaveBeenCalled();
+  });
+
   it('finds a Session by its name beside the hidden Session that keeps Voice’s own history, not beside one that can’t be read', async () => {
     const openMatrixBeside = async (sessionId: string) => {
       retainVoiceSessionReferenceCorpus({ addresses: ['s_matrix', sessionId].map(id => ({ serverId: homeA, sessionId: id })), complete: true });
@@ -2436,7 +2452,12 @@ describe('voice tool handlers', () => {
     state.sessionListRowsByServerId[homeA].s_unreadable = createSessionListRenderableSessionFixture({
       id: 's_unreadable', metadataLayoutVersion: 1, metadataUnavailable: true, metadata: null,
     });
-    expect(await openMatrixBeside('s_unreadable')).toMatchObject({ ok: false, errorCode: 'session_lookup_incomplete' });
+    const unreadable = await openMatrixBeside('s_unreadable');
+    const { redactVoiceToolResultForProvider } = await import('@/voice/context/redactVoiceToolResult');
+    expect(redactVoiceToolResultForProvider('openSession', unreadable, {
+      shareSessionSummary: false, shareFilePaths: false, sharePermissionRequests: false,
+    }))
+      .toMatchObject({ ok: false, errorCode: 'session_lookup_incomplete', details: { nextStep: expect.any(String) } });
     expect(routerNavigate).not.toHaveBeenCalled();
   });
 

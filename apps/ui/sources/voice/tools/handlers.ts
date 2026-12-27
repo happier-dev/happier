@@ -4,7 +4,7 @@ import { CurrentUiContextCommandInvokeInputSchema, CurrentUiContextReadInputSche
 import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { parseSessionAwarenessListResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
-import { ACTION_ID_FAMILIES_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, isScmActionIdV1, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, isScmActionIdV1, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
 import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/inputs/inputTypes';
 import type { ExecutionRunOptionDetailV1 } from '@happier-dev/protocol/inputs/executionRunOptionDetailsV1';
 import { MemorySearchResultV1Schema } from '@happier-dev/protocol/memory/memorySearch';
@@ -610,22 +610,30 @@ export function createVoiceToolHandlers(
         return jsonError('server_target_mismatch', 'server_target_mismatch');
       }
     }
-    if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && input?.sessionTitle !== undefined) {
-      const parsed = getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1).surfaceBindings?.voice?.inputSchema?.safeParse(input);
-      if (parsed?.success === false) {
+    if ((actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === SESSION_OPEN_ACTION_ID_V1) && input?.sessionTitle !== undefined) {
+      const spec = getActionSpec(actionId);
+      const parsed = (spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema).safeParse(input);
+      if (!parsed.success) {
         return serializeVoiceActionExecuteResult(actionId, actionInputValidationFailure(parsed.error), { canonicalResult });
       }
       const sessionTitle = normalizeId(input.sessionTitle);
       const resolution = await resolveVoiceActionSessionReferenceFromAdmittedCorpus({
-        sessionTitle, sessionId: normalizeId(input.sessionId),
-        serverId: boundAddress?.serverId ?? ctx?.serverId, signal: ctx?.signal,
+        sessionTitle,
+        sessionId: typeof input.sessionId === 'string' ? input.sessionId : undefined,
+        serverId: boundAddress?.serverId ?? ctx?.serverId ?? normalizeId(asPlainObject(parsed.data)?.serverId),
+        signal: ctx?.signal,
       });
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled');
       if (resolution.kind !== 'unique') {
-        return serializeVoiceActionExecuteResult(actionId, projectSessionReferenceFailure(resolution), { canonicalResult });
+        const failure = projectSessionReferenceFailure(resolution);
+        return serializeVoiceActionExecuteResult(actionId,
+          actionId === SESSION_OPEN_ACTION_ID_V1 && resolution.kind === 'incomplete'
+            ? { ...failure, details: { nextStep: 'I cannot read every session right now, so I cannot verify this session is unique.' } }
+            : failure,
+          { canonicalResult });
       }
-      const { sessionTitle: _title, ...message } = input;
-      input = { ...message, sessionId: resolution.address.sessionId };
+      const { sessionTitle: _title, ...operands } = input;
+      input = { ...operands, sessionId: resolution.address.sessionId };
       parameters = input;
       ctx = { ...ctx, serverId: resolution.address.serverId };
     }

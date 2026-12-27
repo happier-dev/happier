@@ -54,21 +54,13 @@ beforeEach(async () => {
     });
     const setup = createSessionFixture({ id: 's_setup', serverId: a,
         metadata: { ...fixtureMetadata, summary: { text: 'Session Setup', updatedAt: 1 } } });
-    const matrix = createSessionFixture({ id: 's_matrix', serverId: a,
-        metadata: { ...fixtureMetadata, name: 'leeroy' } });
     storage.setState({
-        sessions: { s_setup: setup, s_matrix: matrix },
+        sessions: { s_setup: setup },
         sessionListRowsByServerId: {
-            [a]: {
-                s_visible: buildSessionListRenderableFromSession(createSessionFixture({ id: 's_visible', serverId: a, updatedAt: 321,
-                    metadata: { ...fixtureMetadata, summaryText: 'Visible only in current list' } })),
-                s_matrix: buildSessionListRenderableFromSession(createSessionFixture({ id: 's_matrix', serverId: a, updatedAt: 322,
-                    metadata: { ...fixtureMetadata, summaryText: 'Session QA Voice Matrix' } })),
-            },
             [b]: { s_other: buildSessionListRenderableFromSession(createSessionFixture({ id: 's_other', serverId: b,
                 metadata: { ...fixtureMetadata, summary: { text: 'Other summary', updatedAt: 1 } } })) },
         },
-        ordinarySessionListMembershipByServerId: { [a]: ['s_visible', 's_matrix'], [b]: ['s_other'] },
+        ordinarySessionListMembershipByServerId: { [b]: ['s_other'] },
         sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: { [b]: { serverName: 'Server B' } },
     });
     routerNavigate.mockClear();
@@ -135,42 +127,6 @@ describe('openSessionForVoiceTool', () => {
         } finally {
             credentials.mockRestore();
         }
-    });
-    it('opens a session by human title and ignores trailing sentence punctuation', async () => {
-        const result = await openSessionForVoiceTool({ sessionTitle: 'Session Setup.',
-            corpus: { activeServerId: a, knownServerIds: [a], coverage: 'complete' },
-        });
-        expect(getActiveServerSnapshot().serverId).toBe(a);
-        expect(routerNavigate).toHaveBeenCalledWith(`/session/s_setup?serverId=${a}`, expect.any(Object));
-        expect(useVoiceTargetStore.getState().primaryActionSessionAddress).toEqual({ serverId: a, sessionId: 's_setup' });
-        expect(result).toMatchObject({ ok: true, sessionId: 's_setup', session: { id: 's_setup', title: 'Session Setup' } });
-    });
-    it('opens a session by title when the lookup title lives on metadata.summaryText', async () => {
-        const result = await openSessionForVoiceTool({ sessionTitle: 'Session QA Voice Matrix',
-            corpus: { activeServerId: a, knownServerIds: [a], coverage: 'complete' },
-        });
-        expect(routerNavigate).toHaveBeenCalledWith(`/session/s_matrix?serverId=${a}`, expect.any(Object));
-        expect(useVoiceTargetStore.getState().primaryActionSessionAddress).toEqual({ serverId: a, sessionId: 's_matrix' });
-        expect(result).toMatchObject({ ok: true, sessionId: 's_matrix', session: { id: 's_matrix', title: 'Session QA Voice Matrix' } });
-    });
-    it('prefers the current visible session title over a stale raw session title for the same session id', async () => {
-        storage.setState(current => ({ sessions: { ...current.sessions, s_matrix: createSessionFixture({ id: 's_matrix', serverId: a,
-            metadata: { ...fixtureMetadata, summaryText: 'Session QA Voice Matrix!' } }),
-        } }));
-        const result = await openSessionForVoiceTool({ sessionTitle: 'Session QA Voice Matrix',
-            corpus: { activeServerId: a, knownServerIds: [a], coverage: 'complete' },
-        });
-        expect(routerNavigate).toHaveBeenCalledWith(`/session/s_matrix?serverId=${a}`, expect.any(Object));
-        expect(useVoiceTargetStore.getState().primaryActionSessionAddress).toEqual({ serverId: a, sessionId: 's_matrix' });
-        expect(result).toMatchObject({ ok: true, sessionId: 's_matrix', session: { id: 's_matrix', title: 'Session QA Voice Matrix' } });
-    });
-    it('opens a session by title when the session only exists in the active session lookup index', async () => {
-        const result = await openSessionForVoiceTool({ sessionTitle: 'Visible only in current list',
-            corpus: { activeServerId: a, knownServerIds: [a], coverage: 'complete' },
-        });
-        expect(routerNavigate).toHaveBeenCalledWith(`/session/s_visible?serverId=${a}`, expect.any(Object));
-        expect(useVoiceTargetStore.getState().primaryActionSessionAddress).toEqual({ serverId: a, sessionId: 's_visible' });
-        expect(result).toMatchObject({ ok: true, sessionId: 's_visible', session: { id: 's_visible', title: 'Visible only in current list' } });
     });
     it('publishes the canonical primary and last-focused target while opening the exact session', async () => {
         await openSessionForVoiceTool({ sessionId: 's_setup', serverId: a });

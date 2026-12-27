@@ -7,6 +7,7 @@ import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { projectClaudeJsonlLineToDirectMessages } from '../../../../../packages/plugins/claude/src/agent/transcripts/projection';
 import { SessionMessagesPageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema, SessionConsumptionReplaceAckV1Schema } from '@happier-dev/protocol/sessions';
+import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -809,6 +810,18 @@ async function createLocalVoiceAccountHarness() {
                     const input = request.url;
                     const init = { method: request.method, headers: request.headers, signal: request.signal,
                         ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) };
+                    if (path === '/v1/sessions' && request.method === 'POST') {
+                        const { z } = await import('zod/mini');
+                        const { tag, preparedFinalSessionId } = z.object({ tag: z.string(), preparedFinalSessionId: z.optional(z.string()) }).parse(request.body);
+                        const sessionId = preparedFinalSessionId ?? tag;
+                        const response = metadataHttp.createSessionFromPost(sessionId, init);
+                        const created = z.object({ created: z.boolean(), session: SessionCurrentProjectionRecordV1Schema })
+                            .parse(await response.json());
+                        // The daemon has marked this working Session active before the call starts.
+                        const session = { ...created.session, active: true, activeAt: Date.now() };
+                        metadataHttp.replaceSession(sessionId, session);
+                        return Response.json({ ...created, session });
+                    }
                     if (path.startsWith('/v1/actions/')) {
                         const response = await runStart.handle(input, init) ?? await runEnsure.handle(input, init)
                             ?? await runGet.handle(input, init) ?? await runList.handle(input, init)
