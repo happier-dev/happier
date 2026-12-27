@@ -54,6 +54,16 @@ export function findNativeExecutionRunOfferedModel(models: readonly AgentProbeMo
   return { ...facts, id: modelId };
 }
 
+function readNativeCatalogModel(
+  catalog: Readonly<{ availableModels: readonly AgentProbeModel[]; refreshError?: boolean }>,
+  modelId: string,
+): AgentProbeModel | undefined {
+  const model = findNativeExecutionRunOfferedModel(catalog.availableModels, modelId);
+  // A failed refresh does not erase a published model fact.
+  if (catalog.refreshError && !model) throw modelCatalogUnavailable(modelId, 'catalog_refresh_failed');
+  return model;
+}
+
 /** One probe owner serves both daemon-retained and ordinary native admission. */
 export async function readNativeExecutionRunOfferedModel(params: Parameters<NonNullable<ExecutionRunManagerStartParams['readNativeOfferedModel']>>[0]
   & Pick<ExecutionRunManagerStartParams, 'accountSettings' | 'promptCredentials'> & Readonly<{
@@ -72,7 +82,7 @@ export async function readNativeExecutionRunOfferedModel(params: Parameters<NonN
     const projection = await params.readProviderModels({ machineId: params.machineId, agentTargetKey,
       connectedServices: params.connectedServices, mode: 'native_inventory' });
     const catalog = projectObservedNativeModelCatalog(projection, agentTargetKey);
-    if (catalog) return findNativeExecutionRunOfferedModel(catalog.availableModels, params.modelId);
+    if (catalog) return readNativeCatalogModel(catalog, params.modelId);
   }
   const agentId = resolveExecutionRunRuntimeBackendId(params.backendTarget);
   // Structured-output runs are rare; the probe owner loads on the first one.
@@ -102,13 +112,7 @@ export async function readNativeExecutionRunOfferedModel(params: Parameters<NonN
     }
     return undefined;
   }
-  const model = findNativeExecutionRunOfferedModel(catalog.data.availableModels, params.modelId);
-  // A failed refresh does not erase a published model fact. Structured-output
-  // support is a separate model fact.
-  if (catalog.data.refreshError && !model) {
-    throw modelCatalogUnavailable(params.modelId, 'catalog_refresh_failed');
-  }
-  return model;
+  return readNativeCatalogModel(catalog.data, params.modelId);
 }
 
 /** Admission consumes the same actual offered-model truth published by the probe. */

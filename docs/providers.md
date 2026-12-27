@@ -4666,6 +4666,11 @@ development Protocol and daemon readers. On earlier development daemons, the
 signed Model List falls back to native preflight if the projection is
 unavailable. Saved model selections keep their existing format.
 
+When a selected Connected Account catalog refresh fails, `agents.models.list`
+retains the last observed native models and reports `probeObservation.refreshError`.
+Structured Run admission can use those observed models. An unlisted model returns
+`model_catalog_unavailable` until the catalog can be read again.
+
 In 0.3 development, the open app model picker can ask the Machine for saved
 Provider connections and the selected Agent's managed sources in one
 projection. Each section retains its typed result. Rows from an available
