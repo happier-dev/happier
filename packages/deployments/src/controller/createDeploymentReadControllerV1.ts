@@ -90,7 +90,7 @@ const attemptsOnly = { attemptsOnly: true } as const;
 function historyKey(environmentId: string, query: Omit<DeploymentHistoryQueryV1, 'cursor'>, cursor?: string): string {
     return JSON.stringify(['history', environmentId, query.state ?? null, query.actorAccountId ?? null,
         query.operation ?? null, query.requestedAtFromMs ?? null, query.requestedAtToMs ?? null,
-        query.attemptsOnly ?? null, query.limit ?? null, cursor ?? null]);
+        query.attemptsOnly ?? null, query.headersOnly ?? null, query.limit ?? null, cursor ?? null]);
 }
 
 /** One authenticated Home/Account, optionally narrowed to a Source; no persistence or timer owner. */
@@ -634,7 +634,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
     }
     function historyPages(environmentId: string, query: DeploymentHistoryQueryV1, demand: DeploymentReadDemandV1) {
         const { cursor: initialCursor, ...filters } = query;
-        const unfilteredAttempts = filters.attemptsOnly === true && filters.state === undefined
+        const unfilteredAttempts = filters.attemptsOnly === true && !filters.headersOnly && filters.state === undefined
             && filters.actorAccountId === undefined && filters.operation === undefined
             && filters.requestedAtFromMs === undefined && filters.requestedAtToMs === undefined;
         const key = (cursor: string | undefined) => historyKey(environmentId, filters, cursor);

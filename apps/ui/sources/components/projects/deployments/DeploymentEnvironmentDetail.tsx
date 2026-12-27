@@ -180,7 +180,7 @@ import { managedDataTargets } from './managedData';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import type { DeploymentRestoreChoice, DeploymentRestoreSheetInput } from './DeploymentRestoreSheet';
 import { deploymentDataTargetOperands, isDeploymentBackupInSavedPlaceV1, isDeploymentEnvironmentSettingsSectionV1 } from '@happier-dev/deployments';
-import { deploymentBackupCaptureChoices, deploymentCopyLatestBackupServices, deploymentLastBackupChoice, type DeploymentCopyBackupRequest, type DeploymentRestoreOpen, deploymentRestoreDatabaseUploadDestination, deploymentRestoreOperands, retainedBackupFromSummary } from './deploymentRestore';
+import { loadDeploymentRestoreChoices, deploymentCopyLatestBackupServices, deploymentLastBackupChoice, type DeploymentCopyBackupRequest, type DeploymentRestoreOpen, deploymentRestoreDatabaseUploadDestination, deploymentRestoreOperands, retainedBackupFromSummary } from './deploymentRestore';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import { useDeploymentEnvironmentDeletion } from './useDeploymentEnvironmentDeletion';
 import {
@@ -1257,8 +1257,9 @@ export const DeploymentEnvironmentDetail = React.memo(
     const retainedChoice: DeploymentRestoreChoice | null = retainedBackup && restoreOperands ? { snapshotId: retainedBackup.restoreBackupId,
       takenAtMs: retainedBackup.takenAtMs, kind: 'beforeMigration', restore: { backup: retainedBackup, operands: restoreOperands } } : null;
     const loadRestoreChoices = previewActions && restoreTarget && activeId && backupConfigRevision !== null
-      ? async (): Promise<readonly DeploymentRestoreChoice[]> => deploymentBackupCaptureChoices({
+      ? async (signal: AbortSignal): Promise<readonly DeploymentRestoreChoice[]> => loadDeploymentRestoreChoices({
         inventory: await previewActions.backupInventory({ ...restoreTarget, deploymentId: activeId, configRevision: backupConfigRevision }),
+        detail, controller: props.controller, demand: props.demand, signal,
         target: restoreTarget, deploymentId: activeId, sourceIds: 'all', service: retainedBackup?.service ?? '',
         database: retainedBackup?.database ?? '', backupSources, retainedChoice,
       }) : null;

@@ -91,7 +91,10 @@ export type DeploymentCollectionQueryV1 = Readonly<Omit<DeploymentEnvironmentLis
     previewPullRequestIds?: readonly string[];
 }>;
 export type DeploymentHistoryQueryV1 = Readonly<Pick<DeploymentReceiptListInputV1,
-    'cursor' | 'limit' | 'state' | 'actorAccountId' | 'operation' | 'attemptsOnly' | 'requestedAtFromMs' | 'requestedAtToMs'>>;
+    'cursor' | 'limit' | 'state' | 'actorAccountId' | 'operation' | 'attemptsOnly' | 'requestedAtFromMs' | 'requestedAtToMs'> & {
+    /** Lookup by receipt metadata without opening the history page's private revision or failure details. */
+    headersOnly?: true;
+}>;
 export type DeploymentDomainReadItemV1 = Readonly<{
     domain: DeploymentDomainHeaderV1; title: string; content: DeploymentDomainContentV1;
     health?: DeploymentDomainHealthFactsV1;

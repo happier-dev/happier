@@ -1864,7 +1864,17 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                     await prepared.stageOutput?.beginStep({ stepId: restoreStepId });
                                     return executeOwnServerNativeRestore(createInput, { receipt: captureReceipt,
                                         operationId: receipt.deployment.actionOperationId, restoreBackupId, destination,
-                                        safetyBackup: selectRestoreSafetyBackupForHost(backup.configuration, destination) });
+                                        safetyBackup: {
+                                            ...selectRestoreSafetyBackupForHost(backup.configuration, destination),
+                                            preMigrationBackup: {
+                                                sourceFormat: 'postgresCustom',
+                                                target: backup.target,
+                                                async writeCapture(preMigrationBackup) {
+                                                    const ownServer = receipt.content.ownServer ?? refuse('backup_required');
+                                                    await publishContent({ ...receipt.content, ownServer: { ...ownServer, preMigrationBackup } });
+                                                },
+                                            },
+                                        } });
                                 });
                                 const integrityWarning = restored.verified ? undefined
                                     : 'Data restored; integrity check unavailable because amcheck is not installed. Ask a database administrator to install amcheck and run pg_amcheck.';

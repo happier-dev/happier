@@ -559,7 +559,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             ...(page.totalCount === undefined ? {} : { totalCount: page.totalCount }) } };
     }
     const readReceiptHeaders = async (environmentId: string,
-        query: Parameters<DeploymentReadTransportV1['listHistory']>[2] & Readonly<{ limit?: number }>,
+        query: Omit<Parameters<DeploymentReadTransportV1['listHistory']>[2], 'headersOnly'>,
         options: DeploymentReadOptionsV1) => {
         try {
             const page = decodeDeploymentReceiptHistoryPageV1(await execute(DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1,
@@ -1366,10 +1366,11 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 ...(detail.runtimeReinstall === undefined ? {} : { runtimeReinstall: detail.runtimeReinstall }),
                 ...(detail.controller ? { controller: detail.controller } : {}) } };
         }),
-        listHistory: (scope, environmentId, query, options) => scoped(scope, options, async account => {
+        listHistory: (scope, environmentId, { headersOnly, ...query }, options) => scoped(scope, options, async account => {
             const result = await readReceiptHeaders(environmentId, query, options);
             if (!result.ok) return result;
             const page = result.value;
+            if (headersOnly) return { ok: true, value: { ok: true, items: page.items, nextCursor: page.nextCursor } };
             // Visible attempts need their revision and recorded failure, which legacy headers do not carry.
             // Open this one page in a batch through the mode-aware Account owner, never one request per row.
             const contents = await readArtifactsByRow(page.items.map(row => row.contentArtifactId),

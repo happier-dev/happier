@@ -96,6 +96,11 @@ describe('deployment scoped read transport', () => {
         const artifactRequests = () => requestsTo(`/v1/artifacts/${artifactId}`) + requestsTo('/v1/artifacts/read');
         try {
             const before = artifactRequests();
+            homes.answer(serverId, `/v1/deployments/environments/${deployment.environmentId}/deployments`,
+                { body: { ok: true, items: [deployment], nextCursor: null } });
+            expect(await transport.listHistory(scope, deployment.environmentId, { attemptsOnly: true, headersOnly: true }, options))
+                .toMatchObject({ ok: true, value: { items: [{ id: deployment.id, startedAtMs: deployment.startedAtMs, state: 'running' }], nextCursor: null } });
+            expect(artifactRequests() - before).toBe(0);
             expect(await read()).toMatchObject({ ok: true, value: { content: fixture.content, deployment: { revision: 1 } } });
             for (const revision of [2, 3, 4]) {
                 deployment = { ...deployment, revision };

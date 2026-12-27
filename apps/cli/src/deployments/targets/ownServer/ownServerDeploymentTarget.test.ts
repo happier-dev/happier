@@ -4201,6 +4201,11 @@ describe('own-server target at the Action host boundary', () => {
                     if (mode === 'recorded' || mode === 'unverified') expect(receipt.content.steps).toContainEqual({
                         id: 'own-server-database-restore', label: 'Restore recorded database backup', state: 'succeeded' });
                     if (mode === 'recorded') {
+                        const safety = receipt.content.ownServer?.preMigrationBackup;
+                        expect(safety).toMatchObject({ sourceFormat: 'postgresCustom',
+                            target: { adapter: 'postgres-v1', service: 'app', database },
+                            configuration: expect.objectContaining({ configRevision: capture.configuration.configRevision }) });
+                        expect(safety?.source.snapshot.snapshotId).not.toBe(capture.source.snapshot.snapshotId);
                         expect(failedRollback?.content.steps).toContainEqual(expect.objectContaining({
                             id: 'own-server-database-restore', state: 'failed',
                         }));

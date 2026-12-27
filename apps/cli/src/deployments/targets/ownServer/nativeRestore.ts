@@ -609,7 +609,7 @@ export function withOwnServerNativeBackup<T>(input: OwnServerNativeRestoreInput,
 
 export type OwnServerNativeRestorePrepareCapture = Omit<DeploymentRestorePrepareInputV1,
     'access' | 'signal' | 'execute' | 'safetyBackup'> & Readonly<{
-        safetyBackup?: Omit<DeploymentBackupRunInputV1, 'access' | 'signal' | 'execute' | 'preMigrationBackup'>;
+        safetyBackup?: Omit<DeploymentBackupRunInputV1, 'access' | 'signal' | 'execute'>;
     }>;
 export type OwnServerNativeUploadRestorePrepareCapture = Omit<OwnServerNativeRestorePrepareCapture, 'source' | 'sourceFormat'>
     & Readonly<{ source: Extract<DeploymentRestorePrepareInputV1['source'], { kind: 'upload' }> }>;

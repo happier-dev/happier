@@ -77,7 +77,7 @@ import { showManagedDatabaseWriteRebind } from './DeploymentWorkbenchReview';
 import { useDeploymentChangePress, useDeploymentPress } from './deploymentActionOutcome';
 import { createDeploymentActions } from './deploymentActions';
 import {
-  deploymentBackupCaptureChoices,
+  loadDeploymentRestoreChoices,
   deploymentRestoreDatabaseUploadDestination,
   deploymentRestoreOperands,
   retainedBackupFromSummary,
@@ -505,7 +505,8 @@ export function DeploymentDatabasePage(
       const inventory = canReuseRetained && retainedInventory
         ? (canReuseRetained = false, retainedInventory)
         : await readInventory(signal);
-      return deploymentBackupCaptureChoices({ inventory, target, deploymentId: activeId,
+      return loadDeploymentRestoreChoices({ inventory, target, deploymentId: activeId,
+        detail, controller: props.controller, demand: props.demand, signal,
         sourceIds: ownSources.map(source => source.sourceId), backupSources: ownSources,
         service: backupServiceId, database: retainedBackup?.database ?? '',
         ...(selectedManagedLink ? { managed: true } : {}), retainedChoice });
