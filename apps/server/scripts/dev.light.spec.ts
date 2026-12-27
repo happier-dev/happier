@@ -12,15 +12,25 @@ function getServerDir(): string {
     return resolve(__dirname, '..');
 }
 
-async function writeFakeYarn(params: Readonly<{ dir: string; logPath: string }>): Promise<void> {
-    const yarnPath = join(params.dir, 'pnpm');
+async function writeFakePnpm(params: Readonly<{ dir: string; logPath: string }>): Promise<void> {
+    const pnpmPath = join(params.dir, 'pnpm');
     const content = `#!/bin/sh
 set -e
-echo "PNPM $@" >> "${params.logPath}"
+case "$3" in
+    migrate:deploy)
+        exec "${process.execPath}" --import tsx ./scripts/migrate.deploy.ts
+        ;;
+    start:light)
+        echo "START $HAPPIER_DB_PROVIDER $3" >> "${params.logPath}"
+        ;;
+    *)
+        echo "MIGRATE $3" >> "${params.logPath}"
+        ;;
+esac
 exit 0
 `;
-    await writeFile(yarnPath, content, { mode: 0o755 });
-    await chmod(yarnPath, 0o755);
+    await writeFile(pnpmPath, content, { mode: 0o755 });
+    await chmod(pnpmPath, 0o755);
 }
 
 async function readLogLines(path: string): Promise<string[]> {
@@ -36,30 +46,22 @@ function runDevLightScript(params: Readonly<{
     tmpDir: string;
     lightDataDir: string;
     migrateMode?: 'always' | 'auto' | 'skip';
-    dbProvider?: 'postgres' | 'mysql' | 'pglite' | 'sqlite';
+    providerEnv?: Readonly<{ HAPPIER_DB_PROVIDER: string; HAPPY_DB_PROVIDER?: string }>;
 }>) {
-    return spawnSync('sh', ['-c', `
-            set -eu
-            cd "${getServerDir()}"
-            PATH="${params.binDir}:${process.env.PATH ?? ''}" \
-            HOME="${process.env.HOME ?? params.tmpDir}" \
-            TMPDIR="${process.env.TMPDIR ?? params.tmpDir}" \
-            NODE_OPTIONS="" \
-            TSX_TSCONFIG_PATH="" \
-            HAPPIER_SERVER_LIGHT_DATA_DIR="${params.lightDataDir}" \
-            HAPPY_SERVER_LIGHT_DATA_DIR="${params.lightDataDir}" \
-            HAPPIER_SERVER_LIGHT_FILES_DIR="${join(params.lightDataDir, 'files')}" \
-            HAPPY_SERVER_LIGHT_FILES_DIR="${join(params.lightDataDir, 'files')}" \
-            HAPPIER_SERVER_LIGHT_DB_DIR="${join(params.lightDataDir, 'db')}" \
-            HAPPY_SERVER_LIGHT_DB_DIR="${join(params.lightDataDir, 'db')}" \
-            HAPPIER_STACK_MIGRATE_MODE="${params.migrateMode ?? ''}" \
-            HAPPIER_DB_PROVIDER="${params.dbProvider ?? ''}" \
-            node --import tsx "${getScriptPath()}"
-        `], {
+    return spawnSync(process.execPath, ['--import', 'tsx', getScriptPath()], {
+        cwd: getServerDir(),
         env: {
-            PATH: process.env.PATH ?? '',
-            HOME: process.env.HOME ?? params.tmpDir,
-            TMPDIR: process.env.TMPDIR ?? params.tmpDir,
+            PATH: `${params.binDir}:${process.env.PATH ?? ''}`,
+            HOME: params.tmpDir,
+            TMPDIR: params.tmpDir,
+            HAPPIER_SERVER_LIGHT_DATA_DIR: params.lightDataDir,
+            HAPPY_SERVER_LIGHT_DATA_DIR: params.lightDataDir,
+            HAPPIER_SERVER_LIGHT_FILES_DIR: join(params.lightDataDir, 'files'),
+            HAPPY_SERVER_LIGHT_FILES_DIR: join(params.lightDataDir, 'files'),
+            HAPPIER_SERVER_LIGHT_DB_DIR: join(params.lightDataDir, 'db'),
+            HAPPY_SERVER_LIGHT_DB_DIR: join(params.lightDataDir, 'db'),
+            HAPPIER_STACK_MIGRATE_MODE: params.migrateMode,
+            ...params.providerEnv,
         },
         stdio: 'pipe',
         encoding: 'utf8',
@@ -74,25 +76,28 @@ describe('dev.light.ts', () => {
     beforeEach(async () => {
         tmpDir = await mkdtemp(join(tmpdir(), 'happier-server-dev-light-'));
         binDir = join(tmpDir, 'bin');
-        logPath = join(tmpDir, 'yarn.log');
+        logPath = join(tmpDir, 'pnpm.log');
         await mkdir(binDir, { recursive: true });
         await writeFile(logPath, '', 'utf8');
-        await writeFakeYarn({ dir: binDir, logPath });
+        await writeFakePnpm({ dir: binDir, logPath });
     });
 
     afterEach(async () => {
         await rm(tmpDir, { recursive: true, force: true });
     });
 
-    it('runs light migrate and start steps through the tsx entrypoint', async () => {
+    it.each([
+        { variables: 'absent', providerEnv: undefined },
+        { variables: 'blank', providerEnv: { HAPPIER_DB_PROVIDER: '', HAPPY_DB_PROVIDER: '' } },
+    ])('runs SQLite migration before SQLite startup with provider variables $variables', async ({ providerEnv }) => {
         const lightDataDir = join(tmpDir, 'server-light');
-        const result = runDevLightScript({ binDir, tmpDir, lightDataDir });
+        const result = runDevLightScript({ binDir, tmpDir, lightDataDir, providerEnv });
 
         expect(result.status).toBe(0);
         expect(result.stdout).toContain('{"happierStackTransition":"migration_started"}');
         expect(result.stdout).toContain('{"happierStackTransition":"migration_completed"}');
         const lines = await readLogLines(logPath);
-        expect(lines).toEqual(['PNPM --silent run migrate:deploy', 'PNPM --silent run start:light']);
+        expect(lines).toEqual(['MIGRATE migrate:sqlite:deploy', 'START sqlite start:light']);
     }, 60_000);
 
     it('does not let a previous local run authorize skipping migrations', async () => {
@@ -106,7 +111,7 @@ describe('dev.light.ts', () => {
         expect(second.status).toBe(0);
 
         const lines = await readLogLines(logPath);
-        expect(lines).toEqual(['PNPM --silent run migrate:deploy', 'PNPM --silent run start:light']);
+        expect(lines).toEqual(['MIGRATE migrate:sqlite:deploy', 'START sqlite start:light']);
     }, 60_000);
 
     it('skips light migrate only when the Stack planner explicitly admits skip', async () => {
@@ -115,15 +120,15 @@ describe('dev.light.ts', () => {
 
         expect(result.status).toBe(0);
         const lines = await readLogLines(logPath);
-        expect(lines).toEqual(['PNPM --silent run start:light']);
+        expect(lines).toEqual(['START sqlite start:light']);
     }, 60_000);
 
     it('uses provider migrations independently of the light behavior preset', async () => {
         const lightDataDir = join(tmpDir, 'server-light-postgres');
-        const result = runDevLightScript({ binDir, tmpDir, lightDataDir, dbProvider: 'postgres' });
+        const result = runDevLightScript({ binDir, tmpDir, lightDataDir, providerEnv: { HAPPIER_DB_PROVIDER: 'postgres' } });
 
         expect(result.status).toBe(0);
         const lines = await readLogLines(logPath);
-        expect(lines).toEqual(['PNPM --silent run migrate:deploy', 'PNPM --silent run start:light']);
+        expect(lines).toEqual(['MIGRATE migrate:full:deploy', 'START postgres start:light']);
     }, 60_000);
 });
