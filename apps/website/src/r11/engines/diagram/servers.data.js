@@ -213,7 +213,7 @@ const D = {
         { t: 'Home administration', d: 'People, sign-in, features, data settings and runtime for a Home you run.', icon: 'homes', lights: ['you'] },
         { t: 'Session defaults', d: 'For a Group, Team or Home: model, connected service, permissions and placement.', icon: 'team', lights: ['you'] },
         { t: 'One policy file', d: 'Defaults or locks for managed desktops and CLIs; a locked control says who manages it. <a class="quiet-link" href="enterprise.html">Happier for organizations</a>', icon: 'file', lights: ['you'] },
-        { t: 'Plugins and sign-in', d: 'Required, optional and blocked plugins, Team auto-join and the sign-in method.', icon: 'apps', lights: ['you'] },
+        { t: 'Plugins and sign-in', d: 'Required, optional and blocked plugins, the Team to sign in to and the sign-in method.', icon: 'apps', lights: ['you'] },
       ] },
     ],
   },
