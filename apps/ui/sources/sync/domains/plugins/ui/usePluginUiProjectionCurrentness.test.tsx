@@ -3870,6 +3870,28 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
             .toEqual({ en: { title: 'Last known good' } });
     });
 
+    it('asks a returning Machine again instead of keeping the failure from before it went away', async () => {
+        projectionRuntime.describe.mockResolvedValueOnce({ protocolVersion: 1, projection: null });
+        const rendered = await renderHook(() => usePluginUiProjectionCurrentness({
+            machineId: 'machine-1',
+            serverId: serverIdentityId,
+        }));
+        await flushHookEffects();
+        expect(rendered.getCurrent()).toMatchObject({ phase: 'unavailable', interactionEnabled: false });
+
+        setMachine({ active: false });
+        await act(async () => { await rendered.rerender(); });
+        await flushHookEffects();
+        projectionRuntime.describe.mockResolvedValue(supportedProjection('Back again'));
+        setMachine({ active: true });
+        await act(async () => { await rendered.rerender(); });
+        await flushHookEffects();
+        expect(rendered.getCurrent()).toMatchObject({ phase: 'current', interactionEnabled: true });
+        expect(rendered.getCurrent().pluginUiProjection?.translationsByPluginId['acme.preview']?.bundles)
+            .toEqual({ en: { title: 'Back again' } });
+        await rendered.unmount();
+    });
+
     it('returns to current as soon as a lapsed heartbeat resumes, without re-establishing a daemon that never reconnected', async () => {
         projectionRuntime.describe
             .mockResolvedValueOnce(supportedProjection('Confirmed'))

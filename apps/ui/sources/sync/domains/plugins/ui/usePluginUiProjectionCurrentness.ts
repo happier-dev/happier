@@ -617,6 +617,8 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
         });
 
         if (!authorityKey) {
+            // The Machine or its Home left: its return is a fresh attempt, never the failure held from before.
+            if (lastProjectionRequestRef.current) lastProjectionRequestRef.current = { ...lastProjectionRequestRef.current, requestKey: null };
             return;
         }
 
