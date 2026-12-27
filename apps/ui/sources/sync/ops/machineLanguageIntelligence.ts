@@ -12,6 +12,8 @@ import {
     type LanguageIntelligenceRestartInput, type LanguageIntelligenceRestartResult,
 } from '@happier-dev/protocol/machines/languageIntelligence';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { readRpcRequestDisposition } from '@happier-dev/sync-client';
+import type { CodeIntelligenceTransportFailure } from '@/sync/domains/workspaces/languageIntelligence/codeIntelligenceDocument';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { classifyWorkspaceFileRpcError } from './machineWorkspaceFileRpcError';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
@@ -28,13 +30,12 @@ export type MachineLanguageIntelligenceOptions = Readonly<{ serverId?: string | 
     continuationSignal?: AbortSignal;
     onApprovalPending?: (registration: ActionApprovalContinuation) => void;
 }>;
-type Unavailable = Extract<LanguageIntelligenceQueryResult, { status: 'unavailable' }>;
 async function callLanguageIntelligence<Input, Result>(
     machineId: string, method: string, input: Input,
     requestSchema: Readonly<{ parse: (value: unknown) => Input }>,
     responseSchema: Readonly<{ safeParse: (value: unknown) => { success: true; data: Result } | { success: false } }>,
     options?: MachineLanguageIntelligenceOptions,
-): Promise<Result | Unavailable> {
+): Promise<Result | CodeIntelligenceTransportFailure> {
     const payload = requestSchema.parse(input);
     try {
         const response = await machineRpcWithServerScope<unknown, Input>({ machineId, method, payload,
@@ -45,10 +46,12 @@ async function callLanguageIntelligence<Input, Result>(
         return parsed.success ? parsed.data : { status: 'unavailable', reason: 'invalid_response' };
     } catch (error) {
         if (options?.signal?.aborted) throw error;
-        return { status: 'unavailable', reason: classifyWorkspaceFileRpcError(error) };
+        const requestDisposition = readRpcRequestDisposition(error);
+        return { status: 'unavailable', reason: classifyWorkspaceFileRpcError(error),
+            ...(requestDisposition ? { requestDisposition } : {}) };
     }
 }
-export function machineLanguageIntelligenceSync(machineId: string, input: LanguageIntelligenceSyncInput, options?: MachineLanguageIntelligenceOptions): Promise<LanguageIntelligenceSyncResult> {
+export function machineLanguageIntelligenceSync(machineId: string, input: LanguageIntelligenceSyncInput, options?: MachineLanguageIntelligenceOptions): Promise<LanguageIntelligenceSyncResult | CodeIntelligenceTransportFailure> {
     return callLanguageIntelligence(machineId, RPC_METHODS.DAEMON_LSP_SYNC, input, DaemonLspSyncRequestSchema, DaemonLspSyncResponseSchema, options);
 }
 export function machineLanguageIntelligenceQuery(machineId: string, input: LanguageIntelligenceQueryInput, options?: MachineLanguageIntelligenceOptions): Promise<LanguageIntelligenceQueryResult> {

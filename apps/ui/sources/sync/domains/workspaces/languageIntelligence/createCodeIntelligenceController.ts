@@ -368,7 +368,8 @@ export function createCodeIntelligenceController(input: CodeIntelligenceControll
                 }
                 if (response?.status !== 'unavailable' || response.reason !== 'no_capable_server' || (kind !== 'definition' && kind !== 'references')) {
                     if (response) publish({ ...snapshot, mode: 'server', status: 'unavailable', result: null,
-                        reason: response.status === 'error' ? response.errorCode : response.status === 'unavailable' ? response.reason : 'session_unavailable' });
+                        reason: 'requestDisposition' in response && response.requestDisposition === 'outcomeUnknown' ? 'outcome_unknown'
+                            : response.status === 'error' ? response.errorCode : response.status === 'unavailable' ? response.reason : 'session_unavailable' });
                     return;
                 }
             }
