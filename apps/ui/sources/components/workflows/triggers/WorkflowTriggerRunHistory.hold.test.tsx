@@ -688,6 +688,24 @@ it('dates an older arrival and never shows its machine reason code', async () =>
   expect(screen.getTextContent()).not.toContain('overlap_coalesced');
 });
 
+it('says an event waited behind an open Run instead of claiming nothing matched', async () => {
+  answerDispositions([{
+    v: 1, id: 'overlap', triggerId, automationId: 'hourly', disposition: 'no_matching_event',
+    observedAt: Date.now(), reasonCode: 'overlap_coalesced', contentLocked: false,
+  }]);
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  const id = 'session-work-trigger-history:hourly-disposition:overlap';
+  await waitForHomeGovernance(() => expect(screen.findByTestId(id)).not.toBeNull());
+  expect(screen.getTextContent()).toContain(t('workflows.triggers.row.skippedForOpenRun'));
+  expect(screen.getTextContent()).not.toContain(t('workflows.triggers.activity.history.noMatch'));
+  await screen.pressByTestIdAsync(`${id}-toggle`);
+  const chain = JSON.stringify(screen.findByTestId(`${id}-chain`)!.findAll(node => typeof node.type === 'string')
+    .flatMap(node => typeof node.props.children === 'string' ? [node.props.children] : []));
+  expect(chain).toContain(t('workflows.triggers.activity.history.matched'));
+  expect(chain).toContain(t('workflows.triggers.activity.history.notReached'));
+  expect(chain).not.toContain(t('workflows.triggers.activity.history.admitted'));
+});
+
 it('opens an exact admitted occurrence from its disclosure even outside the current Run page', async () => {
   const linkedId = 'session-work-trigger-history:hourly-disposition:out-of-page';
   const filteredId = 'session-work-trigger-history:hourly-disposition:filtered';

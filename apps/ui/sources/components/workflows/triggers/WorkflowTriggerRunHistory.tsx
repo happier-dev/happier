@@ -51,9 +51,10 @@ function joinSentences(...sentences: readonly (string | null)[]): string {
 }
 
 function formatQuietDisposition(entry: AutomationTriggerDispositionEntryV1, run: WorkflowRunSummaryV1 | undefined, machineLabel?: string): string | undefined {
-    if (entry.disposition !== 'no_matching_event' || !entry.runId) return undefined;
+    if (entry.disposition !== 'no_matching_event') return undefined;
     const reason = WorkflowSkippedReasonV1Schema.safeParse(entry.reasonCode);
-    if (reason.success) return formatQuietSkippedRunRowSubtitle({ skippedReason: reason.data,
+    // An event that met an open Run starts none, so it has no Run to name.
+    if (reason.success && (entry.runId || reason.data === 'overlap_coalesced')) return formatQuietSkippedRunRowSubtitle({ skippedReason: reason.data,
         observedAgentTurns: run?.observedAgentTurns, sessionPlacement: run?.where?.sessionPlacement, machineLabel });
 }
 
@@ -98,6 +99,8 @@ function buildDispositionChain(entry: AutomationTriggerDispositionEntryV1, quiet
         case 'source_unavailable':
             return [step('source', copy('unavailable'), 'gap'), notReached('match'), notReached('decision'), notReached('effect')];
         case 'no_matching_event':
+            if (quietOutcome && !entry.runId) return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),
+                step('decision', quietOutcome, 'stopped'), notReached('effect')];
             if (quietOutcome) return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),
                 step('decision', copy('admitted'), 'done'), step('effect', quietOutcome, 'stopped')];
             return [step('source', copy('observed'), 'done'),
