@@ -64,12 +64,16 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
         releaseActiveServerRuntimeOrigin({ target: published.target, leaseId });
     }
 
-    // Native events carry transport facts only. This UI owner attaches the
+    // Tunnel lifecycle events carry transport facts only. This UI owner attaches the
     // existing Home/active-generation publication target and is the sole
     // place where a carrier event can affect runtimeOrigin.
     let unsubscribeLifecycle = supervisor.subscribe((event) => {
         const leaseId = event.lease.leaseId;
         const published = publicationsByLeaseId.get(leaseId);
+        if (event.type === 'stopping') {
+            if (published) releaseActiveServerRuntimeOrigin({ target: published.target, leaseId });
+            return;
+        }
         const target = captureActiveServerRuntimeTarget();
         const isCurrentLease = activeLeaseId === leaseId
             && published?.target.serverId === target.serverId
@@ -84,18 +88,18 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
             });
             return;
         }
-        if (event.type === 'degraded' || event.type === 'closed') {
-            const releasedPublication = published
-                ? releaseActiveServerRuntimeOrigin({ target: published.target, leaseId: event.lease.leaseId })
-                : false;
-            if (event.type === 'closed' || releasedPublication) {
-                notifyRecoveryRequired({
-                    leaseId,
-                    homeServerIdentityId: event.lease.homeServerIdentityId,
-                    reason: event.type === 'closed' ? 'terminal' : 'degraded',
-                    activePublication: isCurrentLease,
-                });
-            }
+        // A degraded listener redials the same Home on the next local request.
+        // Keep it available to the existing reachability and socket retries.
+        if (event.type === 'closed' && published) {
+            releaseActiveServerRuntimeOrigin({ target: published.target, leaseId });
+        }
+        if (event.type === 'closed' || (event.type === 'degraded' && isCurrentLease)) {
+            notifyRecoveryRequired({
+                leaseId,
+                homeServerIdentityId: event.lease.homeServerIdentityId,
+                reason: event.type === 'closed' ? 'terminal' : 'degraded',
+                activePublication: isCurrentLease,
+            });
         }
     });
 

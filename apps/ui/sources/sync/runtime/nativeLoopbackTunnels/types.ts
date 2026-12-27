@@ -47,9 +47,9 @@ export type LoopbackTunnelNativeEvent = Readonly<{
     atMs: number;
 }>;
 
-/** Native fact after it is correlated with the existing shared lease owner. */
+/** Native status or a supervisor-initiated stop that is about to remove the listener. */
 export type LoopbackTunnelLifecycleEvent<Lease extends LoopbackTunnelLease = LoopbackTunnelLease> =
-    LoopbackTunnelNativeEvent & Readonly<{ lease: Lease }>;
+    (LoopbackTunnelNativeEvent | Readonly<{ type: 'stopping' }>) & Readonly<{ lease: Lease }>;
 
 export type LoopbackTunnelAdapter<
     Request extends LoopbackTunnelRequest = LoopbackTunnelRequest,
@@ -57,6 +57,8 @@ export type LoopbackTunnelAdapter<
 > = Readonly<{
     startLoopbackTunnel: (request: Request) => Promise<LoopbackTunnelStartResult<Native>>;
     stopLoopbackTunnel: (nativeTunnelId: string) => Promise<void>;
+    /** A degraded event leaves a listener able to redial the remote on its next local request. */
+    retainsListenerWhileDegraded?: true;
     subscribeLoopbackTunnelEvents?: (
         nativeTunnelId: string,
         listener: (event: LoopbackTunnelNativeEvent) => void,
