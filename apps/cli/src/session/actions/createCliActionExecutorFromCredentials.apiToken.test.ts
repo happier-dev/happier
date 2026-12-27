@@ -1,5 +1,7 @@
 import { installationKeysAnswerFixture, installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
+import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
@@ -2132,6 +2134,60 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
         },
       },
     });
+  });
+
+  it('returns a sign-in requirement after an API token starts a Session with an ordinary prompt and --wait', async () => {
+    const { handleSessionCommand } = await import('@/cli/commands/session/handleSessionCommand');
+    readSettings.mockResolvedValue({});
+    const spawnRequests: unknown[] = [];
+    const otherRequests: string[] = [];
+    installPatActionTransportMock((url, request) => {
+      const body: unknown = request?.body ? JSON.parse(String(request.body)) : undefined;
+      const pluginAvailability = absentAccountPluginAvailabilityHttpResponse(url.href, body);
+      if (pluginAvailability) return { statusCode: pluginAvailability.status, body: pluginAvailability.data };
+      if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
+        return { statusCode: 200, body: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) };
+      }
+      if (url.pathname === '/v1/actions/session.spawn_new') {
+        expect(request?.headers).toMatchObject({ authorization: `Bearer ${SYNTHETIC_API_TOKEN}` });
+        spawnRequests.push(body);
+        return apiSuccess('session.spawn_new', {
+          type: 'success',
+          disposition: 'created',
+          sessionId: exactSessionId,
+          executionTarget: { serverId: configuration.activeServerId, machineId: 'machine-selected' },
+          organizationPlacement: { sectionId: null, tagIds: [] },
+          initialInput: { status: 'accepted', localId: 'initial-input-1' },
+        });
+      }
+      otherRequests.push(url.pathname);
+      return { statusCode: 404, body: { error: 'not_found' } };
+    });
+
+    const previousExitCode = process.exitCode;
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(
+        ['create', '--machine-id', 'machine-selected', '--path', '/workspace/pat-project',
+          '--prompt', 'One ordinary prompt', '--wait', '--json'],
+        { readCredentialsFn: async () => ({ token: SYNTHETIC_API_TOKEN, encryption: null, credentialProvenance: 'api_token' }) },
+      );
+
+      expect(spawnRequests, JSON.stringify(output.json())).toEqual([expect.objectContaining({
+        target: { kind: 'machine', machineId: 'machine-selected' },
+        input: expect.objectContaining({ initialInput: { text: 'One ordinary prompt' } }),
+      })]);
+      expect(output.json()).toMatchObject({
+        ok: false,
+        kind: 'session_create',
+        error: { code: 'not_authenticated', sessionId: exactSessionId, message: expect.stringContaining('signed-in') },
+      });
+      expect(otherRequests).toEqual([]);
+      expect(fetchSessionById).not.toHaveBeenCalled();
+    } finally {
+      output.restore();
+      process.exitCode = previousExitCode;
+    }
   });
 
   it('sends ordinary Machine setup children with the verified PAT through public Actions', async () => {

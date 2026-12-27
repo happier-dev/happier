@@ -44,6 +44,14 @@ async function waitForInitialTurn(params: Readonly<{
 }>): Promise<NormalizedCliActionExecuteResult> {
   const { input } = params;
   if (input.status === 'rejected') return { ok: false, errorCode: input.code };
+  if (params.credentials.credentialProvenance === 'api_token') {
+    if (input.status === 'outcomeUnknown') return { ok: false, errorCode: input.code };
+    return {
+      ok: false,
+      errorCode: 'not_authenticated',
+      errorMessage: 'The Session has started and has your message. This API token can’t read the reply: open the Session in Happier to see it.',
+    };
+  }
 
   const { waitForSessionInputResult } = await import('@/session/services/sendSessionMessage');
   const observed = await waitForSessionInputResult({
