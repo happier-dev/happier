@@ -224,7 +224,7 @@ describe('bounded Agent External Sessions invocation', () => {
         try {
             await writeCursorAppStore(dataDir, { conversations: [{ id, name: 'Selected title', bubbles: cursorAppSampleBubbles() }] });
             const wrapped = createWrapper({ contribution: cursorExternalSessionsContribution });
-            const request = { ...requestFor('listCandidates'), source: { kind: 'cursorApp', dataDir }, logFacts: true, searchTerm: undefined };
+            const request = { ...requestFor('listCandidates'), source: { kind: 'cursorApp', dataDir }, logFacts: true as const, searchTerm: undefined };
             const page = await wrapped.listCandidates(request);
             expect(page).toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: id, logFacts: { sizeBytes: null } }] } });
             await expect(wrapped.localHistory!.describeLogs({ ...request, candidates: [{ remoteSessionId: id }] })).resolves.toMatchObject({
