@@ -13,6 +13,10 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { hasCurrentSessionTurnsProjection } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
 import { readHydratedRouteSnapshot, readHydratedRouteServerSnapshot, resolveHydratedServerIdForRouteResult, type SessionRouteEncryptionReader } from './routeHydrationSnapshot';
 import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
+import {
+    projectSessionBlockedSurfacePresentation,
+    resolveSessionLinkBlockedSurfaceState,
+} from '@/components/sessions/shell/sessionBlockedSurfaceState';
 import { useDestinationPageTitle } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useDestinationVisibilitySignal } from '@/components/appShell/workspace/destinationInstanceContext';
 import { followSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -339,8 +343,11 @@ export function useReadSessionRouteHydration(
         includeTurnsProjection: options?.includeTurnsProjection ?? options?.hydrateMessages !== false,
     }, true);
     // The route read owns absence; a loaded list/cache alone cannot establish it.
+    const blocked = resolveSessionLinkBlockedSurfaceState(result);
     useDestinationPageTitle(result.kind !== 'missing' ? undefined
-        : t(result.cause === 'team_authentication_required' ? 'teams.entry.ssoRequiredTitle' : 'errors.sessionDeleted'));
+        : blocked?.kind === 'client_e2ee_required'
+            ? projectSessionBlockedSurfacePresentation(blocked, { collaborationAvailable: false }).title
+            : t(blocked?.kind === 'team_sign_in_required' ? 'teams.entry.ssoRequiredTitle' : 'errors.sessionDeleted'));
     return result;
 }
 

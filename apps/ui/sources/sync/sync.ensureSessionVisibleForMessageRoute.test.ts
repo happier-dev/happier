@@ -4195,21 +4195,42 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         expect(activeEncryption.getSessionEncryption(sessionId)).toBeNull();
     });
 
-    it('settles a Session its Team refuses to this sign-in with the Team that has the way in', async () => {
-        const sessionId = 'deep_link_team_sign_in';
+    it.each([
+        { cause: 'team_authentication_required', status: 403, signInTeamId: 'team-acme' },
+        { cause: 'team_authentication_unavailable', status: 503, signInTeamId: 'team-acme' },
+        { cause: 'client_e2ee_required', status: 200, signInTeamId: undefined },
+    ] as const)('settles a Session link after one read for $cause', async ({ cause, status, signInTeamId }) => {
+        const sessionId = `deep_link_${cause}`;
         const activeServer = await upsertServerProfile({ serverUrl: 'http://localhost:52753', name: 'Active' });
         await setActiveServerId(activeServer.id, { scope: 'device' });
         await applySelectedHomeForSessionListTest();
         const { sync } = await import('./sync');
-        (sync as any).credentials = { token: tokenForSub('account-a'), secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
-        (sync as any).encryption = await Encryption.create(new Uint8Array(32).fill(7));
-        const refusal = { error: 'team_authentication_required', signInTeamId: 'team-acme' };
+        Reflect.set(sync, 'credentials', { token: tokenForSub('account-a'), secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') });
+        Reflect.set(sync, 'encryption', await Encryption.create(new Uint8Array(32).fill(7)));
+        const settings = storage.getState().settings;
+        if (cause === 'client_e2ee_required') {
+            storage.setState({ settings: { ...settings, clientEncryptionRequirementV1: 'require_e2ee' } });
+            onTestFinished(() => storage.setState({ settings }));
+        }
+        const body = status === 200
+            ? { session: createPlainSessionCurrentProjectionRecordFixture({ id: sessionId }) }
+            : { error: cause, signInTeamId };
         requestMock.mockImplementation(async (path: string) => path.endsWith('/v2/sessions/read-batch')
-            ? Response.json({ results: [{ sessionId, detail: { status: 403, body: refusal } }] })
-            : Response.json(refusal, { status: 403 }));
+            ? Response.json({ results: [{ sessionId, detail: { status, body } }] })
+            : Response.json(body, { status }));
 
-        await expect(sync.ensureSessionVisibleForMessageRoute(sessionId, { forceRefresh: true, serverId: activeServer.id }))
-            .resolves.toMatchObject({ kind: 'missing', sessionId, cause: 'team_authentication_required', signInTeamId: 'team-acme' });
+        const { useHydrateSessionForRoute } = await import('@/hooks/session/useHydrateSessionForRoute');
+        const hook = await renderHook(() => useHydrateSessionForRoute(sessionId, 'settled-refusal', {
+            serverId: activeServer.id, hydrateMessages: false,
+        }));
+        try {
+            await waitForAssertion(() => expect(hook.getCurrent()).toMatchObject({
+                kind: 'missing', sessionId, cause, ...(signInTeamId ? { signInTeamId } : {}),
+            }));
+            expect(sessionReads()).toHaveLength(1);
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('fails closed on an unknown explicit route Home without requesting the active Home', async () => {

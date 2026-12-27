@@ -1,3 +1,4 @@
+import { isSessionTeamAuthenticationRefusalCode } from '@/sync/domains/session/sessionRouteHydrationState';
 import { createSessionListOwnerContentReader } from '@/sync/encryption/sessionDisplayCrypto';
 import { isSessionAccessOwner, normalizeSessionAccessProjection } from './normalizeSessionAccessProjection';
 import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed/embedSessionOptionsV1';
@@ -233,17 +234,7 @@ export type SessionByIdPrefetchedRead = Readonly<{
   turns?: Readonly<{ status: number; body: unknown }>;
 }>;
 
-/**
- * The server's Session detail refusal when this credential does not satisfy a
- * Team's authentication policy (403) or the Team's accepted method is
- * unavailable at the Home (503). It concerns this one Session, never Account
- * sign-in, so callers settle it per Session.
- */
-export const SESSION_TEAM_AUTHENTICATION_REFUSAL_CODES = ['team_authentication_required', 'team_authentication_unavailable'] as const;
-export type SessionTeamAuthenticationRefusalCode = typeof SESSION_TEAM_AUTHENTICATION_REFUSAL_CODES[number];
-export function isSessionTeamAuthenticationRefusalCode(code: unknown): code is SessionTeamAuthenticationRefusalCode {
-  return (SESSION_TEAM_AUTHENTICATION_REFUSAL_CODES as readonly unknown[]).includes(code);
-}
+export { isSessionTeamAuthenticationRefusalCode };
 
 function isUnknownRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);

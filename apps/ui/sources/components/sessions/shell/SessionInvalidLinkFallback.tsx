@@ -20,6 +20,7 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { SessionBlockedSurfaceCard } from './SessionBlockedSurfaceCard';
+import { resolveSessionLinkBlockedSurfaceState } from './sessionBlockedSurfaceState';
 
 const styles = StyleSheet.create(() => ({
     chooser: { flex: 1, width: '100%', alignSelf: 'center' },
@@ -123,13 +124,14 @@ export function SessionInvalidLinkFallback(props: Readonly<{
     homeChoice?: 'unknown';
     hydration?: SessionRouteHydrationState;
 }> = {}) {
-    if (props.hydration?.kind === 'missing' && props.hydration.cause === 'team_authentication_required') {
+    const blockedState = resolveSessionLinkBlockedSurfaceState(props.hydration);
+    if (blockedState) {
         return (
             <View style={{ flex: 1, justifyContent: 'center' }}>
                 <SessionBlockedSurfaceCard
-                    state={{ kind: 'team_sign_in_required', signInTeamId: props.hydration.signInTeamId ?? null }}
+                    state={blockedState}
                     collaborationAvailable={false}
-                    serverId={props.hydration.serverId ?? null}
+                    serverId={props.hydration?.serverId ?? null}
                 />
             </View>
         );

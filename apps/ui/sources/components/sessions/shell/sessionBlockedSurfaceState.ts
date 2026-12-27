@@ -6,7 +6,7 @@ import {
     type BlockedSessionContentAvailability,
     type SessionContentAvailability,
 } from '@/sync/domains/session/encryptedContentAvailability';
-import type { SessionRouteHydrationState } from '@/sync/domains/session/sessionRouteHydrationState';
+import { isSessionTeamAuthenticationRefusalCode, type SessionRouteHydrationState } from '@/sync/domains/session/sessionRouteHydrationState';
 import { t } from '@/text';
 
 import type { AccountPqSelfEnrollment } from '@/auth/flows/accountPqSelfEnrollment';
@@ -28,6 +28,7 @@ export type SessionBlockedSurfaceState =
     | Readonly<{ kind: 'team_sign_in_required'; signInTeamId: string | null }>
     /** The by-ID owner settled that this Session's stored details cannot be read; not a deletion. */
     | Readonly<{ kind: 'details_unreadable' }>
+    | Readonly<{ kind: 'client_e2ee_required' }>
     | Readonly<{ kind: 'content_blocked'; availability: BlockedSessionContentAvailability }>;
 
 export function resolveSessionBlockedSurfaceState(params: Readonly<{
@@ -54,7 +55,7 @@ export function resolveSessionBlockedSurfaceState(params: Readonly<{
         return { kind: 'access_denied' };
     }
 
-    if (routeMissing?.cause === 'team_authentication_required') {
+    if (routeMissing && isSessionTeamAuthenticationRefusalCode(routeMissing.cause)) {
         return { kind: 'team_sign_in_required', signInTeamId: routeMissing.signInTeamId ?? null };
     }
 
@@ -62,11 +63,22 @@ export function resolveSessionBlockedSurfaceState(params: Readonly<{
         return { kind: 'details_unreadable' };
     }
 
+    if (routeMissing?.cause === 'client_e2ee_required') {
+        return { kind: 'client_e2ee_required' };
+    }
+
     const availability = readBlockedSessionContentAvailability(params.contentAvailability ?? null);
     if (params.sessionPresent && availability !== null) {
         return { kind: 'content_blocked', availability };
     }
     return null;
+}
+
+export function resolveSessionLinkBlockedSurfaceState(hydration: SessionRouteHydrationState | undefined) {
+    const state = resolveSessionBlockedSurfaceState({
+        authSurfaceState: null, routeHydrationState: hydration, sessionPresent: false,
+    });
+    return state?.kind === 'team_sign_in_required' || state?.kind === 'client_e2ee_required' ? state : null;
 }
 
 /** What the person can actually do next; the shell owns how each intent is performed. */
@@ -136,6 +148,19 @@ export function projectSessionBlockedSurfacePresentation(
             reason: t('session.access.detailsUnreadableBody'),
             diagnosticCode: 'session_metadata_unavailable',
             action: { intent: 'retry_session_hydration', label: t('session.access.retryAction') },
+            secondaryAction: null,
+        };
+    }
+
+    if (state.kind === 'client_e2ee_required') {
+        return {
+            testID: 'session-content-unavailable',
+            kind: 'warning',
+            iconName: 'lock',
+            title: t('settingsAccount.requireE2ee'),
+            reason: t('settingsAccount.requireE2eeDescription'),
+            diagnosticCode: state.kind,
+            action: null,
             secondaryAction: null,
         };
     }
