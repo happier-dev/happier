@@ -42,3 +42,16 @@ it('does not finish cleanup before the terminal UI has released its resources', 
   expect(order.at(-1)).toBe('ui:end');
   expect(finished).toBe(true);
 });
+
+it('tries later releases and returns the first release error', async () => {
+  const first = new Error('MCP release failed');
+  const released: string[] = [];
+  await expect(cleanupBackendRunResources({
+    stopKeepAlive: () => { released.push('keepAlive'); },
+    reconnectionHandle: { cancel: () => { released.push('reconnection'); } },
+    stopMcpServer: () => { throw first; },
+    resetRuntime: async () => { released.push('runtime'); throw new Error('runtime release failed'); },
+    unmountUi: () => { released.push('ui'); },
+  })).rejects.toBe(first);
+  expect(released).toEqual(['keepAlive', 'reconnection', 'runtime', 'ui']);
+});

@@ -32,7 +32,7 @@ import { acceptHeldSessionTerminalTurn, consumeAdoptedSessionTurn, hasExitingHel
 import { HOLDER_REPLAY_METADATA_KEY, type CommittedHolderReplayRow } from '@/api/session/streamedTranscriptWriter/holderReplayCoverage';
 import { isTerminalSessionTurnMutationAction } from '@/api/session/sessionTurnStatusSnapshot';
 import type { Metadata, PermissionMode } from '@/api/types';
-import { cleanupBackendRunResources } from '@/agent/runtime/cleanupBackendRunResources';
+import { cleanupBackendRunResources, runCleanupSteps } from '@/agent/runtime/cleanupBackendRunResources';
 import {
   createRuntimeOverrideSynchronizers,
   createRuntimeOverrideTarget,
@@ -1312,9 +1312,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           : []),
         Promise.resolve().then(() => runtimeForPromptLoop.resetOrDisposeRuntime(reason)),
       ]);
-      const failures = outcomes.filter((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
-      if (failures.length === 1) throw failures[0]!.reason;
-      if (failures.length > 1) throw new AggregateError(failures.map(failure => failure.reason), 'Runner retirement failed');
+      const failure = outcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
+      if (failure) throw failure.reason;
     })().catch((error: unknown) => {
       runtimeDisposePromise = null;
       throw error;
@@ -1559,7 +1558,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   let closeFailedSession = false;
   const endSessionAfterProcessExit = async (cleanExit: boolean,
     lifecycleStateReason?: SessionLifecycleStateReason): Promise<void> => {
-    try {
+    await runCleanupSteps([async () => {
       if (cleanExit && params.session.hasOwnerMetadataAuthority()) {
         // One exit write; a reason named by the host's own Stop rides on it.
         const lifecycleExit = { stoppedAt: Date.now(), ...(lifecycleStateReason ? { reason: lifecycleStateReason } : {}) };
@@ -1573,49 +1572,47 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       } else if (cleanExit && lifecycleStateReason) {
         await writeReasonUnderSessionKey(lifecycleStateReason);
       }
-    } finally {
+    },
       // Metadata failure or a superseded publisher must not skip the existing
       // semantic-end/transport cleanup; its own authority checks still apply.
-      await params.session.endSessionAndClose();
-    }
+      () => params.session.endSessionAndClose(),
+    ]);
   };
-  const cleanupOnce = (): Promise<void> => {
-    cleanupPromise ??= (async () => {
-      unsubscribeHomeConnection?.();
-      clearTimeout(lentAccessTimer);
-      if (closeFailedSession) params.session.prepareForClose();
-      unsubscribeRuntimeEventsOnce();
-      await drainRuntimeTranscriptProjections();
-      sessionTurnLifecycle.retireAcceptedLifecyclePublication();
-      await sessionTurnLifecycle.drainHomeLifecycle();
-      releaseFinishedObservation?.();
-      if (closeFailedSession) {
+  const cleanupOnce = (runtimeRelease?: Promise<void>): Promise<void> => {
+    cleanupPromise ??= runCleanupSteps([
+      () => unsubscribeHomeConnection?.(),
+      () => clearTimeout(lentAccessTimer),
+      () => { if (closeFailedSession) params.session.prepareForClose(); },
+      unsubscribeRuntimeEventsOnce,
+      drainRuntimeTranscriptProjections,
+      sessionTurnLifecycle.retireAcceptedLifecyclePublication,
+      sessionTurnLifecycle.drainHomeLifecycle,
+      () => releaseFinishedObservation?.(),
+      async () => {
+        if (!closeFailedSession) return;
         // Failed startup/terminal admission still owns an open Session RPC
         // channel. Withdraw controls and settle its callers through normal
         // close before native cleanup can wait on those same observers.
-        try {
-          try {
-            await onBeforeSessionClose?.({ session: params.session, runtime: hookRuntimeForCallbacks });
-          } finally {
-            await params.session.close();
-          }
-        } catch {
+        await runCleanupSteps([
+          () => onBeforeSessionClose?.({ session: params.session, runtime: hookRuntimeForCallbacks }),
+          () => params.session.close(),
+        ]).catch(() => {
           logger.debug(`${params.config.uiLogPrefix} Failed Session close rejected (non-fatal)`, {
             error: 'failed_session_close_failed',
           });
-        }
-      }
-      await params.config.lifecycleHooks?.onBeforeDispose?.({ session: params.session, runtime: hookRuntimeForCallbacks });
-      await cleanupBackendRunResourcesFn({
+        });
+      },
+      () => params.config.lifecycleHooks?.onBeforeDispose?.({ session: params.session, runtime: hookRuntimeForCallbacks }),
+      () => cleanupBackendRunResourcesFn({
         stopKeepAlive,
         reconnectionHandle: params.reconnectionHandle,
         stopMcpServer: () => params.happyMcpServerStop(),
-        resetRuntime: () => disposeRuntimeOnce(runtimeDisposeReason),
+        resetRuntime: () => runtimeRelease ?? disposeRuntimeOnce(runtimeDisposeReason),
         unmountUi: unmountTerminalDisplay,
-      });
-      await params.startupCoordinator?.cleanup?.();
-      await params.config.onDispose?.({ session: params.session, runtime: hookRuntimeForCallbacks });
-    })();
+      }),
+      () => params.startupCoordinator?.cleanup?.(),
+      () => params.config.onDispose?.({ session: params.session, runtime: hookRuntimeForCallbacks }),
+    ]);
     return cleanupPromise;
   };
 
@@ -1636,57 +1633,66 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     },
     onTerminate: (event, outcome) => {
       const cleanProcessExit = outcome.exitCode === 0 && !runtimeEndedWithoutCleanExit;
-      const work = (async () => {
+      const work = (() => {
         const stoppedByPerson = event.kind === 'signal' && (event.stoppedByPerson || params.session.wasStoppedByPerson?.());
         runtimeDisposeReason = stoppedByPerson ? 'session_closed' : resolveRunnerRuntimeDisposalReason(event);
         const stoppedTurnId = activeRuntimeTranscriptTurnId;
         const stoppedAt = Date.now();
         if (stoppedByPerson) turnStoppedByPerson = stoppedTurnId;
         shouldExit = true;
-        try {
-          let permissionRetirement = Promise.resolve();
-          let isExplicitStop = () => false;
-          await abortAndDisposeRunnerRuntime({
+        let permissionRetirement = Promise.resolve();
+        let isExplicitStop = () => false;
+        let runtimeRelease: Promise<void> | undefined;
+        return runCleanupSteps([
+          () => abortAndDisposeRunnerRuntime({
             retireUndispatchedInput: () => params.session.retireUndispatchedProviderInput(),
             // Physical retirement keeps durable questions for the replacement
             // runner. Only explicit Stop withdraws them at the foreground owner.
             abortActiveTurn: () => {
               const cancellation = event.kind === 'killSession'
                 ? cancelCurrentTurn('foreground', 'sessionDispose')
-                : cancelCurrentTurn('session', 'hostShutdown');
+                : cancelCurrentTurn(stoppedByPerson ? 'foreground' : 'session', 'hostShutdown');
               permissionRetirement = cancellation.permissions;
               isExplicitStop = cancellation.isExplicitStop;
               return cancellation.completed;
             },
-            disposeRuntime: disposeRuntimeOnce,
+            disposeRuntime: reason => {
+              runtimeRelease = disposeRuntimeOnce(reason);
+              return runtimeRelease;
+            },
             reason: runtimeDisposeReason,
-          });
+          }),
           // Native disposal stays independent of provider cancellation. Keep
           // the transport alive until request retirement has read Stop intent.
-          await permissionRetirement;
-          if (stoppedByPerson || isExplicitStop()) {
-            await settleExplicitlyStoppedTurn();
+          () => permissionRetirement,
+          async () => {
+            if (!stoppedByPerson && !isExplicitStop()) return;
+            if (await runtimeRelease?.then(() => true, () => false)) {
+              await settleExplicitlyStoppedTurn();
+            }
+          },
+          async () => {
+            if (!stoppedByPerson && !isExplicitStop()) return;
             await params.session.settleExplicitStopTurn(stoppedTurnId, stoppedAt).catch(() => {
               logger.warn('[session] Could not publish the stopped turn before Session close');
             });
-          }
-          params.session.prepareForClose();
-          unsubscribeRuntimeEventsOnce();
-          await drainRuntimeTranscriptProjections();
-          sessionTurnLifecycle.retireAcceptedLifecyclePublication();
-          await sessionTurnLifecycle.drainHomeLifecycle();
-          await onBeforeSessionClose?.({
+          },
+          () => params.session.prepareForClose(),
+          unsubscribeRuntimeEventsOnce,
+          drainRuntimeTranscriptProjections,
+          sessionTurnLifecycle.retireAcceptedLifecyclePublication,
+          sessionTurnLifecycle.drainHomeLifecycle,
+          () => onBeforeSessionClose?.({
             session: params.session,
             runtime: hookRuntimeForCallbacks,
-          });
+          }),
           // Termination ends the runtime, never the Happy session's lifecycle intent:
           // the session becomes inactive and stays resumable. Archiving is a separate
           // user-intent action owned by the session archive service.
-          await endSessionAfterProcessExit(cleanProcessExit, event.kind === 'signal'
-            ? event.lifecycleStateReason ?? params.session.getStopReason?.() ?? undefined : undefined);
-        } finally {
-          await cleanupOnce();
-        }
+          () => endSessionAfterProcessExit(cleanProcessExit, event.kind === 'signal'
+            ? event.lifecycleStateReason ?? params.session.getStopReason?.() ?? undefined : undefined),
+          () => cleanupOnce(runtimeRelease),
+        ]);
       })();
       runnerTerminationWork = work.then(
         () => undefined,

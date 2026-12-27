@@ -123,6 +123,16 @@ import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { startSessionHost } from '@/agent/runtime/lifecycle/sessionHost';
 import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
+import { runSessionLoopLifecycle } from '@/agent/runtime/session/loop/lifecycle';
+import { createLifecycleParams } from '@/agent/runtime/session/loop/lifecycle.testkit';
+import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentSessionRuntimeEventV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
+import { readLocalSessionHostLiveWork } from '@/session/transport/rpc/localSessionRpcChannel';
+
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 
 import { createDaemonControlApp } from '../controlServer';
@@ -1888,6 +1898,147 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       kill.mockRestore();
       first.releaseAll();
       daemon.releaseAll();
+    }
+  });
+
+  it.each([0, 1, 'pending Run'] as const)('ends the active turn on App Stop with cleanup result %s', { timeout: 120_000 }, async failure => {
+    const ready = new Set<string>();
+    const closed: string[] = [];
+    const turnId = 'running-answer';
+    const partial = 'This first part of the answer stays.';
+    let activeAnswer: {
+      runtime: ReturnType<typeof createNativeAgentSessionOperations>;
+      session: ReturnType<typeof createLifecycleParams>['session'];
+      permission: ProviderEnforcedPermissionHandler;
+    } | undefined;
+    let releaseRun!: () => void;
+    const pendingRun = new Promise<void>(resolve => { releaseRun = resolve; });
+    let releaseAttempts = 0;
+    let runReleaseAttempts = 0;
+    let siblingAnswers = 0;
+    const harness = await createHarness(undefined, undefined, async () => {
+      const sessionId = sessionProcessEnvironment().STOPCLEAN_SESSION;
+      if (!sessionId) throw new Error('Missing fixture Session');
+      const base = createLifecycleParams({ sessionId, runPermissionModePromptLoopFn: runPermissionModePromptLoop });
+      let watch: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+      let sequence = 0;
+      const emit = (event: Readonly<Record<string, unknown>>) => watch?.(AgentSessionRuntimeEventV1Schema.parse({
+        ...event, sessionId, sequence: ++sequence, emittedAtMs: Date.now(),
+      }));
+      const runtime = createNativeAgentSessionOperations({
+        async send(request) {
+          emit({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
+          emit({ kind: 'turn-start', turnId, startedBy: 'host' });
+          emit({ kind: 'message-delta', turnId, channel: 'assistant', text: partial });
+          return { status: 'admitted' };
+        },
+        watch(listener) { watch = listener; return { dispose() { watch = undefined; } }; },
+        dispose() {
+          if (sessionId !== 'target') return;
+          ++releaseAttempts;
+          // A provider can report its own cancellation as its connection closes.
+          emit({ kind: 'turn-cancelled', turnId, cause: 'providerCancelled' });
+          if (failure === 'pending Run') {
+            emit({ kind: 'runtime-ended', cause: 'connectionLost', retryable: false });
+          }
+          if (failure === 1) throw new Error('Native release failed');
+        },
+      }, sessionId, undefined, undefined, undefined, undefined, undefined, {
+        context: {} as AgentSessionRuntimeContext, cwd: testHome, connectedAccounts: [],
+        capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
+        cancellation: { declared: true, cancel: async request => {
+          emit({ kind: 'turn-cancelled', turnId: request.turnId, cause: 'providerCancelled' });
+          return { status: 'requested', turnId: request.turnId };
+        } },
+        configuration: { declared: false }, compaction: { capability: null },
+      });
+      const permission = sessionId === 'target' ? new ProviderEnforcedPermissionHandler(
+        Object.assign(base.session, { rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' }) }),
+        { logPrefix: '[Hosted Stop]' },
+      ) : undefined;
+      if (permission) activeAnswer = { runtime, session: base.session, permission };
+      bindHostedSessionLiveWork(async () => {
+        if (sessionId === 'sibling') siblingAnswers++;
+        return { session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', settledAt: 1 };
+      });
+      await runSessionLoopLifecycle({
+        ...base, runtime, hookRuntime: runtime, opts: { ...base.opts, startedBy: 'daemon' },
+        ...(permission ? { permissionHandler: permission } : {}),
+        session: Object.assign(base.session, {
+          endSessionAndClose: async () => { closed.push(sessionId); },
+          ...(sessionId === 'target' && failure === 'pending Run' ? { disposeExecutionRuns: async () => {
+            runReleaseAttempts++;
+            await pendingRun;
+          } } : {}),
+        }),
+        config: { ...base.config, startRuntimeBeforeFirstPrompt: true, lifecycleHooks: { createCheckpointLifecycle: () => ({}) },
+          onRuntimeStopReady: () => { ready.add(sessionId); } },
+        deps: {
+          ...base.deps, cleanupBackendRunResourcesFn: undefined,
+          registerRunnerTerminationHandlersFn: options => registerRunnerTerminationHandlers({
+            ...options, process: harness.hosts[0]!.process, exit: harness.hosts[0]!.exit, sessionExitReport: null,
+          }),
+        },
+      });
+    });
+    harness.setExitObserver(observeHostedStartupExit(harness));
+    const a = await harness.spawnSession('stop-clean-a', { STOPCLEAN_SESSION: 'target' });
+    const b = await harness.spawnSession('stop-clean-b', { STOPCLEAN_SESSION: 'sibling' });
+    const stop = createStopSession({ trackedSessionsByKey: harness.tracked,
+      waitForTrackedRunnersExit: ({ runners }) => waitForTrackedRunnerProcessesExit({
+        runners, timeoutMs: 0, pollIntervalMs: 0 }),
+    });
+    const stopA = () => stop('stop-clean-a', { stoppedByPerson: true });
+    const answerFromSibling = async () => expect(await readLocalSessionHostLiveWork({
+      hostPid: b.record.pid, trackingKey: b.record.trackingKey,
+    })).toMatchObject({ session: 'settled' });
+    await vi.waitFor(() => expect([...ready].sort()).toEqual(['sibling', 'target']));
+    try {
+      if (!activeAnswer) throw new Error('Target runtime did not start');
+      const { runtime, session, permission } = activeAnswer;
+      await runtime.sendTurnPrompt('Start answering', { localId: 'running-input', turnId, userMessageSeq: 1 });
+      await vi.waitFor(() => expect(session.enqueueSessionTurnMutation).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'begin', turnId }),
+      ));
+      void permission.handleToolCall('waiting-question', 'AskUserQuestion', {
+        questions: [{ question: 'Continue the running answer?', options: [{ label: 'Yes' }] }],
+      }).catch(() => undefined);
+      await vi.waitFor(() => expect(session.getAgentStateSnapshot()?.requests?.['waiting-question']).toBeDefined());
+      await answerFromSibling();
+      if (failure === 'pending Run') {
+        const startedAt = performance.now();
+        await expect(stopA()).resolves.toEqual({ status: 'incomplete', reason: 'runner_exit_observer_unavailable' });
+        expect(performance.now() - startedAt).toBeGreaterThanOrEqual(configuration.daemonStopSessionWaitForExitMs - 10);
+        await expect(stopA()).resolves.toEqual({ status: 'incomplete', reason: 'runner_exit_observer_unavailable' });
+        expect(runReleaseAttempts).toBe(1);
+        expect(closed).toEqual([]);
+        expect(harness.tracked.get(a.record.trackingKey)).toBe(a.record);
+        await answerFromSibling();
+        releaseRun();
+      }
+      await expect(stopA()).resolves.toEqual({ status: 'stopped' });
+      expect(releaseAttempts).toBe(1);
+      expect(closed).toEqual(['target']);
+      expect(session.settleExplicitStopTurn).toHaveBeenCalledWith(turnId, expect.any(Number));
+      const entries = vi.mocked(session.enqueueAgentMessageCommitted!).mock.calls.map(([, body]) => body);
+      expect(entries.filter(body => body.type === 'turn_cancelled' || body.type === 'turn_failed'))
+        .toEqual([{ type: 'turn_cancelled', id: turnId, cause: 'user' }]);
+      expect(entries).toContainEqual(expect.objectContaining({ type: 'message', message: partial }));
+      const permissions = session.getAgentStateSnapshot();
+      expect(permissions?.requests?.['waiting-question']).toBeUndefined();
+      expect(permissions?.completedRequests?.['waiting-question']).toMatchObject({
+        status: 'canceled', reason: 'Foreground turn stopped',
+      });
+      await answerFromSibling();
+      const reopened = await harness.spawnSession('stop-clean-a', { STOPCLEAN_SESSION: 'reopened' });
+      expect(reopened.record.pid).toBe(b.record.pid);
+      await vi.waitFor(() => expect(ready.has('reopened')).toBe(true));
+      await expect(stopA()).resolves.toEqual({ status: 'stopped' });
+      expect(siblingAnswers).toBe(failure === 'pending Run' ? 3 : 2);
+    } finally {
+      releaseRun();
+      await stopA();
+      await stop('stop-clean-b');
     }
   });
 
