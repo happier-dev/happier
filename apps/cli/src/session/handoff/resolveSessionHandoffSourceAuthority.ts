@@ -3,6 +3,7 @@ import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/i
 import { normalizeSessionHandoffWorkspaceRootPath } from '@happier-dev/protocol/sessions/control/handoff/workspaceTransferSourcePathSafety';
 import { resolveSessionHandoffSourceMachine } from '@happier-dev/protocol/sessions/control/handoff/resolveSourceMachine';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
+import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import type { SessionHandoffStorageMode } from '@happier-dev/protocol';
 
 import type { StoredCredentials } from '@/persistence';
@@ -100,11 +101,11 @@ export function resolveSessionHandoffSourceAuthority(
     return { ok: false, errorCode: 'machine_not_found', error: 'machine_not_found' };
   }
 
-  const sourceRootPath = normalizeSessionHandoffWorkspaceRootPath(
-    readNonEmptyString(input.rawSession.path)
-      ?? readNonEmptyString(ownerMetadata.path)
-      ?? '',
-  );
+  const sourceRootPath = normalizeSessionHandoffWorkspaceRootPath(resolveSessionWorkspaceRootForMachine({
+    metadata: ownerMetadata,
+    machineId: sourceMachineId,
+    candidatePath: readNonEmptyString(input.rawSession.path) ?? readNonEmptyString(ownerMetadata.path) ?? '',
+  }).machinePath);
   return {
     ok: true,
     sourceMachineId,

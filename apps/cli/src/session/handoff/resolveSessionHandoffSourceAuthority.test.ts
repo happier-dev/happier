@@ -53,6 +53,15 @@ describe('resolveSessionHandoffSourceAuthority', () => {
     expect(resolve(layoutZeroSession({ machineId: 'machine-source', path: '/private/session-directories/allocation' })))
       .not.toHaveProperty('directoryKind');
   });
+  it.each([
+    ['machine-source', '/machine/repo'],
+    ['other-machine', '/agent/repo'],
+  ])('resolves the workspace path using the source Machine mapping (%s)', (mappedMachine, expectedPath) => {
+    expect(resolve(layoutZeroSession({ machineId: 'machine-source', path: '/agent/repo',
+      sessionWorkspaceLocationV1: { v: 1, machineId: mappedMachine, agentPath: '/agent/repo', machinePath: '/machine/repo' },
+    }))).toMatchObject({ ok: true, sourceMachineId: 'machine-source', sourceRootPath: expectedPath });
+  });
+
   it('classifies a Session with no link as persisted and a valid link as direct', () => {
     expect(resolve(layoutZeroSession({ machineId: 'machine-source', path: '/repo', flavor: 'claude' })))
       .toEqual({ ok: true, sourceMachineId: 'machine-source', sourceRootPath: '/repo', sessionStorageMode: 'persisted' });
