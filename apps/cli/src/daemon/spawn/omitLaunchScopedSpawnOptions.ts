@@ -10,6 +10,8 @@ import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract'
 export function omitLaunchScopedSpawnOptions(options: SpawnSessionOptions): SpawnSessionOptions {
     const {
         initialTranscriptAfterSeq: _initialTranscriptAfterSeq,
+        // The next runner opens Home again; this wake admitted only the retiring runner's snapshot.
+        admittedPendingSessionAttach: _admittedPendingSessionAttach,
         initialGoal: _initialGoal,
         initialAccess: _initialAccess,
         manager: _manager,

@@ -32,6 +32,8 @@ import { BackendTargetRefV2Schema, buildBackendTargetKeyV2 } from '@happier-dev/
 import { buildHappySessionControlArgs } from '../sessionSpawnArgs';
 import { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 import { resolveTrackedSessionCatalogAgentId } from '../sessions/resolveTrackedSessionCatalogAgentId';
+import { resolveExistingSessionAttachContext } from '../sessionEncryption/resolveExistingSessionAttachContext';
+import { resolveRespawnSessionOptionsWithRuntimeSnapshot } from '../sessions/runtimeSnapshot/respawn';
 
 let runtime: Awaited<ReturnType<typeof createCustomAcpAdmittedRuntimeFixture>>;
 const app = Fastify();
@@ -91,6 +93,40 @@ function createPlainCredentials(token: string): StoredCredentials {
 }
 
 describe('resolveSpawnBackendIdentity credential precedence', () => {
+  it('opens the current encrypted Skill selection on the replacement after a pending wake', async () => {
+    const sessionId = 'sess-live';
+    const credentials = createLegacyCredentials('live-token', 1);
+    accountCurrentness = (await createAccountEncryptionCurrentnessRequestFixture(credentials)()).data;
+    const metadata = { flavor: 'codex', codexSessionId: 'live-native-session' };
+    const setEncryptedMetadata = (metadataVersion: number, payload: Record<string, unknown>) => {
+      session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', metadataVersion,
+        metadata: encryptStoredSessionPayload({ mode: 'e2ee',
+          ctx: { encryptionKey: credentials.encryption.secret, encryptionVariant: 'legacy' }, payload }) });
+    };
+    setEncryptedMetadata(7, metadata);
+    const context = await resolveExistingSessionAttachContext({ token: credentials.token, sessionId, credentials });
+    if (!context.ok) throw new Error(`Expected pending-wake attach context: ${context.reason}`);
+    const wakeOptions = { directory: '/repo', existingSessionId: sessionId,
+      admittedPendingSessionAttach: { sessionId, context } };
+
+    const skillSelectionV1 = { v: 1 as const, forceIncludeSkillIds: ['approved-skill'],
+      forceExcludeSkillIds: [], excludeNativeSkillNames: [] };
+    const current = { ...metadata, skillSelectionV1 };
+    setEncryptedMetadata(8, current);
+    const replacementOptions = await resolveRespawnSessionOptionsWithRuntimeSnapshot({
+      sessionId, spawnOptions: wakeOptions, vendorResumeId: 'live-native-session',
+      defaultOptions: wakeOptions, readPersistedSessionMetadata: async () => current,
+    });
+    const result = await resolveSpawnBackendIdentity({
+      existingSessionId: sessionId, resume: replacementOptions.resume ?? '',
+      agentTarget: replacementOptions.agentTarget, backendTarget: replacementOptions.backendTarget,
+      credentials, admittedPendingSessionAttach: replacementOptions.admittedPendingSessionAttach,
+    });
+
+    expect(result).toMatchObject({ ok: true, effectiveResume: 'live-native-session',
+      sessionAttachPayload: { snapshot: { metadataVersion: 8, metadata: { skillSelectionV1 } } } });
+  });
+
   it('preserves a safe Session-detail diagnostic in the typed spawn failure', () => {
     expect(mapExistingSessionAttachFailureToSpawnError({
       ok: false,
