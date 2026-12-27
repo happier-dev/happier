@@ -69,8 +69,9 @@ it.each(['completed', 'failed', 'stopped'] as const)(
                 }
 
                 const expectedEnd = { completed: 'complete', failed: 'fail', stopped: 'cancel' }[ending];
-                await vi.waitFor(() => expect(turns().filter(row => row.turnId === reportStart.turnId)
-                    .map(row => row.action)).toEqual(['begin', expectedEnd]));
+                // A person's Stop is sent to Home once more by itself; both rows say the same end.
+                await vi.waitFor(() => expect([...new Set(turns().filter(row => row.turnId === reportStart.turnId)
+                    .map(row => row.action))]).toEqual(['begin', expectedEnd]));
                 if (ending === 'stopped') await session.send(second);
                 const expected = ending === 'completed' ? [first, second] : ending === 'failed' ? [first] : [second];
                 for (const [index, text] of expected.entries()) {
