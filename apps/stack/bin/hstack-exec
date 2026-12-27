@@ -12,6 +12,7 @@
 # --arch=x64 or --arch=arm64 leaves out the workers of another type, for what is compiled there and used elsewhere.
 # --required-tools=docker leaves out the workers without Docker. It knows no other tool.
 # --queue-first gives a large run the next place on a worker; if others wait without it, every second one.
+# --queue-last lets every other run of its size go first.
 # --repo=CHECKOUT runs it in another checkout. One without node_modules uses the packages of the main checkout. 0.2,
 # installed with yarn, runs only here.
 # A worker gets the files as they are now, open edits included, in a folder of its own that is deleted afterwards.
@@ -38,7 +39,7 @@ whole_app_types() { # command...
 }
 
 parse() {
-  where=here local='' script='' cwd='' env_names='' config='' base='' patches='' large='' first='' arch='' docker=''
+  where=here local='' script='' cwd='' env_names='' config='' base='' patches='' large='' first='' last='' arch='' docker=''
   case "$0" in */*) root=${0%/*} ;; *) root=$(command -v -- "$0"); root=${root%/*} ;; esac
   root=$(cd "$root/../../.." && pwd -P) || exit 1; own_root=$root
   while [ $# -gt 0 ]; do
@@ -52,6 +53,7 @@ parse() {
 " base=${base:-HEAD} ;;
       --large) large=1 ;;
       --queue-first) first=1 ;;
+      --queue-last) last=9 ;;
       --arch=x64) arch=x86_64 ;;
       --arch=arm64) arch=aarch64 ;;
       --workers=?*) config=${1#--workers=} ;;
@@ -406,7 +408,8 @@ free_disk_mb() { df -Pk "$1" | awk 'NR == 2 { print int($4 / 1000) }'; }
 # many runs that start at the same time all see the same free disk and fill it together.
 disk_left_mb() {
   left=$(free_disk_mb "$HOME")
-  for start in $(find "$HOME/.happier-stack/run/places" -name '*.start' -mmin -10 2>/dev/null); do
+  # Most small runs write 0.3 GB, all of it while they start; a few and the large ones build for minutes.
+  for start in $(find "$HOME/.happier-stack/run/places" \( -name 'small-*.start' -mmin -3 -o -name 'large-*.start' -mmin -10 \) 2>/dev/null); do
     (lock -n 5) 5>"${start%.start}" || case "$start" in */small-*) left=$((left - 1500)) ;; *) left=$((left - 4000)) ;; esac
   done
   echo "$left"
@@ -675,6 +678,7 @@ run_there() {
     *typecheck*|*runTypeScriptCli*) size=large ;;
   esac
   [ -z "$large" ] || size=large
+  front=${last:-$front}
   # With a priority that everybody asks for, those who don't would never get a turn.
   [ -z "$first" ] || [ "$size" = large ] || { first=''; say '--queue-first has no effect for small runs; name a computer with room: --worker --target=<name>'; }
   needs=${docker:-$needs}${arch:+,$arch}

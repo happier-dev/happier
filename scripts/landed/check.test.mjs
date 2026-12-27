@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const source = dirname(fileURLToPath(import.meta.url));
 const tooling = join(source, '../..');
-const { diagnostics, importersOf, packagesToCheck, render } = await import('./check.mjs');
+const { diagnostics, importersOf, packagesToCheck, render, untried } = await import('./check.mjs');
 
 const skip = spawnSync('systemctl', ['--user', 'show-environment']).status !== 0 && 'needs systemd';
 
@@ -666,12 +666,28 @@ test('a round takes the last landed files first, the others keep their turn thro
   const late = [0, 1, 2].map(i => `packages/a/src/late${i}.test.ts`);
   assert.ok(late.every(file => first.ran[file] === first.sha), 'the last landing is not behind the others');
   assert.equal(Object.keys(first.ran).length, 160);
-  assert.match(first.page, /not run: tests: 8 edited test files wait for their turn/u);
+  assert.match(first.page, /not run: tests: 8 edited test files wait for their turn, the last landed comes first; the oldest landed \d{4}-[^\n]* UTC/u);
+  assert.match(untried(first), /^8 edited test files /u);
   // What a restart reads is what the follower wrote.
   const kept = JSON.parse(JSON.stringify(entry));
   for (const key of Object.keys(entry)) delete entry[key];
   Object.assign(entry, kept);
   assert.equal(Object.keys((await tests()).ran).length, 168);
+});
+
+test('the tests let every other run go first, and what needs more memory runs again with more', async t => {
+  const { repo, write, commit, file, tests } = await repositoryWithTests(t);
+  const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
+  write('apps/stack/bin/hstack-exec', launcher.replace('echo run', 'case "$2 $*" in --cwd=packages/a*--large*) ;; --cwd=packages/a*) echo "$*" >>asked; echo OUT OF MEMORY; exit 137 ;; esac\necho run'));
+  write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { 'test:integration:local': 'vitest run -c one.config.ts' } }));
+  write('packages/a/one.config.ts', "export default { test: { include: ['src/big.*'] } };\n");
+  file('one', "it('is one', () => expect(value).toBe(1));");
+  file('big.integration', "it('is big', () => expect(value).toBe(1));");
+  commit('test: add an ordinary one and one that needs more', 'TWO');
+  const { ran, page } = await tests();
+  assert.deepEqual(Object.keys(ran).sort(), ['packages/a/src/big.integration.test.ts', 'packages/a/src/one.test.ts'], page);
+  const asked = readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').map(line => line.split(' -- ')[0]);
+  assert.deepEqual(asked.map(line => (line.match(/--(?:queue-last|queue-first|large)/gu) ?? []).join(' ')).sort(), ['--large --queue-first', '--queue-last', '--queue-last']);
 });
 
 test('the slow tests have a loop of their own, and a file that lands again while it runs keeps its turn', async t => {

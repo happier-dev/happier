@@ -799,7 +799,7 @@ test('a run with --queue-first that waits keeps one free place, not all of them'
   assert.equal(await Promise.race([ended, late]), 0);
 });
 
-test('small runs go in the order they came, also those with --queue-first', { skip, timeout: 60_000 }, async t => {
+test('small runs go in the order they came, also those with --queue-first; those with --queue-last go after all others', { skip, timeout: 60_000 }, async t => {
   const { base, start, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces: 1 }] }));
   mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
@@ -812,13 +812,15 @@ test('small runs go in the order they came, also those with --queue-first', { sk
     child.stdout.on('data', data => order.push(String(data).split(' ')[0]));
     return new Promise(resolve => child.once('close', resolve));
   };
-  const runs = [small('earlier')];
+  const runs = [small('last', '--queue-last')];
+  await sleep(1500);
+  runs.push(small('earlier'));
   await sleep(1500);
   runs.push(small('later', '--queue-first'));
   await sleep(3000);
   holder.kill();
-  assert.deepEqual(await Promise.all(runs), [0, 0]);
-  assert.deepEqual(order, ['earlier', 'later']);
+  assert.deepEqual(await Promise.all(runs), [0, 0, 0]);
+  assert.deepEqual(order, ['earlier', 'later', 'last']);
 });
 
 test('launchers that wait for the same worker share its answers, and one of them takes a free place', { skip, timeout: 90_000 }, async t => {
@@ -1019,7 +1021,7 @@ test('the types of one package go before the small runs that came earlier', { sk
 });
 
 test('a worker keeps disk free for the runs that have just started there', { skip, timeout: 60_000 }, async t => {
-  const { base, start, run } = checkout(t);
+  const { base, start, run, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3, smallPlaces: 3 }] }));
   writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 23000000 0% /\n', { mode: 0o755 });
   const first = start('--worker', '--', 'sh', '-c', 'echo runs; sleep 6; echo ended');
@@ -1031,11 +1033,15 @@ test('a worker keeps disk free for the runs that have just started there', { ski
   assert.match(second.stderr, /w: 19 GB of disk left \(23 free, less what runs that just started will write\), needs 20/);
   assert.equal(second.stdout, 'second\n', 'the first run has ended, so nothing is kept for it');
   // Runs that name their tests write less, so less is kept for them.
-  const small = start('--worker', '--', 'sh', '-c', 'echo small; sleep 6', 'a.test.mjs');
+  const small = start('--worker', '--', 'sh', '-c', 'echo small; sleep 20', 'a.test.mjs');
   small.stdout.on('data', data => { said += data; });
   t.after(() => small.kill());
   while (!said.includes('small')) await sleep(50, null, { signal: t.signal });
   assert.doesNotMatch(run('--worker', '--', 'echo', 'third').stderr, /waiting/);
+  // After four minutes most of them have written what they write.
+  writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 21000000 0% /\n', { mode: 0o755 });
+  execFileSync('touch', ['-d', '4 minutes ago', join(worker, '.happier-stack/run/places/small-1.start')]);
+  assert.doesNotMatch(run('--worker', '--', 'echo', 'fourth').stderr, /waiting/);
 });
 
 test('a run that waits says of each worker why it cannot take it', { skip, timeout: 60_000 }, async t => {

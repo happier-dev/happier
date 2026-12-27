@@ -451,10 +451,13 @@ export async function tests({ entry, sha, tell, quick }) {
   const moved = entry.sha !== sha;
   if (moved) {
     entry.notRun = entry.notRun.filter(line => !line.startsWith('tests: '));
-    const changed = [...new Set(lines(git('log', '--no-merges', '--no-renames', '--name-only', '--format=', `${entry.sha}..${sha}`)))].filter(file => isTest(file) && known.has(file));
+    const landed = new Map();
+    let at = 0;
+    for (const line of lines(git('log', '--no-merges', '--no-renames', '--name-only', '--format=%x02%ct', `${entry.sha}..${sha}`))) if (line[0] === '\x02') at = line.slice(1) * 1000; else if (!landed.has(line)) landed.set(line, at);
+    const changed = [...landed.keys()].filter(file => isTest(file) && known.has(file));
     const before = changed.length ? listed(entry.sha) : undefined;
     // A failure is somebody's only when the same file ran before, or did not exist.
-    for (const [i, file] of changed.entries()) entry.open[file] = { from: waits(file) ? entry.open[file].from : entry.ran[file] ?? (before.has(file) ? null : entry.sha), reason: 'waits for its turn', next: 'round', since: Date.now() - i };
+    for (const [i, file] of changed.entries()) entry.open[file] = { from: waits(file) ? entry.open[file].from : entry.ran[file] ?? (before.has(file) ? null : entry.sha), reason: WAITS, next: 'round', since: landed.get(file) - i };
     if (!changed.length) entry.notRun.push('tests: no tests ran at this commit');
     entry.sha = entry.at = sha;
   }
@@ -570,13 +573,18 @@ export async function tests({ entry, sha, tell, quick }) {
   const shared = async () => {
     if (!together.length) return;
     const argument = quote(JSON.stringify(together.map(([folder, command]) => [folder, command])));
-    const { begun, reason } = await launchAll(sha, `--tests ${argument}`, { onStart: i => tell({ now: [together[i][0]] }), onEnd: (i, run) => together[i][2](run) });
+    const { begun, reason } = await launchAll(sha, `--tests ${argument}`, { options: '--queue-last', onStart: i => tell({ now: [together[i][0]] }), onEnd: (i, run) => together[i][2](run) });
     for (const [, , , group] of together.slice(begun)) leave(group, `the run ended before them: ${reason}`, 'round');
   };
-  const alone = async one => { // what its first setup leaves out goes to the next one
-    for (; one; one = finish(one, await (one.kind === 'database'
-      ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${one.group.map(file => `--contract-file ${quote(posix.relative(one.folder, file))}`).join(' ')}`, { minutes: 45, options: '--required-tools=docker' })
-      : launch(sha, one.folder, command(one), { minutes: 45 })))) tell({ now: [one.folder] });
+  const alone = async one => { // what its first setup leaves out goes to the next one; what needs more memory runs again with more
+    while (one) {
+      tell({ now: [one.folder] });
+      const options = one.large ? '--large --queue-first' : '--queue-last';
+      const run = await (one.kind === 'database'
+        ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${one.group.map(file => `--contract-file ${quote(posix.relative(one.folder, file))}`).join(' ')}`, { minutes: 45, options: `--required-tools=docker ${options}` })
+        : launch(sha, one.folder, command(one), { minutes: 45, options }));
+      one = !one.large && run.code === 137 && run.output.includes('OUT OF MEMORY') ? { ...one, large: true } : finish(one, run);
+    }
   };
   await Promise.all([shared(), ...groups.filter(({ kind }) => !ordinary(kind)).map(alone)]);
   if (!chosen.length) return;
@@ -715,6 +723,12 @@ const STEPS = ['types', 'generated', 'tests'];
 const MARK = '\t';
 /** One line of a complete list: the failure, how sure the commit is, the commit, its Lane. */
 export const row = ({ file, text, by: commit, known, times = 1 }) => [`${text}${times > 1 ? ` (${times} times)` : ''}`, !known ? 'first look' : inTests({ file }) ? 'new in a test' : 'new', commit?.sha ? `${commit.sha.slice(0, 11)} ${commit.subject} [${commit.why}]` : commit?.why ?? 'no commit found', commit?.lane || 'no Lane'].join(MARK);
+const WAITS = 'waits for its turn';
+/** How many test files landed and did not run yet, and since when. */
+export function untried({ open = {} } = {}) {
+  const since = Object.values(open).filter(({ reason }) => reason === WAITS).map(one => one.since);
+  return since.length ? `${since.length} edited test files wait for their turn, the last landed comes first; the oldest landed ${clock(since.reduce((a, b) => Math.min(a, b)))}` : '';
+}
 const clock = time => `${new Date(time).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
 const standsStill = ({ since, reason }) => `standing still since ${clock(since)}, ${reason.replace(/\s*\n\s*/gu, ' | ')}`;
@@ -761,9 +775,8 @@ export function render(state, { running = {}, landing, note, restart }) {
     const own = [...entry?.stopped ? [`${name}: ${entry.stopped}`] : [], ...entry?.starts ? [entry.starts] : [], ...entry?.notRun ?? []];
     gaps.push(own);
     if (!entry?.sha) { out.push(`- **${name}**: not run yet`); continue; }
-    const open = Object.entries(entry.open ?? {}).filter(([, { reason }]) => reason !== 'waits for its turn');
-    const turn = Object.keys(entry.open ?? {}).length - open.length;
-    if (turn) own.push(`tests: ${turn} edited test files wait for their turn, the last landed comes first`);
+    const open = Object.entries(entry.open ?? {}).filter(([, { reason }]) => reason !== WAITS);
+    if (untried(entry)) own.push(`tests: ${untried(entry)}`);
     for (const [group, files] of Map.groupBy(open, ([file, { reason }]) => `tests of ${packageOf(file)}: ${reason}`)) {
       const names = files.map(([file]) => posix.relative(packageOf(file), file));
       own.push(`${group}: ${names.join(', ')}`);
@@ -853,7 +866,7 @@ async function follow(folder) {
   const running = {};
   const publish = () => {
     write('landed-state.json', JSON.stringify(state));
-    for (const name of steps) write(`LANDED-${name}.txt`, Object.values(state[name]?.failures ?? {}).filter(failure => !borrowed(state[name], failure)).sort((a, b) => inTests(a) - inTests(b)).map(failure => `${row(failure)}\n`).join(''));
+    for (const name of steps) write(`LANDED-${name}.txt`, `${untried(state[name]) && `NOT COMPLETE, a file that is not in this list is not green for that: ${untried(state[name])}\n`}${Object.values(state[name]?.failures ?? {}).filter(failure => !borrowed(state[name], failure)).sort((a, b) => inTests(a) - inTests(b)).map(failure => `${row(failure)}\n`).join('')}`);
     write('LANDED.md', render(state, { running, landing, note: get('Note'), restart }));
   };
   const heard = (name, { now, events, notes = {} }) => {
