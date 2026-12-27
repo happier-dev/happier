@@ -449,6 +449,13 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                 sessionMessages: requestId !== null && readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
             });
         },
+        useWaitingAnswer: (request) => {
+            const normalizedSessionId = normalizeSessionId(sessionId);
+            return useStorage((state) => (request ? state.sessionPending[normalizedSessionId]?.messages : undefined)
+                ?.find(({ pendingNativeAnswer: answer }) => answer?.id === request?.id
+                    && (request?.turnId === undefined || answer?.turnId === request.turnId))?.pendingNativeAnswer ?? null,
+            { sessionPending: request ? [normalizedSessionId] : EMPTY_IDS });
+        },
         useSessionRestart: () => useSessionField(readSessionRestart),
         useAwareness: () => useSessionAwareness(sessionId, serverId).awareness,
         useRuntimeLastObservedAt: (enabled = true) => useSessionField((session) => (
@@ -458,7 +465,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         | 'useMessageIdsOldestFirst' | 'useMessagesById' | 'useReviewFollowUps' | 'useHasWorkflowPrompt' | 'useEventEmphasis' | 'useInitialUserMessage' | 'useMessage' | 'useMessagesByIds'
         | 'useReducerState' | 'useMetadata' | 'useAgentState' | 'useAgentStateSelection' | 'useWorkspacePath'
         | 'useArchivedAt' | 'useSessionTurns'
-        | 'useForkSupportSource' | 'useAuthorship' | 'loadToolOutput' | 'usePendingRequests' | 'usePendingPermissionRequest' | 'usePendingUserActionRequest' | 'useAwareness' | 'useRuntimeLastObservedAt' | 'useSessionRestart'>;
+        | 'useForkSupportSource' | 'useAuthorship' | 'loadToolOutput' | 'usePendingRequests' | 'usePendingPermissionRequest' | 'usePendingUserActionRequest' | 'useWaitingAnswer' | 'useAwareness' | 'useRuntimeLastObservedAt' | 'useSessionRestart'>;
 }
 
 type AppSourceProviderProps = Readonly<{

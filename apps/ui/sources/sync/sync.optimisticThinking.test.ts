@@ -992,7 +992,7 @@ describe('sync.sendMessage optimistic thinking', () => {
         await sync.fetchPendingMessages(sessionId);
 
         expect(requestSpy.mock.calls.map(([path, init]) => [path, init])).toContainEqual([
-            `/v2/sessions/${sessionId}/pending?includeDiscarded=1`,
+            `/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`,
             { method: 'GET', cache: 'no-store' },
         ]);
         expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([
@@ -1189,7 +1189,7 @@ describe('sync.sendMessage optimistic thinking', () => {
 
             await vi.waitFor(() => {
                 expect(requestSpy.mock.calls.map(([path, init]) => [path, init?.method])).toContainEqual([
-                    `/v2/sessions/${sessionId}/pending?includeDiscarded=1`,
+                    `/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`,
                     'GET',
                 ]);
                 expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([]);
@@ -1268,7 +1268,7 @@ describe('sync.sendMessage optimistic thinking', () => {
                 (sync as any).applyMessages(sessionId, committed);
                 await vi.waitFor(() => {
                     expect(requestSpy.mock.calls.map(([path, init]) => [path, init?.method]).sort()).toEqual([
-                        [`/v2/sessions/${sessionId}/pending?includeDiscarded=1`, 'GET'],
+                        [`/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`, 'GET'],
                         [`/v2/sessions/${sessionId}/execution-runs/run-a/pending?includeDiscarded=1`, 'GET'],
                         [`/v2/sessions/${sessionId}/execution-runs/run-b/pending?includeDiscarded=1`, 'GET'],
                     ].sort());
@@ -2896,7 +2896,7 @@ describe('sync.sendMessage optimistic thinking', () => {
 
         expect(requests).toEqual([
             { path: `/v2/sessions/${sessionId}/pending/${localId}/action`, method: 'PATCH' },
-            { path: `/v2/sessions/${sessionId}/pending?includeDiscarded=1`, method: 'GET' },
+            { path: `/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`, method: 'GET' },
         ]);
     });
 

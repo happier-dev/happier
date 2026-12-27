@@ -31,6 +31,8 @@ type QuestionGroupState = Readonly<{
     ready: readonly GroupedQuestion[];
     dismissAction?: React.ReactNode;
     total: number;
+    /** Questions of the set whose given answer the Home keeps for the computer: nothing left to answer or send. */
+    waiting: number;
     /** How many answers the running Send holds; 0 when none runs. */
     sendingCount: number;
     results: readonly QuestionOutcome[];
@@ -40,7 +42,8 @@ type QuestionGroupState = Readonly<{
 function createReadyQuestionGroup() {
     const questions = new Map<object, Readonly<{ question: GroupedQuestion; ready: boolean }>>();
     const listeners = new Set<() => void>();
-    let state: QuestionGroupState = { ready: [], total: 0, sendingCount: 0, results: [] };
+    const waiting = new Set<object>();
+    let state: QuestionGroupState = { ready: [], total: 0, waiting: 0, sendingCount: 0, results: [] };
     // A newly settled answer can move on once all registered questions are settled.
     const settledIds = new Set<string>();
     function settle(ids: readonly string[], moveOn: (() => void) | undefined) {
@@ -91,6 +94,14 @@ function createReadyQuestionGroup() {
                 publishQuestions();
             };
         },
+        registerWaiting(key: object) {
+            waiting.add(key);
+            publish({ waiting: waiting.size });
+            return () => {
+                waiting.delete(key);
+                publish({ waiting: waiting.size });
+            };
+        },
     };
 }
 
@@ -115,6 +126,13 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
             send: () => ref.current.id === id ? ref.current.send() : Promise.resolve('replaced'),
             moveOn: () => ref.current.moveOn?.() }, ready);
     }, [asker, group, id, label, ready, dismissAction]);
+    return null;
+}
+
+/** Takes the place of its `ReadyQuestionEntry` while the Home keeps the question's answer. */
+export function WaitingQuestionEntry() {
+    const group = useQuestionSendGroup()?.group;
+    React.useLayoutEffect(() => group?.registerWaiting({}), [group]);
     return null;
 }
 
@@ -185,16 +203,16 @@ export function QuestionSendBar({ group, chrome, questionCount = 0, single = fal
 }>) {
     const { theme } = useUnistyles();
     const presentationTheme = usePluginUiTheme(theme);
-    const { ready, total: grouped, sendingCount, dismissAction } = React.useSyncExternalStore(group.subscribe, group.readState, group.readState);
+    const { ready, total: grouped, waiting, sendingCount, dismissAction } = React.useSyncExternalStore(group.subscribe, group.readState, group.readState);
     const answered = sendingCount || ready.length;
-    const total = Math.max(grouped, answered, questionCount);
+    const total = Math.max(grouped, answered, questionCount - waiting);
     const label = t('sessionWork.needsYou.answered', { answered, total });
     // One dash per question, answered ones in the accent (lab W1 `.uws-send` meter).
     const segments = React.useMemo(() => Array.from({ length: total }, (_, index) => ({
         value: 1 / total,
         color: index < answered ? theme.colors.accent.blue : theme.colors.border.default,
     })), [answered, total, theme.colors.accent.blue, theme.colors.border.default]);
-    if (answered === 0 && chrome === 'card') return null;
+    if (answered === 0 && (chrome === 'card' || waiting > 0 && total === 0)) return null;
     const sending = sendingCount > 0;
     return (
         <QuestionSendFrame chrome={chrome}>

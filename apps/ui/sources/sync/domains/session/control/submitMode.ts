@@ -1,6 +1,6 @@
 import { isSessionRuntimeRunning } from '@/sync/domains/session/attention/runtimePresentation';
 import { isNonSteerablePromptPayload } from '@happier-dev/protocol/sessions/messages/special-commands';
-import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import type { PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { SessionInactiveResumePolicy } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import {
@@ -47,7 +47,7 @@ export type SessionMessageDeliveryDecision = Readonly<{
     intent: SessionMessageDeliveryIntent;
     reason: string;
     pendingSupportState: PendingQueueSubmitSupportState;
-    requestedAction?: PendingRequestedActionV1;
+    requestedAction?: PendingMessageRequestedActionV1;
     directBypassReason?: SessionMessageDirectBypassReason;
     nonSteerablePayloadReason?: string;
     canSteerWithoutApplying?: boolean;

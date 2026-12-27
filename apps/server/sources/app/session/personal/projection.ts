@@ -34,6 +34,7 @@ import {
 import { projectSessionFollowFacts } from "./followFacts";
 import { readLiveNativeRequestCounts } from "./pendingRequestAttention";
 import { loadSessionRuleReadStatesInTx, type SessionRuleReadStates } from "./readState";
+import { ordinaryPendingMessageWhere } from "@/app/session/pending/pendingQueueVisibility";
 import { mapPendingActivationAuthorization, mapPendingActivationFailureDetails } from "@/app/session/pending/pendingActivationAuthorization";
 
 /** Even a detail without personal facts needs access and the requesting Account's envelope. */
@@ -152,7 +153,8 @@ export async function attachSessionPendingFromOthersInTx<Row extends Readonly<{ 
     for (const chunk of portableQueryChunks({ values: [...owners.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
         const authors = await tx.sessionPendingMessage.groupBy({
             by: ["sessionId", "authorAccountId"],
-            where: { sessionId: { in: [...chunk] }, status: "queued", targetExecutionRunId: null, authorAccountId: { not: null } },
+            where: { sessionId: { in: [...chunk] }, status: "queued", targetExecutionRunId: null, authorAccountId: { not: null },
+                AND: ordinaryPendingMessageWhere() },
             _count: { _all: true },
         });
         for (const author of authors) if (author.authorAccountId !== owners.get(author.sessionId)) {

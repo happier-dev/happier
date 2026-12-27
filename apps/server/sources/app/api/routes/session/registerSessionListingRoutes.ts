@@ -24,6 +24,7 @@ import { readSessionEmbedRecipientEnvelopeInTx } from '@/app/session/encryption/
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SESSION_EMBED_KEY_PENDING_ERROR } from '@happier-dev/protocol/auth/accountApiTokens';
 import { auth } from '@/app/auth/auth';
+import { ordinaryPendingMessageSql } from '@/app/session/pending/pendingQueueVisibility';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -641,7 +642,8 @@ LEFT JOIN LATERAL (
 LEFT JOIN LATERAL (
     SELECT COALESCE(jsonb_agg(pm."targetExecutionRunId" ORDER BY pm."position" ASC)
             FILTER (WHERE pm."targetExecutionRunId" IS NOT NULL), '[]'::jsonb) AS "pending_run_ids",
-        COUNT(*) FILTER (WHERE pm."targetExecutionRunId" IS NULL AND pm."authorAccountId" <> s."accountId") AS "pending_from_others"
+        COUNT(*) FILTER (WHERE pm."targetExecutionRunId" IS NULL AND pm."authorAccountId" <> s."accountId"
+            AND ${ordinaryPendingMessageSql('pm', 'postgres')}) AS "pending_from_others"
     FROM "SessionPendingMessage" pm
     WHERE s."accountId" = $2
       AND (s."pendingVersion" > 0 OR s."pendingCount" > 0)

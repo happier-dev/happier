@@ -8779,6 +8779,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       agentIsolationUnavailable:
         "Izolacja agentów nie jest gotowa na tej maszynie. Poproś właściciela maszyny o sprawdzenie konfiguracji i spróbuj ponownie.",
       tryAgain: "Spróbuj ponownie",
+      questionAnswerMismatch: 'Odpowiedź nie pasuje do pytania ani jego opcji, więc nie została wysłana.',
       permissionAnswerUnconfirmed: "Odpowiedź wysłana, ale nie udało się potwierdzić, że dotarła. Zniknie, gdy agent zamknie prośbę.",
       permissionCheckAgain: "Sprawdź ponownie",
       permissionCheckAgainFailed: "Nie udało się teraz sprawdzić, więc odpowiedź pozostaje niepotwierdzona. Spróbuj ponownie za chwilę.",
@@ -10769,6 +10770,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         badgeLabel: ({ count }: { count: number }) =>
           count > 0 ? `Oczekujące (+${count})` : "Oczekujące",
         updatesWaiting: ({ count }: { count: number }) => count === 1 ? '1 aktualizacja czeka na następną turę' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `${count} aktualizacje czekają na następną turę` : `${count} aktualizacji czeka na następną turę`,
+        answerWaitsForComputer: 'Agent otrzyma ją, gdy jego komputer się włączy',
         deliveryStatus: {
           blocked: 'Zablokowano',
           held: 'Wstrzymana',

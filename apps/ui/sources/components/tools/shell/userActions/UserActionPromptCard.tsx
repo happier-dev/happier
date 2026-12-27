@@ -43,6 +43,9 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
     const transcriptSource = useSessionTranscriptSource();
     const sourceInteraction = transcriptSource.useInteraction();
     const chrome = props.chrome ?? 'card';
+    // Answered, and kept by the Home for the computer: the card no longer asks.
+    const answerWaits = Boolean(transcriptSource.useWaitingAnswer?.(props.executionRun === undefined
+        ? { id: props.request.id, turnId: props.request.turnId } : null));
 
     const model = React.useMemo(() => {
         return buildPermissionPromptModel({ request: props.request, metadata: props.metadata, nowMs: Date.now() });
@@ -73,14 +76,14 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
             <View style={styles.header}>
                 <View style={styles.icon}>
                     {/* A waiting question needs the person: its one mark of state is the attention ink. */}
-                    <Icon name="chat-circle-dots" size={16} color={theme.colors.state.attention.foreground} />
+                    <Icon name="chat-circle-dots" size={16} color={answerWaits ? theme.colors.text.secondary : theme.colors.state.attention.foreground} />
                 </View>
                 <View style={styles.headerText}>
                     <Text style={styles.title} numberOfLines={1}>
                         {headerText.title}
                     </Text>
                     {/* A question's body states its title and prompt in full: the subline only says who waits on it. */}
-                    {props.waits ? (
+                    {props.waits && !answerWaits ? (
                         // Short of room the name shortens; that an answer is awaited stays whole.
                         <View testID="user-action-prompt-card.waits" style={styles.waits}>
                             {props.waits.askerName ? (

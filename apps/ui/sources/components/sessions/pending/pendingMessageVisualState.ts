@@ -9,7 +9,7 @@ import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { isPendingDeliveryProviderEffectPossibleV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { isHostSentLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
-import { resolvePendingPriorityInvocation, type PendingForegroundState } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { DEFAULT_PENDING_REQUESTED_ACTION_V1, PENDING_NATIVE_ANSWER_REQUESTED_ACTION, resolvePendingPriorityInvocation, type PendingForegroundState, type PendingMessageRequestedActionV1, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { normalizePendingDeliveryBlockedReason, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { readSessionInputAuthority, type SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -172,6 +172,14 @@ export type PendingMessagesPresentation = Readonly<{
 
 export type PendingMessagesPresentationByRecipient = ReadonlyMap<string | undefined, PendingMessagesPresentation>;
 
+function isPendingNativeAnswerAction(action: PendingRequestedActionV1 | undefined): action is typeof PENDING_NATIVE_ANSWER_REQUESTED_ACTION {
+    return action?.kind === PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind;
+}
+
+export function isPendingNativeAnswer(message: PendingMessage): boolean {
+    return isPendingNativeAnswerAction(message.pendingRequestedAction);
+}
+
 export function resolvePendingMessageContentPresentation(message: PendingMessage): PendingMessageContentPresentation {
     const contentOpen = message.pendingDecryptFailure?.kind !== 'decrypt_failed' && message.pendingDecryption?.kind !== 'loading';
     const followInput = contentOpen ? readHostFollowInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput) : null;
@@ -233,7 +241,7 @@ export function resolvePendingMessagesPresentation(
     });
     const groups = groupFollowNoticesBySource(inputs.map(row => ({ id: row.message.id, followInput: row.followInput,
         foldable: row.visualState.kind === 'queued' || row.visualState.kind === 'delivering' })));
-    const blockedIndex = inputs.findIndex((row) => row.visualState.kind === 'blocked');
+    const blockedIndex = inputs.findIndex((row) => row.visualState.kind === 'blocked' && !isPendingNativeAnswer(row.message));
     let hasEarlierRow = false;
     const rows = inputs.map(row => {
         const group = groups.get(row.message.id);
@@ -248,10 +256,10 @@ export function resolvePendingMessagesPresentation(
             needsYou,
             opensSourceSession: needsYou && followInput !== null && 'sourceSessionId' in followInput.original,
             statesBlockedReason: !row.hostOnboarding && pendingMessageStatesBlockedReason(row.visualState),
-            canMutate: !folded && !aggregate,
+            canMutate: !folded && !aggregate && !isPendingNativeAnswer(row.message),
             canReorder: !folded && !aggregate && row.visualState.deliveryMutationPolicy !== 'effect_possible'
-                && !isLaunchOwnedPendingMessage(row.message) };
-        hasEarlierRow ||= !isUnacknowledgedLocalPendingMessage(row.message);
+                && !isLaunchOwnedPendingMessage(row.message) && !isPendingNativeAnswer(row.message) };
+        hasEarlierRow ||= !isUnacknowledgedLocalPendingMessage(row.message) && !isPendingNativeAnswer(row.message);
         return presentation;
     });
     const visibleRows = options?.visibleMessageIds ? rows.filter(row => options.visibleMessageIds!.has(row.message.id)) : rows;
@@ -486,7 +494,7 @@ export function paintsPendingMessageActionRow(params: Readonly<{
 }
 
 export function isPendingMessageProviderDeliveryInFlight(message: PendingMessage): boolean {
-    return message.pendingDeliveryStatus === 'server_delivering';
+    return message.pendingDeliveryStatus === 'server_delivering' && !isPendingNativeAnswer(message);
 }
 
 export function getPendingMessageVisualState(
@@ -741,7 +749,7 @@ export function resolvePendingMessageEditMode(
     session: PendingSessionAccess | null,
     requestedMode?: 'edit' | 'withdraw',
 ): 'edit' | 'withdraw' | null {
-    if (!session || !canManagePendingMessages(session)) return null;
+    if (!session || !canManagePendingMessages(session) || isPendingNativeAnswer(message)) return null;
     const takenIn = requestedMode === 'withdraw' || 'discardedAt' in message
         || message.pendingDeliveryBlockedReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE
         || readSessionInputAuthority(message.rawRecord?.meta, 'stored') !== null;
@@ -783,28 +791,39 @@ export function isAcceptedLocalPendingProjection(message: PendingMessage): boole
  * Shared by row actions and the empty-composer shortcut; in-flight custody stays with its sender. Nothing is
  * sent while the Session carries the person's withdrawn Machine access.
  */
-export function canUseDirectPendingDeliveryActions(
+export function readDirectPendingDeliveryAction(
     message: PendingMessage,
     visualState = getPendingMessageVisualState(message),
     session?: Pick<Session, 'active' | 'pendingActivationAuthorization'> & Readonly<{ metadata: object | null }>
         & Partial<HeldDeliverySession & Pick<Session, 'accessLevel' | 'runtimePlacement'>> | null,
-): boolean {
+): PendingMessageRequestedActionV1 | null {
+    const action = message.pendingRequestedAction;
+    if (isPendingNativeAnswerAction(action)) return null;
     const deliveryState = visualState.kind === 'materializing' ? getPendingMessageVisualState(message) : visualState;
     // Sending now starts a closed Session; a person who may not start it has only the owner's Resume to wait for.
     if (session?.access && session.active !== true && !canStartSession(session)
-        && !canDeliverHeldInputByResume(session)) return false;
-    return !isManagedPendingInputAwaitingWake(message, session)
-        && !isSessionMachineAccessRemoved({ session })
-        && !isLaunchOwnedPendingMessage(message)
-        && !isNextTurnReturnedAnswer(message)
-        && message.source !== 'local_outbound'
-        && !isAcceptedLocalPendingProjection(message)
-        && message.pendingDecryptFailure?.kind !== 'decrypt_failed'
-        && message.pendingDecryption?.kind !== 'loading'
-        && !message.pendingOutboxOperation
-        && deliveryState.kind !== 'cancelling'
-        && deliveryState.kind !== 'cancel_failed'
-        && deliveryState.deliveryMutationPolicy !== 'effect_possible';
+        && !canDeliverHeldInputByResume(session)) return null;
+    if (isManagedPendingInputAwaitingWake(message, session)
+        || isSessionMachineAccessRemoved({ session })
+        || isLaunchOwnedPendingMessage(message)
+        || isNextTurnReturnedAnswer(message)
+        || message.source === 'local_outbound'
+        || isAcceptedLocalPendingProjection(message)
+        || message.pendingDecryptFailure?.kind === 'decrypt_failed'
+        || message.pendingDecryption?.kind === 'loading'
+        || message.pendingOutboxOperation
+        || deliveryState.kind === 'cancelling'
+        || deliveryState.kind === 'cancel_failed'
+        || deliveryState.deliveryMutationPolicy === 'effect_possible') return null;
+    return action ?? DEFAULT_PENDING_REQUESTED_ACTION_V1;
+}
+
+export function canUseDirectPendingDeliveryActions(
+    message: PendingMessage,
+    visualState?: PendingMessageVisualState,
+    session?: Parameters<typeof readDirectPendingDeliveryAction>[2],
+): boolean {
+    return readDirectPendingDeliveryAction(message, visualState, session) !== null;
 }
 
 /**

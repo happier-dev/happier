@@ -1,7 +1,8 @@
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createHomeConnectionObservationFetch } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
-import { PENDING_INPUT_PROTOCOL_VERSION_V1, PENDING_INPUT_PROTOCOL_VERSION_V3, PENDING_INPUT_PROTOCOL_VERSION_V4, SESSION_SYNC_PROTOCOL_VERSION_RUNTIME_ACTIVITY } from '@happier-dev/protocol/clientCompatibility/primitives';
+import { PENDING_INPUT_PROTOCOL_VERSION_V1, PENDING_INPUT_PROTOCOL_VERSION_V3, PENDING_INPUT_PROTOCOL_VERSION_V4, PENDING_INPUT_PROTOCOL_VERSION_V6, SESSION_SYNC_PROTOCOL_VERSION_RUNTIME_ACTIVITY } from '@happier-dev/protocol/clientCompatibility/primitives';
+import { PENDING_NATIVE_ANSWER_DAEMON_VERSION } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import {
     observeServerFeaturesSnapshot,
     type CliServerFeaturesSnapshot,
@@ -60,12 +61,14 @@ export function resolveMachinePendingResetStartCapability(
 /** The truthful target-admission leaf from the daemon-wide cached server snapshot. */
 export function resolveMachineSessionInputAdmissionCapability(
     snapshot: CliServerFeaturesSnapshot | undefined,
-): Readonly<{ protocolVersions: readonly [1] | readonly [1, 2, 3] }> {
-    return snapshot?.status === 'ready'
-        && (snapshot.features.capabilities.session?.pendingInput?.protocolVersion ?? 0)
-            >= PENDING_INPUT_PROTOCOL_VERSION_V3
-        ? { protocolVersions: [1, 2, 3] }
-        : { protocolVersions: [1] };
+    nativeAnswerReceiverInstalled = false,
+): Readonly<{ protocolVersions: readonly [1] | readonly [1, 2, 3] | readonly [1, 2, 3, typeof PENDING_NATIVE_ANSWER_DAEMON_VERSION] }> {
+    const protocolVersion = snapshot?.status === 'ready'
+        ? snapshot.features.capabilities.session?.pendingInput?.protocolVersion ?? 0 : 0;
+    if (nativeAnswerReceiverInstalled && protocolVersion >= PENDING_INPUT_PROTOCOL_VERSION_V6) {
+        return { protocolVersions: [1, 2, 3, PENDING_NATIVE_ANSWER_DAEMON_VERSION] };
+    }
+    return protocolVersion >= PENDING_INPUT_PROTOCOL_VERSION_V3 ? { protocolVersions: [1, 2, 3] } : { protocolVersions: [1] };
 }
 
 function isReleasedServerV021(features: ReturnType<typeof FeaturesResponseSchema.parse>): boolean {

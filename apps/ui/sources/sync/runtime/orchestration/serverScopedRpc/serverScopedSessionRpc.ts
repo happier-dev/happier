@@ -61,6 +61,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
   payload: A;
   context: Extract<ResolvedServerAccountRequestContext, { scope: 'scoped' }>;
   operationTimeoutMs: number | null;
+  retainNativeAnswer?: true;
   networkMode?: 'background-task';
   onIssued?: () => void;
   signal?: AbortSignal;
@@ -125,6 +126,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
         params: params.payload,
         content: { mode: 'plain' },
         timeoutMs: params.operationTimeoutMs,
+        ...(params.retainNativeAnswer ? { retainNativeAnswer: true } : {}),
         onIssued: params.onIssued,
         signal: params.signal,
         transferRouting: params.transferRouting,
@@ -167,6 +169,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
       params: params.payload,
       content: { mode: 'e2ee', cipher: sessionEncryption },
       timeoutMs: params.operationTimeoutMs,
+      ...(params.retainNativeAnswer ? { retainNativeAnswer: true } : {}),
       onIssued: params.onIssued,
       signal: params.signal,
       transferRouting: params.transferRouting,
@@ -189,6 +192,7 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
   method: string;
   payload: A;
   timeoutMs?: number | null;
+  retainNativeAnswer?: true;
   onIssued?: () => void;
   signal?: AbortSignal;
   transferRouting?: SessionTransferRoutingV1;
@@ -215,6 +219,7 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
     try {
       return await apiSocket.sessionRPC<R, A>(sessionId, params.method, params.payload, {
         timeoutMs: operationTimeoutMs,
+        ...(params.retainNativeAnswer ? { retainNativeAnswer: true } : {}),
         onIssued,
         signal: params.signal,
         transferRouting: params.transferRouting,
@@ -240,6 +245,7 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
         payload: params.payload,
         context: retryContext,
         operationTimeoutMs,
+        ...(params.retainNativeAnswer ? { retainNativeAnswer: true } : {}),
         onIssued,
         signal: params.signal,
         transferRouting: params.transferRouting,
@@ -252,6 +258,7 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
     payload: params.payload,
     context,
     operationTimeoutMs,
+    ...(params.retainNativeAnswer ? { retainNativeAnswer: true } : {}),
     onIssued,
     signal: params.signal,
     transferRouting: params.transferRouting,
@@ -264,6 +271,7 @@ export async function sessionRpcWithServerAccountScope<R, A>(params: Readonly<{
   method: string;
   payload: A;
   timeoutMs?: number | null;
+  retainNativeAnswer?: true;
   onIssued?: () => void;
   signal?: AbortSignal;
   networkMode?: 'background-task';
@@ -286,6 +294,7 @@ export async function sessionRpcWithServerAccountScope<R, A>(params: Readonly<{
   if (context.scope === 'active') {
     const active = apiSocket.trySessionRpcForAccountScope<R>(params.scope, sessionId, params.method, params.payload, {
       timeoutMs: typeof params.timeoutMs === 'number' ? context.timeoutMs : null,
+      ...(params.retainNativeAnswer ? { retainNativeAnswer: true } : {}),
       onIssued: params.onIssued,
       signal: params.signal,
       transferRouting: params.transferRouting,
@@ -311,6 +320,7 @@ export async function sessionRpcWithServerAccountScope<R, A>(params: Readonly<{
     payload: params.payload,
     context,
     operationTimeoutMs: typeof params.timeoutMs === 'number' ? context.timeoutMs : null,
+    ...(params.retainNativeAnswer ? { retainNativeAnswer: true } : {}),
     onIssued: params.onIssued,
     signal: params.signal,
     networkMode: params.networkMode,

@@ -256,6 +256,7 @@ export async function callSocketRpc<R>(params: Readonly<{
   workspaceSyncSeedRouting?: WorkspaceSyncSeedRoutingV1;
   originalActionEnvelope?: ExternalActionRequestEnvelope;
   signal?: AbortSignal; onIssued?: () => void; requestId?: string;
+  retainNativeAnswer?: true;
   origin?: RequestOrigin;
   /** Send cooperative cancellation while retaining this call's result custody. */
   waitForResultOnCancel?: boolean;
@@ -339,6 +340,7 @@ export async function callSocketRpc<R>(params: Readonly<{
     const payload: SocketRpcRequestPayload = {
       method: answeringClient ? `${params.target.id}:${ANSWERING_CLIENT_RPC_PREFIX_V1}${params.method}` : method,
       params: encoded,
+      ...(params.retainNativeAnswer ? { pendingAnswerLocalId: callId } : {}),
       ...(params.content.mode === 'e2ee' && params.content.responseContentVersion === 1
         && params.target.kind === 'machine' && supportsSocketRpcResponseContentV1(params.method)
         ? { responseContentVersion: 1 as const } : {}),
@@ -368,6 +370,13 @@ export async function callSocketRpc<R>(params: Readonly<{
     });
     acknowledged = true;
     params.onResponse?.(ack);
+    if (ack && typeof ack === 'object' && 'pendingAnswerLocalId' in ack) {
+      if (params.retainNativeAnswer && 'ok' in ack && ack.ok === true
+        && ack.pendingAnswerLocalId === callId && Object.keys(ack).length === 2) {
+        return { ok: true, pendingAnswerLocalId: callId } as R;
+      }
+      throw createRpcCallError({ error: 'Invalid retained answer acknowledgement' });
+    }
     const result = await socketRpcCodec.decodeResult(params.content, ack, callId);
     // Pending-call cancellation is settled by the ACK owner. A valid decoded
     // acknowledgement remains authoritative even if cancellation arrives later.

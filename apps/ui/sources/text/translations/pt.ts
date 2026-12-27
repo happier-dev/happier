@@ -9034,6 +9034,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       agentIsolationUnavailable:
         "O isolamento de agentes não está pronto nesta máquina. Peça ao proprietário da máquina para verificar a configuração e tente novamente.",
       tryAgain: "Por favor, tente novamente",
+      questionAnswerMismatch: 'A resposta não corresponde à pergunta nem às suas opções, por isso não foi enviada.',
       permissionAnswerUnconfirmed: "Resposta enviada, mas não foi possível confirmar que chegou. Isso se resolve quando o agente encerrar o pedido.",
       permissionCheckAgain: "Verificar novamente",
       permissionCheckAgainFailed: "Não foi possível verificar agora, então a resposta continua sem confirmação. Tente novamente em instantes.",
@@ -11030,6 +11031,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         badgeLabel: ({ count }: { count: number }) =>
           count > 0 ? `Pendentes (+${count})` : "Pendentes",
         updatesWaiting: ({ count }: { count: number }) => count === 1 ? '1 atualização aguardando o próximo turno' : `${count} atualizações aguardando o próximo turno`,
+        answerWaitsForComputer: 'O agente recebe-a quando o computador dele estiver ligado',
         deliveryStatus: {
           blocked: 'Bloqueado',
           held: 'Retido',

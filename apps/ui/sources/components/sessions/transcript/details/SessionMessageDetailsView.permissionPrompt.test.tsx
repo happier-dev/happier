@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Message } from "@happier-dev/session-core/messages";
 import type { ParticipantRecipientV1} from '@happier-dev/protocol/messages/structured/participantMessageV1';
-import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import type { PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { SessionParticipantTarget } from '@/sync/domains/session/participants/participantTargets';
 import { createMachineFixture, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -27,7 +27,7 @@ const autoRecipientState = vi.hoisted<{ value: ParticipantRecipientV1 | null }>(
 const recipientStateState = vi.hoisted<{
     value: {
         recipient: ParticipantRecipientV1 | null;
-        executionRunRequestedAction: PendingRequestedActionV1;
+        executionRunRequestedAction: PendingMessageRequestedActionV1;
         setManualRecipient: ReturnType<typeof vi.fn>;
         setExecutionRunRequestedAction: ReturnType<typeof vi.fn>;
     };

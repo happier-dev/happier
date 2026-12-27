@@ -120,7 +120,7 @@ function getDefaultActiveSync() {
             text: string,
             displayText?: string,
             metaOverrides?: Record<string, unknown>,
-            options?: Readonly<{ localId?: string | null; requestedAction?: import('@happier-dev/protocol/sessions/pending/pendingRequestedActionV1').PendingRequestedActionV1 }>,
+            options?: Readonly<{ localId?: string | null; requestedAction?: import('@happier-dev/protocol/sessions/pending/pendingRequestedActionV1').PendingMessageRequestedActionV1 }>,
         ) => await getSyncSingleton().enqueuePendingMessage(sessionId, text, displayText, metaOverrides, {
             ...options,
             requestedAction: options?.requestedAction ?? { v: 1, kind: 'enqueue' },

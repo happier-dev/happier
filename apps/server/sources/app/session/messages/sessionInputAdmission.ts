@@ -214,7 +214,7 @@ export async function areCurrentSessionInputMachineTargetsInTx(tx: Tx, targets: 
     });
 }
 
-function sameMachineTarget(left: SessionInputMachineTargetV1, right: SessionInputMachineTargetV1): boolean {
+export function sameMachineTarget(left: SessionInputMachineTargetV1, right: SessionInputMachineTargetV1): boolean {
     return left.homeId === right.homeId && left.accountId === right.accountId && left.sessionId === right.sessionId
         && left.machineId === right.machineId && left.installationId === right.installationId;
 }

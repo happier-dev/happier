@@ -81,6 +81,14 @@ import type { OwnConversationAddress } from './readOutsideConversation';
 import { readReplaySeedV1FromMetadata } from '@/agent/runtime/replaySeed/replaySeedV1';
 import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
+import { PENDING_INPUT_PROTOCOL_VERSION_V6 } from '@happier-dev/protocol/clientCompatibility/primitives';
+import {
+    readPendingNativeAnswerV1,
+    SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1,
+    SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1,
+    type PendingNativeAnswerOutcomeV1,
+    type PendingNativeAnswerV1,
+} from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readSessionOwnerTupleBasis, shouldSyncSessionSnapshotOnConnect, type AppliedSessionOwnerTuple,
     type OpenedSessionStateSnapshot, type OpenedSessionStateVersions } from './snapshotSync';
 import { createSessionTranscriptStoredContentUnavailableError } from './sessionTranscriptStoredContentUnavailable';
@@ -849,6 +857,11 @@ export class ApiSessionClient extends EventEmitter {
     private readonly executionRunPendingBindings = new Map<string, ExecutionRunPendingInputBinding>();
     private readonly executionRunPendingCustody = new Map<string, ExecutionRunPendingInputBinding>();
     private readonly executionRunPendingTargetListeners = new Set<(runId: string) => void | Promise<void>>();
+    private pendingNativeAnswerHandler: ((answer: PendingNativeAnswerV1, params: unknown) =>
+        Promise<PendingNativeAnswerOutcomeV1>) | null = null;
+    private pendingNativeAnswerDrain: Promise<void> | null = null;
+    private pendingNativeAnswerWake = false;
+    private pendingNativeAnswerSettlement: { localId: string; outcome: PendingNativeAnswerOutcomeV1 } | null = null;
     private readonly initialExecutionRunPendingTargetIds: readonly string[];
     private readonly terminalPendingSettlementLocalIdsInFlight = new Set<string>();
     private readonly terminalPendingSettlementOperationAbortController = new AbortController();
@@ -950,6 +963,73 @@ export class ApiSessionClient extends EventEmitter {
 
     getAgentStateResponseTargetDispatcher(): AgentStateResponseTargetDispatcher {
         return this.agentStateResponseTargetDispatcher;
+    }
+
+    bindPendingNativeAnswerHandler(handler: NonNullable<ApiSessionClient['pendingNativeAnswerHandler']>): void {
+        this.pendingNativeAnswerHandler = handler;
+        void this.wakePendingNativeAnswerDrain();
+    }
+
+    private wakePendingNativeAnswerDrain(): Promise<void> | undefined {
+        if (!this.pendingNativeAnswerHandler || !this.socket?.connected
+            || (this.sessionSyncPendingInputServerContractResult?.pendingInputProtocolVersion ?? 0)
+                < PENDING_INPUT_PROTOCOL_VERSION_V6) return;
+        this.pendingNativeAnswerWake = true;
+        return this.pendingNativeAnswerDrain ??= Promise.resolve().then(async () => {
+            while (this.pendingNativeAnswerWake) {
+                this.pendingNativeAnswerWake = false;
+                await this.drainPendingNativeAnswers();
+            }
+        }).catch(() => {
+            logger.debug('[pendingQueue] native answer drain stopped', { sessionId: this.sessionId });
+        }).finally(() => {
+            this.pendingNativeAnswerDrain = null;
+            if (this.pendingNativeAnswerWake) void this.wakePendingNativeAnswerDrain();
+        });
+    }
+
+    private async drainPendingNativeAnswers(): Promise<void> {
+        const { socket, sessionConnectionEpoch } = this;
+        const handler = this.pendingNativeAnswerHandler;
+        const signal = this.terminalPendingSettlementOperationAbortController.signal;
+        const isCurrent = () => !signal.aborted && this.socket === socket
+            && this.sessionConnectionEpoch === sessionConnectionEpoch && socket.connected;
+        if (!handler) return;
+        while (isCurrent()) {
+            const read = await emitSocketWithAck({ socket, event: SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1,
+                payload: { v: 1 as const }, signal });
+            if (!isCurrent() || !read || typeof read !== 'object' || !('ok' in read) || read.ok !== true
+                || !('answer' in read)) return;
+            const answer = readPendingNativeAnswerV1(read.answer);
+            if (!answer) {
+                if (read.answer === null) this.pendingNativeAnswerSettlement = null;
+                return;
+            }
+            if (this.pendingNativeAnswerSettlement?.localId !== answer.localId) {
+                const opened = await this.rpcHandlerManager.decodePendingNativeAnswerParams(answer);
+                if (!isCurrent()) return;
+                // Remember the effect while an ACK is outstanding, so reconnect can
+                // settle the same row without re-running the native answer.
+                this.pendingNativeAnswerSettlement = { localId: answer.localId,
+                    outcome: opened ? await handler(answer, opened.params).catch(() => {
+                        // It may already have taken effect, so it never runs again. A request still open can be answered again.
+                        logger.debug('[pendingQueue] native answer failed', { sessionId: this.sessionId });
+                        return 'permission_request_not_found' as const;
+                    }) : 'permission_request_not_found' };
+            }
+            if (!isCurrent()) return;
+            const settled = await emitSocketWithAck({ socket, event: SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1,
+                payload: { v: 1 as const, ...this.pendingNativeAnswerSettlement }, signal });
+            const { outcome } = this.pendingNativeAnswerSettlement;
+            if (settled && typeof settled === 'object' && 'error' in settled && settled.error === 'invalid_request'
+                && outcome !== 'applied' && outcome !== 'permission_request_not_found') {
+                // An older Home knows only one ending for an answer that wasn't given. Without it the row would stay.
+                this.pendingNativeAnswerSettlement = { localId: answer.localId, outcome: 'permission_request_not_found' };
+                continue;
+            }
+            if (!settled || typeof settled !== 'object' || !('ok' in settled) || settled.ok !== true) return;
+            this.pendingNativeAnswerSettlement = null;
+        }
     }
 
     bindAgentStateRequestStore(store: AgentStateRequestStore): void {
@@ -1560,7 +1640,12 @@ export class ApiSessionClient extends EventEmitter {
                     pendingVersion: state.pendingVersion,
                 });
                 if (!recipient) {
-                    void this.reconcilePendingProviderInputCustodyBeforeMaterialization({ pushedPendingVersion: state.pendingVersion });
+                    const reconcile = () => this.reconcilePendingProviderInputCustodyBeforeMaterialization({
+                        pushedPendingVersion: state.pendingVersion,
+                    });
+                    const nativeAnswerDrain = this.wakePendingNativeAnswerDrain();
+                    if (nativeAnswerDrain) void nativeAnswerDrain.then(reconcile);
+                    else void reconcile();
                     return;
                 }
                 this.notifyExecutionRunPendingTarget(recipient.runId);
@@ -2544,6 +2629,8 @@ export class ApiSessionClient extends EventEmitter {
                     || result.pendingInput === 'indeterminate'
                     || result.pendingInput === 'unsupported'
                 ) return;
+                await this.wakePendingNativeAnswerDrain();
+                if (this.sessionSyncPendingInputServerContractResult !== result) return;
 
                 // A Run with no Account update demand recovers missed Pending on the renewed Session contract.
                 for (const binding of this.executionRunPendingBindings.values()) {
@@ -3661,7 +3748,7 @@ export class ApiSessionClient extends EventEmitter {
         text: string;
         localId?: string;
         meta?: Record<string, unknown>;
-        requestedAction?: import('@happier-dev/protocol').PendingRequestedActionV1;
+        requestedAction?: import('@happier-dev/protocol').PendingMessageRequestedActionV1;
         recipient?: import('@happier-dev/protocol').ParticipantRecipientV1;
         structuredInputAdmissionPolicy?: SessionStructuredInputAdmissionPolicyV1;
         inputAdmission?: Readonly<{
@@ -3678,7 +3765,7 @@ export class ApiSessionClient extends EventEmitter {
         text: string;
         localId: string;
         meta?: Record<string, unknown>;
-        requestedAction?: import('@happier-dev/protocol').PendingRequestedActionV1;
+        requestedAction?: import('@happier-dev/protocol').PendingMessageRequestedActionV1;
         recipient?: import('@happier-dev/protocol').ParticipantRecipientV1;
         startsExecutionRun?: true;
         structuredInputAdmissionPolicy?: SessionStructuredInputAdmissionPolicyV1;
@@ -6484,6 +6571,7 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     async materializeNextPendingMessageSafely(opts: MaterializeNextPendingOptions = {}): Promise<MaterializeNextPendingResult> {
+        if (this.pendingNativeAnswerDrain) await this.pendingNativeAnswerDrain;
         if (this.providerInputClosing) return { type: 'no_pending' };
         return await this.trackPendingProviderInputMaterialization(this.interactionApi.materializeNextPendingMessageSafely(opts));
     }
@@ -7346,6 +7434,7 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     async popPendingMessage(): Promise<boolean> {
+        if (this.pendingNativeAnswerDrain) await this.pendingNativeAnswerDrain;
         if (this.providerInputClosing) return false;
         return await this.trackPendingProviderInputMaterialization(this.interactionApi.popPendingMessage());
     }

@@ -1,7 +1,7 @@
 import { parseActionExecuteFailure, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { hasRawSessionAttachmentSelectionV1, readIngressComposerAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
-import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import type { PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { ParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 
@@ -74,7 +74,7 @@ export type ServerScopedSessionSendMessageDeps = Readonly<{
     message: string,
     displayText: string | undefined,
     metaOverrides: Record<string, unknown> | undefined,
-    options: Readonly<{ localId: string; requestedAction: PendingRequestedActionV1; recipient?: ParticipantRecipientV1; targetMachineId?: string;
+    options: Readonly<{ localId: string; requestedAction: PendingMessageRequestedActionV1; recipient?: ParticipantRecipientV1; targetMachineId?: string;
       hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin; resumeWhenAvailable?: boolean }>,
   ) => Promise<Readonly<{ localId: string; accepted: boolean; cancelled?: true; terminal?: true }>>;
   schedulePendingOutboxRetry: (params: Readonly<{
@@ -96,7 +96,7 @@ async function defaultGetScopedSessionEncryption(params: Readonly<{
 function resolveServerScopedPendingRequestedAction(params: Readonly<{
   providerDeliveryIntent: 'immediate' | 'first_turn' | null | undefined;
   serverWireMode: PendingInputServerWireMode | null;
-}>): PendingRequestedActionV1 {
+}>): PendingMessageRequestedActionV1 {
   if (
     params.providerDeliveryIntent === 'first_turn'
     && params.serverWireMode !== null
@@ -138,7 +138,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
     profileId?: string | null;
     messageLocalId?: string | null;
     providerDeliveryIntent?: 'immediate' | 'first_turn' | null;
-    requestedAction?: PendingRequestedActionV1;
+    requestedAction?: PendingMessageRequestedActionV1;
     resumeWhenAvailable?: boolean;
     recipient?: ParticipantRecipientV1;
     targetMachineId?: string;
@@ -188,7 +188,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
       const displayText = typeof args.displayText === 'string' ? args.displayText : undefined;
       const metaOverrides = { ...(args.metaOverrides ?? {}), ...(profileId ? { profileId } : {}) };
 
-      let requestedAction: PendingRequestedActionV1;
+      let requestedAction: PendingMessageRequestedActionV1;
       let result: Readonly<{ localId: string; accepted: boolean; cancelled?: true; terminal?: true }>;
       let outboxScope: ServerAccountScope | null = null;
       if (context.scope === 'active') {

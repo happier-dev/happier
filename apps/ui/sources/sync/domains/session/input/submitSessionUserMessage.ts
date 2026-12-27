@@ -3,7 +3,7 @@ import { DEFAULT_SESSION_INACTIVE_RESUME_POLICY } from '@happier-dev/protocol/ac
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { normalizeParticipantRecipientRoutingIdentityV1, withParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { withSessionUserMessageDeliveryIntentMeta } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
-import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import type { PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { readSessionAutoResumeRefusalV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -426,7 +426,7 @@ async function switchRemoteAfterPendingEnqueueIfNeeded(
 }
 
 function requestedActionRequiresRuntimeActivation(
-    action: PendingRequestedActionV1,
+    action: PendingMessageRequestedActionV1,
     opts: SubmitSessionUserMessageOptions,
 ): boolean {
     return (action.kind === 'send_now' || action.kind === 'steer_now')
@@ -436,7 +436,7 @@ function requestedActionRequiresRuntimeActivation(
 function selectInactiveSessionResumePolicy(
     opts: SubmitSessionUserMessageOptions,
     decision: SessionMessageDeliveryDecision,
-    requestedAction: PendingRequestedActionV1,
+    requestedAction: PendingMessageRequestedActionV1,
 ): 'when_available' | 'online_only' | null {
     // `active` is the Session's running state. Live presence is a separate observation that a
     // fresh client lacks until the runtime next publishes, and its absence is not a stop: the

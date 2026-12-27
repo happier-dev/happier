@@ -26,6 +26,7 @@ import { ActionIdSchema, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECT
 import { SessionConfigOptionWriteReceiptSchema } from '../../../sessions/control/sessionConfigOptionV1.js';
 import { SessionStatusResultSchema } from '../../../sessions/control/contract.js';
 import type { NativePermissionChoiceAnswerV1, NativePermissionChoicesV1 } from '../../../sessions/permissions/nativeChoicesV1.js';
+import { PendingNativeAnswerLocalIdV1Schema } from '../../../sessions/pending/pendingRequestedActionV1.js';
 
 export function readOfferedPermissionFollowUp(offer: NativePermissionChoicesV1 | undefined, answer: NativePermissionChoiceAnswerV1 | undefined) {
   return offer?.requirementId === answer?.requirementId ? offer?.choices.find(choice => choice.id === answer?.choiceId)?.followUp : undefined;
@@ -300,6 +301,7 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
             context: ctx,
             ...(decision ? { decision } : {}),
             ...(nativeChoice === undefined ? {} : { nativeChoice }),
+            ...(followUp ? { hasOfferedFollowUp: true as const } : {}),
             requestId: hasOwn(data, 'requestId') ? readNullableString(data.requestId) : null,
             turnId: hasOwn(data, 'turnId') ? readNullableString(data.turnId) : null,
             ...(data.mode === undefined ? {} : { mode: SessionPermissionRespondPayloadV1Schema.shape.mode.parse(data.mode) }),
@@ -310,7 +312,9 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
             ...(serverId ? { serverId } : {}),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
-          return completeOfferedPermissionChoice(completeActionResult(res), followUp,
+          const answered = completeActionResult(res);
+          if (answered.ok && PendingNativeAnswerLocalIdV1Schema.safeParse(readRecord(answered.result)?.pendingAnswerLocalId).success) return answered;
+          return completeOfferedPermissionChoice(answered, followUp,
             (id, input) => inv.executeFollowUp(id, input, ctx));
         }
 

@@ -1454,6 +1454,7 @@ export async function bootstrapMachineSyncRuntime(
         ...(params.mcpServers ? { mcpServers: params.mcpServers } : {}),
         ...(params.sessionRunnerStatus ? { sessionRunnerStatus: params.sessionRunnerStatus } : {}),
         sessionPendingResetStartInstalled: pendingResetStartPorts !== null && pendingResetStartReady,
+        sessionPendingNativeAnswerReceiverInstalled: true,
         onAgentInventoryPublicationDeferred: () => { didRefreshMachineMetadata = false; },
         npmRegistryProfiles: {
           machineId: params.machineId,

@@ -36,6 +36,7 @@ const MachineSessionInputAdmissionCapabilitySchema = lazyZodSchema(() => z.reado
     MachineOperationProtocolVersionsV1Schema,
     z.readonly(z.tuple([z.literal(1), z.literal(2)])),
     z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3)])),
+    z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3), z.literal(4)])),
   ]),
 })));
 
@@ -232,10 +233,10 @@ export function supportsMachineSessionSpawnProtocolVersionV1(
     && parsed.data.sessionSpawn?.protocolVersions.some((version) => version === protocolVersion) === true;
 }
 
-/** Primary input uses V1, exact Run input V2, and explicit Run recovery V3. */
+/** Primary input uses V1, exact Run input V2, explicit Run recovery V3, and retained native answers V4. */
 export function supportsMachineSessionInputAdmissionProtocolVersion(
   capabilities: unknown,
-  version: 1 | 2 | 3,
+  version: z.infer<typeof MachineSessionInputAdmissionCapabilitySchema>['protocolVersions'][number],
 ): boolean {
   const parsed = MachineOperationProtocolCapabilitiesV1StoredReadSchema.safeParse(capabilities);
   if (!parsed.success) return false;

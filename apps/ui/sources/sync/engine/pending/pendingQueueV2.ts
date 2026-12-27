@@ -36,6 +36,7 @@ import type {
     DiscardedPendingMessage,
     PendingDeliveryStatus,
     PendingMessage,
+    PendingNativeAnswerContent,
     Session,
 } from '@/sync/domains/state/storageTypes';
 import {
@@ -56,7 +57,7 @@ import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/
 import { normalizePendingDeliveryStatusV1, parsePendingDeliveryStatusV1, shouldExposePendingDeliveryInDiscardedHistoryV1, PendingDeliveryRecoveryV1Schema, PendingDeliveryFailureV1Schema, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { isContinuationLocalId, readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { normalizePendingDeliveryBlockedReason, type PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
-import { PendingRequestedActionV1Schema, PendingRequestedActionV1StoredSchema, PendingResetStartSetResultV1Schema, DEFAULT_PENDING_REQUESTED_ACTION_V1, type PendingRequestedActionV1, type PendingResetStartSetResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PendingMessageRequestedActionV1Schema, PendingRequestedActionV1Schema, PendingRequestedActionV1StoredSchema, PendingResetStartSetResultV1Schema, DEFAULT_PENDING_REQUESTED_ACTION_V1, PENDING_NATIVE_ANSWER_REQUESTED_ACTION, PendingNativeAnswerMethodV1Schema, PendingNativeAnswerRefusalV1Schema, type PendingMessageRequestedActionV1, type PendingRequestedActionV1, type PendingResetStartSetResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { AutonomousExchangeRootV1Schema } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { SESSION_FOLLOW_INPUT_LOCAL_ID_PREFIX_V1, SessionFollowReceiptDeliveryV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -84,6 +85,8 @@ import {
 } from '@happier-dev/protocol/runtime';
 import { t } from '@/text';
 import { isSessionOpenRequestV1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
+import { SessionUserActionAnswerRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { socketRpcCodec } from '@happier-dev/sync-client';
 import { HappyError } from '@/utils/errors/errors';
 import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErrors';
 import {
@@ -864,11 +867,11 @@ function isReleasedServerV021NullableInteger(value: unknown): value is number | 
 function assertCurrentServerPendingEnqueueResponse(params: Readonly<{
     payload: unknown;
     localId: string;
-    requestedAction: PendingRequestedActionV1;
+    requestedAction: PendingMessageRequestedActionV1;
 }>): boolean | undefined {
     const payload = isPlainObject(params.payload) ? params.payload : null;
     const acknowledgedAction = payload
-        ? PendingRequestedActionV1Schema.safeParse(payload.requestedAction)
+        ? PendingMessageRequestedActionV1Schema.safeParse(payload.requestedAction)
         : null;
     if (!payload || !acknowledgedAction?.success || acknowledgedAction.data.kind !== params.requestedAction.kind) {
         throw new Error('Server did not acknowledge the persisted Pending requested action');
@@ -972,13 +975,13 @@ function readPendingEnqueuePlainUserRecord(row: PersistedPendingOutboxMessage): 
     }
 }
 
-function readPendingEnqueueRequestedAction(body: string): PendingRequestedActionV1 | null {
+function readPendingEnqueueRequestedAction(body: string): PendingMessageRequestedActionV1 | null {
     try {
         const parsed = JSON.parse(body) as unknown;
         if (!isPlainObject(parsed) || parsed.requestedAction === undefined || parsed.requestedAction === null) {
             return DEFAULT_PENDING_REQUESTED_ACTION_V1;
         }
-        const action = PendingRequestedActionV1StoredSchema.safeParse(parsed.requestedAction);
+        const action = createStoredReadSchema(PendingMessageRequestedActionV1Schema).safeParse(parsed.requestedAction);
         return action.success ? action.data : null;
     } catch {
         return null;
@@ -1172,7 +1175,41 @@ function withPendingDeliveryState<T extends PendingMessage>(row: PendingRow, mes
 function coerceDiscardReason(value: string | null): DiscardedPendingMessage['discardedReason'] {
     if (value === 'switch_to_local' || value === 'resume_failed' || isPreDispatchInputRejectionCodeV1(value)) return value;
     if (value === 'dismissed_uncertain' || value === 'resent_as_new') return value;
+    const refusal = PendingNativeAnswerRefusalV1Schema.safeParse(value);
+    if (refusal.success) return refusal.data;
     return 'manual';
+}
+
+/** Opens a kept answer as the daemon will: a plain request, or the sealed one bound to this row and its method. */
+async function readPendingNativeAnswerContent(
+    row: PendingRow, sessionId: string, sessionEncryption: SessionEncryption | null,
+): Promise<PendingNativeAnswerContent | undefined> {
+    if (row.content === null) return undefined;
+    let params: unknown = row.content.t === 'encrypted' ? undefined : row.content.v;
+    if (row.content.t === 'encrypted') {
+        if (!sessionEncryption) return undefined;
+        for (const method of PendingNativeAnswerMethodV1Schema.options) {
+            const opened = await socketRpcCodec.decodeRequestParams({ mode: 'e2ee', cipher: sessionEncryption },
+                row.content.c, `${sessionId}:${method}`).catch(() => null);
+            if (opened?.callId === row.localId) params = opened.params;
+        }
+    }
+    const answer = SessionUserActionAnswerRpcParamsV1Schema.safeParse(params);
+    return answer.success && !('disposition' in answer.data) ? answer.data : undefined;
+}
+
+function projectPendingNativeAnswer(row: PendingRow, scope: ServerAccountScope, answer?: PendingNativeAnswerContent): PendingMessage {
+    return withPendingDeliveryState(row, {
+        ...(answer ? { pendingNativeAnswer: answer } : {}),
+        id: row.localId,
+        localId: row.localId,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+        source: 'server_pending',
+        pendingOutboxScope: scope,
+        text: '',
+        rawRecord: null,
+    });
 }
 
 function coercePendingUserTextRecord(decrypted: unknown): { rawRecord: RawRecord; text: string; displayText?: string } | null {
@@ -1900,7 +1937,7 @@ async function buildPendingEnqueueWriteBody(params: Parameters<typeof buildPendi
     recipient?: PendingMessage['recipient'];
     targetMachineId?: string;
     deliveryMode?: 'external_handoff';
-    requestedAction: PendingRequestedActionV1;
+    requestedAction: PendingMessageRequestedActionV1;
     resumeWhenAvailable?: boolean;
     nextTurnNote?: 'file_review_note.v1';
 }): Promise<Record<string, unknown>> {
@@ -2331,7 +2368,8 @@ async function fetchAndApplyPendingMessagesV2Owned(
     let snapshotVersion: number | null = refreshToken.skipHttpRead ? 0 : null;
     if (!refreshToken.skipHttpRead) {
         if (!params.recipient) storage.getState().setPendingReadState(sessionId, 'loading');
-        const response = await request(`${pendingQueuePath(sessionId, params.recipient)}?includeDiscarded=1`, { method: 'GET', cache: 'no-store' });
+        const query = params.recipient ? 'includeDiscarded=1' : 'includeDiscarded=1&includeNativeAnswers=1';
+        const response = await request(`${pendingQueuePath(sessionId, params.recipient)}?${query}`, { method: 'GET', cache: 'no-store' });
         if (!await isRefreshScopeCurrent()) return;
         // A failed refresh clears discarded history only for its Home Account and recipient.
         const keepDiscardedOutsideRefreshScope = (): DiscardedPendingMessage[] =>
@@ -2372,6 +2410,8 @@ async function fetchAndApplyPendingMessagesV2Owned(
     // for idempotent retry and late-settlement evidence, not as user-visible discarded work.
     const discarded = rows
         .filter((r) => shouldExposePendingDeliveryInDiscardedHistoryV1(r.deliveryStatus) && !isContinuationLocalId(r.localId))
+        .filter((r) => r.requestedAction?.kind !== PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind
+            || PendingNativeAnswerRefusalV1Schema.safeParse(r.discardedReason).success)
         // A withdrawn Session notice is nobody's lost message. Home still lists it: the Session's host reads its status.
         .filter((r) => !(r.discardedReason === 'session_input_cancelled'
             && r.localId.startsWith(SESSION_FOLLOW_INPUT_LOCAL_ID_PREFIX_V1)))
@@ -2384,6 +2424,11 @@ async function fetchAndApplyPendingMessagesV2Owned(
         && readBlockedSessionContentAvailability(readSessionContentAvailability(scopedSession)));
     const pendingMessages: PendingMessage[] = [];
     for (const r of queued) {
+        if (r.requestedAction?.kind === PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind) {
+            pendingMessages.push(projectPendingNativeAnswer(r, params.outboxScope,
+                await readPendingNativeAnswerContent(r, sessionId, sessionEncryption)));
+            continue;
+        }
         const decrypted = await readPendingRowDecryptedContent({
             row: r,
             sessionEncryption,
@@ -2443,6 +2488,10 @@ async function fetchAndApplyPendingMessagesV2Owned(
             ...(r.deliveryStatus.status === 'discarded' && r.deliveryStatus.runtimeIssueV1
                 ? { pendingDeliveryRuntimeIssue: r.deliveryStatus.runtimeIssueV1 } : {}),
         };
+        if (r.requestedAction?.kind === PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind) {
+            discardedMessages.push({ ...projectPendingNativeAnswer(r, params.outboxScope), ...discardedDetails });
+            continue;
+        }
         const decrypted = await readPendingRowDecryptedContent({
             row: r,
             sessionEncryption,
@@ -2646,7 +2695,7 @@ async function enqueuePendingMessageV2Owned(params: {
     onLocalPendingProjectionCreated?: (event: Readonly<{ localId: string }>) => void;
     outboxScope: ServerAccountScope;
     serverWireMode: PendingInputServerWireMode;
-    requestedAction?: PendingRequestedActionV1;
+    requestedAction?: PendingMessageRequestedActionV1;
     resumeWhenAvailable?: boolean;
     accountLifetime?: ServerAccountScopeLifetime;
     signal?: AbortSignal;
@@ -3586,7 +3635,7 @@ export async function updatePendingMessageV2(params: {
 export async function updatePendingRequestedActionV2(params: {
     sessionId: string;
     localId: string;
-    requestedAction: PendingRequestedActionV1;
+    requestedAction: PendingMessageRequestedActionV1;
     resumeWhenAvailable?: boolean;
     serverWireMode?: PendingInputServerWireMode;
     request: (path: string, init?: RequestInit) => Promise<Response>;

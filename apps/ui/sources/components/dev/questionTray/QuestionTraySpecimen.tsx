@@ -18,7 +18,7 @@ const noSuggestions = async () => [];
 const answerNowhere = async () => {};
 const NO_KINDS = Object.freeze([]);
 
-export const QUESTION_TRAY_SCENES = ['recommended', 'note', 'set'] as const;
+export const QUESTION_TRAY_SCENES = ['recommended', 'note', 'set', 'waiting'] as const;
 export type QuestionTrayScene = (typeof QUESTION_TRAY_SCENES)[number];
 
 const question = (
@@ -90,6 +90,9 @@ const SCENES: Record<
       INSTALL,
     ),
   },
+  waiting: {
+    'dev-question-install': question('dev-turn-1', {}, INSTALL),
+  },
   set: {
     'dev-question-install': question(
       'dev-turn-1',
@@ -100,10 +103,18 @@ const SCENES: Record<
   },
 };
 
+const WAITING_ANSWER = {
+  id: 'dev-question-install',
+  turnId: 'dev-turn-1',
+  approved: true,
+  requestCreatedAt: 1,
+  answers: { [INSTALL[0]!.question]: ['Internal track'] },
+};
+
 /**
  * Dev-only: the composer's question tray drawn by the real tray, prompt card and question form. `recommended` marks the
  * choice the agent recommends, `note` shows a recommendation that names no choice, `set` is two waiting questions sent
- * with one Send. It docks on the real composer, or stands alone in a fixed room. Narrow windows page the tray as a phone
+ * with one Send, `waiting` an answer the Home keeps until the computer is on. It docks on the real composer, or stands alone in a fixed room. Narrow windows page the tray as a phone
  * does. Answers go nowhere.
  */
 export function QuestionTraySpecimen(
@@ -118,8 +129,8 @@ export function QuestionTraySpecimen(
   const requests = SCENES[props.scene];
   const { answerUserAction } = props;
   const source = React.useMemo(
-    () =>
-      createReadOnlySessionTranscriptSource({
+    () => ({
+      ...createReadOnlySessionTranscriptSource({
         sessionId: SESSION_ID,
         messages: [],
         agentState: AgentStateSchema.parse({ requests }),
@@ -133,7 +144,9 @@ export function QuestionTraySpecimen(
           submitMessage: async () => {},
         },
       }),
-    [requests, answerUserAction],
+      useWaitingAnswer: () => props.scene === 'waiting' ? WAITING_ANSWER : null,
+    }),
+    [requests, answerUserAction, props.scene],
   );
   const questionRequests = React.useMemo<readonly PendingPermissionRequest[]>(
     () =>

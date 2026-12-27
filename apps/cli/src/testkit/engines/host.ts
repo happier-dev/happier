@@ -69,7 +69,7 @@ import { createCliRuntimeSessionStateBridge } from '@/agent/runtime/state/bridge
 import { subscribeSessionRuntimePublicationToMetadata } from '@/agent/runtime/identity/metadata/subscription';
 import { resolveSessionUserMessageRequestedAction } from '@/session/services/resolveSessionUserMessageRequestedAction';
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
-import { resolvePendingPriorityInvocation, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { resolvePendingPriorityInvocation } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { ExecutionRunSendDelivery } from '@/agent/executionRuns/controllers/types';
 import { SESSION_PROVIDER_BINDING_METADATA_KEY_V1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { configuration } from '@/configuration';
@@ -507,7 +507,7 @@ export async function openSession(
   const send = async (message: string) => { deliver(message); };
   // Home keeps a message until its own rule hands it over; the rule reads the Session's turn record.
   const sendWhileBusy = async (message: string, choice: BusyChoice) => {
-    const pendingRequestedAction: PendingRequestedActionV1 = resolveSessionUserMessageRequestedAction(choice ? { requestedAction: { v: 1, kind: SESSION_CHOICE[choice] } } : {});
+    const pendingRequestedAction = resolveSessionUserMessageRequestedAction(choice ? { requestedAction: { v: 1, kind: SESSION_CHOICE[choice] } } : {});
     const localId = await vi.waitFor(() => {
       const foreground = !turnOpen ? 'ready'
         : operations.supportsInFlightSteer?.() === true && operations.canSteerPrompt?.() !== false ? 'active_steerable' : 'active_unsteerable';

@@ -2,11 +2,23 @@ import { describe, expect, it } from 'vitest';
 
 import {
   DEFAULT_PENDING_REQUESTED_ACTION_V1,
+  PendingMessageRequestedActionV1Schema,
   PendingRequestedActionV1Schema,
   normalizePendingRequestedActionV1,
+  resolvePendingPriorityInvocation,
 } from './pendingRequestedActionV1';
 
 describe('PendingRequestedActionV1', () => {
+  it('retains the native answer kind without making it a provider invocation or disclosing the answer', () => {
+    const action = normalizePendingRequestedActionV1({ v: 3, kind: 'respond_to_agent' }, 'stored');
+    expect(action).toEqual({ v: 3, kind: 'respond_to_agent' });
+    expect(resolvePendingPriorityInvocation(action.kind, 'ready', true)).toBeNull();
+    expect(resolvePendingPriorityInvocation(action.kind, 'active_steerable', false)).toBeNull();
+    expect(PendingRequestedActionV1Schema.safeParse({ ...action, requestId: 'native-request' }).success).toBe(false);
+    expect(PendingRequestedActionV1Schema.safeParse({ ...action, v: 1 }).success).toBe(false);
+    expect(PendingMessageRequestedActionV1Schema.safeParse(action).success).toBe(false);
+  });
+
   it('preserves explicit recovery in its new epoch while retained ordinary V1 remains readable', () => {
     const recovery = { v: 2, kind: 'recover_execution_run' };
     expect(PendingRequestedActionV1Schema.parse(recovery)).toEqual(recovery);

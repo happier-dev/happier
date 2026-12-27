@@ -62,7 +62,7 @@ import { SessionExecutionRunPendingEnqueueRequestV1Schema } from '@happier-dev/p
 import { PendingDeliveryBlockedReasonSchema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { PendingLocalIdSchema } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { PendingMessageMutationFingerprintV1Schema } from '@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1';
-import { DEFAULT_PENDING_REQUESTED_ACTION_V1, PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { DEFAULT_PENDING_REQUESTED_ACTION_V1, PENDING_NATIVE_ANSWER_REQUESTED_ACTION, PendingMessageRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { PendingActivationFailureRequestV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { SessionStoredMessageContentSchema, StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
@@ -87,13 +87,13 @@ type SessionStoredMessageContent = z.infer<typeof SessionStoredMessageContentSch
 const pendingUsageTimingSchema = z.optional(z.nullable(UsageTimingBoundsV1Schema));
 const PendingWithdrawBodySchema = z.strictObject({ reason: z.optional(SessionPendingWithdrawReasonV1Schema) });
 
-let resolvedPendingRequestedActionSchema: typeof PendingRequestedActionV1Schema | null = null;
-function getResolvedPendingRequestedActionSchema(): typeof PendingRequestedActionV1Schema {
+let resolvedPendingRequestedActionSchema: typeof PendingMessageRequestedActionV1Schema | null = null;
+function getResolvedPendingRequestedActionSchema(): typeof PendingMessageRequestedActionV1Schema {
     if (resolvedPendingRequestedActionSchema === null) {
-        void PendingRequestedActionV1Schema._zod;
+        void PendingMessageRequestedActionV1Schema._zod;
         resolvedPendingRequestedActionSchema = getResolvedLazyDefinitionValue(
-            PendingRequestedActionV1Schema,
-        ) as typeof PendingRequestedActionV1Schema;
+            PendingMessageRequestedActionV1Schema,
+        ) as typeof PendingMessageRequestedActionV1Schema;
     }
     return resolvedPendingRequestedActionSchema;
 }
@@ -224,6 +224,7 @@ async function tryListMainPendingMessagesPostgres(params: Readonly<{
     actorUserId: string;
     sessionId: string;
     includeDiscarded: boolean;
+    includeNativeAnswers: boolean;
     authentication: ReturnType<typeof readSessionAccessAuthenticationFromRequest>;
     projection: PendingMessageListProjection;
 }>): Promise<ListPendingMessagesResult | ListPendingMessageLocalIdsResult | null> {
@@ -248,6 +249,8 @@ async function tryListMainPendingMessagesPostgres(params: Readonly<{
         [...TEAM_PRINCIPAL_ROLES_V1],
         params.includeDiscarded,
         [...PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1],
+        params.includeNativeAnswers,
+        PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind,
     ];
     const cteSql = `WITH session_access AS (
 ${POSTGRES_SESSION_PAGE_ACCESS_PROJECTION_SQL}
@@ -262,6 +265,7 @@ queued_rows AS (
         ON pm."sessionId" = sa."id"
        AND pm."targetExecutionRunId" IS NULL
        AND pm."status" = 'queued'
+       AND ($7::boolean OR pm."requestedAction"->>'kind' IS DISTINCT FROM $8::text)
     WHERE NOT sa."needsTeamAuthQualification"
 ),
 discarded_rows AS (
@@ -274,6 +278,7 @@ discarded_rows AS (
         ON pm."sessionId" = sa."id"
        AND pm."targetExecutionRunId" IS NULL
        AND pm."status" = 'discarded'
+       AND ($7::boolean OR pm."requestedAction"->>'kind' IS DISTINCT FROM $8::text)
        AND (pm."discardedReason" IS NULL OR pm."discardedReason" <> ALL($6::text[]))
     WHERE $5::boolean AND NOT sa."needsTeamAuthQualification"
 ),
@@ -566,6 +571,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                         includeDiscarded: z.optional(z
                             .union([z.literal("true"), z.literal("false"), z.literal("1"), z.literal("0")])),
                         projection: z.optional(z.literal("localIds")),
+                        includeNativeAnswers: z.optional(z.literal('1')),
                     })),
             },
             config: {
@@ -581,11 +587,15 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             const projection: PendingMessageListProjection = request.query?.projection ?? "full";
 
             const authentication = readSessionAccessAuthenticationFromRequest(request);
+            const includeNativeAnswers = request.query?.includeNativeAnswers === '1' && projection === 'full'
+                && !request.params.runId && authentication.authority === 'present_user'
+                && !authentication.sessionRuntimePrincipal && !authentication.sentByEmbedVisitor;
             const fastRes = !request.params.runId
                 ? await tryListMainPendingMessagesPostgres({
                     actorUserId: request.userId,
                     sessionId,
                     includeDiscarded,
+                    includeNativeAnswers,
                     authentication,
                     projection,
                 })
@@ -596,6 +606,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 sessionId,
                 ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}),
                 includeDiscarded,
+                includeNativeAnswers,
                 projection,
             });
 
@@ -650,7 +661,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                             z.literal("continuation_if_no_queued_user_input"),
                             z.literal("queued_user_input_only"),
                         ])),
-                        requestedAction: z.optional(PendingRequestedActionV1Schema),
+                        requestedAction: z.optional(PendingMessageRequestedActionV1Schema),
                         resumeWhenAvailable: z.optional(z.boolean()),
                         targetMachineId: z.optional(z.string().check(z.minLength(1))),
                     }),
@@ -668,7 +679,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                             z.literal("continuation_if_no_queued_user_input"),
                             z.literal("queued_user_input_only"),
                         ])),
-                        requestedAction: z.optional(PendingRequestedActionV1Schema),
+                        requestedAction: z.optional(PendingMessageRequestedActionV1Schema),
                         resumeWhenAvailable: z.optional(z.boolean()),
                         targetMachineId: z.optional(z.string().check(z.minLength(1))),
                     }),
@@ -848,9 +859,9 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             schema: {
                 params: z.object({ runId, sessionId: z.string(), localId: PendingLocalIdSchema }),
                 body: executionRunTarget
-                    ? z.strictObject({ requestedAction: PendingRequestedActionV1Schema })
+                    ? z.strictObject({ requestedAction: PendingMessageRequestedActionV1Schema })
                     : z.strictObject({
-                        requestedAction: PendingRequestedActionV1Schema,
+                        requestedAction: PendingMessageRequestedActionV1Schema,
                         resumeWhenAvailable: z.optional(z.boolean()),
                         expectedQuotaRefusalAtMs: z.optional(z.number().check(z.int(), z.minimum(0))),
                     }),

@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { z } from 'zod/mini';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { SessionNeedsYouRaiseInputV1Schema, type SessionQuestionContextV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import { normalizeInteractionTransientQuestionsV1, toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugins/interactions/transientV1';
@@ -95,6 +95,7 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import type { CodingPromptBehaviorV1 } from '@happier-dev/protocol';
+import type { PendingNativeAnswerOutcomeV1, PendingNativeAnswerRefusalV1, PendingNativeAnswerV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 
 /** A present-user answer comes from a person or from automation acting for one. */
 type PresentUserDecisionActor = Extract<PermissionResponseClaim, { origin: 'presentUser' }>['actor'];
@@ -229,7 +230,7 @@ const admitPermissionResponseMode: PermissionResponseModeAdmission = (mode) => {
 export type PermissionResponseRoutingResult =
     | { status: 'resolved' }
     | { status: 'not_found' }
-    | { status: 'invalid'; cause?: typeof NATIVE_CHOICE_GRANT_UNAVAILABLE | typeof STOP_NOT_OFFERED | typeof QUESTION_ANSWER_MISMATCH | 'permission_exceeds_ceiling' | 'policy_denied_field' };
+    | { status: 'invalid'; cause?: Exclude<PendingNativeAnswerRefusalV1, 'permission_request_not_found' | 'permission_response_invalid'> };
 
 /**
  * Typed RPC result for `session.permission.respond` / `session.user_action.answer` / `permission`.
@@ -1537,6 +1538,7 @@ export abstract class BasePermissionHandler {
     private bindRequestStoreToSession(session: ApiSessionClient): void {
         const binder = (session as AgentStateRequestStoreBindableSession).bindAgentStateRequestStore;
         binder?.call(session, this.requestStore);
+        session.bindPendingNativeAnswerHandler?.((answer, params) => this.applyPendingNativeAnswer(answer, params));
         this.releaseQuestionManagerOffline?.();
         this.releaseQuestionManagerOffline = session.subscribeQuestionManagerOffline?.(async managerSessionId => {
             const pending = this.requestStore.listOutstandingRequests().filter(request =>
@@ -2144,6 +2146,9 @@ export abstract class BasePermissionHandler {
                     requestId: requestIdFor(response),
                     ...(outcome.cause === QUESTION_ANSWER_MISMATCH ? { errorMessage:
                         "The answer doesn't match the waiting question or its choices, so it wasn't sent." } : {}),
+                    ...(outcome.cause ? { failureCause: {
+                        phase: 'rpc.handler.permission.native_choice', errorCode: outcome.cause, errorClass: 'RpcError', httpStatus: null,
+                    } } : {}),
                 } as const;
             }
             return undefined;
@@ -3795,6 +3800,36 @@ export abstract class BasePermissionHandler {
         return authorization.actor;
     }
 
+    private async applyPendingNativeAnswer(
+        answer: PendingNativeAnswerV1,
+        params: unknown,
+    ): Promise<PendingNativeAnswerOutcomeV1> {
+        const { sessionId, actor } = answer.authorization;
+        const isQuestionAnswer = answer.method === RPC_METHODS.SESSION_USER_ACTION_ANSWER;
+        const parsed = (isQuestionAnswer ? SessionUserActionAnswerRpcParamsV1Schema
+            : SessionPermissionRespondRpcParamsV1Schema).safeParse(params);
+        if (sessionId !== this.session.sessionId || !parsed.success || 'disposition' in parsed.data
+            || !TurnIdSchema.safeParse(parsed.data.turnId).success) {
+            return 'permission_request_not_found';
+        }
+        if (!isQuestionAnswer) {
+            // As for a direct answer: a Happier Action's own confirmation comes first.
+            const confirmation = await (this.session as AgentStateRequestStoreBindableSession)
+                .respondToSessionActionConfirmation?.(parsed.data, actor);
+            if (confirmation === 'resolved') return 'applied';
+            if (confirmation === 'invalid') return 'permission_response_invalid';
+        }
+        const outcome = await this.handleIncomingPermissionResponse(parsed.data, {
+            expectedRequestKind: isQuestionAnswer ? 'user_action' : 'permission',
+            permissionDecisionActorV1: actor,
+            ...(isQuestionAnswer ? { answeredBy: { kind: 'person', accountId: actor.accountId } } : {}),
+            pendingNativeOnly: true,
+        });
+        if (outcome.status === 'resolved') return 'applied';
+        // The request still waits: the person learns why, as they do from a direct answer.
+        return outcome.status === 'invalid' ? outcome.cause ?? 'permission_response_invalid' : 'permission_request_not_found';
+    }
+
     private resolveIncomingPermissionResponse(
         response: PermissionResponse,
         context: PermissionRequestCoordinatorContext,
@@ -3844,11 +3879,16 @@ export abstract class BasePermissionHandler {
             answeredBy?: SessionQuestionHandlerV1;
             admittedRemoteRecord?: PermissionMediationStoredRecord;
             isCurrent?: () => boolean;
+            pendingNativeOnly?: true;
         }>,
     ): Promise<PermissionResponseRoutingResult> {
         const admit = async (): Promise<PermissionResponseRoutingResult> => {
             const actor = options?.permissionDecisionActorV1;
             const context = this.requestCoordinator.getResponseContext(response.id);
+            if (options?.pendingNativeOnly && (
+                (context && !this.isPendingNativeResponseContext(response, context))
+                || (!context && options.expectedRequestKind === 'user_action')
+            )) return { status: 'not_found' };
             const completed = !context ? this.session.getAgentStateSnapshot?.()?.completedRequests?.[response.id] : undefined;
             const completedNativeChoices = NativePermissionChoicesV1Schema.safeParse(completed?.nativeChoices);
             const nativeContext = context ?? (completed?.nativeChoices !== undefined ? {
@@ -3955,6 +3995,16 @@ export abstract class BasePermissionHandler {
             : await this.requestCoordinator.withResponseClaim(response.id, admit);
     }
 
+    private isPendingNativeResponseContext(
+        response: PermissionResponse,
+        context: PermissionRequestCoordinatorContext | null,
+    ): boolean {
+        // Happier's own questions last beyond their runner; a request of the Agent itself needs its live waiter.
+        return context !== null && context.turnId === response.turnId
+            && context.source !== HAPPIER_ACTION_REQUEST_SOURCE
+            && (context.status === 'live' || context.responseTarget?.kind === 'session_question_answer');
+    }
+
     private async handleIncomingPermissionResponseUnclaimed(
         response: PermissionResponse,
         options?: Readonly<{
@@ -3963,6 +4013,7 @@ export abstract class BasePermissionHandler {
             answeredBy?: SessionQuestionHandlerV1;
             admittedRemoteRecord?: PermissionMediationStoredRecord;
             isCurrent?: () => boolean;
+            pendingNativeOnly?: true;
             directResponse?: PermissionRequestCoordinatorCompletedRequest['directResponse'];
         }>,
     ): Promise<PermissionResponseRoutingResult> {
@@ -3980,7 +4031,7 @@ export abstract class BasePermissionHandler {
                     status: 'live' as const,
                 }
                 : null);
-        if (!context) {
+        if (!context || (options?.pendingNativeOnly && !this.isPendingNativeResponseContext(response, context))) {
             logger.debug(
                 `${this.getLogPrefix()} Permission response received without pending request and without agentState request; ignored`,
             );
@@ -3997,6 +4048,8 @@ export abstract class BasePermissionHandler {
         const isCurrent = responseTurnId !== undefined || response.nativeChoice !== undefined
             ? () => {
                 if (options?.isCurrent && !options.isCurrent()) return false;
+                if (options?.pendingNativeOnly
+                    && !this.isPendingNativeResponseContext(response, this.requestCoordinator.getResponseContext(response.id))) return false;
                 // The terminal writer checks currentness before removing the request.
                 const current = this.requestStore.readOutstandingRequest(response.id);
                 return (responseTurnId === undefined || current?.turnId === responseTurnId)

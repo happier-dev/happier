@@ -6,7 +6,7 @@ import { ComposerAttachmentDraftV1Schema, MAX_COMPOSER_ATTACHMENT_INSTANCES_V1, 
 import { DiscussionSelectionSourceV1Schema, type DiscussionSelectionSourceV1 } from '@happier-dev/protocol/discussions/content';
 import type { ComposerReferenceMentionPayloadV1 } from '@happier-dev/protocol/runtime/input/composerReferenceProviderV1';
 import { ParticipantRecipientV1Schema, type ParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
-import { PendingRequestedActionV1Schema, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PendingMessageRequestedActionV1Schema, type PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 
 type DeepReadonly<T> = T extends string | number | boolean | bigint | symbol | null | undefined
     ? T
@@ -292,7 +292,7 @@ export type SessionDraftValueByFieldId = Readonly<{
     'routing.recipient': ParticipantRecipientV1 | null;
     /** The armed target Agent for the next message; see the schema above. */
     'routing.agentContinuation': SessionArmedAgentContinuation;
-    'routing.executionRunRequestedAction': PendingRequestedActionV1;
+    'routing.executionRunRequestedAction': PendingMessageRequestedActionV1;
     /**
      * Contentless plugin attachment drafts remain source data until the
      * canonical submission owner prepares them after stable Message identity.
@@ -308,7 +308,7 @@ export type SessionDraftValueFieldId = keyof SessionDraftValueByFieldId;
 export const SESSION_DRAFT_VALUE_SCHEMAS = {
     'routing.recipient': nullable(ParticipantRecipientV1Schema),
     'routing.agentContinuation': SessionArmedAgentContinuationSchema,
-    'routing.executionRunRequestedAction': PendingRequestedActionV1Schema,
+    'routing.executionRunRequestedAction': PendingMessageRequestedActionV1Schema,
     'structuredInput.composerAttachments': z.array(ComposerAttachmentDraftV1Schema).check(z.maxLength(MAX_COMPOSER_ATTACHMENT_INSTANCES_V1)),
     'structuredInput.mentions': ComposerStructuredInputMentionsSchema,
     'structuredInput.sessionDiscussionSelectionSourceV1': omit(DiscussionSelectionSourceV1Schema, { draftCorrelationId: true }),

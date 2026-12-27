@@ -3567,12 +3567,12 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
         expect(requestMock).not.toHaveBeenCalled();
         expect(runtimeFetchMock).toHaveBeenCalledWith(
-            `https://owner.example/v2/sessions/${sessionId}/pending?includeDiscarded=1`,
+            `https://owner.example/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`,
             expect.objectContaining({
                 method: 'GET',
             }),
         );
-        const ownerPendingCall = findRuntimeFetchCall(`https://owner.example/v2/sessions/${sessionId}/pending?includeDiscarded=1`);
+        const ownerPendingCall = findRuntimeFetchCall(`https://owner.example/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`);
         expectHeaderValue(ownerPendingCall?.[1]?.headers, 'Authorization', `Bearer ${ownerToken}`);
         expect(storage.getState().sessionPending[sessionId]?.messages.map((message) => message.text)).toEqual(['queued remotely']);
     });
@@ -3852,7 +3852,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             if (url.endsWith('/pending/reorder') && init?.method === 'POST') {
                 return new Response(null, { status: 204 });
             }
-            if (url.endsWith('/pending?includeDiscarded=1')) {
+            if (url.endsWith('/pending?includeDiscarded=1&includeNativeAnswers=1')) {
                 return Response.json({ pending: [
                     {
                         localId: 'home-b-second',
@@ -3886,7 +3886,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             'https://home-b.example/v1/features/authenticated',
             `https://home-b.example/v2/sessions/${sessionId}/pending/home-b-delete`,
             `https://home-b.example/v2/sessions/${sessionId}/pending/reorder`,
-            `https://home-b.example/v2/sessions/${sessionId}/pending?includeDiscarded=1`,
+            `https://home-b.example/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`,
         ]);
         for (const [, init] of scopedCalls) {
             expectHeaderValue(init?.headers, 'Authorization', `Bearer ${mountedToken}`);

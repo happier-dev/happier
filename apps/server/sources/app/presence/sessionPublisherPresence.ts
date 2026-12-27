@@ -1,5 +1,7 @@
 import type { RetainedPendingContextV1 } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
 import { blockUnprovenPendingClaimsInTx, moveWaitingInputsToMachineInTx, readInheritedUndispatchedPendingInTx, settleEndedRunnerPendingClaims } from '@/app/session/pending/retainedPendingContext';
+import { ordinaryPendingMessageWhere } from '@/app/session/pending/pendingQueueVisibility';
+import { retirePendingNativeAnswersForPublisherInTx } from '@/app/session/pending/retainedPendingNativeAnswer';
 import type { Prisma } from '@prisma/client';
 import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON, type HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
@@ -15,7 +17,7 @@ import {
     type SessionActivityBadgeInputs,
 } from "@/app/activity/accountActivityBadge";
 import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessionScopedBinding";
-import { readCurrentSessionInputMachineTargetInTx, readRetainedCommittedSessionInputMachineTarget, readRetainedSessionMachineBinding, readSessionPlacementLifecycleReason, resolveCommittedSessionInputMachineTargetInTx, writeSessionRuntimeMachineTargetInTx, type HomeSessionRuntimePlacement, type SessionRuntimePlacement } from "@/app/session/messages/sessionInputAdmission";
+import { readCurrentSessionInputMachineTargetInTx, readRetainedCommittedSessionInputMachineTarget, readRetainedSessionMachineBinding, readSessionPlacementLifecycleReason, resolveCommittedSessionInputMachineTargetInTx, sameMachineTarget, writeSessionRuntimeMachineTargetInTx, type HomeSessionRuntimePlacement, type SessionRuntimePlacement } from "@/app/session/messages/sessionInputAdmission";
 import { deleteLeftMachineSessionSecretGrantsInTx } from '@/app/session/secretGrants/sessionSecretGrants';
 import { readMachineAccessKeySessionBindingsInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { resolveEffectiveMachineRoleInTx, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
@@ -661,6 +663,7 @@ async function closeSessionPublisherBindingInTx(
                 data: { publisherGenerationLastActiveAt: null },
             });
             if (terminalized.count !== 1) return { status: "superseded" };
+            await retirePendingNativeAnswersForPublisherInTx(tx, { sessionId: params.binding.sessionId, accountId: session.accountId });
         }
         if (machineBinding && runnerBindingState === "current") {
             await revokeMaterializedEphemeralRunnerBindingInTx(tx, machineBinding);
@@ -698,6 +701,7 @@ async function closeSessionPublisherBindingInTx(
         },
     });
     if (updated.count !== 1) return { status: "superseded" };
+    await retirePendingNativeAnswersForPublisherInTx(tx, { sessionId: params.binding.sessionId, accountId: session.accountId });
     await publishSessionProviderBrokerConsumersChangedInTx(tx, params.binding.sessionId);
     if (machineBinding && runnerBindingState === "current") {
         await revokeMaterializedEphemeralRunnerBindingInTx(tx, machineBinding);
@@ -1021,7 +1025,7 @@ export function createSessionPublisherPresence(options: Readonly<{
         if (inheritedCount > 0 || undispatched.count > 0) {
             const pendingCounts = await tx.sessionPendingMessage.groupBy({
                 by: ["deliveryState"],
-                where: { sessionId: binding.sessionId, targetExecutionRunId: null, status: "queued" },
+                where: { sessionId: binding.sessionId, targetExecutionRunId: null, status: "queued", ...ordinaryPendingMessageWhere() },
                 _count: { _all: true },
             });
             let pendingCount = 0;
@@ -1061,6 +1065,10 @@ export function createSessionPublisherPresence(options: Readonly<{
             publisherGenerationLastActiveAt: committedFence,
         });
         if (!updated) throw new RegistrationContentionError();
+        if (retainedPlacement && !("kind" in retainedPlacement)
+            && runtimeMachineTarget && ("kind" in runtimeMachineTarget || !sameMachineTarget(retainedPlacement, runtimeMachineTarget))) {
+            await retirePendingNativeAnswersForPublisherInTx(tx, { sessionId: binding.sessionId, accountId: session.accountId });
+        }
         if (retainedPlacement && "machineId" in retainedPlacement && runtimeMachineTarget && "machineId" in runtimeMachineTarget
             && retainedPlacement.machineId !== runtimeMachineTarget.machineId) {
             await moveWaitingInputsToMachineInTx(tx, runtimeMachineTarget);

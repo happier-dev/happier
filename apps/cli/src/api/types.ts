@@ -97,6 +97,14 @@ export {
 import { SESSION_RUNNER_RUNTIME_METADATA_KEY } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import type { SessionIdentityAdditions } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+import {
+  SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1,
+  SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1,
+  type PendingNativeAnswerReadRequestV1Schema,
+  type PendingNativeAnswerReadResultV1,
+  type PendingNativeAnswerSettleRequestV1Schema,
+  type PendingNativeAnswerSettleResultV1,
+} from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { SessionStoredMessageContent, UsageEventIngestRequest } from '@happier-dev/protocol';
 export { EphemeralUpdateSchema, MessageAckResponseSchema, SessionEndAckResponseSchema, UpdateMetadataAckResponseSchema, UpdateStateAckResponseSchema } from '@happier-dev/protocol/updates';
 
@@ -177,6 +185,14 @@ export interface ClientToServerEvents extends Record<typeof SESSION_FOLLOW_OBSER
     data: SessionFollowObservePendingRequestV1,
     cb: (answer: SessionFollowObservePendingResponseV1) => void,
   ) => void> {
+  [SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1]: (
+    data: ReturnType<typeof PendingNativeAnswerReadRequestV1Schema.parse>,
+    cb: (answer: PendingNativeAnswerReadResultV1) => void,
+  ) => void;
+  [SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1]: (
+    data: ReturnType<typeof PendingNativeAnswerSettleRequestV1Schema.parse>,
+    cb: (answer: PendingNativeAnswerSettleResultV1) => void,
+  ) => void;
   [HOSTED_ANALYTICS_WATCH_EVENT_V1]: (
     data: ReturnType<typeof HostedAnalyticsWatchV1Schema.parse>,
     cb?: (answer: HostedAnalyticsWatchResultV1) => void,

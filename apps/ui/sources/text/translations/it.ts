@@ -9163,6 +9163,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       agentIsolationUnavailable:
         "L’isolamento degli agenti non è pronto su questa macchina. Chiedi al proprietario della macchina di controllare la configurazione, poi riprova.",
       tryAgain: "Per favore riprova",
+      questionAnswerMismatch: 'La risposta non corrisponde alla domanda o alle sue opzioni, quindi non è stata inviata.',
       permissionAnswerUnconfirmed: "Risposta inviata, ma non abbiamo potuto confermare che sia arrivata. Si risolve quando l’agente chiude la richiesta.",
       permissionCheckAgain: "Controlla di nuovo",
       permissionCheckAgainFailed: "Non siamo riusciti a controllare ora, quindi la risposta resta non confermata. Riprova tra un momento.",
@@ -11163,6 +11164,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
           badgeLabel: ({ count }: { count: number }) =>
             count > 0 ? `In sospeso (+${count})` : "In sospeso",
           updatesWaiting: ({ count }: { count: number }) => count === 1 ? '1 aggiornamento in attesa del prossimo turno' : `${count} aggiornamenti in attesa del prossimo turno`,
+          answerWaitsForComputer: 'L’agente la riceverà quando il suo computer sarà acceso',
           deliveryStatus: {
             blocked: 'Bloccato',
             held: 'Trattenuto',

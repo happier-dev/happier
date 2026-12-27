@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import {
+    MachineOperationProtocolCapabilitiesV1StoredReadSchema,
+    MachineRuntimeFactsPublicationRequestV1Schema,
+} from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 
 import { createSessionHostHomeFeatures, readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 
@@ -84,6 +88,33 @@ describe('Session server capability detection', () => {
             status: 'ready',
             features: currentFeatures({ pendingInput: { protocolVersion: 4 } }),
         } as never)).toEqual({ protocolVersions: [1, 2, 3] });
+    });
+
+    it('advertises pending native answers only with a compatible Home and the installed Session receiver', () => {
+        const previousHome = { status: 'ready',
+            features: FeaturesResponseSchema.parse(currentFeatures({ pendingInput: { protocolVersion: 5 } })) } as const;
+        const currentHome = { status: 'ready',
+            features: FeaturesResponseSchema.parse(currentFeatures({ pendingInput: { protocolVersion: 6 } })) } as const;
+        expect(resolveMachineSessionInputAdmissionCapability(previousHome, true)).toEqual({ protocolVersions: [1, 2, 3] });
+        expect(resolveMachineSessionInputAdmissionCapability(currentHome, false)).toEqual({ protocolVersions: [1, 2, 3] });
+        expect(resolveMachineSessionInputAdmissionCapability(currentHome, true)).toEqual({ protocolVersions: [1, 2, 3, 4] });
+    });
+
+    it('publishes the installed native answer receiver alongside Session spawn support', () => {
+        const home = { status: 'ready',
+            features: FeaturesResponseSchema.parse(currentFeatures({ pendingInput: { protocolVersion: 6 } })) } as const;
+        const capabilities = {
+            sessionInputAdmission: resolveMachineSessionInputAdmissionCapability(home, true),
+            sessionSpawn: { protocolVersions: [1] },
+        };
+        expect(MachineOperationProtocolCapabilitiesV1StoredReadSchema.parse(capabilities)).toMatchObject({
+            sessionSpawn: capabilities.sessionSpawn,
+        });
+        const publication = { machineId: 'fresh-machine', capabilities };
+        expect(MachineRuntimeFactsPublicationRequestV1Schema.safeParse(publication)).toEqual({
+            success: true,
+            data: publication,
+        });
     });
     it('retains the target-aware Pending epoch separately from main support', () => {
         expect(resolveSessionServerCapabilities(currentFeatures({

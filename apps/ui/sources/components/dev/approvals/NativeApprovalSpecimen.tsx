@@ -27,6 +27,7 @@ export type NativeApprovalSpecimenState =
   | 'shared'
   | 'child'
   | 'push'
+  | 'waiting'
   | 'answered';
 
 /** `card`: the card alone, as the Inbox and transcript draw it. `composer`: the real composer with the request in its tray. */
@@ -168,6 +169,15 @@ const OFFERS: Readonly<
       { ...reject('stop', 'Stop'), decision: 'abort' as const },
     ],
   },
+  // Answered while the Session's computer was off: the Home keeps the answer.
+  waiting: {
+    request: EDIT,
+    choices: [
+      once('once', 'Allow once'),
+      session('session', 'Allow edits this session'),
+      reject('reject', 'Reject'),
+    ],
+  },
   child: {
     request: EDIT,
     origin: { sessionId: 'dev-child-session', subagentId: 'schema-reviewer' },
@@ -201,6 +211,12 @@ function buildRequest(
       : {}),
   };
 }
+
+const WAITING_ANSWER = {
+  id: 'dev-waiting',
+  turnId: 'dev-turn',
+  nativeChoice: { requirementId: 'dev-waiting', choiceId: 'session' },
+};
 
 const ANSWERED = [
   {
@@ -264,8 +280,8 @@ export function NativeApprovalSpecimen(
   const serverId = accountScope?.serverId ?? getActiveServerSnapshot().serverId;
   useSeededAskingSession(serverId, props.state === 'push');
   const source = React.useMemo(
-    () =>
-      createReadOnlySessionTranscriptSource({
+    () => ({
+      ...createReadOnlySessionTranscriptSource({
         sessionId: SESSION_ID,
         serverId,
         messages: [],
@@ -281,7 +297,9 @@ export function NativeApprovalSpecimen(
           submitMessage: async () => {},
         },
       }),
-    [serverId],
+      useWaitingAnswer: () => props.state === 'waiting' ? WAITING_ANSWER : null,
+    }),
+    [serverId, props.state],
   );
   // In the composer the tray reads as a Session's own (the answers still go nowhere).
   const composerSource = React.useMemo(() => ({ ...source, kind: 'app' as const }), [source]);

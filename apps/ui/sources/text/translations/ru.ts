@@ -8678,6 +8678,7 @@ export const ru: TranslationStructure = {
       agentIsolationUnavailable:
         "Изоляция агентов на этой машине не готова. Попросите владельца машины проверить настройки и повторите попытку.",
       tryAgain: "Пожалуйста, попробуйте снова",
+      questionAnswerMismatch: 'Ответ не подходит к вопросу или его вариантам, поэтому он не отправлен.',
       permissionAnswerUnconfirmed: "Ответ отправлен, но подтвердить, что он дошёл, не удалось. Это исчезнет, когда агент закроет запрос.",
       permissionCheckAgain: "Проверить ещё раз",
       permissionCheckAgainFailed: "Сейчас проверить не удалось, поэтому ответ остаётся неподтверждённым. Повторите попытку через минуту.",
@@ -11472,6 +11473,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
           badgeLabel: ({ count }: { count: number }) =>
             count > 0 ? `Ожидает (+${count})` : "Ожидает",
           updatesWaiting: ({ count }: { count: number }) => count % 10 === 1 && count % 100 !== 11 ? `${count} обновление ждёт следующего хода` : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `${count} обновления ждут следующего хода` : `${count} обновлений ждут следующего хода`,
+          answerWaitsForComputer: 'Агент получит ответ, когда его компьютер включится',
           deliveryStatus: {
             blocked: 'Заблокировано',
             held: 'Задержано',

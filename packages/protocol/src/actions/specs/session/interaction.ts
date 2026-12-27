@@ -4,6 +4,7 @@ import type { ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../de
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SessionTargetV1Schema, withSessionTargetFanoutResultV1 } from '../../sessionTargetV1.js';
 import { SessionNeedsYouRaiseInputV1Schema, SessionNeedsYouRaiseOutputV1Schema } from '../../../sessions/permissions/questionV1.js';
+import { PendingNativeAnswerLocalIdV1Schema } from '../../../sessions/pending/pendingRequestedActionV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondActionDecisionV1Schema, SessionPermissionRespondPayloadV1Schema, SessionQuestionRequestCreatedAtSchema } from '../../../sessions/permissions/respondRpcParamsV1.js';
 import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServiceAuthSwitchRoutingSchema, SessionConnectedServiceAuthSwitchSuccessSchema } from '../../../connect/sessionConnectedServiceAuthSwitch.js';
@@ -181,6 +182,7 @@ export const SessionUserActionAnswerPluginInputSchema = lazyZodSchema(() => z.st
 
 export const SessionInteractionResponseSuccessSchema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(true),
+  pendingAnswerLocalId: z.optional(PendingNativeAnswerLocalIdV1Schema),
 }));
 
 export const SessionModeSetInputSchema = lazyZodSchema(() => z.looseObject({

@@ -32,7 +32,10 @@ import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/
 import { resolveExternalActionExecutionMachineAdmissionInTx, verifyCurrentExternalActionPrincipalInTx, verifyCurrentExternalActionPrincipal } from '@/app/auth/externalActionExecutionAuthorization';
 import { readAdmittedExternalActionHandoffMachineInTx } from '@/app/auth/externalActionHandoffAdmission';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
-import { isCurrentSessionInputMachineTargetInTx, mayInputStartComputer, type InputStartSender } from '@/app/session/messages/sessionInputAdmission';
+import { areCurrentSessionInputMachineTargetsInTx, isCurrentSessionInputMachineTargetInTx, mayInputStartComputer, type InputStartSender } from '@/app/session/messages/sessionInputAdmission';
+import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildPendingChangedUpdate, eventRouter } from '@/app/events/eventRouter';
+import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { emitAutomationRunUpdatedToMachineOnly } from '@/app/automations/automationChangePublisher';
 import { db } from '@/storage/db';
@@ -62,6 +65,8 @@ import { hasManagedWakeAuthority, isManagedWakeMessageActionId, mayMemberStillSt
 import { readManagedWakeSessionIdsForGuestsInTx, readManagedWakeSessionsInTx, readPendingManagedWakeTargetsInTx,
     readPendingManagedWakeInputTarget, readSessionContextWakePlacementsInTx, type ContextWakePlacementScope } from './managedWakePlacement';
 import { readPendingSessionInputAdmission } from '@/app/session/pending/pendingInputAdmission';
+import { pendingNativeAnswerWhere } from '@/app/session/pending/pendingQueueVisibility';
+import { readRetainedPendingNativeAnswerReceipt } from '@/app/session/pending/retainedPendingNativeAnswerReceipt';
 import { readEmbedVisitorSender } from '@/app/session/access/sessionAccessAuthentication';
 
 type FiniteWakePreparation = Readonly<{ kind: 'not-needed' | 'ready'; isCurrent(): Promise<boolean> }>
@@ -423,6 +428,40 @@ export async function publishManagedWakeChangeInTx(tx: Tx, target: ManagedWakeTa
     if (!target.controller) afterTx(tx, () => emitHostedPresetWake({ kind: 'machine', machineId: target.enrolledMachineId, acceptedWork: true }));
     return markAccountChanged(tx, { accountId, kind: 'account', entityId: target.managedId,
         hint: { managedMachinePolicy: true, ...(target.controller ? { machineId: target.controller.machineId } : {}) } });
+}
+
+/** An answer can wake its enrolled computer. Its Session needs the original runner. Without a target, says whether the computer is off. */
+export async function readAdmittedNativeAnswerWakeInTx(tx: Tx, input: Readonly<{
+    sessionId: string; localId: string; target: SessionInputMachineTargetV1; requestedAt: Date;
+}>) {
+    const { sessionId, localId, target: placement, requestedAt } = input;
+    const request: ManagedWakeTargetInput = {
+        actorAccountId: placement.accountId,
+        machineId: placement.machineId,
+        requireAcceptedInputWake: true,
+        acceptWhilePoweringOff: true,
+        origin: { kind: 'session-input', session: { homeId: placement.homeId, sessionId },
+            pendingRequestId: localId, requestedAt: requestedAt.getTime() },
+    };
+    const binding = await readManagedWakeTargetBindingInTx(tx, request);
+    const target = projectManagedWakeTarget(request, binding);
+    const controller = target?.controller;
+    const recipient = controller ? binding?.controllerAccountId : placement.accountId;
+    if (!target || target.homeId !== placement.homeId || !recipient) {
+        return binding?.inspectionRequired || binding?.poweringOff ? 'not_started_by_answer' : undefined;
+    }
+    return {
+        target,
+        async publishChanged(state: Readonly<{ pendingCount: number; pendingVersion: number }>) {
+            const publication = await publishManagedWakeChangeInTx(tx, target, recipient);
+            if (controller) afterTx(tx, () => eventRouter.emitUpdate({
+                userId: recipient,
+                payload: buildPendingChangedUpdate({ ...state, sessionId, managedWakeTargetV1: target },
+                    publication.resolveCursor(), randomKeyNaked(12)),
+                recipientFilter: { type: 'machine-only', machineId: controller.machineId },
+            }));
+        },
+    };
 }
 
 export type AdmittedManagedPresetTarget =
@@ -919,13 +958,16 @@ async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonl
         const pending = await tx.sessionPendingMessage.findUnique({ where: { sessionId_localId: {
             sessionId: origin.session.sessionId, localId: origin.pendingRequestId }, targetExecutionRunId: null },
             select: { status: true, messageRole: true, authorAccountId: true, deliveryState: true, providerAction: true, inputAdmissionReceipt: true } });
-        const admittedTarget = readPendingManagedWakeInputTarget(session, pending ?? undefined, target);
+        const answer = pending ? readQueuedNativeAnswerWakeOrigin({ ...pending, sessionId: session.id, localId: origin.pendingRequestId }) : undefined;
+        const admittedTarget = answer && sameManagedInput(answer.managedWakeTarget, target)
+            ? answer.target : readPendingManagedWakeInputTarget(session, pending ?? undefined, target);
         if (!admittedTarget || !await isCurrentSessionInputMachineTargetInTx(tx, admittedTarget)) throw new ManagedMachineError('admission_unavailable');
         actorAccountId = session.accountId;
         // A followed Session's text is its source's. Input a computer passed on names its author only when Home verified one.
         const receipt = pending && readPendingSessionInputAdmission({ sessionId: session.id, accountId: session.accountId, pending });
-        causedByAccountId = receipt && !receipt.followDeliveryV1 ? receipt.actorAccountId ?? null : null;
-        startsByItself = mayInputStartComputer(receipt ?? undefined, { actorAccountId, custodianAccountId: row.custodianAccountId });
+        causedByAccountId = answer?.authorization.actor.accountId ?? (receipt && !receipt.followDeliveryV1 ? receipt.actorAccountId ?? null : null);
+        startsByItself = answer !== undefined
+            || mayInputStartComputer(receipt ?? undefined, { actorAccountId, custodianAccountId: row.custodianAccountId });
     } else if (target.origin.kind === 'workflow-assignment') {
         const origin = target.origin;
         const run = await tx.automationRun.findUnique({ where: { id: origin.runId }, select: {
@@ -1020,6 +1062,19 @@ export async function readManagedWakeTargets(input: Readonly<{
     });
 }
 
+function readQueuedNativeAnswerWakeOrigin(row: Readonly<{
+    sessionId: string; localId: string; status: string; inputAdmissionReceipt: unknown;
+}>) {
+    if (row.status !== 'queued') return undefined;
+    const receipt = readRetainedPendingNativeAnswerReceipt(row.inputAdmissionReceipt);
+    const wake = receipt?.managedWakeTarget;
+    if (!wake || wake.origin.kind !== 'session-input' || wake.origin.session.sessionId !== row.sessionId
+        || wake.origin.session.homeId !== wake.homeId || wake.origin.pendingRequestId !== row.localId
+        || receipt.target.homeId !== wake.homeId || receipt.target.machineId !== wake.enrolledMachineId
+        || receipt.target.sessionId !== row.sessionId) return undefined;
+    return { ...receipt, managedWakeTarget: wake };
+}
+
 /** Every kind of accepted work waiting for these guests, in one read for the installed controller or the Home itself. */
 async function readAcceptedWorkWakeTargetsInTx(tx: Tx, input: Readonly<{
     homeId: string;
@@ -1064,6 +1119,27 @@ async function readAcceptedWorkWakeTargetsInTx(tx: Tx, input: Readonly<{
                 targets.push(current);
             }
         }
+    }
+    const nativeAnswers: NonNullable<ReturnType<typeof readQueuedNativeAnswerWakeOrigin>>[] = [];
+    for (const guestIds of portableQueryChunks({ values: [...candidateMachineIds], bindingsPerValue: 1, fixedBindings: 8 })) {
+        const rows = await tx.sessionPendingMessage.findMany({ where: {
+            status: 'queued', targetExecutionRunId: null, ...pendingNativeAnswerWhere(),
+            inputAdmissionReceipt: jsonPathEquals(['managedWakeTarget', 'homeId'], input.homeId),
+            session: { archivedAt: null, accessKeys: { some: { machineId: { in: [...guestIds] } } } },
+        }, select: { sessionId: true, localId: true, status: true, inputAdmissionReceipt: true, createdAt: true } });
+        for (const row of rows) {
+            const answer = readQueuedNativeAnswerWakeOrigin(row);
+            if (!answer) continue;
+            const wake = answer.managedWakeTarget;
+            if (input.managedIdByGuest.get(wake.enrolledMachineId) !== wake.managedId
+                || !isServedController(wake.controller) || !isNewWork(wake.enrolledMachineId, row.createdAt)
+                || input.settledWakeRevisions.get(wake.managedId) === wake.expectedIntentRevision) continue;
+            nativeAnswers.push(answer);
+        }
+    }
+    const currentAnswers = await areCurrentSessionInputMachineTargetsInTx(tx, nativeAnswers.map(answer => answer.target));
+    for (const [index, answer] of nativeAnswers.entries()) {
+        if (currentAnswers[index]) targets.push(answer.managedWakeTarget);
     }
     const contextInputs = input.managedIdByGuest.size > 0
         ? await readManagedContextWakeInputsInTx(tx, { homeId: input.homeId, managedIdByGuest: input.managedIdByGuest }, input.originAccountIds, isNewWork)

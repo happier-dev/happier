@@ -158,6 +158,8 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
 
     const [headerActions, setHeaderActions] = React.useState<React.ReactNode | null>(null);
     const chrome = props.chrome ?? 'card';
+    const answerWaits = Boolean(transcriptSource.useWaitingAnswer?.(props.executionRun === undefined && footerPermission
+        ? { id: footerPermission.id, turnId: footerPermission.turnId } : null));
 
     if (props.disabledReason === 'inactive') {
         return null;
@@ -190,7 +192,7 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
         <ApprovalPromptChrome
             testID="permission-prompt-card"
             // An agent's ask the person did not start: the shared needs-you edge, for whoever can answer it.
-            tone={props.canApprovePermissions ? 'attention' : 'neutral'}
+            tone={props.canApprovePermissions && !answerWaits ? 'attention' : 'neutral'}
             title={headline ?? (mcp ? mcp.title : headerText.title)}
             subtitle={effectiveSubtitle}
             icon="lock"

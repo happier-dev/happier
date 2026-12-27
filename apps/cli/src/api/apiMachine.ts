@@ -1184,6 +1184,7 @@ export class ApiMachineClient {
     };
     private sessionSpawnV1OutcomeRequired = false;
     private sessionPendingResetStartInstalled = false;
+    private sessionPendingNativeAnswerReceiverInstalled = false;
     private externalActionExecutionAuthorizationV1OutcomeRequired = false;
     private currentIrohMachineEndpoint: IrohEndpointDescriptorV1 | null = null;
     private readonly operationProtocolCapabilitiesPublications =
@@ -2771,6 +2772,7 @@ export class ApiMachineClient {
     }: MachineRpcHandlers, deps?: Omit<MachineRpcHandlerDeps, 'externalAction'> & Readonly<{
         externalActionIngressOwner?: ExternalActionIngressOwner;
         sessionPendingResetStartInstalled?: boolean;
+        sessionPendingNativeAnswerReceiverInstalled?: boolean;
         /** Install facts observed while the Machine socket was down; the connect edge republishes them. */
         onAgentInventoryPublicationDeferred?: () => void;
     }>): MachineRpcLifecycleRegistration {
@@ -2871,6 +2873,7 @@ export class ApiMachineClient {
         });
         this.sessionSpawnV1OutcomeRequired = sessionSpawnV1OutcomeRequired === true;
         this.sessionPendingResetStartInstalled = deps?.sessionPendingResetStartInstalled === true;
+        this.sessionPendingNativeAnswerReceiverInstalled = deps?.sessionPendingNativeAnswerReceiverInstalled === true;
         this.externalActionExecutionAuthorizationV1OutcomeRequired =
             deps?.externalActionIngressOwner?.externalActionMachineRequestPrivateKey !== undefined;
         this.agentCatalogObservation = deps?.agentCatalogObservation ?? null;
@@ -6412,7 +6415,7 @@ export class ApiMachineClient {
         // Reuse the snapshot already resolved through daemon composition's
         // feature-refresh owner. Absence is unknown; do not issue an independent
         // request or advertise a target route an older server cannot own.
-        const sessionInputAdmission = resolveMachineSessionInputAdmissionCapability(snapshot);
+        const sessionInputAdmission = resolveMachineSessionInputAdmissionCapability(snapshot, this.sessionPendingNativeAnswerReceiverInstalled);
         const sessionPendingResetStart = resolveMachinePendingResetStartCapability(snapshot, this.sessionPendingResetStartInstalled);
         const requirements = snapshot?.status === 'ready'
             ? snapshot.features.capabilities.accountStoredContentCompatibility

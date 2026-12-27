@@ -23,7 +23,7 @@ import { holdSqliteWriteLock } from '@/testkit/sqliteWriteLock';
 import { setEligibleMachineAccessGrantInTx as setMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { assertManagedWakeOriginCurrentInTx, prepareManagedFiniteActionWake, readCurrentManagedFiniteWakeCustodyInTx, readManagedWakeTargets, resolveManagedWakeTargetInTx } from './managedWake';
+import { admitManagedWakeOriginInTx, assertManagedWakeOriginCurrentInTx, prepareManagedFiniteActionWake, readCurrentManagedFiniteWakeCustodyInTx, readManagedWakeTargets, resolveManagedWakeTargetInTx } from './managedWake';
 import { readManagedWakeTargetBindingsInTx } from './managedWakeBinding';
 import { projectManagedMachine } from './managedRows';
 import { createExternalActionDaemonDispatcher, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
@@ -171,6 +171,108 @@ describe('finite managed wake original Action authority (real storage)', () => {
             room === wakeRoom || room === controllerSocket.id ? [controllerSocket] : []);
         return { dispatch: createExternalActionDaemonDispatcher({ io }), emitWake };
     }
+
+    it.each([
+        ['is asleep', {}, false],
+        ['is still powering off', { observation: { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' }, admittedInput: 'stopping' }, false],
+        ['is connected again', { observation: { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' }, active: true }, true],
+    ] as const)('keeps an answer only when something starts the computer: waking is off and it %s', async (_state, change, accepted) => {
+        const test = await setup();
+        const accountId = test.account.id;
+        const machineId = test.guest.id;
+        const session = await db.session.create({ data: { accountId, tag: randomUUID(),
+            metadata: '{}', encryptionMode: 'plain' } });
+        await db.machine.update({ where: { id: machineId }, data: { active: true,
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3, 4] } } } });
+        expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId,
+            sessionId: session.id, machineId, data: 'fixture-session-key' }))).toMatchObject({ ok: true });
+        const presence = createSessionPublisherPresence();
+        const publisher = { data: {} };
+        expect(await presence.registerPublisher({ socket: publisher, binding: { accountId, machineId, sessionId: session.id },
+            completeActivitySnapshot: { state: 'active', activeCount: 1 } })).toMatchObject({ status: 'registered' });
+        await db.machine.update({ where: { id: machineId }, data: 'active' in change ? { active: true, lastActiveAt: new Date() } : { active: false } });
+        await db.managedMachine.update({ where: { id: test.row.id }, data: { wakeOnAcceptedMessage: false,
+            ...('observation' in change ? { observation: change.observation } : {}),
+            ...('admittedInput' in change ? { admittedInput: { submittedEffect: { homeId, managedId: test.row.id, controller: test.target.controller,
+                requestId: randomUUID(), expectedIntentRevision: test.row.intentRevision, intent: 'stop' } } } : {}) } });
+        const caller = createFakeSocket({ id: 'native-answer-caller', data: { clientType: 'user-scoped', authAuthority: 'present_user' } });
+        qualifyCurrentAccountStoredContentSocket(caller);
+        registerSocketRpcHandlers({ userId: accountId, socket: caller as unknown as Socket,
+            io: createSocketRoomDiscoveryHarness(async () => []), sessionPublisherPresence: presence });
+        const localId = randomUUID().replaceAll('-', '');
+        const envBefore = snapshotEnv();
+        applyEnvValues({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+        try {
+            let response: unknown;
+            await getSocketHandler(caller, SOCKET_RPC_EVENTS.CALL)({
+                method: `${session.id}:${RPC_METHODS.SESSION_PERMISSION_RESPOND}`, pendingAnswerLocalId: localId,
+                params: { v: 1, requestId: 'native-request', turnId: 'native-turn', decision: 'approved' },
+            }, (value: unknown) => { response = value; });
+            expect(response).toMatchObject(accepted ? { ok: true, pendingAnswerLocalId: localId }
+                : { ok: false, errorCode: 'pending_answer_unsupported', effectAttempted: false });
+            expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(accepted ? 1 : 0);
+        } finally { restoreEnv(envBefore); }
+    });
+
+    it.each(['Stop', 'placement replacement'] as const)('wakes accepted native answers without arming Session activation, and withdraws wake after %s', async retirement => {
+        const test = await setup();
+        const accountId = test.account.id;
+        const machineId = test.guest.id;
+        const session = await db.session.create({ data: { accountId, tag: randomUUID(),
+            metadata: '{}', encryptionMode: 'plain' } });
+        await db.machine.update({ where: { id: machineId }, data: { active: true,
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3, 4] } } } });
+        expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId,
+            sessionId: session.id, machineId, data: 'fixture-session-key' }))).toMatchObject({ ok: true });
+        const presence = createSessionPublisherPresence();
+        const publisher = { data: {} };
+        expect(await presence.registerPublisher({ socket: publisher, binding: { accountId, machineId, sessionId: session.id },
+            completeActivitySnapshot: { state: 'active', activeCount: 1 } })).toMatchObject({ status: 'registered' });
+        await db.machine.update({ where: { id: machineId }, data: { active: false } });
+        const caller = createFakeSocket({ id: 'native-answer-caller', data: { clientType: 'user-scoped', authAuthority: 'present_user' } });
+        qualifyCurrentAccountStoredContentSocket(caller);
+        registerSocketRpcHandlers({ userId: accountId, socket: caller as unknown as Socket,
+            io: createSocketRoomDiscoveryHarness(async () => []), sessionPublisherPresence: presence });
+        const localId = randomUUID().replaceAll('-', '');
+        const envBefore = snapshotEnv();
+        applyEnvValues({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+        try {
+            let response: unknown;
+            await getSocketHandler(caller, SOCKET_RPC_EVENTS.CALL)({
+                method: `${session.id}:${RPC_METHODS.SESSION_PERMISSION_RESPOND}`, pendingAnswerLocalId: localId,
+                params: { v: 1, requestId: 'native-request', turnId: 'native-turn', decision: 'approved' },
+            }, (value: unknown) => { response = value; });
+            expect(response).toEqual({ ok: true, pendingAnswerLocalId: localId });
+            const request = { homeId, controller: { machineId: test.controller.id, installationId: test.controller.installationId! } };
+            const census = () => readManagedWakeTargets({ actorAccountId: accountId, request, managedIds: [test.row.id] });
+            const { targets } = await census();
+            expect(targets).toEqual([expect.objectContaining({ managedId: test.row.id, enrolledMachineId: machineId,
+                origin: expect.objectContaining({ kind: 'session-input', pendingRequestId: localId }) })]);
+            const [target] = targets;
+            if (!target) throw new Error('Expected the accepted work wake target');
+            expect(await inTx(tx => admitManagedWakeOriginInTx(tx, { row: test.row, target })))
+                .toMatchObject({ acceptedWork: true, causedByAccountId: accountId });
+            expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { pendingActivationRequestId: true } }))
+                .toEqual({ pendingActivationRequestId: null });
+            if (retirement === 'Stop') {
+                expect(await presence.closePublisher({ socket: publisher })).toMatchObject({ status: 'closed' });
+            } else {
+                const replacement = { accountId, sessionId: session.id, machineId: test.controller.id };
+                expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, {
+                    ...replacement, data: 'replacement-session-key',
+                }))).toMatchObject({ ok: true });
+                expect(await presence.registerPublisher({ socket: { data: {} }, binding: replacement,
+                    completeActivitySnapshot: { state: 'active', activeCount: 1 } })).toMatchObject({ status: 'registered' });
+            }
+            const ended = await db.sessionPendingMessage.findUniqueOrThrow({ where: {
+                sessionId_localId: { sessionId: session.id, localId },
+            }, select: { status: true, discardedReason: true } });
+            expect(ended).toEqual({ status: 'discarded', discardedReason: 'permission_request_not_found' });
+            expect((await census()).targets).toEqual([]);
+            await expect(inTx(tx => assertManagedWakeOriginCurrentInTx(tx, { row: test.row, target })))
+                .rejects.toMatchObject({ code: 'admission_unavailable' });
+        } finally { restoreEnv(envBefore); }
+    });
 
     it('delivers four explicit Sends after a confirmed managed Stop without leaving Pending inputs', async () => {
         const test = await setup();

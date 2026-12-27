@@ -18,6 +18,7 @@ const STATES: readonly NativeApprovalSpecimenState[] = [
   'shared',
   'child',
   'push',
+  'waiting',
   'answered',
 ];
 

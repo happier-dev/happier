@@ -55,7 +55,9 @@ import { ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actio
 import { StrictJsonValueSchema, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { isSessionUsageLimitResetCreditRpcMethodV1, resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
-import { prepareManagedFiniteActionWake } from '@/app/machines/managed/managedWake';
+import { prepareManagedFiniteActionWake, readAdmittedNativeAnswerWakeInTx } from '@/app/machines/managed/managedWake';
+import { PendingNativeAnswerLocalIdV1Schema, PendingNativeAnswerMethodV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { retainPendingNativeAnswer } from '@/app/session/pending/retainedPendingNativeAnswer';
 import { auth } from "@/app/auth/auth";
 import { eventRouter } from '@/app/events/eventRouter';
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -2912,6 +2914,22 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 return;
             }
             const unscopedMethod = method.slice(method.lastIndexOf(":") + 1);
+            if (!forwarded.ok && 'errorCode' in forwarded && forwarded.errorCode === 'target_unavailable'
+                && forwarded.effectAttempted === false && authorization?.kind === 'session.permission.respond'
+                && requestAuthentication.authority === 'present_user' && !viewer && !sessionActionOrigin
+                && !params.ephemeralRunnerAdmission && !requestAuthentication.sentByEmbedVisitor
+                && !requestAuthentication.apiTokenGrant && !requestAuthentication.sessionRuntimePrincipal) {
+                const nativeMethod = PendingNativeAnswerMethodV1Schema.safeParse(unscopedMethod);
+                const pendingAnswerLocalId = (data as { pendingAnswerLocalId?: unknown } | undefined)?.pendingAnswerLocalId;
+                if (nativeMethod.success && pendingAnswerLocalId !== undefined) {
+                    const localId = PendingNativeAnswerLocalIdV1Schema.safeParse(pendingAnswerLocalId);
+                    callback?.(localId.success
+                        ? await retainPendingNativeAnswer({ localId: localId.data, method: nativeMethod.data,
+                            authorization, callParams, readAdmittedWakeInTx: readAdmittedNativeAnswerWakeInTx })
+                        : { ok: false, error: 'invalid_request', errorCode: 'invalid_request', effectAttempted: false });
+                    return;
+                }
+            }
             const presentationClientId = callParams && typeof callParams === "object" && !Array.isArray(callParams)
                 ? (callParams as { clientId?: unknown }).clientId
                 : null;

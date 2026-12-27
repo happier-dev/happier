@@ -15,7 +15,7 @@ export async function writeOpenCodeResponsesBoundary(directory: string, options?
   /** With `echo`: a message containing `words` is answered after `ms`. */
   slowAnswer?: { words: string; ms: number };
   /** With `echo`: a message containing `words` makes the Agent ask this question and answer with the chosen option. */
-  asks?: { words: string; question: string; options: readonly string[] };
+  asks?: { words: string; question: string; options: readonly string[]; callId?: string };
   /** Exposes gates for native request withdrawal, abort acknowledgement and the next reply. */
   stopOpenRequest?: boolean;
   /** Keeps the conversations in a file across restarts, as `echo` does. */
@@ -91,7 +91,7 @@ const withdraw = (sessionID, kind, pending) => {
 const ask = async (sessionID, opened) => {
   const input = { questions: [{ question: asks.question, header: 'Choice', options: asks.options.map(label => ({ label, description: 'Use ' + label })) }] };
   const start = Date.now();
-  const part = { id: 'prt_' + randomUUID(), sessionID, messageID: opened.info.id, type: 'tool', tool: 'question', callID: 'call_' + randomUUID(),
+  const part = { id: 'prt_' + randomUUID(), sessionID, messageID: opened.info.id, type: 'tool', tool: 'question', callID: asks.callId ?? 'call_' + randomUUID(),
     state: { status: 'running', input, time: { start } } };
   const tell = () => { save(); publish('message.part.updated', { part }); };
   opened.parts.push(part);
@@ -211,17 +211,30 @@ createServer(async (request, response) => {
   if (path === '/question') return reply([...questions.values()].map(open => open.request));
   if (stopOpenRequest && path === '/permission') return reply([...permissions.values()].map(open => open.request));
   if (stopOpenRequest && ['/agent', '/command', '/skill'].includes(path)) return reply([]);
-  if (stopOpenRequest && /^\/(question|permission)\/[^/]+\/(reply|reject)$/.test(path)) {
-    audit('request response', { path });
-  }
   const [, questionId, decision] = /^\/question\/([^/]+)\/(reply|reject)$/.exec(path) ?? [];
   if (questionId) {
     const open = questions.get(questionId);
     if (!open) return reply({}, 404);
-    const answers = decision === 'reply' ? (await payload()).answers : [];
+    const response = await payload();
+    const answers = decision === 'reply' ? response.answers : [];
+    if (stopOpenRequest) audit('request response', { path, sessionId: open.request.sessionID });
     questions.delete(questionId);
     publish(decision === 'reply' ? 'question.replied' : 'question.rejected', { sessionID: open.request.sessionID, requestID: questionId, answers });
     open.resolve(answers);
+    return reply(true);
+  }
+  const [, permissionId, permissionDecision] = /^\/permission\/([^/]+)\/(reply|reject)$/.exec(path) ?? [];
+  if (permissionId) {
+    const open = permissions.get(permissionId);
+    if (!open) return reply({}, 404);
+    const response = await payload();
+    const nativeReply = typeof response.reply === 'string' ? response.reply : null;
+    if (stopOpenRequest) audit('request response', { path, sessionId: open.request.sessionID, reply: nativeReply });
+    permissions.delete(permissionId);
+    publish(permissionDecision === 'reply' ? 'permission.replied' : 'permission.rejected', {
+      sessionID: open.request.sessionID, requestID: permissionId, reply: nativeReply,
+    });
+    open.resolve({ providerId: 'fixture', model: 'echo', text: nativeReply === 'once' ? 'Permission allowed' : 'Permission rejected' });
     return reply(true);
   }
   const [, sessionId, operation] = /^\/session\/([^/]+)(?:\/([^/]+))?$/.exec(path) ?? [];
@@ -265,17 +278,26 @@ createServer(async (request, response) => {
       const input = { command: 'printf native_probe' };
       const id = 'per_' + randomUUID();
       const callID = 'call_' + randomUUID();
+      const start = Date.now();
       const part = { id: 'prt_' + randomUUID(), sessionID: sessionId, messageID: opened.info.id, type: 'tool', tool: 'bash',
-        callID, state: { status: 'running', input, time: { start: Date.now() } } };
+        callID, state: { status: 'running', input, time: { start } } };
       opened.parts.push(part);
       save();
       publish('message.part.updated', { part });
       const request = { id, sessionID: sessionId, permission: 'bash', always: ['printf *'], patterns: [input.command],
         metadata: input, tool: { messageID: opened.info.id, callID } };
-      return await new Promise(resolve => {
+      const answer = await new Promise(resolve => {
         permissions.set(id, { request, resolve });
         publish('permission.asked', request);
       });
+      if (answer === null) return null;
+      const time = { start, end: Date.now() };
+      part.state = answer.text === 'Permission allowed'
+        ? { status: 'completed', input, time, output: 'native_probe', title: 'Run native probe', metadata: {} }
+        : { status: 'error', input, time, error: 'The user rejected this tool call.' };
+      save();
+      publish('message.part.updated', { part });
+      return answer;
     };
     if (stopOpenRequest && text.includes('next reply')) await hold('answer:' + sessionId);
     const answer = rateLimited

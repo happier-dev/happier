@@ -25,6 +25,7 @@ import { SESSION_ACCESS_SESSION_BATCH_SIZE, type EffectiveSessionAccess } from '
 import { PendingActivationFailureCodeV1Schema, PendingActivationFailureDetailsV1Schema,
     type PendingActivationFailureDetailsV1, type PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { PendingMessageRowRaw } from './mapPendingMessageRow';
+import { ordinaryPendingMessageWhere } from './pendingQueueVisibility';
 
 const StoredActivationFailureSchema = z.extend(PendingActivationFailureDetailsV1Schema, { failureCode: PendingActivationFailureCodeV1Schema });
 
@@ -318,7 +319,8 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
 }>): Promise<(PendingActivationPublicationTarget & Readonly<{ authorization: PendingActivationAuthorizationV1 }>) | undefined> {
     if (params.currentAccess.sessionId !== params.sessionId) return undefined;
     const eligible = params.admittedInTransaction?.pending ?? await params.tx.sessionPendingMessage.findUnique({
-        where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId }, targetExecutionRunId: null },
+        where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId }, targetExecutionRunId: null,
+            AND: ordinaryPendingMessageWhere() },
         select: ACTIVATION_ELIGIBILITY_SELECT,
     });
     if (
@@ -349,7 +351,8 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
         );
         await acquireSessionAccountCursorLocksInTx(params.tx, [params.sessionId], controllerAccountIds);
         const currentEligible = await params.tx.sessionPendingMessage.findUnique({
-            where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId }, targetExecutionRunId: null },
+            where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId }, targetExecutionRunId: null,
+                AND: ordinaryPendingMessageWhere() },
             select: ACTIVATION_ELIGIBILITY_SELECT,
         });
         const currentControllerAccountIds = await readPendingActivationControllerAccountIdsInTx(
@@ -473,7 +476,7 @@ export async function readPendingActivationTargetsInTx(tx: Tx, sessionIds: reado
         const waiting = sessions.filter(session => session.archivedAt === null && session.pendingActivationStatus === 'waiting'
             && session.pendingActivationRequestId && session.pendingActivationRequestedAt);
         if (!waiting.length) continue;
-        const pending = await tx.sessionPendingMessage.findMany({ where: { targetExecutionRunId: null,
+        const pending = await tx.sessionPendingMessage.findMany({ where: { targetExecutionRunId: null, AND: ordinaryPendingMessageWhere(),
             OR: waiting.map(session => ({ sessionId: session.id, localId: session.pendingActivationRequestId! })) },
             select: { sessionId: true, localId: true, status: true, messageRole: true, deliveryState: true, providerAction: true,
                 authorAccountId: true, inputAdmissionReceipt: true } });

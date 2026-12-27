@@ -1427,7 +1427,7 @@ describe('pendingQueueV2 error handling', () => {
 
         expect(paths).toEqual([
             `/v2/sessions/${sessionId}/pending/${localId}/delivery/dismiss`,
-            `/v2/sessions/${sessionId}/pending?includeDiscarded=1`,
+            `/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`,
         ]);
         expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([]);
     });
@@ -1459,7 +1459,7 @@ describe('pendingQueueV2 error handling', () => {
 
         expect(calls.map(({ path }) => path)).toEqual([
             `/v2/sessions/${sessionId}/pending/${localId}/delivery/block`,
-            `/v2/sessions/${sessionId}/pending?includeDiscarded=1`,
+            `/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`,
         ]);
         expect(calls[0]?.init).toMatchObject({
             method: 'POST',
@@ -1533,7 +1533,7 @@ describe('pendingQueueV2 error handling', () => {
 
         expect(paths).toEqual([
             `/v2/sessions/${sessionId}/pending/${localId}/delivery/handled`,
-            `/v2/sessions/${sessionId}/pending?includeDiscarded=1`,
+            `/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`,
         ]);
         expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([diagnostic]);
         expect(await loadPendingOutboxForSession(sessionId, outboxScope)).toEqual(quarantinedCustody);
@@ -1731,7 +1731,7 @@ describe('pendingQueueV2 error handling', () => {
         });
         expect(paths).toEqual([
             `/v2/sessions/${sessionId}/pending/reorder`,
-            `/v2/sessions/${sessionId}/pending?includeDiscarded=1`,
+            `/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`,
         ]);
         expect(storage.getState().sessionPending[sessionId]?.messages
             .filter((message) => message.source === 'server_pending')

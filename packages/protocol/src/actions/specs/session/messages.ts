@@ -20,7 +20,7 @@ import { PluginSessionInputIdempotencyKeyV1Schema, PluginSessionUserTextAuthored
 import { PendingLocalIdSchema } from '../../../sessions/pending/pendingLocalId.js';
 import { SessionMessageExplicitReplyV1Schema, SessionMessageReplyMutationResultV1Schema } from '../../../sessions/messages/sessionMessageReplyV1.js';
 import { AutonomousExchangeObservedRevisionV1Schema, AutonomousExchangeStatusV1Schema } from '../../../sessions/messages/autonomousExchangeV1.js';
-import { PendingRequestedActionV1Schema } from '../../../sessions/pending/pendingRequestedActionV1.js';
+import { PendingMessageRequestedActionV1Schema } from '../../../sessions/pending/pendingRequestedActionV1.js';
 import { ProviderConnectionIdSchema } from '../../../providers/ids.js';
 import { resolveActionBackendTargetSelection } from '../../resolveActionBackendTargetSelection.js';
 import { SESSION_SEND_CLI_PROJECTION } from './sendCli.js';
@@ -76,7 +76,7 @@ export const SessionSendUserTextInputFieldsSchema = lazyZodSchema(() => z.strict
   structuredInput: z.optional(RawIngressStructuredInputV1Schema),
   /** Authored per-message configuration; trusted input provenance is stamped by the receiver. */
   messageMeta: z.optional(SessionUserMessageSendMetaSchema),
-  requestedAction: z.optional(PendingRequestedActionV1Schema),
+  requestedAction: z.optional(PendingMessageRequestedActionV1Schema),
   /**
    * The caller-retained stable identity for this durable input. Resubmitting
    * the same localId rejoins the existing pending input instead of queueing a

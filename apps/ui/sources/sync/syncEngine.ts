@@ -751,7 +751,7 @@ import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendi
 import { hasRawComposerAttachmentSelectionV1, type HappierStructuredInputV1, type RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { SessionUserMessageSendResponseSchema } from '@happier-dev/protocol/sessions/userMessageRpc';
 import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
-import { PendingResetStartSetInputV1Schema, type PendingRequestedActionV1, type PendingResetStartBindingV1, type PendingResetStartSetInputV1, type PendingResetStartSetResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PendingResetStartSetInputV1Schema, type PendingMessageRequestedActionV1, type PendingResetStartBindingV1, type PendingResetStartSetInputV1, type PendingResetStartSetResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { ParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import type { ExternalSessionTranscriptRawMessageV1 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
@@ -6301,7 +6301,7 @@ class Sync {
     async updatePendingRequestedAction(
         sessionId: string,
         localId: string,
-        requestedAction: PendingRequestedActionV1,
+        requestedAction: PendingMessageRequestedActionV1,
         options?: Readonly<{
             resumeWhenAvailable?: boolean;
             serverId?: string | null;
@@ -6424,7 +6424,7 @@ class Sync {
             /** Original in-process Action custody; never part of the pending wire payload. */
             actionContext?: ActionExecutorContext;
             recipient?: ParticipantRecipientV1;
-            requestedAction?: PendingRequestedActionV1;
+            requestedAction?: PendingMessageRequestedActionV1;
             resumeWhenAvailable?: true;
             callerSurface?: SessionMessageCallerSurface | null;
             forceImmediate?: boolean;
@@ -7509,7 +7509,7 @@ class Sync {
             deliveryMode?: 'external_handoff';
             hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin;
             onLocalPendingProjectionCreated?: (event: Readonly<{ localId: string }>) => void;
-            requestedAction?: PendingRequestedActionV1;
+            requestedAction?: PendingMessageRequestedActionV1;
             initialContent?: NonNullable<PendingResetStartSetInputV1['initialInput']>['content'];
             targetMachineId?: string;
             signal?: AbortSignal;

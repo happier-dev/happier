@@ -1,8 +1,9 @@
 import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnavailablePresentation';
 import { Typography } from '@/constants/Typography';
 import { McpAlwaysAllowDecision } from './McpAlwaysAllowDecision';
-import { buildSessionPermissionChoiceActionAnswer, resolveSessionPermissionChoices, isBroadShellGrantEligible, getSessionPermissionChoiceKind, isRefusingPermissionChoice, selectPrimaryPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
+import { buildSessionPermissionChoiceActionAnswer, presentGivenPermissionAnswer, resolveSessionPermissionChoices, isBroadShellGrantEligible, getSessionPermissionChoiceKind, isRefusingPermissionChoice, selectPrimaryPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
 import { PermissionAnswerUnconfirmedNotice } from './PermissionAnswerUnconfirmedNotice';
+import { PermissionAnswerWaitingNotice } from './PermissionAnswerWaitingNotice';
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
 import type { SessionPermissionDecisionActorV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
@@ -342,9 +343,11 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
     const projectedTurnId = typeof permission.turnId === 'string' && permission.turnId.trim().length > 0
         ? permission.turnId.trim()
         : undefined;
+    const waitingAnswer = source.useWaitingAnswer?.(requestPending && executionRun === undefined
+        ? { id: permission.id, turnId: projectedTurnId } : null) ?? null;
     const { mountedComposer, redirectTarget, hasRedirectDraft, redirectsDraft } = useMountedPermissionDecision(
         executionRun === undefined && source.kind === 'app' ? sessionId : null,
-        canApprovePermissions && permission.status === 'pending' && projectedTurnId
+        canApprovePermissions && !waitingAnswer && permission.status === 'pending' && projectedTurnId
             ? { requestId: permission.id, turnId: projectedTurnId } : null,
     );
     const denyLabel = hasRedirectDraft && !redirectsDraft ? t('agentInput.permissionRedirect.declineOnly') : t('common.no');
@@ -381,7 +384,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
     const executionRunAnswerPending = executionRun?.pendingRequestIds.has(permission.id) === true;
     const primaryAnswerRef = usePendingPromptPrimaryFocus(permission.id,
         executionRun === undefined && canApprovePermissions && permission.status === 'pending' && !disabledReason
-        && !isCurrentRequestLoading, messageId);
+        && !isCurrentRequestLoading && !waitingAnswer, messageId);
 
     React.useEffect(() => {
         isMounted.current = true;
@@ -500,6 +503,15 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
                         {disabledMessage}
                     </Text>
                 </View>
+            </View>
+        );
+    }
+
+    // The Home keeps the answer until the computer is back: it stands where its buttons were, and none is offered again.
+    if (waitingAnswer) {
+        return (
+            <View style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
+                <PermissionAnswerWaitingNotice testIDPrefix="permission-footer" answer={presentGivenPermissionAnswer(choices, waitingAnswer)} />
             </View>
         );
     }

@@ -60,15 +60,23 @@ export async function executeNotificationPermissionAction(parsed: ParsedNotifica
         };
         try {
             await Promise.race([(async () => {
-            const { sessionRespondToPermissionWithServerAccountScope, sessionRespondToUserAction } = await import('@/sync/ops/sessions');
-            if (context.signal.aborted) throw new Error('Notification response ended');
-            const target = { scope: binding.scope, networkMode: 'background-task' as const, signal: context.signal, onIssued };
-            if (question) {
-                await sessionRespondToUserAction(sessionId, { id: requestId, turnId, approved: true, answers: answers! }, target);
-            } else {
-                await sessionRespondToPermissionWithServerAccountScope(sessionId, { id: requestId, turnId,
-                    approved: decision === 'allow', decision: decision === 'allow' ? 'approved' : 'denied' }, target);
-            }
+                const { isRetainedSessionAnswerUnsupported, readHomeSupportsRetainedSessionAnswers,
+                    sessionRespondToPermissionWithServerAccountScope, sessionRespondToUserAction } = await import('@/sync/ops/sessions');
+                const retain = await readHomeSupportsRetainedSessionAnswers(binding.scope.serverId, context.signal);
+                if (context.signal.aborted) throw new Error('Notification response ended');
+                const deliver = (retainNativeAnswer?: true) => {
+                    const target = { scope: binding.scope, networkMode: 'background-task' as const,
+                        signal: context.signal, onIssued, ...(retainNativeAnswer ? { retainNativeAnswer } : {}) };
+                    return question
+                        ? sessionRespondToUserAction(sessionId, { id: requestId, turnId, approved: true, answers: answers! }, target)
+                        : sessionRespondToPermissionWithServerAccountScope(sessionId, { id: requestId, turnId,
+                            approved: decision === 'allow', decision: decision === 'allow' ? 'approved' : 'denied' }, target);
+                };
+                try { await deliver(retain ? true : undefined); }
+                catch (error) {
+                    if (!retain || !isRetainedSessionAnswerUnsupported(error)) throw error;
+                    await deliver();
+                }
             })(), aborted]);
             if (!issued) return { status: 'not_sent' };
             return { status: 'confirmed', settlement: { ...binding.scope, sessionId, turnId, requestId,

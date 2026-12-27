@@ -1,6 +1,8 @@
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import { inTx, type Tx } from "@/storage/inTx";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
+import { PENDING_NATIVE_ANSWER_REQUESTED_ACTION } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { ordinaryPendingMessageWhere } from './pendingQueueVisibility';
 
 export type ReconciledSessionPendingQueueState = Readonly<{
     pendingCount: number;
@@ -31,6 +33,7 @@ const POSTGRES_RECONCILE_PENDING_QUEUE_STATE_SQL = `WITH counts AS (
     WHERE "sessionId" = $1
       AND "targetExecutionRunId" IS NULL
       AND "status" = 'queued'
+      AND "requestedAction"->>'kind' IS DISTINCT FROM $2::text
 ),
 current_session AS (
     SELECT s."id", s."pendingCount", s."pendingBlockedCount", s."pendingVersion"
@@ -73,6 +76,7 @@ export async function reconcileSessionPendingQueueStateInTx(
         const rows = await tx.$queryRawUnsafe<PostgresReconcilePendingRow[]>(
             POSTGRES_RECONCILE_PENDING_QUEUE_STATE_SQL,
             sessionId,
+            PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind,
         );
         const row = rows[0];
         if (row) {
@@ -85,10 +89,10 @@ export async function reconcileSessionPendingQueueStateInTx(
         }
     }
     const pendingCount = await tx.sessionPendingMessage.count({
-        where: { sessionId, targetExecutionRunId: null, status: "queued" },
+        where: { sessionId, targetExecutionRunId: null, status: "queued", AND: ordinaryPendingMessageWhere() },
     });
     const blockedCount = await tx.sessionPendingMessage.count({
-        where: { sessionId, targetExecutionRunId: null, status: "queued", deliveryState: "blocked" },
+        where: { sessionId, targetExecutionRunId: null, status: "queued", deliveryState: "blocked", AND: ordinaryPendingMessageWhere() },
     });
 
     const current = await tx.session.findUniqueOrThrow({

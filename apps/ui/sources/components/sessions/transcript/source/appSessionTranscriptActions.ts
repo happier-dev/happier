@@ -5,6 +5,7 @@ import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runti
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { readRetainedSessionAnswer } from '@/sync/ops/sessions';
 import { buildSessionUserActionAnswerItems } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 
 import type { SessionRequestReadOutcome, SessionTranscriptActions } from './types';
@@ -52,18 +53,22 @@ export function createAppSessionTranscriptActions(sessionId: string, serverId: s
     return Object.freeze({
         respondToPermission: async (params) => {
             const { id, approved, decision, ...fields } = params;
-            requireActionSuccess(await execute('session.permission.respond', {
+            const result = await execute('session.permission.respond', {
                 ...fields, sessionId, requestId: id, decision: decision ?? (approved ? 'allow' : 'deny'),
-            }, context));
+            }, context);
+            requireActionSuccess(result);
+            if (readRetainedSessionAnswer(result.result)) return 'waiting';
         },
         answerUserAction: async (params) => {
-            requireActionSuccess(await execute('session.user_action.answer', { sessionId, requestId: params.id,
+            const result = await execute('session.user_action.answer', { sessionId, requestId: params.id,
                 ...(params.turnId ? { turnId: params.turnId } : {}),
                 ...(params.requestCreatedAt === undefined ? {} : { requestCreatedAt: params.requestCreatedAt }),
                 ...(params.decision === 'reject'
                     ? { decision: 'reject' as const }
                     : { answers: buildSessionUserActionAnswerItems(params.answers, params.answerDetails) }),
-            }, context));
+            }, context);
+            requireActionSuccess(result);
+            if (readRetainedSessionAnswer(result.result)) return 'waiting';
         },
         abort: async () => { requireActionSuccess(await execute('session.turn.cancel', { sessionId }, context)); },
         readRequestOutcome: (requestId) => readSessionRequestOutcome(sessionId, serverId, requestId),

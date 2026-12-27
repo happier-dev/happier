@@ -44,7 +44,7 @@ import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtu
 import { createScmRunActionHttpBoundary } from '@/dev/testkit/harness/scmActionTransport';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionExecutionRunPendingEnqueueRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
-import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import type { PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readHostActionDiscoveryDefinition } from '@happier-dev/protocol/actions/actionCatalog';
 import { DaemonExecutionRunListResponseSchema } from '@happier-dev/protocol/daemon/executionRuns';
 import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
@@ -206,7 +206,7 @@ let sidechainHistory: ReturnType<typeof SessionMessagesPageV1Schema.parse> | und
 const pendingRows: Array<Readonly<{
     localId: string; recipient: { kind: 'execution_run'; runId: string }; messageRole: 'user';
     content: ReturnType<typeof SessionStoredMessageContentSchema.parse>;
-    requestedAction?: PendingRequestedActionV1;
+    requestedAction?: PendingMessageRequestedActionV1;
     status: 'queued'; deliveryStatus?: Readonly<{ status: 'blocked'; reason: 'session_input_target_unavailable' | 'steering_unavailable' }>;
     position: number; createdAt: number; updatedAt: number;
 }>> = [];

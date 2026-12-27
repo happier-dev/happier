@@ -18,6 +18,7 @@ import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readPendingManagedWakeTargetInTx } from '@/app/machines/managed/managedWake';
 import { PendingActivationRequestedEphemeralV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { ordinaryPendingMessageWhere } from './pendingQueueVisibility';
 
 export function buildPendingActivationRequestHint(
     activationTarget: PendingActivationTarget | undefined,
@@ -134,7 +135,7 @@ async function publishPendingChanged(params: PendingChangedPublication): Promise
             pendingActivationFailureCode: true,
             pendingActivationManagedTarget: true,
             pendingMessages: {
-                where: { status: 'queued', OR: [{ targetExecutionRunId: { not: null } }, { authorAccountId: { not: null } }] },
+                where: { status: 'queued', AND: ordinaryPendingMessageWhere(), OR: [{ targetExecutionRunId: { not: null } }, { authorAccountId: { not: null } }] },
                 orderBy: [{ position: 'asc' }],
                 select: { targetExecutionRunId: true, authorAccountId: true },
             },

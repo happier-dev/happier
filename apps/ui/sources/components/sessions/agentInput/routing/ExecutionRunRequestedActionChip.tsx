@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Pressable, View } from 'react-native';
 
 import type { ParticipantRecipientV1} from '@happier-dev/protocol/messages/structured/participantMessageV1';
-import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import type { PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 
 import type { AgentInputExtraActionChipRenderContext } from '@/components/sessions/agentInput/agentInputContracts';
 import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput/components/AgentInputSelectionListPopover';
@@ -17,8 +17,8 @@ import { resolveExecutionRunRequestedActionLabel } from './executionRunRequested
 
 export type ExecutionRunRequestedActionChipProps = Readonly<{
     recipient: ParticipantRecipientV1 | null;
-    requestedAction: PendingRequestedActionV1;
-    onRequestedActionChange: (next: PendingRequestedActionV1) => void;
+    requestedAction: PendingMessageRequestedActionV1;
+    onRequestedActionChange: (next: PendingMessageRequestedActionV1) => void;
     ctx: AgentInputExtraActionChipRenderContext;
 }>;
 

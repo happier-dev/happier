@@ -370,6 +370,7 @@ export type SyncSocketMessageContext = Readonly<{
 type SyncSocketMessageHandler = (data: any, context: SyncSocketMessageContext) => void | Promise<unknown>;
 
 type SessionRpcOptions = Readonly<{
+    retainNativeAnswer?: true;
     timeoutMs?: number | null;
     onIssued?: () => void;
     signal?: AbortSignal;

@@ -2,7 +2,16 @@ import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSess
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 
-import { createPlainSessionFixture } from '@/testkit/backends/sessionFixtures';
+import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import {
+    SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1,
+    SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1,
+    type PendingNativeAnswerOutcomeV1,
+    type PendingNativeAnswerV1,
+} from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
+import { createMockSession, createPlainSessionFixture } from '@/testkit/backends/sessionFixtures';
 import {
     type ApiSessionSocketStub,
     createApiSessionSocketStub,
@@ -284,5 +293,82 @@ describe('ApiSessionClient Pending custody before a claim', () => {
         } finally {
             await client.close();
         }
+    });
+});
+
+describe('ApiSessionClient kept answers to an Agent request', () => {
+    async function drain(change: (rows: PendingNativeAnswerV1[]) => void, contentReady = true, failFirst = false,
+        refused?: Readonly<{ outcome: PendingNativeAnswerOutcomeV1; homeKnowsIt: boolean }>) {
+        vi.resetModules();
+        const session = createMockSession({ id: 'session-1' });
+        const content: SocketRpcContent = { mode: 'e2ee', cipher: {
+            encryptRaw: async value => encodeBase64(encrypt(session.encryptionKey, session.encryptionVariant, value)),
+            decryptRaw: async value => decrypt(session.encryptionKey, session.encryptionVariant, decodeBase64(value)),
+        } };
+        const rows = await Promise.all(['aa', 'bb'].map(async (id): Promise<PendingNativeAnswerV1> => {
+            const localId = id.repeat(16);
+            return { localId, method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
+                content: { t: 'encrypted', c: String(await socketRpcCodec.encodeParams(content, { id, approved: true },
+                    { method: `session-1:${RPC_METHODS.SESSION_PERMISSION_RESPOND}`, callId: localId })) },
+                authorization: { kind: 'session.permission.respond', sessionId: 'session-1',
+                    actor: { kind: 'accountUser', accountId: 'person', relationship: 'owner' } } };
+        }));
+        const [unopenable, good] = rows.map(row => row.localId);
+        change(rows);
+        const settled: unknown[] = [];
+        // The Home hands out its oldest row until that row is settled.
+        const emitWithAck = async (event: string, payload: any) => {
+            if (event === SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1) return { ok: true, answer: rows[0] ?? null };
+            if (event !== SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1) return { ok: true };
+            settled.push([payload.localId, payload.outcome]);
+            if (refused?.homeKnowsIt === false && payload.outcome === refused.outcome) return { ok: false, error: 'invalid_request' };
+            rows.splice(rows.findIndex(row => row.localId === payload.localId), 1);
+            return { ok: true };
+        };
+        sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck });
+        userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+        const { ApiSessionClient } = await import('./sessionClient');
+        const client = createTestApiSessionClient(ApiSessionClient, 'fake-token', session);
+        (client as any).sessionSyncPendingInputServerContractResult = { pendingInputProtocolVersion: 6 };
+        if (!contentReady) client.rpcHandlerManager.retireEncryptionContext();
+        const applied: unknown[] = [];
+        client.bindPendingNativeAnswerHandler(async (_answer, params) => {
+            applied.push(params);
+            if (failFirst && applied.length === 1) throw new Error('failed after the effect');
+            if (refused && applied.length === 1) return refused.outcome;
+            return 'applied';
+        });
+        await (client as any).wakePendingNativeAnswerDrain();
+        await client.close();
+        return { applied, settled, unopenable, good, left: rows.length };
+    }
+
+    it.each([
+        ['its content is damaged', (rows: PendingNativeAnswerV1[]) => { rows[0] = { ...rows[0]!, content: { t: 'encrypted', c: 'AAAA' } }; }],
+        ['the encryption of the Session changed', (rows: PendingNativeAnswerV1[]) => { rows[0] = { ...rows[0]!, content: { t: 'plain', v: { id: 'aa', approved: true } } }; }],
+        ['it belongs to another row', (rows: PendingNativeAnswerV1[]) => { rows[0] = { ...rows[0]!, content: rows[1]!.content }; }],
+    ])('ends an answer that cannot be opened because %s, and applies the next one', async (_what, change) => {
+        const result = await drain(change);
+        expect(result.settled).toEqual([[result.unopenable, 'permission_request_not_found'], [result.good, 'applied']]);
+        expect(result.applied).toEqual([{ id: 'bb', approved: true }]);
+    });
+
+    it('gives an answer to the Agent only once when that fails, and applies the next one', async () => {
+        const result = await drain(() => {}, true, true);
+        expect(result.applied).toEqual([{ id: 'aa', approved: true }, { id: 'bb', approved: true }]);
+        expect(result.settled).toEqual([[result.unopenable, 'permission_request_not_found'], [result.good, 'applied']]);
+    });
+
+    it.each([true, false])('says why an answer was refused, and an older Home still ends it (known there: %s)', async homeKnowsIt => {
+        const outcome = 'permission_exceeds_ceiling';
+        const result = await drain(() => {}, true, false, { outcome, homeKnowsIt });
+        expect(result.applied).toEqual([{ id: 'aa', approved: true }, { id: 'bb', approved: true }]);
+        expect(result.settled).toEqual([[result.unopenable, outcome],
+            ...(homeKnowsIt ? [] : [[result.unopenable, 'permission_request_not_found']]), [result.good, 'applied']]);
+        expect(result.left).toBe(0);
+    });
+
+    it('keeps the answers while the content of the Session is not ready', async () => {
+        expect(await drain(() => {}, false)).toMatchObject({ applied: [], settled: [], left: 2 });
     });
 });

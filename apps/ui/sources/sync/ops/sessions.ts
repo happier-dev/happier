@@ -13,6 +13,10 @@ import { publishDisplayTitleToMetadata } from '@/sync/state/displayTitlePublish'
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { createRpcCallError, isRpcMethodNotAvailableError, readRpcErrorCode as readSessionRpcErrorCode } from '../runtime/rpcErrors';
 import { isRpcError, readMachineRpcFailureReply } from '@happier-dev/protocol/rpcErrors';
+import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { supportsPendingNativeAnswers } from '@/sync/engine/pending/pendingInputServerWireContract';
+import { TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
+import { PENDING_NATIVE_ANSWER_REQUESTED_ACTION, PENDING_NATIVE_ANSWER_UNSUPPORTED } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { assertRpcResponseWithSuccess } from '../runtime/assertRpcResponseWithSuccess';
@@ -55,7 +59,8 @@ import type {
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type {
     SessionPermissionRespondRpcParamsV1,
-    SessionUserActionAnswerRpcParamsV1} from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+    SessionUserActionAnswerRpcParamsV1,
+    SessionUserActionResponseRpcParamsV1} from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type {
     SessionForkPoint,
     SessionForkRpcResult,
@@ -973,18 +978,47 @@ export async function sessionAbort(sessionId: string, options?: Readonly<{ serve
 export type SessionPermissionResponseParams<Omitted extends string> = SessionPermissionRespondRpcParamsV1 extends infer Params
     ? Params extends unknown ? Omit<Params, Omitted> : never : never;
 
+type SessionAnswerDeliveryOptions = Readonly<{ serverId?: string; signal?: AbortSignal; onIssued?: () => void; retainNativeAnswer?: true }>;
+type RetainedSessionAnswer = Readonly<{ ok: true; pendingAnswerLocalId: string }>;
+
+export function readRetainedSessionAnswer(result: unknown): RetainedSessionAnswer | undefined {
+    if (result && typeof result === 'object' && 'ok' in result && result.ok === true
+        && 'pendingAnswerLocalId' in result && typeof result.pendingAnswerLocalId === 'string') {
+        return { ok: true, pendingAnswerLocalId: result.pendingAnswerLocalId };
+    }
+    return undefined;
+}
+
+/** The request's card shows the accepted answer from here on; the next read of the queue replaces this row. */
+function showRetainedSessionAnswer(sessionId: string, retained: RetainedSessionAnswer,
+    answer: SessionUserActionResponseRpcParamsV1, scope: ServerAccountScope | null, serverId: string): void {
+    if (!scope || !areServerProfileIdentifiersEquivalent(scope.serverId, serverId)) return;
+    const localId = retained.pendingAnswerLocalId;
+    const now = nowServerMs();
+    storage.getState().upsertPendingMessage(sessionId, {
+        id: localId, localId, createdAt: now, updatedAt: now, source: 'server_pending', pendingOutboxScope: scope,
+        pendingRequestedAction: PENDING_NATIVE_ANSWER_REQUESTED_ACTION, pendingNativeAnswer: answer, text: '', rawRecord: null,
+    });
+}
+
+export async function readHomeSupportsRetainedSessionAnswers(serverId: string, signal?: AbortSignal): Promise<boolean> {
+    return supportsPendingNativeAnswers(await getServerFeaturesSnapshot({ serverId, signal }));
+}
+
+export function isRetainedSessionAnswerUnsupported(error: unknown): boolean {
+    return isRpcError(error) && error.rpcErrorCode === PENDING_NATIVE_ANSWER_UNSUPPORTED
+        && 'effectAttempted' in error && error.effectAttempted === false && readRpcRequestDisposition(error) === 'notSent';
+}
+
 /**
  * Respond to one Session permission request, including the composed Stop action.
  */
 export async function sessionRespondToPermission(
     sessionId: string,
     params: SessionPermissionResponseParams<'answers'>,
-    options?: Readonly<{ serverId?: string; signal?: AbortSignal; onIssued?: () => void }>,
-): Promise<void> {
-    if (params.decision !== 'abort') {
-        await sendSessionPermissionResponse(sessionId, params, options);
-        return;
-    }
+    options?: SessionAnswerDeliveryOptions,
+): Promise<RetainedSessionAnswer | undefined> {
+    if (params.decision !== 'abort') return await sendSessionPermissionResponse(sessionId, params, options);
     // Stop is one composed Session action. Retain its target Account across
     // permission admission and abort instead of borrowing the next login.
     const serverId = options?.serverId ?? resolvePreferredServerIdForSessionId(sessionId)
@@ -1007,6 +1041,7 @@ type ScopedSessionPermissionResponseOptions = Readonly<{
     networkMode?: 'background-task';
     signal?: AbortSignal;
     onIssued?: () => void;
+    retainNativeAnswer?: true;
 }>;
 
 /** Respond to an exact notification request without rebinding its turn to mounted UI state. */
@@ -1017,11 +1052,11 @@ export async function sessionRespondToPermissionWithServerAccountScope(
         decision?: Exclude<SessionPermissionRespondRpcParamsV1['decision'], 'abort'>;
     }>,
     options: ScopedSessionPermissionResponseOptions,
-): Promise<void> {
+): Promise<RetainedSessionAnswer | undefined> {
     const request = !params.approved && params.reason === undefined
         ? { ...params, reason: 'Denied from notification' }
         : params;
-    await sendSessionPermissionResponse(sessionId, request, options);
+    return await sendSessionPermissionResponse(sessionId, request, options);
 }
 
 function assertSessionInteractionResponseApplied(result: unknown): void {
@@ -1033,7 +1068,8 @@ function assertSessionInteractionResponseApplied(result: unknown): void {
         if (result.ok === true) return;
         if (result.ok === false && 'errorCode' in result
             && typeof result.errorCode === 'string' && result.errorCode.length > 0) {
-            throw createRpcCallError({ error: result.errorCode, errorCode: result.errorCode });
+            throw createRpcCallError({ error: result.errorCode, errorCode: result.errorCode,
+                ...('failureCause' in result ? { failureCause: result.failureCause } : {}) });
         }
     }
     const failed = readMachineRpcFailureReply(result);
@@ -1047,8 +1083,8 @@ function assertSessionInteractionResponseApplied(result: unknown): void {
 async function sendSessionPermissionResponse(
     sessionId: string,
     params: SessionPermissionResponseParams<'answers'>,
-    options?: Readonly<{ serverId?: string; signal?: AbortSignal; onIssued?: () => void }> | ScopedSessionPermissionResponseOptions,
-): Promise<void> {
+    options?: SessionAnswerDeliveryOptions | ScopedSessionPermissionResponseOptions,
+): Promise<RetainedSessionAnswer | undefined> {
     const exactScope = options && 'scope' in options ? options : null;
     const serverId = options && 'serverId' in options ? options.serverId : undefined;
     const activeAccount = exactScope ? null : captureActiveServerAccountScopeLifetime();
@@ -1068,6 +1104,7 @@ async function sendSessionPermissionResponse(
         // The permission owner settles the admitted answer. Connection setup
         // stays bounded; the generic RPC cutoff cannot declare its effect failed.
         timeoutMs: null,
+        ...(options?.retainNativeAnswer && TurnIdSchema.safeParse(request.turnId).success ? { retainNativeAnswer: true as const } : {}),
         ...(options?.onIssued ? { onIssued: options.onIssued } : {}),
     };
     let result: unknown;
@@ -1094,6 +1131,11 @@ async function sendSessionPermissionResponse(
             }
         }
         throw error;
+    }
+    const retained = readRetainedSessionAnswer(result);
+    if (retained) {
+        showRetainedSessionAnswer(sessionId, retained, request, recoveryScope, recoveryServerId);
+        return retained;
     }
     if (params.approved) return;
     // Keep deny's existing best-effort thinking recovery on the applied Home.
@@ -1189,8 +1231,7 @@ export async function sessionAllowWithAnswers(
 export async function sessionRespondToUserAction(
     sessionId: string,
     params: SessionUserActionAnswerRpcParamsV1,
-    options?: Readonly<{ serverId?: string; signal?: AbortSignal; scope?: ServerAccountScope;
-        networkMode?: 'background-task'; onIssued?: () => void }>,
+    options?: SessionAnswerDeliveryOptions & Readonly<{ scope?: ServerAccountScope; networkMode?: 'background-task' }>,
 ): Promise<unknown> {
     const serverId = options?.serverId ?? (options?.scope ? undefined : resolvePreferredServerIdForSessionId(sessionId));
     if (!options?.scope) {
@@ -1211,6 +1252,8 @@ export async function sessionRespondToUserAction(
         method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
         ...(options?.signal ? { signal: options.signal } : {}),
         ...(options?.onIssued ? { onIssued: options.onIssued } : {}),
+        ...(options?.retainNativeAnswer && !('disposition' in params) && TurnIdSchema.safeParse(params.turnId).success
+            ? { retainNativeAnswer: true as const } : {}),
         payload: 'disposition' in params ? params : { ...params, answeringClientCategory: readAnsweringClientCategory() },
     };
     const result = options?.scope
@@ -1221,6 +1264,11 @@ export async function sessionRespondToUserAction(
             ...request, ...(serverId !== undefined ? { serverId } : {}),
         });
     assertSessionInteractionResponseApplied(result);
+    const retained = readRetainedSessionAnswer(result);
+    if (retained && !('disposition' in request.payload)) {
+        showRetainedSessionAnswer(sessionId, retained, request.payload, options?.scope ?? getActiveServerAccountScope(),
+            options?.scope?.serverId ?? serverId ?? getActiveServerSnapshot().serverId);
+    }
     return result;
 }
 

@@ -45,7 +45,8 @@ import { auth } from "@/app/auth/auth";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
-import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
+import { readStoredSessionInputAdmissionReceipt, readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
+import { settlePendingNativeAnswerForPublisherInTx } from './retainedPendingNativeAnswer';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ACCEPTED_PENDING_SETTLEMENT_EVENT_V1 } from '@happier-dev/protocol/sessions/pending/acceptedPendingSettlementV1';
 import { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT } from '@happier-dev/protocol/sessions/runtime/activity/transport';
@@ -1355,6 +1356,51 @@ describe("pendingMessageService (shared sessions)", () => {
             expect(response.json().pending[0]).toMatchObject({ accountActor: { accountId: editor.id, profile: null } });
             expect(response.json().pending[0]).not.toHaveProperty("inputAdmissionReceipt");
         });
+    });
+
+    it("lets a publisher without native answer support claim chat behind a retained answer", async () => {
+        const owner = await createAccount("prior-pending-publisher");
+        const session = await createSession(owner.id);
+        const publisherAuthority = await createCurrentPendingPublisher({
+            accountId: owner.id, sessionId: session.id, installationId: randomUUID(),
+        });
+        expect(await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId: "ordinary-chat",
+            ciphertext: "ordinary-chat-cipher" })).toMatchObject({ ok: true });
+
+        // A retained answer may predate a daemon rollback. Load that stored row
+        // directly and send the ordinary claim an older publisher would send.
+        await db.sessionPendingMessage.create({ data: {
+            sessionId: session.id, localId: "native-answer", authorAccountId: owner.id,
+            requestedAction: { v: 3, kind: "respond_to_agent" }, content: { t: "encrypted", c: "native-answer-cipher" },
+            position: 0,
+        } });
+        await db.session.update({ where: { id: session.id }, data: { pendingCount: { increment: 1 } } });
+
+        await expect(materializeNextPendingMessage({ actorUserId: owner.id, sessionId: session.id, publisherAuthority,
+            expectedRuntimeActivityRevision: publisherAuthority.runtimeActivityRevision })).resolves.toMatchObject({
+            ok: true, didMaterialize: true, message: { localId: "ordinary-chat", content: { t: "encrypted", c: "ordinary-chat-cipher" } },
+        });
+        await expect(db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: session.id, localId: "native-answer" } },
+        })).resolves.toMatchObject({ status: "queued", deliveryState: null });
+        await expect(db.sessionMessage.count({ where: { sessionId: session.id, localId: "native-answer" } })).resolves.toBe(0);
+    });
+
+    it("keeps the typed cause of a refused answer for the person who gave it", async () => {
+        const owner = await createAccount("refused-answer");
+        const session = await createSession(owner.id);
+        const publisher = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id, installationId: randomUUID() });
+        const localId = randomUUID().replaceAll("-", "");
+        const target = readStoredSessionMachineBinding(await db.session.findUniqueOrThrow({ where: { id: session.id },
+            select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true } }));
+        await db.sessionPendingMessage.create({ data: { sessionId: session.id, localId, authorAccountId: owner.id, position: 0,
+            requestedAction: { v: 3, kind: "respond_to_agent" }, content: { t: "encrypted", c: "native-answer-cipher" }, deliveryState: "delivering",
+            inputAdmissionReceipt: { v: 1, kind: "native_answer", method: "session.permission.respond", target,
+                authorization: { kind: "session.permission.respond", sessionId: session.id, actor: { kind: "accountUser", accountId: owner.id, relationship: "owner" } } } } });
+        expect(await inTx(tx => settlePendingNativeAnswerForPublisherInTx(tx, { authority: publisher, localId, outcome: "permission_exceeds_ceiling" })))
+            .toEqual({ ok: true });
+        expect(await listPendingMessages({ actorUserId: owner.id, sessionId: session.id, includeDiscarded: true, includeNativeAnswers: true }))
+            .toMatchObject({ ok: true, pending: [{ localId, status: "discarded", discardedReason: "permission_exceeds_ceiling" }] });
     });
 
     it("keeps main readers isolated from mixed main and execution-run pending rows", async () => {

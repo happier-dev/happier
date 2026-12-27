@@ -8658,6 +8658,7 @@ export const zhHans: TranslationStructure = {
       agentIsolationUnavailable:
         "这台机器上的智能体隔离尚未就绪。请让机器所有者检查设置，然后重试。",
       tryAgain: "请重试",
+      questionAnswerMismatch: '回答与问题或其选项不符，因此未发送。',
       permissionAnswerUnconfirmed: "回答已发送，但无法确认是否送达。智能体处理完该请求后，此提示会消失。",
       permissionCheckAgain: "重新检查",
       permissionCheckAgainFailed: "暂时无法检查，回答仍未得到确认。请稍后再试。",
@@ -10619,6 +10620,7 @@ export const zhHans: TranslationStructure = {
         badgeLabel: ({ count }: { count: number }) =>
           count > 0 ? `待发送 (+${count})` : "待发送",
         updatesWaiting: ({ count }: { count: number }) => `${count} 条更新等待下一轮`,
+        answerWaitsForComputer: '智能体的电脑开机后就会收到',
         deliveryStatus: {
           blocked: '已阻止',
           held: '暂缓',

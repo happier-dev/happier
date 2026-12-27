@@ -97,6 +97,11 @@ import { RetainedPendingContextV1Schema, type RetainedPendingContextV1 } from '@
 import { SESSION_PUBLISHER_AUTHORITY_CHECK_EVENT, SessionPublisherAuthorityCheckAckSchema, SessionPublisherAuthorityCheckRequestSchema, SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, SessionRuntimeActivityCloseAckSchema, SessionRuntimeActivityCloseRequestSchema, SessionRuntimeActivitySnapshotAckSchema, SessionRuntimeActivitySnapshotRequestSchema } from '@happier-dev/protocol/sessions/runtime/activity/transport';
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema, SessionPendingAdmissionSettlementResponseV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
+import {
+    SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1, SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1,
+    PendingNativeAnswerReadRequestV1Schema, PendingNativeAnswerSettleRequestV1Schema,
+} from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { readPendingNativeAnswerForPublisherInTx, settlePendingNativeAnswerForPublisherInTx } from '@/app/session/pending/retainedPendingNativeAnswer';
 import { SessionUserActionRequiredOccurrenceV1Schema } from '@happier-dev/protocol/sessions/userActionRequiredOccurrenceV1';
 import { SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, SESSION_FOLLOW_ACKNOWLEDGE_EVENT_V1, SessionFollowObservePendingRequestV1Schema, SessionFollowObservePendingResponseV1Schema, SessionFollowAcknowledgeRequestV1Schema, SessionFollowAcknowledgeResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { ACCOUNT_VOICE_FOLLOW_OBSERVE_PENDING_EVENT_V1, ACCOUNT_VOICE_FOLLOW_ACKNOWLEDGE_EVENT_V1, AccountVoiceFollowObservePendingRequestV1Schema, AccountVoiceFollowObservePendingResponseV1Schema, AccountVoiceFollowAcknowledgeRequestV1Schema, AccountVoiceFollowAcknowledgeResponseV1Schema } from '@happier-dev/protocol/sessions/follow/accountVoiceFollowTransportV1';
@@ -2121,6 +2126,32 @@ export function sessionUpdateHandler(
                 respond({ ok: false, error: 'internal' });
             }
         });
+    });
+
+    registerPublisherEvent(SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1, async (data, acknowledge) => {
+        const request = PendingNativeAnswerReadRequestV1Schema.safeParse(data);
+        if (!request.success) { acknowledge?.({ ok: false, error: 'invalid_request' }); return; }
+        if (!trustedSessionPublisher) { acknowledge?.({ ok: false, error: 'forbidden' }); return; }
+        try {
+            const result = await trustedSessionPublisher.presence.runAsCurrentPublisherInTx({
+                socket, isolationLevel: 'ReadCommitted',
+                operation: (authority, tx) => readPendingNativeAnswerForPublisherInTx(tx, { authority }),
+            });
+            acknowledge?.(result ?? { ok: false, error: 'forbidden' });
+        } catch { acknowledge?.({ ok: false, error: 'unavailable' }); }
+    });
+
+    registerPublisherEvent(SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1, async (data, acknowledge) => {
+        const request = PendingNativeAnswerSettleRequestV1Schema.safeParse(data);
+        if (!request.success) { acknowledge?.({ ok: false, error: 'invalid_request' }); return; }
+        if (!trustedSessionPublisher) { acknowledge?.({ ok: false, error: 'forbidden' }); return; }
+        try {
+            const result = await trustedSessionPublisher.presence.runAsCurrentPublisherInTx({
+                socket, isolationLevel: 'ReadCommitted',
+                operation: (authority, tx) => settlePendingNativeAnswerForPublisherInTx(tx, { authority, ...request.data }),
+            });
+            acknowledge?.(result ?? { ok: false, error: 'forbidden' });
+        } catch { acknowledge?.({ ok: false, error: 'unavailable' }); }
     });
 
     registerPublisherEvent(

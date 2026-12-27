@@ -27,7 +27,7 @@ import { AGENT_SCOPED_PLUGIN_SETTINGS_SECTIONS } from '@/agents/registry/agentSc
 import type { PluginProjectionEditableSettingField } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { matchesQuestionFormRequest, PresentedQuestionRequest, useQuestionForm } from './useQuestionForm';
-import { ReadyQuestionEntry, useQuestionSendGroup, type GroupedQuestionResult } from './QuestionSendGroup';
+import { ReadyQuestionEntry, useQuestionSendGroup, WaitingQuestionEntry, type GroupedQuestionResult } from './QuestionSendGroup';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { getMachineContributionRegistryProjectionRevision } from '@/sync/ops/machineContributionRegistryProjection';
@@ -43,6 +43,8 @@ import { resolvePermissionDisabledMessage } from '@/components/tools/shell/permi
 import { usePendingPromptPrimaryFocus, markTranscriptPromptAnswered, moveOnFromTranscriptAnswers } from '@/components/tools/shell/permissions/usePendingPromptPrimaryFocus';
 import { PermissionDecisionButton } from '@/components/tools/shell/permissions/PermissionDecisionButton';
 import { PermissionAnswerUnconfirmedNotice } from '@/components/tools/shell/permissions/PermissionAnswerUnconfirmedNotice';
+import { PermissionAnswerWaitingNotice } from '@/components/tools/shell/permissions/PermissionAnswerWaitingNotice';
+import type { PendingNativeAnswerContent } from '@/sync/domains/state/storageTypes';
 import {
     clearPermissionAnswerUnconfirmed,
     markPermissionAnswerUnconfirmed,
@@ -450,6 +452,16 @@ function parseAskUserQuestionAnswersFromToolResult(result: unknown): Record<stri
         }
     }
     return answers;
+}
+
+/** What a kept answer chose, in the choices' own words, by question. */
+function describeWaitingAnswers(questions: readonly Question[], { answers, answerDetails }: PendingNativeAnswerContent): Record<string, string> {
+    return Object.fromEntries(questions.map((question) => {
+        const chosen = (answers?.[question.answerKey] ?? []).map((value) =>
+            question.options.find((option) => option.answerValue === value)?.label ?? value);
+        const typed = answerDetails?.[question.answerKey]?.freeText;
+        return [question.answerKey, [...chosen, ...(typed ? [typed] : [])].join(', ') || '-'];
+    }));
 }
 
 export const projectAskUserQuestionDisplayText: ToolDisplayTextProjector = (tool, metadata, context) => {
@@ -862,7 +874,10 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const sendFooter = useQuestionSendGroup();
     const grouped = sendFooter !== null && executionRun === undefined;
     const settleGroupedQuestion = sendFooter?.group.settle;
-    const canInteract = eligible && canEdit && !submissionOutcome && !isSubmitting && !answerUnconfirmed;
+    // Kept by the Home until the computer is back; the row says so on every device and after a reload.
+    const waitingAnswer = source.useWaitingAnswer?.(isRunning && executionRun === undefined && toolCallId
+        ? { id: toolCallId, turnId: request?.turnId ?? transcriptTurnId } : null) ?? null;
+    const canInteract = eligible && !waitingAnswer && canEdit && !submissionOutcome && !isSubmitting && !answerUnconfirmed;
     const primaryAnswerRef = usePendingPromptPrimaryFocus(toolCallId, executionRun === undefined && canInteract, messageId);
     const questionV1 = activeMatchingRequest?.questionV1 ?? completedRequest?.questionV1;
     const handler = useAskUserQuestionHandler(isRunning ? activeMatchingRequest?.currentHandler : undefined, source.serverId ?? null,
@@ -1065,7 +1080,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 : null;
             updateForm(current => ({ ...current, busy: true }));
 
-            await actions.answerUserAction({ id: toolCallId, answers,
+            const outcome = await actions.answerUserAction({ id: toolCallId, answers,
                 ...(request.turnId ? { turnId: request.turnId } : {}),
                 ...(request.createdAt === null ? {} : { requestCreatedAt: request.createdAt }),
                 ...(Object.keys(answerDetails).length > 0 ? { answerDetails } : {}) });
@@ -1075,7 +1090,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             // terminal here. Remembering the choice is a SEPARATE outcome: a
             // failed preference write must be reported as such and must never
             // re-offer submit for a request that has already been answered.
-            updateForm(current => ({ ...current, outcome: 'answered' }));
+            // An answer the Home still keeps isn't terminal: the Agent may refuse it, and then the form is open again.
+            if (outcome !== 'waiting') updateForm(current => ({ ...current, outcome: 'answered' }));
             const currentOwnerMetadata = currentFacts.current.ownerMetadata;
             const currentServerId = source.serverId ?? '';
             const currentAgentId = resolveAgentIdFromSessionMetadata(currentOwnerMetadata);
@@ -1166,11 +1182,11 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         if (!respond) return;
         updateForm(current => ({ ...current, busy: true }));
         try {
-            await respond();
+            const outcome = await respond();
             if (executionRun === undefined) markTranscriptPromptAnswered(source, toolCallId, grouped ? { moveOn: false } : undefined);
             // A dismissed question of a set moves on with its set, once none of the set's questions still waits.
             if (grouped && groupedQuestionId) settleGroupedQuestion?.([groupedQuestionId], () => moveOnFromTranscriptAnswers(source));
-            updateForm(current => ({ ...current, outcome: 'dismissed' }));
+            if (outcome !== 'waiting') updateForm(current => ({ ...current, outcome: 'dismissed' }));
         } catch (error) {
             reportQuestionResponseFailure(error, answerRequestKey);
         } finally {
@@ -1217,7 +1233,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         );
     }
 
-    if (submissionOutcome === 'dismissed' || isDismissedQuestion(tool)) {
+    if (submissionOutcome === 'dismissed' || isDismissedQuestion(tool) || waitingAnswer?.approved === false) {
         return (
             <ToolSectionView>
                 <View testID="ask-user-question.dismissed" style={styles.submittedContainer}>
@@ -1225,18 +1241,21 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     {questions.map((q, qIndex) => (
                         <ToolFindText key={`${q.answerKey}:${qIndex}`} messageId={messageId} blockId={`tool-question-${qIndex}-prompt`} text={q.question} style={styles.withdrawnQuestion} />
                     ))}
+                    {waitingAnswer ? <><WaitingQuestionEntry /><PermissionAnswerWaitingNotice testIDPrefix="ask-user-question" /></> : null}
                 </View>
             </ToolSectionView>
         );
     }
 
     // Show submitted state
-    if (submissionOutcome === 'answered' || tool.state === 'completed') {
-        const answersFromResult = parseAskUserQuestionAnswersFromToolResult(tool.result);
+    if (submissionOutcome === 'answered' || waitingAnswer || tool.state === 'completed') {
+        const answersFromResult = waitingAnswer ? describeWaitingAnswers(questions, waitingAnswer)
+            : parseAskUserQuestionAnswersFromToolResult(tool.result);
         const answerRows = questions.map((q, qIndex) => {
-            const selected = selections.get(qIndex);
+            // A kept answer is read from the Home: this device's form may hold another draft.
+            const selected = waitingAnswer ? undefined : selections.get(qIndex);
             const options = Array.isArray(q.options) ? q.options : [];
-            const freeform = resolveFreeformAnswer(q, qIndex, freeformAnswers);
+            const freeform = waitingAnswer ? { value: '', present: false } : resolveFreeformAnswer(q, qIndex, freeformAnswers);
             const selectedLabels =
                 options.length === 0
                     ? (freeform.value.length > 0 || freeform.present
@@ -1264,7 +1283,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         const thisClient = readAnsweringClientCategory();
         const answeredElsewhere = submissionOutcome !== 'answered' && completedRequest?.answeringClientCategory !== undefined
             && thisClient !== undefined && completedRequest.answeringClientCategory !== thisClient;
-        const canRemember = questionV1?.lasting === true && Boolean(messageId && sessionId && source.serverId);
+        const canRemember = questionV1?.lasting === true && !waitingAnswer && Boolean(messageId && sessionId && source.serverId);
         const rememberSeed: SaveMemoryDecisionSeed | null = canRemember && messageId && sessionId && source.serverId ? {
             sourceMessageRef: { kind: 'session', session: { serverId: source.serverId, sessionId }, messageId },
             text: answerRows.map((row) => answerRows.length > 1 ? `${row.label}: ${row.value}` : row.value).join('; '),
@@ -1289,6 +1308,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                             </View>
                         ))}
                     </View>
+                    {waitingAnswer ? <><WaitingQuestionEntry /><PermissionAnswerWaitingNotice testIDPrefix="ask-user-question" /></> : null}
                     {rememberSeed ? (
                         <View style={styles.footer}>
                             <Text style={styles.footerHint}>{t('tools.askUserQuestion.lasting')}</Text>

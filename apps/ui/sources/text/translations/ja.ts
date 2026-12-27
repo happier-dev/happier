@@ -9247,6 +9247,7 @@ localTailscale: {
       agentIsolationUnavailable:
         "このマシンではエージェントの分離の準備ができていません。マシンの所有者に設定の確認を依頼してから、もう一度お試しください。",
       tryAgain: "再試行してください",
+      questionAnswerMismatch: '回答が質問または選択肢と一致しないため、送信されませんでした。',
       permissionAnswerUnconfirmed: "回答を送信しましたが、届いたか確認できませんでした。エージェントがリクエストを完了すると解消されます。",
       permissionCheckAgain: "再確認",
       permissionCheckAgainFailed: "今は確認できなかったため、回答は未確認のままです。少し待ってからもう一度お試しください。",
@@ -11242,6 +11243,7 @@ localTailscale: {
         badgeLabel: ({ count }: { count: number }) =>
           count > 0 ? `保留中 (+${count})` : "保留中",
         updatesWaiting: ({ count }: { count: number }) => `次のターンを待つ更新 ${count} 件`,
+        answerWaitsForComputer: 'エージェントのコンピューターが起動すると届きます',
         deliveryStatus: {
           blocked: 'ブロック済み',
           held: '保留中',

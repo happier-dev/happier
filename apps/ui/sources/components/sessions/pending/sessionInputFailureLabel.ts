@@ -13,7 +13,7 @@ export type ExecutionRunLaunchFailureCode =
     | typeof RPC_ERROR_CODES.OUTCOME_UNKNOWN;
 
 export type SessionInputFailureCode = SessionInputAdmissionRejectionCodeV1 | ExecutionRunLaunchFailureCode
-    | 'session_attachment_upload_checkpoint_stale' | typeof SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1;
+    | 'session_attachment_upload_checkpoint_stale' | 'permission_request_not_found' | typeof SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1;
 
 /**
  * The single code → copy owner for target-admission and Run-launch failures. Producers throw errors
@@ -30,6 +30,7 @@ const sessionInputFailureLabelKeys = {
     session_team_credential_binding_rejected: 'session.startFailure.cause.teamCredential',
     // Only a machine's automatic follow-up carries this; a later turn already took its place.
     session_input_recovery_stale: 'session.pendingMessages.discarded.label',
+    permission_request_not_found: 'workflows.triggers.row.skippedStale',
     attachment_unavailable: 'files.transfers.failureReasons.sourceUnavailable',
     session_attachment_upload_checkpoint_stale: 'attachments.alerts.uploadGoneBody',
     session_input_archived: 'session.pendingMessages.admissionRejected.archived',

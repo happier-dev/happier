@@ -1344,7 +1344,7 @@ describe('SessionView (direct sessions)', () => {
     }
 
     async function publishCustody(localId: string) {
-      homes.answer(canonicalDraftScope.serverId, '/v2/sessions/s1/pending?includeDiscarded=1', { body: {
+      homes.answer(canonicalDraftScope.serverId, '/v2/sessions/s1/pending?includeDiscarded=1&includeNativeAnswers=1', { body: {
         pending: [{
           localId, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'switch and send this' } } },
           messageRole: 'user', position: 0, createdAt: 1, updatedAt: 2,
@@ -1885,7 +1885,7 @@ describe('SessionView (direct sessions)', () => {
           }) };
         } });
       }
-      for (const path of [`/v2/sessions/${session.id}/pending`, `/v2/sessions/${session.id}/pending?includeDiscarded=1`]) {
+      for (const path of [`/v2/sessions/${session.id}/pending`, `/v2/sessions/${session.id}/pending?includeDiscarded=1&includeNativeAnswers=1`]) {
         homes.answer(serverId, path, { body: { pending: pendingRowsBySessionId[session.id] ?? [] } });
       }
       for (const path of [`/v1/sessions/${session.id}/messages`, `/v1/sessions/${session.id}/messages?scope=main`]) {
@@ -8855,7 +8855,7 @@ describe('SessionView (direct sessions)', () => {
     syncSubmitMessageSpy.mockImplementationOnce(async (...args: unknown[]) => {
       const payload = args[0] as { localId: string; message: unknown };
       outboundLocalId = payload.localId;
-      homes.answer('server-route-1', '/v2/sessions/s1/pending?includeDiscarded=1', { body: {
+      homes.answer('server-route-1', '/v2/sessions/s1/pending?includeDiscarded=1&includeNativeAnswers=1', { body: {
         pending: [{
           localId: payload.localId,
           content: payload.message,

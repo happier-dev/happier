@@ -9305,6 +9305,7 @@ const enErrors = {
   agentIsolationUnavailable:
     'Agent isolation isn’t ready on this machine. Ask the machine owner to check its setup, then try again.',
   tryAgain: 'Please try again',
+  questionAnswerMismatch: 'The answer doesn’t match the question or its choices, so it wasn’t sent.',
   permissionAnswerUnconfirmed: 'Answer sent, but we couldn’t confirm it arrived. This clears once the agent settles the request.',
   permissionCheckAgain: 'Check again',
   permissionCheckAgainFailed: 'We couldn’t check just now, so the answer is still unconfirmed. Try again in a moment.',
@@ -11708,6 +11709,7 @@ const enSession = {
     badgeLabel: ({ count }: { count: number }) =>
       count > 0 ? `Queued (+${count})` : 'Queued',
     updatesWaiting: ({ count }: { count: number }) => count === 1 ? '1 update waiting for the next turn' : `${count} updates waiting for the next turn`,
+    answerWaitsForComputer: 'The agent gets this once its computer is on',
     deliveryStatus: {
       blocked: 'Blocked',
       held: 'Held',

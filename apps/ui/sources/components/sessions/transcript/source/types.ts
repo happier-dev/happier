@@ -1,3 +1,4 @@
+import type { PendingNativeAnswerContent } from '@/sync/domains/state/storageTypes';
 import type { TranscriptEventEmphasisByMessageId } from '@/sync/domains/session/input/transcriptEventEmphasis';
 import type { SessionToolOutputRead, SessionToolOutputReadTarget } from '@/sync/api/session/sessionToolOutput';
 import type { Message, TranscriptOlderPageLoadResult, UserTextMessage } from '@happier-dev/session-core/messages';
@@ -29,11 +30,12 @@ export type SessionTranscriptSubmitOptions = Pick<NonNullable<Parameters<typeof 
 }>;
 export type SessionRequestReadOutcome = 'pending' | 'settled';
 export type SessionTranscriptActions = Readonly<{
-    respondToPermission(params: Omit<SessionPermissionRespondRpcParamsV1, 'answers'>): Promise<void>;
+    /** 'waiting': the Home keeps the answer until the computer is back; `useWaitingAnswer` shows it. */
+    respondToPermission(params: Omit<SessionPermissionRespondRpcParamsV1, 'answers'>): Promise<void | 'waiting'>;
     answerUserAction(params: Pick<SessionUserActionResponseRpcParamsV1, 'id' | 'turnId' | 'requestCreatedAt'> & (
         | (Pick<SessionUserActionResponseRpcParamsV1, 'answerDetails'> & Required<Pick<SessionUserActionResponseRpcParamsV1, 'answers'>> & { decision?: never })
         | { decision: 'reject'; answers?: never }
-    )): Promise<void>;
+    )): Promise<void | 'waiting'>;
     abort(): Promise<void>;
     /**
      * Reads the exact Session on its own Home and says whether the request is still waiting for an answer
@@ -86,6 +88,8 @@ export type SessionTranscriptSource = Readonly<{
     usePendingPermissionRequest?(requestId: string | null): SessionPendingRequestLists['permissionRequests'][number] | null;
     /** Narrow subscription for one pending user-action request; returns null when absent or not requested. */
     usePendingUserActionRequest?(requestId: string | null): SessionPendingRequestLists['userActionRequests'][number] | null;
+    /** The answer the Home keeps for one waiting request until the Session's computer is back; null when there is none. */
+    useWaitingAnswer?(request: Readonly<{ id: string; turnId?: string }> | null): PendingNativeAnswerContent | null;
     useConnectionState(): 'live' | 'connecting' | 'offline' | 'static';
     history: Readonly<{
         useState(): TranscriptHistoryState;

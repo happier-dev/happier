@@ -8,6 +8,7 @@ export async function sessionRpcWithPreferredSessionScope<R, A>(params: Readonly
     method: string;
     payload: A;
     timeoutMs?: number | null;
+    retainNativeAnswer?: true;
     onIssued?: () => void;
     signal?: AbortSignal;
     transferRouting?: SessionTransferRoutingV1;
@@ -18,6 +19,7 @@ export async function sessionRpcWithPreferredSessionScope<R, A>(params: Readonly
         method: params.method,
         payload: params.payload,
         timeoutMs: params.timeoutMs,
+        ...(params.retainNativeAnswer ? { retainNativeAnswer: true } : {}),
         onIssued: params.onIssued,
         signal: params.signal,
         transferRouting: params.transferRouting,

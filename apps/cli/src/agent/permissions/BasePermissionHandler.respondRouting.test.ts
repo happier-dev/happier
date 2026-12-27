@@ -22,6 +22,9 @@ import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/polic
 import { readExecutionRunPermissionResponseFromDispatch } from '@/agent/runtime/bridges/executionRun/executionRunPermissionResponseTarget';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { configuration } from '@/configuration';
+import type { ApiSessionClient } from '@/api/session/sessionClient';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { PendingNativeAnswerV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 
 beforeEach(() => {
   resetActiveAccountSettingsSnapshotForTests();
@@ -45,6 +48,11 @@ class FakeSession {
   }
 
   private requestStore: AgentStateRequestStore | null = null;
+  pendingNativeAnswerReceiver?: Parameters<ApiSessionClient['bindPendingNativeAnswerHandler']>[0];
+
+  bindPendingNativeAnswerHandler(handler: NonNullable<FakeSession['pendingNativeAnswerReceiver']>) {
+    this.pendingNativeAnswerReceiver = handler;
+  }
 
   bindAgentStateRequestStore(store: AgentStateRequestStore) {
     this.requestStore = store;
@@ -82,6 +90,80 @@ class FakeSession {
 }
 
 describe('BasePermissionHandler permission-response routing (gap 28/29)', () => {
+  it('applies only the first retained answer to a live or lasting question and never replies to a snapshot-only one', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Retained question]' });
+    const store = session.getAgentStateRequestStore()!;
+    const reply = vi.fn(async () => true);
+    store.registerResponseTargetHandler('session_question_answer', reply, { application: 'beforeCompletion' });
+    const input = { questions: [{ id: 'color', question: 'Color?', options: [{ id: 'Blue', label: 'Blue' }, { id: 'Red', label: 'Red' }] }] };
+    const turnId = 'waiting-turn';
+    const pending = handler.handleToolCall('live-question', 'AskUserQuestion', input, { turnId });
+    void pending.catch(() => undefined);
+    try {
+      await store.publishRequestAndWait({
+        requestId: 'old-question', turnId: 'old-turn', createdAt: 1, toolName: 'AskUserQuestion',
+        toolInput: input, kind: 'user_action', questionV1: { mode: 'wait', lasting: false, type: 'decision' },
+      });
+      await store.publishRequestAndWait({
+        requestId: 'lasting-question', turnId: 'lasting-turn', createdAt: 2, toolName: 'AskUserQuestion',
+        toolInput: input, kind: 'user_action', questionV1: { mode: 'yield', lasting: true, type: 'decision' },
+        responseTarget: { kind: 'session_question_answer', sessionId: session.sessionId, sourceTurnId: 'lasting-turn' },
+      });
+      await vi.waitFor(() => expect(session.agentState.requests['live-question']).toBeDefined());
+      const requestCreatedAt = session.agentState.requests['live-question'].createdAt;
+      const response = { id: 'live-question', turnId, requestCreatedAt, approved: true, answers: { color: ['Blue'] } };
+      const frame: PendingNativeAnswerV1 = {
+        localId: 'aa'.repeat(16), method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, content: { t: 'plain', v: response },
+        authorization: { kind: 'session.permission.respond', sessionId: session.sessionId,
+          actor: { kind: 'accountUser', accountId: 'shared-user', relationship: 'sharedApprover' } },
+      };
+      const receive = session.pendingNativeAnswerReceiver!;
+      await expect(receive(frame, { ...response, id: 'old-question', turnId: 'old-turn', requestCreatedAt: 1 }))
+        .resolves.toBe('permission_request_not_found');
+      await expect(receive(frame, { ...response, turnId: 'old-turn' })).resolves.toBe('permission_request_not_found');
+      // Refused while the question still waits: the cause goes on, and the question can be answered again.
+      await expect(receive(frame, { ...response, answers: { color: ['Green'] } })).resolves.toBe('question_answer_mismatch');
+      expect(session.agentState.requests['live-question']).toBeDefined();
+      const delivered = await Promise.all([receive(frame, response), receive({
+        ...frame, localId: 'bb'.repeat(16), authorization: {
+          ...frame.authorization, actor: { kind: 'accountUser', accountId: 'session-owner', relationship: 'owner' },
+        },
+      }, { ...response, answers: { color: ['Red'] } })]);
+      expect(delivered).toEqual(['applied', 'permission_request_not_found']);
+      await expect(pending).resolves.toMatchObject({ answers: { color: ['Blue'] } });
+      expect(session.agentState.completedRequests['live-question']).toMatchObject({
+        answeredBy: { kind: 'person', accountId: 'shared-user' },
+      });
+      expect(reply).not.toHaveBeenCalled();
+      expect(session.agentState.completedRequests['old-question']).toBeUndefined();
+      const lasting = { ...response, id: 'lasting-question', turnId: 'lasting-turn', requestCreatedAt: 2 };
+      await expect(receive(frame, { ...lasting, turnId: 'another-turn' })).resolves.toBe('permission_request_not_found');
+      await expect(receive(frame, { ...lasting, requestCreatedAt: 3 })).resolves.toBe('permission_request_not_found');
+      await expect(receive(frame, lasting)).resolves.toBe('applied');
+      expect(reply).toHaveBeenCalledTimes(1);
+      await expect(receive(frame, lasting)).resolves.toBe('permission_request_not_found');
+      expect(reply).toHaveBeenCalledTimes(1);
+    } finally { await handler.reset(); }
+  });
+
+  it.each([
+    ['resolved', 'applied'], ['invalid', 'permission_response_invalid'], ['not_found', 'permission_request_not_found'],
+  ] as const)('gives a retained answer to an Action confirmation first (%s)', async (confirmation, outcome) => {
+    const respondToSessionActionConfirmation = vi.fn(async () => confirmation);
+    const session = Object.assign(new FakeSession(), { respondToSessionActionConfirmation });
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Retained confirmation]' });
+    const actor = { kind: 'accountUser', accountId: 'shared-user', relationship: 'sharedApprover' } as const;
+    const response = { id: 'confirmation', turnId: 'waiting-turn', approved: true };
+    try {
+      await expect(session.pendingNativeAnswerReceiver!({
+        localId: 'aa'.repeat(16), method: RPC_METHODS.SESSION_PERMISSION_RESPOND, content: { t: 'plain', v: response },
+        authorization: { kind: 'session.permission.respond', sessionId: session.sessionId, actor },
+      }, response)).resolves.toBe(outcome);
+      expect(respondToSessionActionConfirmation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(response), actor);
+    } finally { await handler.reset(); }
+  });
+
   it('retires an aborted Run waiter without dispatching another native answer', async () => {
     const session = new FakeSession();
     new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Run withdrawal]' });

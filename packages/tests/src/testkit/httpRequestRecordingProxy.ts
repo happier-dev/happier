@@ -139,11 +139,10 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
   /** Expose the proxy through HTTPS while keeping its upstream target on loopback HTTP. */
   tls?: Readonly<{ key: string | Buffer; cert: string | Buffer }>;
   delayRequestMs?: (request: RecordedHttpProxyRequest) => number | Promise<number>;
-  /**
-   * Awaited once per request (HTTP and upgrade) while the caller's connection is still open, before
-   * forwarding, so a test can attribute `clientPort` to the calling process.
-   */
+  /** Attribute `clientPort` while the caller is connected. HTTP awaits this, while upgrades can proceed. */
   onRequestStart?: (request: RecordedHttpProxyRequest, clientConnectionId: number) => void | Promise<void>;
+  /** Hold an upgrade before opening its upstream connection. */
+  beforeForwardUpgrade?: (request: RecordedHttpProxyRequest) => void | Promise<void>;
   captureRequestBody?: boolean | ((request: RecordedHttpProxyRequest) => boolean);
   /** Opt in to the observed endpoint's body bound when the default capture would truncate it. */
   requestBodyMaxBytes?: number;
@@ -506,36 +505,48 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
     const entry = begin(req, true);
     // Upgraded connections stay open, so attribution may complete while the tunnel is established.
     void Promise.resolve(notifyRequestStart(req, entry)).catch(() => {});
-    const targetSocket = trackSocket(connect({
-      host: target.hostname,
-      port: Number(target.port),
-    }));
-    const received: Buffer[] = [];
-    if (params.captureUpgradedMessages) upgradedStreams.push(received);
-    targetSocket.on('data', (chunk: Buffer) => {
-      entry.upgradedResponseWireBytes += chunk.byteLength;
-      if (params.captureUpgradedMessages) received.push(chunk);
+    let targetSocket: Socket | undefined;
+    socket.once('close', () => {
+      finish(entry);
+      targetSocket?.destroy();
     });
-    targetSocket.once('connect', () => {
-      targetSocket.write(`${req.method ?? 'GET'} ${req.url ?? '/'} HTTP/${req.httpVersion}\r\n`);
-      targetSocket.write(headerLinesFromRawHeaders(req.rawHeaders));
-      targetSocket.write('\r\n');
-      if (head.length > 0) targetSocket.write(head);
-      socket.pipe(targetSocket);
-      targetSocket.pipe(socket);
-    });
-    targetSocket.once('error', (error) => {
+    socket.once('error', (error) => {
       finish(entry, { error: error.message });
       socket.destroy();
     });
-    targetSocket.once('close', () => {
+    const forwardUpgrade = () => {
+      if (socket.destroyed) return;
+      const upstream = trackSocket(connect({ host: target.hostname, port: Number(target.port) }));
+      targetSocket = upstream;
+      const received: Buffer[] = [];
+      if (params.captureUpgradedMessages) upgradedStreams.push(received);
+      upstream.on('data', (chunk: Buffer) => {
+        entry.upgradedResponseWireBytes += chunk.byteLength;
+        if (params.captureUpgradedMessages) received.push(chunk);
+      });
+      upstream.once('connect', () => {
+        upstream.write(`${req.method ?? 'GET'} ${req.url ?? '/'} HTTP/${req.httpVersion}\r\n`);
+        upstream.write(headerLinesFromRawHeaders(req.rawHeaders));
+        upstream.write('\r\n');
+        if (head.length > 0) upstream.write(head);
+        socket.pipe(upstream);
+        upstream.pipe(socket);
+      });
+      upstream.once('error', (error) => {
+        finish(entry, { error: error.message });
+        socket.destroy();
+      });
+      upstream.once('close', () => socket.destroy());
+    };
+    const beforeForwardUpgrade = params.beforeForwardUpgrade;
+    if (!beforeForwardUpgrade) {
+      forwardUpgrade();
+      return;
+    }
+    void Promise.resolve().then(() => beforeForwardUpgrade(snapshot(entry))).then(forwardUpgrade).catch((error: unknown) => {
+      finish(entry, { error: error instanceof Error ? error.message : String(error) });
       socket.destroy();
     });
-    socket.once('close', () => {
-      finish(entry);
-      targetSocket.destroy();
-    });
-    socket.once('error', () => targetSocket.destroy());
   });
 
   const listenHost = params.listenHost ?? '127.0.0.1';

@@ -2,9 +2,12 @@ import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand
 import type { NativePermissionChoicesV1, NativePermissionChoiceAvailabilityV1, SessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { NativePermissionChoicesV1Schema } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
 import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+import { buildSessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { parseParenIdentifier } from '@happier-dev/session-core/tools';
 
 import { getPermissionFooterCopy } from '@/agents/catalog/permissionUiCopy';
+import type { PendingNativeAnswerContent } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import type { SpokenPermissionDecision } from '@/sync/domains/permissions/resolveSpokenPermissionDecision';
 import { resolveSessionPermissionAnswerPolicy, resolveSessionPermissionAnswers, supportsSessionPermissionPersistence,
@@ -31,6 +34,19 @@ export function buildSessionPermissionChoiceActionAnswer({ response, allowsFeedb
     }
     if (answer.nativeChoice || answer.decision !== undefined || approved === undefined) return answer;
     return { ...answer, decision: approved ? 'allow' as const : 'deny' as const };
+}
+
+/** The words of an answer already given: its offered choice's, else plain Yes or No. */
+export function presentGivenPermissionAnswer(choices: readonly SessionPermissionChoice[], given: PendingNativeAnswerContent): string {
+    const id = given.nativeChoice?.choiceId;
+    const choice = choices.find(candidate => {
+        const { nativeChoice, ...response } = candidate.response;
+        if (id !== undefined || nativeChoice) return nativeChoice?.choiceId === id;
+        const answer = buildSessionPermissionRespondRpcParamsV1({ id: given.id, ...buildSessionPermissionChoiceActionAnswer({ ...candidate, response }) });
+        return (['approved', 'decision', 'mode', 'allowedTools', 'execPolicyAmendment'] as const)
+            .every(field => sameStrictJsonValue(answer[field] ?? null, given[field] ?? null));
+    });
+    return choice?.label ?? t(given.approved ? 'common.yes' : 'common.no');
 }
 
 /** The same option kind drives permission presentation and automatic plain decisions. */

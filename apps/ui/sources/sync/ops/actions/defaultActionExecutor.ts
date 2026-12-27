@@ -58,6 +58,9 @@ import { readSessionContinuationOnMachine, readSessionContinuationsOnMachine } f
 import { projectAutomationEligibleEventsCatalogV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { readRpcFailureCode } from './rpcFailureCode';
+import { SESSION_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
+import { PENDING_NATIVE_ANSWER_UNSUPPORTED } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createThemeActionExecute } from './themeActionDeps';
@@ -443,11 +446,13 @@ import {
     sessionUnarchiveWithServerScope,
     sessionRespondToPermission,
     sessionRespondToUserAction,
+    isRetainedSessionAnswerUnsupported,
+    readHomeSupportsRetainedSessionAnswers,
     sessionAbort,
     sessionSwitch,
     resumeSession,
 } from '@/sync/ops/sessions';
-import { canDeliverHeldInputByResume, canUseDirectPendingDeliveryActions } from '@/components/sessions/pending/pendingMessageVisualState';
+import { canDeliverHeldInputByResume, readDirectPendingDeliveryAction } from '@/components/sessions/pending/pendingMessageVisualState';
 import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
 import { readSessionAutoResumeRefusalV1, resolveSessionResumeControlIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { buildResumeSessionBaseOptionsFromSession } from '@/sync/domains/session/resume/resumeSessionBase';
@@ -734,7 +739,26 @@ function projectSessionInteractionRpcResult(result: unknown): unknown {
 function projectSessionInteractionRpcFailure(error: unknown) {
   const errorCode = readRpcFailureCode(error);
   if (!errorCode) throw error;
-  return { ok: false, errorCode, errorMessage: error instanceof Error ? error.message : errorCode };
+  return { ok: false, errorCode, errorMessage: error instanceof Error ? error.message : errorCode,
+    ...(isRecord(error) && error.failureCause !== undefined ? { failureCause: error.failureCause } : {}),
+    ...(isRetainedSessionAnswerUnsupported(error) ? { effectAttempted: false as const } : {}) };
+}
+
+const nativeAnswerDelivery = Symbol('nativeAnswerDelivery');
+type NativeAnswerDeliveryContext = Readonly<{ [nativeAnswerDelivery]?: 'retained' | 'legacy' }>;
+
+function isRetainableNativeAnswer(actionId: ActionId, input: unknown): boolean {
+  if (!isRecord(input)) return false;
+  if (actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1) {
+    return input.decision !== 'abort' && TurnIdSchema.safeParse(input.turnId).success;
+  }
+  return actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 && input.disposition !== 'pass_up'
+    && TurnIdSchema.safeParse(input.turnId).success;
+}
+
+function shouldRetryNativeAnswerWithLegacyWake(actionId: ActionId, result: ActionExecuteResult): boolean {
+  return (actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1 || actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1)
+    && !result.ok && result.errorCode === PENDING_NATIVE_ANSWER_UNSUPPORTED && result.effectAttempted === false;
 }
 
 export { resolveApprovalReplayRoute, type ApprovalReplayRoute } from './approvalReplayRoute';
@@ -2451,6 +2475,16 @@ function deferActionPort<T>(create: () => T): () => T {
         if (ownedAccount) assertExpectedActionAccount(ownedAccount, request.context);
         const refusal = await prepareUiManagedProvisionerAdmission(request, account, opts?.admittedPresetAuthorCensus);
         if (refusal) return refusal;
+        if (account && account.credentialAuthorityKind !== 'api_token'
+          && (request.context as NativeAnswerDeliveryContext)[nativeAnswerDelivery] !== 'legacy'
+          && isRetainableNativeAnswer(request.actionId, request.input)
+          && await readHomeSupportsRetainedSessionAnswers(account.serverId, request.context.signal)) {
+          account.assertCurrent();
+          return { children: [], prepareExecutionContext: async (context) => {
+            const deliveryContext: NativeAnswerDeliveryContext = { [nativeAnswerDelivery]: 'retained' };
+            return { ...context, ...deliveryContext };
+          } };
+        }
         const wake = await prepareUiManagedMachineWake(request, account, opts?.sessionMessageAuthoringInput !== undefined,
           opts?.sessionMessageComposerSubmission?.legacyAttachments !== undefined);
         if (wake && 'ok' in wake) return wake;
@@ -5906,10 +5940,14 @@ function deferActionPort<T>(create: () => T): () => T {
         : fieldId === 'intent.context' ? { updated: true } : { toolCalls: value }), version: result.version };
     },
 
-    sessionPermissionRespond: async ({ sessionId, requestId, turnId, decision, nativeChoice, serverId, mode, reason, allowedTools, updatedPermissions, execPolicyAmendment, signal, context }) => {
+    sessionPermissionRespond: async ({ sessionId, requestId, turnId, decision, nativeChoice, hasOfferedFollowUp, serverId, mode, reason, allowedTools, updatedPermissions, execPolicyAmendment, signal, context }) => {
       const reqId = String(requestId ?? '').trim();
       if (!reqId) {
         return { ok: false, errorCode: 'permission_request_not_found', errorMessage: 'permission_request_not_found', sessionId };
+      }
+      const retainNativeAnswer = (context as NativeAnswerDeliveryContext)[nativeAnswerDelivery] === 'retained';
+      if (retainNativeAnswer && hasOfferedFollowUp) {
+        return { ok: false, errorCode: PENDING_NATIVE_ANSWER_UNSUPPORTED, errorMessage: PENDING_NATIVE_ANSWER_UNSUPPORTED, effectAttempted: false };
       }
       const request = buildSessionPermissionRespondRpcParamsV1({
         id: reqId, decision, ...(turnId ? { turnId } : {}),
@@ -5921,9 +5959,11 @@ function deferActionPort<T>(create: () => T): () => T {
         ...(execPolicyAmendment === undefined ? {} : { execPolicyAmendment }),
       });
       try {
-        await withAccountLifetime(signal, ownedSignal => sessionRespondToPermission(sessionId, request, {
+        const retained = await withAccountLifetime(signal, ownedSignal => sessionRespondToPermission(sessionId, request, {
           serverId: serverId ?? undefined, signal: ownedSignal,
+          ...(retainNativeAnswer ? { retainNativeAnswer: true } : {}),
         }));
+        if (retained) return retained;
       } catch (error) {
         return projectSessionInteractionRpcFailure(error);
       }
@@ -5975,7 +6015,7 @@ function deferActionPort<T>(create: () => T): () => T {
         throw error;
       }
     },
-    sessionUserActionAnswer: async ({ sessionId, requestId, turnId, requestCreatedAt, answers, disposition, decision, reason, updatedPermissions, serverId, signal }) => {
+    sessionUserActionAnswer: async ({ sessionId, requestId, turnId, requestCreatedAt, answers, disposition, decision, reason, updatedPermissions, serverId, signal, context }) => {
       const reqId = String(requestId ?? '').trim();
       if (!reqId) {
         return { ok: false, errorCode: 'permission_request_not_found', errorMessage: 'permission_request_not_found', sessionId };
@@ -6001,6 +6041,7 @@ function deferActionPort<T>(create: () => T): () => T {
           ...(typeof reason === 'string' && reason.trim().length > 0 ? { reason: reason.trim() } : {}),
           ...(typeof updatedPermissions !== 'undefined' ? { updatedPermissions } : {}),
         }, { serverId: serverId ?? undefined, signal: ownedSignal,
+          ...((context as NativeAnswerDeliveryContext)[nativeAnswerDelivery] === 'retained' ? { retainNativeAnswer: true } : {}),
         })));
       } catch (error) {
         return projectSessionInteractionRpcFailure(error);
@@ -7374,7 +7415,7 @@ function deferActionPort<T>(create: () => T): () => T {
 
 export type DefaultActionExecutorOptions = Parameters<typeof buildDefaultActionExecutor>[0];
 /** UI-only projection qualifier; the captured Account owner enforces it before admission. */
-export type UiActionExecutorContext = import('@/components/plugins/surfaces/pluginSurfaceActionDispatch').PluginSurfaceActionExecutorContext & Readonly<{
+export type UiActionExecutorContext = import('@/components/plugins/surfaces/pluginSurfaceActionDispatch').PluginSurfaceActionExecutorContext & NativeAnswerDeliveryContext & Readonly<{
   expectedAccountId?: string;
   /** Subsequent keystrokes may defer an uncached Open VSX HTTP read inline with Universal Search. */
   debounceRegistryQuery?: true;
@@ -8280,7 +8321,15 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
         };
         account.assertCurrent();
         throwIfAborted(signal);
-        if (!native) return await (confirmInFlow ? executor.executeConfirmed : executor.execute)(actionId, input, capturedContext);
+        if (!native) {
+          const run = confirmInFlow ? executor.executeConfirmed : executor.execute;
+          const result = await run(actionId, input, capturedContext);
+          if (!shouldRetryNativeAnswerWithLegacyWake(actionId, result)) return result;
+          account.assertCurrent();
+          throwIfAborted(signal);
+          const legacyContext: typeof capturedContext & NativeAnswerDeliveryContext = { ...capturedContext, [nativeAnswerDelivery]: 'legacy' };
+          return await run(actionId, input, legacyContext);
+        }
         return await executor.executeNativeManagedAction(native.actionId, input, capturedContext, confirmInFlow, native.retainedMachine, true);
       }, actionId);
       return await execute(actionContext.signal);
@@ -8370,7 +8419,12 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
           invocation: {
             run: () => {
               result ??= account.runPrepared(async () => {
-                try { return await prepared.invocation.run(); }
+                try {
+                  const result = await prepared.invocation.run();
+                  return shouldRetryNativeAnswerWithLegacyWake(actionId, result)
+                    ? await executeAction(actionId, input, { ...context, serverId, expectedAccountId: account.accountId, [nativeAnswerDelivery]: 'legacy' })
+                    : result;
+                }
                 finally { finishSessionArchiveInvocation(archiveInvocation); }
               }, getActionSpec(actionId).sideEffectClass);
               return result;

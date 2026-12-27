@@ -2,6 +2,7 @@ import { isPluginErrorData, restorePluginErrorFromWire } from '@happier-dev/prot
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { isMachineRpcTimeoutError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { PENDING_NATIVE_ANSWER_UNSUPPORTED } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { markRpcRequestDisposition } from './rpcDisposition.js';
 
 export type SocketRpcContent =
@@ -23,7 +24,8 @@ function acknowledgementError(
   // Only the Home can establish that an unavailable target refused before dispatch.
   const refusedBeforeExecution = errorCode !== RPC_ERROR_CODES.OUTCOME_UNKNOWN
     && (Object.values(RPC_ERROR_CODES).some(code => code === errorCode)
-      || (refusedByHome && errorCode === 'target_unavailable' && effectAttempted === false)
+      || (refusedByHome && effectAttempted === false
+        && (errorCode === 'target_unavailable' || errorCode === PENDING_NATIVE_ANSWER_UNSUPPORTED))
       || (machineAvailabilityDiagnostic !== undefined
         && MachineAvailabilityDiagnosticV1Schema.safeParse(machineAvailabilityDiagnostic).success));
   return refusedBeforeExecution ? markRpcRequestDisposition(failure, 'notSent') : failure;

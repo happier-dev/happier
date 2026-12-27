@@ -13,6 +13,7 @@ import { t } from '@/text';
 import { resolveActionTitle } from '@/text/actionTitles';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
+import { PermissionAnswerWaitingNotice } from '@/components/tools/shell/permissions/PermissionAnswerWaitingNotice';
 import { markTranscriptPromptAnswered } from '@/components/tools/shell/permissions/usePendingPromptPrimaryFocus';
 import { isSessionActionConfirmationRequest } from '@/sync/domains/session/pending/listPendingSessionRequests';
 
@@ -74,6 +75,7 @@ export const SessionActionConfirmationPromptCard = React.memo(function SessionAc
         () => buildPresentation(props.request, source.sessionId),
         [props.request, source.sessionId],
     );
+    const waitingAnswer = source.useWaitingAnswer?.({ id: props.request.id, turnId: presentation?.turnId ?? props.request.turnId }) ?? null;
     const [isDeciding, setIsDeciding] = React.useState(false);
     const decisionInFlightRef = React.useRef(false);
     const chrome = props.chrome ?? 'card';
@@ -107,10 +109,13 @@ export const SessionActionConfirmationPromptCard = React.memo(function SessionAc
             testID="action-confirmation-prompt-card"
             accessibilityRole="summary"
             chrome={chrome}
-            tone="attention"
+            tone={waitingAnswer ? 'neutral' : 'attention'}
             title={presentation?.actionTitle ?? t('approvals.unsafeDetailsTitle')}
             subtitle={t('actionConfirmations.requestedByAgent')}
-            footer={(
+            footer={waitingAnswer ? (
+                <PermissionAnswerWaitingNotice testIDPrefix="action-confirmation"
+                    answer={t(waitingAnswer.approved ? 'common.yes' : 'notifications.actions.deny')} />
+            ) : (
                 <ApprovalDecisionFooter
                     requestId={props.request.id}
                     testIDPrefix="action-confirmation"

@@ -176,6 +176,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
             await db.sessionPendingMessage.createMany({ data: [viewer.id, owner.id, null].map((authorAccountId, index) => ({
                 sessionId: e2eeSession.id, localId: `main-pending-${index}`, position: index + 1, messageRole: 'user', authorAccountId,
                 content: { t: 'encrypted', c: 'ciphertext' }, requestedAction: { v: 1, kind: 'enqueue' }, status: 'queued' })) });
+            // An answer that waits for the computer is nobody's waiting message.
+            await db.sessionPendingMessage.create({ data: { sessionId: e2eeSession.id, localId: 'waiting-answer', position: 4, authorAccountId: viewer.id,
+                content: { t: 'encrypted', c: 'ciphertext' }, requestedAction: { v: 3, kind: 'respond_to_agent' }, status: 'queued' } });
             await db.session.update({ where: { id: e2eeSession.id }, data: { pendingCount: 4 } });
 
             const plainSession = await db.session.create({

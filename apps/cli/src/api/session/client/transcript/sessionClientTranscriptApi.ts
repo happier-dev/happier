@@ -14,7 +14,7 @@ import { SessionMediaMessageMetaV1Schema } from '@happier-dev/protocol/sessions/
 import type { SessionMediaMessageMetaV1, ComposerAttachmentInputV1, ComposerContentHandleV1 } from '@happier-dev/protocol';
 import type {
     PrimaryTurnStatusV1,
-    PendingRequestedActionV1,
+    PendingMessageRequestedActionV1,
     ParticipantRecipientV1,
     SessionInputAdmissionResultV1,
     SessionInputRequest,
@@ -304,7 +304,7 @@ export type SessionClientTranscriptApiDeps = Readonly<{
         text: string;
         meta: Record<string, unknown>;
         composerAttachments: readonly ComposerAttachmentInputV1[];
-        requestedAction?: PendingRequestedActionV1;
+        requestedAction?: PendingMessageRequestedActionV1;
         recipient?: ParticipantRecipientV1;
         startsExecutionRun?: true;
         settlement?: SessionInputAdmissionSettlement;
@@ -336,7 +336,7 @@ export type SessionClientTranscriptApi = Readonly<{
         text: string;
         localId?: string;
         meta?: Record<string, unknown>;
-        requestedAction?: PendingRequestedActionV1;
+        requestedAction?: PendingMessageRequestedActionV1;
         recipient?: ParticipantRecipientV1;
         structuredInputAdmissionPolicy?: SessionStructuredInputAdmissionPolicyV1;
         inputAdmission?: Readonly<{
@@ -349,7 +349,7 @@ export type SessionClientTranscriptApi = Readonly<{
         text: string;
         localId: string;
         meta?: Record<string, unknown>;
-        requestedAction?: PendingRequestedActionV1;
+        requestedAction?: PendingMessageRequestedActionV1;
         recipient?: ParticipantRecipientV1;
         startsExecutionRun?: true;
         structuredInputAdmissionPolicy?: SessionStructuredInputAdmissionPolicyV1;
@@ -775,7 +775,7 @@ export function createSessionClientTranscriptApi(
         text: string;
         localId: string;
         meta?: Record<string, unknown>;
-        requestedAction?: PendingRequestedActionV1;
+        requestedAction?: PendingMessageRequestedActionV1;
         recipient?: ParticipantRecipientV1;
         startsExecutionRun?: true;
         structuredInputAdmissionPolicy?: SessionStructuredInputAdmissionPolicyV1;

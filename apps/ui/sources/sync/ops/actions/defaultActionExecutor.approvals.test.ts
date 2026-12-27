@@ -2992,6 +2992,73 @@ describe('createDefaultActionExecutor approvals', () => {
             sessionId: 's1', requestId: 'req-1', decision: 'approved',
         }, context())).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
     });
+    it('reenters the existing answer route once when the Home proves an older daemon cannot retain the answer', async () => {
+        const { PENDING_INPUT_PROTOCOL_VERSION_V6 } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+        const { PENDING_NATIVE_ANSWER_UNSUPPORTED } = await import('@happier-dev/protocol/sessions/pending/pendingRequestedActionV1');
+        const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const features = createRootLayoutFeaturesResponse({ capabilities: { session: {
+            ...DEFAULT_SESSION_CAPABILITIES, pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V6 },
+        } } });
+        homes.answer(homeId, '/v1/features', { body: features });
+        homes.answer(homeId, '/v1/features/authenticated', { body: features });
+        resetServerFeaturesClientForTests();
+        publishSessionResponseMachine();
+        await connectPermissionTransport();
+        const method = 's1:' + RPC_METHODS.SESSION_PERMISSION_RESPOND;
+        rpcAcknowledgement = { then: (resolve: (reply: unknown) => void) => {
+            const request = outgoing.at(-1);
+            resolve(request?.method === method && request.pendingAnswerLocalId
+                ? { ok: false, error: PENDING_NATIVE_ANSWER_UNSUPPORTED, errorCode: PENDING_NATIVE_ANSWER_UNSUPPORTED, effectAttempted: false }
+                : { ok: true, result: { ok: true } });
+        } };
+
+        await expect(executor.execute('session.permission.respond', {
+            sessionId: 's1', requestId: 'req-1', turnId: 'turn-1', decision: 'allow',
+        }, context())).resolves.toEqual({ ok: true, result: { ok: true } });
+
+        const attempts = outgoing.filter(request => request.method === method);
+        expect(attempts.map(request => request.pendingAnswerLocalId)).toEqual([expect.any(String), undefined]);
+        expect(attempts.map(request => request.params)).toEqual(Array(2).fill(expect.objectContaining({
+            id: 'req-1', turnId: 'turn-1', approved: true,
+        })));
+    });
+    it.each(['permission', 'user-action'] as const)('reports a Home-accepted held %s answer as a successful Action receipt', async family => {
+        const { PENDING_INPUT_PROTOCOL_VERSION_V6 } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+        const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const features = createRootLayoutFeaturesResponse({ capabilities: { session: {
+            ...DEFAULT_SESSION_CAPABILITIES, pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V6 },
+        } } });
+        homes.answer(homeId, '/v1/features', { body: features });
+        homes.answer(homeId, '/v1/features/authenticated', { body: features });
+        resetServerFeaturesClientForTests();
+        publishSessionResponseMachine();
+        await connectPermissionTransport();
+        const method = 's1:' + (family === 'permission'
+            ? RPC_METHODS.SESSION_PERMISSION_RESPOND : RPC_METHODS.SESSION_USER_ACTION_ANSWER);
+        rpcAcknowledgement = { then: (resolve: (reply: unknown) => void) => {
+            const request = outgoing.at(-1);
+            if (request?.method !== method || !request.pendingAnswerLocalId) throw new Error('Expected the opted-in answer frame');
+            resolve({ ok: true, pendingAnswerLocalId: request.pendingAnswerLocalId });
+        } };
+
+        const result = await (family === 'permission'
+            ? executor.executeConfirmed('session.permission.respond', {
+                sessionId: 's1', requestId: 'req-1', turnId: 'turn-1', decision: 'allow',
+            }, context())
+            : executor.executeConfirmed('session.user_action.answer', {
+                sessionId: 's1', requestId: 'req-1', turnId: 'turn-1', answers: [{ question: 'Continue?', values: ['Yes'] }],
+            }, context()));
+
+        const attempts = outgoing.filter(request => request.method === method);
+        expect(attempts).toHaveLength(1);
+        expect(attempts[0].pendingAnswerLocalId).toEqual(expect.any(String));
+        expect(result).toEqual({ ok: true, result: { ok: true, pendingAnswerLocalId: attempts[0].pendingAnswerLocalId } });
+        // The card shows it before the queue is read again, so its buttons never come back in between.
+        const { getStorage } = await import('@/sync/domains/state/storage');
+        expect(getStorage().getState().sessionPending.s1?.messages).toEqual([expect.objectContaining({
+            localId: attempts[0].pendingAnswerLocalId, pendingNativeAnswer: expect.objectContaining({ id: 'req-1', turnId: 'turn-1', approved: true }),
+        })]);
+    });
     it.each(['permission', 'user-action'] as const)('retains an unconfirmed %s answer when its issued request is cancelled', async family => {
         publishSessionResponseMachine();
         await connectPermissionTransport();

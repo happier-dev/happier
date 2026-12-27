@@ -105,6 +105,36 @@ record can't tell a slow Action from an App that was closed. Two Apps that send 
 same answer leave one message, also in an encrypted Session, where the Home cannot
 compare the two copies.
 
+## Native Agent answers during a disconnect (0.3 development)
+
+When a compatible Home cannot reach the Session publisher, it can accept a
+permission or question answer into Pending under the same authorization as the
+direct RPC. The App can close after Home acknowledges the answer. The enrolled
+computer uses the existing accepted-work wake, and the original runner checks
+answers ahead of ordinary messages and regardless of their delivery holds.
+
+Pending retains the original answer in the Session's plain or encrypted
+envelope. On an encrypted Session, Home can see the answer kind and its admitted
+author, while the runner opens the request, turn and choice. The native answer
+coordinator accepts the first matching answer and ends a stale one with
+`permission_request_not_found`. An explicit Session Stop ends answers from that
+runner and withdraws their wake. The Pending status carries the answer's author
+on shared Sessions. A connected publisher still gets the direct RPC. An older
+Home or daemon uses the existing direct answer flow.
+
+Home does not keep the answer when the managed computer is stopped or stopping
+and accepted input will not start it, for example with waking switched off. The
+request stays open and the App uses its existing start of the computer. A
+connected or starting computer and a person's own unmanaged computer accept the
+answer as described above.
+
+While a kept answer waits, the App shows it on the request itself, with the
+choice given and that the agent gets it once its computer is on, and offers no
+second answer. A runner that refuses the answer while the request is still open
+settles the row with the typed cause of the direct RPC. The App shows that cause's
+sentence on the ended row and opens the request again. Kept answers do not count
+as queued messages in the Session list or in attention.
+
 ## Composer send choices (0.3 development)
 
 The existing-session composer's send button offers per-message choices on long

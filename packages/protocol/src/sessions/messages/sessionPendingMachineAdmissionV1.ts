@@ -4,7 +4,7 @@ import { UsageTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
 
 import { SessionIdSchema } from '../idsV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
-import { PendingRequestedActionV1Schema } from '../pending/pendingRequestedActionV1.js';
+import { PendingMessageRequestedActionV1Schema } from '../pending/pendingRequestedActionV1.js';
 import { SessionRequesterInstallationSealedBootstrapV1Schema } from '../creation/sessionRequesterBootstrapSchemasV1.js';
 import {
   SessionInputEnqueueResultV1Schema,
@@ -32,7 +32,7 @@ export const SessionPendingEnqueueByMachineFieldsV1 = {
   localId: PendingLocalIdSchema,
   content: SessionStoredMessageContentSchema,
   usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
-  requestedAction: PendingRequestedActionV1Schema,
+  requestedAction: PendingMessageRequestedActionV1Schema,
   requestEqualityEvidenceV1: z.optional(SessionInputRequestEqualityEvidenceV1Schema),
   reply: z.optional(SessionMessageReplyAdmissionV1Schema),
   ...SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1,

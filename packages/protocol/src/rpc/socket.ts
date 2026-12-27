@@ -539,6 +539,8 @@ export type SocketRpcRequestPayload = Readonly<{
   continuationReturn?: SocketRpcContinuationReturnV1;
   /** Home ends this continued Machine model read when the admitted grant is withdrawn. */
   modelInventoryAccessObserved?: true;
+  /** Opt into Home retention of this exact native answer if the Session publisher is unreachable. */
+  pendingAnswerLocalId?: string;
   /** Payload-free diagnostics only; never grants cancellation or execution custody. */
   traceId?: string;
   /** Optional initiator code metadata. Home consumes it locally without relaying it. */

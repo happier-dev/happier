@@ -89,6 +89,49 @@ describe('startHttpRequestRecordingProxy', () => {
     }
   });
 
+  it('holds a guest upgrade before connecting upstream while forwarding ordinary HTTP', async () => {
+    const switching = 'HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n';
+    const target = createServer((_req, res) => res.end('reachable'));
+    const upgrades: Socket[] = [];
+    target.on('upgrade', (_req, socket) => {
+      upgrades.push(socket);
+      socket.write(switching);
+    });
+    await listen(target);
+    const address = target.address();
+    if (!address || typeof address !== 'object') throw new Error('target server did not bind');
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const proxy = await startHttpRequestRecordingProxy({
+      targetBaseUrl: `http://127.0.0.1:${address.port}`,
+      beforeForwardUpgrade: () => {
+        held.resolve();
+        return release.promise;
+      },
+    });
+    const url = new URL(proxy.baseUrl);
+    const guest = connect(Number(url.port), url.hostname);
+    try {
+      await once(guest, 'connect');
+      const reply = once(guest, 'data');
+      void reply.catch(() => {});
+      guest.write(`GET /guest HTTP/1.1\r\nHost: ${url.host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`);
+      await withTimeoutMs({ promise: held.promise, timeoutMs: 1_000, label: 'guest upgrade reaches latch' });
+      expect(await (await fetch(`${proxy.baseUrl}/home`)).text()).toBe('reachable');
+      expect(upgrades).toHaveLength(0);
+      release.resolve();
+      const [data] = await withTimeoutMs({ promise: reply, timeoutMs: 1_000, label: 'forwarded guest upgrade' });
+      expect(String(data)).toBe(switching);
+      expect(upgrades).toHaveLength(1);
+    } finally {
+      guest.destroy();
+      release.resolve();
+      await proxy.stop();
+      for (const socket of upgrades) socket.destroy();
+      await closeServer(target);
+    }
+  });
+
   it.each([false, true])('advertises a Home-compatible client hop lifetime when rewrite is %s', async (rewrite) => {
     const home = createServer((_req, res) => {
       res.writeHead(200, { 'content-type': 'application/json' });

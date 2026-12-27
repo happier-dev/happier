@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import type { ParticipantRecipientV1} from '@happier-dev/protocol/messages/structured/participantMessageV1';
-import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import type { PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 
 import type { AgentInputExtraActionChip, AgentInputExtraActionChipRenderContext } from '@/components/sessions/agentInput/agentInputContracts';
 import type { SelectionListStep } from '@/components/ui/selectionList';
@@ -38,8 +38,8 @@ export function buildExecutionRunRequestedActionRootStep(params: Readonly<{
 
 export function createExecutionRunRequestedActionChip(params: Readonly<{
     recipient: ParticipantRecipientV1 | null;
-    requestedAction: PendingRequestedActionV1;
-    onRequestedActionChange: (next: PendingRequestedActionV1) => void;
+    requestedAction: PendingMessageRequestedActionV1;
+    onRequestedActionChange: (next: PendingMessageRequestedActionV1) => void;
 }>): AgentInputExtraActionChip {
     const rootStep = buildExecutionRunRequestedActionRootStep({
         onSelect: (kind) => params.onRequestedActionChange({ v: 1, kind }),

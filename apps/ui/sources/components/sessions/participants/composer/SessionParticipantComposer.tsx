@@ -9,7 +9,7 @@ import type {
 import type {
     ParticipantRecipientV1} from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import type {
-    PendingRequestedActionV1,
+    PendingMessageRequestedActionV1,
 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { DEFAULT_PENDING_REQUESTED_ACTION_V1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { composerRefsV1Equal } from '@happier-dev/protocol/plugins/ui/composerRef';
@@ -133,7 +133,7 @@ export type ParticipantComposerPreparedSubmission = Readonly<{
     displayText?: string;
     metaOverrides?: Record<string, unknown>;
     recipient?: ParticipantRecipientV1;
-    requestedAction?: PendingRequestedActionV1;
+    requestedAction?: PendingMessageRequestedActionV1;
     draft: ParticipantComposerDocument;
     /** Reads the live source document without accepting or clearing the captured submission. */
     readCurrentDraft: () => ParticipantComposerDocument;
@@ -194,10 +194,10 @@ type SessionParticipantComposerProps = Readonly<{
     recipient: ParticipantRecipientV1 | null;
     /** On an Execution Run's own page: the Run whose requests wait in this composer, whoever the message goes to. */
     requestsOfRunId?: string;
-    executionRunRequestedAction?: PendingRequestedActionV1;
+    executionRunRequestedAction?: PendingMessageRequestedActionV1;
     /** The draft was taken with this choice; a refused draft keeps it. */
-    onExecutionRunRequestedActionSent?: (sent: PendingRequestedActionV1) => void;
-    onExecutionRunRequestedActionRestored?: (sent: PendingRequestedActionV1) => void;
+    onExecutionRunRequestedActionSent?: (sent: PendingMessageRequestedActionV1) => void;
+    onExecutionRunRequestedActionRestored?: (sent: PendingMessageRequestedActionV1) => void;
     onDraftRetentionChange?: (hasDraftOrSubmittedMessage: boolean) => void;
     extraActionChips?: ReadonlyArray<AgentInputExtraActionChip>;
     browserContextState?: BrowserContextState | null;

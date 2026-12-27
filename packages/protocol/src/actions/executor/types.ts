@@ -268,7 +268,7 @@ import type {
   SessionInputCausalPermissionAuthorityV1,
   SessionInputWorkflowV2,
 } from '../../sessions/messages/sessionInputAdmission.js';
-import type { PendingRequestedActionV1 } from '../../sessions/pending/pendingRequestedActionV1.js';
+import type { PendingMessageRequestedActionV1 } from '../../sessions/pending/pendingRequestedActionV1.js';
 import type { ParticipantRecipientRoutingIdentityV1 } from '../../messages/structured/participantMessageV1.js';
 import type {
   CheckpointCodeRollbackRequest,
@@ -3132,7 +3132,7 @@ export type ActionExecutorDeps = Readonly<{
     displayText?: string;
     /** Host-authored structured metadata; never accepted from plugin input. */
     messageMeta?: Readonly<Record<string, unknown>>;
-    requestedAction: PendingRequestedActionV1;
+    requestedAction: PendingMessageRequestedActionV1;
     actionCaller?: ActionCaller;
     idempotencyKey?: string;
     /** Caller-retained durable input identity; plugin inputs derive their own. */
@@ -3473,6 +3473,7 @@ export type ActionExecutorDeps = Readonly<{
     context?: ActionExecutorContext;
     decision?: SessionPermissionRespondActionDecisionV1;
     nativeChoice?: SessionPermissionRespondRpcParamsV1['nativeChoice'];
+    hasOfferedFollowUp?: true;
     mode?: SessionPermissionRespondRpcParamsV1['mode'];
     reason?: string;
     requestId?: string | null;

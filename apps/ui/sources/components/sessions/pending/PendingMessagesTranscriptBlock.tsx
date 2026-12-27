@@ -2,6 +2,7 @@ import { isNextTurnHostInput, isNextTurnReturnedAnswer } from '@/sync/domains/se
 import { PENDING_MESSAGE_COLLAPSED_LINES, PENDING_QUEUE_MAX_HEIGHT_PX } from './pendingQueueContentClipping';
 import { isSessionRuntimeRunning } from '@/sync/domains/session/attention/runtimePresentation';
 import { isHostSentLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { PendingNativeAnswerRefusalV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { executeSessionMessageReactionAction } from '@/components/sessions/transcript/reactions/executeSessionMessageReactionAction';
 import { reportMessageReactionMutationOutcome } from '@/components/sessions/transcript/reactions/MessageReactions';
 import * as React from 'react';
@@ -66,6 +67,7 @@ import {
     canUseDirectPendingDeliveryActions,
     canDeliverHeldInputByResume,
     isPendingMessageProviderDeliveryInFlight,
+    isPendingNativeAnswer,
     paintsPendingMessageActionRow,
     resolvePendingMessagesPresentation,
     resolvePendingMessageContentPresentation,
@@ -86,7 +88,7 @@ import {
     resolvePendingQueueScrollMaxHeightPx,
     resolvePendingMessageActionBandPx,
 } from './pendingQueueContentClipping';
-import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readTerminalComposerDraftAvailability, useTerminalComposerClearAction } from '@/components/sessions/terminalComposer/useTerminalComposerClearAction';
 import { usePendingInputInterruptAndRunAction } from './usePendingInputInterruptAndRunAction';
 import {
@@ -221,7 +223,7 @@ function PendingMessageChooseModel({ address, id }: Readonly<{ address: SessionA
 
 /** A retained message that failed to reach the Agent, as opposed to one the person discarded. */
 function isRetainedSendFailure(message: DiscardedPendingMessage): boolean {
-    return Boolean(message.pendingFailure) || getSessionInputFailureLabelKey({ code: message.discardedReason }) !== null;
+    return Boolean(message.pendingFailure) || isPendingNativeAnswer(message) || getSessionInputFailureLabelKey({ code: message.discardedReason }) !== null;
 }
 
 function isSessionRuntimeWorking(
@@ -671,6 +673,20 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         if (message) await handleRemove(message, primaryModifier);
     }, [discardedMessages, handleRemove]);
 
+    const renderNativeAnswer = React.useCallback((message: PendingMessage, label: string) => (
+        <View key={message.id} style={styles.userMessageWrapper}>
+            <SessionMessageAccountByline
+                messageId={message.id}
+                actor={message.accountActor}
+                viewerScope={accountActorViewerScope}
+                hasOtherNamedCollaborator={authorship.hasOtherNamedCollaborator}
+            />
+            <Text style={{ color: theme.colors.text.secondary, ...Typography.variant('meta', 'semiBold') }}>
+                {label}
+            </Text>
+        </View>
+    ), [accountActorViewerScope, authorship.hasOtherNamedCollaborator, theme.colors.text.secondary]);
+
     const renderMessage = React.useCallback((args: {
         message: PendingMessage;
         index: number;
@@ -679,6 +695,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     }) => {
         const { message, index, isOrganizing, renderDragHandle } = args;
         if (!visiblePendingMessageIds.has(message.id)) return null;
+        if (isPendingNativeAnswer(message)) return renderNativeAnswer(message, t('session.pendingMessages.deliveryStatus.held'));
         const presentation = pendingPresentation.rowsById.get(message.id)!;
         if (presentation.folded) return null;
         const text = getPendingText(message, accountActorViewerScope).trim();
@@ -1277,6 +1294,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         pendingInputInterruptAndRun.busy,
         pendingInputServerWireMode,
         pendingMessages.length,
+        renderNativeAnswer,
         startupDiagnostics,
         visiblePendingMessageIds,
         sendNowActionLabel,
@@ -1298,6 +1316,13 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         const outcomeLabel = message.pendingFailure
             ? resolvePendingDeliveryFailureMessage(message.pendingFailure)
             : t(admissionFailure ?? 'session.pendingMessages.discarded.label');
+        if (isPendingNativeAnswer(message)) {
+            // The Agent refused it while the request still waits: the sentence a direct answer gets for the same cause.
+            const refusal = PendingNativeAnswerRefusalV1Schema.safeParse(message.discardedReason);
+            return renderNativeAnswer(message, refusal.success && refusal.data !== 'permission_request_not_found'
+                ? resolveActionExecutionErrorMessage({ code: refusal.data }, `${t('errors.operationFailed')} ${t('errors.tryAgain')}`)
+                : outcomeLabel);
+        }
         const text = getPendingText(message, accountActorViewerScope).trim();
         const { isHostInput: isHostFollowInput, followInput, returnedAnswer, quotedAnswer, sentByAgent } = resolvePendingMessageContentPresentation(message);
         const menuKey = `discarded:${message.id}`;
@@ -1500,6 +1525,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         exactSessionAddress,
         handleRequeueDiscarded,
         handleRemoveDiscarded,
+        renderNativeAnswer,
         isWeb,
         menuPressAnchor,
         menuHangsFromBubble,

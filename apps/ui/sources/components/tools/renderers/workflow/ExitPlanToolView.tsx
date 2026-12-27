@@ -19,6 +19,7 @@ import { usePendingPromptPrimaryFocus, markTranscriptPromptAnswered } from '@/co
 import { toolTextBlock, type ToolDisplayTextProjector } from '../core/toolDisplayTextTypes';
 import { ToolFindText, useToolFindState } from '../core/ToolFindText';
 import { useTranscriptFindActive } from '@/components/sessions/transcript/find/TranscriptFindContext';
+import { PermissionAnswerWaitingNotice } from '@/components/tools/shell/permissions/PermissionAnswerWaitingNotice';
 import { PermissionFeedbackInput } from '@/components/tools/shell/permissions/PermissionFeedbackInput';
 import { readExitPlanInput, useExitPlanApproval, type ExitPlanApproval } from '@/components/sessions/plans/exitPlanApproval';
 import { shouldShowGenericPermissionPromptForRequest } from '@/utils/sessions/permissions/permissionPromptPolicy';
@@ -188,8 +189,10 @@ function ExitPlanToolContent({ tool, sessionId, messageId, interaction, executio
         requestKind: tool.permission?.kind ?? activeRequest?.kind });
     const hasActivePlanRequest = typeof activeRequest?.tool === 'string'
         && normalizeToolNameForView(activeRequest.tool) === 'ExitPlanMode';
-    const canInteract = answersHere && isRunning && !isResponded && sessionId && canApprovePermissions && hasActivePlanRequest;
     const turnId = (tool.permission?.turnId ?? pendingRequest?.turnId)?.trim() || undefined;
+    const waitingAnswer = source.useWaitingAnswer?.(isRunning && executionRun === undefined && permissionRequestId
+        ? { id: permissionRequestId, turnId } : null) ?? null;
+    const canInteract = answersHere && isRunning && !isResponded && !waitingAnswer && sessionId && canApprovePermissions && hasActivePlanRequest;
     const { mountedComposer, redirectTarget, hasRedirectDraft, redirectsDraft } = useMountedPermissionDecision(
         executionRun === undefined && source.kind === 'app' ? sessionId : null,
         canInteract && permissionRequestId && turnId ? { requestId: permissionRequestId, turnId } : null,
@@ -215,13 +218,13 @@ function ExitPlanToolContent({ tool, sessionId, messageId, interaction, executio
         setIsApproving(true);
         try {
             if (!actions) return;
-            await actions.respondToPermission({
+            const outcome = await actions.respondToPermission({
                 id: permissionId, approved: true,
                 ...(mode !== undefined ? { mode } : {}),
                 ...(opts?.updatedPermissions !== undefined ? { updatedPermissions: opts.updatedPermissions } : {}),
             });
             markTranscriptPromptAnswered(source, permissionId);
-            setIsResponded(true);
+            setIsResponded(outcome !== 'waiting');
             await approval?.adopt(permissionId);
         } catch (error) {
             console.error('Failed to approve plan:', error);
@@ -311,9 +314,9 @@ function ExitPlanToolContent({ tool, sessionId, messageId, interaction, executio
         setIsRejecting(true);
         try {
             if (!actions) return;
-            await actions.respondToPermission({ id: permissionId, approved: false, ...(turnId ? { turnId } : {}) });
+            const outcome = await actions.respondToPermission({ id: permissionId, approved: false, ...(turnId ? { turnId } : {}) });
             markTranscriptPromptAnswered(source, permissionId);
-            setIsResponded(true);
+            setIsResponded(outcome !== 'waiting');
         } catch (error) {
             console.error('Failed to reject plan:', error);
         } finally {
@@ -350,9 +353,9 @@ function ExitPlanToolContent({ tool, sessionId, messageId, interaction, executio
         setIsRejecting(true);
         try {
             if (!actions) return;
-            await actions.respondToPermission({ id: permissionId, approved: false, reason: trimmed });
+            const outcome = await actions.respondToPermission({ id: permissionId, approved: false, reason: trimmed });
             markTranscriptPromptAnswered(source, permissionId);
-            setIsResponded(true);
+            setIsResponded(outcome !== 'waiting');
         } catch (error) {
             console.error('Failed to request plan changes:', error);
             Modal.alert(t('common.error'), t('tools.exitPlanMode.requestChangesFailed'));
@@ -372,7 +375,10 @@ function ExitPlanToolContent({ tool, sessionId, messageId, interaction, executio
                     </View> : null}
                 </View>
 
-                {isResponded || tool.state === 'completed' ? (
+                {answersHere && waitingAnswer ? (
+                    <PermissionAnswerWaitingNotice testIDPrefix="exit-plan"
+                        answer={t(waitingAnswer.approved ? 'tools.exitPlanMode.approve' : 'tools.exitPlanMode.reject')} />
+                ) : isResponded || tool.state === 'completed' ? (
                     <View style={styles.respondedContainer}>
                         <Icon
                             name="check-circle"

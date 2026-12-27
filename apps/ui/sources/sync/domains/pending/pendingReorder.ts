@@ -1,6 +1,7 @@
 import { isPendingDeliveryProviderEffectPossibleV1, normalizePendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { resolveAnchoredListMoveV1 } from '@happier-dev/protocol/actions/anchoredListOrderV1';
 import type { PendingReorderInputV1 } from '@happier-dev/protocol/actions/listReorderAction';
+import { PENDING_NATIVE_ANSWER_REQUESTED_ACTION } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { isPendingMessageForRecipient } from './pendingMessageRecipient';
@@ -8,6 +9,7 @@ import { isPendingMessageForRecipient } from './pendingMessageRecipient';
 /** Admission and execution share current queue membership, never the carry's row array. */
 export function resolvePendingReorderIds(messages: readonly PendingMessage[], input: PendingReorderInputV1): string[] | null {
     const queue = messages.filter(message => message.source !== 'local_outbound'
+        && message.pendingRequestedAction?.kind !== PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind
         && !(message.deliveryStatus === 'accepted' && message.source !== 'server_pending')
         && (!message.pendingOutboxScope || areServerAccountScopesEqual(message.pendingOutboxScope, input.scope))
         && isPendingMessageForRecipient(message, input.recipient ?? undefined));

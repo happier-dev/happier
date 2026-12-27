@@ -197,7 +197,7 @@ export function registerSessionClientRuntimeHandlers(
             text: string;
             localId?: string;
             meta?: Record<string, unknown>;
-            requestedAction?: import('@happier-dev/protocol').PendingRequestedActionV1;
+            requestedAction?: import('@happier-dev/protocol').PendingMessageRequestedActionV1;
             recipient?: import('@happier-dev/protocol').ParticipantRecipientV1;
         }>) => Promise<void> | void;
         enqueueUserTextMessageCommitted: (
@@ -1346,7 +1346,7 @@ export function registerSessionClientRuntimeHandlers(
             text: string;
             localId?: string;
             meta?: Record<string, unknown>;
-            requestedAction?: import('@happier-dev/protocol').PendingRequestedActionV1;
+            requestedAction?: import('@happier-dev/protocol').PendingMessageRequestedActionV1;
             recipient?: import('@happier-dev/protocol').ParticipantRecipientV1;
         }>) => params.enqueueSessionUserMessage(request),
         transcriptActionExecutor,

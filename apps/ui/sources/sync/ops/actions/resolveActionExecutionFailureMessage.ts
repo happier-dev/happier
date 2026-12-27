@@ -519,6 +519,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'contributed_action_unavailable') return t('pluginRuntime.actionUnavailable');
     if (code === 'takeover_required') return t('session.pendingMessages.admissionRejected.takeoverRequired');
     if (code === 'session_input_target_unavailable' || code === 'requester_session_not_current') return t('session.pendingMessages.admissionRejected.targetUnavailable');
+    if (code === 'question_answer_mismatch') return t('errors.questionAnswerMismatch');
     if (code === 'permission_exceeds_ceiling') return t('organizationPolicy.permissionModeChangeRefused');
     if (code === 'client_required') return t('errors.clientRequired');
     if (code === 'secret_save_client_required') return t('errors.secretSaveClientRequired');

@@ -6,7 +6,7 @@ import { ParticipantExecutionRunRecipientRoutingIdentityV1Schema } from '../../m
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionIdSchema, SidechainIdSchema } from '../idsV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
-import { PendingRequestedActionV1Schema } from '../pending/pendingRequestedActionV1.js';
+import { PendingMessageRequestedActionV1Schema, PendingRequestedActionV1Schema } from '../pending/pendingRequestedActionV1.js';
 import { PendingProviderActionSchema } from '../pending/pendingProviderAction.js';
 import { AcceptedPendingSettlementResponseV1Schema } from '../pending/acceptedPendingSettlementV1.js';
 import { SessionPendingEnqueueByMachineFieldsV1, refineSessionPendingMachineEqualityEvidenceV1 } from './sessionPendingMachineAdmissionV1.js';
@@ -27,7 +27,7 @@ export const SessionExecutionRunPendingEnqueueRequestV1Schema = lazyZodSchema(()
   content: StrictSessionStoredMessageContentEnvelopeSchema,
   usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
   messageRole: z.optional(z.unknown()),
-  requestedAction: z.optional(PendingRequestedActionV1Schema),
+  requestedAction: z.optional(PendingMessageRequestedActionV1Schema),
   reply: z.optional(SessionMessageReplyAdmissionV1Schema),
 }));
 export type SessionExecutionRunPendingEnqueueRequestV1 = z.infer<typeof SessionExecutionRunPendingEnqueueRequestV1Schema>;

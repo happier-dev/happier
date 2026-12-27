@@ -7,7 +7,7 @@ import { isTransactionStorageError } from '@/storage/transactionErrors';
 import { PENDING_TRANSACTION_RETRY_AFTER_MS } from './pendingTransactionRetry';
 import type { SessionRecipientCursor, SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { pendingPublicationResult, type PendingPublicationFields } from "./pendingPublicationResult";
-import { readPendingCustodyDeliveryStatusesInTx } from "./pendingQueueVisibility";
+import { ordinaryPendingMessageWhere, readPendingCustodyDeliveryStatusesInTx } from "./pendingQueueVisibility";
 import { doesUsageLimitWaitHoldMessagesV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import type { PendingClaimCustody } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
@@ -74,6 +74,7 @@ export async function readPendingQueueCountsInTx(
             sessionId: params.sessionId,
             targetExecutionRunId: params.targetExecutionRunId,
             status: "queued",
+            AND: ordinaryPendingMessageWhere(),
         },
         _count: { _all: true },
     });
@@ -293,7 +294,7 @@ async function holdWithdrawnPublisherPendingInputInTx(params: {
     noopDeliveryState: PendingMaterializationDeliveryState;
 }): Promise<PendingMaterializationPublications> {
     const where = { sessionId: params.sessionId, targetExecutionRunId: params.targetExecutionRunId,
-        status: "queued", deliveryState: null, providerAction: null } as const;
+        status: "queued", deliveryState: null, providerAction: null, AND: ordinaryPendingMessageWhere() } as const;
     const held = await params.tx.sessionPendingMessage.findMany({ where, select: { localId: true } });
     const blocked = pendingDeliveryStatusToPersistence({ status: "blocked", reason: "session_input_target_unavailable" });
     await params.tx.sessionPendingMessage.updateMany({
@@ -304,7 +305,7 @@ async function holdWithdrawnPublisherPendingInputInTx(params: {
         await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx: params.tx, sessionId: params.sessionId, requestId: localId });
     }
     const pendingBlockedCount = await params.tx.sessionPendingMessage.count({
-        where: { sessionId: params.sessionId, targetExecutionRunId: null, status: "queued", deliveryState: "blocked" },
+        where: { sessionId: params.sessionId, targetExecutionRunId: null, status: "queued", deliveryState: "blocked", AND: ordinaryPendingMessageWhere() },
     });
     const publisherFence = await params.tx.session.updateMany({
         where: { id: params.sessionId, active: true, archivedAt: null, lastActiveAt: params.authority.committedFence },
@@ -336,7 +337,7 @@ async function resolvePendingProviderRejoinInTx(params: {
 }): Promise<PendingMaterializationPublications | null> {
     const session = params.session;
     const row = await params.tx.sessionPendingMessage.findFirst({
-        where: { sessionId: params.sessionId, targetExecutionRunId: params.targetExecutionRunId, status: "queued", deliveryState: "delivering",
+        where: { sessionId: params.sessionId, targetExecutionRunId: params.targetExecutionRunId, status: "queued", deliveryState: "delivering", AND: ordinaryPendingMessageWhere(),
             ...(params.retainedContextLocalIds.length ? { localId: { notIn: [...params.retainedContextLocalIds] } } : {}) },
         orderBy: [{ position: "asc" }, { createdAt: "asc" }, { localId: "asc" }],
         select: {
@@ -370,7 +371,8 @@ async function resolvePendingProviderRejoinInTx(params: {
             },
         });
         const pendingBlockedCount = await params.tx.sessionPendingMessage.count({
-            where: { sessionId: params.sessionId, targetExecutionRunId: null, status: "queued", deliveryState: "blocked" },
+            where: { sessionId: params.sessionId, targetExecutionRunId: null, status: "queued", deliveryState: "blocked",
+                AND: ordinaryPendingMessageWhere() },
         });
         const publisherFence = await params.tx.session.updateMany({
             where: {
@@ -526,7 +528,7 @@ async function materializeNextPendingMessagePublicationsInTx(
     const result = await materializePendingTargetInTx({ ...params, targetExecutionRunId, expectedSidechainId });
     if (!result.ok || targetExecutionRunId === null) return result;
     // Session invalidation keeps main counters; only the exact consumer receives Run counts.
-    const where = { sessionId: params.sessionId, targetExecutionRunId, status: "queued" as const };
+    const where = { sessionId: params.sessionId, targetExecutionRunId, status: "queued" as const, AND: ordinaryPendingMessageWhere() };
     const { pendingCount, pendingBlockedCount } = await readPendingQueueCountsInTx(params.tx, {
         sessionId: params.sessionId,
         targetExecutionRunId,
@@ -622,7 +624,7 @@ async function materializePendingTargetInTx(
     let retainedFollowWakeSource: string | undefined;
     if (retainedContextLocalIds.length) {
         const retainedRows = await tx.sessionPendingMessage.findMany({
-            where: { sessionId, targetExecutionRunId: null, localId: { in: retainedContextLocalIds } },
+            where: { sessionId, targetExecutionRunId: null, localId: { in: retainedContextLocalIds }, AND: ordinaryPendingMessageWhere() },
             select: { localId: true, status: true, targetExecutionRunId: true, deliveryState: true, deliveryBlockedReason: true,
                 inputAdmissionReceipt: true, autonomousExchangeCause: true },
         });
@@ -646,13 +648,13 @@ async function materializePendingTargetInTx(
         // pendingCount is a denormalized counter; treat it as a fast-path hint, not a source of truth.
         // If the counter is inconsistent (e.g. race/data corruption), fall back to checking the queue.
         const hasEligibleQueued = await tx.sessionPendingMessage.findFirst({
-            where: { sessionId, ...pendingMessageCandidateWhere },
+            where: { sessionId, ...pendingMessageCandidateWhere, AND: ordinaryPendingMessageWhere() },
             orderBy: [{ position: "asc" }, { createdAt: "asc" }, { localId: "asc" }],
             select: { localId: true },
         });
         if (!hasEligibleQueued) {
             const pendingCount = await tx.sessionPendingMessage.count({
-                where: { sessionId, targetExecutionRunId: null, status: "queued" },
+                where: { sessionId, targetExecutionRunId: null, status: "queued", AND: ordinaryPendingMessageWhere() },
             });
             if (pendingCount <= 0) {
                 return {
@@ -677,14 +679,14 @@ async function materializePendingTargetInTx(
                 sessionId, ...pendingMessageCandidateWhere,
                 // The Home cloud dispatch has returned. Keep the uncertain row visible
                 // in Pending while selecting later inputs without reading past that row.
-                ...('kind' in publisherAuthority ? {
-                    AND: [{ OR: [
+                AND: [ordinaryPendingMessageWhere(), ...('kind' in publisherAuthority ? [
+                    { OR: [
                         { deliveryState: null },
                         { deliveryState: { not: 'blocked' } },
                         { deliveryBlockedReason: null },
                         { deliveryBlockedReason: { not: 'delivery_outcome_uncertain' } },
-                    ] }],
-                } : {}),
+                    ] },
+                ] : [])],
             };
             const ordinarySessionClaim = params.targetExecutionRunId === null && params.retainedContext === undefined;
             const targetCandidates = ordinarySessionClaim ? null : await tx.sessionPendingMessage.findMany({

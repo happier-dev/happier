@@ -45,7 +45,7 @@ import {
   serializeCanonicalJsonForSessionMutationEqualityV1,
 } from '../mutations/sessionMutationEqualityV1.js';
 import { PendingLocalIdSchema, readPendingLocalId } from '../pending/pendingLocalId.js';
-import { PendingRequestedActionV1Schema, type PendingRequestedActionV1 } from '../pending/pendingRequestedActionV1.js';
+import { PendingMessageRequestedActionV1Schema, type PendingRequestedActionV1 } from '../pending/pendingRequestedActionV1.js';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, RawIngressStructuredInputV1Schema } from '../../runtime/input/structuredInputV1.js';
 import { asProtocolZod, projectZodProtocolSchema } from "../../plugins/actions/internalProtocolZodAdapter.js";
 import { withSessionTargetFanoutResultV1 } from '../../actions/sessionTargetV1.js';
@@ -133,7 +133,7 @@ export function serializeSessionInputRequestEqualityIntentV1(params: Readonly<{
   requestEnvelope: unknown;
   requestedAction: PendingRequestedActionV1;
 }>): string {
-  const requestedAction = PendingRequestedActionV1Schema.parse(params.requestedAction);
+  const requestedAction = PendingMessageRequestedActionV1Schema.parse(params.requestedAction);
   const frame = { v: 1, requestEnvelope: params.requestEnvelope, requestedAction };
   // Preserve canonical-JSON rejection before a projection can copy descriptors
   // or omit the transport field. Non-media inputs keep their exact old bytes.

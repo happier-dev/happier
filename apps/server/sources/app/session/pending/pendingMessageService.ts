@@ -32,7 +32,7 @@ import { resolveSessionAccountChangePublications, type SessionAccountChangePubli
 import { reconcileSessionPendingQueueStateInTx } from "@/app/session/pending/reconcileSessionPendingQueueState";
 import { readPendingQueueCountsInTx } from "@/app/session/pending/materializeNextPendingMessage";
 import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
-import { buildVisiblePendingDiscardedWhere } from './pendingQueueVisibility';
+import { buildVisiblePendingDiscardedWhere, ordinaryPendingMessageWhere } from './pendingQueueVisibility';
 import { mapPendingMessageRow, projectPendingDeliveryRecovery, readEndedPersonalWait } from "@/app/session/pending/mapPendingMessageRow";
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, type MachineDriveCaller, type VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
@@ -68,7 +68,8 @@ import { isStoredContentKindAllowedForSessionByStoragePolicy, type SessionStored
 import { isConditionalPendingSteerClaim, normalizePendingDeliveryBlockedReason, type PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { isSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { isSessionReactionWakeLocalIdV1, SESSION_REACTION_WAKE_LOCAL_ID_PREFIX_V1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
-import { normalizePendingRequestedActionV1, PendingRequestedActionV1Schema, PendingRequestedActionV1StoredSchema, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { normalizePendingRequestedActionV1, PendingMessageRequestedActionV1Schema, PendingRequestedActionV1StoredSchema,
+    PENDING_NATIVE_ANSWER_REQUESTED_ACTION, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { isPendingLocalId, readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { PendingMessageMutationFingerprintV1Schema } from '@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -686,6 +687,7 @@ type ListPendingMessagesParams = {
     actorUserId: string;
     sessionId: string;
     includeDiscarded?: boolean;
+    includeNativeAnswers?: boolean;
     targetExecutionRunId?: string | null;
     authentication: SessionAccessAuthentication;
 };
@@ -737,8 +739,9 @@ export async function listPendingMessages(
     });
     if (decision.status !== "allowed") return { ok: false, error: projectPendingSessionAccessError(decision.status) };
 
-    const queuedWhere = { sessionId, targetExecutionRunId, status: "queued" as const };
-    const discardedWhere = buildVisiblePendingDiscardedWhere(sessionId, targetExecutionRunId);
+    const visibility = params.includeNativeAnswers === true ? {} : { AND: ordinaryPendingMessageWhere() };
+    const queuedWhere = { sessionId, targetExecutionRunId, status: "queued" as const, ...visibility };
+    const discardedWhere = { ...buildVisiblePendingDiscardedWhere(sessionId, targetExecutionRunId), ...visibility };
 
     try {
         if (targetExecutionRunId !== null) {
@@ -1178,7 +1181,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
         || params.admissionMode === "queued_user_input_only"
         ? params.admissionMode
         : null;
-    const requestedActionResult = PendingRequestedActionV1Schema.safeParse(params.requestedAction);
+    const requestedActionResult = PendingMessageRequestedActionV1Schema.safeParse(params.requestedAction);
     const requestEqualityEvidenceResult = params.requestEqualityEvidenceV1 === undefined
         ? undefined
         : SessionInputRequestEqualityEvidenceV1Schema.safeParse(params.requestEqualityEvidenceV1);
@@ -1301,6 +1304,9 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     replyProgress: true,
                 },
             });
+            if (isDeepStrictEqual(retainedPending?.requestedAction, PENDING_NATIVE_ANSWER_REQUESTED_ACTION)) {
+                return { ok: false, error: 'invalid-params', admissionRejectionCode: 'session_input_idempotency_conflict' } as const;
+            }
             const readRetainedTranscript = () => tx.sessionMessage.findUnique({
                 where: { sessionId_localId: { sessionId, localId } },
                 select: { contentBytes: true,
@@ -2616,7 +2622,7 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
         failureCause?: ActionFailureCauseV1 }>
 > {
     // Settlement reads its admitted original, including materialized inputs.
-    const original = params.original ?? await params.tx.sessionPendingMessage.findUnique({ where: { sessionId_localId: {
+    const original = params.original ?? await params.tx.sessionPendingMessage.findUnique({ where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: {
         sessionId: params.targetSessionId, localId: params.localId,
     } }, select: SETTLEMENT_ORIGINAL_PROJECTION }) ?? await params.tx.sessionMessage.findUnique({ where: { sessionId_localId: {
         sessionId: params.targetSessionId, localId: params.localId,
@@ -2761,7 +2767,7 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
         // The original reply owner already holds the protected request and
         // destination. A caller's return annotation alone cannot create a root.
         const originalPending = await params.tx.sessionPendingMessage.findUnique({
-            where: { sessionId_localId: { sessionId: returnedAnswer.requestSessionId,
+            where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId: returnedAnswer.requestSessionId,
                 localId: returnedAnswer.requestLocalId } },
             select: { replyProgress: true, autonomousExchangeRootSessionId: true,
                 autonomousExchangeRootLocalId: true },
@@ -2893,7 +2899,7 @@ async function bindAutonomousExchangeInputRootInTx(tx: Tx, input: Readonly<{
         where: { sessionId_localId: { sessionId: input.sessionId, localId: input.localId } },
         select: { autonomousExchangeRootSessionId: true, autonomousExchangeRootLocalId: true, turnStartWitnessId: true },
     }) ?? await tx.sessionPendingMessage.findUnique({
-        where: { sessionId_localId: { sessionId: input.sessionId, localId: input.localId } },
+        where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId: input.sessionId, localId: input.localId } },
         select: { autonomousExchangeRootSessionId: true, autonomousExchangeRootLocalId: true, turnStartWitnessId: true },
     });
     const canReanchor = input.receipt.followDeliveryV1?.delivery === 'wake'
@@ -3003,7 +3009,7 @@ export async function withdrawUnroutedSessionFollowPendingInputsInTx(tx: Tx, inp
 }>) {
     const sessionId = input.destinationSessionId;
     const queued = await tx.sessionPendingMessage.findMany({
-        where: { sessionId, status: 'queued', inputAdmissionReceipt: { not: getActivePrismaRuntime().DbNull } },
+        where: { sessionId, status: 'queued', AND: ordinaryPendingMessageWhere(), inputAdmissionReceipt: { not: getActivePrismaRuntime().DbNull } },
         select: { localId: true, targetExecutionRunId: true, status: true, deliveryState: true, deliveryBlockedReason: true,
             discardedReason: true, content: true, requestedAction: true, inputAdmissionReceipt: true, requestEqualityEvidenceV1: true },
     });
@@ -3049,7 +3055,7 @@ export async function retireAutomationPendingInputInTx(params: Readonly<{
 }>): Promise<boolean> {
     const localId = `automation:run:${params.runId}`;
     const existing = await params.tx.sessionPendingMessage.findUnique({
-        where: { sessionId_localId: { sessionId: params.sessionId, localId } },
+        where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId: params.sessionId, localId } },
         select: {
             status: true,
             deliveryState: true,
@@ -3125,7 +3131,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
             // any Account/Session write, just as ordinary admission does. The
             // audience census runs only where the fence locks rows (not SQLite).
             await acquireSessionAccountCursorLocksInTx(tx, [sessionId], [], { readAdditionalAccountIdsInTx: async currentTx => {
-                const original = await currentTx.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId, localId } }, select: { replyProgress: true } })
+                const original = await currentTx.sessionPendingMessage.findUnique({ where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId } }, select: { replyProgress: true } })
                     ?? await currentTx.sessionMessage.findUnique({ where: { sessionId_localId: { sessionId, localId } }, select: { replyProgress: true } });
                 const originalReplyProgress = createStoredReadSchema(SessionMessageReplyProgressV1Schema).safeParse(original?.replyProgress);
                 const discussionId = originalReplyProgress.success ? originalReplyProgress.data.discussion?.discussionId : undefined;
@@ -3143,7 +3149,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
             if (!publisher) return { ok: false, error: "forbidden" } as const;
 
             const existing = await tx.sessionPendingMessage.findUnique({
-                where: { sessionId_localId: { sessionId, localId } },
+                where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId } },
                 select: {
                     targetExecutionRunId: true,
                     status: true,
@@ -3353,7 +3359,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 // Validate that assertion against its archived owner without
                 // giving the replacement the original's reply obligation.
                 const archived = predecessorLocalId === null ? null : await tx.sessionPendingMessage.findUnique({
-                    where: { sessionId_localId: { sessionId, localId: predecessorLocalId }, status: "discarded",
+                    where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId: predecessorLocalId }, status: "discarded",
                         discardedReason: "resent_as_new", targetExecutionRunId: existing.targetExecutionRunId },
                     select: { replyProgress: true },
                 });
@@ -3462,7 +3468,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                         targetExecutionRunId: existing.targetExecutionRunId },
                     select: { contentBytes: true, content: true, inputAdmissionReceipt: true },
                 }).then(row => decodeStoredSessionMessage(row)) ?? (keptOutsideHome ? await tx.sessionPendingMessage.findUnique({
-                    where: { sessionId_localId: { sessionId, localId: predecessorLocalId },
+                    where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId: predecessorLocalId },
                         targetExecutionRunId: existing.targetExecutionRunId },
                     select: { content: true, inputAdmissionReceipt: true },
                 }) : null)
@@ -3656,9 +3662,9 @@ export async function updatePendingRequestedAction(params: Readonly<{
         return { ok: false, error: "invalid-params" };
     }
     const localId = readPendingLocalId(params.localId) ?? "";
-    const requestedActionResult = PendingRequestedActionV1Schema.safeParse(params.requestedAction);
+    const requestedActionResult = PendingMessageRequestedActionV1Schema.safeParse(params.requestedAction);
     const expectedActionResult = params.expectedRequestedAction === undefined ? undefined
-        : PendingRequestedActionV1Schema.safeParse(params.expectedRequestedAction);
+        : PendingMessageRequestedActionV1Schema.safeParse(params.expectedRequestedAction);
     if (!actorUserId || !sessionId || !localId || !requestedActionResult.success) {
         return { ok: false, error: "invalid-params" };
     }
@@ -3692,7 +3698,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
         // replay its callback after a serialization/SQLite conflict; rereading inside that
         // callback would silently reinterpret a stale writer as a fresh/idempotent writer.
         const existing = await db.sessionPendingMessage.findUnique({
-            where: { sessionId_localId: { sessionId, localId }, targetExecutionRunId },
+            where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId }, targetExecutionRunId },
             select: {
                 status: true,
                 deliveryState: true,
@@ -4056,7 +4062,7 @@ export async function updatePendingMessage(params: {
             }
 
             const existing = await tx.sessionPendingMessage.findUnique({
-                where: { sessionId_localId: { sessionId, localId }, targetExecutionRunId },
+                where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId }, targetExecutionRunId },
                 select: {
                     id: true,
                     content: true,
@@ -4074,7 +4080,7 @@ export async function updatePendingMessage(params: {
                     return { ok: false, error: "not-found" } as const;
                 }
                 const replayed = await tx.sessionPendingMessage.findUnique({
-                    where: { sessionId_localId: { sessionId, localId: replacementLocalId }, targetExecutionRunId },
+                    where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId: replacementLocalId }, targetExecutionRunId },
                     select: {
                         status: true,
                         deliveryState: true,
@@ -4343,7 +4349,7 @@ async function deletePendingMessageInTx(tx: Tx, { sessionId, localId, targetExec
             select: { deliveryResolution: true, replyProgress: true } })
         : null;
     const existing = await tx.sessionPendingMessage.findUnique({
-        where: { sessionId_localId: { sessionId, localId }, targetExecutionRunId },
+        where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId }, targetExecutionRunId },
         select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true, providerAction: true, replyProgress: true, deliveryFailure: true },
     });
     if (isPendingDeliveryRetainedResolutionV1(existing)) return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)),
@@ -4446,7 +4452,7 @@ export type MarkPendingActivationFailedResult =
 /** A failed resume proves no provider effect only while this input remains unclaimed. */
 async function blockUnclaimedPendingInputInTx(tx: Tx, sessionId: string, localId: string, reason: PendingDeliveryBlockedReason) {
     const existing = await tx.sessionPendingMessage.findUnique({
-        where: { sessionId_localId: { sessionId, localId }, targetExecutionRunId: null },
+        where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId }, targetExecutionRunId: null },
         select: { status: true, deliveryState: true, deliveryBlockedReason: true, providerAction: true, updatedAt: true },
     });
     if (!existing) return 'not-found' as const;
@@ -5046,7 +5052,7 @@ export async function resolveAcceptedPendingDelivery(params: {
                     return { ok: false, error: visible ? "forbidden" : "session-not-found" } as const;
                 }
                 const existing = await tx.sessionPendingMessage.findUnique({
-                    where: { sessionId_localId: { sessionId, localId }, targetExecutionRunId },
+                    where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId }, targetExecutionRunId },
                     select: {
                         targetExecutionRunId: true,
                         status: true,
@@ -5150,6 +5156,7 @@ export async function resolveAcceptedPendingDelivery(params: {
                         targetExecutionRunId,
                         status: "queued",
                         position: { lt: existing.position },
+                        AND: ordinaryPendingMessageWhere(),
                     },
                     select: { status: true, targetExecutionRunId: true, deliveryState: true, deliveryBlockedReason: true, providerAction: true,
                         inputAdmissionReceipt: true, autonomousExchangeCause: true, deliveryFailure: true },
@@ -5265,7 +5272,7 @@ export async function blockPendingDelivery(params: {
                     return { ok: true, ...state, didUpdate: true } as const;
                 }
                 const existing = await tx.sessionPendingMessage.findUnique({
-                    where: { sessionId_localId: { sessionId, localId }, targetExecutionRunId },
+                    where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId }, targetExecutionRunId },
                     select: {
                         status: true,
                         deliveryState: true,
@@ -5437,7 +5444,7 @@ export async function sendPendingDeliveryAsNew(params: {
     try {
         return await inPendingQueuePositionTx(sessionId, async (tx) => pendingPublicationResult<SendPendingDeliveryAsNewResult>(async () => {
             const existing = await tx.sessionPendingMessage.findUnique({
-                where: { sessionId_localId: { sessionId, localId }, targetExecutionRunId },
+                where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId }, targetExecutionRunId },
                 select: {
                     status: true,
                     deliveryState: true,
@@ -5596,7 +5603,7 @@ export async function markPendingDeliveryHandled(params: {
         return await rejoinPendingDeliveryResolutionRace(() => inTx(async (tx) => pendingPublicationResult<MarkPendingDeliveryHandledResult>(async () => {
             await acquireSessionAccountCursorLocksInTx(tx, [sessionId]);
             const existing = await tx.sessionPendingMessage.findUnique({
-                where: { sessionId_localId: { sessionId, localId }, targetExecutionRunId: null },
+                where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId }, targetExecutionRunId: null },
                 select: {
                     status: true,
                     deliveryState: true,
@@ -5664,7 +5671,7 @@ export async function dismissPendingDelivery(params: {
         return await rejoinPendingDeliveryResolutionRace(() => inTx(async (tx) => pendingPublicationResult<DismissPendingDeliveryResult>(async () => {
             await acquireSessionAccountCursorLocksInTx(tx, [sessionId]);
             const existing = await tx.sessionPendingMessage.findUnique({
-                where: { sessionId_localId: { sessionId, localId }, targetExecutionRunId },
+                where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId }, targetExecutionRunId },
                 select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true },
             });
             if (!existing) return { ok: false, error: "not-found" } as const;
@@ -5739,7 +5746,7 @@ export async function discardPendingMessage(params: {
         return await inTx(async (tx) => pendingPublicationResult<DiscardPendingMessageResult>(async () => {
             await acquireSessionAccountCursorLocksInTx(tx, [sessionId]);
             const existing = await tx.sessionPendingMessage.findUnique({
-                where: { sessionId_localId: { sessionId, localId }, targetExecutionRunId },
+                where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId }, targetExecutionRunId },
                 select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true },
             });
             if (!existing) return { ok: false, error: "not-found" } as const;
@@ -5825,7 +5832,7 @@ export async function restorePendingMessage(params: {
     try {
         return await inPendingQueuePositionTx(sessionId, async (tx) => pendingPublicationResult<RestorePendingMessageResult>(async () => {
             const existing = await tx.sessionPendingMessage.findUnique({
-                where: { sessionId_localId: { sessionId, localId }, targetExecutionRunId },
+                where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId }, targetExecutionRunId },
                 select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true, replyProgress: true,
                     targetExecutionRunId: true, requestedAction: true, deliveryFailure: true },
             });
@@ -5914,7 +5921,7 @@ export async function reorderPendingMessages(params: {
         return await inTx(async (tx) => pendingPublicationResult<ReorderPendingMessagesResult>(async () => {
             await acquireSessionAccountCursorLocksInTx(tx, [sessionId]);
             const queued = await tx.sessionPendingMessage.findMany({
-                where: { sessionId, targetExecutionRunId, status: "queued" },
+                where: { sessionId, targetExecutionRunId, status: "queued", AND: ordinaryPendingMessageWhere() },
                 select: { id: true, localId: true, deliveryState: true, deliveryBlockedReason: true, position: true },
                 orderBy: { position: "asc" },
             });

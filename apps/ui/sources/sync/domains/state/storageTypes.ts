@@ -226,6 +226,8 @@ export type PendingDeliveryStatus = 'server_queued' | 'server_delivering' | 'ext
 
 export type { PendingDeliveryBlockedReason };
 
+export type PendingNativeAnswerContent = import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').SessionUserActionResponseRpcParamsV1;
+
 export interface PendingMessage extends TranscriptAccountActorMetadata {
     /** Home-recorded author, including rows without a byline projection. */
     authorAccountId?: string | null;
@@ -271,6 +273,8 @@ export interface PendingMessage extends TranscriptAccountActorMetadata {
     pendingDeliveryRuntimeIssue?: SessionRuntimeIssueV1;
     /** Server-owned action intent for this durable Pending row. */
     pendingRequestedAction?: import('@happier-dev/protocol/sessions/pending/pendingRequestedActionV1').PendingRequestedActionV1;
+    /** The answer this row keeps for the Agent's waiting request; absent when this device can't open it. */
+    pendingNativeAnswer?: PendingNativeAnswerContent;
     /** Corrupt non-null action data is visible and never treated as ordinary enqueue. */
     pendingRequestedActionMalformed?: boolean;
     /** Protocol-owned role for eligibility decisions; null means an older/unknown row. */
@@ -285,7 +289,8 @@ export interface PendingMessage extends TranscriptAccountActorMetadata {
 
 export interface DiscardedPendingMessage extends PendingMessage {
     discardedAt: number;
-    discardedReason: 'switch_to_local' | 'manual' | 'dismissed_uncertain' | 'resent_as_new' | 'resume_failed' | PreDispatchInputRejectionCodeV1;
+    discardedReason: 'switch_to_local' | 'manual' | 'dismissed_uncertain' | 'resent_as_new' | 'resume_failed'
+        | import('@happier-dev/protocol/sessions/pending/pendingRequestedActionV1').PendingNativeAnswerRefusalV1 | PreDispatchInputRejectionCodeV1;
     pendingFailure?: import('@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1').PendingDeliveryFailureV1;
 }
 

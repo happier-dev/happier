@@ -6,6 +6,7 @@ import { readFiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions
 import { isPluginError, type PluginErrorContractData } from '@happier-dev/protocol/plugins/errors';
 import { createSocketRpcAbortError, createSocketRpcContinuation, type SocketRpcContinuationHandler } from '@happier-dev/sync-client';
 import { SocketRpcContinuationReturnV1Schema, SocketRpcRegistrationBatchReceiptV1Schema, supportsSocketRpcResponseContentV1 } from '@happier-dev/protocol/socketRpc';
+import type { PendingNativeAnswerV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { openWorkspaceSyncTargetOperationContinuation } from './workspaceSyncOperationContinuation';
 import { isExecutionRunStartRpcPurpose, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { isReviewScmPreparationEffectV1, isWorkspaceSyncRelationshipWriteActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -47,7 +48,7 @@ import { SESSION_SERVER_START_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol
 import { MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1, ManagedPluginWebhookOriginV1Schema } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
 import { isSocketRpcActionApiServerOriginAuthorizationContext, isSocketRpcAutomationReplyHandoffServerOriginAuthorizationContext, isSocketRpcSessionServerStartServerOriginAuthorizationContext, isSocketRpcMachineAccessLossServerOriginAuthorizationContext, isSocketRpcSessionAuthorizationNamespace, parseSocketRpcAuthorizationContext, resolveSocketRpcSessionAuthorization } from '@happier-dev/protocol/socketRpc';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RpcError, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { isRawSessionSpawnRpcMethodV1, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -342,6 +343,19 @@ export class RpcHandlerManager {
     adoptEncryptionContext(context: Pick<RpcHandlerConfig, 'encryptionMode' | 'encryptionKey' | 'encryptionVariant'>): void {
         this.rpcContent = this.createEncryptionContent(context);
         this.contentRefusal = null;
+    }
+
+    /** Throws while the Session's content isn't ready; `null` when this answer can never be opened. */
+    async decodePendingNativeAnswerParams({ localId, method, content }: PendingNativeAnswerV1): Promise<{ params: unknown } | null> {
+        const rpcContent = this.rpcContent;
+        if (!rpcContent || rpcContent === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED) {
+            throw new RpcError('Session RPC content is not ready', RPC_ERROR_CODES.UPDATE_REQUIRED);
+        }
+        if (rpcContent.mode === 'e2ee' ? content.t !== 'encrypted' : content.t !== 'plain') return null;
+        const decoded = await socketRpcCodec.decodeRequestParams(rpcContent,
+            content.t === 'encrypted' ? content.c : content.v, this.getPrefixedMethod(method)).catch(() => null);
+        if (!decoded || content.t === 'encrypted' && decoded.callId !== localId) return null;
+        return { params: decoded.params };
     }
 
     /** `contentRefusal` is the typed cause and sentence callers get while no content can open. */

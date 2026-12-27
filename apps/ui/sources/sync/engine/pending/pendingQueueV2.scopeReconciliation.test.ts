@@ -1858,7 +1858,7 @@ describe('pendingQueueV2 scoped refresh reconciliation', () => {
         })).resolves.toBeUndefined();
         expect(requests).toEqual([
             { path: `/v2/sessions/${sessionId}/pending/${encodeURIComponent(baseDiagnosticId)}/restore`, method: 'POST' },
-            { path: `/v2/sessions/${sessionId}/pending?includeDiscarded=1`, method: 'GET' },
+            { path: `/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`, method: 'GET' },
         ]);
         expect(storage.getState().sessionPending[sessionId]?.discarded).toEqual([]);
         expect(storage.getState().sessionPending[sessionId]?.messages).toMatchObject([{ localId, pendingDeliveryStatus: 'blocked' }]);
