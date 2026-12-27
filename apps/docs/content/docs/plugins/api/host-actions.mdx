@@ -9314,8 +9314,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
-- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
-- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; an API token needs `approve` scope and a grant with no limits.
+- Decision/effect authority: `present_user` — an API token with `approve` scope and a grant with no limits may answer permission requests for its own Account’s background Runs; host automation defaults to Ask, which the user can waive.
 - Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `rpc`, `api`.
 
 ### Input guidance
@@ -24119,7 +24119,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `roles` (multiselect): Roles
 - `kinds` (text_list): Kinds
 - `format` (select): Format
-- `includeMeta` (boolean): Include meta
+- `includeMeta` (boolean): Include meta — Accepted for compatibility. Has no effect on Action results.
 - `includeStructuredPayload` (boolean): Include structured payload
 - `includeRaw` (boolean): Include raw
 - `maxTextChars` (integer): Max text chars
@@ -24410,8 +24410,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sessionId` (select, required): Session id
 - `limit` (text): Limit
 - `format` (select): Format
-- `includeMeta` (boolean): Include meta
 - `includeStructuredPayload` (boolean): Include structured payload
+- `includeMeta` (boolean): Include meta — Accepted for compatibility. Has no effect on Action results.
 
 ## `session.hooks.manage`
 
@@ -24706,7 +24706,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `sessionId` (select): Session id — Optional when the active target session is already correct.
-- `modeId` (select, required): Mode id — Use default to clear the override and return to the provider default mode.
+- `modeId` (select, required): Mode id — Use an empty string to clear the override. Use "default" to select a mode with that id when the Agent offers it.
 
 ## `session.model.set`
 
@@ -26153,7 +26153,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `includeTools` (boolean): Include tools
 - `includeReasoning` (boolean): Include reasoning
 - `includeEvents` (boolean): Include events
-- `includeMeta` (boolean): Include meta
+- `includeMeta` (boolean): Include meta — Accepted for compatibility. Has no effect on Action results.
 - `includeStructuredPayload` (boolean): Include structured payload
 - `includeRaw` (boolean): Include raw
 - `maxRawPayloadChars` (json): Max raw payload chars
@@ -27993,7 +27993,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `resourceId` (text, required): Resource id
 - `teamMembershipId` (text, required): Team membership id
-- `keyId` (text, required): Key id
+- `keyId` (json, required): Key id
 - `label` (json, required): Label
 - `expiresAt` (json): Expires at
 
@@ -31853,7 +31853,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `workflow.anomaly.backtest`
 
-**Backtest metric anomaly** — Evaluate thirty days of complete Data View periods using the Workflow anomaly or prior-period percentage change policy.
+**Backtest metric anomaly** — Evaluate thirty days of complete Data View periods against a threshold, a prior-period percentage change, or the recent normal range.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -31867,14 +31867,14 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `machineId` (text): Machine id — Select the executing Machine when running from a standalone client.
 - `previewTo` (number, required): Preview end (UTC milliseconds)
 - `granularity` (text, required): Period granularity
-- `seasonality` (text, required): Seasonality
-- `kind` (text): Condition kind — Set to percent_change for prior-period percentage change. Omit for the recent normal range.
-- `direction` (text): Change direction — For percent_change, use increase, decrease, or absolute.
+- `seasonality` (text, required): Seasonality — Use none for threshold rules.
+- `kind` (text): Condition kind — Use threshold for a fixed value, percent_change for prior-period percentage change, or omit for the recent normal range.
+- `direction` (text): Direction — For threshold, use above or below. For percent_change, use increase, decrease, or absolute.
+- `threshold` (number): Fixed threshold — Required for threshold.
 - `percentThreshold` (number): Percentage threshold — Required for percent_change.
 - `robustScoreThreshold` (number): Robust score threshold — Required for the recent normal range.
-- `minAbsoluteChange` (number, required): Minimum absolute change
-- `minPercentChange` (number, required): Minimum percent change
-- `threshold` (json): Threshold
+- `minAbsoluteChange` (number): Minimum absolute change — Required for percentage change and the recent normal range.
+- `minPercentChange` (number): Minimum percent change — Required for percentage change and the recent normal range.
 
 ## `workflow.authoring.conversation.bind`
 
@@ -32479,7 +32479,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `workflow.run.start`
 
-**Start workflow run** — Start a Workflow from a built-in or plugin catalog, a saved or inline definition, or a YAML file in the selected Project checkout. Set source.kind to repo and source.workflow to the repo reference from workflow.definition.list. The first start and a changed digest require review of the exact file. A Session caller supplies the origin Session and its Machine/workspace through authenticated Action context. inputs contains only declared workflow input values; machineId and directory inside inputs do not select a run target. executionTarget selects the leaf execution kind, not the Machine/workspace. For an inline definition, choose who runs on defaults or a step execution: agentTarget with optional modelSelection, or roleId for a Role. Set effort with sessionConfigOptionOverrides, for example &#123;v:1,updatedAt:0,overrides:&#123;reasoning_effort:&#123;value:"low",updatedAt:0&#125;&#125;&#125;. engine only binds that choice to a declared input or the current item, for example &#123;kind:"input",name:"reviewer"&#125;; it never carries a literal Agent, model or effort. A step document is a composer document object, for example &#123;text:"Review the changes",references:[],attachments:[]&#125;, not a string. Validate the definition with workflow.validate before starting. Leave runId out for a new start; the result names the Run. Give the same runId again only to repeat a start whose response is uncertain. To let a Team read this Run, set source.visibleTeamId to that Team's id. On an encrypted Account, a Run whose Team can't be confirmed opens only for the person who started it. Run again uses source.replay.runId to reopen the accepted graph, runtime and participants; Another round adds source.replay.intent="another_round" and the owner reads authorized prior outcomes into its declared previousRoundContext input. Another round retains all accepted inputs and participants; unavailable context or targets requires repair before starting. It uses the ordinary start approval; contained Actions keep their own approval and authority. To re-run from a specific occurrence, set source.replay.intent="from_occurrence" and give the Run id, exact invocation path and physical attempt id. Use the same source.sourceArtifactId with the edited source.definition or supply the exact newer saved source.replay.targetRevision. Replay requires source Run read access and destination Workflow Use access. An unavailable source key returns waiting_for_keys, an invalid occurrence returns invalid_input, and a stale target revision or an unchanged inline graph returns currentness_conflict. The source Run remains available in history.
+**Start workflow run** — Start a Workflow from a built-in or plugin catalog, a saved or inline definition, or a YAML file in the selected Project checkout. Set source.kind to repo and source.workflow to the repo reference from workflow.definition.list. The first start and a changed digest require review of the exact file. A Session caller supplies the origin Session and its Machine/workspace through authenticated Action context. inputs contains only declared workflow input values; machineId and directory inside inputs do not select a run target. executionTarget selects the leaf execution kind, not the Machine/workspace. For an inline definition, choose who runs on defaults or a step execution: agentTarget with optional modelSelection, or roleId for a Role. Set effort with sessionConfigOptionOverrides, for example &#123;v:1,updatedAt:0,overrides:&#123;reasoning_effort:&#123;value:"low",updatedAt:0&#125;&#125;&#125;. engine only binds that choice to a declared input or the current item, for example &#123;kind:"input",name:"reviewer"&#125;; it never carries a literal Agent, model or effort. A step document is a composer document object, for example &#123;text:"Review the changes",references:[],attachments:[]&#125;, not a string. Validate the definition with workflow.validate before starting. On the CLI, supply a new UUID as runId. Agent, MCP and Voice tools can omit runId for a new start and read it from the result. Reuse a runId only to retry a start whose response is uncertain. To let a Team read this Run, set source.visibleTeamId to that Team's id. On an encrypted Account, a Run whose Team can't be confirmed opens only for the person who started it. Run again uses source.replay.runId to reopen the accepted graph, runtime and participants; Another round adds source.replay.intent="another_round" and the owner reads authorized prior outcomes into its declared previousRoundContext input. Another round retains all accepted inputs and participants; unavailable context or targets requires repair before starting. It uses the ordinary start approval; contained Actions keep their own approval and authority. To re-run from a specific occurrence, set source.replay.intent="from_occurrence" and give the Run id, exact invocation path and physical attempt id. Use the same source.sourceArtifactId with the edited source.definition or supply the exact newer saved source.replay.targetRevision. Replay requires source Run read access and destination Workflow Use access. An unavailable source key returns waiting_for_keys, an invalid occurrence returns invalid_input, and a stale target revision or an unchanged inline graph returns currentness_conflict. The source Run remains available in history.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.

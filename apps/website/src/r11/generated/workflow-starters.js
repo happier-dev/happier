@@ -26,7 +26,7 @@ export const WORKFLOW_STARTERS = [
    "note": "or add a trigger"
   },
   "agentSteps": 0,
-  "actions": 5,
+  "actions": 4,
   "waitsForYou": false
  },
  {
