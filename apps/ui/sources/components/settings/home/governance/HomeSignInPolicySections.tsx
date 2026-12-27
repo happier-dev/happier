@@ -142,7 +142,8 @@ function methodEffectivelyOn(method: AuthenticationMethod): boolean {
  */
 function methodOn(method: AuthenticationMethod, draft: SignInPolicyDraft): boolean {
     if (method.unavailable) return draft.enabledMethodIds?.includes(method.id) === true;
-    if (method.fixedBy) return methodEffectivelyOn(method);
+    if (method.fixedBy) return methodEffectivelyOn(method)
+        || method.actions.some((action) => action.id === 'connect' && action.enabled);
     return draft.enabledMethodIds ? draft.enabledMethodIds.includes(method.id) : methodEffectivelyOn(method);
 }
 
@@ -323,8 +324,9 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
     const methodRows = methodRowsFor(options, selected);
     const onIds = onMethodIds(methodRows, selected, offered);
     const committedOnIds = onMethodIds(methodRows, committed, offered);
-    // The last way in is the last method that works: one left on without its prerequisite does not count.
-    const workingOnIds = onIds.filter((id) => methodRows.find((method) => method.id === id)?.unavailable === undefined);
+    // A fixed Connect/Restore method must stay in the list, but is not a standalone sign-in method.
+    const workingOnIds = methodRows.filter((method) => onIds.includes(method.id)
+        && method.unavailable === undefined && (!method.fixedBy || methodEffectivelyOn(method)));
     const modes = accountModesView(selected, options);
     const valid = (selected.enabledMethodIds === null || selected.enabledMethodIds.length > 0)
         && modes.length > 0
