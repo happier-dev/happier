@@ -2,7 +2,7 @@ import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/list
 
 import { readActiveRetainedSessionListReferenceCorpus } from '@/components/sessions/shell/sessionListPaneRetention';
 import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
-import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
+import { listServerProfiles, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import {
     fetchSessionListQueryPageForHome,
     isSessionListQueryHomeOnline,
@@ -21,14 +21,11 @@ import {
 import type { VoiceSessionCorpusOptions } from './voiceSessionRows';
 
 /**
- * The one corpus a bare Session reference may be resolved against.
+ * What the focused Sessions pane shows, for a Home whose list cannot be read now.
  *
- * It is the focused data-active Sessions pane's exact qualified membership plus that pane's own
- * completeness, never raw row-cache presence: a row left behind by an ad-hoc read, a replaced
- * query or a removed Home must not make a bare id resolvable (Lane 07.1 §3, L07-I33).
- *
- * `null` means no single pane owns a corpus here, which resolves as `incomplete` rather than
- * absence — a Voice host with nothing loaded has not proven a Session does not exist.
+ * It is that pane's exact qualified membership, never raw row-cache presence (Lane 07.1 §3, L07-I33).
+ * A pane shows what its scope and filters let through, so even one read to its end is `incomplete`:
+ * it has not proven that no other Session is meant. `null` means no single pane is focused.
  */
 export function readAdmittedSessionReferenceCorpusOptions(
     state: Readonly<{
@@ -41,7 +38,7 @@ export function readAdmittedSessionReferenceCorpusOptions(
     if (!corpus) return null;
     return {
         knownServerIds: corpus.selectedServerIds,
-        coverage: corpus.coverage,
+        coverage: 'incomplete',
         addresses: corpus.addresses,
     };
 }
@@ -93,11 +90,9 @@ async function readWholeSessionList(serverId: string, signal: AbortSignal) {
 }
 
 /**
- * The corpus a bare or spoken Session reference is resolved against, acquiring one
- * when no pane has a complete one.
+ * The corpus a bare or spoken Session reference is resolved against.
  *
- * A mounted pane with complete coverage is used as-is. An unfinished one still says
- * which Homes are meant, but how far a person scrolled is not the authority for
+ * What an open list shows, or how far a person scrolled it, is not the authority for
  * "which Sessions may this reference mean": the canonical `session.list` operation
  * is. So this reads each reachable Home's list to its end through the existing row-only
  * acquisition seam — the same seam ad-hoc Voice/Action reads already use, which
@@ -119,18 +114,17 @@ export async function acquireAdmittedSessionReferenceCorpusOptions(
     const serverId = options?.serverId;
     const paneCorpus = !serverId ? retained : retained?.knownServerIds?.includes(serverId) ? {
         knownServerIds: [serverId],
-        coverage: retained.coverage,
+        coverage: 'incomplete',
         addresses: retained.addresses?.filter(address => address.serverId === serverId),
     } : null;
-    if (paneCorpus?.coverage === 'complete') return paneCorpus;
 
-    // The intended corpus is the pane's Homes or every Home a runtime mounts, fixed before reachability
+    // The intended corpus is every Home a runtime mounts, fixed before reachability
     // is consulted: an offline/pending mounted Home stays in it as uncovered, so a
     // match on the reachable Homes cannot be called unique. Reachability only
     // decides which members can be read now; it never decides membership.
-    const serverIds = serverId ? [serverId] : paneCorpus?.knownServerIds?.length ? paneCorpus.knownServerIds : [...new Set(
+    const serverIds = serverId ? [serverId] : [...new Set(
         listServerProfiles()
-            .map((profile) => String(profile.id ?? '').trim())
+            .map(resolveServerProfileScopeId)
             .filter((serverId) => serverId.length > 0),
     )].filter((serverId) => resolveOrdinarySessionListHomeOwner(serverId) !== null);
     const readableServerIds = serverIds.filter((serverId) => isSessionListQueryHomeOnline(serverId));
@@ -145,9 +139,9 @@ export async function acquireAdmittedSessionReferenceCorpusOptions(
     for (const list of lists) {
         for (const address of list.addresses) addresses.set(sessionAddressKey(address), address);
     }
+    const finishedServerIds = new Set(lists.filter((list) => list.complete).map((list) => list.serverId));
     for (const address of paneCorpus?.addresses ?? []) {
-        const key = sessionAddressKey(address);
-        if (!addresses.has(key)) addresses.set(key, address);
+        if (!finishedServerIds.has(address.serverId)) addresses.set(sessionAddressKey(address), address);
     }
     return {
         knownServerIds: serverIds,

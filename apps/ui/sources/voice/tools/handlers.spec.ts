@@ -2873,18 +2873,15 @@ describe('voice tool handlers', () => {
     expectVoicePendingInput('s2', 'Send the notes.');
   });
 
-  it('finds a Session by its name beside the hidden Session that keeps Voice’s own history, not beside one that can’t be read', async () => {
-    const openMatrixBeside = async (sessionId: string) => {
-      retainVoiceSessionReferenceCorpus({ addresses: ['s_matrix', sessionId].map(id => ({ serverId: homeA, sessionId: id })), complete: true });
-      return JSON.parse(await createVoiceToolHandlers({ resolveSessionId: () => null }).openSession({ sessionTitle: 'Session QA Voice Matrix' }));
-    };
-    expect(await openMatrixBeside('sys_voice')).toMatchObject({ ok: true, sessionId: 's_matrix' });
+  it('finds a Session by its name beside the hidden Session that keeps Voice’s own history, not while the rest of the list can’t be read', async () => {
+    const openMatrix = async () => JSON.parse(await createVoiceToolHandlers({ resolveSessionId: () => null })
+      .openSession({ sessionTitle: 'Session QA Voice Matrix' }));
+    state.sessionListIndexByServerId[homeA].push({ type: 'session', sessionId: 'sys_voice', serverId: homeA });
+    expect(await openMatrix()).toMatchObject({ ok: true, sessionId: 's_matrix' });
     routerNavigate.mockClear();
 
-    state.sessionListRowsByServerId[homeA].s_unreadable = createSessionListRenderableSessionFixture({
-      id: 's_unreadable', metadataLayoutVersion: 1, metadataUnavailable: true, metadata: null,
-    });
-    const unreadable = await openMatrixBeside('s_unreadable');
+    failSessionListPage('second');
+    const unreadable = await openMatrix();
     const { redactVoiceToolResultForProvider } = await import('@/voice/context/redactVoiceToolResult');
     expect(redactVoiceToolResultForProvider('openSession', unreadable, {
       shareSessionSummary: false, shareFilePaths: false, sharePermissionRequests: false,
@@ -2902,7 +2899,7 @@ describe('voice tool handlers', () => {
     state.sessionListRowsByServerId[homeA][ledger.id] = createSessionListRenderableSessionFixture({
       id: ledger.id, metadata: { summaryText: 'Red Ledger', path: '/work/ledger' },
     });
-    retainVoiceSessionReferenceCorpus({ addresses: ['s_matrix', ledger.id].map(sessionId => ({ serverId: homeA, sessionId })), complete: true });
+    state.sessionListIndexByServerId[homeA].push({ type: 'session', sessionId: ledger.id, serverId: homeA });
     const tools = createVoiceToolHandlers({ resolveSessionId: () => null });
 
     const missing = JSON.parse(await tools.openSession({ ...home(), sessionId: 's_matrix', sessionTitle: 'Missing ledger' }));
@@ -2973,38 +2970,17 @@ describe('voice tool handlers', () => {
     expect(routerNavigate).toHaveBeenCalledWith(`/session/s_matrix?serverId=${homeA}`, expect.any(Object));
   });
 
-  it('fails duplicate natural Session ids and titles as ambiguous through the mounted Sessions corpus', async () => {
-    state.sessionListRowsByServerId[homeB].s_matrix = {
-      ...state.sessionListRowsByServerId[homeA].s_matrix,
-      metadata: { summaryText: 'Session QA Voice Matrix', path: '/tmp/other' },
-    };
-    state.ordinarySessionListMembershipByServerId[homeB] = ['s_matrix'];
-    retainVoiceSessionReferenceCorpus({
-      addresses: [
-        { serverId: homeA, sessionId: 's_matrix' },
-        { serverId: homeB, sessionId: 's_matrix' },
-      ],
-      complete: true,
-    });
-
-    const tools = createVoiceToolHandlers({ resolveSessionId: () => null });
-    const titleResult = JSON.parse(await tools.openSession({ sessionTitle: 'Session QA Voice Matrix' }));
-    const idResult = JSON.parse(await tools.openSession({ sessionId: 's_matrix' }));
-
-    expect(titleResult).toMatchObject({ ok: false, errorCode: 'session_id_ambiguous' });
-    expect(idResult).toMatchObject({ ok: false, errorCode: 'session_id_ambiguous' });
-    expect(routerNavigate).not.toHaveBeenCalled();
-  });
-
   it('tells two Sessions of one name apart for the person, with only what they share with Voice', async () => {
     state.sessionListRowsByServerId[homeA].s_older = {
       ...state.sessionListRowsByServerId[homeA].s_matrix,
       id: 's_older', updatedAt: 1, metadata: { summaryText: 'Session QA Voice Matrix', path: '/work/backend' },
     };
+    for (const [id, path] of [['s_matrix', '/work/website'], ['s_older', '/work/backend']] as const) {
+      const matrix = state.sessions.s_matrix;
+      state.sessions[id] = { ...matrix, id, updatedAt: state.sessionListRowsByServerId[homeA][id].updatedAt, metadata: { ...matrix.metadata, path } };
+    }
     state.sessionListRowsByServerId[homeA].s_matrix.metadata = { summaryText: 'Session QA Voice Matrix', path: '/work/website' };
-    retainVoiceSessionReferenceCorpus({
-      addresses: ['s_matrix', 's_older'].map(sessionId => ({ serverId: homeA, sessionId })), complete: true,
-    });
+    state.sessionListIndexByServerId[homeA].push({ type: 'session', sessionId: 's_older', serverId: homeA });
 
     const refused = JSON.parse(await createVoiceToolHandlers({ resolveSessionId: () => null })
       .openSession({ sessionTitle: 'Session QA Voice Matrix' }));
@@ -3088,9 +3064,7 @@ describe('voice tool handlers', () => {
     state.sessionListRowsByServerId[homeA][target.id] = createSessionListRenderableSessionFixture({
       id: target.id, metadata: { summaryText: 'Named checks', path: '/work/checks' },
     });
-    retainVoiceSessionReferenceCorpus({ addresses: [
-      { serverId: homeA, sessionId: target.id }, { serverId: homeB, sessionId: 's_other' },
-    ], complete: true });
+    state.sessionListIndexByServerId[homeA].push({ type: 'session', sessionId: target.id, serverId: homeA });
     const tools = createVoiceToolHandlers({ resolveSessionId: () => null });
     const result = JSON.parse(await tools.action_execute({
       actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
@@ -3111,12 +3085,10 @@ describe('voice tool handlers', () => {
       .toMatchObject({ ok: false, errorCode: 'session_not_found' });
 
     resetSessionListPaneRetentionForTests();
-    const corpusHome = getServerProfileById(homeA);
-    if (!corpusHome) throw new Error('Session corpus Home profile is missing');
     const absentCorpusTools = createVoiceToolHandlers({ resolveSessionId: () => null });
     expect(JSON.parse(await absentCorpusTools.openSession({ sessionTitle: 'Session QA Voice Matrix' })))
-      .toMatchObject({ ok: true, status: 'opened', address: { serverId: corpusHome.id, sessionId: 's_matrix' } });
-    expect(routerNavigate).toHaveBeenCalledWith(`/session/s_matrix?serverId=${corpusHome.id}`, expect.any(Object));
+      .toMatchObject({ ok: true, status: 'opened', address: { serverId: homeA, sessionId: 's_matrix' } });
+    expect(routerNavigate).toHaveBeenCalledWith(`/session/s_matrix?serverId=${homeA}`, expect.any(Object));
     routerNavigate.mockClear();
 
     retainVoiceSessionReferenceCorpus({

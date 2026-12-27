@@ -67,17 +67,17 @@ async function resolveReference(reference: Readonly<{ sessionId?: string; sessio
     return resolveVoiceActionSessionReferenceFromAdmittedCorpus({ ...reference, signal });
 }
 
-/** The Sessions page is open and has read only its first rows. */
-function retainUnfinishedPane(serverId: string, sessionIds: readonly string[]) {
+/** The Sessions page is open: with only its first rows read, or with everything its own filters let through. */
+function retainPane(serverId: string, sessionIds: readonly string[], finished = false) {
     retainSessionListPaneState({
-        storageKind: 'all', pathname: '/', sourceScopeKey: 'unfinished-pane',
+        storageKind: 'all', pathname: '/', sourceScopeKey: 'open-pane',
         paneState: {
             summary: { sessionsReady: true, sessionCount: sessionIds.length }, visibleSessionListIndex: [],
             hasHiddenInactiveSessions: false, folderFeatureEnabledServerIds: [], showLoading: false, showEmptyState: false,
-            query: { active: true, byServerId: {}, source: null, coverageComplete: false, hasContinuation: true,
+            query: { active: true, byServerId: {}, source: null, coverageComplete: finished, hasContinuation: !finished,
                 statesByServerId: { [serverId]: {
                     requestedQueryKey: 'q', appliedQueryKey: 'q', addresses: sessionIds.map(sessionId => ({ serverId, sessionId })),
-                    nextCursor: '1', hasNext: true, attentionNextCursor: null, attentionHasNext: false, phase: 'ready', freshnessAt: 1,
+                    nextCursor: finished ? null : '1', hasNext: !finished, attentionNextCursor: null, attentionHasNext: false, phase: 'ready', freshnessAt: 1,
                     homeObservation: { phase: 'ready', lastSuccessAt: 1 }, failureReason: null, failureCode: null, appliedSourceKind: 'query',
                 } },
                 loadNext: async () => {}, refresh: async () => {}, retry: async () => {} },
@@ -151,7 +151,10 @@ describe('acquireAdmittedSessionReferenceCorpusOptions', () => {
         expect(storage.getState().sessionListRowsByServerId[b]?.['s-beta']).toBeDefined();
         expect(storage.getState().ordinarySessionListMembershipByServerId).toEqual(ordinaryMembershipBefore);
     });
-    it.each([false, true])('searches Team-only Sessions on a query-enabled Home (same-title personal Session: %s)', async (collision) => {
+    it.each([
+        [false, 'no list open'], [true, 'no list open'],
+        [false, 'My Work open and read to its end'], [true, 'My Work open and read to its end'],
+    ] as const)('searches Team-only Sessions on a query-enabled Home (same-title personal Session: %s, %s)', async (collision, list) => {
         const { a } = await arrangeHomes(false);
         const title = 'Release notes';
         const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, filteredListing: { enabled: true } } } });
@@ -175,6 +178,7 @@ describe('acquireAdmittedSessionReferenceCorpusOptions', () => {
             }) };
         } });
 
+        if (list !== 'no list open') retainPane(a, personal.map(session => session.id), true);
         const baseline = home.requests.length;
         const result = await resolveReference({ sessionTitle: title });
         const requestPaths = home.requests.slice(baseline).map(request => request.path.split('?')[0]);
@@ -208,16 +212,32 @@ describe('acquireAdmittedSessionReferenceCorpusOptions', () => {
     it('reads the rest of an open Sessions page that is not finished', async () => {
         const { a } = await arrangeHomes(false);
         answerPages(a, [[{ id: 's-1', title: 'Shared delivery' }], [{ id: 's-2', title: 'Release notes' }]]);
-        retainUnfinishedPane(a, ['s-1']);
+        retainPane(a, ['s-1']);
         await expect(resolveReference({ sessionTitle: 'Release notes' })).resolves.toEqual({ kind: 'unique', address: { serverId: a, sessionId: 's-2' } });
     });
     it('keeps what an open Sessions page shows of a Home that cannot be read now', async () => {
         const { a } = await arrangeHomes(false);
         home.answer(a, '/v2/sessions', { status: 503, body: {} });
-        retainUnfinishedPane(a, ['s-1']);
+        retainPane(a, ['s-1']);
         await expect(acquireAdmittedSessionReferenceCorpusOptions(storage.getState())).resolves.toEqual({
             knownServerIds: [a], coverage: 'incomplete', addresses: [{ serverId: a, sessionId: 's-1' }],
         });
+    });
+    it.each([
+        ['name', { sessionTitle: 'Release notes' }],
+        ['id', { sessionId: 'release' }],
+    ])('looks for a %s on every mounted Home while the open Sessions page shows only one of them', async (_case, reference) => {
+        const { a, b } = await arrangeHomes();
+        for (const serverId of [a, b]) answerPages(serverId, [[{ id: 'release', title: 'Release notes' }]]);
+        retainPane(a, ['release', 'gone-since'], true);
+        await expect(resolveReference(reference)).resolves.toEqual({ kind: 'ambiguous',
+            candidates: [a, b].map(serverId => expect.objectContaining({ serverId, sessionId: 'release' })) });
+    });
+    it('no longer counts a Session the open page still shows once the list was read without it', async () => {
+        const { a } = await arrangeHomes(false);
+        answerPages(a, [[{ id: 's-1', title: 'Release notes' }]]);
+        retainPane(a, ['s-1', 'gone-since']);
+        await expect(resolveReference({ sessionTitle: 'Release notes' })).resolves.toEqual({ kind: 'unique', address: { serverId: a, sessionId: 's-1' } });
     });
     it('ends the reading when the person stops', async () => {
         const { a } = await arrangeHomes(false);

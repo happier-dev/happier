@@ -123,7 +123,7 @@ describe('session list pane retention identity', () => {
             expect(shelf.getCurrent()).toBeNull();
         } finally { await shelf.unmount(); }
     });
-    it('keeps ordinary rows visible without promoting released GET exhaustion to strict corpus completeness', () => {
+    it('projects the ordinary rows of a pane that has no query', () => {
         const identity = { storageKind: 'all' as const, pathname: '/', sourceScopeKey: 'account-a' };
         retainSessionListPaneState({
             ...identity,
@@ -138,7 +138,6 @@ describe('session list pane retention identity', () => {
         })).toEqual({
             addresses: [{ serverId: 'home-a', sessionId: 'ordinary-row' }],
             selectedServerIds: ['home-a'],
-            coverage: 'incomplete',
         });
     });
 
