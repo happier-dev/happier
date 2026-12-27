@@ -314,10 +314,6 @@ export class TmuxUtilities {
         env: mergedEnv,
       });
 
-      if (stdin !== undefined) {
-        child.stdin?.end(stdin);
-      }
-
       let stdout = '';
       let stderr = '';
       let timedOut = false;
@@ -376,12 +372,17 @@ export class TmuxUtilities {
         settle(code);
       });
 
-      child.on('error', (error) => {
+      const fail = (error: Error): void => {
         if (settled) return;
         if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
         settled = true;
         reject(error);
-      });
+      };
+      child.on('error', fail);
+      if (stdin !== undefined) {
+        child.stdin?.on('error', fail);
+        child.stdin?.end(stdin);
+      }
     });
   }
 
