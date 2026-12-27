@@ -128,6 +128,7 @@ export const SessionWaitIdleResultSchema = lazyZodSchema(() => z.union([
       'unsupported',
       'encryption_material_unavailable',
       'timeout',
+      'cancelled',
     ]),
     candidates: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
   }),

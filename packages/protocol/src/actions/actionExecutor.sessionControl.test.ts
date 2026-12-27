@@ -2942,6 +2942,21 @@ describe('createActionExecutor (session control)', () => {
     });
   });
 
+  it('reports cancellation when a dispatched wait is aborted', async () => {
+    const controller = new AbortController();
+    const executor = createExecutor({
+      sessionWaitIdle: async ({ signal }) => {
+        controller.abort();
+        expect(signal?.aborted).toBe(true);
+        return { ok: false, code: 'cancelled' };
+      },
+    });
+
+    await expect(executor.execute('session.wait.idle', { sessionId: 's1' }, {
+      surface: 'cli', signal: controller.signal,
+    })).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+  });
+
   it('executes session.wait.idle via deps.sessionWaitIdle', async () => {
     const sessionWaitIdle = vi.fn(async () => ({
       ok: true as const,
