@@ -11,6 +11,7 @@ import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfigRaw } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1 } from '@/app/account/profile/accountDisplayProfile';
+import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
 import { COMPUTE_ROUTED_SETTING_KEYS, HomeSettingsMutationAbortError, setHomeSettingsInTx } from '@/app/home/settings/homeSettings';
@@ -20,7 +21,7 @@ import { ManagedMachineError, readManagedAdmissionState } from '@/app/machines/m
 import { openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
 import { createHostedMachineAccountContext, createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineNetworkPolicy,
     readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
-import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 
 import { endHomeProviderKeyRefusalInTx, readHomeProviderRefusalInTx } from './homeComputeProviders';
 import { readHomeComputeAccess, readHomeComputeProviderKeys, readHomeComputeProviders, resolveHomeComputerPlans } from './homeComputeSettings';
@@ -221,7 +222,10 @@ export async function replaceHomeComputeProviderKey(input: KeyWrite<Readonly<{ p
             return 'home_compute_provider_has_machines';
         }
         return { keys: { ...readHomeComputeProviderKeys(input.env), [entry.id]: checked.secret } };
-    }, settleInTx: tx => endHomeProviderKeyRefusalInTx(tx, { provider: entry.id, at: input.now }) });
+    }, settleInTx: async tx => {
+        await endHomeProviderKeyRefusalInTx(tx, { provider: entry.id, at: input.now });
+        afterTx(tx, () => emitHostedPresetWake({ kind: 'lifecycle' }));
+    } });
 }
 
 export async function removeHomeComputeProvider(input: Write<Readonly<{ expectedRevision: number; providerId: string }>>) {

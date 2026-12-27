@@ -7,6 +7,7 @@ import { registerHomeSettingsRoutes } from '@/app/api/routes/home/homeSettingsRo
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
+import { subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { createE2bWeb, homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 import { db } from '@/storage/db';
@@ -349,3 +350,35 @@ it('keeps a computer in the list whose provider has not deleted it yet', async (
     await isAt('settled');
     expect(await listed()).toEqual([]);
 }, 90_000);
+
+it('wakes pending deletion when the operator replaces a refused key', async () => {
+    const home = await openHome();
+    expect(await home.connect()).toMatchObject({ status: 200 });
+    const { managedId, isAt, worker } = await openComputer(home);
+    const control = async (action: string, input: object) => home.owner.post('/v1/machines/managed/controller/admit-control', {
+        action: `machines.managed.${action}`, requestId: randomUUID(),
+        input: { homeId, managedId, when: 'now', expectedRevision: (await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } })).intentRevision, ...input },
+    });
+    expect(await control('power.set', { intent: 'stop' })).toMatchObject({ status: 200 });
+    await isAt('hibernated');
+
+    home.web.state.acceptedKey = 'e2b_new_key';
+    expect(await control('delete', { intent: 'delete', reviewedDependencies: true })).toMatchObject({ status: 200 });
+    await worker.settled();
+    expect(home.web.sandboxes.size).toBe(1);
+    const listed = await home.owner.post('/v1/home/compute/machines/list', {});
+    expect(HomeComputeMachinesListResultV1Schema.parse(listed.body).items).toMatchObject([{ managedId, status: 'deleting' }]);
+
+    const wake = vi.fn();
+    onTestFinished(subscribeHostedPresetWake(wake));
+    const { revision, providers } = await home.read();
+    const replace = (expectedRevision: number) => home.owner.post('/v1/home/compute/providers/key/replace', {
+        expectedRevision, providerId: providers[0]!.entry.id, key: 'e2b_new_key',
+    });
+    expect(await replace(revision - 1)).toMatchObject({ status: 409, body: { error: 'home_settings_revision_conflict' } });
+    expect(wake).not.toHaveBeenCalled();
+    expect(await replace(revision)).toMatchObject({ status: 200 });
+    expect(wake).toHaveBeenCalledWith({ kind: 'lifecycle' });
+    await isAt('settled');
+    expect(home.web.sandboxes.size).toBe(0);
+}, 60_000);
