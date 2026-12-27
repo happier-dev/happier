@@ -100,7 +100,8 @@ vi.mock('@/components/projects/deployments/useDeploymentReads', () => ({
     useReceiptRead: () => ({ snapshot: { status: 'loading', value: null } }),
 }));
 vi.mock('@/updates/useInstalledUpdates', () => ({
-    useInstalledUpdates: () => ({
+    useStoreInstalledUpdates: () => ({
+        globalCount: null,
         view: {
             sections: [],
             freshness: { checked: 3, checkedAt: uiMockState.storeUpdatesCheckedAt },

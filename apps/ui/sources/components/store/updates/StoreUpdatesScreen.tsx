@@ -1,5 +1,6 @@
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { useInstalledUpdates } from '@/updates/useInstalledUpdates';
+import { useStoreInstalledUpdates } from '@/updates/useInstalledUpdates';
+import { useStoreProjectScope } from '@/components/settings/plugins/model/useStoreProjectScope';
 import { ManagedInventoryCoverage } from '@/components/store/inventory/ManagedInventoryCoverage';
 import { InventoryPaging } from '@/components/store/inventory/ManagedInventoryDirectory';
 import * as React from 'react';
@@ -64,17 +65,18 @@ export function StoreUpdatesScreen(): React.ReactNode {
   const presented = focused && layoutPresented;
   // The execution Machine can carry an Account-wide check. Only an explicit Machine scopes the inventory.
   const selectedMachine = useStoreMachineScope(false);
+  const projectKey = useStoreProjectScope().project?.projectKey ?? null;
   const externalActionTarget = useStoreActionTarget(undefined, false, scope ?? undefined);
   const query = React.useMemo<StoreInstalledInput>(
-    () => ({ scope, machine: selectedMachine ? { serverIdentityId: selectedMachine.serverId, machineId: selectedMachine.machineId } : null, projectKey: null }),
-    [scope, selectedMachine],
+    () => ({ scope, machine: selectedMachine ? { serverIdentityId: selectedMachine.serverId, machineId: selectedMachine.machineId } : null, projectKey }),
+    [scope, selectedMachine, projectKey],
   );
-  const { view, check, checkNow, execution, app, mcpServer, skill, agent, browserExtension, plugin, theme } =
-    useInstalledUpdates(query, presented, externalActionTarget);
+  const { view, globalCount, check, checkNow, execution, app, mcpServer, skill, agent, browserExtension, plugin, theme } =
+    useStoreInstalledUpdates(query, presented, externalActionTarget);
   const copies = useStoreCopyUpdates(execution, JSON.stringify([scope, externalActionTarget]), presented && scope !== null);
   const checking = check.checking || copies.checking;
-  const count = usePublishStoreUpdatesCount(presented, check.checking ? null : view.count,
-    copies.loaded && !copies.checking && copies.answered === copies.tracked ? copies.entries.length : null);
+  const copyCount = copies.loaded && !copies.checking && copies.answered === copies.tracked ? copies.entries.length : null;
+  usePublishStoreUpdatesCount(presented, check.checking ? null : globalCount, copyCount);
   const unchecked = view.unchecked + copies.unchecked;
   const failed = check.failed || unchecked > 0;
   const nothingWaiting = view.sections.length === 0 && copies.entries.length === 0;
@@ -192,7 +194,7 @@ export function StoreUpdatesScreen(): React.ReactNode {
                 <UpdatesEmpty
                   tracked={view.tracked + copies.tracked}
                   awaiting={view.awaiting}
-                  current={count === 0}
+                  current={!check.checking && view.count === 0 && copyCount === 0}
                 />
               </View>
             ) : (

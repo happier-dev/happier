@@ -607,7 +607,7 @@ The Store's optional Project scope is an explicit qualified Project reference in
 its route, encoded and parsed by `pluginsSurfaceRoutes`. The Project menu's
 Browse Store entrance uses `workspace.tabs.open`; the header's shared Project
 picker changes or clears the route selection. Current Account Project rows
-validate it before Discover receives `project` or Installed receives `projectKey`.
+validate it before Discover receives `project` or Installed and Updates receive `projectKey`.
 Unknown, removed or inaccessible Projects fall back to the no-Project view.
 The development Store also accepts a qualified `{ serverId, machineId }` route
 hint through `pluginsSurfaceRoutes` and `useStoreMachineScope`. Store navigation
@@ -828,6 +828,8 @@ badge; source failures remain typed, per-item unchecked results. When the
 Machine refuses a check, the host keeps completed Account theme observations
 in the Action failure’s `details.partialUpdateCheck` and reports the Machine’s
 original error code.
+A selected Project filters the Updates list through the same inventory adapters
+as Store Installed. The badge counts across Projects.
 The Store's passive column/phone count projects the same held Updates review
 entries only after a complete check and complete inventory coverage. Before a
 check or after an unchecked/failed result, the count is unknown. Its transient

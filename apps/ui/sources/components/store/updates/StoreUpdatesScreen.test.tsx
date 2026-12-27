@@ -15,7 +15,7 @@ import { ThemeProfileArtifactHeaderSchema } from '@happier-dev/protocol/account/
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createArtifactListHttpResponse, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
-import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { pushRuntimeFetchOverlay, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { readActionFailureDetails } from '@/dev/testkit/fixtures/actionFailureDetails';
 import { t } from '@/text';
 
@@ -281,6 +281,140 @@ it("opens a plugin's update on the Machine it was found on, not the one the surf
     expect(screen.getTextContent()).toContain(`Desk computer · 3.0.0 · ${t('capabilities.store.updates.ready')}`);
     await screen.pressByTestIdAsync('update.review');
     expect(readStoreMachineRoute(go.mock.calls[0]![0].params)).toEqual({ serverId: 'srv_updates', machineId: 'studio' });
+});
+
+it('uses the selected Project for update rows while counting all Projects and the Account in the badge', async () => {
+    const machineId = 'project-app-machine';
+    const home = await account.restore({ currentAccount: true, serverIdentityId: 'srv_project_updates',
+        machines: [createMachineFixture({ id: machineId, activeAt: Date.now(), metadata: {
+            ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: [] },
+        } })] });
+    const scope = storage.getState().settingsScope!;
+    const { sync } = await import('@/sync/sync');
+    const { SelectionListFilterChip } = await import('@/components/ui/selectionList');
+    const { router } = await import('expo-router');
+    const { storeProjectRouteParams } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+    const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+    const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+    const { ACP_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
+    const { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/mcp/servers/serverRowsV1');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } =
+        await import('@/sync/domains/plugins/availability/projection');
+    const { useStoreUpdatesCount } = await import('./storeUpdatesSummary');
+    function Badge() {
+        const count = useStoreUpdatesCount(scope);
+        return <React.Fragment>{count === null ? null : <BadgeValue count={count} />}</React.Fragment>;
+    }
+    function BadgeValue(_props: { count: number }) { return null; }
+
+    const context = await captureLazyActionAccountContext(scope.serverId);
+    const projects = ['alpha', 'beta'].map(projectKey => ({ serverId: scope.serverId, projectKey }));
+    const environments = projects.map(({ projectKey }) => createDeploymentEnvironmentHeaderV1({
+        id: projectKey, contentArtifactId: projectKey + '-label', projectSourceId: projectKey + '-source',
+        serverId: scope.serverId, controllerMachineId: machineId, buildMachineId: machineId,
+        owner: { kind: 'account', accountId: scope.accountId },
+    }));
+    account.home.answer(home.serverId, 'POST ' + PROJECT_ACCOUNT_ROWS_ROUTE_V1 + '/list', { body: createPlainProjectAccountRowListFixture({
+        workspaceRefs: projects.map(({ projectKey, serverId }) => ({
+            id: 'workspace-' + projectKey, serverId, projectKey, machineId, label: projectKey, rootPath: '/' + projectKey, createdAtMs: 1,
+            source: { sourceId: projectKey + '-source', revision: 1 },
+        })),
+    }) });
+    account.home.answer(home.serverId, '/v1/deployments/environments', { select: (_input, request) => {
+        const source = new URL(request.url).searchParams.get('projectSourceId');
+        return { body: { ok: true, items: environments.filter(environment => !source || environment.projectSourceId === source),
+            runtimeTargetLinks: [], nextCursor: null, coverage: 'complete' } };
+    } });
+    account.home.answer(home.serverId, '/v1/actions/browser.extensions.list', { select: body => {
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+        return { body: { v: 1, actionId: 'browser.extensions.list', requestId: envelope.requestId,
+            execution: { ok: true, result: { status: 'ready', entries: [] } } } };
+    } });
+    account.home.answer(home.serverId, `GET ${ACP_CATALOG_ROWS_ROUTE_V1}`, {
+        body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } } },
+    });
+    account.home.answer(home.serverId, `GET ${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`, {
+        body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } } },
+    });
+    const upstream = { state: 'update_available', latest: { kind: 'version', version: '2.0.0' } };
+    account.home.answer(home.serverId, '/v1/actions/registries.updates.check', { select: body => {
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+        const { REGISTRY_ACTION_INPUT_SCHEMAS_V1 } = registryActions;
+        const input = REGISTRY_ACTION_INPUT_SCHEMAS_V1['registries.updates.check'].parse(envelope.input);
+        return { body: { v: 1, actionId: 'registries.updates.check', requestId: envelope.requestId,
+            execution: { ok: true, result: { checkedAt: 10, results: input.kind === 'app'
+                ? input.environments.map(({ environmentId }) => ({ kind: 'app', key: environmentId, upstream })) : [] } } } };
+    } });
+    const registryActions = await import('@happier-dev/protocol/registries');
+    const catalog = createPromptLibraryCatalogBoundary();
+    for (const path of ['/v1/account/entity-rows/prompt-library', '/v1/account/entity-rows/prompt-library/registry-sources']) {
+        account.home.answer(home.serverId, 'GET ' + path, { select: async () => ({ body: await (await catalog.handle(path))!.json() }) });
+    }
+    const disposeFetch = pushRuntimeFetchOverlay(next => async (input, init) => {
+        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+        if (url.origin === 'https://open-vsx.org') return Response.json({ namespace: 'sample',
+            name: 'project-palette', version: '2.0.0', displayName: 'Palette',
+            files: { manifest: 'https://open-vsx.org/manifest.json', download: 'https://open-vsx.org/package.vsix',
+                sha256: 'https://open-vsx.org/package.sha256' } });
+        return next(input, init);
+    });
+    const theme = createPlainArtifactHttpFixture({
+        id: 'project-update-account-theme', isDecrypted: true, title: 'Account Theme', sourceServerId: scope.serverId,
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        rawHeader: ThemeProfileArtifactHeaderSchema.parse({ v: 1, kind: 'theme_profile.v1', title: 'Account Theme',
+            mode: 'dark', themeSource: { kind: 'store', contributionId: 'dark', provenance: { sourceId: 'builtin:open-vsx',
+                itemId: 'sample/project-palette', sourceUrl: 'https://open-vsx.org/api', format: 'open-vsx',
+                importedAt: 1, ref: { kind: 'version', version: '1.0.0' } } },
+            compatibility: { status: 'supported', unsupportedPaths: [] }, palette: { overrides: {}, radius: 'soft' } }),
+    }, scope.accountId);
+    account.home.artifacts(home.serverId).replaceStoredRow(theme);
+    account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => ({ body:
+        await createArtifactListHttpResponse(new URL(request.url), [theme]).json(),
+    }) });
+    const pick = (index: number | null) => act(async () => router.setParams(storeProjectRouteParams(index === null ? null : projects[index]!)));
+    try {
+        expect(await sync.refreshProjectAccountRows(undefined, { fresh: true })).toEqual({ status: 'ready' });
+        replacePluginAccountAvailabilityProjection({ scope: context.accountLifetime.scope, snapshot: { availabilityCursor: 1,
+            intentReads: [], materializations: [], snapshots: [], inventoryComplete: true } });
+        for (const environment of environments) {
+            await context.createArtifactDocument({ artifactId: environment.contentArtifactId,
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: environment.id },
+                body: JSON.stringify(createDeploymentEnvironmentDetailV1({ environment }).content) });
+        }
+        const screen = await renderScreen(<ModalProvider><PluginSurfaceFocusEligibilityProvider active>
+            <StoreMachineScopeContext.Provider value={null}><StoreUpdatesScreen /><Badge /></StoreMachineScopeContext.Provider>
+        </PluginSurfaceFocusEligibilityProvider></ModalProvider>);
+        const updateNames = () => screen.tree.findAllByType(StoreUpdateRow).map(node => {
+            const row = node.props.entry.row;
+            return row.kind === 'app' ? row.native.environment.id : row.kind;
+        }).sort();
+        await vi.waitFor(() => {
+            const families = screen.findAll(node => Array.isArray(node.props.families))[0]?.props.families;
+            expect(families?.find((family: { kind: string }) => family.kind === 'app')?.result.rows).toHaveLength(2);
+            expect(families?.find((family: { kind: string }) => family.kind === 'theme')?.result.rows).toHaveLength(1);
+            expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false);
+        });
+        await screen.pressByTestIdAsync('store.updates.checkNow');
+        await vi.waitFor(() => expect(updateNames()).toEqual(['alpha', 'beta', 'theme']));
+        const expectBadge = () => expect(screen.tree.findAllByType(BadgeValue)[0]?.props.count).toBe(3);
+        await vi.waitFor(expectBadge);
+        await pick(0);
+        expect(screen.tree.findByType(SelectionListFilterChip).props.filter.valueLabel).toBe('alpha');
+        await vi.waitFor(() => expect(updateNames()).toEqual(['alpha']));
+        await screen.pressByTestIdAsync('store.updates.checkNow');
+        await vi.waitFor(expectBadge);
+        await pick(1);
+        await vi.waitFor(() => expect(updateNames()).toEqual(['beta']));
+        expectBadge();
+        await pick(null);
+        await vi.waitFor(() => expect(updateNames()).toEqual(['alpha', 'beta', 'theme']));
+        await screen.unmount();
+    } finally {
+        await pick(null);
+        disposeFetch();
+        clearPluginAccountAvailabilityProjection(context.accountLifetime.scope);
+    }
 });
 
 it('keeps Check now available and pages through Apps with no update rows', async () => {
