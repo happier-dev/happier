@@ -8574,7 +8574,7 @@ export const zhHans: TranslationStructure = {
     sessionRunnerUnavailable: '此会话目前尚未就绪，因此未做任何更改。请稍后重试。',
     unreadableReply: 'Happier 无法读取收到的回复。请重试。',
     workspaceUnavailableOnMachine: '那台机器上没有可用的项目文件夹。请确认文件夹仍然存在，然后再试。',
-    serverError: "发生Home错误",
+    serverError: "Home 暂时无法完成此操作。请稍后重试。",
     unknownError: "发生未知错误",
     connectionTimeout: "连接超时",
     authenticationFailed: "认证失败",

@@ -9211,7 +9211,7 @@ const enErrors = {
   sessionRunnerUnavailable: 'This Session isn’t ready right now, so nothing was changed. Try again in a moment.',
   unreadableReply: 'Happier couldn’t read the reply it got back. Try again.',
   workspaceUnavailableOnMachine: 'The project’s folder isn’t available on that Machine. Check that the folder is still there, then try again.',
-  serverError: 'Home error occurred',
+  serverError: "The Home couldn’t do this just now. Try again in a moment.",
   unknownError: 'An unknown error occurred',
   connectionTimeout: 'Connection timed out',
   authenticationFailed: 'Authentication failed',

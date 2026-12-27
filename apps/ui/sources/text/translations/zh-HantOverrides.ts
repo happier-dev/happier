@@ -7666,7 +7666,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         sessionNotSelected: '請先選擇一個工作階段。',
         sessionRunnerUnavailable: '此對話目前尚未就緒，因此未做任何變更。請稍後再試。',
         workspaceUnavailableOnMachine: '那台機器上沒有可用的專案資料夾。請確認資料夾仍然存在，然後再試。',
-        serverError: '發生Home錯誤',
+        serverError: "Home 暫時無法完成此操作。請稍後重試。",
         unknownError: '發生未知錯誤',
         connectionTimeout: '連線逾時',
         authenticationFailed: '驗證失敗',

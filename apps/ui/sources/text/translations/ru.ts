@@ -8594,7 +8594,7 @@ export const ru: TranslationStructure = {
     sessionRunnerUnavailable: 'Этот сеанс сейчас не готов, поэтому ничего не изменено. Повторите попытку чуть позже.',
     unreadableReply: 'Happier не смог прочитать полученный ответ. Повторите попытку.',
     workspaceUnavailableOnMachine: 'Папка проекта недоступна на этой машине. Проверьте, что папка всё ещё на месте, и повторите попытку.',
-    serverError: "Произошла ошибка Home",
+    serverError: "Home сейчас не смог это выполнить. Попробуйте ещё раз чуть позже.",
     unknownError: "Произошла неизвестная ошибка",
     connectionTimeout: "Время соединения истекло",
     authenticationFailed: "Ошибка авторизации",

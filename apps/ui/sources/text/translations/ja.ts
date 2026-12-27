@@ -9163,7 +9163,7 @@ localTailscale: {
     sessionRunnerUnavailable: 'このセッションは現在準備ができていないため、何も変更されていません。しばらくしてからもう一度お試しください。',
     unreadableReply: 'Happier は受け取った応答を読み取れませんでした。もう一度お試しください。',
     workspaceUnavailableOnMachine: 'そのマシンではプロジェクトのフォルダを利用できません。フォルダがまだあるか確認してから、もう一度お試しください。',
-    serverError: "Homeエラーが発生しました",
+    serverError: "Homeは今この操作を実行できませんでした。少し待ってからもう一度お試しください。",
     unknownError: "不明なエラーが発生しました",
     connectionTimeout: "接続がタイムアウトしました",
     authenticationFailed: "認証に失敗しました",
