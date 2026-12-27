@@ -2,6 +2,11 @@ import { IDBFactory } from 'fake-indexeddb';
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('expo-file-system', async (importOriginal) => {
+    const expo = await importOriginal<typeof import('expo-file-system')>();
+    return { ...expo, Paths: { ...expo.Paths, document: 'file:///document' } };
+});
+
 const a = { serverId: 'srv_a', accountId: 'account-a' };
 const b = { serverId: 'srv_a', accountId: 'account-b' };
 const elsewhere = { serverId: 'srv_ab', accountId: 'account-a' };

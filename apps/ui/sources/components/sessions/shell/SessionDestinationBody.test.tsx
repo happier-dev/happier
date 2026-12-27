@@ -49,6 +49,8 @@ import { detailsTabPanelNativeId } from '@/components/appShell/panes/details/wor
 import { createWorkspaceFileDetailsTab } from '@/components/appShell/panes/details/fileDetailsTab';
 import { t } from '@/text';
 
+const pictureAccountScope = { serverId: 'home-a', accountId: 'account-a' };
+
 // Platform drawing/storage adapters, as in AtmosphereLayer's composed tests.
 vi.mock('@/components/atmosphere/BackdropCanvas', async () => import('@/components/atmosphere/BackdropCanvas.web'));
 vi.mock('@/components/atmosphere/WallpaperHaze', async () => import('@/components/atmosphere/WallpaperHaze.web'));
@@ -471,7 +473,7 @@ describe('SessionDestinationBody workspace activation', () => {
             constructor(public data: Uint8ClampedArray, public width: number, public height: number) {}
         });
         try {
-            await pictureStore.put({ localId, kind: 'user', data: new Blob(['cached prepared picture']) });
+            await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob(['cached prepared picture']) });
             await withSessionFixture(async serverId => {
                 storage.setState({ isDataReady: true, settings: { ...storage.getState().settings,
                     homeAtmosphere: { ...DEFAULT_HOME_ATMOSPHERE, source: 'picture', showOn: ['sessions'],
@@ -520,7 +522,7 @@ describe('SessionDestinationBody workspace activation', () => {
             });
         } finally {
             release?.();
-            await pictureStore.remove(localId);
+            await pictureStore.remove(localId, pictureAccountScope);
             vi.unstubAllGlobals();
         }
     });

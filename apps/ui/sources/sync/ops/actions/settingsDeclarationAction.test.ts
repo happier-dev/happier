@@ -575,6 +575,7 @@ describe('Home atmosphere picture and Project mutations', () => {
         return createAtmosphereSettingServices({ serverId: 'home-a', accountId: 'account-a', credentials: { token: 'plain-token' },
             assertCurrent: () => {}, resolveAccountEncryption: async () => ({ accountMode: 'plain' as const, encryption: null }), request });
     }
+    const pictureAccountScope = { serverId: 'home-a', accountId: 'account-a' };
     function ownerWithServices(mutationServices: SettingsMutationServices) {
         return createOwner(undefined, false, true, settingsDefaults, undefined, undefined, undefined, undefined, undefined, mutationServices);
     }
@@ -599,7 +600,7 @@ describe('Home atmosphere picture and Project mutations', () => {
         const selected = draft.picture.ref;
         if (selected.kind !== 'user') throw new Error('Draft picture not selected');
         const { pictureStore } = await import('@/components/atmosphere/pictureStore.web');
-        onTestFinished(() => pictureStore.remove(selected.localId));
+        onTestFinished(async () => { await pictureStore.remove(selected.localId, pictureAccountScope); });
         expect((await pictureStore.get(selected.localId))?.kind).toBe('user');
         const library = await owner.action({ actionId: 'settings.get', input: { anchor: 'appearance.atmospherePictureLibrary' } });
         expect(library).toMatchObject({ value: { user: expect.arrayContaining([expect.objectContaining({ localId: selected.localId })]),
@@ -617,14 +618,14 @@ describe('Home atmosphere picture and Project mutations', () => {
         }));
         onTestFinished(() => { vi.unstubAllGlobals(); });
         const { pictureStore } = await import('@/components/atmosphere/pictureStore.web');
-        const before = await pictureStore.list();
+        const before = await pictureStore.list('user', pictureAccountScope);
         const owner = createOwner(undefined, false, true, settingsDefaults, undefined, undefined, undefined,
             { isCurrent: () => current }, undefined, services());
         expect(await owner.action({ actionId: 'settings.invoke', input: { anchor: 'appearance.atmospherePictureAdd',
             input: { kind: 'atmosphere_picture_add', source: { kind: 'url', url: 'https://example.test/retired.png' } } } }))
             .toMatchObject({ status: 'cancelled' });
         expect(owner.account().homeAtmosphere.picture.ref).toEqual(settingsDefaults.homeAtmosphere.picture.ref);
-        expect(await pictureStore.list()).toEqual(before);
+        expect(await pictureStore.list('user', pictureAccountScope)).toEqual(before);
     });
 
     it('does not persist or select decoded pixels after retirement during image preparation', async () => {
@@ -634,12 +635,12 @@ describe('Home atmosphere picture and Project mutations', () => {
             toBlob: (done: (blob: Blob) => void) => { current = false; done(new Blob(['retired-pixels'], { type: 'image/webp' })); } }) });
         onTestFinished(() => { vi.unstubAllGlobals(); });
         const { pictureStore } = await import('@/components/atmosphere/pictureStore.web');
-        const before = await pictureStore.list();
+        const before = await pictureStore.list('user', pictureAccountScope);
         const owner = createOwner(undefined, false, true, settingsDefaults, undefined, undefined, undefined,
             { isCurrent: () => current }, undefined, { ...services(), pickAtmospherePicture: async () => new Blob(['picked']) });
         expect(await owner.action({ actionId: 'settings.invoke', input: { anchor: 'appearance.atmospherePictureAdd',
             input: { kind: 'atmosphere_picture_add', source: { kind: 'picked' } } } })).toMatchObject({ status: 'cancelled' });
-        expect(await pictureStore.list()).toEqual(before);
+        expect(await pictureStore.list('user', pictureAccountScope)).toEqual(before);
         expect(owner.account().homeAtmosphere).toEqual(settingsDefaults.homeAtmosphere);
     });
 
@@ -668,7 +669,7 @@ describe('Home atmosphere picture and Project mutations', () => {
         expect(added).toMatchObject({ status: 'completed', value: { localId: expect.any(String) } });
         const selected = owner.account().homeAtmosphere.picture.ref;
         if (selected.kind !== 'user') throw new Error('User picture was not selected');
-        onTestFinished(() => pictureStore.remove(selected.localId));
+        onTestFinished(async () => { await pictureStore.remove(selected.localId, pictureAccountScope); });
         const fromUrl = await pictureStore.get(selected.localId);
         expect(fromUrl?.data).toBeInstanceOf(Blob);
         if (!(fromUrl?.data instanceof Blob)) throw new Error('Browser store did not return bytes');
@@ -685,7 +686,7 @@ describe('Home atmosphere picture and Project mutations', () => {
             method: 'readFile', payload: { path: '/pictures/photo.png' } });
         const remote = owner.account().homeAtmosphere.picture.ref;
         if (remote.kind !== 'user') throw new Error('Remote user picture was not selected');
-        onTestFinished(() => pictureStore.remove(remote.localId));
+        onTestFinished(async () => { await pictureStore.remove(remote.localId, pictureAccountScope); });
         const fromFile = await pictureStore.get(remote.localId);
         if (!(fromFile?.data instanceof Blob)) throw new Error('Remote file did not become browser bytes');
         expect(fromFile.data.type).toBe('image/webp');
@@ -696,7 +697,7 @@ describe('Home atmosphere picture and Project mutations', () => {
         expect(await pictureStore.get(selected.localId)).toBeUndefined();
         expect(await pictureStore.get(remote.localId)).toBeDefined();
         await pictureStore.put({ localId: 'test-builtin-remove-guard', kind: 'builtin', data: new Blob(['builtin']) });
-        onTestFinished(() => pictureStore.remove('test-builtin-remove-guard'));
+        onTestFinished(async () => { await pictureStore.remove('test-builtin-remove-guard'); });
         expect(await owner.action({ actionId: 'settings.invoke', input: { anchor: 'appearance.atmospherePictureRemove',
             input: { kind: 'atmosphere_picture_remove', localId: 'test-builtin-remove-guard' } } }))
             .toMatchObject({ status: 'unavailable', reason: 'user_picture_not_found' });
@@ -756,8 +757,8 @@ describe('Home atmosphere picture and Project mutations', () => {
         } } } });
         expect(owner.account().homeAtmosphere).toEqual(settingsDefaults.homeAtmosphere);
         const { pictureStore } = await import('@/components/atmosphere/pictureStore.web');
-        const acquired = (await pictureStore.list()).filter(picture => picture.kind === 'user');
-        onTestFinished(async () => { for (const picture of acquired) await pictureStore.remove(picture.localId); });
+        const acquired = await pictureStore.list('user', pictureAccountScope);
+        onTestFinished(async () => { for (const picture of acquired) await pictureStore.remove(picture.localId, pictureAccountScope); });
         await owner.action({ actionId: 'settings.reset', input: { anchor: 'appearance.projectAtmosphere', target } });
         const writes = requests.length;
         expect(await owner.action({ actionId: 'settings.set', input: { anchor: 'appearance.projectAtmosphere', target: { ...target, serverId: 'other-home' }, value: 'home' } }))

@@ -254,7 +254,7 @@ describe('Public profile Look panel', () => {
     const localId = 'profile-look-device-picture';
     await pictureStore.put({
       localId,
-      kind: 'user',
+      kind: 'user', accountScope: account.scope,
       data: new Blob(['pixels'], { type: 'image/webp' }),
     });
     try {
@@ -277,7 +277,7 @@ describe('Public profile Look panel', () => {
       expect(screen.getTextContent()).not.toContain(pictureCreditLine(library));
       await screen.unmount();
     } finally {
-      await pictureStore.remove(localId);
+      await pictureStore.remove(localId, account.scope);
       await account.dispose();
     }
   });
@@ -336,7 +336,7 @@ describe('Public profile Look panel', () => {
       expect(account.persistedSettings.homeAtmosphere).toEqual(initialHome);
       expect(account.settingsWrites).toEqual([]);
       await screen.unmount();
-      await pictureStore.remove(ref.localId);
+      await pictureStore.remove(ref.localId, account.scope);
     } finally {
       await account.dispose();
     }

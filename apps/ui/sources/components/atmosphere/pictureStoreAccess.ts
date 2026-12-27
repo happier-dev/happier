@@ -1,3 +1,4 @@
+import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { PictureInfo, PictureRecord, PictureSubscription } from './pictureStore.types';
 
 /** Exact-id reads and mutation invalidation share the device-local resource owner. */
@@ -45,4 +46,11 @@ export function createPictureStoreAccess<Record extends PictureRecord>(read: (lo
             };
         },
     };
+}
+
+/** A caller without an Account can use shared pictures. User records must have an exact owner. */
+export function pictureMatchesScope(kind: PictureInfo['kind'], scope?: ServerAccountScope | null) {
+    const accountKey = scope ? serverAccountScopeKeySuffix(scope) : undefined;
+    return (info: PictureInfo & { accountKey?: string }) => info.kind === kind
+        && (kind === 'builtin' || (accountKey !== undefined && info.accountKey === accountKey));
 }

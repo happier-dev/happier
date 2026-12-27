@@ -20,6 +20,8 @@ import { Modal } from '@/modal';
 import type { BackdropWorkerRequest, BackdropWorkerResponse } from '../backdropCanvas.types';
 import type { AtmosphereEditor } from './atmosphereEditor';
 
+const pictureAccountScope = { serverId: 'home-a', accountId: 'account-a' };
+
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
@@ -110,7 +112,7 @@ describe('Home Atmosphere editor through declared Settings Actions', () => {
         const home = { ...settingsParse({}).homeAtmosphere, source: 'picture' as const,
             picture: { ref: { kind: 'user' as const, localId: 'unused-home-editor' }, layout: 'wallpaper' as const } };
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ homeAtmosphere: home }) });
-        await pictureStore.put({ localId: 'unused-home-editor', kind: 'user', data: new Blob(['pixels']) });
+        await pictureStore.put({ localId: 'unused-home-editor', kind: 'user', accountScope: pictureAccountScope, data: new Blob(['pixels']) });
         const { LookPopover } = await import('./LookChip');
         const project = { serverId: account.scope.serverId, projectKey: 'look-locality' };
         const editor: AtmosphereEditor = { value: { ...home, source: 'none' }, update() {} };
@@ -122,7 +124,7 @@ describe('Home Atmosphere editor through declared Settings Actions', () => {
             await screen.unmount();
             await renderHook(useHomeAtmosphereEditor);
             expect(gets.mock.calls.filter(([key]) => key === 'unused-home-editor')).toHaveLength(1);
-        } finally { gets.mockRestore(); standardCleanup(); await pictureStore.remove('unused-home-editor'); await account.dispose(); }
+        } finally { gets.mockRestore(); standardCleanup(); await pictureStore.remove('unused-home-editor', pictureAccountScope); await account.dispose(); }
     });
     it('holds Full then Digits off as one cumulative choice while the first acknowledgement is pending', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({
@@ -158,7 +160,7 @@ describe('Home Atmosphere editor through declared Settings Actions', () => {
         const home = { ...settingsParse({}).homeAtmosphere, source: 'picture' as const,
             picture: { ref: { kind: 'user' as const, localId: 'appearance-values-only' }, layout: 'wallpaper' as const } };
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ homeAtmosphere: home }) });
-        await pictureStore.put({ localId: 'appearance-values-only', kind: 'user', data: new Blob(['pixels']) });
+        await pictureStore.put({ localId: 'appearance-values-only', kind: 'user', accountScope: pictureAccountScope, data: new Blob(['pixels']) });
         function Summary() { return <>{useAtmosphereMomentsSummary()}</>; }
         const transactions = vi.spyOn(IDBDatabase.prototype, 'transaction');
         try {
@@ -166,7 +168,7 @@ describe('Home Atmosphere editor through declared Settings Actions', () => {
             expect(screen.findByTestId('atmosphere-moment:send')).not.toBeNull();
             expect(transactions.mock.calls.filter(([store]) => store === 'pictures')).toHaveLength(0);
             await screen.unmount();
-        } finally { transactions.mockRestore(); await pictureStore.remove('appearance-values-only'); await account.dispose(); }
+        } finally { transactions.mockRestore(); await pictureStore.remove('appearance-values-only', pictureAccountScope); await account.dispose(); }
     });
     it.each(['plain', 'e2ee'] as const)('commits a first Look field edit from an absent stored owner in a %s Account', async mode => {
         const account = await createSecretSettingsTestHarness({ mode, rawSettings: {
@@ -627,7 +629,7 @@ describe('Home Atmosphere editor through declared Settings Actions', () => {
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
         }) });
         const localId = 'atmosphere-editor-picture';
-        await pictureStore.put({ localId, kind: 'user', data: new Blob(['pixels'], { type: 'image/webp' }) });
+        await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob(['pixels'], { type: 'image/webp' }) });
         try {
             const editor = await renderHook(() => useHomeAtmosphereEditor());
             const staleUpdate = editor.getCurrent().update;
@@ -661,6 +663,6 @@ describe('Home Atmosphere editor through declared Settings Actions', () => {
             }, { surface: 'ui', authority: 'present_user', serverId: account.scope.serverId }))
                 .toMatchObject({ ok: false, errorCode: 'invalid_setting_value' });
             expect(account.persistedSettings.homeAtmosphere).toEqual(before);
-        } finally { standardCleanup(); await pictureStore.remove(localId); await account.dispose(); }
+        } finally { standardCleanup(); await pictureStore.remove(localId, pictureAccountScope); await account.dispose(); }
     });
 });

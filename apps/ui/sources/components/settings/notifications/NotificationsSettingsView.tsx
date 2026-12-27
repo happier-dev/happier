@@ -8,6 +8,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
 import { useFeatureDetails } from '@/hooks/server/useFeatureDetails';
 import { useLocalSetting, useSettingsSelector } from '@/sync/domains/state/storage';
+import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 import { schedulePushTokenReconciliation } from '@/sync/engine/account/syncAccount';
@@ -275,6 +276,8 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                 setMachinesEnabled={setMachinesEnabled}
             />
             <NotificationSoundsSection
+                key={scope ? serverAccountScopeKeySuffix(scope) : null}
+                accountScope={scope}
                 policy={attentionPolicy}
                 deviceOverrides={attentionDeviceOverrides}
                 setAllSounds={setAllSounds}

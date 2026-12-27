@@ -111,7 +111,7 @@ export function useAtmospherePictureAcquisition(pictureActions: AtmospherePictur
       await Modal.alertAsync(t('common.error'), t('common.unavailable'));
     }
   }, [execution.execute, execution.isCurrent, pictureActions]);
-  return { add, remove };
+  return { add, remove, accountScope: execution.binding?.scope ?? null };
 }
 
 /**
@@ -136,8 +136,8 @@ export const PicturePicker = React.memo(function PicturePicker(
   }>,
 ) {
   const { onSelect } = props;
-  const { add, remove } = useAtmospherePictureAcquisition(props.pictureActions);
-  const userPictures = useUserPictures();
+  const { add, remove, accountScope } = useAtmospherePictureAcquisition(props.pictureActions);
+  const userPictures = useUserPictures(accountScope);
   const [expanded, setExpanded] = React.useState(false);
   const collapsed = !expanded && props.collapsedCount !== undefined && props.pictures.length > props.collapsedCount;
   const shown = React.useMemo(

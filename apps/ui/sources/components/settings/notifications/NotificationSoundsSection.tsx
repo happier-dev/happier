@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -39,6 +40,7 @@ const SOUND_EVENT_ROWS: ReadonlyArray<Readonly<{ event: NotificationSoundEvent; 
 ];
 
 type NotificationSoundsSectionProps = Readonly<{
+    accountScope: ServerAccountScope | null;
     policy: AttentionDeliveryPolicyV1;
     deviceOverrides: AttentionDeviceOverridesV1;
     setAllSounds: (preset: NotificationSoundPreset) => void;
@@ -49,6 +51,7 @@ type NotificationSoundsSectionProps = Readonly<{
 }>;
 
 export function NotificationSoundsSection({
+    accountScope,
     policy,
     deviceOverrides,
     setAllSounds,
@@ -57,7 +60,7 @@ export function NotificationSoundsSection({
     setInAppSounds,
     setVolume,
 }: NotificationSoundsSectionProps): React.ReactElement {
-    const sources = useNotificationSoundSources();
+    const sources = useNotificationSoundSources(accountScope);
     const desktop = isDesktopHost();
     // Phones play Happier's sounds through the OS and their own and plugin sounds in the app while open,
     // so the in-app switch and volume belong to the web and desktop hosts.
@@ -74,8 +77,10 @@ export function NotificationSoundsSection({
 
     const { reloadPersonal } = sources;
     const addSound = React.useCallback((event: NotificationSoundEvent) => {
+        if (!accountScope) return;
         const row = SOUND_EVENT_ROWS.find(entry => entry.event === event)!;
         fireAndForget(addNotificationSound({
+            accountScope,
             eventTitle: row.setting.title ?? t(row.setting.titleKey),
             fallbackLabel: bundledNotificationSoundLabel(happierFallbackSound(event)),
             volume: volumeRef.current,
@@ -83,7 +88,7 @@ export function NotificationSoundsSection({
                 void reloadPersonal().then(() => chooseSound(event, sound.id));
             },
         }), { tag: 'NotificationSoundsSection.addSound' });
-    }, [chooseSound, reloadPersonal]);
+    }, [accountScope, chooseSound, reloadPersonal]);
 
     return (
         <ItemGroup

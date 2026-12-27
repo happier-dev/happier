@@ -40,6 +40,8 @@ import {
     useSessionWorkspacePath,
 } from '@/sync/store/hooks';
 
+const pictureAccountScope = { serverId: 'home-a', accountId: 'account-a' };
+
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 vi.mock('react-native', async () => {
@@ -824,7 +826,7 @@ describe('W17 UI session leaf subscription locality cost contracts', () => {
             }
 
             const localId = `w17-atmo-pic-${unrelatedCount}`;
-            await pictureStore.put({ localId, kind: 'user', data: new Blob(['w17 pixels']) });
+            await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob(['w17 pixels']) });
             const projectOverride = {
                 ...DEFAULT_HOME_ATMOSPHERE,
                 source: 'picture' as const,
@@ -930,7 +932,7 @@ describe('W17 UI session leaf subscription locality cost contracts', () => {
             } finally {
                 delivery.restore();
                 await hook.unmount();
-                await pictureStore.remove(localId);
+                await pictureStore.remove(localId, pictureAccountScope);
             }
         },
     );

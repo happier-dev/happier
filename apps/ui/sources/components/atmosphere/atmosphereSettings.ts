@@ -5,6 +5,7 @@ import { buildBuiltInAccountSettingMutationV1, parseBuiltInAccountSettingValueV1
     readBuiltInAccountSettingValueV1, readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import type { SettingStorageBinding, SettingOperationContext, SettingOperationResult } from '@/components/settings/catalog/settingDeclarations';
 import type { Settings, SettingsWriteDelta } from '@/sync/domains/settings/settings';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { randomUUID } from '@/platform/randomUUID';
 import { readAtmospherePictureCatalog } from './pictureCatalog';
 
@@ -92,15 +93,15 @@ export function atmosphereFieldStorageBinding(anchor: string): SettingStorageBin
 }
 
 /** The one way a user picture enters this device's store (the Look picker and the Settings Action). */
-export function storeUserAtmospherePicture(data: Blob | string): Promise<string>;
-export function storeUserAtmospherePicture(data: Blob | string, isCurrent: () => boolean): Promise<string | null>;
-export async function storeUserAtmospherePicture(data: Blob | string, isCurrent: () => boolean = () => true): Promise<string | null> {
+export function storeUserAtmospherePicture(data: Blob | string, accountScope: ServerAccountScope): Promise<string>;
+export function storeUserAtmospherePicture(data: Blob | string, accountScope: ServerAccountScope, isCurrent: () => boolean): Promise<string | null>;
+export async function storeUserAtmospherePicture(data: Blob | string, accountScope: ServerAccountScope, isCurrent: () => boolean = () => true): Promise<string | null> {
     const { pictureStore } = await import('./pictureStore');
     if (!isCurrent()) return null;
     const prepared = await pictureStore.prepare(data);
     if (!isCurrent()) return null;
     const localId = randomUUID();
-    await pictureStore.put({ localId, kind: 'user', data: prepared });
+    await pictureStore.put({ localId, kind: 'user', accountScope, data: prepared });
     return localId;
 }
 
@@ -113,9 +114,12 @@ export async function invokeAtmospherePictureOperation(operation: 'add' | 'remov
     if (!context.isCurrent()) return { status: 'cancelled' };
     const { pictureStore } = await import('./pictureStore');
     if (!context.isCurrent()) return { status: 'cancelled' };
+    const accountScope = context.accountScope;
+    if (!accountScope) return { status: 'unavailable', reason: context.target?.kind === 'project'
+        ? 'project_account_unavailable' : 'account_scope_unavailable' };
     if (input?.kind === 'atmosphere_picture_add') {
         const projectRows = context.target?.kind === 'project' ? context.services?.projectAccountRows : undefined;
-        if (context.target?.kind === 'project' && (!projectRows || !context.accountScope)) return { status: 'unavailable', reason: 'project_account_unavailable' };
+        if (context.target?.kind === 'project' && !projectRows) return { status: 'unavailable', reason: 'project_account_unavailable' };
         let data: Blob | string;
         if (input.source.kind === 'picked') {
             const pick = context.services?.pickAtmospherePicture;
@@ -136,7 +140,7 @@ export async function invokeAtmospherePictureOperation(operation: 'add' | 'remov
             data = `data:application/octet-stream;base64,${result.content}`;
         }
         if (!context.isCurrent()) return { status: 'cancelled' };
-        const localId = await storeUserAtmospherePicture(data, context.isCurrent);
+        const localId = await storeUserAtmospherePicture(data, accountScope, context.isCurrent);
         if (localId === null || !context.isCurrent()) return { status: 'cancelled' };
         const select = <T extends AtmospherePresentation>(value: T): T => ({ ...value, source: 'picture',
             picture: { ...value.picture, ref: { kind: 'user', localId } } });
@@ -147,7 +151,7 @@ export async function invokeAtmospherePictureOperation(operation: 'add' | 'remov
                 ? select(value) : value);
         } else if (context.target?.kind === 'project' && projectRows) {
             const { mutateProjectAtmosphereSetting } = await import('./projectAtmosphereSettings');
-            const result = await mutateProjectAtmosphereSetting({ rows: projectRows, scope: context.accountScope, target: context.target,
+            const result = await mutateProjectAtmosphereSetting({ rows: projectRows, scope: accountScope, target: context.target,
                 signal: context.signal, isCurrent: context.isCurrent, readHome: async () => (await context.readSettings()).homeAtmosphere, edit: select });
             if (result.status !== 'updated') return { status: 'unavailable', reason: result.status === 'conflict'
                 ? 'project_account_mutation_conflict' : 'project_account_unavailable' };
@@ -159,10 +163,7 @@ export async function invokeAtmospherePictureOperation(operation: 'add' | 'remov
         return { status: 'completed', value: { localId } };
     }
     if (input?.kind === 'atmosphere_picture_remove') {
-        const existing = await pictureStore.get(input.localId);
-        if (!context.isCurrent()) return { status: 'cancelled' };
-        if (!existing || existing.kind !== 'user') return { status: 'unavailable', reason: 'user_picture_not_found' };
-        await pictureStore.remove(input.localId);
+        if (!await pictureStore.remove(input.localId, accountScope)) return { status: 'unavailable', reason: 'user_picture_not_found' };
         // Synced references remain authored intent; devices without bytes use the canonical default fallback.
         return { status: 'completed', value: { localId: input.localId } };
     }

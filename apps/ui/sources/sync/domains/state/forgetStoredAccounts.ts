@@ -50,6 +50,13 @@ export async function forgetStoredAccounts(accounts: StoredAccounts): Promise<vo
     (await import('@/sync/domains/workflows/workflowPinnedOutputs')).forgetWorkflowPinnedOutputs(matches);
     // Projections that already read a removed value read the device again.
     publishPersistenceStorageCleared();
+    if (Platform.OS !== 'web' || !usesVolatileBrowserStorage()) {
+        const [{ pictureStore }, { notificationSoundRecords }] = await Promise.all([
+            import('@/components/atmosphere/pictureStore'),
+            import('@/activity/notifications/sounds/notificationSoundRecords'),
+        ]);
+        await Promise.all([pictureStore.forgetAccounts(matches), notificationSoundRecords.forgetAccounts(matches)]);
+    }
     if (Platform.OS !== 'web' || usesVolatileBrowserStorage()) return;
     await deleteBrowserRecordsWhere(matches);
 }

@@ -70,14 +70,14 @@ describe('picture credit and remove interactions', () => {
             v: 1, actions: { 'settings.invoke': { disabledSurfaces: ['ui'] } },
         } }) });
         const selected = vi.fn();
-        const before = await pictureStore.list();
+        const before = await pictureStore.list('user', account.scope);
         vi.mocked(nativePickImages).mockClear();
         try {
             const screen = await renderScreen(<PicturePicker pictures={[]} selected={null} onSelect={selected} />);
             await screen.pressByTestIdAsync('atmosphere-picture:add-your-picture');
             await act(async () => {});
             expect(nativePickImages).not.toHaveBeenCalled();
-            expect(await pictureStore.list()).toEqual(before);
+            expect(await pictureStore.list('user', account.scope)).toEqual(before);
             expect(selected).not.toHaveBeenCalled();
             expect(account.settingsWrites).toEqual([]);
             await act(async () => { account.replaceSettings(settingsParse({ actionsSettingsV1: {
@@ -93,7 +93,7 @@ describe('picture credit and remove interactions', () => {
             await act(async () => {});
             expect(account.artifacts.list()).toHaveLength(0);
             expect(nativePickImages).not.toHaveBeenCalled();
-            expect(await pictureStore.list()).toEqual(before);
+            expect(await pictureStore.list('user', account.scope)).toEqual(before);
             expect(selected).not.toHaveBeenCalled();
             expect(account.settingsWrites).toEqual([]);
             await screen.unmount();
@@ -128,7 +128,7 @@ describe('picture credit and remove interactions', () => {
             expect(account.persistedSettings.homeAtmosphere).toEqual(initialHome);
             expect(account.settingsWrites).toEqual([]);
             await screen.unmount();
-            await pictureStore.remove(draft.picture.ref.localId);
+            await pictureStore.remove(draft.picture.ref.localId, account.scope);
         } finally { await account.dispose(); }
     });
 
@@ -148,7 +148,7 @@ describe('picture credit and remove interactions', () => {
             expect(selected).not.toHaveBeenCalled();
             await screen.unmount();
             const ref = account.persistedSettings.homeAtmosphere.picture.ref;
-            if (ref.kind === 'user') await pictureStore.remove(ref.localId);
+            if (ref.kind === 'user') await pictureStore.remove(ref.localId, account.scope);
         } finally { await account.dispose(); }
     });
 
@@ -158,7 +158,7 @@ describe('picture credit and remove interactions', () => {
         vi.mocked(nativePickImages).mockClear().mockReturnValueOnce(picked.promise);
         const decode = vi.fn();
         vi.stubGlobal('createImageBitmap', decode);
-        const before = await pictureStore.list();
+        const before = await pictureStore.list('user', account.scope);
         const selected = vi.fn();
         try {
             const screen = await renderScreen(<PicturePicker pictures={[]} selected={null} onSelect={selected} />);
@@ -167,7 +167,7 @@ describe('picture credit and remove interactions', () => {
             await screen.unmount();
             await act(async () => { picked.resolve([{ kind: 'web', file: new File(['pixels'], 'photo.png', { type: 'image/png' }) }]); });
             expect(decode).not.toHaveBeenCalled();
-            expect(await pictureStore.list()).toEqual(before);
+            expect(await pictureStore.list('user', account.scope)).toEqual(before);
             expect(selected).not.toHaveBeenCalled();
             expect(account.settingsWrites).toEqual([]);
         } finally { await account.dispose(); }
@@ -189,7 +189,7 @@ describe('picture credit and remove interactions', () => {
             v: 1, actions: { 'settings.invoke': { disabledSurfaces: ['ui'] } },
         } }) });
         const localId = 'picker-remove-contract';
-        await pictureStore.put({ localId, kind: 'user', data: new Blob(['pixels'], { type: 'image/webp' }) });
+        await pictureStore.put({ localId, kind: 'user', accountScope: account.scope, data: new Blob(['pixels'], { type: 'image/webp' }) });
         const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
         try {
             const screen = await renderScreen(<PicturePicker pictures={[]} selected={{ kind: 'user', localId }} onSelect={() => {}} />);
