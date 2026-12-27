@@ -355,20 +355,6 @@ export async function commitTaskRecipientKeyEnvelopesInTx(tx: Tx, input: TaskAct
         { resourceId: context.row.id, recipientKeyEnvelopes: input.request.recipientKeyEnvelopes, actorAccountId: input.actorAccountId }) };
 }
 
-/**
- * The owner's owed census (`GET /v1/tasks/recipients/owed`), read on the Team-change wake: all owned Tasks with
- * grants are loaded in one query, their audiences resolved in memory from the loaded grant graph, and recipient
- * readiness rows + key envelopes fetched in two batched queries regardless of N.
- */
-const owedTaskCandidateFilter = { ...taskRowsWhere, grants: { some: {} } } as const;
-
-export async function hasTaskEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<boolean> {
-    return (await tx.userKVStore.findFirst({
-        where: { accountId, account: { encryptionMode: { not: 'plain' } }, ...owedTaskCandidateFilter },
-        select: { id: true },
-    })) !== null;
-}
-
 const taskRecipientCensusRowSelect = () => ({ ...taskCredentialFactsSelect(), key: true, value: true } as const);
 type TaskRecipientCensusGrantRow = Prisma.UserKVStoreGetPayload<{ select: ReturnType<typeof taskRecipientCensusRowSelect> }>;
 
@@ -515,7 +501,12 @@ export async function readTaskRecipientCensusesByRowIdsInTx(
 
 export async function listOwedTaskRecipientCensusesInTx(tx: Tx, actorAccountId: string): Promise<TaskOwedRecipientCensusPageV1> {
     const candidates = await tx.userKVStore.findMany({
-        where: { accountId: actorAccountId, ...owedTaskCandidateFilter },
+        where: {
+            ...taskRowsWhere,
+            accountId: actorAccountId,
+            account: { encryptionMode: 'e2ee' },
+            keyEnvelopes: { some: { recipientAccountId: actorAccountId } },
+        },
         orderBy: { id: 'asc' },
         select: taskRecipientCensusRowSelect(),
     });
@@ -535,6 +526,10 @@ export async function listOwedTaskRecipientCensusesInTx(tx: Tx, actorAccountId: 
         if (owed.length) items.push({ ...census.value, recipients: owed });
     }
     return { items, nextCursor: null };
+}
+
+export async function hasTaskEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<boolean> {
+    return (await listOwedTaskRecipientCensusesInTx(tx, accountId)).items.length > 0;
 }
 
 export const listTaskGrants = (input: TaskActorInput) => inReadSnapshot(tx => listTaskGrantsInTx(tx, input));

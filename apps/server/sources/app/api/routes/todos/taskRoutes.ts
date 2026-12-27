@@ -89,7 +89,7 @@ export function taskRoutes(app: Fastify): void {
         }
         return sendResult(reply, await listTaskResources(request.userId, selection, readSessionAccessAuthenticationFromRequest(request)));
     });
-    // The owner's later-member repair asks only what its owned, granted Tasks owe (owner-only by query).
+    // The owner repairs both their own key copies and those owed to other recipients.
     app.get('/v1/tasks/recipients/owed', { ...options, onSend: taskOwedRecipientsEntityTagOnSend,
         schema: { response: { 200: TaskOwedRecipientCensusPageV1Schema, 304: z.undefined(), ...failures } },
     }, async (request, reply) => reply.send(await listOwedTaskRecipientCensuses(request.userId)));
