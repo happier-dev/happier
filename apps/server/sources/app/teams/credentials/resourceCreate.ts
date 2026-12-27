@@ -59,6 +59,7 @@ async function existingMatchesDraft(tx: Tx, existing: NonNullable<Awaited<Return
     const limitTuples = limits.map(row => [row.subjectKind, row.subjectId, row.period, row.metric, row.maximum, row.enabled]).sort();
     const requestedLimitTuples = body.usageLimits.map(row => [row.subjectKind, row.subjectId, row.period, row.metric, canonicalUsageLimitMaximum(row.maximum, row.metric), row.enabled]).sort();
     return existing.teamId === body.teamId && existing.displayName === serializedDisplayName
+        && existing.quotaVisible === (body.quotaVisible ?? true)
         && isDeepStrictEqual(configuration.data.policy, body.deliveryPolicy) && existing.sessionUsePolicy === body.sessionUsePolicy
         && canonicalStoredAudience.allMembersDeliveryMode === requestedAudience.allMembersDeliveryMode && JSON.stringify(storedSource) === JSON.stringify(body.source)
         && isDeepStrictEqual(placement.placement, body.brokerPlacement)

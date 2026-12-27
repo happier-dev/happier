@@ -225,6 +225,10 @@ describe("Team credential resource lifecycle", () => {
             sourceBindingJson: JSON.stringify(input.source),
         });
         await expect(create()).resolves.toEqual({ ok: true, resourceId: input.resourceId, revision: 0 });
+        await expect(inTx(tx => createTeamCredentialResourceInTx(tx, { ...input, quotaVisible: true })))
+            .resolves.toEqual({ ok: true, resourceId: input.resourceId, revision: 0 });
+        await expect(inTx(tx => createTeamCredentialResourceInTx(tx, { ...input, quotaVisible: false })))
+            .resolves.toEqual({ ok: false, error: "resource_changed" });
         const stored = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: input.resourceId } });
         const annotatedSource = { ...TeamCredentialSourceBindingV1Schema.parse(JSON.parse(stored.sourceBindingJson)),
             retiredDisplay: { label: 'retained source annotation' } };

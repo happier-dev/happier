@@ -212,48 +212,6 @@ export function projectTeamCredentialDirectSourceCurrentnesses(
     });
 }
 
-/** Lists only source members that are current under the source owner's stored lifetime. */
-export async function listTeamCredentialDirectSourceMembersInTx(
-    tx: Tx,
-    params: Readonly<{ custodianAccountId: string; source: unknown }>,
-): Promise<readonly TeamCredentialSourceMemberV1[] | null> {
-    const parsed = TeamCredentialSourceBindingV1Schema.safeParse(params.source);
-    if (!parsed.success) return null;
-    const source = parsed.data;
-    if (source.kind === "provider_connection") {
-        return [{ kind: "provider_credential_slot", connectionId: source.connectionId, credentialSlotId: source.credentialSlotId }];
-    }
-    if (source.kind === "connected_account") {
-        const current = await readQualifiedConnectedAccountSourceIdentityInTx(tx, {
-            accountId: params.custodianAccountId,
-            ref: source.target.account,
-        });
-        if (!current || current.incarnation !== source.credentialIncarnation) return null;
-        const directExport = readConnectedAccountSourceDirectExport(source, current);
-        if (
-            directExport === null
-            || directExport.directExportContract === null
-            || directExport.contributionContractVersion === null
-        ) return [];
-        return [{
-            kind: "connected_account",
-            service: source.target.account.service,
-            connectedAccountId: source.target.account.accountId,
-        }];
-    }
-    const pool = await readQualifiedConnectedAccountGroupSourceSnapshotInTx(tx, {
-        accountId: params.custodianAccountId,
-        service: source.target.service,
-        groupId: source.target.groupId,
-    });
-    if (!pool || pool.incarnation !== source.poolIncarnation) return null;
-    return filterTeamCredentialDirectPoolMembers(pool.members).map((member) => ({
-        kind: "connected_account" as const,
-        service: member.account.service,
-        connectedAccountId: member.account.accountId,
-    }));
-}
-
 /**
  * Batch form of `resolveTeamCredentialSourceMemberCurrentnessInTx` for one
  * resource's distinct source member keys. Reads the Pool snapshot once, indexes

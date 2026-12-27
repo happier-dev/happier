@@ -113,9 +113,7 @@ the sign-in prevents the device from renewing it in place.
 In 0.3 development, Direct Team recipient material for plain Accounts uses the
 same credential sealing setting and storage owner as Saved Secrets. The at-rest
 key binds the material to its resource, recipient Account, and source member.
-When sealing is enabled, the server migration deploy rewrites retained raw
-plain envelopes before recording the migration as applied. The deploy needs
-the Home's existing at-rest key when it finds legacy material. E2EE recipient
+Retained raw plain envelopes stay readable and are not rewritten. E2EE recipient
 material continues to use the recipient's encrypted envelope.
 
 `none` stores the canonical plain representation directly in the database.

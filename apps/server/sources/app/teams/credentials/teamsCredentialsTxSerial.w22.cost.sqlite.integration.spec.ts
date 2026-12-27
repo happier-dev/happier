@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { TeamCredentialSourceBindingV1Schema } from "@happier-dev/protocol/teams";
 
-import type { Fastify } from "@/app/api/types";
 import {
     mutateQualifiedConnectedServiceCredential,
     readQualifiedConnectedAccountSourceIdentityInTx,
@@ -26,11 +25,9 @@ import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLab
 import { advanceBrokerJobRevisionsForMembershipsInTx } from "./brokerJobWithdrawal";
 import { createTeamCredentialExternalApiKeyInTx, listTeamCredentialExternalApiKeysInTx } from "./externalApiKey";
 import { openTeamCredentialQuotaBroker } from "./quotaBrokerAdmission";
-import { projectTeamCredentialBrokerAdministrationReadiness } from "./registerTeamCredentialResourceRoutes";
 import { revokeTeamCredentialAudienceForMembershipsInTx, setTeamCredentialAudienceInTx } from "./resourceAudience";
 import { createTeamCredentialResourceInTx } from "./resourceCreate";
 import { upsertTeamCredentialUsageLimitInTx } from "./resourceLimits";
-import { readTeamCredentialResourceAdministrationInTx } from "./resourceRead";
 import { listTeamCredentialSourceCandidatesInTx } from "./resourceSourceCandidates";
 import { updateTeamCredentialResourceInTx } from "./resourceUpdate";
 import { authorizeTeamCredentialUsageSubjectInTx } from "./resourceUsageSubject";
@@ -395,7 +392,7 @@ describe("Wave-22 teams credentials interactive-tx query serialization (SQLite)"
         expect(subjectAuth.maxConcurrentTxOps).toBe(1);
     });
 
-    it("serializes interactive-tx queries in externalApiKey, resourceSourceCandidates, and registerTeamCredentialResourceRoutes", async () => {
+    it("serializes interactive-tx queries in externalApiKey and resourceSourceCandidates", async () => {
         const custodian = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const manager = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const member = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
@@ -490,25 +487,6 @@ describe("Wave-22 teams credentials interactive-tx query serialization (SQLite)"
             supportedKinds: ["connected_account", "connected_pool", "provider_connection"],
         });
         expect(candidates.maxConcurrentTxOps).toBe(1);
-
-        // 3. registerTeamCredentialResourceRoutes.ts projectMissingTeamCredentialReadinessSourcesInTx (4-way Promise.all -> 1)
-        const adminView = await inReadSnapshot((tx) => readTeamCredentialResourceAdministrationInTx(tx, {
-            resourceId: resource.id,
-            actorAccountId: manager.id,
-            authentication: TEST_AUTHENTICATION,
-        }));
-        expect(adminView.ok).toBe(true);
-        if (!adminView.ok) return;
-        expect(adminView.resource.source).toBeNull();
-        const fakeApp = {
-            machineDaemonPresence: { in: () => ({ fetchSockets: async () => [] }) },
-        } as unknown as Fastify;
-        const projected = await measureMaxConcurrentTxOps(() =>
-            projectTeamCredentialBrokerAdministrationReadiness(fakeApp, manager.id, [adminView.resource]),
-        );
-        expect(projected.result).toHaveLength(1);
-        expect(projected.result[0]).toMatchObject({ id: resource.id, source: null });
-        expect(projected.maxConcurrentTxOps).toBe(1);
     });
 
     it("serializes interactive-tx plain quota reads across multiple custodians in quotaBrokerAdmission", async () => {

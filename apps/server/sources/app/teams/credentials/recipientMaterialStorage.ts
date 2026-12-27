@@ -46,7 +46,7 @@ export function encodeTeamCredentialRecipientMaterial(
     return UTF8_ENCODER.encode(json);
 }
 
-export function readLegacyPlainTeamCredentialRecipientMaterial(raw: unknown) {
+function readLegacyPlainTeamCredentialRecipientMaterial(raw: unknown) {
     return raw && typeof raw === "object" && "t" in raw && raw.t === "plain"
         ? parsePlainMaterial(raw)
         : null;

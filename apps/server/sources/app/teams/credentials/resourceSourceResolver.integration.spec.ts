@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { computeCanonicalDomainSeparatedDigest } from "@happier-dev/protocol";
 import { ProviderConnectionIdSchema } from "@happier-dev/protocol/providers";
+import { TeamCredentialSourceBindingV1Schema } from "@happier-dev/protocol/teams/credentials/sourceBindingV1";
 import { CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import {
     TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1,
@@ -21,7 +22,6 @@ import {
     createQualifiedConnectedAccountServiceDigest,
 } from "@/app/api/routes/connect/qualifiedConnectedAccounts/identity";
 import {
-    listTeamCredentialDirectSourceMembersInTx,
     projectTeamCredentialDirectSourceCurrentnesses,
     resolveTeamCredentialSourceMemberCurrentnessInTx,
     resolveTeamCredentialResourceSourceInTx,
@@ -31,6 +31,12 @@ import {
 const service = { pluginId: "example.connected-accounts", localId: "service" };
 const ref = { service, accountId: "private-account" };
 const contributionContractVersion = "artifact-example-1";
+
+async function readDirectMembers(custodianAccountId: string, input: unknown) {
+    const source = TeamCredentialSourceBindingV1Schema.parse(input);
+    const resolution = await inTx(tx => resolveTeamCredentialResourceSourceInTx(tx, { custodianAccountId, source }));
+    return projectTeamCredentialDirectSourceCurrentnesses(source, resolution).map(({ sourceMember }) => sourceMember);
+}
 
 function directMetadata(credentialRevision: string) {
     return {
@@ -437,10 +443,7 @@ describe("Team credential source identity", () => {
             status: "unavailable",
             reason: "unsupported_direct_source",
         });
-        await expect(inTx(tx => listTeamCredentialDirectSourceMembersInTx(tx, {
-            custodianAccountId: owner.id,
-            source,
-        }))).resolves.toEqual([]);
+        await expect(readDirectMembers(owner.id, source)).resolves.toEqual([]);
     });
 
     it("pins the Pool incarnation while allowing normal source generation changes", async () => {
@@ -486,10 +489,7 @@ describe("Team credential source identity", () => {
             where: { id: pool.id }, data: { generation: { increment: 1 }, runtimeStateRevision: { increment: 1 } },
         });
         await expect(resolve(owner.id, source)).resolves.toMatchObject({ status: "current" });
-        await expect(inTx(tx => listTeamCredentialDirectSourceMembersInTx(tx, {
-            custodianAccountId: owner.id,
-            source,
-        }))).resolves.toEqual([]);
+        await expect(readDirectMembers(owner.id, source)).resolves.toEqual([]);
         const credential = await createCredential(owner.id);
         await db.connectedServiceAuthGroupMember.create({ data: {
             groupDbId: pool.id,
@@ -501,10 +501,7 @@ describe("Team credential source identity", () => {
             priority: 10,
             enabled: true,
         } });
-        await expect(inTx(tx => listTeamCredentialDirectSourceMembersInTx(tx, {
-            custodianAccountId: owner.id,
-            source,
-        }))).resolves.toEqual([{
+        await expect(readDirectMembers(owner.id, source)).resolves.toEqual([{
             kind: "connected_account",
             service,
             connectedAccountId: ref.accountId,
@@ -535,10 +532,7 @@ describe("Team credential source identity", () => {
             where: { groupDbId_credentialId: { groupDbId: pool.id, credentialId: credential.id } },
             data: { enabled: false },
         });
-        await expect(inTx(tx => listTeamCredentialDirectSourceMembersInTx(tx, {
-            custodianAccountId: owner.id,
-            source,
-        }))).resolves.toEqual([]);
+        await expect(readDirectMembers(owner.id, source)).resolves.toEqual([]);
         await db.connectedServiceAuthGroup.delete({ where: { id: pool.id } });
         await expect(resolve(owner.id, source)).resolves.toEqual({ status: "unavailable", reason: "source_missing" });
         await db.connectedServiceAuthGroup.create({ data });

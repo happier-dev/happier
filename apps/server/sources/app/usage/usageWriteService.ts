@@ -1640,7 +1640,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
 
 /**
  * Writes the immutable request-count fact used by Team credential admission.
- * Entitlement and limit evaluation remain in the admission owner; this helper
+ * Entitlement, Session ownership and limit evaluation remain in the admission owner; this helper
  * deliberately has no public route and accepts only a server-created authority.
  */
 export async function recordTeamCredentialAdmissionUsageEventInTx(
@@ -1655,9 +1655,6 @@ export async function recordTeamCredentialAdmissionUsageEventInTx(
         authority: Extract<TeamCredentialUsageWriteAuthority, { kind: "teamCredentialAdmission" }>;
     }>,
 ): Promise<Readonly<{ id: string; created: boolean }>> {
-    if (params.sessionId && !(await ensureSessionOwnedByAccount(tx, { accountId: params.accountId, sessionId: params.sessionId }))) {
-        throw new Error("team credential usage session not found");
-    }
     const source = TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE;
     const idempotencyKey = buildTeamCredentialAdmissionIdempotencyKey({
         storageAccountId: params.accountId,

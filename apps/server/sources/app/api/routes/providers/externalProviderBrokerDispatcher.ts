@@ -5,7 +5,7 @@ import { PEER_TCP_TUNNEL_DEFAULT_INITIAL_WINDOW_BYTES } from '@happier-dev/proto
 import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, type PeerTcpTunnelRelayEnvelope } from '@happier-dev/protocol/machines/peer/mediation/tunnel/relay';
 import { decodePeerTcpTunnelBinaryFrameV2 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/v2';
 import { type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
-import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_APPLICATION_HTTP_PATH_V1, TeamCredentialProviderBrokerApplicationCarrierRequestV1Schema, TeamCredentialExternalProviderApplicationRequestV1Schema, TeamCredentialResourceTestApplicationRequestV1Schema, type TeamCredentialResourceTestApplicationRequestV1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
+import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_APPLICATION_HTTP_PATH_V1, TeamCredentialResourceTestApplicationRequestV1Schema, type TeamCredentialProviderBrokerApplicationCarrierRequestV1, type TeamCredentialResourceTestApplicationRequestV1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import { TeamCredentialUsageLimitDenialV1Schema, type TeamCredentialTestActionOutputV1 } from '@happier-dev/protocol/teams';
 import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER, PROVIDER_BROKER_APPLICATION_LIMIT_METRIC_HEADER,
@@ -40,7 +40,7 @@ type ProviderBrokerCarrierDispatchResult = Extract<Awaited<ReturnType<ExternalPr
     }>);
 
 type ProviderBrokerCarrierDispatch = (input: Readonly<{
-    request: unknown;
+    request: TeamCredentialProviderBrokerApplicationCarrierRequestV1;
     binding: ProviderBrokerRelayApplicationBindingV1;
     target: Readonly<{ custodianAccountId: string; brokerMachineId: string }>;
     signal: AbortSignal;
@@ -103,8 +103,7 @@ function createProviderBrokerCarrierDispatch(input: Readonly<{
     env: NodeJS.ProcessEnv;
     createRelayTransport: PeerTcpTunnelRelayTransportFactory;
 }>): ProviderBrokerCarrierDispatch {
-    return async ({ request: rawRequest, binding, target, signal }) => {
-        const request = TeamCredentialProviderBrokerApplicationCarrierRequestV1Schema.parse(rawRequest);
+    return async ({ request, binding, target, signal }) => {
         const config = readMachineTunnelFeatureEnv(input.env);
         const signing = resolvePeerMediationGrantSigningConfig(input.env);
         if (!signing.ok) {
@@ -318,8 +317,7 @@ export function createExternalProviderBrokerDispatcher(input: Readonly<{
     createRelayTransport: PeerTcpTunnelRelayTransportFactory;
 }>): (input: Parameters<ExternalProviderBrokerDispatch>[0]) => Promise<ProviderBrokerCarrierDispatchResult> {
     const dispatch = createProviderBrokerCarrierDispatch(input);
-    return async ({ request: rawRequest, target, signal }) => {
-        const request = TeamCredentialExternalProviderApplicationRequestV1Schema.parse(rawRequest);
+    return async ({ request, target, signal }) => {
         return await dispatch({
             request,
             target,

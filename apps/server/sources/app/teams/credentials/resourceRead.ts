@@ -34,10 +34,8 @@ import { isEffectiveTeamMembership, type TeamMembershipLifetimeContext } from ".
 import { isEffectiveTeamGroupMembership, type TeamGroupMembershipLifetimeContext } from "../groups/effectiveGroupMembership";
 import { sessionHistoryAccessOf } from "../memberships/sessionHistory";
 import {
-    listTeamCredentialDirectSourceMembersInTx,
     parsePublishedTeamCredentialSourceVersions,
     projectTeamCredentialDirectSourceCurrentnesses,
-    resolveTeamCredentialSourceMemberCurrentnessInTx,
     resolveTeamCredentialResourceSourceInTx,
     resolveTeamCredentialResourceSourcesInTx,
     type TeamCredentialResourceSourceResolution,
@@ -48,7 +46,6 @@ import {
     readTeamCredentialRecipientBindingsInTx,
     type TeamDirectRecipientBindings,
 } from "./recipientMaterialCurrentness";
-import { hasTeamCredentialDirectDeliveryActivityInTx } from "./resourceActivity";
 import { resolveCurrentTeamCredentialUsageCapabilitiesForResource } from './usageCapabilities';
 import { classifyTeamCredentialBrokerMachineEligibility, TEAM_CREDENTIAL_BROKER_MACHINE_SELECT } from './brokerMachineEligibility';
 import { projectMachinePoolPrivateLabelForRecipient } from '@/app/machines/pools/privateLabels';
@@ -621,86 +618,6 @@ export type TeamCredentialCatalogProjectionRequest = Readonly<{
     directMaterialReferences: readonly Readonly<{ sourceMemberKey: string; sourceVersion: string }>[];
 }>;
 
-async function readCurrentDirectMaterialReferencesInTx(
-    tx: Tx,
-    row: ResourceRow,
-    actorAccountId: string,
-    source: ReturnType<typeof TeamCredentialSourceBindingV1Schema.parse> | null,
-) {
-    const [materials, recipient, sourceMembers] = await Promise.all([
-        tx.teamCredentialRecipientMaterial.findMany({
-            where: { resourceId: row.id, recipientAccountId: actorAccountId },
-            select: {
-                sourceMemberKey: true,
-                sourceVersion: true,
-                recipientMode: true,
-                recipientContentPublicKeyFingerprint: true,
-            },
-        }),
-        tx.account.findUnique({
-            where: { id: actorAccountId },
-            select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
-                pqRecoveryRotationProofV1: true },
-        }),
-        source === null ? Promise.resolve(null) : listTeamCredentialDirectSourceMembersInTx(tx, {
-            custodianAccountId: row.custodianAccountId,
-            source,
-        }),
-    ]);
-    const recipientBinding = recipient === null ? undefined
-        : (await readTeamCredentialRecipientBindingsInTx(tx, [recipient])).get(recipient.id);
-    const published = parsePublishedTeamCredentialSourceVersions(row.directSourceVersionsJson);
-    const currentMembersByKey = new Map((sourceMembers ?? []).map((member) => [
-        computeTeamCredentialSourceMemberKeyV1(member),
-        member,
-    ]));
-    const currentSourceVersions = new Map<string, string | null>();
-    if (source !== null) {
-        for (const memberKey of currentMembersByKey.keys()) {
-            const currentness = await resolveTeamCredentialSourceMemberCurrentnessInTx(tx, {
-                deliveryMode: 'direct',
-                custodianAccountId: row.custodianAccountId,
-                source,
-                sourceMemberKey: memberKey,
-            });
-            if (currentness.status === "current") {
-                currentSourceVersions.set(memberKey, currentness.sourceVersion);
-            }
-        }
-    }
-    // The custodian publishes a source version per member the moment direct
-    // delivery is configured, so a published set with no envelope for this
-    // recipient yet is "preparing", not "never delivered".
-    const publishedForDirect = published !== null && Object.keys(published).length > 0;
-    if (!recipientBinding || published === null) {
-        return { current: [], materialCount: materials.length, publishedForDirect };
-    }
-    const current = materials.filter((material) => (
-        currentMembersByKey.has(material.sourceMemberKey)
-        && published[material.sourceMemberKey] === material.sourceVersion
-        && currentSourceVersions.has(material.sourceMemberKey)
-        && (currentSourceVersions.get(material.sourceMemberKey) === null
-            || matchesTeamCredentialSourceVersionBasisV1(material.sourceVersion,
-                currentSourceVersions.get(material.sourceMemberKey)!))
-        && recipientBinding.read.some(binding => matchesTeamCredentialRecipientBinding(material, binding))
-    )).flatMap(({ sourceMemberKey, sourceVersion }) => {
-        const member = currentMembersByKey.get(sourceMemberKey);
-        return member?.kind === "connected_account"
-            ? [{
-                sourceMemberKey,
-                sourceVersion,
-                disclosedMember: {
-                    service: member.service,
-                    accountId: member.connectedAccountId,
-                },
-            }]
-            : member
-                ? [{ sourceMemberKey, sourceVersion }]
-                : [];
-    });
-    return { current, materialCount: materials.length, publishedForDirect };
-}
-
 function projectCurrentDirectMaterialReferences(input: Readonly<{
     row: ResourceRow;
     source: ReturnType<typeof TeamCredentialSourceBindingV1Schema.parse> | null;
@@ -733,24 +650,23 @@ function projectCurrentDirectMaterialReferences(input: Readonly<{
     };
 }
 
-async function projectCatalogEntryInTx(
-    tx: Tx,
+function projectCatalogEntry(
     row: ResourceRow,
     source: TeamCredentialSourceBindingV1 | null,
     audience: ResourceAudience,
     actorAccountId: string,
-    prefetchedSourceResolution: TeamCredentialResourceSourceResolution | null | undefined,
+    resolvedSource: TeamCredentialResourceSourceResolution,
     entitlement: TeamCredentialEntitlementDecision,
-    captureProjectionFacts?: (facts: Readonly<{
+    captureProjectionFacts: (facts: Readonly<{
         entitlement: Extract<TeamCredentialEntitlementDecision, { ok: true }>;
         source: ReturnType<typeof TeamCredentialSourceBindingV1Schema.parse> | null;
         sessionUsePolicyValid: boolean;
         sourceIsCurrent: boolean;
         directMaterialReferences: readonly Readonly<{ sourceMemberKey: string; sourceVersion: string }>[];
     }>) => void,
-    prefetchedUsageEvaluation?: TeamCredentialUsageAdmissionLimitEvaluation | null,
-    prefetchedDirectMaterial?: ReturnType<typeof projectCurrentDirectMaterialReferences>,
-    prefetchedWasDirectlyDelivered?: boolean,
+    usageLimitEvaluation: TeamCredentialUsageAdmissionLimitEvaluation | null,
+    directMaterial: ReturnType<typeof projectCurrentDirectMaterialReferences>,
+    wasDirectlyDelivered: boolean,
 ) {
     const displayName = projectTeamCredentialResourceDisplayNameForRecipient({
         serialized: row.displayName,
@@ -815,7 +731,7 @@ async function projectCatalogEntryInTx(
     }
 
     const policy = TeamCredentialResourceCatalogEntryV1Schema.shape.sessionUsePolicy.safeParse(row.sessionUsePolicy);
-    const usageEvaluation = entitlement.mayBroker ? prefetchedUsageEvaluation ?? null : null;
+    const usageEvaluation = entitlement.mayBroker ? usageLimitEvaluation : null;
     const usageLimit = usageEvaluation && !usageEvaluation.ok && 'denied' in usageEvaluation
         ? {
             metric: usageEvaluation.denied.metric,
@@ -823,10 +739,7 @@ async function projectCatalogEntryInTx(
             resetsAtUtc: usageEvaluation.denied.resetsAt.toISOString(),
         }
         : null;
-    const sourceResolution = source === null ? null : prefetchedSourceResolution ?? await resolveTeamCredentialResourceSourceInTx(tx, {
-        custodianAccountId: row.custodianAccountId,
-        source,
-    });
+    const sourceResolution = source === null ? null : resolvedSource;
     let directMaterialState: "revoked" | "never_delivered" | "preparing" | "current" | "stale" = "revoked";
     // Retained first-disclosure history, kept apart from readiness: a
     // custodian prepares a tuple before the recipient ever opens it, so
@@ -841,25 +754,16 @@ async function projectCatalogEntryInTx(
         }>;
     }>[] = [];
     if (entitlement.mayReceiveDirect) {
-        const [material, wasDirectlyDelivered] = prefetchedDirectMaterial ? [
-            prefetchedDirectMaterial, prefetchedWasDirectlyDelivered ?? false,
-        ] : await Promise.all([
-            readCurrentDirectMaterialReferencesInTx(tx, row, actorAccountId, source),
-            hasTeamCredentialDirectDeliveryActivityInTx(tx, {
-                resourceId: row.id,
-                recipientAccountId: actorAccountId,
-            }),
-        ]);
-        currentDirectReferences = material.current;
+        currentDirectReferences = directMaterial.current;
         directDeliveryRecorded = wasDirectlyDelivered;
-        directMaterialState = material.current.length > 0
+        directMaterialState = directMaterial.current.length > 0
             ? "current"
-            : material.materialCount > 0 || wasDirectlyDelivered
+            : directMaterial.materialCount > 0 || wasDirectlyDelivered
                 ? "stale"
                 // The custodian has published this resource's direct source
                 // versions, so envelopes for this recipient are owed and on the
                 // way: "preparing", not "never delivered".
-                : material.publishedForDirect
+                : directMaterial.publishedForDirect
                     ? "preparing"
                     : "never_delivered";
     }
@@ -895,7 +799,7 @@ async function projectCatalogEntryInTx(
                     : "choose_another_resource" as const;
     const placementRead = readTeamCredentialBrokerPlacement(row);
     const hasBrokerPlacement = placementRead.ok && placementRead.placement !== null;
-    captureProjectionFacts?.({ entitlement, source, sourceIsCurrent: sourceResolution?.status === 'current',
+    captureProjectionFacts({ entitlement, source, sourceIsCurrent: sourceResolution?.status === 'current',
         sessionUsePolicyValid: policy.success, directMaterialReferences: currentDirectReferences });
     const projected = TeamCredentialResourceCatalogEntryV1Schema.safeParse({
         id: row.id,
@@ -1094,8 +998,8 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
     const decoded = input.cursor ? decodeTeamCredentialResourcesCursorV1(input.cursor, queryKey) : null;
     if (decoded?.status === 'invalid') return { ok: false as const, error: 'invalid_resource_input' as const };
     const after = decoded?.status === 'ok' ? decoded.cursor : null;
-    const projected: Array<{ row: ResourceRow; resource: NonNullable<Awaited<ReturnType<typeof projectCatalogEntryInTx>>> }> = [];
-    const projectionFactsByResourceId = new Map<string, Parameters<NonNullable<Parameters<typeof projectCatalogEntryInTx>[7]>>[0]>();
+    const projected: Array<{ row: ResourceRow; resource: NonNullable<ReturnType<typeof projectCatalogEntry>> }> = [];
+    const projectionFactsByResourceId = new Map<string, Parameters<Parameters<typeof projectCatalogEntry>[6]>[0]>();
     const candidateWindow = input.selectedWindow ?? await readTeamCredentialResourceCandidatesInTx(tx, {
         selection: { kind: 'recipient', accountId: input.actorAccountId, teamIds: input.teamIds, resourceId: input.resourceId }, after, limit,
     });
@@ -1192,17 +1096,16 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
             )),
             actorAccountId: input.actorAccountId,
         });
-        const page = await Promise.all(candidateProjectionInputs.map(async ({ row, index, audience, entitlement, sourceOwnerDisplayName, sharedWithTeamScope }) => ({
+        const page = candidateProjectionInputs.map(({ row, index, audience, entitlement, sourceOwnerDisplayName, sharedWithTeamScope }) => ({
             row,
             sourceOwnerDisplayName,
             sharedWithTeamScope,
-            resource: await projectCatalogEntryInTx(
-                tx,
+            resource: projectCatalogEntry(
                 row,
                 candidateSources[index] ?? null,
                 audience,
                 input.actorAccountId,
-                sourceResolutions[index],
+                sourceResolutions[index]!,
                 entitlement,
                 facts => projectionFactsByResourceId.set(row.id, facts),
                 usageEvaluations.get(row.id) ?? null,
@@ -1215,7 +1118,7 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
                 }),
                 deliveredResourceIds.has(row.id),
             ),
-        })));
+        }));
         projected.push(...page.flatMap(value => value.resource ? [{ row: value.row, resource: {
             ...value.resource, sourceOwnerDisplayName: value.sourceOwnerDisplayName,
             ...(value.sharedWithTeamScope === undefined ? {} : { sharedWithTeamScope: value.sharedWithTeamScope }),
