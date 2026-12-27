@@ -1,13 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { type AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getHappierTempRoot, readHappierTempDirOwner } from '@happier-dev/cli-common/tempDirs';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, DISCUSSION_UPLOAD_CONTENT_TYPE_V1 } from '@happier-dev/transfers';
 import { db } from '@/storage/db';
+import { resolveLocalPrivateFilesDir } from '@/storage/privateFiles/privateFilesLocal';
 import { decodeBase64 } from 'privacy-kit';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { openArtifactBlobBytes } from '@/app/artifacts/artifactBlobService';
@@ -18,14 +19,20 @@ import { createAttachmentApp } from '../discussions/discussionAttachments.testki
 import { artifactsRoutes } from './artifactsRoutes';
 import { registerArtifactUploadRoutes } from './registerArtifactUploadRoutes';
 
-const staging = vi.hoisted(() => ({ fullReads: 0 }));
+const staging = vi.hoisted(() => ({ fullReads: 0, fullStoragePrefix: '' }));
 vi.mock('node:fs/promises', async importOriginal => {
     const actual = await importOriginal<typeof fs>();
     const readFile: typeof actual.readFile = (async (...args: Parameters<typeof actual.readFile>) => {
         if (String(args[0]).endsWith('.upload')) staging.fullReads += 1;
         return actual.readFile(...args);
     }) as typeof actual.readFile;
-    return { ...actual, readFile };
+    const writeFile: typeof actual.writeFile = async (path, data, options) => {
+        if (staging.fullStoragePrefix && String(path).startsWith(staging.fullStoragePrefix)) {
+            throw Object.assign(new Error('Storage full'), { code: 'ENOSPC' });
+        }
+        await actual.writeFile(path, data, options);
+    };
+    return { ...actual, readFile, writeFile };
 });
 
 const profile = process.env.HAPPIER_TEST_PROFILE_STAGED_BINARY_UPLOAD;
@@ -94,6 +101,45 @@ describe('staged binary HTTP finalization (SQLite, local private storage)', () =
             expect(metadataRow).not.toHaveProperty('currentBlobId');
             expect(metadataRow).not.toHaveProperty('body');
         } finally {
+            await app.close();
+            restoreEnvironment();
+        }
+    }, 60_000);
+
+    it('returns the private storage refusal when conversion staging runs out of space and keeps the original blob readable', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { app, restoreEnvironment } = createAttachmentApp(() => owner.id);
+        artifactsRoutes(app);
+        const artifactId = randomUUID();
+        const blobId = randomUUID();
+        const original = Buffer.from('original blob');
+        const replacement = Buffer.from([2, 1, 2]);
+        const upload = (metadata: object, bytes: Buffer) => app.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
+            headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
+            payload: Buffer.concat([Buffer.from(JSON.stringify({ artifactId, blobId, sizeBytes: bytes.length, ...metadata }) + '\n'), bytes]),
+        });
+        try {
+            const created = await upload({
+                kind: 'create', t: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                header: encodePlainArtifactStoredContent({ title: 'Source' }),
+                body: encodePlainArtifactStoredContent({ body: { blobId, mime: 'application/octet-stream',
+                    sizeBytes: original.length, sha256: createHash('sha256').update(original).digest('hex') } }),
+            }, original);
+            expect(created.statusCode, created.body).toBe(200);
+            const convert = () => upload({ kind: 'encryption-conversion', t: 'encrypted' }, replacement);
+            const staged = await convert();
+            expect(staged.statusCode, staged.body).toBe(200);
+            expect((await app.inject({ method: 'DELETE', url: '/v1/artifacts/content/uploads/' + staged.json().uploadId })).statusCode).toBe(200);
+
+            staging.fullStoragePrefix = join(resolveLocalPrivateFilesDir(), 'artifacts', artifactId, blobId) + sep;
+            const refused = await convert();
+            expect.soft(refused.statusCode, refused.body).toBe(503);
+            expect.soft(refused.json()).toEqual({ error: 'private_storage_unavailable', reason: 'backend_unavailable' });
+            const read = await app.inject({ url: '/v1/artifacts/' + artifactId + '/blobs/' + blobId });
+            expect(read.statusCode, read.body).toBe(200);
+            expect(read.json()).toMatchObject({ blobId, content: { t: 'plain', v: original.toString('base64') } });
+        } finally {
+            staging.fullStoragePrefix = '';
             await app.close();
             restoreEnvironment();
         }

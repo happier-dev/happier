@@ -262,6 +262,8 @@ export function projectArtifactAccountEncryptionMigrationAudience(
     return projectArtifactPublicAudience(row.publicShare, row.signedInLink !== null);
 }
 
+const artifactAccountEncryptionMigrationScope = (accountId: string) => ({ accountId, deletedAt: null });
+
 export async function readArtifactAccountEncryptionMigrationRowsInTx(
     tx: Tx,
     accountId: string,
@@ -269,7 +271,7 @@ export async function readArtifactAccountEncryptionMigrationRowsInTx(
     selection: Prisma.ArtifactWhereInput = {},
 ): Promise<readonly ArtifactAccountEncryptionMigrationRow[]> {
     const rows = await tx.artifact.findMany({
-        where: { ...selection, accountId, ...(page?.afterId ? { id: { gt: page.afterId } } : {}) },
+        where: { ...selection, ...artifactAccountEncryptionMigrationScope(accountId), ...(page?.afterId ? { id: { gt: page.afterId } } : {}) },
         ...(page ? { orderBy: { id: 'asc' as const }, take: page.take } : {}),
         select: {
             id: true,
@@ -509,7 +511,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         ? readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) === ENCRYPTED_DATA_KEY_OTHER_TAG
         : isLegacyEncryptedDataKeyEnvelopeV1(privacyKit.decodeBase64(envelope));
     if (params.directive.action === 'migrate') {
-        const parents = await params.tx.artifact.findMany({ where: { accountId: params.accountId },
+        const parents = await params.tx.artifact.findMany({ where: artifactAccountEncryptionMigrationScope(params.accountId),
             select: { id: true }, orderBy: { id: 'asc' } });
         // The transition coordinator has admitted the complete ordered Account audience.
         // Acquire the existing Artifact parent locks before inventorying associated content.
@@ -2437,7 +2439,7 @@ export async function deleteArtifact(params: {
             }
             if (!access.canDelete) return { ok: false, error: 'artifact_access_forbidden' } as const;
             const { owner } = access;
-            if (owner.kind === 'account') {
+            if (owner.kind === 'account' && !artifact.deletedAt) {
                 const account = await tx.account.findUnique({
                     where: { id: owner.accountId },
                     select: artifactUpdateEncryptionSelect,

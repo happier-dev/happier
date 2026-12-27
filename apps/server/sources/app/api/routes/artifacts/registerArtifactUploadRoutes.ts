@@ -142,6 +142,10 @@ export function registerArtifactUploadRoutes(app: Fastify): void {
                                                 authentication, undefined, request.authTokenKind);
                                     }
                                     return { success: true, path: destination.artifactId, sizeBytes, result };
+                                } catch (error) {
+                                    const refusal = readArtifactPrivateStorageHttpRefusal(error);
+                                    if (!refusal) throw error;
+                                    return { success: true, path: destination.artifactId, sizeBytes, result: refusal };
                                 } finally { await rm(tempPath, { force: true }); }
                             },
                         } });

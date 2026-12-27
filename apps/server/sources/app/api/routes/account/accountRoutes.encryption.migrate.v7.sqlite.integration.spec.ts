@@ -91,6 +91,9 @@ import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expr
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { getDiscussion } from '@/app/discussions/queries';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { ArtifactAccountEncryptionMigrationInventoryV1Schema } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
+import * as privateFiles from '@/storage/blob/files';
 import { publicShareRoutes } from '@/app/api/routes/share/publicShareRoutes';
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { commitDiscussionRecipientKeyEnvelopes, readDiscussionRecipientCensus } from '@/app/discussions/accessService';
@@ -965,6 +968,84 @@ describe("account encryption migration .7 SQLite matrix", () => {
                     .toEqual(committed);
             }
         } finally { await app.close(); }
+    });
+
+    it('converts and replays live Artifacts while a retired blob remains available for deletion retry', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1' });
+        const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const liveId = randomUUID();
+        const retiredId = randomUUID();
+        const blobId = randomUUID();
+        const source = { accountId: owner.id, header: Uint8Array.of(2, 3, 4), body: Uint8Array.of(2, 5, 6),
+            dataEncryptionKey: Uint8Array.of(3, 4, 5), headerVersion: 1, bodyVersion: 1 };
+        await db.artifact.create({ data: { ...source, id: liveId } });
+        await db.artifact.create({ data: { ...source, id: retiredId, currentBlobId: blobId } });
+        const bytes = Buffer.from([7, 8, 9]);
+        const prepared = (await prepareArtifactBlobWrite({ accountId: owner.id, artifactId: retiredId,
+            blob: { blobId, content: { t: 'encrypted', c: bytes.toString('base64') } } }))!;
+        await inTx(async tx => {
+            await tx.artifactBlob.create({ data: prepared.row });
+            await completeArtifactBlobCandidateCustodyInTx(tx, prepared);
+        });
+
+        const app = createTestApp();
+        artifactsRoutes(app);
+        const headers = { 'x-test-user-id': owner.id, ...currentCompatibilityHeaders() };
+        const remove = (accountId = owner.id) => app.inject({ method: 'DELETE', url: '/v1/artifacts/' + retiredId,
+            headers: { ...headers, 'x-test-user-id': accountId } });
+        const realDelete = privateFiles.deletePrivateFile;
+        const deletion = vi.spyOn(privateFiles, 'deletePrivateFile').mockImplementation(async key => {
+            if (key === prepared.row.storageKey) throw new Error('Storage unavailable');
+            await realDelete(key);
+        });
+        try {
+            expect((await remove()).statusCode).toBe(500);
+            const retired = await db.artifact.findUniqueOrThrow({ where: { id: retiredId } });
+            expect(retired.deletedAt).toBeInstanceOf(Date);
+            const retainedBlob = await db.artifactBlob.findUniqueOrThrow({ where: { id: blobId } });
+            const inventoryResponse = await app.inject({ url: '/v1/account/encryption/artifacts', headers });
+            expect(inventoryResponse.statusCode, inventoryResponse.body).toBe(200);
+            const inventory = ArtifactAccountEncryptionMigrationInventoryV1Schema.parse(inventoryResponse.json());
+            expect.soft(inventory.items.map(item => item.id)).toEqual([liveId]);
+            expect(await db.artifact.findUnique({ where: { id: retiredId } })).toEqual(retired);
+
+            const live = inventory.items.find(item => item.id === liveId)!;
+            const account = await db.account.findUniqueOrThrow({ where: { id: owner.id } });
+            const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
+            const options = { method: 'POST' as const, url: '/v1/account/encryption/migrate', headers, payload: {
+                toMode: 'plain', expectedAccountVersion: account.seq, expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
+                expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint, expectedSettingsVersion: account.settingsVersion,
+                settingsContent: null, connectedServices: { action: 'assert_empty' }, automations: { action: 'assert_empty' },
+                machines: { action: 'assert_empty' }, todos: { action: 'assert_empty' }, sessions: { action: 'assert_empty' },
+                ...EMPTY_AMENDMENT9_DIRECTIVES,
+                artifacts: { action: 'migrate', items: [{ artifactId: liveId, expectedHeaderVersion: live.headerVersion,
+                    expectedBodyVersion: live.bodyVersion, expectedDataEncryptionKey: live.dataEncryptionKey,
+                    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent({ title: 'Current' }),
+                    body: encodePlainArtifactStoredContent({ body: 'Content' }), blobs: [], revisions: [], recipientKeyEnvelopes: [] }] },
+            } };
+            const response = await app.inject(options);
+            expect(response.statusCode, response.body).toBe(200);
+            const replay = await app.inject(options);
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(AccountEncryptionMigrateSuccessResponseSchema.parse(replay.json())).toEqual(
+                AccountEncryptionMigrateSuccessResponseSchema.parse(response.json()));
+            expect(await db.account.findUnique({ where: { id: owner.id }, select: { encryptionMode: true } })).toEqual({ encryptionMode: 'plain' });
+
+            expect((await remove(other.id)).statusCode).toBe(404);
+            expect((await remove()).statusCode).toBe(500);
+            expect(await db.artifact.findUnique({ where: { id: retiredId } })).toEqual(retired);
+            expect(await db.artifactBlob.findUnique({ where: { id: blobId } })).toEqual(retainedBlob);
+            deletion.mockRestore();
+            expect((await remove()).statusCode).toBe(200);
+            expect(await db.artifact.findUnique({ where: { id: retiredId } })).toBeNull();
+            expect(await db.artifactBlob.findUnique({ where: { id: blobId } })).toBeNull();
+            await expect(privateFiles.readPrivateFile(retainedBlob.storageKey)).rejects.toMatchObject({ code: 'ENOENT' });
+        } finally {
+            deletion.mockRestore();
+            await app.close();
+        }
     });
 
     it.each(["body", "added_revision", "document_quota", "account_quota"] as const)("rejects retained Artifact %s without replacing the head or Account mode", async (drift) => {
