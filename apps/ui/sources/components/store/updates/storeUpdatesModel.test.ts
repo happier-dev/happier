@@ -403,6 +403,22 @@ describe('buildStoreUpdates plugin observations', () => {
     expect(view.count).toBeNull();
   });
 
+  it('counts a missing plugin placement as unchecked until the next complete check', () => {
+    const row = plugin('acme.a');
+    const first = row.installations[0];
+    if (!first) throw new Error('Expected the first installation');
+    const second = { ...first, materialization: { ...first.materialization, machineId: 'other-machine', materializationId: 'installed-elsewhere' } };
+    const installed = { ...row, installations: [first, second] };
+    const current = { key: row.key, pluginId: row.native.pluginId, machineId: first.materialization.machineId,
+      state: 'current' as const, observation: { state: 'current' as const }, from: '1.0.0' };
+    const partial = buildStoreUpdates([installed], [], { checkedAt: 1, failed: false }, [current]);
+    expect(partial).toMatchObject({ count: null, unchecked: 1, freshness: { checked: 0 } });
+    const full = buildStoreUpdates([installed], [], { checkedAt: 2, failed: false }, [
+      current, { ...current, machineId: second.materialization.machineId },
+    ]);
+    expect(full).toMatchObject({ count: 0, unchecked: 0, freshness: { checked: 1 } });
+  });
+
   it('keeps installed plugins checkable before their first observation and does not claim complete coverage', () => {
     const cold = buildStoreUpdates(rows, [], undefined, rows.map(row => update(row.native.pluginId, 'unknown')));
     expect(cold.tracked).toBe(3);

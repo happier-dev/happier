@@ -212,8 +212,14 @@ export function buildStoreUpdates(
       tracked += 1;
       const updates = pluginUpdates.get(row.key);
       if (!updates?.length) { complete = false; continue; }
-      if (updates.some(update => update.state === 'unchecked')) { unchecked += 1; complete = false; }
-      if (updates.every(update => update.observation && update.state !== 'unchecked')) successful += 1;
+      const reportedMachines = new Set(updates.flatMap(update => update.observation && update.machineId ? [update.machineId] : []));
+      const missing = reportedMachines.size > 0
+        ? row.installations.filter(({ materialization }) => !reportedMachines.has(materialization.machineId)).length
+        : 0;
+      const failedPlacements = updates.filter(update => update.state === 'unchecked').length;
+      unchecked += missing + failedPlacements;
+      if (missing > 0 || failedPlacements > 0) complete = false;
+      else if (updates.every(update => update.observation)) successful += 1;
       for (const update of updates) {
         if (!update.observation) { complete = false; continue; }
         const pluginEntry: StoreUpdateEntry | null = update.state === 'unchecked'

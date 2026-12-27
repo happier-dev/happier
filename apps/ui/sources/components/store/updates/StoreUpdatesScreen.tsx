@@ -76,7 +76,7 @@ export function StoreUpdatesScreen(): React.ReactNode {
   const count = usePublishStoreUpdatesCount(presented, check.checking ? null : view.count,
     copies.loaded && !copies.checking && copies.answered === copies.tracked ? copies.entries.length : null);
   const unchecked = view.unchecked + copies.unchecked;
-  const failed = check.failed || copies.unchecked > 0;
+  const failed = check.failed || unchecked > 0;
   const nothingWaiting = view.sections.length === 0 && copies.entries.length === 0;
   const checkAll = React.useCallback(() => { void checkNow(); void copies.checkNow(); }, [checkNow, copies.checkNow]);
   const refreshBrowserExtensions = browserExtension.continuation;
