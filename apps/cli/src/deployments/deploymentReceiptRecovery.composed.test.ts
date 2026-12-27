@@ -33,6 +33,7 @@ const cases = (['plain', 'e2ee'] as const).flatMap(mode =>
         .map(([operationState, existingFailure]) => ({ mode, operationState, existingFailure, providerHandoff: false, retry: false, restart: undefined as 'running' | 'outcome_unknown' | undefined, activationStarted: false }))
         .concat([
             { mode, operationState: 'succeeded' as const, existingFailure: false, providerHandoff: true, retry: false, restart: undefined, activationStarted: false },
+            { mode, operationState: 'failed' as const, existingFailure: false, providerHandoff: true, retry: false, restart: undefined, activationStarted: false },
             { mode, operationState: 'succeeded' as const, existingFailure: false, providerHandoff: false, retry: true, restart: undefined, activationStarted: false },
             { mode, operationState: 'missing' as const, existingFailure: false, providerHandoff: false, retry: false, restart: 'running' as const, activationStarted: false },
             { mode, operationState: 'missing' as const, existingFailure: false, providerHandoff: false, retry: false, restart: 'outcome_unknown' as const, activationStarted: false },
@@ -71,7 +72,8 @@ it.each(cases)(
             observation: { v: 1, state: 'running', observedAtMs: 1, providerDeploymentId: 'provider-deployment' },
         } });
     if (existingFailure) receipt.content.failure = { code: 'deployment_build_failed', phase: 'build' };
-    Object.assign(receipt.deployment, { operation: retry ? 'promote' : 'rollback', state: 'running', revision: 2, requestedByAccountId: 'owner',
+    const actionId = providerHandoff ? 'deployments.deploy' : 'deployments.rollback';
+    Object.assign(receipt.deployment, { operation: retry ? 'promote' : providerHandoff ? 'deploy' : 'rollback', state: 'running', revision: 2, requestedByAccountId: 'owner',
         actionOperationId: 'old-operation', acceptedExecution: { v: 1,
             controller: { machineId: 'machine-a', installationId: identity.installationId },
             builder: { machineId: 'machine-a', installationId: identity.installationId } } });
@@ -98,8 +100,8 @@ it.each(cases)(
         generateOperationId: () => nextOperationId });
     const scope = { accountId: 'owner', machineId: 'machine-a' };
     if (!retry && operationState !== 'missing') {
-        operations.store.create({ operationId: 'old-operation', scope, actionId: 'deployments.rollback',
-            title: 'Rollback', cancellation: 'supported', inputIdentity: '{}' });
+        operations.store.create({ operationId: 'old-operation', scope, actionId,
+            title: providerHandoff ? 'Deploy' : 'Rollback', cancellation: 'supported', inputIdentity: '{}' });
         if (operationState === 'failed') operations.store.fail('old-operation', { errorCode: 'action_forbidden', error: 'action_forbidden' });
         else if (operationState === 'succeeded') operations.store.succeed('old-operation', {});
         else operations.store.markRunning('old-operation');
@@ -152,7 +154,7 @@ it.each(cases)(
             return { status: 200, data: { ok: true, environmentId: receipt.deployment.environmentId, revision: 1,
                 deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: body.state } };
         }
-        expect(path).toBe(`/v1/deployments/environments/${receipt.deployment.environmentId}/rollback`);
+        expect(path).toBe(`/v1/deployments/environments/${receipt.deployment.environmentId}/${providerHandoff ? 'deploy' : 'rollback'}`);
         if (receipt.deployment.state === 'running') return { status: 200,
             data: { ok: false, error: 'deployment_in_progress', deploymentId: receipt.deployment.id } };
         const operationId = readHomeRequestBody(request.data).actionOperationId;
@@ -222,15 +224,15 @@ it.each(cases)(
         contentArtifactId: 'fresh-candidate', contentHeaderVersion: 1, contentBodyVersion: 1 };
     const compactInput = { serverId: input.serverId, environmentId: input.environmentId,
         deploymentId: input.deploymentId, requestKey: input.requestKey };
-    const result = await operations.observeExecution({ actionId: 'deployments.rollback', input,
+    const result = await operations.observeExecution({ actionId, input,
         execute: async context => {
             const requester = { ...context, runtimeAccountId: 'owner' };
             // The UI enters preparation before native admission. Recovery must
             // happen here even when later review cannot proceed.
-            await deps.prepareDeploymentAction({ actionId: 'deployments.rollback', input: compactInput, context: requester });
+            await deps.prepareDeploymentAction({ actionId, input: providerHandoff ? input : compactInput, context: requester });
             expect(receipt.deployment.state).toBe(operationState === 'running' || providerHandoff ? 'running'
                 : operationState === 'failed' ? 'failed' : 'outcome_unknown');
-            const result = await deps.deploymentAction('deployments.rollback', input, requester);
+            const result = await deps.deploymentAction(actionId, input, requester);
             return 'errorCode' in result ? result : { ok: true as const, result };
         } });
     if (operationState === 'running' || providerHandoff) {

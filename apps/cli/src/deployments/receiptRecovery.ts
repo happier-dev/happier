@@ -34,12 +34,12 @@ export async function settleInterruptedDeploymentReceiptForHost(request: Readonl
         const operation = await host.readOperation(header.actionOperationId, request.context);
         if (operation && operation.state !== 'failed' && operation.state !== 'cancelled' && operation.state !== 'succeeded') continue;
         let state: DeploymentStateV1 = operation?.state === 'failed' ? 'failed' : operation?.state === 'cancelled' ? 'cancelled' : 'outcome_unknown';
-        const receipt = startup || state === 'outcome_unknown' ? await host.readReceipt(header, request.context) : null;
+        const receipt = await host.readReceipt(header, request.context);
         // A finite controller operation can finish after handing work to a
         // provider. Its retained provider id belongs to the existing observer.
-        if (receipt?.content.platform?.observation.providerDeploymentId) continue;
+        if (receipt.content.platform?.observation.providerDeploymentId) continue;
         let content: DeploymentContentV1 | undefined;
-        if (startup && receipt) {
+        if (startup) {
             const retained = receipt.content;
             const builder = header.acceptedExecution?.builder;
             const building = builder && retained.ownServer?.stageLogs?.some(log => log.machineId === builder.machineId
@@ -51,7 +51,7 @@ export async function settleInterruptedDeploymentReceiptForHost(request: Readonl
                 failure: { code: 'machine_unavailable', phase: 'build', effectAttempted: false,
                     failureCause: { phase: 'deployment.controller', errorClass: 'RpcError',
                         errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, httpStatus: null } } };
-        } else if (receipt && !receipt.content.failure) {
+        } else if (state === 'outcome_unknown' && !receipt.content.failure) {
             content = { ...receipt.content, failure: { code: 'deployment_activation_not_observed', phase: 'observe' } };
         }
         const written = await host.writeTransition({ environmentId: request.environmentId, deploymentId: header.id,
