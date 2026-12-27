@@ -543,7 +543,8 @@ describe('Session widget placement through the destination setup', () => {
                 }
             }
             await vi.waitFor(() => expect(readPresentationNotice()?.message, home.screen.getTextContent()).toBe(t('widgetAdd.justAdded', { widget: 'Session summary' })), { timeout: 8000 });
-            expect(home.screen.findByTestId(check)).toBeNull();
+            // The notice is said before the flow has closed.
+            await vi.waitFor(() => expect(home.screen.findByTestId(check)).toBeNull());
             expect(home.savedDefinitions()).toHaveLength(1);
             expect((await home.copies()).filter(copy => copy.definition.kind === 'artifact')).toHaveLength(1);
             expect(placementWrites).toBe(committed ? 1 : 2);
