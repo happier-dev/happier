@@ -1074,6 +1074,7 @@ export async function writeQualifiedProviderAccountUsageV4(
             });
         params.signal?.throwIfAborted();
         if (!record || !record.sources.some(source => JSON.stringify(source) === JSON.stringify(write.source))) throw error;
+        if (write.refreshRequestedAt !== undefined && record.metadata.refreshRequestedAt === write.refreshRequestedAt) throw error;
         const snapshot = write.snapshot ?? (write.sealedPayload && params.material
             ? openSealedProviderAccountUsageSnapshot({ material: params.material, sealed: write.sealedPayload }) : null);
         if (!snapshot) throw error;

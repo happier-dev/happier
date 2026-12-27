@@ -11231,9 +11231,16 @@ key. Replacing a source's record binding publishes the existing Connected Servic
 change fact so readers admitted to the previous record resolve the new binding.
 This additive development contract changes no request/response envelope,
 wire epoch or authority. A server reload is needed to publish the new identities.
-The push invalidates the admitted read when the producer settles, including an unchanged-material write that clears
-`refreshRequestedAt` without advancing the snapshot timestamp. Removing that
-producer fact settles the local refresh indicator. The negotiated predecessor
+The qualified daemon echoes the request's `refreshRequestedAt` when it answers
+an explicit refresh. An accepted answer clears the exact marker it names,
+including cached samples, responses from a computer with a lagging clock,
+and failures. Quota data still follows the observation-clock rule. When the
+marker is the only change, Home keeps the sample and history. An answer for
+an older request leaves a later marker pending. Predecessor writes without
+an address still use the observation-clock rule to clear a pending request.
+Home's existing record push makes the UI reread the marker and settle the
+refresh indicator.
+The negotiated predecessor
 quota transport retains a healthy re-read only for a positive producer-supplied
 `staleAfterMs`, honoring that interval without a client floor. Zero or missing
 means no healthy re-read; it does not become an immediate loop or a default

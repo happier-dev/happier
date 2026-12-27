@@ -736,6 +736,22 @@ export async function requestProviderAccountUsageRefresh(params: Readonly<{
     return updated.count > 0 ? "written" : "not_found";
 }
 
+export async function settleProviderAccountUsageRefresh(params: Readonly<{
+    accountId: string;
+    recordId: string;
+    refreshRequestedAt: number;
+}>, client: ProviderAccountUsageRecordClient): Promise<boolean> {
+    const updated = await client.providerAccountUsageRecord.updateMany({
+        where: {
+            accountId: params.accountId,
+            recordId: params.recordId,
+            refreshRequestedAt: new Date(params.refreshRequestedAt),
+        },
+        data: { refreshRequestedAt: null },
+    });
+    return updated.count > 0;
+}
+
 export async function deleteProviderAccountUsageRecord(params: Readonly<{
     accountId: string;
     recordId: string;

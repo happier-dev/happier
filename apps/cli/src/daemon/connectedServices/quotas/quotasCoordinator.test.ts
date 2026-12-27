@@ -4220,6 +4220,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const persistenceTimeout = recoveryMode.startsWith('persistence_timeout');
     const persistenceRefused = recoveryMode.startsWith('persistence_refused');
     const persistenceFailure = persistenceTimeout || persistenceRefused;
+    const olderHome = recoveryMode === 'quota_refresh_marker';
     const coldNetwork = recoveryMode.startsWith('quota_error_idle_network');
     const networkReconnect = recoveryMode === 'quota_error_idle_network_reconnect';
     let rejectIdleDiagnostic = recoveryMode === 'quota_error_idle_network_publish';
@@ -4440,7 +4441,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
           throw new Error('Connection settlement must not invoke provider quota');` : ''}
           const token = await context.credentials.get('token');
           if (token !== 'novel-token') throw new Error('quota credential unavailable');
-          ${persistenceFailure ? `await (await import('node:fs/promises')).appendFile(${JSON.stringify(quotaInvocationMarker)}, 'invoked\\n');` : ''}
+          ${persistenceFailure || olderHome ? `await (await import('node:fs/promises')).appendFile(${JSON.stringify(quotaInvocationMarker)}, 'invoked\\n');` : ''}
           ${recoveryMode.startsWith('quota_timeout_') || recoveryMode === 'quota_stale_basis' ? `const fs = await import('node:fs/promises');
           await fs.writeFile(${JSON.stringify(quotaInvocationMarker)}, 'invoked');
           while ((${recoveryMode === 'quota_timeout_configured'} || !options?.signal?.aborted) && await fs.readFile(${JSON.stringify(automaticRefusalRelease)}, 'utf8').catch(() => '') !== 'release') {
@@ -4669,7 +4670,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     }) : null;
     let committedSourceWrite: QualifiedProviderAccountUsageWriteArgs['write'] | null = null;
     // An explicit Refresh still publishes a typed failure for a retained reading.
-    let persistenceRefreshRequestedAt = now;
+    let persistenceRefreshRequestedAt: number | undefined = olderHome ? now + 1_000 : now;
     let manualRefreshRequested = recoveryMode === 'quota_error'
       || recoveryMode.startsWith('quota_error_deferred_request')
       || recoveryMode === 'quota_error_native'
@@ -4679,7 +4680,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         if (readQuota.mock.calls.length === 1) throw new Error('Quota source transport unavailable');
         return null;
       }
-      const committed = inventoryRegistration || recoveryMode.startsWith('persistence_unchanged_')
+      const committed = inventoryRegistration || olderHome || recoveryMode.startsWith('persistence_unchanged_')
         || recoveryMode.startsWith('quota_error_deferred_request') || coldNetwork ? committedSourceWrite : null;
       let snapshot = committed?.snapshot ?? previous;
       if (committed?.sealedPayload) {
@@ -4707,9 +4708,9 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         }),
       },
       metadata: { fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs, status: (coldNetwork ? committed?.status : null) ?? 'ok' as const,
-        ...(persistenceFailure && recoveryMode !== 'persistence_timeout_scheduled'
+        ...(olderHome || persistenceFailure && recoveryMode !== 'persistence_timeout_scheduled'
           ? { refreshRequestedAt: persistenceRefreshRequestedAt }
-          : manualRefreshRequested || recoveryMode === 'quota_refresh_marker' || recoveryMode === 'quota_error_refresh_marker' ? { refreshRequestedAt: now } : {}),
+          : manualRefreshRequested || recoveryMode === 'quota_error_refresh_marker' ? { refreshRequestedAt: now } : {}),
       },
     });
     });
@@ -5383,6 +5384,27 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       }
       const schedule = await coordinator.tickOnce();
       manualRefreshRequested = false;
+      if (olderHome || persistenceRefused) {
+        expect(schedule).toEqual({ nextAutomaticRunAfterMs: null });
+        for (let index = 0; index < 10; index++) {
+          now += 60_000;
+          coordinator.invalidateInventory();
+          await coordinator.tickOnce();
+        }
+        expect(writeProviderAccountUsage).toHaveBeenCalledTimes(1);
+        await expect(readFile(quotaInvocationMarker, 'utf8')).resolves.toBe('invoked\n');
+        expect(usageWrites()[0]?.refreshRequestedAt).toBe(persistenceRefreshRequestedAt);
+        if (olderHome) {
+          expect(committedSourceWrite).toMatchObject({
+            status: 'ok', source: { ref: profile.ref, bindingKind: 'account' },
+            fetchedAt: persistenceRefreshRequestedAt! - 1_000,
+            snapshot: { accountLabel: 'Novel Work', meters: [expect.objectContaining({ used: 25, remaining: 75 })] },
+          });
+        } else {
+          expect(committedSourceWrite).toBeNull();
+        }
+        return;
+      }
       if (recoveryMode === 'deadline_no_quota_recovery') {
         expect(readQuota).toHaveBeenCalledTimes(1);
         expect(schedule.nextAutomaticRunAfterMs).toBeNull();
@@ -5460,11 +5482,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       if (persistenceFailure) {
         expect(committedSourceWrite).toBeNull();
         await expect(readFile(quotaInvocationMarker, 'utf8')).resolves.toBe('invoked\n');
-        if (persistenceRefused) {
-          expect(schedule.nextAutomaticRunAfterMs).toBeNull();
-          expect(writeProviderAccountUsage).toHaveBeenCalledTimes(1);
-          return;
-        }
         const retrySchedule = recoveryMode === 'persistence_timeout_inventory_wake' ? await coordinator.tickOnce() : schedule;
         expect(retrySchedule.nextAutomaticRunAfterMs).toBeGreaterThanOrEqual(24_000);
         for (let index = 0; index < 10; index++) await coordinator.tickOnce();
@@ -5482,6 +5499,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         if (recoveryMode === 'persistence_timeout_newer_reading') {
           previous.observedAtMs = now;
           previous.fetchedAtMs = now;
+          persistenceRefreshRequestedAt = undefined; // The peer also completed this refresh.
         }
         await coordinator.tickOnce();
         if (recoveryMode === 'persistence_timeout_newer_reading') {
@@ -5566,11 +5584,14 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         expect(readCredential).not.toHaveBeenCalled();
         if (recoveryMode === 'deadline_fresh') {
           manualRefreshRequested = true;
+          const refreshRequestedAt = now;
           coordinator.invalidateInventory({ quotaRefreshRecordIds: [previous.recordId] });
           await coordinator.tickOnce();
           expect(readQuota).toHaveBeenCalledTimes(initialQuotaReads + 1);
           expect(readCredential).toHaveBeenCalled();
-          expect(writeProviderAccountUsage).toHaveBeenCalled();
+          expect(writeProviderAccountUsage).toHaveBeenCalledWith(expect.objectContaining({
+            write: expect.objectContaining({ refreshRequestedAt, fetchedAt: previous.fetchedAtMs }),
+          }));
           return;
         }
         now += 1;
@@ -5603,7 +5624,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         return;
       }
 
-      if (['quota_future', 'quota_refresh_marker', 'quota_all_unavailable', 'quota_profile_separator', 'quota_data_key', 'quota_no_provider_identity'].includes(recoveryMode)) {
+      if (['quota_future', 'quota_all_unavailable', 'quota_profile_separator', 'quota_data_key', 'quota_no_provider_identity'].includes(recoveryMode)) {
         const write = usageWrites().at(-1);
         expect(write).toBeDefined();
         const snapshot = write?.snapshot ?? (write?.sealedPayload

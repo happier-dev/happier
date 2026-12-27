@@ -3930,6 +3930,7 @@ export class ConnectedServiceQuotasCoordinator {
   private async persistQualifiedConnectedAccountQuota(input: Readonly<{
     trace?: Pick<ScheduledQuotaRecordTrace, 'writeResult'>;
     signal?: AbortSignal;
+    refreshRequestedAt?: number;
     stageDaySummaries?: (recordId: string, throughMs: number) => void;
     storage: QuotaAccountStorage;
     profile: QualifiedConnectedAccountProfileV4;
@@ -3992,6 +3993,7 @@ export class ConnectedServiceQuotasCoordinator {
       next: materialState,
       nowMs: this.now(),
       minFreshnessMs: this.quotaPersistenceMinFreshnessMs,
+      refreshRequestedAt: input.refreshRequestedAt,
     });
     if (!decision.persist) {
       // An empty placeholder only makes the source addressable: a newer stored row already does.
@@ -4025,6 +4027,7 @@ export class ConnectedServiceQuotasCoordinator {
           }),
       fetchedAt: snapshot.fetchedAtMs,
       staleAfterMs: snapshot.staleAfterMs,
+      ...(input.refreshRequestedAt !== undefined ? { refreshRequestedAt: input.refreshRequestedAt } : {}),
       metadata: { materialFingerprint },
     };
     const writeProviderAccountUsage =
@@ -4316,9 +4319,6 @@ export class ConnectedServiceQuotasCoordinator {
       if (!response || response.metadata.fetchedAt !== previous.fetchedAt
         || response.metadata.staleAfterMs !== previous.staleAfterMs || response.metadata.status !== previous.status) {
         this.quotaPersistenceStateByKey.delete(key);
-      } else {
-        this.quotaPersistenceStateByKey.set(key, { ...previous,
-          refreshRequestedAt: response.metadata.refreshRequestedAt });
       }
     }
     const admitted = !snapshot || isProviderAccountUsageIdentityMatch(snapshot, this.qualifiedProfileOrganizationContext(profile), usageIdentity);
@@ -4482,6 +4482,7 @@ export class ConnectedServiceQuotasCoordinator {
       }] }, { kind: 'retained' });
       const published = await this.persistQualifiedConnectedAccountQuota({
         storage: input.storage, profile: input.profile, snapshot, basis: admittedBasis,
+        refreshRequestedAt: input.refreshRequestedAt,
         signal: input.signal, stageDaySummaries: input.stageDaySummaries, trace: input.trace,
       }).catch(() => {
         logger.warn('[DAEMON RUN] Qualified quota refresh failure outcome could not be published');
@@ -5056,7 +5057,7 @@ export class ConnectedServiceQuotasCoordinator {
         );
         recordId = existing?.sourceResolution.recordId ?? recordId;
         const refreshRequestedAt = existing?.metadata.refreshRequestedAt;
-        pendingRefresh = refreshRequestedAt !== undefined && refreshRequestedAt > (existing?.metadata.fetchedAt ?? 0);
+        pendingRefresh = refreshRequestedAt !== undefined;
         idleObservation = existingSnapshot ?? undefined;
         if (pendingPublication) {
           const publication = pendingPublication;
@@ -5091,11 +5092,11 @@ export class ConnectedServiceQuotasCoordinator {
             material: admitted.material ?? undefined, predecessorHistory,
           }));
           const snapshot = normalizeAcquiredProviderAccountUsageSnapshot({ ...retained, state: 'error_last_known_good', diagnostics: [{
-            // Use the addressed marker's Home clock to settle this request without consuming a later one.
+            // Admission refused before acquisition, so retain the request's Home clock.
             kind: 'provider_http', code, observedAtMs: refreshRequestedAt,
           }] }, { kind: 'retained' });
           observationIncomplete = !await this.persistQualifiedConnectedAccountQuota({
-            signal: input.signal, storage, profile, snapshot, trace,
+            signal: input.signal, storage, profile, snapshot, trace, refreshRequestedAt,
             basis: { credentialRevision: profile.credentialRevision, credentialConfigurationRevision: profile.configurationRevision },
             stageDaySummaries: stageProfileDaySummaries,
           });
@@ -5141,7 +5142,7 @@ export class ConnectedServiceQuotasCoordinator {
           staleAfterMs: localSnapshot.staleAfterMs, meters: localSnapshot.meters, refreshWhenStale, refreshAtResetForNotifications }) : null;
         if (!pendingPublication && localSnapshot && localSnapshot.fetchedAt > 0 && localProbeAt !== null && localProbeAt > input.now
           && canReuseScheduledQuotaObservation({ ...localSnapshot, now: input.now, refreshWhenStale })
-          && (existing?.metadata.refreshRequestedAt === undefined || existing.metadata.refreshRequestedAt <= localSnapshot.fetchedAt)) {
+          && !pendingRefresh) {
           trace.reason = 'current';
           nextProbeAt = canProbe ? localProbeAt : null;
           this.failureStateByBindingKey.delete(key);
@@ -5163,11 +5164,7 @@ export class ConnectedServiceQuotasCoordinator {
           && existingProbeAt !== null && existingProbeAt > input.now
           && canReuseScheduledQuotaObservation({ fetchedAt: existing.metadata.fetchedAt, staleAfterMs: existing.metadata.staleAfterMs,
             meters: existingSnapshot.meters, now: input.now, refreshWhenStale })
-          && (
-            existing.metadata.refreshRequestedAt === undefined
-            || existing.metadata.refreshRequestedAt
-              <= existing.metadata.fetchedAt
-          )
+          && !pendingRefresh
         ) {
           trace.reason = 'current';
           nextProbeAt = canProbe ? existingProbeAt : null;
@@ -5281,6 +5278,7 @@ export class ConnectedServiceQuotasCoordinator {
             profile,
             snapshot,
             basis: publication.basis,
+            refreshRequestedAt: publication.sourceRecordId === snapshot.recordId ? publication.refreshRequestedAt : undefined,
             stageDaySummaries: stageProfileDaySummaries,
             trace,
           });

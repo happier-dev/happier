@@ -1339,7 +1339,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
             expectedCredentialRevision,
             expectedConfigurationRevision,
             metadata,
-            refreshRequestedAt: _refreshRequestedAt,
+            refreshRequestedAt,
             ...write
         } = request.body;
         if (
@@ -1362,6 +1362,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                     status: write.status,
                     fetchedAt: write.fetchedAt,
                     staleAfterMs: write.staleAfterMs,
+                    addressedRefreshRequestedAt: refreshRequestedAt,
                     ...(write.snapshot
                         ? { snapshot: write.snapshot }
                         : {}),

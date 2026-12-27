@@ -253,6 +253,18 @@ describe("qualified Connected Account V4 API", () => {
             'X-Happier-Request-Purpose': 'connected-accounts:usage-persistence',
         });
         expect(postResponse.mock.calls[0]?.[1]).not.toHaveProperty('material');
+        const addressedWrite = { ...write, refreshRequestedAt: 2_000 };
+        const addressedParams = { token: 'token', write: addressedWrite, ...(accountMode === 'e2ee' ? { material } : {}) };
+        const record = {
+            sources: [source],
+            content: accountMode === 'plain' ? { t: 'plain', v: snapshot } : { t: 'encrypted', c: sealed.ciphertext },
+        };
+        getResponse.mockResolvedValue({ status: 200, data: { ...record,
+            metadata: { status: 'ok', fetchedAt: 1000, staleAfterMs: 300_000, refreshRequestedAt: 2_000 } } });
+        await expect(writeQualifiedProviderAccountUsageV4(addressedParams)).rejects.toBe(timeout);
+        getResponse.mockResolvedValue({ status: 200, data: { ...record,
+            metadata: { status: 'ok', fetchedAt: 1000, staleAfterMs: 300_000, refreshRequestedAt: 3_000 } } });
+        await expect(writeQualifiedProviderAccountUsageV4(addressedParams)).resolves.toMatchObject({ success: true });
         getResponse.mockRejectedValue(new Error('reconciliation read unavailable'));
         await expect(writeQualifiedProviderAccountUsageV4({ token: 'token', write, ...(accountMode === 'e2ee' ? { material } : {}) }))
             .rejects.toBe(timeout);
