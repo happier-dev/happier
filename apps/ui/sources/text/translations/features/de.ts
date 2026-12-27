@@ -875,7 +875,7 @@ const deploymentCopyTranslations = {
     restoreStarting: ({ names }) => `${names} wird gestartet`,
     restoreFrom: ({ name, time }) => `${name} · Sicherung von ${time}`,
     restoreDone: "Daten wiederhergestellt. Sonst läuft noch nichts: Öffne die Umgebung und stelle sie bereit.",
-    folderStartsEmpty: ({ name }) => `${name} startet leer. Eine Kopie übernimmt nur Datenbank-Dumps, keine gesicherten Ordner.`,
+    dataStartsEmpty: ({ name }) => `${name} startet leer.`,
     openSourceEnvironment: "Quellumgebung öffnen",
     hostBindNotIsolated: ({ service }) => `Der Dienst ${service} verwendet einen Host-Ordner. Erstelle eine neue Umgebung mit einer Compose-Datei, die ein eigenes Volume verwendet.`,
     variableHostFolder: ({ service, setting }) => `Der Dienst ${service} verwendet ${setting} für einen Ordner. Die Kopie könnte diesen Ordner mit dem Original teilen.`,

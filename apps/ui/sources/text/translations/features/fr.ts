@@ -898,7 +898,7 @@ const deploymentCopyTranslations = {
     restoreStarting: ({ names }) => `Démarrage de ${names}`,
     restoreFrom: ({ name, time }) => `${name} · sauvegarde de ${time}`,
     restoreDone: "Données restaurées. Rien d’autre ne tourne encore : ouvrez l’environnement et déployez-le.",
-    folderStartsEmpty: ({ name }) => `${name} démarre vide. Une copie reprend les exports de base de données, pas les dossiers.`,
+    dataStartsEmpty: ({ name }) => `${name} démarre vide.`,
     openSourceEnvironment: "Ouvrir l’environnement source",
     hostBindNotIsolated: ({ service }) => `Le service ${service} utilise un dossier de la machine. Créez un nouvel environnement avec un fichier Compose qui utilise son propre volume.`,
     variableHostFolder: ({ service, setting }) => `Le service ${service} utilise ${setting} pour un dossier. La copie peut partager ce dossier avec l’original.`,

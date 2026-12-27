@@ -876,7 +876,7 @@ const deploymentCopyTranslations = {
     restoreStarting: ({ names }) => `Uruchamianie: ${names}`,
     restoreFrom: ({ name, time }) => `${name} · kopia zapasowa z ${time}`,
     restoreDone: "Dane przywrócone. Nic więcej jeszcze nie działa: otwórz środowisko i wdróż je.",
-    folderStartsEmpty: ({ name }) => `${name} zaczyna pusty. Kopia obejmuje tylko zrzuty baz danych, bez folderów.`,
+    dataStartsEmpty: ({ name }) => `${name} zaczyna pusty.`,
     openSourceEnvironment: "Otwórz środowisko źródłowe",
     hostBindNotIsolated: ({ service }) => `Usługa ${service} używa folderu na maszynie. Utwórz nowe środowisko z plikiem Compose, który korzysta z osobnego woluminu.`,
     variableHostFolder: ({ service, setting }) => `Usługa ${service} używa ustawienia ${setting} do wskazania folderu. Kopia może współdzielić ten folder z oryginałem.`,

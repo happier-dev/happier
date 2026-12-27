@@ -879,7 +879,7 @@ const deploymentCopyTranslations = {
     restoreStarting: ({ names }) => `S’està iniciant ${names}`,
     restoreFrom: ({ name, time }) => `${name} · còpia de seguretat de ${time}`,
     restoreDone: "Dades restaurades. Encara no s’executa res més: obre l’entorn i desplega’l.",
-    folderStartsEmpty: ({ name }) => `${name} comença buit. Una còpia només inclou bolcats de base de dades, no carpetes.`,
+    dataStartsEmpty: ({ name }) => `${name} comença buit.`,
     openSourceEnvironment: "Obre l’entorn d’origen",
     hostBindNotIsolated: ({ service }) => `El servei ${service} utilitza una carpeta de la màquina. Crea un entorn nou amb un fitxer Compose que utilitzi un volum propi.`,
     variableHostFolder: ({ service, setting }) => `El servei ${service} utilitza ${setting} per a una carpeta. La còpia pot compartir aquesta carpeta amb l’original.`,

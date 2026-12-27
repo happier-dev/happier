@@ -24,7 +24,7 @@ export type DeploymentCopyTranslations = Readonly<{
   restoreFrom: (params: { name: string; time: string }) => string;
   restoreDone: string;
   /** A folder backup can’t fill a copy, so the copy says that this service starts empty. */
-  folderStartsEmpty: (params: { name: string }) => string;
+  dataStartsEmpty: (params: { name: string }) => string;
   openSourceEnvironment: string;
   hostBindNotIsolated: (params: { service: string }) => string;
   variableHostFolder: (params: { service: string; setting: string }) => string;
@@ -80,7 +80,7 @@ export const deploymentCopyTranslations = {
     restoreStarting: ({ names }) => `Starting ${names}`,
     restoreFrom: ({ name, time }) => `${name} · backup from ${time}`,
     restoreDone: "Data restored. Nothing else runs yet: open the environment and deploy it.",
-    folderStartsEmpty: ({ name }) => `${name} starts empty. A copy takes database dumps only, not backed-up folders.`,
+    dataStartsEmpty: ({ name }) => `${name} starts empty.`,
     openSourceEnvironment: "Open source environment",
     volumeNotIsolated: ({ volume }) => `Compose volume ${volume} would be shared with the source. Create a new Environment with a Compose file that uses its own volume.`,
     hostBindNotIsolated: ({ service }) => `Service ${service} uses a host folder. Create a new Environment with a Compose file that uses its own volume.`,

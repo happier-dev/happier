@@ -876,7 +876,7 @@ const deploymentCopyTranslations = {
     restoreStarting: ({ names }) => `${names} を起動中`,
     restoreFrom: ({ name, time }) => `${name} · ${time} のバックアップ`,
     restoreDone: "データを復元しました。ほかはまだ動いていません。環境を開いてデプロイしてください。",
-    folderStartsEmpty: ({ name }) => `${name} は空の状態で始まります。コピーに含まれるのはデータベースのダンプのみで、フォルダーは含まれません。`,
+    dataStartsEmpty: ({ name }) => `${name} は空の状態で始まります。`,
     openSourceEnvironment: "コピー元の環境を開く",
     hostBindNotIsolated: ({ service }) => `サービス ${service} はホストフォルダーを使用しています。専用のボリュームを使う Compose ファイルで新しい環境を作成してください。`,
     variableHostFolder: ({ service, setting }) => `サービス ${service} はフォルダーの指定に ${setting} を使用します。コピーが元の環境とそのフォルダーを共有する可能性があります。`,

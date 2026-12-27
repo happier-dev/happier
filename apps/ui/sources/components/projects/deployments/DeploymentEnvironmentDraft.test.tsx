@@ -667,6 +667,7 @@ describe('Environment draft Machine Home', () => {
   });
 
   it.each(['the person picks', 'the newest is already chosen', 'the chosen backup has disappeared', 'listing the chosen backup fails once'] as const)('handles a verified PostgreSQL backup when %s', async choice => {
+    const manual = choice === 'the person picks';
     const latest = choice === 'the newest is already chosen';
     const missing = choice === 'the chosen backup has disappeared';
     const retry = choice === 'listing the chosen backup fails once';
@@ -692,11 +693,15 @@ describe('Environment draft Machine Home', () => {
         destinationRef: { pluginId: 'happier.backup-local', localId: 'local' }, occurrenceId: 'local', config: { path: '/source' },
         sources: [{ kind: 'dump', sourceId: 'db', service: 'db', consistency: 'logical' },
           ...(exact ? [{ kind: 'dump', sourceId: 'reporting', service: 'reporting', consistency: 'logical' }] : []),
+          ...(manual ? [{ kind: 'dump', sourceId: 'shop', service: 'shop', consistency: 'logical' },
+            { kind: 'dump', sourceId: 'events', service: 'events', consistency: 'logical' }] : []),
           { kind: 'volume', sourceId: 'uploads', service: 'files', volume: 'uploads', consistency: 'stopDuringCopy' }], credentialBindings: [],
         ownership: { environmentId, prefix: 'source' }, retention: { kind: 'keepEverything' } }),
         template: { templateRef: { sourceId: 'apps', itemId: 'pg', version: '17', ref: { kind: 'version', version: '17' } },
-          definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` }, services: exact ? ['db', 'reporting'] : ['db'],
+          definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` }, services: ['db', ...(exact ? ['reporting'] : []), ...(manual ? ['shop', 'events'] : [])],
           data: [{ engine: 'postgres', service: 'db', logicalBackup: { adapter: 'postgres-v1' } },
+            ...(manual ? [{ engine: 'mysql' as const, service: 'shop', logicalBackup: { adapter: 'mysql-v1' as const } },
+              { engine: 'mongo' as const, service: 'events', logicalBackup: { adapter: 'mongo-v1' as const } }] : []),
             ...(exact ? [{ engine: 'postgres' as const, service: 'reporting', logicalBackup: { adapter: 'postgres-v1' as const } }] : [])] } } });
     const snapshotId = 'c'.repeat(64);
     let authored: unknown;
@@ -824,7 +829,11 @@ describe('Environment draft Machine Home', () => {
           expect(screen.findAllByType(PageHeader)[0]!.props.primaryAction.disabled).toBe(true);
           listBackups();
         }
-        if (!latest) {
+        if (manual) {
+          const warning = (service: string) => screen.findByTestId(`project-deployments.draft.copy.startsEmpty:${service}`);
+          expect(warning('shop')).not.toBeNull();
+          expect(warning('events')).not.toBeNull();
+          expect(warning('db')).toBeNull();
           expect(inventoryReads).toBe(0);
           expect(screen.findByTestId(`${id}.choose`)).not.toBeNull();
           await screen.pressByTestIdAsync(`${id}.choose`);

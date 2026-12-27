@@ -892,7 +892,7 @@ const deploymentCopyTranslations = {
     restoreStarting: ({ names }) => `正在啟動 ${names}`,
     restoreFrom: ({ name, time }) => `${name} · ${time} 的備份`,
     restoreDone: "資料已還原。其他內容尚未執行：請開啟環境並部署。",
-    folderStartsEmpty: ({ name }) => `${name} 從空白資料開始。副本只包含資料庫傾印，不包含已備份的資料夾。`,
+    dataStartsEmpty: ({ name }) => `${name} 從空白資料開始。`,
     openSourceEnvironment: "開啟來源環境",
     hostBindNotIsolated: ({ service }) => `服務 ${service} 使用主機資料夾。請使用具有獨立磁碟區的 Compose 檔案建立新環境。`,
     variableHostFolder: ({ service, setting }) => `服務 ${service} 使用 ${setting} 指定資料夾。副本可能與原環境共用該資料夾。`,

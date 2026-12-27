@@ -861,10 +861,10 @@ export const DeploymentEnvironmentDraft = React.memo(
     const onPlatform = explicitPlatformTarget !== undefined || platformTarget !== null;
     const nativeData = !onPlatform && nativeCopySource?.environment.projectSourceId === sourceId
       ? deploymentCopyRestoreDatabases(nativeCopySource) : [];
-    // A copy runs the same services: a folder that only a file backup holds starts empty, and the copy says so.
     const copyBackup = nativeCopySource?.content?.backup;
-    const emptyFolders = !onPlatform && copyBackup && !('notNeeded' in copyBackup)
-      ? [...new Set(copyBackup.sources.flatMap(source => source.kind === 'volume' ? [source.service] : []))] : [];
+    const startsEmpty = !onPlatform && copyBackup && !('notNeeded' in copyBackup)
+      ? [...new Set(copyBackup.sources.filter(source => source.kind === 'volume'
+        || !nativeData.some(({ service }) => service === source.service)).map(source => source.service))] : [];
     const requestedBackup = props.copyLatestBackup;
     const requestedBackupServices = requestedBackup === 'latest'
       ? nativeCopySource ? deploymentCopyLatestBackupServices(nativeCopySource) : []
@@ -2675,7 +2675,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                     ? { binding: row.binding, kind: include ? 'include' : 'omit' } : row) } : current)} />} />)}
             </ItemGroup>
           ) : null}
-          {copyChoices && (copyChoices.data.length > 0 || nativeData.length > 0 || emptyFolders.length > 0) ? (
+          {copyChoices && (copyChoices.data.length > 0 || nativeData.length > 0 || startsEmpty.length > 0) ? (
             <ItemGroup title={t('projects.deployments.copy.dataTitle')}>
               {nativeCopySource && props.lifetime ? nativeData.map(({ service }) => {
                 const id = `project-deployments.draft.copy.native:${service}`;
@@ -2700,8 +2700,8 @@ export const DeploymentEnvironmentDraft = React.memo(
                     }} /> : null}
                 </React.Fragment>;
               }) : null}
-              {emptyFolders.map(service => <SurfaceStateCard key={`folder:${service}`} size="line" kind="warning"
-                testID={`project-deployments.draft.copy.folder:${service}`} title={t('projects.deployments.copy.folderStartsEmpty', { name: service })} />)}
+              {startsEmpty.map(service => <SurfaceStateCard key={`empty:${service}`} size="line" kind="warning"
+                testID={`project-deployments.draft.copy.startsEmpty:${service}`} title={t('projects.deployments.copy.dataStartsEmpty', { name: service })} />)}
               {copyChoices.data.map((choice, index) => {
                 const link = props.copyFrom?.targetLinks.find(row => row.targetLink.id === choice.targetLinkId);
                 return <React.Fragment key={choice.targetLinkId}><SegmentedChoiceItem<DataCopyChoice>

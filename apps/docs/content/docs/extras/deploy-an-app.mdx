@@ -900,7 +900,8 @@ a verified restore point for a native PostgreSQL service. After Create saves
 the new Environment, choose **Database template** and then **Deploy** to start
 the selected database. Open **Restore a backup** and complete **Check backup**
 and **Replace data**. Wait for verification before deploying the app that uses
-the database.
+the database. The copy starts with empty MySQL and MongoDB databases even
+when the source has logical backups for them.
 
 Duplicate refuses a stored Compose app with a named or external volume because
 both Environments would use the same data. To create a separate Environment,

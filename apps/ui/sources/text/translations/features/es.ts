@@ -878,7 +878,7 @@ const deploymentCopyTranslations = {
     restoreStarting: ({ names }) => `Iniciando ${names}`,
     restoreFrom: ({ name, time }) => `${name} · copia de seguridad de ${time}`,
     restoreDone: "Datos restaurados. Aún no se ejecuta nada más: abre el entorno y despliégalo.",
-    folderStartsEmpty: ({ name }) => `${name} empieza vacío. Una copia solo incluye volcados de base de datos, no carpetas.`,
+    dataStartsEmpty: ({ name }) => `${name} empieza vacío.`,
     openSourceEnvironment: "Abrir entorno de origen",
     hostBindNotIsolated: ({ service }) => `El servicio ${service} usa una carpeta de la máquina. Crea un entorno nuevo con un archivo de Compose que use su propio volumen.`,
     variableHostFolder: ({ service, setting }) => `El servicio ${service} usa ${setting} para una carpeta. La copia puede compartir esa carpeta con el original.`,

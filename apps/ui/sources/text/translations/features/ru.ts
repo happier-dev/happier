@@ -885,7 +885,7 @@ const deploymentCopyTranslations = {
     restoreStarting: ({ names }) => `Запускается ${names}`,
     restoreFrom: ({ name, time }) => `${name} · резервная копия от ${time}`,
     restoreDone: "Данные восстановлены. Больше ничего не запущено: откройте среду и разверните её.",
-    folderStartsEmpty: ({ name }) => `${name} начнёт пустым. В копию входят только дампы баз данных, без папок.`,
+    dataStartsEmpty: ({ name }) => `${name} начнёт пустым.`,
     openSourceEnvironment: "Открыть исходную среду",
     hostBindNotIsolated: ({ service }) => `Сервис ${service} использует папку на машине. Создайте новую среду с файлом Compose, который использует отдельный том.`,
     variableHostFolder: ({ service, setting }) => `Сервис ${service} использует настройку ${setting} для папки. Копия может использовать эту папку вместе с оригиналом.`,
