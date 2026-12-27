@@ -1,3 +1,5 @@
+import type { DiscussionMessageV1, DiscussionSummaryV1 } from './models.js';
+import { DiscussionMessageContentV1Schema, isDiscussionArtifactEditProposalContentV1 } from './content.js';
 import { z } from 'zod/mini';
 import type { DiscussionAnchorV1, DiscussionReplyTargetV1 } from './replyTargets.js';
 
@@ -32,4 +34,18 @@ export function readCommentedArtifactIdV1({ anchor, firstMessage: { replyTarget 
   }
   return anchor?.kind === 'canvas' && replyTarget?.kind === 'canvas_node' && anchor.canvas.ref.artifactId === replyTarget.canvas.ref.artifactId
     ? anchor.canvas.ref.artifactId : null;
+}
+
+/** The committed first message establishes whether an anchored Discussion was created as an item comment. */
+export async function isPlainItemCommentDiscussionV1(
+  row: Pick<DiscussionSummaryV1, 'id' | 'anchor' | 'firstMessage'>,
+  readFirstMessage: () => Promise<DiscussionMessageV1 | undefined>,
+): Promise<boolean> {
+  const { anchor } = row;
+  if (anchor?.kind !== 'doc' && anchor?.kind !== 'canvas') return false;
+  const firstMessage = row.firstMessage ?? await readFirstMessage();
+  if (firstMessage?.discussionId !== row.id || firstMessage.seq !== 1 || firstMessage.content.t !== 'plain') return false;
+  const content = DiscussionMessageContentV1Schema.safeParse(firstMessage.content.v);
+  return content.success && !isDiscussionArtifactEditProposalContentV1(content.data)
+    && readCommentedArtifactIdV1({ anchor, firstMessage }) !== null;
 }

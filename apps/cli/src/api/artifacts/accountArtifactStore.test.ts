@@ -1507,7 +1507,7 @@ describe('createAccountArtifactStore', () => {
 
   it.each(['plain', 'e2ee'] as const)('seals prepared Doc decisions through the existing %s Artifact codec and rejoins without rewriting', async (mode) => {
     const machineKey = new Uint8Array(randomBytes(32));
-    const credentials = { token: 'token', encryption: { type: 'dataKey' as const, machineKey,
+    const credentials = { token: 'token', encryption: mode === 'plain' ? null : { type: 'dataKey' as const, machineKey,
       publicKey: x25519.getPublicKey(machineKey) } };
     const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const seal = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
@@ -2686,10 +2686,11 @@ describe('createAccountArtifactStore', () => {
     if (mode === 'e2ee') expect(JSON.stringify(mockPost.mock.calls)).not.toContain('Private data');
     else expect(rows.get(id)?.dataEncryptionKey).toBe(ARTIFACT_PLAIN_DATA_KEY_MARKER);
     const before = mockPost.mock.calls.length;
-    // The authenticated owner Account-mode projection, not key presence, must match its stored envelope.
     const originalDefinitionRow = rows.get(id)!;
     rows.set(id, { ...originalDefinitionRow, encryptionMode: mode === 'plain' ? 'e2ee' : 'plain' });
-    await expect(port.update(id, { name: 'Wrong mode' })).rejects.toMatchObject({ code: 'artifact_account_mode_mismatch' });
+    await expect(port.update(id, { name: 'Wrong mode' })).rejects.toMatchObject({
+      code: mode === 'e2ee' ? 'account_mode_downgrade_unverified' : 'artifact_account_mode_mismatch',
+    });
     expect(mockPost.mock.calls.length).toBe(before);
     rows.set(id, originalDefinitionRow);
     if (mode === 'e2ee') {

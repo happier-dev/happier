@@ -1,7 +1,8 @@
+import { AccountModeDowngradeUnverifiedError, admitOwnItemPlainMode } from '@happier-dev/sync-client/account/accountModeAdmission';
 import { createTaskResourceClientV1, TaskResourceClientErrorV1, type TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { log } from '@/log';
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createUiTaskResourceCrypto, type TaskResourceEncryption } from '@/sync/encryption/taskResourceCrypto';
 import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
@@ -33,6 +34,13 @@ export function createUiTaskResourceOptions(args: Readonly<{
   };
   return {
     accountId: args.accountId, requireCurrent: args.requireCurrent, signal: args.signal,
+    admitPlainItem: own => {
+      try { admitOwnItemPlainMode({ own, custody: readAccountE2eeCustody(args.credentials) }); }
+      catch (error) {
+        if (error instanceof AccountModeDowngradeUnverifiedError) throw new TaskResourceClientErrorV1(error.code);
+        throw error;
+      }
+    },
     readHomeId: () => resolvePortableServerIdentityForRoutingId(args.serverId),
     crypto: { ...crypto,
       openAccount: async ciphertext => {

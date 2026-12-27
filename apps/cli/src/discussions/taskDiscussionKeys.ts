@@ -1,6 +1,6 @@
 import { openDiscussionArtifactWrappedKeyV1, openDiscussionTaskWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import type { DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
-import { DiscussionListResponseV1Schema, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
+import { DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import axios from '@/api/client/credentialAxios';
@@ -10,7 +10,9 @@ import { createCliTaskResourceClient } from '@/api/client/taskResourceTransport'
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { decodeBase64, decryptWithDataKeyResult } from '@/api/encryption';
 import { openResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
-import type { StoredCredentials } from '@/persistence';
+import { admitOwnItemPlainMode, isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
+import { isPlainItemCommentDiscussionV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
+import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 
 type DiscussionKeyCredentials = Parameters<typeof openResourceDataKey>[0]['credentials'];
 
@@ -48,6 +50,30 @@ export async function openCliDiscussionKey(credentials: DiscussionKeyCredentials
       wrappedDiscussionKey, artifact.dataKey, artifact.historical);
   }
   return openResourceDataKey({ credentials, mode: row.encryptionMode, dataEncryptionKey: row.dataEncryptionKey, purpose: 'discussion', history });
+}
+
+export async function admitCliDiscussionForMutation(params: Readonly<{
+  credentials: StoredCredentials;
+  row: DiscussionSummaryV1;
+  serverUrl: string;
+  ownRequester?: boolean;
+  signal?: AbortSignal;
+  readMessages?: (bound: ReturnType<typeof bindDiscussionActionHttpRequestV1>) => Promise<unknown>;
+}>): Promise<void> {
+  const { credentials, row, serverUrl, signal } = params;
+  if (row.encryptionMode !== 'plain' || row.publicReviewLinkV1) return;
+  try {
+    admitOwnItemPlainMode({ own: params.ownRequester !== false && row.ownerAccountId === readAccountIdFromToken(credentials.token),
+      custody: readAccountE2eeCustody(credentials) });
+  } catch (error) {
+    if (!isAccountModeDowngradeUnverifiedError(error) || !await isPlainItemCommentDiscussionV1(row, async () => {
+      const bound = bindDiscussionActionHttpRequestV1('discussion.read', { discussionId: row.id, throughSeq: 1 });
+      const value = params.readMessages ? await params.readMessages(bound) : (await axios.get(
+        serverUrl.replace(/\/+$/, '') + bound.path, { signal,
+          headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${credentials.token}` } })).data;
+      return DiscussionMessagesResponseV1Schema.parse(value).messages[0];
+    })) throw error;
+  }
 }
 
 export async function readCommittedDiscussionCreation(creationLocalId: string,

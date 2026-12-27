@@ -18,12 +18,12 @@ import { buildDiscussionAttachmentBindingsV1, type DiscussionCreateRequestV1 } f
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { bindDiscussionActionHttpRequestV1, discussionActionOutputSchemaV1, hasProtectedDiscussionActionContextV1, prepareDiscussionOwnerTransferRequestV1, projectDiscussionTaskFirstPostV1, readDiscussionCandidatesV1, readDiscussionTaskAnchorV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
-import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareTaskDiscussionKeyV1, sealDiscussionArtifactWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import { createCliTaskResourceOptions } from '@/api/client/taskResourceTransport';
-import { openCliDiscussionKey, readCommittedDiscussionCreation } from './taskDiscussionKeys';
+import { admitCliDiscussionForMutation, openCliDiscussionKey, readCommittedDiscussionCreation } from './taskDiscussionKeys';
 import { cryptoContext, openPayload } from './storedContent';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { buildDiscussionMutationRequestBodyV1, discussionCreateHasOtherReadersV1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_HTTP_PATHS_V1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionAgentPostRequestV1Schema, DiscussionAgentPostResponseV1Schema, DiscussionAgentCreateRequestV1Schema, DiscussionAgentCreateResponseV1Schema, type DiscussionAgentPublisherRequestV1, type DiscussionAgentPublisherResponseV1, type DiscussionMessagesResponseV1, DiscussionPostResponseV1Schema, DiscussionReadResponseV1Schema } from '@happier-dev/protocol/discussions/api';
@@ -39,7 +39,8 @@ import type { ResourceRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/pro
 import { fetchAccountSealEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { refreshOwnResourceKeyCopyV1, requireAccountSealCurrentnessProofV1, runResourceRecipientKeyPreparationV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { ActionExecutorContext, ActionExecutorDeps, FeatureDecision } from '@happier-dev/protocol';
-import type { StoredCredentials } from '@/persistence';
+import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
+import { admitOwnItemPlainMode, isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
@@ -404,6 +405,8 @@ export function createDiscussionActionDeps(options: Readonly<{
      * resealed to their current key first. Reads never do this, and signed requests keep their refusal.
      */
     async function openKeyForWrite(row: DiscussionSummaryV1): Promise<ResourceDataKey> {
+      await admitCliDiscussionForMutation({ credentials: options.credentials, row, serverUrl, signal, ownRequester: actsForOwnAccount,
+        readMessages: bound => request(bound, undefined, undefined, { stage: 'messages' }) });
       try { return await openKey(row); }
       catch (error) {
         const { dataEncryptionKey } = row;
@@ -434,7 +437,10 @@ export function createDiscussionActionDeps(options: Readonly<{
     });
     /** Opens a Discussion that the person shares now. A title from before its id was sealed, as a link review has, gets it first. */
     async function openForShare(row: DiscussionSummaryV1) {
-      const key = await openKeyForWrite(row).catch(() => null);
+      const key = await openKeyForWrite(row).catch(error => {
+        if (isAccountModeDowngradeUnverifiedError(error)) throw error;
+        return null;
+      });
       let title = key && openTitle(key, row);
       if (key?.mode === 'e2ee' && title && title.discussionId === undefined) {
         title = { ...title, discussionId: row.id };
@@ -576,7 +582,7 @@ export function createDiscussionActionDeps(options: Readonly<{
         const commentedArtifactId = readCommentedArtifactIdV1(args);
         const followsItemMode = commentedArtifactId !== null && !isDiscussionArtifactEditProposalContentV1(args.firstMessage.content);
         if (!followsItemMode && args.expectedItemEncryptionMode !== undefined) return failure('discussion_invalid_content');
-        const commentedItem = commentedArtifactId && actsForOwnAccount && args.expectedItemEncryptionMode !== 'plain'
+        const commentedItem = commentedArtifactId && existing?.encryptionMode !== 'e2ee' && actsForOwnAccount && args.expectedItemEncryptionMode !== 'plain'
           ? await runWithServerHttpBaseUrl(serverUrl, () => createCredentialedAccountArtifactStore(options.credentials,
             { serverIdentityId: options.serverIdentityId }).openCommentedItem(commentedArtifactId, signal)) : null;
         // Signed for somebody else, the item can't be read here: their Account's mode applies, and the Home refuses one that doesn't match.
@@ -584,8 +590,17 @@ export function createDiscussionActionDeps(options: Readonly<{
         let ownerContentPublicKeyFingerprint: string | undefined;
         let taskKey: DiscussionCreateRequestV1['taskKey'] = existing?.taskKey ? { wrappedDiscussionKey: existing.taskKey.wrappedDiscussionKey } : undefined;
         let key: ResourceDataKey;
-        if (existing) key = await openKey(existing);
-        else if (internalTask) {
+        if (existing) {
+          if (existing.encryptionMode === 'plain'
+            && (!followsItemMode || (args.expectedItemEncryptionMode ?? commentedItem?.mode) !== 'plain')) {
+            const ownAccountId = readAccountIdFromToken(options.credentials.token);
+            const taskOwnerId = internalTask && ownAccountId ? internalTaskOwnerAccountIdV1(internalTask, ownAccountId) : null;
+            const foreignTask = taskOwnerId !== null && taskOwnerId !== ownAccountId && existing.ownerAccountId === taskOwnerId;
+            const ownsRequest = actsForOwnAccount && !foreignTask;
+            admitOwnItemPlainMode({ own: ownsRequest, custody: readAccountE2eeCustody(options.credentials) });
+          }
+          key = await openKey(existing);
+        } else if (internalTask) {
           const accountId = readAccountIdFromToken(options.credentials.token);
           if (!accountId) return failure('not_authenticated');
           const prepared = await prepareTaskDiscussionKeyV1(internalTask, createCliTaskResourceOptions({ credentials: options.credentials,

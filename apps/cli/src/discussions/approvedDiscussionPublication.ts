@@ -19,7 +19,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import type { ResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { openCliDiscussionCreationKey, openCliDiscussionKey } from './taskDiscussionKeys';
+import { admitCliDiscussionForMutation, openCliDiscussionCreationKey, openCliDiscussionKey } from './taskDiscussionKeys';
 import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -147,6 +147,7 @@ export async function readApprovedWorkflowDiscussionPublication(params: Readonly
     if (response.status !== 200) return publicationRefusal('discussion_replay_resource_unavailable');
     const summary = DiscussionDetailsResponseV1Schema.parse(response.data).discussion;
     if (summary.id !== params.request.discussionId || !summary.keyReadiness) return publicationRefusal('discussion_replay_resource_not_ready');
+    await admitCliDiscussionForMutation({ ...params, row: summary });
     const resourceKey = await openCliDiscussionKey(params.credentials, summary);
     let openedContent;
     try { openedContent = DiscussionMessageContentV1Schema.safeParse(openSessionStoredContent({ content: params.request.request.content,
@@ -330,6 +331,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
       const summary = DiscussionDetailsResponseV1Schema.parse(response.data).discussion;
       if (summary.id !== discussionId || !summary.keyReadiness
         || 'anchorTask' in input.data && !matchesDiscussionTaskAnchorV1(summary.anchor, input.data.anchorTask, origin.accountId)) return null;
+      await admitCliDiscussionForMutation({ ...params, row: summary });
       const key = await openCliDiscussionKey(params.credentials, summary);
       const body = params.request.request;
       const content = DiscussionMessageContentV1Schema.parse(openSessionStoredContent({ ...crypto(key), content: body.content }));

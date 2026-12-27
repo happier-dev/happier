@@ -5,7 +5,7 @@ import { createAccountHealthCheckSourceReaderV1, createAccountHealthCheckSourceS
 import type { ActionExecutorDeps, WorkflowTriggerActionsDependencies } from '@happier-dev/protocol';
 import { listWorkflowRunTeamIdsV1 } from '@happier-dev/protocol/workflows/workflowRunVisibilityV1';
 import { resolveHostStampedAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
-import { sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 
 import { createAutomationDefinition, deleteAutomationDefinition, getAutomationDefinition,
@@ -29,7 +29,8 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { hasStoredSessionCredentialProvenance } from '@/persistence';
 import { prepareRequesterCredentials } from '@/api/accountSignInForOtherComputer';
 import { isOwnServedSession } from '@/api/session/refreshOwnSessionDataKey';
-import { tryDecryptSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionOwnerMetadataWithHistory, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { sealKeptWorkflowStartV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -106,12 +107,18 @@ function createCliTriggerRequesterCustody(params: Readonly<{
           const { resolveSessionTransportContext } = await import('@/session/services/resolveSessionTransportContext');
           const session = await resolveSessionTransportContext({ credentials, idOrPrefix: sessionId, exact: true, reason: 'session-control', signal });
           // A Session from 0.2 without a key of its own opens with the sign-in's key, which is never the Session's to name.
-          const metadata = session.ok && session.mode === 'e2ee' && isOwnServedSession(session.rawSession) && session.rawSession.dataEncryptionKey
-            && session.ctx.encryptionVariant === 'dataKey'
-            ? tryDecryptSessionOwnerMetadataView({ credentials, rawSession: session.rawSession, accountEncryptionMode: 'e2ee', ctx: session.ctx }) : null;
-          return session.ok && session.ctx && metadata?.machineId === machineId
-            && sessionKeyAgreesWithOwnerMetadataV1(tryDecryptSessionOwnerMetadata({ credentials, rawSession: session.rawSession, accountEncryptionMode: 'e2ee' }),
-              sessionId, session.ctx.encryptionKey) ? Uint8Array.from(session.ctx.encryptionKey) : null;
+          if (!session.ok || session.mode !== 'e2ee' || !isOwnServedSession(session.rawSession)
+            || typeof session.rawSession.dataEncryptionKey !== 'string' || session.ctx.encryptionVariant !== 'dataKey') return null;
+          const ownerMetadata = await readSessionOwnerMetadataWithHistory({ credentials, rawSession: session.rawSession, accountEncryptionMode: 'e2ee' });
+          signal?.throwIfAborted();
+          const authoredBy = readEncryptedDataKeyEnvelopeV1Base64Tag(session.rawSession.dataEncryptionKey) === ENCRYPTED_DATA_KEY_SELF_TAG
+            ? 'account' : undefined;
+          const sessionMachineId = session.rawSession.metadataLayoutVersion === 1 ? ownerMetadata?.workspace?.machineId
+            : tryDecryptSessionOwnerMetadataView({ credentials, rawSession: session.rawSession, accountEncryptionMode: 'e2ee', ctx: session.ctx })?.machineId;
+          return sessionMachineId === machineId
+            && sessionKeyAgreesWithOwnerMetadataV1(ownerMetadata, sessionId, session.ctx.encryptionKey, {
+              authoredBy, metadataLayoutVersion: session.rawSession.metadataLayoutVersion,
+            }) ? Uint8Array.from(session.ctx.encryptionKey) : null;
         };
         const [start, census, { settings }, encryption] = await Promise.all([
           readKeptWorkflow({ accountId: custodian.accountId, installationId, installationXWingPublicKey }, start => readKeptWorkflowSignIns({

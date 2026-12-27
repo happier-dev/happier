@@ -20,7 +20,7 @@ import type { StoredCredentials } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import { openCliDiscussionKey } from './taskDiscussionKeys';
+import { admitCliDiscussionForMutation, openCliDiscussionKey } from './taskDiscussionKeys';
 import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { readTurnSourceInput } from '@happier-dev/agent-session-host/runtimeTurnAdmissionWitness';
 import { projectSessionMessageReplyOutcome, readSessionMessageReply } from '@/session/services/sessionMessageReply';
@@ -209,6 +209,7 @@ async function verifyTerminalDiscussionReturn(params: Readonly<{
     if (response.status !== 200) throw createHttpStatusError(response.status, 'Discussion could not be read');
     const summary = DiscussionDetailsResponseV1Schema.parse(response.data).discussion;
     if (summary.id !== request.discussionId || !summary.keyReadiness) return false;
+    await admitCliDiscussionForMutation({ credentials, row: summary, serverUrl: params.serverUrl, signal });
     const key = await openCliDiscussionKey(credentials, summary);
     const crypto = key.mode === 'plain' ? { mode: 'plain' as const, ctx: null }
       : { mode: 'e2ee' as const, ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' as const } };

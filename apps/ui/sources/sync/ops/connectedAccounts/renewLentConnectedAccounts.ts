@@ -93,12 +93,16 @@ async function renew(account: LazyActionAccountContext, session: StoppedSession,
             accountEncryptionMode: 'e2ee', accountId, custodianAccountId: lent.custodianAccountId, serverIdentityId: homeId, machineId, installationId } });
         if (!recipient) return null;
         if (!encryption) return null;
-        const { sessionDataKey } = await resolveScopedSessionCryptoContext({ sessionId, serverId, serverUrl: account.endpointUrl, token: credentials.token,
+        const crypto = await resolveScopedSessionCryptoContext({ sessionId, serverId, serverUrl: account.endpointUrl, token: credentials.token,
             credentials, readTransport: account.readTransport, signal, decryptEncryptionKey: async (value, scope) =>
                 readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG
                     ? await encryption.decryptEncryptionKey(value, { ...scope, serverId, accountId, signal }) : null });
-        if (!sessionDataKey || !sessionKeyAgreesWithOwnerMetadataV1(session.start?.ownerMetadata, sessionId, sessionDataKey)) return null;
-        return { installationXWingPk: recipient.expected.installationXWingPk, sessionCipher: createSessionDataKeyCipher(sessionDataKey) };
+        if (crypto.encryptionMode !== 'e2ee') return null;
+        if (!sessionKeyAgreesWithOwnerMetadataV1(session.start?.ownerMetadata, sessionId, crypto.sessionDataKey, crypto)) {
+            crypto.sessionDataKey.fill(0);
+            return null;
+        }
+        return { installationXWingPk: recipient.expected.installationXWingPk, sessionCipher: createSessionDataKeyCipher(crypto.sessionDataKey) };
     };
     const encrypted = sealed && await readEncryptedSessionRecipient();
     if (encrypted === null) return;

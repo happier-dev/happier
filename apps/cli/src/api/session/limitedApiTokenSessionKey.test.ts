@@ -17,7 +17,7 @@ it('hands on a Session key only when the owner metadata names that key', async (
   const credentials = { token: 'token', encryption: { type: 'dataKey' as const, publicKey, machineKey, contentRoot } };
   const own = { id: 'own-session', ...createEncryptedSessionContentFixture({ sessionId: 'own-session', machineKey, contentRoot,
     metadata: { path: '/work', host: 'fixture' }, keyMadeByAccount: true }) };
-  const read = async (session: typeof own) => {
+  const read = async (session: Omit<typeof own, 'ownerMetadata'> & { ownerMetadata?: unknown }) => {
     home.session = session;
     const [forToken, forReseal] = await Promise.all([readAccountMadeSessionDataKey(credentials, 'own-session'),
       openSessionDataEncryptionKeyForReseal({ credential: credentials, session })]);
@@ -25,6 +25,10 @@ it('hands on a Session key only when the owner metadata names that key', async (
   };
   const ownKey = new Uint8Array(32).fill(44);
   expect(await read(own)).toEqual([ownKey, ownKey]);
+
+  for (const ownerMetadata of [null, { t: 'encrypted', c: 'unreadable' }]) {
+    expect(await read({ ...own, ownerMetadata })).toEqual([null, null]);
+  }
 
   const otherKey = new Uint8Array(32).fill(45);
   expect(await read({ ...own, metadata: encodeBase64(encrypt(otherKey, 'dataKey', { v: 1 })),

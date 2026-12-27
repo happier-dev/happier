@@ -1933,7 +1933,9 @@ describe('captured Account Action response decoding', () => {
         const { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
         const sessionDataKey = new Uint8Array(32).fill(76);
         const { SessionOwnerMetadataV1Schema } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
-        const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1, sessionId: kind === 'another Session’s start' ? 'another-session' : sessionId,
+        const { nameSessionInOwnerMetadataV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+        const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1,
+            ...nameSessionInOwnerMetadataV1(kind === 'another Session’s start' ? 'another-session' : sessionId, sessionDataKey),
             workspace: { machineId: kind === 'a computer the start doesn’t name' ? 'machine-2' : target.machineId, path: '/work' },
             ...(asksSecret && kind !== 'a changed secret of a start without a list' ? { sentSecrets: {
                 machineId: kind === 'a changed secret of a start on another computer' ? 'machine-2' : target.machineId,
@@ -2755,8 +2757,8 @@ describe('captured Account Action response decoding', () => {
                     material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
                     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
                     // The earlier Run named a Session converted from 0.2: its record names the Session's own key, not its id.
-                    ownerMetadata: { ...owner.ownerMetadata, ...(id === 'own-not-named' ? { sessionKeyDigest: computeSessionKeyDigestV1(id, dataKey) } : { sessionId: id }),
-                        ...(id === 'own-other-key' ? { sessionKeyDigest: computeSessionKeyDigestV1(id, sessionKeys.get('own-here')!) } : {}) },
+                    ownerMetadata: { ...owner.ownerMetadata, ...(id === 'own-not-named' ? {} : { sessionId: id }),
+                        sessionKeyDigest: computeSessionKeyDigestV1(id, id === 'own-other-key' ? sessionKeys.get('own-here')! : dataKey) },
                     randomBytes: getRandomBytes }) }) };
         };
         const workflowStoragePath = 'POST /v3/automations/runs/workflow-storage';

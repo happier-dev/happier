@@ -41,7 +41,7 @@ import { type UsageNoticeArtifactHeaderV1,
 
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1,
-  isHostedDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+  isHostedDeploymentArtifactKindV1, readPlainDeploymentArtifactHeaderKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { artifactReadWithoutCurrentCensusV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { createResourceDataKey, hasResourceContentRoot, openResourceDataKey, withResourceContentRoot, readOwnAccountXWingPublicKey, requireOwnAccountSealRecipient,
@@ -106,7 +106,8 @@ import { computeOpenedTargetActionAskBodyDigestV1 } from '@happier-dev/protocol/
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { SessionAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 
-import { appendStoredEncryptionMaterial, type Credentials, type StoredCredentials } from '@/persistence';
+import { admitOwnItemPlainMode } from '@happier-dev/sync-client/account/accountModeAdmission';
+import { appendStoredEncryptionMaterial, readAccountE2eeCustody, type Credentials, type StoredCredentials } from '@/persistence';
 import type { AccountEncryptionModeReadOptions, ConnectedServiceAccountEncryptionMode } from '@/api/client/connectedServiceCredentialApi';
 import { createConnectedServiceCredentialApi } from '@/api/client/connectedServiceCredentialApi';
 import {
@@ -1060,12 +1061,10 @@ export function createAccountArtifactStore(params: Readonly<{
     signal?: AbortSignal }>) => params.readOnlyAccountEncryptionMode && !options?.authorizationHeaders
       ? params.readOnlyAccountEncryptionMode(options?.signal)
       : readAccountMode(options);
-  const isHostedDisclosedPlainDeploymentArtifact = (stored: Pick<StoredArtifactHeader, 'encryptionMode' | 'dataEncryptionKey' | 'header'>) => {
-    if (stored.encryptionMode !== 'plain' || !isPlainArtifactDataKeyMarker(stored.dataEncryptionKey)) return false;
-    const decoded = decodePlainArtifactStoredContent(stored.header);
-    return Boolean(decoded && typeof decoded === 'object' && !Array.isArray(decoded)
-      && isHostedDeploymentArtifactKindV1(Reflect.get(decoded, 'kind')));
-  };
+  const isHostedDisclosedPlainDeploymentArtifact = (stored: Pick<StoredArtifact, 'encryptionMode'>
+    & Partial<Pick<StoredArtifactHeader, 'dataEncryptionKey' | 'header'>>) =>
+    stored.encryptionMode === 'plain' && stored.dataEncryptionKey !== undefined && isPlainArtifactDataKeyMarker(stored.dataEncryptionKey)
+    && stored.header !== undefined && isHostedDeploymentArtifactKindV1(readPlainDeploymentArtifactHeaderKindV1(stored.header));
   const assertOwnerAccountMode = async (stored: Pick<StoredArtifact, 'access' | 'encryptionMode'>
     & Partial<Pick<StoredArtifactHeader, 'dataEncryptionKey' | 'header'>>,
     timing?: { accountModeMs: number; codecMs: number },
@@ -1075,20 +1074,15 @@ export function createAccountArtifactStore(params: Readonly<{
     // recipients instead open the owner's content mode, which may differ from theirs.
     // Previously disclosed hosted deployment content stays readable on an encrypted Account after a controller is assigned.
     if (stored.access === 'owner') {
+      const hosted = options?.allowHostedDeploymentRead && isHostedDisclosedPlainDeploymentArtifact(stored);
       const startedAt = performance.now();
       const accountMode = await (admittedMode ?? readAccountMode(options));
       if (timing) timing.accountModeMs += performance.now() - startedAt;
-      if (accountMode === 'unknown') throw accountModeRefusal('account_encryption_mode_unavailable');
-      if (accountMode !== stored.encryptionMode) {
-        if (options?.allowHostedDeploymentRead && accountMode === 'e2ee'
-          && stored.dataEncryptionKey !== undefined && stored.header !== undefined
-          && isHostedDisclosedPlainDeploymentArtifact({
-            encryptionMode: stored.encryptionMode,
-            dataEncryptionKey: stored.dataEncryptionKey,
-            header: stored.header,
-          })) return;
-        throw accountModeRefusal('artifact_account_mode_mismatch');
+      if (stored.encryptionMode === 'plain' && !hosted && params.credentials && !options?.authorizationHeaders) {
+        admitOwnItemPlainMode({ own: true, custody: readAccountE2eeCustody(params.credentials) });
       }
+      if (accountMode === 'unknown') throw accountModeRefusal('account_encryption_mode_unavailable');
+      if (accountMode !== stored.encryptionMode && !hosted) throw accountModeRefusal('artifact_account_mode_mismatch');
     }
   };
   const deriveQuestionDataKey = (runQuestionKey: string, artifactId: string) => {

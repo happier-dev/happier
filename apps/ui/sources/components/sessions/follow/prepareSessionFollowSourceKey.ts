@@ -98,8 +98,10 @@ const defaultDeps: PrepareSessionFollowSourceKeyDeps = {
                 });
                 if (crypto.encryptionMode === 'e2ee' && !await sessionDataKeyAgreesWithServedOwnerMetadata({
                     envelope: crypto.ownerMetadata, credentials: context.credentials, encryption,
-                    sessionId, dataKey: crypto.sessionDataKey,
+                    sessionId, dataKey: crypto.sessionDataKey, signal: options?.signal,
+                    metadataLayoutVersion: crypto.metadataLayoutVersion, authoredBy: crypto.authoredBy,
                 })) {
+                    crypto.sessionDataKey.fill(0);
                     return { encryptionMode: 'unknown', sessionDataKey: null };
                 }
                 return crypto;

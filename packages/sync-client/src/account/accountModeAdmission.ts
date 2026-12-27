@@ -40,6 +40,14 @@ export function admitReportedAccountMode<Mode extends 'plain' | 'e2ee'>(input: R
     return input.reported;
 }
 
+/** An ordinary item owned by this Account follows the Account's active encryption custody. */
+export function admitOwnItemPlainMode(input: Readonly<{
+    own: boolean;
+    custody: AccountE2eeCustody;
+}>): void {
+    if (input.own) admitReportedAccountMode({ reported: 'plain', custody: input.custody });
+}
+
 /**
  * Persisted Session mode never transitions. A Home-reported `plain` is refused
  * when this device has admitted the Session as E2EE, or when the row itself

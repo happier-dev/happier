@@ -9,7 +9,10 @@ import { requireArtifactKindCoverageV1, requireArtifactSharedFolderListScopeV1 }
 import type { ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { ArtifactRestoreHttpSuccessV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { MemoryDecisionSourceErrorCodeV1Schema } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { admitOwnItemPlainMode } from '@happier-dev/sync-client/account/accountModeAdmission';
+import { isHostedDeploymentArtifactKindV1, readPlainDeploymentArtifactHeaderKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { readTokenAccountId } from '@/utils/auth/parseToken';
 import { backoff } from '@/utils/timing/time';
 import { ARTIFACT_APPROVAL_PROFILE_RULES_CHANGE_QUERY_V1, type ApprovalProfileRulesChangeV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { Artifact, ArtifactCreateRequest, ArtifactUpdateRequest, ArtifactUpdateResponse, type ArtifactListItem } from '@/sync/domains/artifacts/artifactTypes';
@@ -138,7 +141,17 @@ function hasOneArtifactOwner({ owner, ownerAccountId }: Pick<Artifact, 'owner' |
     return ownerAccountId !== undefined && (owner === undefined || owner.accountId === ownerAccountId);
 }
 
-function readArtifactResponse(value: unknown): Artifact {
+/** The header is read only for an item that would be refused, so an ordinary list read never parses it here. */
+export function admitAppArtifactPlainMode(credentials: AuthCredentials, ownerAccountId: string | undefined, readHeaderKind: () => unknown): void {
+    try {
+        admitOwnItemPlainMode({ own: ownerAccountId !== undefined && ownerAccountId === readTokenAccountId(credentials),
+            custody: readAccountE2eeCustody(credentials) });
+    } catch (error) {
+        if (!isHostedDeploymentArtifactKindV1(readHeaderKind())) throw error;
+    }
+}
+
+function readArtifactResponse(value: unknown, credentials: AuthCredentials): Artifact {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
         throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });
     }
@@ -151,6 +164,11 @@ function readArtifactResponse(value: unknown): Artifact {
     }
     if ((projection.data.encryptionMode === 'plain') !== isPlainArtifactDataKeyMarker(Reflect.get(value, 'dataEncryptionKey'))) {
         throw new HappyError('Artifact content does not match its owner Account mode', false, { code: 'artifact_account_mode_mismatch' });
+    }
+    if (projection.data.encryptionMode === 'plain') {
+        const header = Reflect.get(value, 'header');
+        admitAppArtifactPlainMode(credentials, projection.data.ownerAccountId,
+            () => typeof header === 'string' ? readPlainDeploymentArtifactHeaderKindV1(header) : undefined);
     }
     return { ...value as Artifact, ...projection.data,
         ...(Object.hasOwn(value, 'storedSizeBytes') ? { storedSizeBytes: ArtifactStoredSizeBytesV1Schema.parse(Reflect.get(value, 'storedSizeBytes')) } : {}),
@@ -166,13 +184,13 @@ function reportSkippedArtifactRows(source: 'list' | 'batch', skippedRows: number
     if (skippedRows > 0) log.log(`📦 Artifacts: skipped ${skippedRows} of ${rows} ${source} rows this App cannot read`);
 }
 
-function readArtifactListItem(value: unknown): ArtifactListItem {
+function readArtifactListItem(value: unknown, credentials: AuthCredentials): ArtifactListItem {
     if (value && typeof value === 'object' && Object.hasOwn(value, 'availability')) {
         const locked = ArtifactHttpLockedListItemV1Schema.safeParse(value);
         if (!locked.success || !hasOneArtifactOwner(locked.data)) throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });
         return locked.data;
     }
-    return readArtifactResponse(value);
+    return readArtifactResponse(value, credentials);
 }
 
 export type ArtifactApiOptions = Readonly<{
@@ -405,7 +423,7 @@ export function prepareArtifactReadBatch(credentials: AuthCredentials,
                             let skippedRows = 0;
                             const read = parsed.data.items.map((item): ArtifactReadBatchItem => {
                                 if (!item.ok) return item;
-                                try { readArtifactListItem(item.artifact); return item; }
+                                try { readArtifactListItem(item.artifact, credentials); return item; }
                                 catch {
                                     skippedRows += 1;
                                     return { artifactId: item.artifactId, ok: false, error: 'artifact_content_unavailable', status: 409, retryable: false };
@@ -829,7 +847,7 @@ export async function fetchArtifactListPage(credentials: AuthCredentials,
                     const id: unknown = row && typeof row === 'object' ? Reflect.get(row, 'id') : undefined;
                     const updatedAt: unknown = row && typeof row === 'object' ? Reflect.get(row, 'updatedAt') : undefined;
                     if (typeof id === 'string' && typeof updatedAt === 'number') last = { artifactId: id, updatedAt };
-                    try { data.push(readArtifactListItem(row)); }
+                    try { data.push(readArtifactListItem(row, credentials)); }
                     catch { /* Counted and reported below. */ }
                 }
                 const skippedRows = items.length - data.length;
@@ -905,7 +923,7 @@ export async function fetchArtifact(
                 }
                 const value: unknown = await response.json();
                 throwIfAborted(sharedSignal);
-                const parsed = readArtifactResponse(value);
+                const parsed = readArtifactResponse(value, credentials);
                 if (conditional) {
                     const responseEtag = response.headers?.get?.('etag')?.trim();
                     writeConditionalHttpCache(conditional.scope, conditional.cacheKey, responseEtag ? { etag: responseEtag, value: parsed } : null);
@@ -994,7 +1012,7 @@ export async function createArtifact(
         if (!acknowledgement.success) {
             throw new HappyError('Artifact creation acknowledgement is unavailable', false, { code: 'artifact_content_unavailable' });
         }
-        return { ...readArtifactResponse(value), ...acknowledgement.data };
+        return { ...readArtifactResponse(value, credentials), ...acknowledgement.data };
     };
 
     if (opts.retry === 'none') {

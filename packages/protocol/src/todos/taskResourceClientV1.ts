@@ -19,6 +19,7 @@ export class TaskResourceClientErrorV1 extends Error {
 /** HTTP and platform crypto are the only adapters; task semantics remain in the Todo owner. */
 export type TaskResourceClientOptionsV1 = Readonly<{
   accountId: string;
+  admitPlainItem?: (own: boolean) => void;
   readHomeId?: () => string | null | undefined | Promise<string | null | undefined>;
   requireCurrent: () => void;
   signal?: AbortSignal;
@@ -39,10 +40,11 @@ export type TaskRecipientAdmissionsV1 = (taskAddressKey: string) => ItemRecipien
 export type OpenedTaskResourceV1 = Readonly<{ resource: TaskResourceV1; todo: TodoItemV1; dataKey: Uint8Array | null }>;
 function fail(code: string): never { throw new TaskResourceClientErrorV1(code); }
 export async function openTaskResourceContentV1(resource: TaskResourceV1,
-  options: Pick<TaskResourceClientOptionsV1, 'accountId' | 'crypto' | 'requireCurrent'>): Promise<OpenedTaskResourceV1> {
+  options: Pick<TaskResourceClientOptionsV1, 'accountId' | 'admitPlainItem' | 'crypto' | 'requireCurrent'>): Promise<OpenedTaskResourceV1> {
   let value: unknown;
   let dataKey: Uint8Array | null = null;
   if (resource.encryptionMode === 'plain') {
+    options.admitPlainItem?.(resource.ownerAccountId === options.accountId);
     if (resource.content.t !== 'plain' || resource.encryptedDataKey !== null) fail('task_encryption_mode_mismatch');
     value = resource.content.v;
   } else {

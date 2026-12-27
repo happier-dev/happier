@@ -16,7 +16,9 @@ afterEach(() => vi.restoreAllMocks());
 it.each(['plain', 'e2ee'] as const)('evaluates a shared filtered check with the Workflow recipient codec (%s)', async mode => {
   const credentials = (seed: number) => {
     const machineKey = new Uint8Array(32).fill(seed);
-    return { token: String(seed), encryption: { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) } };
+    return { token: String(seed), encryption: { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) },
+      // An unencrypted Account keeps its earlier keys only for reading.
+      ...(mode === 'plain' ? { accountE2eeCustody: 'historical' as const } : {}) };
   };
   const author = credentials(41);
   const actor = credentials(42);

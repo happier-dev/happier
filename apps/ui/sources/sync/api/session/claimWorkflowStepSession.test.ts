@@ -379,8 +379,13 @@ describe('a step Session another person’s computer started', () => {
         expect(writes()).toBe(1);
         expect(shown).toEqual(['ready', 'ready']);
         const { openOwnSessionOwnerMetadata } = await import('./refreshOwnSessionDataKey');
-        expect(openOwnSessionOwnerMetadata(row.ownerMetadata, credentials, deriveAccountContentRootV2(decodeBase64(credentials.secret, 'base64url'))))
-            .toEqual(boundOwner);
+        expect(await openOwnSessionOwnerMetadata({
+            envelope: row.ownerMetadata,
+            credentials,
+            encryption: {
+                copyCurrentAccountContentRoot: async () => deriveAccountContentRootV2(decodeBase64(credentials.secret, 'base64url')),
+            },
+        })).toEqual(boundOwner);
         expect(row.dataEncryptionKey).toBe(original.dataEncryptionKey);
         expect(readEncryptedDataKeyEnvelopeV1Base64Tag(row.dataEncryptionKey)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
     });

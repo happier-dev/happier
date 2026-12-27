@@ -129,7 +129,7 @@ it('delivers on return only to proved Embeds and named people, once per due gran
     const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
     const writer = await Encryption.create(secret);
     const createSession = async (sessionId: string, fill: number, machineId: string | null,
-        statement?: ShareStatementV1, includeOwnerMetadata = true, sealedKey?: Uint8Array, converted = false) => {
+        statement?: ShareStatementV1, includeOwnerMetadata = true, sealedKey: Uint8Array | null = new Uint8Array(32).fill(fill), converted = false) => {
         const dataKey = new Uint8Array(32).fill(fill);
         await writer.initializeSessions(new Map([[sessionId, dataKey]]));
         const detail = V2SessionByIdResponseSchema.parse({ session: {
@@ -175,7 +175,8 @@ it('delivers on return only to proved Embeds and named people, once per due gran
     const sessions = new Map([
         ['chosen', await createSession('chosen', 11, null)],
         [machineSessionId, { dataKey: machineDataKey, detail: { session: created.session } }],
-        ['legacy-machine', await createSession('legacy-machine', 12, 'laptop')],
+        ['legacy-machine', await createSession('legacy-machine', 12, 'laptop', undefined, true, null)],
+        ['chosen-without-owner', await createSession('chosen-without-owner', 21, null, undefined, false)],
         ['other-key', await createSession('other-key', 17, 'laptop', undefined, true, machineDataKey!)],
         // A Session converted from 0.2 names its own key and nothing more.
         ['converted', await createSession('converted', 18, 'laptop', undefined, true, new Uint8Array(32).fill(18), true)],
@@ -186,7 +187,7 @@ it('delivers on return only to proved Embeds and named people, once per due gran
         ['shared-with-person', await createSession('shared-with-person', 14, 'desktop', sharedWithPerson)],
         ['withdrawn', await createSession('withdrawn', 15, 'desktop', removeAccountFromShareStatementV1(sharedWithPerson, 'person') ?? undefined)],
     ]);
-    const targets = { sessions: ['chosen'], machines: ['laptop'] };
+    const targets = { sessions: ['chosen', 'chosen-without-owner'], machines: ['laptop'] };
     const createEmbed = async (embedTokenId: string, fill: number) => {
         const recipient = await createApiTokenEmbedSessionRecipientV1(new Uint8Array(32).fill(fill));
         return { recipient, embedTokenId, recipientPublicKey: encodeBase64(recipient.publicKey, 'base64url') };
@@ -203,6 +204,7 @@ it('delivers on return only to proved Embeds and named people, once per due gran
     const page = {
         items: [
             due('chosen', owned),
+            due('chosen-without-owner', owned),
             due(machineSessionId, owned),
             due('legacy-machine', owned),
             due('other-key', owned),
@@ -310,7 +312,8 @@ it.each([
             encryptionMode: 'e2ee', metadataLayoutVersion: 1, agentState: null,
             metadata: await writer.getSessionEncryption(sessionId)!.encryptRaw({ v: 1, ...(statement ? { teamShareStatementV1: statement } : {}) }),
             ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                ownerMetadata: { v: 1, sessionId, workspace: { machineId: 'laptop' } }, material: { type: 'legacy', secret },
+                ownerMetadata: { v: 1, sessionId, sessionKeyDigest: computeSessionKeyDigestV1(sessionId, dataKey),
+                    workspace: { machineId: 'laptop' } }, material: { type: 'legacy', secret },
                 randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }),
             dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(dataKey, { suite: 'self', purpose: 'session' })) } });
     };

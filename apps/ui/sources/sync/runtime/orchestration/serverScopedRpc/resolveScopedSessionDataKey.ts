@@ -1,3 +1,4 @@
+import { readOpenedSessionKeyAuthorship } from '@/sync/encryption/readTransferableSessionDataKey';
 import { type V2SessionByIdResponse, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -49,6 +50,8 @@ export type ScopedSessionCryptoContext =
       sessionDataKey: Uint8Array;
       viewerRole: 'owner' | 'recipient';
       ownerMetadata?: V2SessionByIdResponse['session']['ownerMetadata'];
+      metadataLayoutVersion?: V2SessionByIdResponse['session']['metadataLayoutVersion'];
+      authoredBy?: 'account';
     }>
   | Readonly<{ encryptionMode: 'legacy_fallback'; sessionDataKey: null }>
   | Readonly<{ encryptionMode: 'unknown'; sessionDataKey: null; httpStatus?: 404; hydrationState?: SessionDataKeyHydrationState }>;
@@ -156,8 +159,8 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
       viewerRole: readSessionAccessRole(session, { allowLegacy: true }) === 'owner' ? 'owner' : 'recipient',
       credentials: params.credentials, decryptEncryptionKey: params.decryptEncryptionKey,
       isCurrent: () => !params.signal?.aborted });
-    return crypto.encryptionMode === 'e2ee' && session.ownerMetadata
-      ? { ...crypto, ownerMetadata: session.ownerMetadata }
+    return crypto.encryptionMode === 'e2ee' ? { ...crypto, ownerMetadata: session.ownerMetadata,
+      metadataLayoutVersion: session.metadataLayoutVersion, authoredBy: readOpenedSessionKeyAuthorship(session.dataEncryptionKey) }
       : crypto;
   } catch (error) {
     // A shipped phone without its required native worker keeps that typed cause.

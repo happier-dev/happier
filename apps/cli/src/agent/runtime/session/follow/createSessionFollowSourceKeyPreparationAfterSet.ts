@@ -1,3 +1,4 @@
+import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { SessionFollowSourceKeyPreparationResultV1, SessionFollowSourceKeyPreparationWaitingCauseV1 } from '@happier-dev/protocol';
@@ -182,6 +183,7 @@ export function createSessionFollowSourceKeyPreparationAfterSet(input: Readonly<
           exceptionCause = 'source_key_exception';
           const sourceKeyAgrees = sourceDataEncryptionKey && await sessionDataKeyAgreesWithServedOwnerMetadata({
             credential: input.credentials, session: source.rawSession, dataKey: sourceDataEncryptionKey,
+            authoredBy: typeof source.rawSession.dataEncryptionKey === 'string' && readEncryptedDataKeyEnvelopeV1Base64Tag(source.rawSession.dataEncryptionKey) === ENCRYPTED_DATA_KEY_SELF_TAG ? 'account' : undefined,
           });
 
           exceptionCause = 'preparation_exception';

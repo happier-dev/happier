@@ -35,7 +35,7 @@ import { resolveSessionOwnerContentForWrite } from '@/sync/encryption/sessionDis
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { createEnvelopeTransport } from '@/sync/api/session/sessionDataKeyEnvelopeTransport';
 import { assertSessionInitialAccessCanProceed, prepareCurrentSessionDataKeyEnvelopes } from '@/sync/encryption/prepareCurrentSessionDataKeyEnvelopes';
-import { readTransferableSessionKey } from '@/sync/encryption/readTransferableSessionDataKey';
+import { readOpenedSessionKeyAuthorship, readTransferableSessionKey } from '@/sync/encryption/readTransferableSessionDataKey';
 import { sessionDataKeyAgreesWithServedOwnerMetadata } from '@/sync/api/session/refreshOwnSessionDataKey';
 import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
@@ -414,8 +414,10 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
                 let sessionKey = await readTransferableSessionKey({ session: birth.value, encryption });
                 if (sessionKey && !await sessionDataKeyAgreesWithServedOwnerMetadata({
                     envelope: birth.value.ownerMetadata, credentials: account.credentials, encryption,
-                    sessionId: birth.sessionId, dataKey: sessionKey.dataKey,
+                    sessionId: birth.sessionId, dataKey: sessionKey.dataKey, signal: args.signal,
+                    metadataLayoutVersion: birth.value.metadataLayoutVersion, authoredBy: readOpenedSessionKeyAuthorship(sessionKey.envelope),
                 })) {
+                    sessionKey.dataKey.fill(0);
                     sessionKey = null;
                 }
                 const prepared = await withActionAccountRequestSignal(account, args.signal, async signal => {

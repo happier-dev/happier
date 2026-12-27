@@ -5,7 +5,7 @@ import tweetnacl from 'tweetnacl';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
-import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { computeSessionKeyDigestV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
 import { createDataKeyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
@@ -25,7 +25,7 @@ afterEach(() => {
     // duplicates its large schema/module graph and exhausts the worker heap.
 });
 
-async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee'; homeId?: string; contentRoot?: Uint8Array }>) {
+async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee'; homeId?: string; contentRoot?: Uint8Array; sessionDataKey?: Uint8Array }>) {
     vi.stubEnv('EXPO_PUBLIC_HAPPY_STORAGE_SCOPE', `follow-${crypto.randomUUID()}`);
     const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
     const { upsertServerProfile, setServerProfileIdentityForUrl, resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
@@ -78,7 +78,9 @@ async function setup(options?: Readonly<{ accountEncryption?: 'plain' | 'e2ee'; 
     const ownerMetadata = options?.accountEncryption === 'e2ee' ? sealSessionOwnerMetadataEnvelopeV1({
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: { type: 'dataKey', machineKey: MANAGER_CONTENT_KEYS.secretKey },
-        ownerMetadata: currentSession.ownerMetadata.v, randomBytes: tweetnacl.randomBytes,
+        // A current Session names the key its owner's device made for it.
+        ownerMetadata: { ...currentSession.ownerMetadata.v, ...(options.sessionDataKey
+            ? { sessionKeyDigest: computeSessionKeyDigestV1('same', options.sessionDataKey) } : {}) }, randomBytes: tweetnacl.randomBytes,
     }) : currentSession.ownerMetadata;
     const [encryptedShared] = options?.accountEncryption === 'e2ee'
         ? await new AES256Encryption(new Uint8Array(32).fill(11)).encrypt([{ v: 1 }]) : [];
@@ -508,7 +510,8 @@ describe('Session access exact Account transport', () => {
         const homeId = `srv_${crypto.randomUUID()}`;
         const contentRoot = new Uint8Array(32).fill(13);
         await import('@/sync/syncEngine');
-        const env = await setup({ accountEncryption: 'e2ee', homeId, contentRoot });
+        const env = await setup({ accountEncryption: 'e2ee', homeId, contentRoot,
+            ...(proof === 'rotated recipient and legacy owner' ? {} : { sessionDataKey: new Uint8Array(32).fill(11) }) });
         const { createSessionAccessClient } = await import('./sessionAccessApi');
         const { encodeBase64, decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
         const { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');

@@ -1373,7 +1373,8 @@ describe('Home Discussion resource transport', () => {
         if (mode === 'e2ee') expect(request.data).not.toContain('Secret');
         creationRequest = body;
         const id = deriveDiscussionIdV1({ createdByAccountId: 'account-1', creationLocalId: body.creationLocalId!, anchor: body.anchor })!;
-        saved = { discussion: { ...wireSummary(crypto, key.dataEncryptionKey), id, creationLocalId: body.creationLocalId!, titleContent: body.titleContent },
+        saved = { discussion: { ...wireSummary(crypto, key.dataEncryptionKey), id, anchor: body.anchor ?? null,
+          creationLocalId: body.creationLocalId!, titleContent: body.titleContent },
           firstMessage: { ...wireMessage(crypto), discussionId: id, localId: body.firstMessage.localId!, content: body.firstMessage.content,
             ...('replyTarget' in body.firstMessage ? { replyTarget: body.firstMessage.replyTarget } : {}) } };
         throw new Error('Response lost after commit');
@@ -2096,6 +2097,22 @@ describe('Home Discussion resource transport', () => {
     await run({ actionId: 'discussion.rename', input: { discussionId, title: 'New' }, context });
     expect(sent).toEqual(reached);
     expect(titles).toEqual(renamed);
+  });
+
+  it('refuses a plain row when retrying creation of an encrypted Discussion', async () => {
+    const { caller, homeId, currentnessResponse } = await discussionCreateFixture('e2ee');
+    const writes: unknown[] = [];
+    axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
+      if (readDiscussionCurrentnessFixture(new URL(request.url))) return { status: 200, data: currentnessResponse };
+      if (request.method === 'GET') return { status: 200, data: { discussions: [wireSummary()], nextCursor: null } };
+      writes.push(request.data);
+      return { status: 200, data: { discussion: wireSummary(), firstMessage: wireMessage() } };
+    });
+    const result = await action({ credentials: caller, serverIdentityId: homeId })({
+      actionId: 'discussion.create', input: createInput, context,
+    });
+    expect(writes).toEqual([]);
+    expect(result).toMatchObject({ ok: false, errorCode: 'account_mode_downgrade_unverified' });
   });
 
   it('refuses a new encrypted Discussion that the Home gave another id', async () => {

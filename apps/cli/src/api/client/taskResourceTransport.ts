@@ -1,10 +1,12 @@
-import { createTaskResourceClientV1, type TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
-import type { StoredCredentials } from '@/persistence';
+import { AccountModeDowngradeUnverifiedError, admitOwnItemPlainMode } from '@happier-dev/sync-client/account/accountModeAdmission';
+import { createTaskResourceClientV1, TaskResourceClientErrorV1, type TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import axios from './credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { createCliAccountKvCipher, resolveCliAccountContentStorageContext } from './accountKvJsonTransport';
 import { decodeBase64, encodeBase64, getRandomBytes, encryptWithDataKey, decryptWithDataKeyResult } from '@/api/encryption';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { openResourceDataKey, readOwnAccountXWingPublicKey, ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 
 export function createCliTaskResourceOptions(params: Readonly<{
@@ -46,6 +48,14 @@ export function createCliTaskResourceOptions(params: Readonly<{
   };
   return {
     accountId: params.accountId, requireCurrent: params.requireCurrent, signal: params.signal,
+    admitPlainItem: own => {
+      try { admitOwnItemPlainMode({ own: own && params.accountId === readAccountIdFromToken(params.credentials.token),
+        custody: readAccountE2eeCustody(params.credentials) }); }
+      catch (error) {
+        if (error instanceof AccountModeDowngradeUnverifiedError) throw new TaskResourceClientErrorV1(error.code);
+        throw error;
+      }
+    },
     readHomeId: async () => readServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
       serverUrl: base, signal: params.signal,
     })),

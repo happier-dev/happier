@@ -37,6 +37,7 @@ import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncrypt
 import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
+    admitAppArtifactPlainMode,
     type ArtifactApiOptions,
     createArtifact as createArtifactApi,
     createArtifactAccessApi,
@@ -2261,6 +2262,10 @@ export async function updateArtifactWithHeaderViaApi(params: {
     const provenance = preserveSkillCreatorV1({ header: rawHeader, isCreate: false, currentProvenance,
         provenance: artifactRevisionProvenance(credentials, params.savedBy, undefined, currentProvenance?.source) });
     const currentStorageMode = storageMode;
+    if (currentStorageMode === 'plain' && !recoveredArtifact) {
+        admitAppArtifactPlainMode(credentials, currentArtifact.ownerAccountId,
+            () => currentArtifact.rawHeader?.kind ?? currentArtifact.header?.kind);
+    }
     await requireArtifactHtmlWriteContent({ ...params, body: params.body === undefined ? body : params.body,
         readReference: reference => openFetchedArtifactBinary({ ...params, reference }, currentStorageMode),
     });

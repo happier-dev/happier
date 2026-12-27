@@ -1,3 +1,4 @@
+import { decodePlainArtifactStoredContent } from '../storage/artifactStoredContent.js';
 import { encodeArtifactKindV1 } from './artifactKindV1.js';
 
 /** Private deployment content kinds shared by Artifact privacy and deployment readers. */
@@ -29,6 +30,11 @@ const hostedDeploymentArtifactKinds = new Set<string>([
 /** Deployment Artifact kinds Home may author in plain mode on an encrypted Account. */
 export function isHostedDeploymentArtifactKindV1(kind: unknown): boolean {
     return typeof kind === 'string' && hostedDeploymentArtifactKinds.has(kind);
+}
+
+export function readPlainDeploymentArtifactHeaderKindV1(header: string): unknown {
+    const decoded = decodePlainArtifactStoredContent(header);
+    return decoded && typeof decoded === 'object' && !Array.isArray(decoded) ? Reflect.get(decoded, 'kind') : undefined;
 }
 
 export const DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 = encodeArtifactKindV1({ kind: 'other', kindHint: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 });
