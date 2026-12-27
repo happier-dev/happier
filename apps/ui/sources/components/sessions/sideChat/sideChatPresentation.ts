@@ -296,6 +296,11 @@ export function createSideChatPresentation(
             if (isSideChatOpenPresented(result)) presentation.open(target, recordRef ?? (existing ? undefined : request.readSavedRecord?.(target)));
             return result;
         },
+        updateRecordPin(sessionId: string, recordRef: CurrentUiContextRecordRef | undefined) {
+            const chat = findEntry(chats, sessionId);
+            if (!chat || (chat.recordRef?.kind === recordRef?.kind && chat.recordRef?.id === recordRef?.id)) return;
+            update(chats.map(entry => entry === chat ? { ...entry, recordRef } : entry), 'floating-state', sessionId);
+        },
         raiseFrame,
         focus(sessionId: string, draftOrder = 0) {
             const existing = chats.find(entry => entry.address.sessionId === sessionId);

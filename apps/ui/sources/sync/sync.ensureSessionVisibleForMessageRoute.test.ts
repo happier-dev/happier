@@ -306,6 +306,65 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         expect(presentation.read()).toEqual([]);
     });
 
+    it('reclaims a Side Chat without writing its stale local record pin back to the Session', async () => {
+        const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
+        const { claimSideChatCurrentUiRoute } = await import('@/components/appShell/currentUiContext/sideChatCurrentUiRoute');
+        const { createSideChatPresentation } = await import('@/components/sessions/sideChat/sideChatPresentation');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
+        const { sync } = await import('./sync');
+        const sessionId = 'occupied-side-chat';
+        const firstPin = { kind: 'design-work' as const, id: 'previous-design' };
+        const currentPin = { kind: 'design-work' as const, id: 'current-design' };
+        const chosenPin = { kind: 'design-work' as const, id: 'chosen-design' };
+        const home = createSessionMetadataHttpBoundary(() => ({}));
+        const seed = (recordPin: typeof firstPin, metadataVersion: number) => home.replaceSession(sessionId,
+            createPlainSessionWithDisplayRecordFixture({
+                id: sessionId, metadataVersion,
+                metadata: { path: '/repo', host: 'host', sideChatUiRouteV1: { rendererId: 'other-window', recordPin } },
+            }));
+        requestMock.mockImplementation(async (path: string, init?: RequestInit) =>
+            home.handle(new URL(path, getActiveServerSnapshot().serverUrl), init));
+        await applySelectedHomeForSessionListTest(undefined, socket => {
+            if (typeof socket.auth === 'object' && socket.auth.clientPurpose === 'sync') socket.id = 'this-window';
+        });
+        seed(firstPin, 1);
+
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const address = { serverId: lifetime.scope.serverId, sessionId };
+        const presentation = createSideChatPresentation(address.serverId, true);
+        const loadSession = () => sync.ensureSessionVisibleForMessageRoute(sessionId, { forceRefresh: true, hydrateMessages: false });
+        const savedPin = () => readSessionOwnerMetadataView(storage.getState().sessions[sessionId]!)?.sideChatUiRouteV1?.recordPin;
+        const open = () => presentation.openExisting(address, undefined, {
+            isCurrent: lifetime.isCurrent,
+            resolve: async () => {
+                await expect(loadSession()).resolves.toMatchObject({ kind: 'available' });
+                return null;
+            },
+            claim: target => claimSideChatCurrentUiRoute({ ...lifetime.scope, ...target }),
+            readSavedRecord: savedPin,
+        });
+        await expect(open()).resolves.toEqual({ status: 'unavailable', reason: 'route_claim_refused' });
+        expect(presentation.read()[0]?.recordRef).toEqual(firstPin);
+
+        seed(currentPin, 2);
+        await loadSession();
+        expect(savedPin()).toEqual(currentPin);
+        const rememberedPin = presentation.read()[0]?.recordRef;
+        await expect(claimSideChatCurrentUiRoute({
+            ...lifetime.scope, ...address, reclaim: true, recordPin: rememberedPin,
+        })).resolves.toEqual({ status: 'applied' });
+        await loadSession();
+        expect(readSessionOwnerMetadataView(storage.getState().sessions[sessionId]!)?.sideChatUiRouteV1)
+            .toEqual({ rendererId: 'this-window', recordPin: currentPin });
+
+        await expect(claimSideChatCurrentUiRoute({
+            ...lifetime.scope, ...address, recordPin: chosenPin,
+        })).resolves.toEqual({ status: 'applied' });
+        await loadSession();
+        expect(savedPin()).toEqual(chosenPin);
+    });
+
     it.each(['plain', 'e2ee'] as const)('shares a mounted %s transcript acquisition with live admission and reopens without a snapshot', async (mode) => {
         const { createSocketIoBoundaryStub } = await import('@/dev/testkit/mocks/socketIo');
         const { RPC_ERROR_CODES } = await import('@happier-dev/protocol/rpc');

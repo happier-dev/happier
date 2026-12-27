@@ -47,7 +47,7 @@ export async function claimSideChatCurrentUiRoute(input: ServerAccountScope & Re
                 return metadata;
             }
             result = { status: 'applied' };
-            const recordPin = input.recordPin ?? previous?.recordPin;
+            const recordPin = input.reclaim ? previous?.recordPin : input.recordPin ?? previous?.recordPin;
             if (previous?.rendererId === rendererId && previous.recordPin?.kind === recordPin?.kind
                 && previous.recordPin?.id === recordPin?.id) return metadata;
             return { ...metadata, sideChatUiRouteV1: { rendererId, ...(recordPin ? { recordPin } : {}) } };

@@ -466,12 +466,15 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     const reclaim = React.useCallback(async (chat: SideChat) => {
         if (!lifetime?.isCurrent()) return;
         const result = await claimSideChatCurrentUiRoute({
-            ...chat.address, accountId: lifetime.scope.accountId, recordPin: chat.recordRef, reclaim: true,
+            ...chat.address, accountId: lifetime.scope.accountId, reclaim: true,
         });
-        if (result.status === 'unavailable' && lifetime.isCurrent()) {
+        if (!lifetime.isCurrent()) return;
+        if (result.status === 'applied') {
+            presentation?.updateRecordPin(chat.address.sessionId, readSavedSideChatRecord(chat.address));
+        } else {
             Modal.alert(t('sideChat.reclaim'), resolveSideChatFailureMessage(result.reason));
         }
-    }, [lifetime]);
+    }, [lifetime, presentation]);
     const restoreOpener = React.useCallback(() => {
         restoreFocusToBestTarget({ current: focusOrigin.current }, launcherControl);
     }, []);
