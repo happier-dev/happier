@@ -151,14 +151,14 @@ export function useHomeSettingsWrite(
           );
           onFieldError(
             invalid.key,
-            entry
+            invalid.message ?? (entry
               ? homeSettingFieldError(
                   entry,
                   invalid.reason === 'out_of_bounds'
                     ? 'out_of_bounds'
                     : 'invalid',
                 )
-              : t('homeSettings.row.invalid'),
+              : t('homeSettings.row.invalid')),
           );
           return false;
         }

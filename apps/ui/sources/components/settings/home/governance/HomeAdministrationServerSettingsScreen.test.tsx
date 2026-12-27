@@ -360,19 +360,22 @@ describe('HomeAdministrationServerSettingsScreen', { timeout: 180_000 }, () => {
             .toBe('homeSettings.row.outOfBounds(bounds=homeGovernance.features.rangeBetween(min=0,max=65535))');
     });
 
-    it('shows the Home\'s refusal on the row it names', async () => {
+    it.each([
+        { name: 'on the row it names', refusal: { reason: 'invalid_type' }, shown: 'homeSettings.row.invalid' },
+        { name: 'in the words the Home gives for it', refusal: { reason: 'out_of_bounds', message: 'Does not fit another setting.' }, shown: 'Does not fit another setting.' },
+    ])('shows the Home\'s refusal $name', async ({ refusal, shown }) => {
         const home = await addHome();
         harness.answer(home, SETTINGS_GET, { body: serverProjection() });
         harness.answer(home, SETTINGS_SET, {
             status: 400,
-            body: { error: 'home_settings_invalid', key: 'HAPPIER_SELF_HOST_LOG_DIR', reason: 'invalid_type' },
+            body: { error: 'home_settings_invalid', key: 'HAPPIER_SELF_HOST_LOG_DIR', ...refusal },
         });
         const screen = await renderServerSettings(home);
 
         await typeAndLeave(screen, 'home-server-setting:HAPPIER_SELF_HOST_LOG_DIR.input', '/var/log/happier');
 
         await waitForHomeGovernance(() => {
-            expect(textUnder(screen.findByTestId('home-server-setting:HAPPIER_SELF_HOST_LOG_DIR.input.error'))).toBe('homeSettings.row.invalid');
+            expect(textUnder(screen.findByTestId('home-server-setting:HAPPIER_SELF_HOST_LOG_DIR.input.error'))).toBe(shown);
         });
     });
 

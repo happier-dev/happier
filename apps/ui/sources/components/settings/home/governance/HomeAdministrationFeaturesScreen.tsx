@@ -268,12 +268,15 @@ export const FeatureSwitchRow = React.memo(function FeatureSwitchRow(props: Home
  * A feature's limit or mode, rendered from its declaration by the shared registry field row. Every
  * change is staged and commits with the page's Save.
  */
+/** Refused limits, each with the Home's own words when it gave any. */
+type InvalidKeys = ReadonlyMap<string, string | null>;
+
 const FeatureLimitRow = React.memo(function FeatureLimitRow(props: Readonly<{
     entry: HomeSettingEntryV1;
     staged: HomeSettingDraftValue | undefined;
     readOnly: boolean;
     disabled: boolean;
-    error: boolean;
+    error: string | null;
     onStage: StageValue;
     showDivider?: boolean;
 }>) {
@@ -296,7 +299,7 @@ const FeatureLimitRow = React.memo(function FeatureLimitRow(props: Readonly<{
             staged={props.staged}
             readOnly={props.readOnly}
             disabled={props.disabled}
-            error={props.error ? t('homeGovernance.features.limitInvalid') : null}
+            error={props.error}
             onStage={props.onStage}
             showDivider={props.showDivider}
         />
@@ -311,7 +314,7 @@ const FeatureFamilyDisclosure = React.memo(function FeatureFamilyDisclosure(prop
     decisionsById: ReadonlyMap<FeatureId, FeatureDecision>;
     readOnly: boolean;
     disabled: boolean;
-    invalidKeys: ReadonlySet<string>;
+    invalidKeys: InvalidKeys;
     onStage: StageValue;
     onOpenFeature: (featureId: FeatureId) => void;
     onOpenPolicies: () => void;
@@ -364,7 +367,8 @@ const FeatureFamilyDisclosure = React.memo(function FeatureFamilyDisclosure(prop
                             staged={draft[entry.key]}
                             readOnly={props.readOnly}
                             disabled={props.disabled}
-                            error={props.invalidKeys.has(entry.key)}
+                            error={props.invalidKeys.has(entry.key)
+                                ? props.invalidKeys.get(entry.key) ?? t('homeGovernance.features.limitInvalid') : null}
                             onStage={props.onStage}
                         />
                     ))}
@@ -402,7 +406,7 @@ function FeaturesLoading() {
 }
 
 const EMPTY_DRAFT: HomeSettingDraft = Object.freeze({});
-const NO_INVALID_KEYS: ReadonlySet<string> = new Set();
+const NO_INVALID_KEYS: InvalidKeys = new Map();
 
 const FeaturesPage = React.memo(function FeaturesPage(props: Readonly<{ context: HomeAdministrationContext }>) {
     const { context } = props;
@@ -413,7 +417,7 @@ const FeaturesPage = React.memo(function FeaturesPage(props: Readonly<{ context:
     const readOnly = !capabilities.manageHomeSettings;
     const home = useHomeSettings(context.scope, canView);
     const [draft, setDraft] = React.useState<HomeSettingDraft>(EMPTY_DRAFT);
-    const [invalidKeys, setInvalidKeys] = React.useState<ReadonlySet<string>>(NO_INVALID_KEYS);
+    const [invalidKeys, setInvalidKeys] = React.useState<InvalidKeys>(NO_INVALID_KEYS);
     const [saving, setSaving] = React.useState(false);
     // Which Advanced family a dependency link asked to open, and how many times.
     const [openRequests, setOpenRequests] = React.useState<Readonly<Record<string, number>>>({});
@@ -441,7 +445,7 @@ const FeaturesPage = React.memo(function FeaturesPage(props: Readonly<{ context:
             }
             return { ...current, [key]: value };
         });
-        setInvalidKeys((current) => (current.has(key) ? new Set([...current].filter((candidate) => candidate !== key)) : current));
+        setInvalidKeys((current) => (current.has(key) ? new Map([...current].filter(([candidate]) => candidate !== key)) : current));
     }, []);
 
     const discard = React.useCallback(() => {
@@ -459,7 +463,7 @@ const FeaturesPage = React.memo(function FeaturesPage(props: Readonly<{ context:
     const save = React.useCallback(async () => {
         if (!settings) return;
         if (!write.ok) {
-            setInvalidKeys(new Set(write.invalidKeys));
+            setInvalidKeys(new Map<string, string | null>(write.invalidKeys.map((key) => [key, null])));
             return;
         }
         if (!write.changed) return;
@@ -484,7 +488,7 @@ const FeaturesPage = React.memo(function FeaturesPage(props: Readonly<{ context:
             }
             const invalid = homeSettingsFieldFailure(outcome.failure);
             if (invalid) {
-                setInvalidKeys(new Set([invalid.key]));
+                setInvalidKeys(new Map<string, string | null>([[invalid.key, invalid.message ?? null]]));
                 return;
             }
             const notice = homeGovernanceFailureNotice(outcome.failure);

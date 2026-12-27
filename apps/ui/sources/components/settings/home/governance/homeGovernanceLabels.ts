@@ -283,15 +283,15 @@ function erasureDeploymentBlockerBody(blocker: NonNullable<ReturnType<typeof rea
 type HomeSettingsFieldReason = Extract<HomeSettingsInvalidReasonV1, 'invalid_type' | 'out_of_bounds' | 'required'>;
 
 /** Only value refusals can be corrected in the field that was submitted. */
-export function homeSettingsFieldFailure(failure: HomeDomainFailure): Readonly<{ key: string; reason: HomeSettingsFieldReason }> | null {
+export function homeSettingsFieldFailure(failure: HomeDomainFailure): Readonly<{ key: string; reason: HomeSettingsFieldReason; message?: string }> | null {
     const invalid = readHomeSettingsInvalidFailure(failure);
     if (!invalid) return null;
-    const { key, reason } = invalid;
+    const { reason } = invalid;
     switch (reason) {
         case 'invalid_type':
         case 'out_of_bounds':
         case 'required':
-            return { key, reason };
+            return { ...invalid, reason };
         default:
             return null;
     }

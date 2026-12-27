@@ -549,12 +549,14 @@ export function testHomeMtls(params: Readonly<{
     });
 }
 
-/** The key and reason of a `home_settings_invalid` refusal, or `null` for any other failure. */
+/** What a `home_settings_invalid` refusal says, with the Home's own words when it gives any; `null` for any other failure. */
 export function readHomeSettingsInvalidFailure(
     failure: HomeDomainFailure,
-): Readonly<{ key: string; reason: HomeSettingsInvalidReasonV1 }> | null {
+): Readonly<{ key: string; reason: HomeSettingsInvalidReasonV1; message?: string }> | null {
     const parsed = HomeSettingsInvalidErrorV1Schema.safeParse(failure.details);
-    return parsed.success ? Object.freeze({ key: parsed.data.key, reason: parsed.data.reason }) : null;
+    if (!parsed.success) return null;
+    const { error: _error, ...refusal } = parsed.data;
+    return Object.freeze(refusal);
 }
 
 /** Whether this Home can send mail: a configured transport and a link a mail can carry. */
