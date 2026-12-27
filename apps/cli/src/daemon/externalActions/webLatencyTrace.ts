@@ -29,7 +29,6 @@ export type WebLatencyApprovalFacts = Readonly<{
   executionRequestId?: string;
   operationId?: string;
   liveWaiterCount?: number;
-  detachedWaiterCount?: number;
   signalMatchesHostLifetime?: boolean;
   signalAborted?: boolean;
   resolved?: boolean;

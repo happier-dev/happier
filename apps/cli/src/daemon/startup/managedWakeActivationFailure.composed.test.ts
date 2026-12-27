@@ -523,7 +523,6 @@ it.each([
         runtime.notifyChanged();
         expect((await readCensus()).targets).toMatchObject([{ managedId: managed.id }]);
         expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifactId)).toBe(1);
-        expect(getSharedBlockingApprovalCoordinator().getDetachedWaiterCount(artifactId)).toBe(0);
         expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({
             pendingActivationStatus: 'waiting', pendingActivationRequestedAt: before.pendingActivationRequestedAt });
         expect(await db.sessionPendingMessage.findMany({ where: { sessionId: session.id } })).toMatchObject([{ localId: input.localId, status: 'queued' }]);
@@ -539,14 +538,13 @@ it.each([
         runtime.notifyChanged();
         await expect.poll(() => policyError).toBeTruthy();
         expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifactId)).toBe(1);
-        expect(getSharedBlockingApprovalCoordinator().getDetachedWaiterCount(artifactId)).toBe(0);
         expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ pendingActivationStatus: 'waiting' });
         censusUnavailable = false;
         // Explicit withdrawal, unlike the rejected competing report, removes
         // this origin from census and retires this exact waiter.
         expect(await updatePendingRequestedAction({ ...input, resumeWhenAvailable: false })).toMatchObject({ ok: true });
         runtime.notifyChanged();
-        await expect.poll(() => getSharedBlockingApprovalCoordinator().getDetachedWaiterCount(artifactId)).toBe(1);
+        await expect.poll(() => getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifactId)).toBe(0);
         expect(daemonLog).toHaveBeenCalledWith('[managed-policy.operation-abort]', { managedId: managed.id, operationId,
             reasonCode: 'policy_scheduler_aborted' });
     } finally {

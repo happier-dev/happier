@@ -72,7 +72,6 @@ export type BlockingApprovalCoordinator = Readonly<{
   cancelApproval: (artifactId: string, reason?: string) => void;
   dispose: (reason?: string) => void;
   getLiveWaiterCount: (artifactId: string) => number;
-  getDetachedWaiterCount: (artifactId: string) => number;
 }>;
 
 type Waiter = {
@@ -150,7 +149,6 @@ export function readRecordedApprovalDecision<Request extends BlockingApprovalReq
 
 export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator {
   const waitersByArtifactId = new Map<string, Set<Waiter>>();
-  const detachedWaiterCountByArtifactId = new Map<string, number>();
   const approvalChangeListeners = new Set<(change: Readonly<{
     artifactId: string;
     request: BlockingApprovalRequest;
@@ -179,7 +177,6 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
       const artifactId = normalizeId(rawArtifactId);
       if (!artifactId) return Promise.reject(new Error('approval_artifact_id_required'));
       if (signal?.aborted) {
-        detachedWaiterCountByArtifactId.set(artifactId, (detachedWaiterCountByArtifactId.get(artifactId) ?? 0) + 1);
         return Promise.reject(createCoordinatorError(signal.reason, 'approval_wait_aborted'));
       }
 
@@ -217,7 +214,6 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
         };
         const abort = () => {
           if (settled) return;
-          detachedWaiterCountByArtifactId.set(artifactId, (detachedWaiterCountByArtifactId.get(artifactId) ?? 0) + 1);
           waiter.reject(createCoordinatorError(signal?.reason, 'approval_wait_aborted'));
         };
         if (signal) {
@@ -355,7 +351,6 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
       }
     },
     getLiveWaiterCount: (artifactId) => waitersByArtifactId.get(normalizeId(artifactId))?.size ?? 0,
-    getDetachedWaiterCount: (artifactId) => detachedWaiterCountByArtifactId.get(normalizeId(artifactId)) ?? 0,
   };
 }
 

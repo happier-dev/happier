@@ -12,7 +12,7 @@ import { ApprovalRequestUpdateSchema, ApprovalRequestV2Schema, isHistoricalPubli
 import { RPC_ERROR_CODES } from '../rpc/errors.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
 import type { SessionInputAdmissionResultV1 } from '../sessions/messages/sessionInputAdmission.js';
-import { isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
+import { actionAutomationTriggerKeyV1, isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
 import { resolveApprovalExecutor } from './resolveApprovalExecutor.js';
 import { projectApprovalArtifactReceiptFactsV1 } from './approvalArtifactHeaderV1.js';
 import { readPluginPublicationApprovalSubject } from './creation.js';
@@ -309,10 +309,6 @@ function durablyEqual(left: unknown, right: unknown): boolean {
   return leftPresent === rightPresent;
 }
 
-function triggerPairKey(ref: Readonly<{ automationId: string; triggerId: string }>): string {
-  return `${ref.automationId.length}:${ref.automationId}:${ref.triggerId}`;
-}
-
 function noticeBucketKey(notice: Readonly<{ code: string; automationId?: string; triggerId?: string }>): string {
   return `${notice.code}:${notice.automationId ?? ''}:${notice.triggerId ?? ''}`;
 }
@@ -378,13 +374,13 @@ export function preservesApprovalAutomaticChecksV1(
       if (!runBuckets) {
         runBuckets = new Map();
         for (const candidate of following.runs) {
-          const key = triggerPairKey(candidate);
+          const key = actionAutomationTriggerKeyV1(candidate);
           const list = runBuckets.get(key);
           if (list) list.push(candidate);
           else runBuckets.set(key, [candidate]);
         }
       }
-      const candidates = runBuckets.get(triggerPairKey(run));
+      const candidates = runBuckets.get(actionAutomationTriggerKeyV1(run));
       if (!candidates || !candidates.some(candidate => candidate === run || durablyEqual(candidate, run))) return false;
     }
   }
@@ -393,13 +389,13 @@ export function preservesApprovalAutomaticChecksV1(
     let consentBuckets: Map<string, typeof following.consents[number][]> | undefined;
     for (let i = 0; i < prior.consents.length; i += 1) {
       const consent = prior.consents[i]!;
-      const consentKey = triggerPairKey(consent);
+      const consentKey = actionAutomationTriggerKeyV1(consent);
       const sameIndex = following.consents[i]!;
-      if (triggerPairKey(sameIndex) === consentKey && (consent.decision === 'pending' || sameIndex === consent || durablyEqual(sameIndex, consent))) continue;
+      if (actionAutomationTriggerKeyV1(sameIndex) === consentKey && (consent.decision === 'pending' || sameIndex === consent || durablyEqual(sameIndex, consent))) continue;
       if (!consentBuckets) {
         consentBuckets = new Map();
         for (const candidate of following.consents) {
-          const key = triggerPairKey(candidate);
+          const key = actionAutomationTriggerKeyV1(candidate);
           const list = consentBuckets.get(key);
           if (list) list.push(candidate);
           else consentBuckets.set(key, [candidate]);

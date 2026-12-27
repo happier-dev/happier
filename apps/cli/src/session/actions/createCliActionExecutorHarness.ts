@@ -230,7 +230,6 @@ export function createCliActionExecutorHarness(
         signalMatchesHostLifetime: Boolean(lifetime && args.signal === lifetime.signal),
         signalAborted: args.signal?.aborted === true,
         liveWaiterCount: coordinator.getLiveWaiterCount(args.artifactId),
-        detachedWaiterCount: coordinator.getDetachedWaiterCount(args.artifactId),
       }));
       const decision = { ...result, request: StoredApprovalRequestSchema.parse(result.request) };
       if (result.decision === 'approve' && result.tokenExecution) {
@@ -253,7 +252,6 @@ export function createCliActionExecutorHarness(
       }, undefined, () => ({ artifactId: args.artifactId,
         ...(args.request.v === 2 ? { executionRequestId: args.request.executionOriginV1.requestId } : {}),
         liveWaiterCount: coordinator.getLiveWaiterCount(args.artifactId),
-        detachedWaiterCount: coordinator.getDetachedWaiterCount(args.artifactId),
         ...(resolved === undefined ? {} : { resolved }),
       }));
     },

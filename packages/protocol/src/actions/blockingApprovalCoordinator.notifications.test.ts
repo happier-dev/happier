@@ -122,7 +122,6 @@ describe('createBlockingApprovalCoordinator', () => {
 
     await expect(pending).rejects.toThrow('caller gone');
     expect(coordinator.getLiveWaiterCount('approval_3')).toBe(0);
-    expect(coordinator.getDetachedWaiterCount('approval_3')).toBe(1);
 
     expect(() => coordinator.notifyApprovalUpdated({
       artifactId: 'approval_3',
