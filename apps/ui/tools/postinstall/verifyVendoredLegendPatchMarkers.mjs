@@ -138,14 +138,17 @@ export const LEGEND_PATCH_MARKERS = Object.freeze([
         removeWhen: 'upstream exposes cancellation covering queued and in-flight imperative positioning and initial preservation',
     },
     {
-        id: 'keyed-measurement-current-data',
-        marker: 'resolveMeasuredItemIndex(',
-        minOccurrences: 5,
-        defect: 'A keyed measurement arriving before data reconciliation used the previous position '
-            + 'index against current data, assigning a neighboring row size version and invalidating '
-            + 'the measurement when the correct row was read.',
-        evidence: '.project/reviews/2026-09-05-11-54-08-scm-files-experience-7780e6/evidence/focus-exit-version-trace.json',
-        removeWhen: 'upstream resolves keyed measurement inputs against current data while preserving the MVCP position model',
+        id: 'data-committed-with-layout-model',
+        marker: 'state.props = nextProps;',
+        // First mount and the committing layout effect.
+        minOccurrences: 2,
+        defect: 'Render published new rows before layout rebuilt their index, position and size caches. A '
+            + 'resize, measurement or scroll event in between met new data with old positions: one key '
+            + 'mounted in two slots, a size filed under a neighbouring row, a content total computed from '
+            + 'another array. The layout effect now publishes both together, which replaces the former '
+            + 'keyed-measurement scan and the stale-positions guard in updateTotalSize.',
+        evidence: 'sources/components/sessions/transcript/viewport/shell/renderer/messageKeyDuringLayout.webLayout.real.integration.test.tsx',
+        removeWhen: 'upstream publishes props.data in the same commit that reconciles the position model',
     },
     {
         id: 'position-suffix-shift',
@@ -201,32 +204,6 @@ export const LEGEND_PATCH_MARKERS = Object.freeze([
             + 'reported 38156 end-anchored versus the exact 5200 top-anchored.',
         evidence: '.project/reviews/2026-07-27-independent-transcript-audit/w10/',
         removeWhen: 'upstream refreshes estimates on the pass that walks from index 0',
-    },
-    {
-        id: 'totalsize-stale-positions',
-        marker: 'HAPPIER-TOTALSIZE-STALE-POSITIONS',
-        minOccurrences: 1,
-        defect: 'updateTotalSize published an ABSOLUTE content total computed from positions that '
-            + 'described a different, longer data array. `state.props` is mutated during render, so '
-            + 'any event-driven pass running before the reconciling dataChanged pass sees new data '
-            + 'against the old position model; when the data is shorter, updateItemPositions walks '
-            + 'no rows (startIndex is already past the end) and the total published is '
-            + '`positions[data.length - 1] + size`. With a one-row data that is `positions[0]` (0) '
-            + 'plus an unknown row size, i.e. exactly `estimatedItemSize`. This makes the shrink '
-            + 'direction symmetric with the grow direction, which Legend already refuses via the '
-            + '`lastPosition !== void 0` guard. SCOPE, stated because it was originally overclaimed: '
-            + 'this hunk is a library invariant reproduced against a synthetic stale-model shape '
-            + '(legendStalePositionsContentSize.fabric.native.real.integration.test.tsx). It is NOT '
-            + 'the producer of the measured send-crossover blank - its precondition '
-            + '(positions.length > data.length) occurred 0 times in 369 recorded device calls over '
-            + '12 instrumented trials, and updateTotalSize was measured RESTORING the correct total '
-            + 'rather than writing the collapsed one. That defect is the null-key sentinel collision '
-            + 'documented under absolute-total-sentinel / null-item-key-no-size below.',
-        evidence: '.project/reviews/2026-08-01-send-transition/U1-totalsize-producer.md, refuted as '
-            + 'the device producer by U3-validation.md §3 and re-derived from installed bytes in '
-            + 'U4-close.md §1.1',
-        removeWhen: 'upstream reconciles the position model before publishing an absolute total, or '
-            + 'stops mutating state.props during render so props.data can never lead the model',
     },
     {
         id: 'absolute-total-sentinel',
