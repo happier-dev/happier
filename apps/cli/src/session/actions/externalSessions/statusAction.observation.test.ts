@@ -642,6 +642,26 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
         expect(getServerFeaturesSnapshot).toHaveBeenCalledOnce();
     });
 
+    it('offers direct takeover once the linked Agent has a primary runtime, with hosted takeover off', async () => {
+        setVerifiedStoppedOwnerMarker();
+        const { registry } = await mocks.acquireRuntimeRegistryLease();
+        const runtime = registry.agentRuntimesByAgentId.get('opencode');
+        const availability = await vi.importActual<typeof import('@/api/session/external/takeover/resolveExternalTakeoverSpawnOptions')>(
+            '@/api/session/external/takeover/resolveExternalTakeoverSpawnOptions',
+        );
+        mocks.isExternalTakeoverLaunchAvailable.mockImplementation(availability.isExternalTakeoverLaunchAvailable);
+        const { context } = actionContext(snapshot('unknown'), vi.fn(() => undefined));
+
+        await expect(executeExternalSessionStatusGetAction(request, context as never)).resolves.toMatchObject({
+            ok: true, canTakeOverDirect: false, canTakeOverPersist: false,
+        });
+
+        registry.agentRuntimesByAgentId.set('opencode', { ...runtime, hasPrimaryRuntime: true });
+        await expect(executeExternalSessionStatusGetAction(request, context as never)).resolves.toMatchObject({
+            ok: true, canTakeOverDirect: true, canTakeOverPersist: false,
+        });
+    });
+
     it('asks the canonical takeover availability owner for the current linked Agent', async () => {
         const owner = actionContext(snapshot('unknown'));
         mocks.isExternalTakeoverLaunchAvailable.mockResolvedValueOnce(false);

@@ -76,7 +76,7 @@ export async function executeExternalSessionStatusGetAction(
     const parsed = ExternalSessionStatusGetRequestSchema.safeParse(raw);
     if (!parsed.success) return externalSessionsError('invalid_request') satisfies ExternalSessionStatusGetResponse;
     let linked: LoadedLinkedExternalSession | null = null;
-    let canTakeOverPersist = false;
+    let launchAvailable = false;
     try {
         const credentials = await readStoredCredentials().catch(() => null);
         if (credentials) {
@@ -121,12 +121,12 @@ export async function executeExternalSessionStatusGetAction(
         }
 
         if (linked) {
-            canTakeOverPersist = await isExternalTakeoverLaunchAvailable(
+            launchAvailable = await isExternalTakeoverLaunchAvailable(
                 linked.agentId,
             );
         }
     } catch {
-        canTakeOverPersist = false;
+        launchAvailable = false;
     }
 
     const externalAgentObservation = linked
@@ -150,7 +150,7 @@ export async function executeExternalSessionStatusGetAction(
         : null;
     const mayBeTakenOver = quiescence !== null && readExternalSessionTakeoverRefusal(quiescence) === null;
     let canTakeOverDirect = false;
-    if (linked?.sessionPath && mayBeTakenOver) {
+    if (launchAvailable && linked?.sessionPath && mayBeTakenOver) {
         try {
             const plan = await resolveExternalTakeoverLaunchPlan({
                 linked,
@@ -164,7 +164,7 @@ export async function executeExternalSessionStatusGetAction(
         }
     }
     let persistedTakeoverActivationAdmitted = false;
-    if (canTakeOverPersist && mayBeTakenOver) {
+    if (launchAvailable && mayBeTakenOver) {
         try {
             persistedTakeoverActivationAdmitted =
                 isExternalSessionHostedAdmissionAvailable(
