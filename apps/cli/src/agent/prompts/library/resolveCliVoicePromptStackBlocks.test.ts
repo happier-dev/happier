@@ -340,7 +340,7 @@ describe('resolveCliVoicePromptStackBlocks', () => {
       reloadConfiguration();
     }
   });
-  it.each(['ids', 'path', 'unregistered', 'unavailable'] as const)('uses the bound Account, Role, Project and Session without Profile inventory (%s)', async association => {
+  it.each(['ids', 'path', 'unregistered', 'published-none', 'unavailable'] as const)('uses the bound Account, Role, Project and Session without Profile inventory (%s)', async association => {
     const serverId = configuration.activeServerId;
     const credentials = { token: 'four-layer-target-reader', encryption: null };
     const scopeKey = resolveAccountSettingsScopeKey(credentials);
@@ -356,11 +356,15 @@ describe('resolveCliVoicePromptStackBlocks', () => {
         value: { id: 'checkout', serverId, machineId: 'machine', rootPath: '/repo', projectKey: 'project', createdAtMs: 1 } } } },
       { key: projectKey, revision: 1, content: { t: 'plain', v: { key: projectKey, value: { promptStack: [entry('project')] } } } },
     ] satisfies readonly ProjectAccountRowV1[];
+    let workspaceLists = 0;
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
-      if (association === 'unavailable') throw Object.assign(new Error('Project Home unavailable'), { code: 'ECONNRESET' });
       const path = new URL(String(url)).pathname;
+      if (path.endsWith('/list')) workspaceLists += 1;
+      if (association === 'unavailable' || association === 'published-none') throw Object.assign(new Error('Project Home unavailable'), { code: 'ECONNRESET' });
       if (path.endsWith('/read')) return projectAccountRowReadResponse(projectRows, body);
-      if (path.endsWith('/list')) return { status: 200, data: { status: 'listed', coverage: 'complete', rows: projectRows } };
+      if (path.endsWith('/list')) {
+        return { status: 200, data: { status: 'listed', coverage: 'complete', rows: projectRows } };
+      }
       throw new Error(`Unexpected Project Account POST ${path}`);
     });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -371,7 +375,8 @@ describe('resolveCliVoicePromptStackBlocks', () => {
       if (path !== '/v2/sessions/ordinary-target') throw new Error(`Unexpected qualified read: ${path}`);
       return { status: 200, data: { session: { id: 'ordinary-target', seq: 1, createdAt: 1, updatedAt: 1, active: true,
         activeAt: 1, archivedAt: null, encryptionMode: 'plain', metadataVersion: 0, agentState: null, agentStateVersion: 0,
-        pendingCount: 0, pendingVersion: 0, share: null, dataEncryptionKey: null, metadata: JSON.stringify({
+        pendingCount: 0, pendingVersion: 0, share: null, dataEncryptionKey: null,
+        ...(association === 'published-none' ? { projectKeyNone: true } : {}), metadata: JSON.stringify({
           profileId: 'target-profile', ...(association === 'ids' ? { workspaceId: 'checkout', projectId: 'project' } : {}),
           machineId: 'machine', path: association === 'unregistered' ? '/unregistered' : '/repo',
           work: { promptStack: [entry('session')], sessionRolesV1: { roleId: 'builder', inheritedFrom: 'lead', overrides: {}, notes: 'ROLE_NOTES',
@@ -388,7 +393,9 @@ describe('resolveCliVoicePromptStackBlocks', () => {
       return;
     }
     const blocks = await preparation;
-    const layers = association === 'unregistered' ? ['account', 'target-profile', 'session'] : ['account', 'target-profile', 'project', 'session'];
+    expect(workspaceLists).toBe(association === 'published-none' ? 0 : 1);
+    const layers = association === 'unregistered' || association === 'published-none'
+      ? ['account', 'target-profile', 'session'] : ['account', 'target-profile', 'project', 'session'];
     expect(blocks.slice(0, layers.length)).toEqual(layers);
     expect(blocks[layers.length]).toContain('ROLE_PERSONA');
     expect(blocks[layers.length]).toContain('ROLE_NOTES');
