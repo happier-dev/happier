@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { freezeRegistryWorkflowV1 } from '@happier-dev/protocol/registries';
+import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { freezeRegistryWorkflowV1, type CommunityIndexRepublishReceiptV1 } from '@happier-dev/protocol/registries';
 
 const mockExecute = vi.fn();
 const mockConfirmed = vi.fn();
@@ -17,9 +18,10 @@ describe('Store next-version publication', () => {
 
   it('routes same-source next version publication through the selected destination (B-C4)', async () => {
     const v2Payload = freezeRegistryWorkflowV1({ version: '2', definition: v2Definition })!;
+    const receipt = { slug: 'weekly-review', version: '2', status: 'live' } satisfies CommunityIndexRepublishReceiptV1;
     mockConfirmed.mockResolvedValueOnce({
       ok: true,
-      result: { slug: 'weekly-review', version: '2' },
+      result: receipt,
     });
 
     const published = await publishCommunityListingVersionToDestination({
@@ -31,9 +33,9 @@ describe('Store next-version publication', () => {
       version: '2',
       payload: v2Payload,
     });
-    expect(published).toEqual({ ok: true, value: { slug: 'weekly-review', version: '2' } });
+    expect(published).toEqual({ ok: true, value: receipt });
     expect(mockConfirmed).toHaveBeenCalledWith(
-      'store.listing.publish_version',
+      COMMUNITY_INDEX_ACTION_IDS_V1.publishVersion,
       { slug: 'weekly-review', version: '2', payload: v2Payload },
       { surface: 'ui', authority: 'present_user' },
     );
