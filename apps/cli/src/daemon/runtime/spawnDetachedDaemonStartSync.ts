@@ -14,20 +14,13 @@ import type { DaemonStartupSource } from '@/daemon/ownership/daemonOwnershipMeta
 import { prepareSystemdUserDaemonLaunch } from '@/daemon/platform/linux/systemdUserResourceGovernor';
 import {
   parsePowerShellStartProcessPid,
+  toPowerShellStringLiteral,
 } from '@/daemon/platform/windows/visibleConsoleSpawn';
 import { resolveDaemonLaunchSpec } from './resolveDaemonLaunchSpec';
 import { withProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { stripDaemonServiceInstallRequestEnv } from '@/utils/processEnv/stripDaemonServiceInstallRequestEnv';
 
 export type DetachedDaemonStartProcess = ChildProcess & { detachedDaemonPid?: number };
-
-function escapePowerShellSingleQuoted(value: string): string {
-  return value.replaceAll("'", "''");
-}
-
-function toPowerShellStringLiteral(value: string): string {
-  return `'${escapePowerShellSingleQuoted(value)}'`;
-}
 
 function shouldForwardDetachedDaemonEnvKey(key: string): boolean {
   const normalized = String(key ?? '').trim();
