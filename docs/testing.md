@@ -9,7 +9,7 @@ apps/stack/bin/hstack-exec -- pnpm --dir apps/cli exec vitest run src/a.test.ts
 ```
 
 - Name the files. Write the test first, see it fail, repair the code, see it pass.
-- More than three named files go to another computer by themselves, with your open edits. `--local` keeps them here.
+- More than six named files go to another computer by themselves, with your open edits. `--local` keeps them here.
 - Runs take turns, and one starts when enough memory is free at that moment. One that grows past its own limit is stopped and says so. Start one at a time.
 - If somebody else's unfinished edit breaks your test, tell them and test another part meanwhile.
 - `NOT RUN: <file>` or `NOT RUN: no test has a name that matches -t <text>`: the run is red, because Vitest left out something you named. The line says with which `--config` the file runs, where that is known.

@@ -16,7 +16,7 @@
 # installed with yarn, runs only here.
 # A worker gets the files as they are now, open edits included, in a folder of its own that is deleted afterwards.
 # Settings (git config): happier.directTests=true makes runs here wait for free memory, each with a memory limit,
-# and sends --script runs, and those that name more than three test files, to a worker unless --local is given; the types
+# and sends --script runs, and those that name more than six test files, to a worker unless --local is given; the types
 # of one package are checked here.
 # happier.workerConfig names the JSON file that lists the
 # workers; --workers=FILE names another one. A checkout named with --repo that does not set the first has it from this one.
@@ -91,7 +91,7 @@ parse() {
   fi
   if [ "$where$direct$local" = heretrue ] && [ ! -f "$root/yarn.lock" ]; then
     named=0; for one; do case "$one" in *.test.[cmjt]*|*.spec.[cmjt]*) named=$((named + 1)) ;; esac; done
-    if [ "$named" -gt 3 ]; then say "$named test files run on a worker; up to three run here, more with --local"; where=worker target=''; fi
+    if [ "$named" -gt 6 ]; then say "$named test files run on a worker; up to six run here, more with --local"; where=worker target=''; fi
     # happier.directTestMaxLoad: at or above this one-minute load, named tests go to a worker too.
     busy=$(git -C "$root" config --int happier.directTestMaxLoad 2>/dev/null) || busy=''
     load=$(cut -d. -f1 /proc/loadavg 2>/dev/null) || load=''
@@ -345,7 +345,9 @@ kept_files() { # list run-folder copied-names [take]
     const add = (id, bytes) => {
       if (require("crypto").createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex") !== id) throw new Error("the content of " + id + " arrived damaged");
       for (const kind of kinds.get(id) ?? []) {
-        const to = place(kind, id), aside = to + "." + process.pid;
+        const to = place(kind, id), aside = to + "." + process.pid, changed = fs.lstatSync(to, { throwIfNoEntry: false });
+        // Still here and asked for again: it is not as it was kept.
+        if (changed) console.error("[hstack-exec] a run on this worker wrote into " + left.find(file => file[1] === id)[2] + " at " + changed.mtime.toISOString() + "; runs beside it saw that");
         fs.mkdirSync(dirname(to), { recursive: true });
         if (kind === "120000") fs.symlinkSync(bytes.toString(), aside);
         else { fs.writeFileSync(aside, bytes); fs.chmodSync(aside, mode(kind)); fs.utimesSync(aside, time, time); }
@@ -353,8 +355,9 @@ kept_files() { # list run-folder copied-names [take]
       }
     };
     const kinds = new Map();
+    let left = [];
     (async () => {
-      let left = files.filter(([, , name]) => !fs.lstatSync(run + "/" + name, { throwIfNoEntry: false }));
+      left = files.filter(([, , name]) => !fs.lstatSync(run + "/" + name, { throwIfNoEntry: false }));
       if (take) {
         for (const [kind, id] of left) kinds.set(id, (kinds.get(id) ?? new Set()).add(kind));
         let parts = [], arrived = 0, needed = 0;
