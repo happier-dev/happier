@@ -385,7 +385,7 @@ const STATES: readonly Readonly<{
   { label: 'Undone', state: { kind: 'removed' } },
   { label: "Couldn't add: the sheet fails the pet check", state: { kind: 'couldntAdd', reason: 'sheetCheck' } },
   { label: "Couldn't add: any other refusal", state: { kind: 'couldntAdd', reason: 'other' } },
-  { label: 'Library full', state: { kind: 'libraryFull', limit: 20 } },
+  { label: 'Library full', state: { kind: 'libraryFull' } },
   { label: 'Pet sync off', state: { kind: 'syncOff' } },
 ];
 

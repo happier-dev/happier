@@ -140,8 +140,7 @@ export function createUiSessionAwarenessInput(
         content: toAwarenessContentAvailability(contentAvailability, contentSubject.encryptionMode),
         ...(contentAvailability === 'update_required' ? { contentReadFailure: contentAvailability } : {}),
         ...readSessionAuthoredDisplayV1(ownerWork, options.includeWork === false ? null : agentState),
-        turnRetry: source ? source.metadata?.sessionTurnProgressV1 ?? source.metadataFallback?.sessionTurnProgressV1
-            : session.metadata?.sessionTurnProgressV1,
+        turnRetry: (source ?? session).metadata?.sessionTurnProgressV1,
         work: options.includeWork === false ? null : source ? metadata ? source.metadataFromRow ? source.row.workDisplay
             : readSessionWorkStateV1FromMetadata(metadata) : null
             : hydrated ? metadata ? session.workDisplay !== undefined ? session.workDisplay : readSessionWorkStateV1FromMetadata(metadata) : null : session.workDisplay,

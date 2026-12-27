@@ -1,5 +1,3 @@
-import { PET_PACKAGE_LIMITS_V1 } from '@happier-dev/protocol/pets/constants';
-
 import type { PetImportResult, PetImportUndo } from '@/components/pets/source/usePetImport';
 
 /** Undo's own progress after a new pet was added. */
@@ -15,7 +13,7 @@ export type PetAddOutcomeState =
   | Readonly<{ kind: 'removed' }>
   /** `sheetCheck` only when the outcome names a failed sheet check; a locked library or a Home refusal is `other`. */
   | Readonly<{ kind: 'couldntAdd'; reason: 'sheetCheck' | 'other' }>
-  | Readonly<{ kind: 'libraryFull'; limit: number }>
+  | Readonly<{ kind: 'libraryFull' }>
   | Readonly<{ kind: 'syncOff' }>
   | Readonly<{ kind: 'unreachable' }>;
 
@@ -36,7 +34,7 @@ export function petAddOutcomeOfImport(outcome: PetImportResult): Readonly<{
         ? { state: { kind: 'addedNow', undo: 'ready' }, undo: outcome.undo }
         : { state: { kind: 'added' }, undo: null };
     case 'library_full':
-      return { state: { kind: 'libraryFull', limit: PET_PACKAGE_LIMITS_V1.maxImportedPetsPerAccount }, undo: null };
+      return { state: { kind: 'libraryFull' }, undo: null };
     case 'pet_sync_off':
       return { state: { kind: 'syncOff' }, undo: null };
     case 'could_not_add':

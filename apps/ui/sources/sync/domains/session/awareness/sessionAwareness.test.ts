@@ -103,6 +103,20 @@ describe('UI Session awareness acquisition adapter', () => {
         expect(projectUiSessionAwareness(newerRow, 1_001, { presentationSource: newerSource }))
             .not.toHaveProperty('workStatus');
     });
+    it('drops a retry the current row has cleared while an older opened Session still holds it', () => {
+        const metadata = { path: '/work', host: 'host' };
+        const opened = (metadataVersion: number, retrying: boolean) => createSessionFixture({ encryptionMode: 'plain',
+            active: true, presence: 'online', activeAt: 1_000, thinking: true, thinkingAt: 1_000, metadataVersion, metadata: { ...metadata,
+                ...(retrying ? { sessionTurnProgressV1: { turnId: 'turn', phase: 'retrying' as const, attempt: 3, reason: 'connection_failed' as const } } : {}) } });
+        const base = opened(1, true);
+        const project = (session: typeof base) => {
+            const row = buildSessionListRenderableFromSession(session, undefined, []);
+            return projectUiSessionAwareness(row, 1_001,
+                { presentationSource: createSessionListPresentationSource(row, { baseSession: base }) }).turnRetry;
+        };
+        expect(project(base)).toMatchObject({ attempt: 3, reason: 'connection_failed' });
+        expect(project(opened(2, false))).toBeUndefined();
+    });
     it.each(['opened', 'row'] as const)("shows the status note a Session's own process keeps for its person (%s)", shape => {
         const opened = (work: object, agentState: ReturnType<typeof createSessionFixture>['agentState']) => createSessionFixture({ encryptionMode: 'plain', active: true, activeAt: 1_000,
             agentStateVersion: 4, agentState, metadata: { path: '/work', host: 'host', work } });

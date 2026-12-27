@@ -172,10 +172,8 @@ describe('Agent transition handed-over context card', () => {
             .toBe(t('session.agentContinuation.handedOver.unavailableSource'));
     });
 
-    it('does not claim nothing was carried when the rebuild simply cannot reach it any more', async () => {
-        // The divider recorded a cutoff above zero, so context DID cross this
-        // boundary. An empty rebuild today is retention or a rollback, not a
-        // fact about the past.
+    it('says the same about an empty rebuild whatever cutoff was recorded', async () => {
+        // The cutoff is written for a switch without earlier conversation too, so it proves nothing about the past.
         previewMock.preview.mockResolvedValueOnce({
             status: 'answered',
             preview: { type: 'empty', protocolVersion: 1 },
@@ -187,7 +185,7 @@ describe('Agent transition handed-over context card', () => {
         await flushHookEffects();
 
         expect(screen.findByTestId('agent-transition-handed-over-status')?.props.children)
-            .toBe(t('session.agentContinuation.handedOver.notRebuildable'));
+            .toBe(t('session.agentContinuation.handedOver.empty'));
     });
 
     it('keeps the rebuild status in one polite live region so the answer is announced', async () => {

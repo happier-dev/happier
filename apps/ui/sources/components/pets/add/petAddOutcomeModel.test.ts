@@ -23,6 +23,10 @@ describe('an Add\'s outcome, as the Store and a Session say it', () => {
     expect(petAddOutcomeOfImport({ kind: 'library_full', errorCode: 'quota_exceeded' }).undo).toBeNull();
   });
 
+  it('names no number for a full library, because the Home decides its count and size', () => {
+    expect(petAddOutcomeOfImport({ kind: 'library_full', errorCode: 'quota_exceeded' }).state).toEqual({ kind: 'libraryFull' });
+  });
+
   it('blames the sheet only when the outcome names a failed sheet check', () => {
     expect(petAddOutcomeOfImport({ kind: 'could_not_add', errorCode: 'validation_failed' }).state)
       .toEqual({ kind: 'couldntAdd', reason: 'sheetCheck' });

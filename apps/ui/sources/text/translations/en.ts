@@ -6614,7 +6614,6 @@ const enSettingsPets = {
     makeCompanion: "Make it my companion",
     couldntAdd: ({ name, reason, source }: { name: string; reason: string; source: string }) => `Happier couldn't add ${name}: ${reason}. ${name} stays on ${source}.`,
     checkFailed: "its sheet failed the pet check",
-    libraryFull: ({ name, limit }: { name: string; limit: number }) => `Your account holds ${limit} pets, the most it can. Remove one to add ${name}.`,
     openSettingsPets: "Open Settings › Pets",
     syncOff: "Adding pets needs pet sync. Turn it on in Settings › Features.",
     openFeatures: "Open Settings › Features",
@@ -11136,11 +11135,9 @@ const enSession = {
         'Rebuilt now from this Session’s transcript, not stored at the time — so it can differ from what was sent. What the previous Agent was tracking, and its own log, can’t be rebuilt, so they are left out.',
       loading: 'Rebuilding…',
       empty:
-        'Nothing was carried over. There was no earlier conversation to replay.',
+        'The transcript holds no earlier conversation to show here.',
       unavailableOperation:
         'Update or reconnect the CLI on this machine to rebuild this.',
-      notRebuildable:
-        'Context was carried over here, but this Session’s transcript no longer holds it — so it can’t be rebuilt.',
       unavailableSource:
         'Happier couldn’t read this Session’s transcript, so this can’t be rebuilt.',
       unreachable:
