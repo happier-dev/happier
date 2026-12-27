@@ -56,6 +56,8 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
     phase?: 'build' | 'runtime';
     /** Runtime definitions from an admitted serving receipt. Secret contents still require current grants. */
     useRecordedRuntimeVariables?: true;
+    /** Value-free Compose lookups for exact retired bindings on an existing-container operation. */
+    missingRuntimeVariableLookups?: ReadonlyMap<string, string>;
     /** From the admitted source intent for a deployment phase. */
     railpack?: boolean;
     /** Host-owned names for the selected Railpack build arguments. */
@@ -212,7 +214,16 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
             const grant = grants.get(key);
             if (!grant) {
                 if (binding.purpose !== 'variable') return missing();
-                missingRequiredSecretNames.add(binding.name);
+                const lookup = input.phase === 'runtime' ? input.missingRuntimeVariableLookups?.get(binding.name) : undefined;
+                if (lookup !== undefined) {
+                    // This only supplies Compose's lookup. Reference logins and
+                    // operational operands still require genuine material.
+                    env[binding.name] = lookup;
+                    availableSecretNames.add(binding.name);
+                    redact(lookup);
+                } else {
+                    missingRequiredSecretNames.add(binding.name);
+                }
                 continue;
             }
             // Current binding admission already selected each use; shared
@@ -265,6 +276,7 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
         throw new PluginError({ code: 'secret_missing', message: 'Required Environment secrets are unavailable', details });
     }
     for (const binding of selectedBindings) {
+        if (binding.purpose === 'variable' && !values.has(binding) && typeof env[binding.name] === 'string') continue;
         const value = values.get(binding) ?? missing();
         if (binding.source.kind === 'secret') {
             if (binding.purpose === 'variable') {
@@ -290,7 +302,9 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
             const encodeLoginVariable = (variableName: string | undefined) => {
                 if (variableName === undefined) return undefined;
                 const variable = phaseVariablesByName?.get(variableName) ?? missing();
-                const raw = values.get(variable) ?? missing();
+                const raw = values.get(variable);
+                if (raw === undefined) throw new PluginError({ code: 'secret_missing', message: 'A required reference login secret is unavailable',
+                    details: { deployable: false, missingRequiredSecretNames: [variableName] } });
                 const encoded = encodeURIComponent(raw);
                 if (variable.source.kind === 'secret') {
                     redact(raw);

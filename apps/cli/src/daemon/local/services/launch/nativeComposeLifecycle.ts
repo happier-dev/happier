@@ -1,7 +1,7 @@
 import { projectDeploymentRailpackComposeSelectionV1, type DeploymentSourceIntentV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import type { DeploymentRailpackBuildV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
-import { DeploymentFailureRecoveryV1Schema, projectDeploymentFailureRecoveryV1,
+import { createDeploymentServingReleaseVariablesRefusalV1, DeploymentFailureRecoveryV1Schema, projectDeploymentFailureRecoveryV1,
     type DeploymentNativeActivationFailureV1, type DeploymentNativeComposeFailureV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { classifyNativeComposeFailure, NATIVE_COMPOSE_REGISTRY_INSPECT_PHASE, readNativeComposeCommandFailure, readNativeComposeRegistryRateLimit, readNativeDockerSocketAccessFailure } from './nativeComposeFailure';
 import { readNativeComposeLogsForHost, watchNativeComposeLogsForHost } from './nativeComposeLogs';
@@ -46,7 +46,7 @@ import type { AdoptedComposeActivationV1 } from '@happier-dev/protocol/deploymen
 import { assertNativeComposeSharedDataPaths, createNativeComposeIncumbentBindReader, projectNativeComposeSharedData, seedNativeComposeSharedData,
     type NativeComposeSharedDataInput, type NativeComposeSharedDataPlan } from './nativeComposeSharedData';
 import { isDeploymentSourceUnchangedManifestInput, readDeploymentSourceNativeOriginForHost } from '@/deployments/targets/ownServer/exactCommitRelease';
-import { readNativeComposeEngine, readNativeComposeProjectContainers, assertNativeComposeAvailable, retainNativeDockerContainerRemoval, type NativeComposeEngineFacts } from './nativeComposeEngine';
+import { NATIVE_COMPOSE_BINDING_LOOKUP, readNativeComposeEngine, readNativeComposeProjectContainers, assertNativeComposeAvailable, retainNativeDockerContainerRemoval, type NativeComposeEngineFacts } from './nativeComposeEngine';
 import { createNativeComposeGenerationProof, isNativeComposeOneOff, nativeComposeCompletedServices } from './nativeComposeGeneration';
 import { observeDockerEngine, openDockerEngineEvents, type DockerEngineEventSource } from './dockerEngineObservation';
 import { openNativeDockerStream } from './nativeDockerStream';
@@ -144,6 +144,8 @@ export function ownServerMysqlRestoreIdentity(operationId: string): Readonly<{ t
 export type NativeComposeEnvironmentProjectInput = Readonly<{
     kind: 'environmentProject';
     phase?: 'build' | 'runtime';
+    /** Runtime lookups may contain value-free interpolations from a serving receipt. */
+    existingContainersOnly?: true;
     /** Exact host-owned empty build cwd, admitted by the source phase facade. */
     executionDirectory?: string;
     exec: ExecService;
@@ -1067,8 +1069,17 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         prefix: readonly string[]; env: Readonly<Record<string, string>> }>>();
     const isBuildCommand = (args: readonly string[]) => args[0] === 'buildx'
         && (args[1] === 'build' || args[1] === 'bake' && !args.includes('--print'));
+    const assertMayCreateContainers = () => {
+        if (input.existingContainersOnly) throw createActionExecuteFailureError(createDeploymentServingReleaseVariablesRefusalV1());
+    };
     const authorize = async (args: readonly string[], signal?: AbortSignal, registry?: NativeComposeRegistryAcquisition | null,
         sourceNormalization = false, deploymentRuntimeProjection?: HostDeploymentRuntimeProjectionV1) => {
+        if (input.existingContainersOnly && args[0] === 'compose') {
+            // These are owner-authored Compose global option/value pairs.
+            let index = 1;
+            while (['--project-name', '--project-directory', '--profile', '--file'].includes(args[index] ?? '')) index += 2;
+            if (args[index] !== 'config' && args[index] !== 'version') assertMayCreateContainers();
+        }
         await assertCurrent(signal);
         const tool = await input.exec.systemTools.resolve({ toolId: 'docker', purpose: 'deployment-native-compose', cwd: input.source.rootPath, ...(signal ? { signal } : {}) });
         if (registry === null && !input.imageAcquisition?.publicRegistryEnvPort) return nativeRefusal('deployment_registry_unavailable');
@@ -1583,6 +1594,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         return true;
     };
     const prepareRuntimeRender = async (request: Parameters<NativeComposeEnvironmentProject['activate']>[0]) => {
+        assertMayCreateContainers();
         if (activation || !renderedCaptures.has(request.render)) return nativeRefusal('deployment_generation_unavailable');
         const service = renderedCaptures.get(request.render)!.commandService;
         const reused = await canReuseRenderedCapture(request.render, request.signal);
@@ -1681,6 +1693,24 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                 try {
                     if (!launch.detachDeploymentEnvironmentForObservation) return nativeRefusal('secret_redaction_unavailable');
                     const prefix = authorizedPrefixes.get(launch)?.prefix ?? nativeRefusal('native_service_admission_required');
+                    if (input.existingContainersOnly && record(capture.model.services)) {
+                        // Only the native container holds these old values. Add
+                        // them to output masking, without lending them to Compose.
+                        for (const row of snapshot.rows) {
+                            if (!record(row.Config) || !record(row.Config.Labels) || !Array.isArray(row.Config.Env)) continue;
+                            const serviceName = row.Config.Labels['com.docker.compose.service'];
+                            const service = typeof serviceName === 'string' ? capture.model.services[serviceName] : undefined;
+                            if (!record(service) || !record(service.environment)) continue;
+                            const environment = service.environment;
+                            launch.secretRedactionLease?.add(row.Config.Env.flatMap(entry => {
+                                if (typeof entry !== 'string') return [];
+                                const index = entry.indexOf('=');
+                                const projected = environment[entry.slice(0, index)];
+                                return index > 0 && typeof projected === 'string' && projected.includes(NATIVE_COMPOSE_BINDING_LOOKUP)
+                                    ? [entry.slice(index + 1)] : [];
+                            }));
+                        }
+                    }
                     activation = retainActivation(request.render, capture, proof, launch.detachDeploymentEnvironmentForObservation(), prefix, undefined, request.render.storage?.durableData);
                     return { kind: 'active', activation };
                 } catch (error) { await launch.release(); throw error; }
@@ -1748,6 +1778,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         removeReplacedVolume: request => removeNativeComposeReplacedVolume({ name: request.physicalName,
             run: args => run(args, request.signal, undefined, false, { context: request.context }) }),
         async openMysqlRestoreTarget(request) {
+            assertMayCreateContainers();
             const { context, render: current, sourceService, family, database, targetName, volumeName, operationId } = request;
             const capture = renderedCaptures.get(current);
             const targetIdentity = ownServerMysqlRestoreIdentity(operationId);
@@ -1880,6 +1911,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
             });
         },
         createVolumeRestoreCandidate(bindings) {
+            assertMayCreateContainers();
             if (input.phase === 'build') return nativeRefusal('deployment_runtime_phase_required');
             return createEnvironmentProject({ ...input, storage: { ...input.storage,
                 runtimeMachineCount: input.storage?.runtimeMachineCount ?? 1, namedVolumes: bindings } }, { admissionProjectName });

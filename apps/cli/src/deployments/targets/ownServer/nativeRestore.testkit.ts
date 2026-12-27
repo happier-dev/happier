@@ -31,7 +31,7 @@ export const sourceManifest = DeploymentBackupManifestV1Schema.parse({ schemaVer
  * This PostgreSQL/SQLite/restic substitute retains native state across processes.
  */
 export async function installRestoreBoundary(root: string, mode: string, options?: Readonly<{ toolDirectory: string; environmentId: string;
-    archive?: Uint8Array; repositoryPasswordDigest?: string; nativePostgresql?: Readonly<{ pgRestorePath: string; connectionString: string }> }>) {
+    archive?: Uint8Array; repositoryPasswordDigest?: string; expectedPostgresPassword?: string; nativePostgresql?: Readonly<{ pgRestorePath: string; connectionString: string }> }>) {
     const toolDirectory = options?.toolDirectory ?? join(root, 'tools');
     if (mode === 'sqliteBackup') {
         // Keep SQLite's actual file/VACUUM behavior beneath the Docker boundary.
@@ -55,6 +55,7 @@ export async function installRestoreBoundary(root: string, mode: string, options
     };
     await writeRestoreState({ names: mode === 'safety' || mode === 'emptyDatabase' ? [database] : [], mode, snapshot: nativeSnapshot,
         runtimeImageLoaded: options === undefined, archive: Buffer.from(options?.archive ?? archive).toString('base64'),
+        ...(options?.expectedPostgresPassword ? { expectedPostgresPassword: options.expectedPostgresPassword } : {}),
         ...(options?.repositoryPasswordDigest ? { repositoryPasswordDigest: options.repositoryPasswordDigest } : {}),
         ...(options?.nativePostgresql ? { nativePostgresql: options.nativePostgresql } : {}) });
     await writeFile(eventsFile, '');
@@ -119,7 +120,7 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
     if (selected.length !== args.length-1) throw new Error('unexpected_control_identity');
     for (const row of selected) row.State.Status = args[0] === 'start' ? 'running' : 'exited';
     writeState(dockerPath, docker);
-    event({kind:'nativeControl',operation:args[0],services:selected.map(row=>row.Config.Labels['com.docker.compose.service'])});
+    event({kind:'nativeControl',operation:args[0],ids:args.slice(1),services:selected.map(row=>row.Config.Labels['com.docker.compose.service'])});
 } else if (args[0] === 'start' && args.includes('--attach')) {
     const request = JSON.parse(fs.readFileSync(path.join(__dirname, 'restic-'+args.at(-1)+'.json'), 'utf8'));
     const sqliteIndex = request.findIndex(value => native.images[value]?.image.service === 'sqlite');
@@ -328,7 +329,7 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
     } else if (argv.includes('backup')) {
         let bytes = 0;
         const probeChunks = [];
-        process.stdin.on('data', data => { bytes += data.length; if (argv.includes('destination-probe')) probeChunks.push(data); });
+        process.stdin.on('data', data => { bytes += data.length; if (argv.includes('destination-probe') || state.expectedPostgresPassword) probeChunks.push(data); });
         process.stdin.on('end', () => {
             const filename = argv[argv.indexOf('--stdin-filename')+1];
             if (state.nextSnapshotId && state.safetySnapshot)
@@ -337,6 +338,7 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
                 hostname:argv[argv.indexOf('--host')+1],
                 tags:argv.flatMap((value,index)=>value === '--tag' ? [argv[index+1]] : [])};
             if (filename === 'destination-probe') state.probePayload = Buffer.concat(probeChunks).toString('base64');
+            else if (state.expectedPostgresPassword) state.capturedDump = Buffer.concat(probeChunks).toString('base64');
             save(); event({kind:filename === 'destination-probe' ? 'probeBytes' : 'safetyBytes',bytes}); finish();
         });
     } else if (argv.includes('snapshots') && state.holdSnapshotsEnteredFile && state.holdSnapshotsReleaseFile
@@ -370,6 +372,19 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
     let serviceIndex = command + 2;
     while (args[serviceIndex] === '--env') serviceIndex += 2;
     const argv = args.slice(serviceIndex + 1);
+    const overrides = args.slice(command + 2, serviceIndex);
+    const passwordOverride = overrides.includes('PGPASSWORD') ? process.env.PGPASSWORD : undefined;
+    const boundedImport = argv[0] === 'pg_restore' || argv[3] === 'happier-postgres-stage' || argv.some(value => value.startsWith('SELECT current_user ='));
+    if (state.expectedPostgresPassword && (['pg_dump', 'pg_restore', 'pg_amcheck', 'psql', 'createdb'].includes(argv[0])
+        || argv[3] === 'happier-postgres-stage') && !argv.includes('--version')) {
+        const row = native.containers.find(row => row.Config.Labels['com.docker.compose.service'] === args[serviceIndex]
+            && row.State.Status === 'running');
+        if (!row?.Config.Env.includes('PGPASSWORD=' + state.expectedPostgresPassword)
+            || overrides.includes('PGPASSWORD') && (!boundedImport || !passwordOverride
+                || passwordOverride === state.expectedPostgresPassword || passwordOverride === '__HAPPIER_BINDING__')) {
+            throw new Error('unexpected_postgres_password_source');
+        }
+    }
     event({kind:'postgres',argv});
     if (argv[0] === 'cat') {
         const service = args[serviceIndex];

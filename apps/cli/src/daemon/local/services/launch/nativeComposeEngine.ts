@@ -13,6 +13,8 @@ import { machineNativeEffectAdmission } from './machineNativeEffectAdmission';
 import { readObservedDockerEngineIds } from './dockerEngineObservation';
 import { readNativeDockerSocketAccessFailure } from './nativeComposeFailure';
 
+export const NATIVE_COMPOSE_BINDING_LOOKUP = '__HAPPIER_BINDING__';
+
 /** Read exact project membership in a single engine observation even when the receipt history is long. */
 export async function readNativeComposeProjectContainers(input: Readonly<{
     projects: ReadonlySet<string>;
@@ -208,7 +210,7 @@ export async function prepareNativeComposeNormalizationProfileForHost(input: Nor
             ...Object.values(composeControls).map(control => control.environment)].map(canonical));
         for (const name of input.applicationEnvironmentNames) {
             const lookup = ownedNames.has(canonical(name)) ? discoveryPlaceholders : env;
-            lookup[name] = '__HAPPIER_BINDING__';
+            lookup[name] = NATIVE_COMPOSE_BINDING_LOOKUP;
         }
     }
     return { command: input.command, cwd: input.cwd, prefix, env, addedArguments, addedComposeArguments, discoveryPlaceholders };

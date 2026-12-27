@@ -33,6 +33,7 @@ import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_
 import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import type { NativeComposeRouteSwitchResult } from '@/daemon/local/services/launch/nativeComposeStartFirst';
 import { createNativeComposeLifecycle, type NativeComposeActivatedProject, type NativeComposeEnvironmentProject, type NativeComposeProjectRender } from '@/daemon/local/services/launch/nativeComposeLifecycle';
+import { NATIVE_COMPOSE_BINDING_LOOKUP } from '@/daemon/local/services/launch/nativeComposeEngine';
 import { resolveNativeBackupProjectKeys, withNativeBackupRepositoryForHost } from '@/daemon/local/services/launch/nativeResticCommand';
 import {
     nativeComposeActivationPhases,
@@ -407,7 +408,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         } catch (error) { await output.close(); throw error; }
     }
     async function prepare(request: OwnServerDeploymentRuntimeRequest, snapshot: Snapshot,
-        captureOutput?: (runtime: OwnServerDeploymentRuntimeAcquisition) => Promise<StageOutput>) {
+        captureOutput?: (runtime: OwnServerDeploymentRuntimeAcquisition) => Promise<StageOutput>,
+        missingRuntimeVariableLookups?: ReadonlyMap<string, string>) {
         const { environment, content, link, signal } = snapshot;
         const nativeOrigin = environment.targetLinks.find(row => row.targetLink.id === link.id)?.content?.nativeOrigin;
         if (nativeOrigin?.capture && !link.members.some(member => member.installationId === nativeOrigin.capture!.installationId)) refuse('target_mismatch');
@@ -513,10 +515,12 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         environmentId: environment.environment.id, machineId: host.machineId, installationId: source.installationId,
                         phase, requirements: manifest?.status === 'valid' ? manifest.manifest.environmentVariables : [],
                         ...(request.materialization.kind === 'restoration' ? { useRecordedRuntimeVariables: true } : {}),
+                        missingRuntimeVariableLookups,
                         bindings: environment.content.bindings, railpack: railpack !== undefined, assertCurrent }, custody),
                 });
                 const referenceAddresses: NonNullable<NonNullable<OwnServerDeploymentReceipt['content']['ownServer']>['referenceAddresses']> = [];
                 const project = createNativeComposeLifecycle({ kind: 'environmentProject', exec: runtime.exec, envPort, source,
+                    ...(missingRuntimeVariableLookups?.size ? { existingContainersOnly: true as const } : {}),
                     ...(railpack === undefined ? {} : { railpack, railpackBuilds: content.ownServer?.railpackBuilds,
                         railpackRuntimeVariableNames: selectEnvironmentVariableBindingsForPhaseV1(
                             environment.content.bindings, 'runtime', { railpack: true }).map(binding => binding.name) }),
@@ -624,7 +628,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         copySource?: Readonly<{ environment: OpenedDeploymentEnvironmentDetailV1; targetLinkId: string; receipt: OwnServerDeploymentReceipt }>;
         operationKind?: OwnServerBackupRequestForHost['actionId'] | 'deployments.backups.restore';
         operationId?: string;
-        volumeRestore?: true;
+        servingReleaseAccess?: 'existingContainers' | 'createsContainers';
         backupDelivery?: ReturnType<typeof readEnvironmentAlertDeliveryForHost>;
         context?: MachineNativeEffectContext; onStopPending?: () => void;
         onIncumbentServicesChanged?(services: readonly string[]): Promise<void>;
@@ -642,6 +646,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
     }>) => Promise<T>): Promise<T> {
         const generationBasis = input.generation.content.ownServer?.approvedInputBasis;
         if (!generationBasis) refuse('deployment_generation_required');
+        const changedSecrets = input.servingReleaseAccess
+            ? changedServingRuntimeSecrets(generationBasis.bindings, input.snapshot.environment.content.bindings)
+            : [];
+        const missingRuntimeVariableLookups = input.servingReleaseAccess === 'existingContainers'
+            ? new Map(changedSecrets.map(binding => [binding.name, NATIVE_COMPOSE_BINDING_LOOKUP])) : undefined;
         const environment = { ...input.snapshot.environment, content: { ...input.snapshot.environment.content,
             bindings: input.operationKind
                 ? [...generationBasis.bindings.filter(binding => binding.purpose !== 'backupDestination'),
@@ -655,7 +664,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         const actionContext = { ...input.request.context, get signal() { return readSignal(); } };
         const recovery = await prepare({ ...input.request, context: actionContext }, { ...input.snapshot, environment,
             get signal() { return readSignal(); },
-            content: input.generation.content, servingReceipt: input.generation });
+            content: input.generation.content, servingReceipt: input.generation },
+            undefined, missingRuntimeVariableLookups);
         const project = generationBasis.ownServer?.rollout === 'startFirst'
             ? recovery.project.createStartFirstCandidate() : recovery.project;
         let activation: NativeComposeActivatedProject | undefined;
@@ -663,8 +673,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         let copySecrets: Awaited<ReturnType<NonNullable<OwnServerDeploymentRuntimeAcquisition['acquireCopySourceSecrets']>>> | undefined;
         try {
             const render = await project.render({ signal: input.context?.operation.signal ?? input.snapshot.signal }).catch((error: unknown) => {
-                const refusal = input.volumeRestore && readServingVariablesRefusal(error,
-                    changedServingRuntimeSecrets(generationBasis.bindings, input.snapshot.environment.content.bindings));
+                const refusal = readServingVariablesRefusal(error, changedSecrets);
                 throw refusal ? createActionExecuteFailureError(refusal) : error;
             });
             const run = async (context: MachineNativeEffectContext) => {
@@ -687,6 +696,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     await markExpectedStops(services);
                     await publishExpectedDown?.(services);
                 };
+                const readDatabaseUsername = createOwnServerDatabaseUsernameReaderForHost({ data: environment.content.template?.data,
+                    preparation: { ...recovery.runtime.secrets, environmentId: environment.environment.id,
+                        machineId: host.machineId, installationId: input.installationId,
+                        bindings: environment.content.bindings, assertCurrent: recovery.assertCurrent } });
                 const native = { project, render, activation: currentActivation, context, io: recovery.runtime.nativeIo, onExpectedDownServicesChanged,
                     images: input.generation.content.images,
                     retainSource: () => recovery.source.commit(),
@@ -716,10 +729,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         observeServices({ environment, receipt: generation, deploymentId: generation.deployment.id, runtime: recovery.runtime,
                             homeServerIdentityId: recovery.homeServerIdentityId, handles, installationId: input.installationId });
                     },
-                    readDatabaseUsername: createOwnServerDatabaseUsernameReaderForHost({ data: environment.content.template?.data,
-                        preparation: { ...recovery.runtime.secrets, environmentId: environment.environment.id,
-                            machineId: host.machineId, installationId: input.installationId,
-                            bindings: environment.content.bindings, assertCurrent: recovery.assertCurrent } }),
+                    readDatabaseUsername: (service: string) => readDatabaseUsername(service).catch((error: unknown) => {
+                        const refusal = readServingVariablesRefusal(error, changedSecrets);
+                        throw refusal ? createActionExecuteFailureError(refusal) : error;
+                    }),
                     onIncumbentServicesChanged: input.onIncumbentServicesChanged,
                     onWriterRestartFailed: input.onWriterRestartFailed };
                 const createInput = async (capture: Pick<DeploymentRestoreResolvedCaptureV1, 'configuration' | 'repository'>): Promise<OwnServerNativeRestoreInput> => {
@@ -972,7 +985,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             }
             return withNativeRestoreRuntime({ request: runtimeRequest, snapshot: { ...snapshot, content: generation.content,
                 deployment: generation.deployment }, generation, installationId: input.installationId, operationKind: request.actionId, operationId,
-                onWriterRestartFailed: recordDegradedWriters },
+                servingReleaseAccess: 'existingContainers', onWriterRestartFailed: recordDegradedWriters },
             async ({ runtime, createBackupInput, createInput, prepareResticRuntime }) => {
                 if (capture) return executeOwnServerBackupForHost(admitted, await createInput(capture),
                     { configuration: capture.configuration }, operationId);
@@ -1066,10 +1079,12 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             materialization: { kind: 'restoration', deploymentId: generationId, sourceDeploymentId: generationId } };
         const volumeRestore = input.mode === 'confirm' && request.prepared?.prepared.destination.adapter === 'volume-v1'
             || input.mode === 'prepare' && (input.destination?.kind === 'volume' || backup?.target.adapter === 'volume-v1');
+        const freshMysqlRestore = input.mode === 'confirm' && request.prepared?.prepared.destination.adapter === 'mysql-v1'
+            || input.mode === 'prepare' && input.destination?.kind === 'freshDatabase';
         const execute = (backupDelivery: ReturnType<typeof readEnvironmentAlertDeliveryForHost>) => withNativeRestoreRuntime<Exclude<OwnServerRestoreResultForHost, { evidence: unknown }>>({ request: runtimeRequest, backupDelivery,
             snapshot: { ...snapshot, content: generation.content, deployment: generation.deployment },
             generation, installationId: input.installationId,
-            ...(volumeRestore ? { volumeRestore: true as const } : {}),
+            servingReleaseAccess: volumeRestore || freshMysqlRestore || input.mode === 'recover' ? 'createsContainers' : 'existingContainers',
             ...(copy && copySourceEnvironment && captureReceipt ? {
                 copySource: { environment: copySourceEnvironment, targetLinkId: copy.targetLinkId, receipt: captureReceipt },
             } : {}),

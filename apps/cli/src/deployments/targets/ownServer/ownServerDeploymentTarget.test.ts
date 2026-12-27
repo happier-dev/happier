@@ -376,7 +376,7 @@ describe('own-server target at the Action host boundary', () => {
     for (const { scenario, sourceKind } of [
         ...(['iroh_publication_refused', 'iroh_publication_loopback', 'iroh_publication_host_network', 'private_publication_matching_restore', 'private_publication_refused', 'private_publication_withdrawal_refused', 'private_publication_failed_attempt', 'private_publication_forward_withdrawal', 'private_network_cross_host'] as const)
             .map(scenario => ({ scenario, sourceKind: 'stored' as const })),
-        ...(['promote_repository_production', 'promote_repository_production_rebuild', 'promote_archive_custody', 'promote_cleanup_refused', 'promote_build_refused', 'promote_source_demoted', 'promote_destination_demoted', 'admitted_placement_changed', 'adopted_origin', 'adopted_origin_changed', 'adopted_generation_changed', 'adopted_generation_admission_changed', 'adopted_installation_changed', 'adopted_other_environment', 'routing_review', 'review_receipt_scope', 'runtime_reads', 'runtime_failed_logs', 'runtime_health', 'runtime_stage', 'cleanup_without_candidate', 'cleanup_source_failure', 'cleanup_native_candidate', 'transition_provenance_reason', 'transition_log_reason', 'retained_health', 'retained_health_first_deploy', 'retained_health_remote', 'retained_health_denied', 'member_cost', 'member_child_cost', 'member_health', 'member_health_changed', 'member_source_environment', 'joining_current', 'joining_current_successor', 'candidate_first_deploy', 'candidate_start_first', 'candidate_start_first_unknown', 'candidate_start_first_restore', 'candidate_start_first_restore_unknown', 'candidate_start_first_restore_refused', 'candidate_start_first_restore_candidate', 'candidate_start_first_restore_unhealthy', 'candidate_start_first_restore_join_recovery', 'candidate_pending_check_zero', 'candidate_direct_url', 'candidate_backup_impossible', 'candidate_backup_configured', 'candidate_backup_configured_failure', 'candidate_backup_configured_native_failure', 'candidate_check_nonzero', 'canonical_home_prepare', 'canonical_home_build', 'public_restore', 'standalone_public_restore', 'standalone_public_restore_mongo', 'standalone_public_restore_upload', 'standalone_public_restore_volume_upload', 'standalone_public_restore_volume', 'standalone_public_restore_snapshot_confirmed', 'standalone_public_restore_stale_input', 'public_copy', 'public_restore_drill', 'public_preview_copy', 'public_preview_copy_review', 'public_preview_copy_review_changed_policy', 'public_preview_copy_review_changed_permission', 'public_preview_copy_review_link', 'public_preview_copy_failure', 'public_preview_configure_failure', 'public_preview_create_rollback', 'public_preview_create_unknown', 'public_preview_companion_copy', 'public_preview_companion_create_failure', 'public_preview_companion_main_deleted', 'public_preview_companion_connect_failure', 'native_preview_cleanup', 'native_preview_cleanup_failure', 'native_preview_cleanup_crash_failure', 'native_preview_cleanup_companion', 'native_preview_cleanup_companion_failure', 'public_backup', 'public_backup_restore', 'public_backup_restore_unverified', 'public_backup_restore_local', 'public_backup_restore_sftp', 'public_backup_retention', 'public_backup_recorded_health', 'public_backup_probe', 'public_backup_inventory_concurrency', 'required_project_secret'] as const).map(scenario => ({ scenario, sourceKind: 'repository' as const })),
+        ...(['promote_repository_production', 'promote_repository_production_rebuild', 'promote_archive_custody', 'promote_cleanup_refused', 'promote_build_refused', 'promote_source_demoted', 'promote_destination_demoted', 'admitted_placement_changed', 'adopted_origin', 'adopted_origin_changed', 'adopted_generation_changed', 'adopted_generation_admission_changed', 'adopted_installation_changed', 'adopted_other_environment', 'routing_review', 'review_receipt_scope', 'runtime_reads', 'runtime_failed_logs', 'runtime_health', 'runtime_stage', 'cleanup_without_candidate', 'cleanup_source_failure', 'cleanup_native_candidate', 'transition_provenance_reason', 'transition_log_reason', 'retained_health', 'retained_health_first_deploy', 'retained_health_remote', 'retained_health_denied', 'member_cost', 'member_child_cost', 'member_health', 'member_health_changed', 'member_source_environment', 'joining_current', 'joining_current_successor', 'candidate_first_deploy', 'candidate_start_first', 'candidate_start_first_unknown', 'candidate_start_first_restore', 'candidate_start_first_restore_unknown', 'candidate_start_first_restore_refused', 'candidate_start_first_restore_candidate', 'candidate_start_first_restore_unhealthy', 'candidate_start_first_restore_join_recovery', 'candidate_pending_check_zero', 'candidate_direct_url', 'candidate_backup_impossible', 'candidate_backup_configured', 'candidate_backup_configured_failure', 'candidate_backup_configured_native_failure', 'candidate_check_nonzero', 'canonical_home_prepare', 'canonical_home_build', 'public_restore', 'standalone_public_restore', 'standalone_public_restore_mongo', 'standalone_public_restore_postgres_after_edit', 'standalone_public_restore_postgres_username_after_edit', 'standalone_public_restore_postgres_disappeared_after_edit', 'standalone_public_restore_upload', 'standalone_public_restore_volume_upload', 'standalone_public_restore_volume', 'standalone_public_restore_snapshot_confirmed', 'standalone_public_restore_stale_input', 'public_copy', 'public_restore_drill', 'public_preview_copy', 'public_preview_copy_review', 'public_preview_copy_review_changed_policy', 'public_preview_copy_review_changed_permission', 'public_preview_copy_review_link', 'public_preview_copy_failure', 'public_preview_configure_failure', 'public_preview_create_rollback', 'public_preview_create_unknown', 'public_preview_companion_copy', 'public_preview_companion_create_failure', 'public_preview_companion_main_deleted', 'public_preview_companion_connect_failure', 'native_preview_cleanup', 'native_preview_cleanup_failure', 'native_preview_cleanup_crash_failure', 'native_preview_cleanup_companion', 'native_preview_cleanup_companion_failure', 'public_backup', 'public_backup_run_after_edit', 'public_backup_restore', 'public_backup_restore_unverified', 'public_backup_restore_local', 'public_backup_restore_sftp', 'public_backup_retention', 'public_backup_recorded_health', 'public_backup_probe', 'public_backup_inventory_concurrency', 'required_project_secret'] as const).map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['telemetry_delivery', 'telemetry_own_collector', 'telemetry_no_header'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['stop_first_route_direct', 'stop_first_route_direct_rotated_network_refused', 'stop_first_route_tunnel', 'stop_first_route_network_refused', 'stop_first_route_unknown', 'stop_first_replaces_start_first', 'stop_first_replaces_start_first_network_refused', 'candidate_start_first_network_refused', 'candidate_start_first_rotated', 'candidate_start_first_rotated_network_refused'] as const)
@@ -461,7 +461,9 @@ describe('own-server target at the Action host boundary', () => {
         const registeredImage = await docker.registerImage('app', 'A');
         const rebuiltImage = rebuildProductionPromotion ? await docker.registerBuildResult('app', 'rebuilt') : null;
         if (rebuildProductionPromotion) await writeFile(join(repository, 'Dockerfile'), 'FROM scratch\n');
-        const workerImage = scenario === 'telemetry_delivery' ? await docker.registerImage('worker', 'A') : null;
+        const postgresAfterEdit = scenario === 'standalone_public_restore_postgres_after_edit';
+        const postgresUsernameAfterEdit = scenario === 'standalone_public_restore_postgres_username_after_edit';
+        const workerImage = scenario === 'telemetry_delivery' || postgresAfterEdit ? await docker.registerImage('worker', 'A') : null;
         const image = scenario === 'joining_current_successor'
             ? { ...registeredImage, registryReference: `registry.example.test/app@${registeredImage.manifestDigest}` } : registeredImage;
         if (scenario === 'joining_current_successor') {
@@ -487,8 +489,11 @@ describe('own-server target at the Action host boundary', () => {
                         : scenario === 'telemetry_no_header' ? { OTEL_TRACES_SAMPLER: 'always_off' } : {}) } : {}),
                 ...(previewCopy ? { DATABASE_URL: previewCompanion ? 'postgres://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}'
                     : 'postgres://${DB_USER}:${DB_PASSWORD}@database:5432/${DB_NAME}' }
-                    : { DEPLOY_PASSWORD: '${DEPLOY_PASSWORD:?required}' }) } },
-                ...(workerImage ? { worker: { image: workerImage.registryReference, environment: { WORKER_MODE: 'private-test-value' } } } : {}),
+                    : { DEPLOY_PASSWORD: '${DEPLOY_PASSWORD:?required}' }),
+                ...(postgresAfterEdit || scenario === 'public_backup_run_after_edit'
+                    ? { PGPASSWORD: '${DEPLOY_PASSWORD:?required}' } : {}) } },
+                ...(workerImage ? { worker: { image: workerImage.registryReference, environment: postgresAfterEdit
+                    ? { DEPLOY_PASSWORD: '${DEPLOY_PASSWORD:?required}' } : { WORKER_MODE: 'private-test-value' } } } : {}),
                 ...(previewCopy && !previewCompanion ? { database: { image: 'postgres:17', environment: {
                     POSTGRES_USER: '${DB_USER}', POSTGRES_PASSWORD: '${DB_PASSWORD}', POSTGRES_DB: '${DB_NAME}' },
                     volumes: [{ type: 'volume', source: 'postgres-data', target: '/var/lib/postgresql/data' }] } } : {}),
@@ -1817,7 +1822,8 @@ describe('own-server target at the Action host boundary', () => {
                 if (scenario.startsWith('public_backup')) {
                     await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
                     const boundary = await installRestoreBoundary(root, scenario === 'public_backup_retention' ? 'amcheckMissing' : 'success',
-                        { toolDirectory: join(root, 'docker'), environmentId: environment.environment.id });
+                        { toolDirectory: join(root, 'docker'), environmentId: environment.environment.id,
+                            ...(scenario === 'public_backup_run_after_edit' ? { expectedPostgresPassword: 'review-secret-value-sentinel' } : {}) });
                     const backupRuntimes: Array<ReturnType<typeof createHostActionOperationRuntime>> = [];
                     const backupEffects = new Set<Promise<unknown>>();
                     const startOperations = async () => {
@@ -1992,7 +1998,11 @@ describe('own-server target at the Action host boundary', () => {
                         expect(targetInput.expectedRevision).toBe(environment.environment.revision - 1);
                     }
                     phase('backup-run');
-                    const startBackup = () => executor.execute('deployments.backups.run', buildDeploymentBackupActionInputV1('deployments.backups.run', targetInput),
+                    if (scenario === 'public_backup_run_after_edit') await saveAppSecretChange('replace');
+                    const beforeRunCommands = await docker.readInvocations();
+                    const startBackup = () => executor.execute('deployments.backups.run', buildDeploymentBackupActionInputV1('deployments.backups.run', {
+                        ...targetInput, ...(scenario === 'public_backup_run_after_edit' ? { expectedRevision: environment.environment.revision } : {}),
+                    }),
                         { ...actionContext, actionRequestId: 'public-backup-run' });
                     const beforeBackup = runtimeAcquisitions;
                     const run = await (scenario === 'public_backup' ? withPendingAlertSettings(startBackup, () => {
@@ -2003,6 +2013,32 @@ describe('own-server target at the Action host boundary', () => {
                     const captured = DeploymentBackupRunResultV1Schema.parse(run.result);
                     const manifest = captured.manifests[0];
                     if (!manifest) throw new Error('Expected exact native snapshot evidence');
+                    if (scenario === 'public_backup_run_after_edit') {
+                        const ids = await docker.readContainerIds();
+                        expect(ids.length).toBeGreaterThan(0);
+                        environment.content.backup = { ...backupConfiguration, configRevision: 2,
+                            sources: [{ kind: 'volume', sourceId: 'files', service: 'app', volume: 'shared', consistency: 'stopDuringCopy' }] };
+                        const volumeTarget = { ...targetInput, configRevision: 2, expectedRevision: environment.environment.revision };
+                        const volumeRun = await executor.execute('deployments.backups.run',
+                            buildDeploymentBackupActionInputV1('deployments.backups.run', volumeTarget),
+                            { ...actionContext, actionRequestId: 'public-backup-stopped-copy' });
+                        expect(volumeRun, JSON.stringify(volumeRun)).toMatchObject({ ok: true, result: { kind: 'verified' } });
+                        const events = (await readFile(boundary.eventsFile, 'utf8')).trim().split('\n')
+                            .map(line => JSON.parse(line) as { kind: string; operation: string; ids: string[] });
+                        expect(events.filter(row => row.kind === 'nativeControl').map(row => [row.operation, [...row.ids].sort()]))
+                            .toEqual([['stop', [...ids].sort()], ['start', [...ids].sort()]]);
+                        expect(await docker.readContainerIds()).toEqual(ids);
+                        expect((await docker.readInvocations()).slice(beforeRunCommands.length)
+                            .filter(call => call.args.includes('up'))).toEqual([]);
+                        expect((await docker.readRuntimeEnvironment('app')).DEPLOY_PASSWORD).toBe('review-secret-value-sentinel');
+                        const receipts = await operations.readDeploymentBackupOperations({ target: volumeTarget, context: actionContext });
+                        expect(receipts.some(row => row.snapshot.operationId === captured.operationId)).toBe(true);
+                        expect(JSON.stringify({ run, volumeRun, receipts, serving, environment })).not.toContain('__HAPPIER_BINDING__');
+                        const repository = JSON.parse(await readFile(boundary.stateFile, 'utf8')) as { capturedDump: string };
+                        expect(JSON.stringify(repository)).not.toContain('__HAPPIER_BINDING__');
+                        expect(Buffer.from(repository.capturedDump, 'base64')).toEqual(archive);
+                        return;
+                    }
                     if (scenario === 'public_backup_verify_after_edit') {
                         for (const change of ['replace', 'remove'] as const) {
                             await saveAppSecretChange(change);
@@ -2087,6 +2123,7 @@ describe('own-server target at the Action host boundary', () => {
                             action: { executor, buildContext: async () => actionContext,
                                 observeRun: async () => { throw new Error('No agent Run expected for Nightly'); } },
                         });
+                        await saveAppSecretChange('remove');
                         const scheduled = await coordinator.run({ runId: 'nightly-after-environment-edit', ...savedNightly,
                             executionTarget: { kind: 'detached_run' },
                             authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
@@ -2561,14 +2598,15 @@ describe('own-server target at the Action host boundary', () => {
                     }
                 }
                 const legacyVault = scenario === 'standalone_public_restore_legacy_vault_over_quota';
-                if (scenario === 'standalone_public_restore_upload' || legacyVault) {
+                if (scenario === 'standalone_public_restore_upload' || legacyVault || postgresUsernameAfterEdit) {
                     environment.content = DeploymentEnvironmentContentV1Schema.parse({ ...environment.content,
                         template: { templateRef: { sourceId: 'apps', itemId: 'app', version: '1',
                             ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } }, services: ['app'],
                             definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` },
-                            data: { engine: 'postgres', service: 'app', logicalBackup: { adapter: 'postgres-v1', database: 'DB_NAME' } } } });
+                            data: { engine: 'postgres', service: 'app', logicalBackup: { adapter: 'postgres-v1', database: 'DB_NAME',
+                                ...(postgresUsernameAfterEdit ? { username: 'DEPLOY_PASSWORD' } : {}) } } } });
                 }
-                if (publicCopy || scenario === 'standalone_public_restore_upload' || legacyVault) {
+                if (publicCopy || scenario === 'standalone_public_restore_upload' || legacyVault || postgresUsernameAfterEdit) {
                     const databaseBinding = { purpose: 'variable' as const, phase: 'runtime' as const, name: 'DB_NAME',
                         grantRef: randomUUID(),
                         source: { kind: 'value' as const, value: publicCopy ? destinationDatabase : database } };
@@ -2614,6 +2652,8 @@ describe('own-server target at the Action host boundary', () => {
                 await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
                 const boundary = await installRestoreBoundary(root, uploadedVolume ? 'volumeUpload' : scenario.startsWith('standalone_public_restore') ? 'safety' : 'success',
                     { toolDirectory: join(root, 'docker'), environmentId: captureEnvironment.environment.id,
+                        ...(scenario === 'standalone_public_restore_postgres_after_edit'
+                            ? { expectedPostgresPassword: 'review-secret-value-sentinel' } : {}),
                         ...(nativePostgresql ? { archive: restoreArchive, nativePostgresql: { pgRestorePath: join(dirname(nativePostgresql.psqlPath), 'pg_restore'),
                             connectionString: nativePostgresql.connectionString('copied-database') } } : {}) });
                 const capture = { source: { ...sourceManifest, environmentId: captureEnvironment.environment.id,
@@ -4383,6 +4423,60 @@ describe('own-server target at the Action host boundary', () => {
                     expect(await docker.readNetworkIds(projectName)).toContain(sharedNetwork);
                     return;
                 }
+                if (postgresAfterEdit || postgresUsernameAfterEdit || scenario === 'standalone_public_restore_postgres_disappeared_after_edit') {
+                    const ids = await docker.readContainerIds();
+                    const initialRows = JSON.parse(await readFile(join(root, 'docker', 'docker-state.json'), 'utf8')) as {
+                        containers: Array<{ Id: string; Config: { Labels: Record<string, string> } }>;
+                    };
+                    const writerIds = initialRows.containers.filter(row => row.Config.Labels['com.docker.compose.service'] === 'worker')
+                        .map(row => row.Id).sort();
+                    expect(ids.length).toBeGreaterThan(0);
+                    environment.content.backup = capture.configuration;
+                    const input = { mode: 'prepare' as const, serverId: 'home', environmentId: environment.environment.id,
+                        machineId: 'machine-a', installationId: 'installation-a', targetLinkId: environment.targetLinks[0].targetLink.id,
+                        deploymentId: serving.deployment.id, expectedRevision: environment.environment.revision,
+                        source: { kind: 'repository' as const, backupOperationId: 'recorded-postgres-backup',
+                            snapshotId: capture.source.snapshot.snapshotId } };
+                    const context = { ...sourceContext, operationAcceptance: { operationId: 'postgres-prepare', accept() {} } };
+                    const prepared = await target.restore({ input, context, backup: { manifest: capture.source, capture } });
+                    if (prepared.kind !== 'prepared' || !('configuration' in prepared)) throw new Error('Expected the checked PostgreSQL backup');
+                    await saveAppSecretChange('replace');
+                    const disappeared = scenario === 'standalone_public_restore_postgres_disappeared_after_edit';
+                    if (disappeared) {
+                        const stateFile = join(root, 'docker', 'docker-state.json');
+                        const state = JSON.parse(await readFile(stateFile, 'utf8')) as { containers: { Id: string }[] };
+                        await writeFile(stateFile, JSON.stringify({ ...state,
+                            containers: state.containers.filter(container => !ids.includes(container.Id)) }));
+                    }
+                    const before = (await docker.readInvocations()).length;
+                    const confirm = target.restore({ input: { ...input, expectedRevision: environment.environment.revision,
+                        mode: 'confirm', prepareOperationId: 'postgres-prepare' }, prepared,
+                        context: { ...context, operationAcceptance: { operationId: 'postgres-confirm', accept() {} } } });
+                    if (disappeared) {
+                        await expect(confirm).rejects.toMatchObject({ code: 'deployment_generation_required' });
+                        expect(await docker.readContainerIds()).toEqual([]);
+                    } else if (postgresUsernameAfterEdit) {
+                        await expect(confirm).rejects.toMatchObject({ errorCode: 'required_fact_unavailable',
+                            details: { requiredFact: 'servingReleaseVariables' } });
+                        expect(await docker.readContainerIds()).toEqual(ids);
+                    } else {
+                        const result = await confirm;
+                        expect(result, JSON.stringify(result)).toMatchObject({ kind: 'restored', verified: true });
+                        expect(JSON.stringify(result)).not.toContain('__HAPPIER_BINDING__');
+                        expect(await docker.readContainerIds()).toEqual(ids);
+                        expect((await docker.readRuntimeEnvironment('app')).PGPASSWORD).toBe('review-secret-value-sentinel');
+                        const events = (await readFile(boundary.eventsFile, 'utf8')).trim().split('\n')
+                            .map(line => JSON.parse(line) as { kind: string; operation: string; ids: string[]; argv?: string[] });
+                        expect(writerIds.length).toBeGreaterThan(0);
+                        expect((await docker.readRuntimeEnvironment('worker')).DEPLOY_PASSWORD).toBe('review-secret-value-sentinel');
+                        expect(events.filter(row => row.kind === 'nativeControl').map(row => [row.operation, [...row.ids].sort()]))
+                            .toEqual([['stop', writerIds], ['start', writerIds]]);
+                        expect(events.some(row => row.kind === 'postgres' && (row.argv?.[0] === 'pg_restore'
+                            || row.argv?.[3] === 'happier-postgres-stage'))).toBe(true);
+                    }
+                    expect((await docker.readInvocations()).slice(before).filter(call => call.args.includes('up'))).toEqual([]);
+                    return;
+                }
                 if (scenario === 'standalone_public_restore_mongo') {
                     const mongoCapture = { ...capture, sourceFormat: 'mongoArchive' as const,
                         source: { ...capture.source, snapshot: { ...capture.source.snapshot, paths: ['/app.archive.gz'] } },
@@ -4408,7 +4502,9 @@ describe('own-server target at the Action host boundary', () => {
                     expect(await mongoEvents()).toEqual([]);
                     // Backups moved to another place since the check: the copy goes where they go now.
                     environment.content.backup = { ...mongoCapture.configuration, configRevision: 3 };
-                    expect(await target.restore({ input: { ...input, mode: 'confirm', prepareOperationId: 'mongo-prepare' }, prepared,
+                    await saveAppSecretChange('replace');
+                    expect(await target.restore({ input: { ...input, expectedRevision: environment.environment.revision,
+                        mode: 'confirm', prepareOperationId: 'mongo-prepare' }, prepared,
                         context: { ...context, operationAcceptance: { operationId: 'mongo-confirm', accept() {} } } }))
                         .toMatchObject({ kind: 'restored', verified: true,
                             safetyBackup: { kind: 'verified', manifests: [expect.objectContaining({ configRevision: 3 })] } });
