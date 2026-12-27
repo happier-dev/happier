@@ -421,7 +421,7 @@ describe('workflow composer admission', () => {
         await screen.pressByTestIdAsync('review-where-chip');
         expect(screen.findByTestId('review-where-content')).not.toBeNull();
     });
-    it.each([[['team-a']], [['team-a', 'team-b']]])('reviews only granted Teams before admitting the draft (%j)', async (teamIds) => {
+    it.each([[['team-a']], [['team-a', 'team-b']]])('starts with one granted Team and waits for a choice with several (%j)', async (teamIds) => {
         await offerTeams(teamIds);
         home.answer(appliedHome.serverId, '/v1/artifacts/saved-workflow/access/grants', { body: ArtifactAccessGrantsListResponseV1Schema.parse({ artifactId: 'saved-workflow', ownerAccountId: 'account-a', access: 'owner',
                 grants: [
@@ -440,24 +440,29 @@ describe('workflow composer admission', () => {
             startRef.current = start.start;
             React.useEffect(() => { startRef.current({ id: 'saved-workflow', name: 'Saved workflow', description: '', definition,
                 source: { kind: 'saved', definitionId: 'saved-workflow', revision: { headerVersion: 1, bodyVersion: 1 } } }); }, []);
-            return start.composerProps ? <WorkflowRunComposer {...start.composerProps} onRun={onRun} /> : null;
+            return start.composerProps ? <WorkflowRunComposer {...start.composerProps} startWhenNothingToChoose onRun={onRun} /> : null;
         }
         let screen = await renderScreen(<SavedStart />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-visibility-chip')).not.toBeNull());
-        expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(teamIds.length > 1);
-        if (teamIds.length > 1) {
-            await screen.pressByTestIdAsync('workflow-run-inputs-visibility-chip');
-            const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
-            const select = screen.root.findByType(DropdownMenu);
-            expect(select.props.items.map((item: { id: string }) => item.id)).toEqual(teamIds);
-            const { act } = await import('react-test-renderer');
-            await act(async () => select.props.onSelect('team-b'));
+        if (teamIds.length === 1) {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+            expect(onRun.mock.calls).toEqual([[undefined, [], 'team-a']]);
+            return;
         }
+        expect(onRun).not.toHaveBeenCalled();
+        expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
+        await screen.pressByTestIdAsync('workflow-run-inputs-visibility-chip');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const select = screen.root.findByType(DropdownMenu);
+        expect(select.props.items.map((item: { id: string }) => item.id)).toEqual(teamIds);
+        const { act } = await import('react-test-renderer');
+        await act(async () => select.props.onSelect('team-b'));
         await screen.unmount();
         screen = await renderScreen(<SavedStart />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+        expect(onRun).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
-        expect(onRun).toHaveBeenCalledWith(undefined, [], teamIds.at(-1));
+        expect(onRun.mock.calls).toEqual([[undefined, [], 'team-b']]);
     });
     it('keeps digest-reviewed repo workflow starts free of team visibility in composer and start hook', async () => {
         const onRun = vi.fn();
@@ -489,8 +494,10 @@ describe('workflow composer admission', () => {
         const onRun = vi.fn();
         const screen = await renderScreen(<WorkflowRunComposer sourceArtifactId="saved-workflow"
             definition={createWorkflowDefinitionFixture({ inputs: [], defaults: STARTABLE_DEFAULTS })} inputs={[]} values={{}}
+            machineId="machine-1" directory="/repo" startWhenNothingToChoose
             onChangeValues={() => {}} onRun={onRun} onCancel={() => {}} />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+        expect(onRun).not.toHaveBeenCalled();
         expect(screen.findByTestId('workflow-run-inputs-team-required')).not.toBeNull();
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
         expect(onRun).toHaveBeenCalledWith(undefined, [], 'team-a');

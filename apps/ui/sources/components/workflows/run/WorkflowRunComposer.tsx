@@ -779,7 +779,10 @@ export function WorkflowRunComposer(
   const settling = visibility.status === 'loading' || (!acceptedRepeat && roleDraft.status === 'loading')
     || (pools !== undefined && !pools.ready && pools.featureStatus !== 'error' && pools.status !== 'error');
   const nothingToChoose = !disabled && retained === null && props.startProblem == null
-    && personFields.length === 0 && visibility.teams.length === 0 && (pools === undefined || (pools.ready && pools.pools.length === 0))
+    && personFields.length === 0
+    && (visibility.teams.length === 0 || (visibility.teams.length === 1 && selectedTeam !== undefined
+      && selectedTeam.sessionCreationPolicy !== 'team_required'))
+    && (pools === undefined || (pools.ready && pools.pools.length === 0))
     // The computer and folder are known.
     && (props.startPlacement?.pool != null || (!!props.machineId && !!props.directory?.trim()))
     // What the sheet has to say first: a notice, a further choice, or whose computer this is.
