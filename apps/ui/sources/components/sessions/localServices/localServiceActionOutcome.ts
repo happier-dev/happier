@@ -168,6 +168,7 @@ export function describeLocalServiceActionFailure(input: LocalServiceFailureDesc
     const failure = input.establishmentFailure;
     const setupFailure = readFiniteCommandFailureDetailsV1(input.failure?.errorCode, input.failure?.details);
     const setupExitCode = setupFailure?.exitCode;
+    const exitSignal = failure?.signal ?? setupFailure?.signalName;
     const setupOperation = setupFailure?.failedSetupOperation;
     const startFailure = input.reasonCode === 'plugin_managed_service_establishment_failed';
     const recovery = startFailure && input.serviceTarget ? resolveLocalServiceStartFailure(input.serviceTarget)?.recovery : null;
@@ -192,7 +193,7 @@ export function describeLocalServiceActionFailure(input: LocalServiceFailureDesc
             ...(input.serviceName && failure?.cause === 'port_in_use' && failure.port !== undefined
                 ? [resolveReasonCopy({ kind: 'localServiceAction', reasonCode: input.reasonCode, establishmentFailure: failure }).body] : []),
             ...(failure?.exitCode !== undefined ? [t('localServices.actions.failure.exitCode', { code: String(failure.exitCode) })] : []),
-            ...(failure?.signal ? [failure.signal] : []),
+            ...(exitSignal ? [exitSignal] : []),
             ...(failure?.lastStderrLine ? [failure.lastStderrLine] : []),
             ...(input.reasonCode ? [input.reasonCode] : []),
             ...presentation.technicalDetails

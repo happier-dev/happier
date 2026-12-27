@@ -2,6 +2,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import type { ActionExecutorContext, ActionOperationDomainRefV1 } from '@happier-dev/protocol';
 import { ACTION_OPERATION_PROGRESS_LABEL_MAX_LENGTH_V1, type FiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { isAcceptedCommandExitCodeV1 } from '@happier-dev/protocol/workflows/commandOutputV1';
+import { readPtyExitSignalName } from './exitSignalName';
 import type { TerminalPtyCustody, TerminalPtyEnsureInput, TerminalPtySessionManager } from './sessions';
 
 export type HostFiniteTerminalOperation = Pick<ActionExecutorContext,
@@ -98,7 +99,7 @@ export async function executeHostFiniteTerminalProcess(input: Readonly<{
   if (exitCode === null || !isAcceptedCommandExitCodeV1(exitCode, input.successExitCodes)) {
     const details: FiniteCommandFailureDetailsV1 = { kind: 'finiteCommand', phase: input.progress.phase,
       ...(input.failureStep === undefined ? {} : { step: input.failureStep }),
-      exitCode, signal: exitSignal };
+      exitCode, signal: exitSignal, ...(exitSignal ? { signalName: readPtyExitSignalName(exitSignal) } : {}) };
     return failure('process_settled', input.failureCode, terminal.terminalId, details);
   }
   return { kind: 'process_settled', terminalId: terminal.terminalId, result: { ok: true, result: { kind: 'success' } } };

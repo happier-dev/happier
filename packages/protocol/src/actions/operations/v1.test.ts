@@ -130,7 +130,7 @@ describe('Action operation v1 contract', () => {
   });
 
   it('retains content-free finite command failure facts in V2 and omits them for V1 readers', () => {
-    const details = { kind: 'finiteCommand', phase: 'setup', step: 1, exitCode: 23, signal: 0 };
+    const details = { kind: 'finiteCommand', phase: 'setup', step: 1, exitCode: null, signal: 9, signalName: 'SIGKILL' };
     const snapshot = ActionOperationSnapshotV1Schema.parse({ ...baseSnapshot, actionId: 'machines.setup.apply',
       actor: { actorKind: 'agent', sessionId: 'requesting-session', onBehalfOf: { serverId: 'requester-home', accountId: 'requester' } },
       state: 'failed', startedAt: 110, settledAt: 120,

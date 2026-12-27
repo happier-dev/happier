@@ -12,6 +12,7 @@ export const FiniteCommandFailureDetailsV1Schema = lazyZodSchema(() => z.strictO
   step: z.optional(z.number().check(z.int(), z.gte(0))),
   exitCode: z.nullable(z.number().check(z.int())),
   signal: z.nullable(z.number().check(z.int())),
+  signalName: z.optional(z.string().check(z.minLength(1))),
   failedSetupOperation: z.optional(z.extend(ActionOperationAddressV1Schema, {
     terminalId: z.optional(ActionOperationIdentifierV1Schema),
   })),

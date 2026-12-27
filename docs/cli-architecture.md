@@ -2626,6 +2626,10 @@ waiver. Scripts, Services setup and Session cards share this decision owner and
 the same This time (default), Until it changes and Skip control. A skipped Service
 setup declines the waiting Service intent; it does not report setup success.
 
+In 0.3 development, the finite PTY runner records the host-reported signal
+number and its display name in the Setup failure. Both launcher-run Setup and
+Setup resumed after consent use that name in the Service failure details.
+
 `projectSetupSuccess.ts` stores confirmed setup progress under the target's Happier home,
 outside the checkout and Workspace Sync. Reuse requires the same qualified
 target, platform, reviewed effect, setup inputs and environment references.

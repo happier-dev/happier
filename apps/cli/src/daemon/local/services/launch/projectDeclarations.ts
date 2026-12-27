@@ -52,7 +52,6 @@ import type { WorkspaceSyncWorkerTargetBasis } from '@/workspaces/sync/workspace
 import type { ProjectServiceStartChoice } from '@/workspaces/execution/projectServicePlacement';
 import type { ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import { projectTerminalCustody } from '@/terminal/pty/custody';
-import { readPtyExitSignalName } from '@/terminal/pty/exitSignalName';
 import { workspaceAddressFromRefV1, projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { classifyMachineWorkspaceCheckout, isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { assertProjectReceivingPlacement } from '@/workspaces/execution/projectReceivingPlacement';
@@ -959,7 +958,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             if (!result.ok) {
                 const finite = readFiniteCommandFailureDetailsV1(result.errorCode, result.details);
                 const ended = typeof finite?.exitCode === 'number' ? { exitCode: finite.exitCode }
-                    : finite?.signal ? { signal: readPtyExitSignalName(finite.signal) } : undefined;
+                    : finite?.signalName ? { signal: finite.signalName } : undefined;
                 throw new ServiceStartRefusal(result.errorCode, undefined, ended ? {
                     ...result, details: { establishmentFailure: { cause: 'process_exited', ...ended } },
                 } : undefined);

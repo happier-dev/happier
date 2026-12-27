@@ -861,7 +861,7 @@ describe('TerminalPtySessionManager', () => {
       provider.spawned[0]!.pty.emitExit({ exitCode: 0, signal: 15 });
       expect(await running).toMatchObject({
         kind: 'process_settled',
-        result: { ok: false, errorCode: 'project_command_step_failed', details: { exitCode: null, signal: 15 } },
+        result: { ok: false, errorCode: 'project_command_step_failed', details: { exitCode: null, signal: 15, signalName: 'SIGTERM' } },
       });
       expect(update.mock.lastCall?.[0]?.domainRef).toMatchObject({ kind: 'projectCommand', terminalId: expect.any(String) });
       expect(update.mock.lastCall?.[0]?.domainRef).not.toHaveProperty('exitCode');

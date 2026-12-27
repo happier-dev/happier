@@ -294,7 +294,8 @@ async function mountContinuation(caller?: 'start' | 'restart', declineActionRevi
 
 describe('Service Start setup consent', () => {
   describe.each(['start', 'restart'] as const)('%s through retained Setup', caller => {
-    it.each(['failed', 'declined', 'succeeded'] as const)('presents the outcome when Setup is %s', async decision => {
+    it.each(['failed', 'signaled', 'declined', 'succeeded'] as const)('presents the outcome when Setup is %s', async decision => {
+      const failed = decision === 'failed' || decision === 'signaled';
       const { screen, serverId, workspace, prepares, settled, connection, serviceRequests } = await mountContinuation(caller);
       try {
         expect(serviceRequests).toHaveLength(1);
@@ -309,18 +310,25 @@ describe('Service Start setup consent', () => {
               serverId, machineId: 'devbox', observation: 'available',
               snapshots: [setupOperation(serverId, workspace, {
                 operationId: 'held-setup', revision: 3, startedAt: 101, settledAt: 102,
-                ...(decision === 'failed' ? { state: 'failed', error: {
+                ...(failed ? { state: 'failed', error: {
                   errorCode: 'project_setup_step_failed', error: 'Process exited',
-                  details: { kind: 'finiteCommand', phase: 'setup', step: 0, exitCode: 3, signal: null },
+                  details: { kind: 'finiteCommand', phase: 'setup', step: 0,
+                    ...(decision === 'signaled' ? { exitCode: null, signal: 9, signalName: 'SIGKILL' } : { exitCode: 3, signal: null }),
+                  },
                 } } : { state: 'succeeded', result: { kind: 'success', reviewedEffectDigest: DIGEST } }),
               })],
             });
           });
         }
         await vi.waitFor(() => expect(settled).toEqual([decision === 'succeeded']));
-        if (decision === 'failed') {
+        if (failed) {
+          if (decision === 'signaled') {
+            await act(async () => { await screen.pressByTestIdAsync('service-failure.details'); });
+            expect(screen.getTextContent()).toContain('SIGKILL');
+          } else {
+            expect(screen.getTextContent()).toContain(t('localServices.actions.failure.exitCode', { code: '3' }));
+          }
           expect(screen.getTextContent()).toContain(t('projects.scripts.setup.failed'));
-          expect(screen.getTextContent()).toContain(t('localServices.actions.failure.exitCode', { code: '3' }));
           expect(screen.getTextContent()).toContain(t('projects.scripts.setup.openOutput'));
           const show = vi.spyOn(Modal, 'show').mockImplementation(() => 'test-modal');
           try {
