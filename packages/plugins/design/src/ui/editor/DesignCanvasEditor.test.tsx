@@ -19,6 +19,7 @@ import {
 import { duplicateDesignLayers } from './designLayerCommands.js';
 import { DESIGN_EDITOR_CSS } from './designEditorCss.js';
 import { DESIGN_CODE_EXPORT_FORMATS, exportDesignCode } from '../../artifacts/designExport.js';
+import { importDesignHtml } from '../../artifacts/designMarkup.js';
 import { DesignWorkV1Schema, editDesignWorkLayers, type DesignLayerEditV1, type DesignLayerTreeV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { addDesignProgressiveBlur, designMaskFadeOf, designProgressiveBlurOf } from './designEffects.js';
 import { designFramePlacements } from './designWorkProjection.js';
@@ -1216,9 +1217,16 @@ describe('DesignCanvasEditor', () => {
     work.frames.checkout!.styles['background-color'] = '#203040';
     work.frames.welcome!.styles['background-color'] = '#304050';
     work.frames.connect!.styles['background-color'] = '#405060';
-    const readCode = vi.fn(async (_frameId: string, format: string) => `code:${format}`);
+    const frame = work.frames['pricing-page']!;
+    frame.layerTree = importDesignHtml('<div style="mask-image:url(#fade)">Selected artwork</div><div>Sibling artwork</div>'
+      + '<svg width="0" height="0"><defs><mask id="fade"><rect width="100" height="100" fill="white"></rect></mask></defs></svg>');
+    const readCode = vi.fn<DesignCanvasEditorProps['readCode']>(async (_frameId, format, _modeId, _viewportId, nodeId) => {
+      const frameFormat = DESIGN_CODE_EXPORT_FORMATS.find(value => value === format);
+      return frameFormat ? exportDesignCode(frameFormat, { frame, tokens: {}, viewport: { width: 1440, height: 900 }, nodeId }).code
+        : `code:${format}`;
+    });
     const editor = await mount({ work, chrome: 'studio', readCode,
-      initialSelection: { frameId: 'pricing-page', layerId: layerIdByName(work, 'pricing-page', 'Start a Team') } });
+      initialSelection: { frameId: 'pricing-page', layerId: frame.layerTree.roots[0] } });
     const saved: { name: string; blob: Blob }[] = [];
     let pending: Blob | undefined;
     // jsdom has no object URLs: the browser's download boundary is stood in for, and the saved bytes are read back.
@@ -1239,17 +1247,31 @@ describe('DesignCanvasEditor', () => {
         await act(async () => option!.click());
       };
       for (const name of ['design.html', 'design.svg', 'tokens.css', 'DESIGN.md']) await choose(name);
-      expect(readCode.mock.calls.map(call => [call[0], call[1], call[4]])).toEqual(expect.arrayContaining([
-        ['pricing-page', 'html-css', undefined], ['pricing-page', 'svg', undefined],
-        ['pricing-page', 'css-tokens', undefined], ['pricing-page', 'design-md', undefined],
-      ]));
       expect(saved.map(file => file.name)).toEqual(['design.html', 'design.svg', 'tokens.css', 'DESIGN.md']);
       expect(saved.map(file => file.blob.type)).toEqual(['text/html', 'image/svg+xml', 'text/css', 'text/markdown']);
-      expect(await new Promise((resolve) => {
+      const codeText = (blob: Blob) => new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.readAsText(saved[2]!.blob);
-      })).toBe('code:css-tokens');
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = reject;
+        reader.readAsText(blob);
+      });
+      for (const { blob } of saved.slice(0, 2)) {
+        const code = await codeText(blob);
+        expect(code).toContain('Selected artwork');
+        expect(code).not.toContain('Sibling artwork');
+        const mask = /url\(#([\w-]+)\)/u.exec(code)?.[1];
+        expect(mask).toBeDefined();
+        expect(code).toContain(`<mask id="${mask}"`);
+      }
+      expect(await codeText(saved[2]!.blob)).toBe('code:css-tokens');
+      expect(await codeText(saved[3]!.blob)).toBe('code:design-md');
+      await act(async () => editor.container.querySelector<HTMLButtonElement>('[aria-label="Code scope"] button:nth-child(2)')!.click());
+      for (const name of ['design.html', 'design.svg']) {
+        await choose(name);
+        const code = await codeText(saved.at(-1)!.blob);
+        expect(code).toContain('Selected artwork');
+        expect(code).toContain('Sibling artwork');
+      }
       expect(editor.container.querySelectorAll('select, dialog')).toHaveLength(0);
 
       // jsdom supplies neither a browser image decoder nor a 2D canvas. Each stand-in canvas remembers the SVG it drew, and

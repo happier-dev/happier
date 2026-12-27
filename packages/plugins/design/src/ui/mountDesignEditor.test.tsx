@@ -846,8 +846,9 @@ describe('hosted Design editor mounted observation', () => {
                     engine: 'chromium', viewport: { width: 1440, height: 900 },
                     observation: request.operation.kind === 'lint/geometry' ? { kind: 'lint/geometry', nodes: [{
                         nodeId: work.frames[request.target.frameId]!.layerTree.roots[0]!, bounds: { x: 0, y: 0, width: 100, height: 60 },
-                        ...(missingAlt
+                        ...(missingAlt || (carousel && request.target.frameId === 'checkout')
                             ? { missingAlt: true }
+                            : carousel && request.target.frameId === frameId ? { image: { width: 400, height: 240, hasAlt: true } }
                             : hasHeadline ? { text: { color: 'rgb(20, 20, 20)', fontSize: 24, fontWeight: '700', backgrounds: [] } } : {}),
                     }] } : { kind: 'screenshot', pngBase64: request.target.frameId },
                 };
@@ -934,7 +935,7 @@ describe('hosted Design editor mounted observation', () => {
             expect(checks()?.textContent).toContain('Contrast AA: Not checked');
             expect(checks()?.textContent).toContain('Image resolution: Not checked');
             await click('Send to Social');
-            expect(checks()?.textContent).toContain('Contrast AA: Not checked');
+            expect(checks()?.textContent).not.toContain('Contrast AA: Not checked');
             await click('Image');
             await click('Save as image');
             expect(host.textContent).toContain('Image saved to Artifacts.');
@@ -943,6 +944,35 @@ describe('hosted Design editor mounted observation', () => {
 
         await click('Send to Social');
         if (carousel) {
+            const checked = () => host.querySelector('[aria-label="Design checks"]')?.textContent;
+            const tile = async (id: string) => {
+                const option = host.querySelector<HTMLButtonElement>(`[data-export-placement="${id}"]`)!;
+                await act(async () => option.click());
+            };
+            await click('Run checks');
+            expect(checked()).toContain('ALT text: Passed');
+            await tile('pricing-page:desktop');
+            await tile('checkout:mobile');
+            expect(checked()).not.toContain('ALT text: Passed');
+            await click('Run checks');
+            expect(checked()).toContain('ALT text: Issues');
+            expect(host.textContent).toContain('Image needs non-empty alternative text.');
+            await tile('pricing-page:desktop');
+            await click('Run checks');
+            expect(checked()).toContain('ALT text: Issues');
+            const lintTargets = () => executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.lint)
+                .map(([, request]) => {
+                    const { frameId, viewportId, scale = 1 } = request as { frameId: string; viewportId: string; scale?: number };
+                    return [frameId, viewportId, scale];
+                });
+            expect(lintTargets()).toEqual([['pricing-page', 'desktop', 1], ['checkout', 'mobile', 1],
+                ['pricing-page', 'desktop', 1], ['checkout', 'mobile', 1]]);
+            await click('Image');
+            await click('All sizes');
+            await click('Run checks');
+            expect(lintTargets().slice(4)).toEqual([['pricing-page', 'desktop', 2], ['pricing-page', 'mobile', 2]]);
+            await click('Send to Social');
+            await tile('checkout:mobile');
             // Select a later slide first. Export follows the Work's slide order.
             for (const id of ['welcome:desktop', 'checkout:mobile']) {
                 const option = host.querySelector<HTMLInputElement>(`[data-export-placement="${id}"]`);
