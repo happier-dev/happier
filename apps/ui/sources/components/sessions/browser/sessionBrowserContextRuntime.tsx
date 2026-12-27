@@ -38,7 +38,7 @@ const SESSION_BROWSER_CONTEXT_CAPABILITIES = {
 
 const SESSION_BROWSER_ANNOTATION_CONTEXT_CAPABILITIES = {
     ...SESSION_BROWSER_CONTEXT_CAPABILITIES,
-    supportedContextKinds: ['browserPageReference', 'browserAnnotation'],
+    supportedContextKinds: ['browserPageReference', 'browserAnnotation', 'browserSelectedElement'],
     screenshot: {
         supported: true,
         requiresAttachmentUploads: true,

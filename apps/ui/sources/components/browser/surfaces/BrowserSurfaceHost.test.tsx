@@ -142,6 +142,7 @@ const browserActionModal = vi.hoisted(() => {
             return 'browser-client-action-confirmation';
         }),
         hide: vi.fn(),
+        alert: vi.fn(),
         confirmFallback: vi.fn(async () => true),
         confirm: () => {
             if (confirm === null) throw new Error('Browser client Action confirmation was not shown');
@@ -207,6 +208,7 @@ vi.mock('@/modal', async () => {
         spies: {
             show: browserActionModal.show as never,
             hide: browserActionModal.hide,
+            alert: browserActionModal.alert,
             confirm: browserActionModal.confirmFallback,
         },
     }).module;
@@ -477,7 +479,8 @@ const BROWSER_CLIENT_ACTION_ARTIFACT_GRAPH = PluginUiArtifactsManifestEntryV2Sch
     hostUiApiRange: '^1.0.0',
 });
 
-function createBrowserClientActionFixture(handler: PluginClientActionHandler): Readonly<{
+function createBrowserClientActionFixture(handler: PluginClientActionHandler,
+    placement: 'toolbar' | 'detailsPanel' | 'contextMenu' = 'toolbar'): Readonly<{
     activation: PluginUiClientExecutableActivation;
     pluginUiProjection: PluginUiProjectionModel;
     pluginBrowserProjection: PluginBrowserProjectionModel;
@@ -597,7 +600,7 @@ function createBrowserClientActionFixture(handler: PluginClientActionHandler): R
                 }),
                 qualifiedActionId: `${BROWSER_CLIENT_ACTION_PLUGIN_ID}/${BROWSER_CLIENT_ACTION_ID}`,
                 targetId: target.targetId,
-                placement: 'toolbar' as const,
+                placement,
                 display: Object.freeze({ title: 'Refresh preview', iconToken: 'browser' }),
                 order: 10,
             }),
@@ -632,6 +635,7 @@ beforeEach(async () => {
     browserActionHttp = null;
     browserActionModal.show.mockClear();
     browserActionModal.hide.mockClear();
+    browserActionModal.alert.mockClear();
     browserActionModal.confirmFallback.mockClear();
     browserActionModal.reset();
     const { invalidateAccountEncryptionModeCache } = await import(
@@ -1978,6 +1982,49 @@ describe('BrowserSurfaceHost', () => {
         }
     });
 
+    it.each(['detailsPanel', 'contextMenu'] as const)('presents a Browser Action refusal once from %s', async (placement) => {
+        const { PluginError } = await import('@happier-dev/plugin-sdk');
+        const composition = getInstalledPluginUiClientExecutableComposition();
+        const handler = vi.fn(async () => {
+            throw new PluginError({ code: 'preview_refresh_refused', message: 'Preview refresh refused',
+                details: { requestId: 'refused-browser-request' } });
+        });
+        const fixture = createBrowserClientActionFixture(handler, placement);
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the Browser Account');
+        await composition.unload();
+        try {
+            await composition.reconcile([fixture.activation]);
+            const screen = await renderScreen(<BrowserSurfaceHost
+                browserSessionId="browser_session_default" platform="web"
+                initialBrowserState={openBrowserTarget(createBrowserViewState(), target, {
+                    platform: 'web', currentUrl: 'https://preview.happier.test/',
+                })}
+                localServicePreviewState={createLocalServicePreviewState()}
+                policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false, contextEnabled: false }}
+                pluginUiProjection={fixture.pluginUiProjection} pluginUiInteractionEnabled
+                pluginAccountLifetime={accountLifetime} pluginBrowserProjection={fixture.pluginBrowserProjection}
+                pluginBrowserActionContext={{ machineId: target.machineId, serverId: accountLifetime.scope.serverId, sessionId: target.sessionId }}
+                testID="browser-surface" />);
+            try {
+                const action = `browserAction:${BROWSER_CLIENT_ACTION_PLUGIN_ID}:${BROWSER_CLIENT_ACTION_ID}`;
+                if (placement === 'contextMenu') {
+                    await screen.pressByTestIdAsync('browser-surface-plugin-action-contextMenu-trigger');
+                }
+                await screen.pressByTestIdAsync(`browser-surface-plugin-action-${placement}-${action}`);
+                await vi.waitFor(() => expect(browserActionModal.shown()).toBe(true));
+                await act(async () => browserActionModal.confirm());
+                await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
+                await vi.waitFor(() => expect(browserActionModal.alert).toHaveBeenCalledTimes(1));
+                const detailsButton = browserActionModal.alert.mock.calls[0]?.[2]?.find((button: { quiet?: boolean }) => button.quiet);
+                expect(detailsButton).toBeDefined();
+                detailsButton.onPress();
+                expect(browserActionModal.alert.mock.calls[1]?.[1]).toEqual(expect.stringContaining('preview_refresh_refused'));
+                expect(browserActionModal.alert.mock.calls[1]?.[1]).toEqual(expect.stringContaining('refused-browser-request'));
+            } finally { await screen.unmount(); }
+        } finally { await composition.unload(); }
+    });
+
     it('does not enter a client Action handler when no Account lifetime is captured', async () => {
         const composition = getInstalledPluginUiClientExecutableComposition();
         const handler = vi.fn(async () => ({ shouldNotRun: true }));
@@ -2101,6 +2148,7 @@ describe('BrowserSurfaceHost', () => {
                 });
 
                 expect(handler).not.toHaveBeenCalled();
+                expect(browserActionModal.alert).not.toHaveBeenCalled();
             } finally {
                 await screen.unmount();
             }
@@ -3502,10 +3550,10 @@ describe('BrowserSurfaceHost', () => {
         const { BrowserShell } = await import('@/components/browser/BrowserShell');
         const { storage } = await import('@/sync/domains/state/storage');
         const { BrowserDiagnosticsElementPickerResultV1Schema} = await import('@happier-dev/protocol/browser/diagnostics/v1');
-        const { createBrowserContextState, createBrowserAnnotationCaptureProvider } = await import('@/sync/domains/browser/context');
+        const { createBrowserAnnotationCaptureProvider } = await import('@/sync/domains/browser/context');
         const previous = storage.getState().settings.actionsSettingsV1;
-        const selectedContextCapabilities: BrowserContextCapabilities = { ...annotationContextCapabilities,
-            supportedContextKinds: [...annotationContextCapabilities.supportedContextKinds, 'browserSelectedElement'] };
+        const { useSessionBrowserContextRuntime } = await import('@/components/sessions/browser/sessionBrowserContextRuntime');
+        const onAttachUnavailable = vi.fn();
         browserFeatures = createRootLayoutFeaturesResponse({ features: { browser: {
             enabled: true, internal: { enabled: true }, viewTargets: { enabled: true },
             diagnostics: { enabled: true }, context: { enabled: true },
@@ -3516,8 +3564,7 @@ describe('BrowserSurfaceHost', () => {
         });
         const view = Object.values(initialBrowserState.viewsById)[0];
         if (!view) throw new Error('Expected the browser view');
-        const initialContextState = createBrowserContextState();
-        let contextState = initialContextState;
+        let readContextState: () => import('@/sync/domains/browser/context').BrowserContextState;
         // Pixels are a native boundary; the real capture provider,
         // annotation adapter, registry, diagnostics runtime and Action executor remain in process.
         const captureScreenshot = vi.fn(async () => ({ ok: true as const, snapshot: {
@@ -3526,16 +3573,22 @@ describe('BrowserSurfaceHost', () => {
         storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: normalizeActionsSettingsV1({
             v: 1, actions: { 'browser.context.captureSelectedElement': { enabled: false } },
         }) } });
-        const screen = await renderScreen(<BrowserSurfaceHost browserSessionId="browser_session_default" platform="desktop"
-            initialBrowserState={initialBrowserState}
-            policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: true, contextEnabled: true }}
-            browserContext={{ state: contextState, readState: () => contextState, contextCapabilities: selectedContextCapabilities,
-                accountScope: getActiveServerAccountScope(),
-                browserDiagnosticsEnabled: true, attachmentsUploadsEnabled: true,
-                annotationCaptureProvider: createBrowserAnnotationCaptureProvider({ captureScreenshot }),
-                onStateChange: next => { contextState = next; }, nowMs: () => 10_100,
-            }} browserFeatureDecision={enabledBrowserDecision} desktopWebViewAvailability={annotationDesktopWebView}
-            testID="picker-annotation-policy" />);
+        const accountScope = getActiveServerAccountScope();
+        const annotationCaptureProvider = createBrowserAnnotationCaptureProvider({ captureScreenshot });
+        function SessionBrowserHost() {
+            const runtime = useSessionBrowserContextRuntime({
+                enabled: true, accountScope, attachmentsUploadsEnabled: true,
+                annotationCaptureProvider, onAttachUnavailable, nowMs: () => 10_100,
+            });
+            readContextState = () => runtime!.browserShellContext.readState!();
+            return <BrowserSurfaceHost browserSessionId="browser_session_default" platform="desktop"
+                initialBrowserState={initialBrowserState}
+                policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: true, contextEnabled: true }}
+                browserContext={runtime?.browserShellContext} browserFeatureDecision={enabledBrowserDecision}
+                desktopWebViewAvailability={annotationDesktopWebView} testID="picker-annotation-policy" />;
+        }
+        const screen = await renderScreen(<SessionBrowserHost />);
+        const initialContextState = readContextState!();
         const diagnostics = () => screen.findByType(BrowserShell).props.browserDiagnostics;
         expect(diagnostics().interaction.state).toBe('disabled');
         await act(async () => { diagnostics().interaction.onEnableInteraction(); });
@@ -3556,17 +3609,21 @@ describe('BrowserSurfaceHost', () => {
         try {
             await pick('#refused-element');
             expect(captureScreenshot).not.toHaveBeenCalled();
-            expect(contextState).toBe(initialContextState);
+            expect(readContextState!()).toBe(initialContextState);
             storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {} }) } });
             await pick('#stale-element', view.navigationGeneration + 1);
             expect(captureScreenshot).not.toHaveBeenCalled();
-            expect(contextState).toBe(initialContextState);
+            expect(readContextState!()).toBe(initialContextState);
             await pick('#allowed-element');
-            await vi.waitFor(() => expect(Object.values(contextState.itemsById)).toMatchObject([
+            await vi.waitFor(() => expect(Object.values(readContextState!().itemsById)).toMatchObject([
                 { kind: 'browserSelectedElement', selectorPath: '#allowed-element',
                     componentName: 'PayButton', sourceLocation: { file: 'src/Pay.tsx', line: 8 } },
             ]));
+            expect(readContextState!().attachmentOrder).toHaveLength(1);
             expect(captureScreenshot).not.toHaveBeenCalled();
+            expect(onAttachUnavailable).toHaveBeenCalledWith(expect.objectContaining({
+                ok: false, errorCode: 'runtime_action_disabled', error: expect.stringContaining('browser_context_annotation_stale'),
+            }));
         } finally {
             await screen.unmount();
             storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: previous } });

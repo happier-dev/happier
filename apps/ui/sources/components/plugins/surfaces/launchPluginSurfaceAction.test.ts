@@ -4,6 +4,7 @@ import type { PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/
 import type { PluginProjectedActionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import { actionOperationPresentationCoordinator } from '@/components/inbox/actionOperations/actionOperationPresentationRuntime';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 
 import { launchPluginSurfaceAction } from './launchPluginSurfaceAction';
 import type { PluginSurfaceContributedActionTransport } from './pluginSurfaceActionDispatch';
@@ -144,6 +145,33 @@ describe('launchPluginSurfaceAction', () => {
         });
         expect(execute).not.toHaveBeenCalled();
         expect(actionOperationPresentationCoordinator.register).not.toHaveBeenCalled();
+    });
+
+    it.each(['observed', 'missing', 'other-account'] as const)('leaves a failure to Activity only for an observed operation in the launching Account (%s)', async (observation) => {
+        const scope = { serverId: 'action-home', accountId: 'action-account' };
+        const requestId = `publish-failure-${observation}`;
+        const execute: PluginSurfaceContributedActionTransport = async (machineId, options) => {
+            if (observation !== 'missing') {
+                actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [{
+                    version: 1, revision: 1, operationId: `operation-${observation}`, requestId: options.requestId,
+                    actionId: options.qualifiedActionId, state: 'failed', cancellation: 'unsupported', title: 'Publish',
+                    scope: { accountId: observation === 'other-account' ? 'other-account' : scope.accountId, machineId },
+                    createdAt: 100, settledAt: 200, error: { errorCode: 'publish_refused', error: 'Publish refused' },
+                }] });
+            }
+            return { supported: true, result: { ok: false, code: 'publish_refused', requestId: options.requestId } };
+        };
+
+        const launched = await launchPluginSurfaceAction({
+            action: identity,
+            actionRequestId: requestId,
+            actionAccountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+            resolveContributedAction: resolveExact(action()),
+            contributedAction: { machineId: 'machine-1', execute },
+        });
+
+        expect(launched.outcome).toMatchObject({ ok: false, code: 'publish_refused', requestId });
+        expect(launched.operationOwnsPresentation).toBe(observation === 'observed' ? true : undefined);
     });
 
     it('retains request correlation without registering progress for an Action that declares no operation', async () => {
