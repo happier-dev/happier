@@ -101,9 +101,17 @@ function createAddressedAvailability(lifetime: ServerAccountScopeLifetime) {
     let tail = Promise.resolve();
     const presentations = new Set<Readonly<{ pluginIds?: readonly string[] }>>();
     let stopChanges: (() => void) | null = null;
-    function ensure(pluginIds?: readonly string[]) {
+    const isPresented = (pluginId: string) => [...presentations].some(reader =>
+        reader.pluginIds === undefined || reader.pluginIds.includes(pluginId));
+    function ensure(pluginIds?: readonly string[], imperative = false) {
         const attempt = tail.then(async () => {
             if (!lifetime.isCurrent()) return;
+            if (imperative && pluginIds) {
+                // A mounted reader receives AccountChange. An unobserved name
+                // must be read again before an imperative destination uses it.
+                const unobserved = pluginIds.filter(pluginId => !isPresented(pluginId));
+                if (unobserved.length > 0) hydrator.requestPlugins(unobserved);
+            }
             await refreshPluginAccountAvailabilityProjection(hydrator, pluginIds ? { pluginIds } : {}, {
                 canMerge: (scope) => hasCompletePluginAccountAvailabilityProjection(store.getSnapshot(), scope),
                 apply: (projection) => {
@@ -148,8 +156,8 @@ function createAddressedAvailability(lifetime: ServerAccountScopeLifetime) {
         }, { serverIds: [lifetime.scope.serverId] });
         return () => {
             presentations.delete(presentation);
-            if (!censusPresented() && pluginIds) {
-                const withdrawn = pluginIds.filter(id => ![...presentations].some(reader => reader.pluginIds?.includes(id)));
+            if (pluginIds) {
+                const withdrawn = pluginIds.filter(id => !isPresented(id));
                 store.retire(withdrawn);
                 hydrator.requestPlugins(withdrawn);
             }
@@ -192,7 +200,7 @@ export async function ensureAddressedPluginAccountAvailability(lifetime: ServerA
     const active = currentProjectionLifetime(lifetime.scope);
     if (active) return sync.ensureNamedPluginAccountAvailability(active, pluginId, options);
     const credential = readAddressedCredential(lifetime.scope);
-    if (credential) await getAddressedAvailability(credential).ensure([pluginId]);
+    if (credential) await getAddressedAvailability(credential).ensure([pluginId], true);
 }
 
 registerPluginAccountAvailabilityCursorReader((scope) => {
@@ -200,11 +208,11 @@ registerPluginAccountAvailabilityCursorReader((scope) => {
     return current && areServerAccountScopesEqual(current.scope, scope) ? current.snapshot.availabilityCursor : null;
 });
 
-function subscribeToReactProjection(listener: () => void): () => void {
+function subscribeToReactProjection(listener: () => void, store = readerStore): () => void {
     // Account capture can clear the store while a sibling renders. Withdraw
     // imperative authority synchronously, but notify React after that render;
     // the listener then reads the latest snapshot, including any successor.
-    return readerStore.subscribe(() => queueMicrotask(listener));
+    return store.subscribe(() => queueMicrotask(listener));
 }
 
 /** Imperative Account consumers use the same scoped projection as mounted surfaces. */
@@ -440,6 +448,11 @@ export function usePluginSettingsAvailability(
 ) {
     const activeScope = useActiveServerAccountScope();
     usePluginAccountAvailabilityDemand(activeScope, enabled);
+    const addressedScope = areServerAccountScopesEqual(activeScope, machineScope) ? null : machineScope;
+    const addressed = usePluginAccountAvailabilityPresentation(addressedScope, {
+        enabled: enabled && machinePluginIds.length > 0,
+        pluginIds: machinePluginIds,
+    });
     const read = useShallow<void, PluginSettingsAvailabilityRead>(React.useCallback((): PluginSettingsAvailabilityRead => {
         const installed = activeScope ? readPluginAccountAvailability(activeScope).readInstalledPlugins() : null;
         const machine = machineScope ? readPluginAccountAvailability(machineScope) : null;
@@ -447,8 +460,13 @@ export function usePluginSettingsAvailability(
             ...machinePluginIds.map(id => machine?.readCurrentAccountEnablement(id) ?? null)];
     }, [activeScope, machineScope, machinePluginIds]));
     useAvailabilityScopeRetirement(activeScope?.accountId ?? null, activeScope?.serverId ?? null);
-    return React.useSyncExternalStore(enabled && (activeScope || machineScope) ? subscribeToReactProjection
-        : noAvailabilitySubscription, read, read);
+    const subscribe = React.useCallback((listener: () => void) => {
+        if (!enabled) return noAvailabilitySubscription();
+        const stopFocused = activeScope ? subscribeToReactProjection(listener) : undefined;
+        const stopAddressed = addressed ? subscribeToReactProjection(listener, addressed.store) : undefined;
+        return () => { stopFocused?.(); stopAddressed?.(); };
+    }, [activeScope, addressed, enabled]);
+    return React.useSyncExternalStore(subscribe, read, read);
 }
 
 /** Exact Home consumers share Availability's descriptive projection and scope admission. */
@@ -459,7 +477,7 @@ type PluginAccountAvailabilityPresentationOptions = Readonly<{
     addressedCensus?: boolean;
 }>;
 
-function usePluginAccountAvailabilityPresentation(scope: ServerAccountScope | null, options?: PluginAccountAvailabilityPresentationOptions): void {
+function usePluginAccountAvailabilityPresentation(scope: ServerAccountScope | null, options?: PluginAccountAvailabilityPresentationOptions) {
     const enabled = options?.enabled !== false;
     const pluginIds = options?.pluginIds;
     const needsAddressedRead = options?.addressedCensus === true || pluginIds !== undefined;
@@ -478,7 +496,9 @@ function usePluginAccountAvailabilityPresentation(scope: ServerAccountScope | nu
             return () => { for (const release of releases) release?.(); };
         }
     }, [active, addressed, matchesActive, options?.addressedCensus, options?.observeOnly, pluginIds]);
-    useAvailabilityScopeRetirement(enabled ? scope?.accountId ?? null : null, enabled ? scope?.serverId ?? null : null);
+    useAvailabilityScopeRetirement(enabled && !addressed ? scope?.accountId ?? null : null,
+        enabled && !addressed ? scope?.serverId ?? null : null);
+    return addressed;
 }
 
 export function usePluginAccountUiProjectionInputs(scope: ServerAccountScope | null,
