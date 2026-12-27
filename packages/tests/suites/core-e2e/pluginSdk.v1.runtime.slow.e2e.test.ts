@@ -51,14 +51,12 @@ describe('core e2e: plugin SDK v1 runtime', () => {
 
         try {
             const pluginId = 'acme.sdk.lifecycle';
-            const actionId = 'acme.sdk.lifecycle.action';
-            const toolId = 'acme.sdk.lifecycle.tool';
+            const actionId = 'action';
+            const toolId = 'tool';
             await writePluginSdkV1Fixture({
                 pluginRoot,
                 manifest: createPluginSdkV1Manifest({
                     pluginId,
-                    uses: ['actions', 'hooks'],
-                    permissions: [],
                     contributes: {
                         actions: [
                             {
@@ -69,7 +67,6 @@ describe('core e2e: plugin SDK v1 runtime', () => {
                                 execution: { target: 'daemon' },
                                 placementBindings: ['commandPalette'],
                                 inputSchema: { type: 'object', additionalProperties: true },
-                                handler: { target: 'daemon', registrationId: actionId },
                                 dangerLevel: 'safe',
                             },
                             {
@@ -81,17 +78,12 @@ describe('core e2e: plugin SDK v1 runtime', () => {
                                 dangerLevel: 'safe',
                                 tool: { name: 'acme_sdk_lifecycle_tool' },
                                 inputSchema: { type: 'object', additionalProperties: true },
-                                handler: { target: 'daemon', registrationId: toolId },
                             },
                         ],
                         hooks: [
                             {
-                                id: 'session.input.transform',
-                                hookApiVersion: 1,
-                                category: 'augmentation',
-                                scope: 'session',
-                                executionKind: 'augment',
-                                handler: { target: 'plugin', exportName: 'transformInput' },
+                                id: 'transform-input',
+                                on: 'session.input.transform',
                             },
                         ],
                     },
@@ -105,13 +97,14 @@ describe('core e2e: plugin SDK v1 runtime', () => {
                     '',
                     'export async function activate(host) {',
                     '  await appendFile(activationLogPath, "activate\\n", "utf8");',
-                    `  host.registerAction({ id: ${JSON.stringify(actionId)}, handler: async (request) => ({ ok: true, data: { kind: "action", surface: request.context.surface, input: request.input } }) });`,
-                    `  host.registerAction({ id: ${JSON.stringify(toolId)}, handler: executeTool });`,
-                    '  host.onDispose(async () => appendFile(disposalLogPath, "dispose\\n", "utf8"));',
+                    `  host.actions.register(${JSON.stringify(actionId)}, async (input, context) => ({ kind: "action", surface: context.surface, input }));`,
+                    `  host.actions.register(${JSON.stringify(toolId)}, executeTool);`,
+                    '  host.hooks.register("transform-input", (payload) => transformInput({ payload }));',
+                    '  return { dispose: async () => appendFile(disposalLogPath, "dispose\\n", "utf8") };',
                     '}',
                     '',
-                    'export async function executeTool(request) {',
-                    '  return { ok: true, data: { kind: "tool", surface: request.context.surface, input: request.input } };',
+                    'export async function executeTool(input, context) {',
+                    '  return { kind: "tool", surface: context.surface, input };',
                     '}',
                     '',
                     'export async function transformInput(event) {',
@@ -143,17 +136,17 @@ describe('core e2e: plugin SDK v1 runtime', () => {
                     'const devLoopActionsUrl = process.env.DEV_LOOP_ACTIONS_URL;',
                     'if (!runtimeRegistryUrl || !actionExecutorUrl || !hookDispatcherUrl || !reloadControllerUrl || !devLoopActionsUrl) throw new Error("missing module env");',
                     'const { createPluginReloadController } = await import(reloadControllerUrl);',
-                    'const { executePluginActionIfAvailable } = await import(actionExecutorUrl);',
+                    'const { executeContributedAction } = await import(actionExecutorUrl);',
                     'const { dispatchPluginHookEvent } = await import(hookDispatcherUrl);',
                     'const { executePluginDevLoopAction } = await import(devLoopActionsUrl);',
                     'const controller = createPluginReloadController({ happyHomeDir, publishInstalledManifestProjections: async () => {}, dispatchReloadHookEvent: async () => {} });',
                     'const initialReload = await controller.reload({ pluginId });',
                     'const runtimeRegistry = initialReload.registry;',
                     'if (!runtimeRegistry) throw new Error("plugin runtime registry unavailable");',
-                    'const cliAction = await executePluginActionIfAvailable({ runtimeRegistry, actionId, input: { source: "cli" }, context: { surface: "cli" } });',
-                    'const agentAction = await executePluginActionIfAvailable({ runtimeRegistry, actionId, input: { source: "agent" }, context: { surface: "agent" } });',
+                    'const cliAction = await executeContributedAction({ runtimeRegistry, actionId, input: { source: "cli" }, context: { surface: "cli" } });',
+                    'const agentAction = await executeContributedAction({ runtimeRegistry, actionId, input: { source: "agent" }, context: { surface: "agent" } });',
                     'const toolProjected = runtimeRegistry.contributes.actions.some((action) => action.definition.id === toolId && action.definition.surfaces.agent === true && action.definition.tool?.name === "acme_sdk_lifecycle_tool");',
-                    'const toolAction = await executePluginActionIfAvailable({ runtimeRegistry, actionId: toolId, input: { source: "tool" }, context: { surface: "cli" } });',
+                    'const toolAction = await executeContributedAction({ runtimeRegistry, actionId: toolId, input: { source: "tool" }, context: { surface: "cli" } });',
                     'const hook = await dispatchPluginHookEvent({',
                     '  runtimeRegistry,',
                     '  event: { hookVersion: 1, eventId: "session.input.transform", category: "augmentation", scope: "session", happySessionId: "session-1", timestampMs: 1700000000000, payload: { sessionId: "session-1", localId: "local-1", text: "hello", meta: {}, timestampMs: 1700000000000 } },',
@@ -171,10 +164,10 @@ describe('core e2e: plugin SDK v1 runtime', () => {
                 env: {
                     HAPPIER_HOME_DIR: happyHomeDir,
                     PLUGIN_ID: pluginId,
-                    ACTION_ID: actionId,
-                    TOOL_ID: toolId,
+                    ACTION_ID: `${pluginId}/${actionId}`,
+                    TOOL_ID: `${pluginId}/${toolId}`,
                     RUNTIME_REGISTRY_URL: pathToFileURL(join(repoRootDir(), 'apps', 'cli', 'src', 'plugins', 'runtime', 'resolveExecutablePluginRuntimeRegistry.ts')).href,
-                    ACTION_EXECUTOR_URL: pathToFileURL(join(repoRootDir(), 'apps', 'cli', 'src', 'plugins', 'projection', 'actions', 'execute.ts')).href,
+                    ACTION_EXECUTOR_URL: pathToFileURL(join(repoRootDir(), 'apps', 'cli', 'src', 'plugins', 'runtime', 'invocation', 'actions', 'executeContributedAction.ts')).href,
                     HOOK_DISPATCHER_URL: pathToFileURL(join(repoRootDir(), 'apps', 'cli', 'src', 'plugins', 'runtime', 'hooks', 'execution', 'dispatchPluginHookEvent.ts')).href,
                     RELOAD_CONTROLLER_URL: pathToFileURL(join(repoRootDir(), 'apps', 'cli', 'src', 'plugins', 'runtime', 'reload', 'controller.ts')).href,
                     DEV_LOOP_ACTIONS_URL: pathToFileURL(join(repoRootDir(), 'apps', 'cli', 'src', 'plugins', 'devLoop', 'actions.ts')).href,
@@ -339,13 +332,11 @@ describe('core e2e: plugin SDK v1 runtime', () => {
 
         try {
             const pluginId = 'acme.sdk.reload';
-            const actionId = 'acme.sdk.reload.action';
+            const actionId = 'action';
             await writePluginSdkV1Fixture({
                 pluginRoot,
                 manifest: createPluginSdkV1Manifest({
                     pluginId,
-                    uses: ['actions'],
-                    permissions: [],
                     contributes: {
                         actions: [
                             {
@@ -355,7 +346,6 @@ describe('core e2e: plugin SDK v1 runtime', () => {
                                 surfaces: ['cli'],
                                 execution: { target: 'daemon' },
                                 placementBindings: ['commandPalette'],
-                                handler: { target: 'daemon', registrationId: actionId },
                                 dangerLevel: 'safe',
                             },
                         ],
@@ -382,28 +372,20 @@ describe('core e2e: plugin SDK v1 runtime', () => {
                     'const happyHomeDir = process.env.HAPPIER_HOME_DIR;',
                     'const pluginId = process.env.PLUGIN_ID;',
                     'const actionId = process.env.ACTION_ID;',
+                    'const localActionId = process.env.LOCAL_ACTION_ID;',
                     'const daemonEntryPath = process.env.DAEMON_ENTRY_PATH;',
                     'const activationLogPath = process.env.ACTIVATION_LOG_PATH;',
                     'const disposalLogPath = process.env.DISPOSAL_LOG_PATH;',
-                    'if (!happyHomeDir || !pluginId || !actionId || !daemonEntryPath || !activationLogPath || !disposalLogPath) throw new Error("missing probe env");',
+                    'if (!happyHomeDir || !pluginId || !actionId || !localActionId || !daemonEntryPath || !activationLogPath || !disposalLogPath) throw new Error("missing probe env");',
                     'const reloadControllerUrl = process.env.RELOAD_CONTROLLER_URL;',
                     'const actionExecutorUrl = process.env.ACTION_EXECUTOR_URL;',
                     'if (!reloadControllerUrl || !actionExecutorUrl) throw new Error("missing module env");',
                     'const { createPluginReloadController } = await import(reloadControllerUrl);',
-                    'const { executePluginActionIfAvailable } = await import(actionExecutorUrl);',
+                    'const { executeContributedAction } = await import(actionExecutorUrl);',
                     'const controller = createPluginReloadController({ happyHomeDir, publishInstalledManifestProjections: async () => {}, dispatchReloadHookEvent: async () => {} });',
-                    'async function runAction(registry) { return await executePluginActionIfAvailable({ runtimeRegistry: registry, actionId, input: {}, context: { surface: "cli" } }); }',
-                    'function moduleForGeneration(generation) { return [',
-                    '  "import { appendFile } from \\"node:fs/promises\\";",',
-                    '  `const activationLogPath = ${JSON.stringify(activationLogPath)};`,',
-                    '  `const disposalLogPath = ${JSON.stringify(disposalLogPath)};`,',
-                    '  "export async function activate(host) {",',
-                    '  `  await appendFile(activationLogPath, ${JSON.stringify(`activate:${generation}\\n`)}, \\"utf8\\");`,',
-                    '  `  host.registerAction({ id: ${JSON.stringify(actionId)}, handler: async () => ({ ok: true, data: { generation: ${JSON.stringify(generation)} } }) });`,',
-                    '  `  host.onDispose(async () => appendFile(disposalLogPath, ${JSON.stringify(`dispose:${generation}\\n`)}, \\"utf8\\"));`,',
-                    '  "}",',
-                    '  "",',
-                    '].join("\\n"); }',
+                    'async function runAction(registry) { return await executeContributedAction({ runtimeRegistry: registry, actionId, input: {}, context: { surface: "cli" } }); }',
+                    'const { createReloadablePluginSdkV1DaemonModule } = await import(process.env.FIXTURE_HELPER_URL);',
+                    'const moduleForGeneration = (generation) => createReloadablePluginSdkV1DaemonModule({ actionId: localActionId, generation, activationLogPath, disposalLogPath });',
                     'const firstReload = await controller.reload({ pluginId });',
                     'const firstAction = await runAction(firstReload.registry);',
                     'await writeFile(daemonEntryPath, moduleForGeneration("two"), "utf8");',
@@ -425,12 +407,14 @@ describe('core e2e: plugin SDK v1 runtime', () => {
                 env: {
                     HAPPIER_HOME_DIR: happyHomeDir,
                     PLUGIN_ID: pluginId,
-                    ACTION_ID: actionId,
+                    ACTION_ID: `${pluginId}/${actionId}`,
+                    LOCAL_ACTION_ID: actionId,
+                    FIXTURE_HELPER_URL: pathToFileURL(join(repoRootDir(), 'packages', 'tests', 'src', 'testkit', 'plugins', 'pluginSdkV1Fixture.ts')).href,
                     DAEMON_ENTRY_PATH: join(pluginRoot, 'daemon.mjs'),
                     ACTIVATION_LOG_PATH: activationLogPath,
                     DISPOSAL_LOG_PATH: disposalLogPath,
                     RELOAD_CONTROLLER_URL: pathToFileURL(join(repoRootDir(), 'apps', 'cli', 'src', 'plugins', 'runtime', 'reload', 'controller.ts')).href,
-                    ACTION_EXECUTOR_URL: pathToFileURL(join(repoRootDir(), 'apps', 'cli', 'src', 'plugins', 'projection', 'actions', 'execute.ts')).href,
+                    ACTION_EXECUTOR_URL: pathToFileURL(join(repoRootDir(), 'apps', 'cli', 'src', 'plugins', 'runtime', 'invocation', 'actions', 'executeContributedAction.ts')).href,
                 },
             });
 
@@ -464,32 +448,26 @@ describe('core e2e: plugin SDK v1 runtime', () => {
                 pluginRoot,
                 manifest: createPluginSdkV1Manifest({
                     pluginId,
-                    uses: ['hooks'],
                     contributes: {
                         hooks: [
                             {
-                                id: 'session.input.transform',
-                                hookApiVersion: 1,
-                                category: 'augmentation',
-                                scope: 'session',
-                                executionKind: 'augment',
-                                handler: { target: 'plugin', exportName: 'transformInput' },
+                                id: 'transform-input',
+                                on: 'session.input.transform',
                                 priority: 1,
                             },
                             {
-                                id: 'agent.context.before',
-                                hookApiVersion: 1,
-                                category: 'augmentation',
-                                scope: 'agent',
-                                executionKind: 'augment',
-                                handler: { target: 'plugin', exportName: 'augmentContext' },
+                                id: 'augment-context',
+                                on: 'agent.context.before',
                                 priority: 1,
                             },
                         ],
                     },
                 }),
                 daemonModuleContents: [
-                    'export async function activate() {}',
+                    'export function activate(api) {',
+                    '  api.hooks.register("transform-input", (payload) => transformInput({ payload }));',
+                    '  api.hooks.register("augment-context", (payload) => augmentContext({ payload }));',
+                    '}',
                     'export async function transformInput(event) {',
                     '  return { ...event.payload, text: `[sdk:${event.payload.text}]`, meta: { ...(event.payload.meta ?? {}), intercepted: true } };',
                     '}',
@@ -567,16 +545,14 @@ describe('core e2e: plugin SDK v1 runtime', () => {
 
         try {
             const successPluginId = 'acme.sdk.lazy.success';
-            const successToolId = 'acme.sdk.lazy.success.tool';
+            const successToolId = 'tool';
             const failurePluginId = 'acme.sdk.lazy.failure';
-            const failureActionId = 'acme.sdk.lazy.failure.action';
+            const failureActionId = 'action';
             await writePluginSdkV1Fixture({
                 pluginRoot: successRoot,
                 manifest: createPluginSdkV1Manifest({
                     pluginId: successPluginId,
-                    uses: ['actions'],
-                    permissions: [],
-                    activationEvents: [`onAction:${successToolId}`],
+                    activateOnStartup: false,
                     contributes: {
                         actions: [
                             {
@@ -587,7 +563,6 @@ describe('core e2e: plugin SDK v1 runtime', () => {
                                 execution: { target: 'daemon' },
                                 dangerLevel: 'safe',
                                 tool: { name: 'acme_sdk_lazy_success_tool' },
-                                handler: { target: 'daemon', registrationId: successToolId },
                             },
                         ],
                     },
@@ -597,7 +572,7 @@ describe('core e2e: plugin SDK v1 runtime', () => {
                     `const marker = ${JSON.stringify(activationLogPath)};`,
                     'export async function activate(host) {',
                     '  await appendFile(marker, "success-activate\\n", "utf8");',
-                    `  host.registerAction({ id: ${JSON.stringify(successToolId)}, handler: async () => ({ ok: true, data: { activated: true } }) });`,
+                    `  host.actions.register(${JSON.stringify(successToolId)}, async () => ({ activated: true }));`,
                     '}',
                     '',
                 ].join('\n'),
@@ -612,9 +587,7 @@ describe('core e2e: plugin SDK v1 runtime', () => {
                 pluginRoot: failureRoot,
                 manifest: createPluginSdkV1Manifest({
                     pluginId: failurePluginId,
-                    uses: ['actions'],
-                    permissions: [],
-                    activationEvents: [`onAction:${failureActionId}`],
+                    activateOnStartup: false,
                     contributes: {
                         actions: [
                             {
@@ -624,7 +597,6 @@ describe('core e2e: plugin SDK v1 runtime', () => {
                                 surfaces: ['cli'],
                                 execution: { target: 'daemon' },
                                 placementBindings: ['commandPalette'],
-                                handler: { target: 'daemon', registrationId: failureActionId },
                                 dangerLevel: 'safe',
                             },
                         ],
@@ -658,18 +630,18 @@ describe('core e2e: plugin SDK v1 runtime', () => {
                     'const actionExecutorUrl = process.env.ACTION_EXECUTOR_URL;',
                     'if (!happyHomeDir || !successPluginId || !successToolId || !failurePluginId || !failureActionId || !runtimeRegistryUrl || !actionExecutorUrl) throw new Error("missing probe env");',
                     'const { resolveExecutablePluginRuntimeRegistry } = await import(runtimeRegistryUrl);',
-                    'const { executePluginActionIfAvailable } = await import(actionExecutorUrl);',
+                    'const { executeContributedAction } = await import(actionExecutorUrl);',
                     'const runtimeRegistry = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir });',
                     'const successActivatedAtStartup = runtimeRegistry.activatedPluginIds.has(successPluginId);',
                     'const failureActivatedAtStartup = runtimeRegistry.activatedPluginIds.has(failurePluginId);',
                     'const projectedTool = runtimeRegistry.contributes.actions.some((action) => action.definition.id === successToolId && action.definition.tool?.name === "acme_sdk_lazy_success_tool");',
                     'const [successOne, successTwo] = await Promise.all([',
-                    '  executePluginActionIfAvailable({ runtimeRegistry, actionId: successToolId, input: {}, context: { surface: "cli" } }),',
-                    '  executePluginActionIfAvailable({ runtimeRegistry, actionId: successToolId, input: {}, context: { surface: "cli" } }),',
+                    '  executeContributedAction({ runtimeRegistry, actionId: successToolId, input: {}, context: { surface: "cli" } }),',
+                    '  executeContributedAction({ runtimeRegistry, actionId: successToolId, input: {}, context: { surface: "cli" } }),',
                     ']);',
                     'const [failureOne, failureTwo] = await Promise.all([',
-                    '  executePluginActionIfAvailable({ runtimeRegistry, actionId: failureActionId, input: {}, context: { surface: "cli" } }),',
-                    '  executePluginActionIfAvailable({ runtimeRegistry, actionId: failureActionId, input: {}, context: { surface: "cli" } }),',
+                    '  executeContributedAction({ runtimeRegistry, actionId: failureActionId, input: {}, context: { surface: "cli" } }),',
+                    '  executeContributedAction({ runtimeRegistry, actionId: failureActionId, input: {}, context: { surface: "cli" } }),',
                     ']);',
                     'await runtimeRegistry.dispose({ timeoutMs: 2000 });',
                     'process.stdout.write(JSON.stringify({ successActivatedAtStartup, failureActivatedAtStartup, projectedTool, successActivatedAfterDemand: runtimeRegistry.activatedPluginIds.has(successPluginId), failureActivatedAfterDemand: runtimeRegistry.activatedPluginIds.has(failurePluginId), successOne, successTwo, failureOne, failureTwo }));',
@@ -683,11 +655,11 @@ describe('core e2e: plugin SDK v1 runtime', () => {
                 env: {
                     HAPPIER_HOME_DIR: happyHomeDir,
                     SUCCESS_PLUGIN_ID: successPluginId,
-                    SUCCESS_TOOL_ID: successToolId,
+                    SUCCESS_TOOL_ID: `${successPluginId}/${successToolId}`,
                     FAILURE_PLUGIN_ID: failurePluginId,
-                    FAILURE_ACTION_ID: failureActionId,
+                    FAILURE_ACTION_ID: `${failurePluginId}/${failureActionId}`,
                     RUNTIME_REGISTRY_URL: pathToFileURL(join(repoRootDir(), 'apps', 'cli', 'src', 'plugins', 'runtime', 'resolveExecutablePluginRuntimeRegistry.ts')).href,
-                    ACTION_EXECUTOR_URL: pathToFileURL(join(repoRootDir(), 'apps', 'cli', 'src', 'plugins', 'projection', 'actions', 'execute.ts')).href,
+                    ACTION_EXECUTOR_URL: pathToFileURL(join(repoRootDir(), 'apps', 'cli', 'src', 'plugins', 'runtime', 'invocation', 'actions', 'executeContributedAction.ts')).href,
                 },
             });
 

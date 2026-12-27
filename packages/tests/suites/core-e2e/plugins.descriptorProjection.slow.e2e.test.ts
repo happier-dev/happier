@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { describe, expect, it } from 'vitest';
 
 import { repoRootDir } from '../../src/testkit/paths';
@@ -17,7 +18,7 @@ type ContributionProjectionProbeResult = Readonly<{
     settings?: Readonly<{
         id?: string;
         pluginId?: string;
-        storageScope?: string;
+        scope?: Readonly<{ kind?: string }>;
         fields?: readonly Readonly<{
             id?: string;
             control?: string;
@@ -41,7 +42,7 @@ describe('core e2e: plugin contribution projection', () => {
             const pluginId = 'acme.projection.integration';
             const settingsId = 'preferences';
             const settingsProjectionKey = `${pluginId}/${settingsId}`;
-            const resourceId = 'acme.projection.integration.prompt';
+            const resourceId = 'prompt';
             await writeRuntimeProjectionPluginFixture({
                 pluginRoot,
                 pluginId,
@@ -55,6 +56,8 @@ describe('core e2e: plugin contribution projection', () => {
             });
 
             const projectionHandlerUrl = pathToFileURL(join(repoRootDir(), 'apps', 'cli', 'src', 'rpc', 'handlers', 'daemonContributionRegistryProjection.ts')).href;
+            const reloadControllerUrl = pathToFileURL(join(repoRootDir(), 'apps', 'cli', 'src', 'plugins', 'runtime', 'reload', 'singleton.ts')).href;
+            const runtimeRegistryUrl = pathToFileURL(join(repoRootDir(), 'apps', 'cli', 'src', 'plugins', 'runtime', 'resolveExecutablePluginRuntimeRegistry.ts')).href;
             const cliTsconfigPath = join(repoRootDir(), 'apps', 'cli', 'tsconfig.json');
             const tsxCliPath = join(repoRootDir(), 'node_modules', 'tsx', 'dist', 'cli.cjs');
 
@@ -69,6 +72,12 @@ describe('core e2e: plugin contribution projection', () => {
                     'if (!resourceId) throw new Error("Missing PLUGIN_RESOURCE_ID");',
                     '',
                     'const { registerDaemonContributionRegistryProjectionHandler, invalidateDaemonContributionRegistryProjectionCache } = await import(projectionHandlerUrl);',
+                    'const { pluginReloadController } = await import(process.env.CLI_RELOAD_CONTROLLER_URL);',
+                    'const { resolveExecutablePluginRuntimeRegistry } = await import(process.env.CLI_RUNTIME_REGISTRY_URL);',
+                    'const startupLease = await pluginReloadController.acquireRuntimeRegistry({',
+                    '  resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({ happyHomeDir: process.env.HAPPIER_HOME_DIR }),',
+                    '});',
+                    'await startupLease.release();',
                     'invalidateDaemonContributionRegistryProjectionCache();',
                     'const handlers = new Map();',
                     'registerDaemonContributionRegistryProjectionHandler({',
@@ -76,7 +85,7 @@ describe('core e2e: plugin contribution projection', () => {
                     '    handlers.set(method, handler);',
                     '  },',
                     '});',
-                    'const handler = [...handlers.values()][0];',
+                    `const handler = handlers.get(${JSON.stringify(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)});`,
                     'if (typeof handler !== "function") throw new Error("Missing daemon contribution registry projection handler");',
                     'const response = await handler({ machineId: "machine-1" });',
                     'const projection = response?.projection;',
@@ -94,6 +103,7 @@ describe('core e2e: plugin contribution projection', () => {
                     'if (typeof projection.generation !== "number" || projection.generation < 0) {',
                     '  throw new Error("Expected numeric projection generation for reload freshness tracking");',
                     '}',
+                    'await pluginReloadController.shutdown();',
                     'process.stdout.write(JSON.stringify({ generation: projection.generation, settings, resource }));',
                     '',
                 ].join('\n'),
@@ -106,8 +116,10 @@ describe('core e2e: plugin contribution projection', () => {
                     ...process.env,
                     HAPPIER_HOME_DIR: happyHomeDir,
                     CLI_PROJECTION_HANDLER_URL: projectionHandlerUrl,
+                    CLI_RELOAD_CONTROLLER_URL: reloadControllerUrl,
+                    CLI_RUNTIME_REGISTRY_URL: runtimeRegistryUrl,
                     PLUGIN_SETTINGS_PROJECTION_KEY: settingsProjectionKey,
-                    PLUGIN_RESOURCE_ID: resourceId,
+                    PLUGIN_RESOURCE_ID: `${pluginId}/${resourceId}`,
                     TSX_TSCONFIG_PATH: cliTsconfigPath,
                 },
                 encoding: 'utf8',
@@ -120,7 +132,7 @@ describe('core e2e: plugin contribution projection', () => {
             expect(parsed.settings).toMatchObject({
                 id: settingsId,
                 pluginId,
-                storageScope: 'local',
+                scope: { kind: 'daemon' },
                 fields: [
                     {
                         id: 'enabled',

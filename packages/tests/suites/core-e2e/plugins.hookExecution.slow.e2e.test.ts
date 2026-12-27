@@ -29,7 +29,8 @@ describe('core e2e: plugin hook execution', () => {
                 daemonModuleContents: [
                     'import { writeFile } from "node:fs/promises";',
                     '',
-                    'export async function recordHookInvocation(payload = {}) {',
+                    'export function activate(api) { api.hooks.register("message-send", recordHookInvocation); }',
+                    'async function recordHookInvocation(payload = {}) {',
                     '  const markerPath = typeof payload.markerPath === "string" && payload.markerPath.length > 0 ? payload.markerPath : null;',
                     '  if (!markerPath) {',
                     '    throw new Error("Missing markerPath");',
@@ -47,15 +48,8 @@ describe('core e2e: plugin hook execution', () => {
                     contributes: {
                         hooks: [
                             {
-                                hookApiVersion: 1,
-                                id: 'session.message.send',
-                                category: 'lifecycle',
-                                scope: 'session',
-                                executionKind: 'observe',
-                                handler: {
-                                    target: 'plugin',
-                                    exportName: 'recordHookInvocation',
-                                },
+                                id: 'message-send',
+                                on: 'session.message.send',
                             },
                         ],
                     },

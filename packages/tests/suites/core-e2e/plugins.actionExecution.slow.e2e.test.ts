@@ -22,7 +22,7 @@ describe('core e2e: plugin action execution', () => {
 
         try {
             const pluginId = 'acme.action.integration';
-            const actionId = 'acme.action.integration.run';
+            const actionId = 'run';
             await writeActivatedActionExecutionPluginFixture({
                 pluginRoot,
                 pluginId,
@@ -35,7 +35,8 @@ describe('core e2e: plugin action execution', () => {
                 pluginId,
             });
 
-            const actionExecutorUrl = pathToFileURL(join(repoRootDir(), 'apps', 'cli', 'src', 'extensions', 'actions', 'execute.ts')).href;
+            const actionExecutorUrl = pathToFileURL(join(repoRootDir(), 'apps', 'cli', 'src', 'plugins', 'runtime', 'invocation', 'actions', 'executeContributedAction.ts')).href;
+            const runtimeRegistryUrl = pathToFileURL(join(repoRootDir(), 'apps', 'cli', 'src', 'plugins', 'runtime', 'resolveExecutablePluginRuntimeRegistry.ts')).href;
             const cliTsconfigPath = join(repoRootDir(), 'apps', 'cli', 'tsconfig.json');
             const tsxCliPath = join(repoRootDir(), 'node_modules', 'tsx', 'dist', 'cli.cjs');
 
@@ -49,15 +50,17 @@ describe('core e2e: plugin action execution', () => {
                     'if (!happyHomeDir) throw new Error("Missing HAPPIER_HOME_DIR");',
                     'if (!actionId) throw new Error("Missing PLUGIN_ACTION_ID");',
                     '',
-                    'const { executePluginActionIfAvailable } = await import(actionExecutorUrl);',
+                    'const { executeContributedAction } = await import(actionExecutorUrl);',
                     '',
-                    'const result = await executePluginActionIfAvailable({',
-                    '  happyHomeDir,',
+                    'const { resolveExecutablePluginRuntimeRegistry } = await import(process.env.CLI_RUNTIME_REGISTRY_URL);',
+                    'const runtimeRegistry = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir });',
+                    'const result = await executeContributedAction({',
+                    '  runtimeRegistry,',
                     '  actionId,',
                     '  input: { source: "core-e2e" },',
                     '  context: { surface: "cli" },',
                     '});',
-                    'if (result.matched !== true || result.result?.ok !== true || result.result.result?.data?.value !== "plugin-action-fired") {',
+                    'if (result.matched !== true || result.result?.ok !== true || result.result.result?.value !== "plugin-action-fired") {',
                     '  throw new Error(`Unexpected action execution result: ${JSON.stringify(result)}`);',
                     '}',
                     'process.stdout.write(JSON.stringify(result));',
@@ -72,7 +75,8 @@ describe('core e2e: plugin action execution', () => {
                     ...process.env,
                     CLI_ACTION_EXECUTOR_URL: actionExecutorUrl,
                     HAPPIER_HOME_DIR: happyHomeDir,
-                    PLUGIN_ACTION_ID: actionId,
+                    PLUGIN_ACTION_ID: `${pluginId}/${actionId}`,
+                    CLI_RUNTIME_REGISTRY_URL: runtimeRegistryUrl,
                     TSX_TSCONFIG_PATH: cliTsconfigPath,
                 },
                 encoding: 'utf8',
@@ -85,7 +89,7 @@ describe('core e2e: plugin action execution', () => {
                 result?: Readonly<{
                     ok?: boolean;
                     result?: Readonly<{
-                        data?: Readonly<{ value?: string }>;
+                        value?: string;
                     }>;
                 }>;
             }>;
@@ -94,9 +98,7 @@ describe('core e2e: plugin action execution', () => {
                 result: {
                     ok: true,
                     result: {
-                        data: {
-                            value: 'plugin-action-fired',
-                        },
+                        value: 'plugin-action-fired',
                     },
                 },
             });

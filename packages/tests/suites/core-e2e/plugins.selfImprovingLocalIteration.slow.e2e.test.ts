@@ -84,10 +84,12 @@ async function writeActionProbeScript(params: Readonly<{
             'if (!actionId) throw new Error("Missing PLUGIN_ACTION_ID");',
             'if (!iteration) throw new Error("Missing PLUGIN_ITERATION");',
             '',
-            'const { executePluginActionIfAvailable } = await import(actionExecutorUrl);',
+            'const { executeContributedAction } = await import(actionExecutorUrl);',
             '',
-            'const result = await executePluginActionIfAvailable({',
-            '  happyHomeDir,',
+            'const { resolveExecutablePluginRuntimeRegistry } = await import(process.env.CLI_RUNTIME_REGISTRY_URL);',
+            'const runtimeRegistry = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir });',
+            'const result = await executeContributedAction({',
+            '  runtimeRegistry,',
             '  actionId,',
             '  input: { iteration },',
             '  context: { surface: "cli" },',
@@ -110,9 +112,11 @@ function runActionProbe(params: Readonly<{
         'apps',
         'cli',
         'src',
-        'extensions',
+        'plugins',
+        'runtime',
+        'invocation',
         'actions',
-        'execute.ts',
+        'executeContributedAction.ts',
     )).href;
     const cliTsconfigPath = join(repoRootDir(), 'apps', 'cli', 'tsconfig.json');
     const tsxCliPath = join(repoRootDir(), 'node_modules', 'tsx', 'dist', 'cli.cjs');
@@ -121,6 +125,7 @@ function runActionProbe(params: Readonly<{
         env: {
             ...process.env,
             CLI_ACTION_EXECUTOR_URL: actionExecutorUrl,
+            CLI_RUNTIME_REGISTRY_URL: pathToFileURL(join(repoRootDir(), 'apps', 'cli', 'src', 'plugins', 'runtime', 'resolveExecutablePluginRuntimeRegistry.ts')).href,
             HAPPIER_HOME_DIR: params.happyHomeDir,
             PLUGIN_ACTION_ID: params.actionId,
             PLUGIN_ITERATION: params.iteration,
@@ -145,7 +150,7 @@ describe('core e2e: self-improving local plugin iteration', () => {
 
         try {
             const pluginId = 'acme.self-improving.plugin';
-            const actionId = 'acme.self-improving.plugin.action';
+            const actionId = 'action';
             await writeActionProbeScript({ probeScriptPath });
 
             await writeReloadableActivationPluginFixture({
@@ -173,7 +178,7 @@ describe('core e2e: self-improving local plugin iteration', () => {
             });
             expect(runActionProbe({
                 happyHomeDir,
-                actionId,
+                actionId: `${pluginId}/${actionId}`,
                 iteration: 'one',
                 probeScriptPath,
             })).toMatchObject({
@@ -181,9 +186,7 @@ describe('core e2e: self-improving local plugin iteration', () => {
                 result: {
                     ok: true,
                     result: {
-                        data: {
-                            generation: 'one',
-                        },
+                        generation: 'one',
                     },
                 },
             });
@@ -207,7 +210,7 @@ describe('core e2e: self-improving local plugin iteration', () => {
             });
             expect(runActionProbe({
                 happyHomeDir,
-                actionId,
+                actionId: `${pluginId}/${actionId}`,
                 iteration: 'two',
                 probeScriptPath,
             })).toMatchObject({
@@ -215,9 +218,7 @@ describe('core e2e: self-improving local plugin iteration', () => {
                 result: {
                     ok: true,
                     result: {
-                        data: {
-                            generation: 'two',
-                        },
+                        generation: 'two',
                     },
                 },
             });
@@ -241,7 +242,7 @@ describe('core e2e: self-improving local plugin iteration', () => {
             });
             expect(runActionProbe({
                 happyHomeDir,
-                actionId,
+                actionId: `${pluginId}/${actionId}`,
                 iteration: 'three',
                 probeScriptPath,
             })).toMatchObject({
@@ -249,9 +250,7 @@ describe('core e2e: self-improving local plugin iteration', () => {
                 result: {
                     ok: true,
                     result: {
-                        data: {
-                            generation: 'three',
-                        },
+                        generation: 'three',
                     },
                 },
             });

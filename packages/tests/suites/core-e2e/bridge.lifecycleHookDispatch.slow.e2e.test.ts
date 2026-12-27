@@ -66,7 +66,8 @@ describe('core e2e: bridge lifecycle hook dispatch', () => {
             daemonModuleContents: [
                 'import { writeFile } from "node:fs/promises";',
                 '',
-                'export async function recordBridgeLifecycleInvocation(event = {}) {',
+                'export function activate(api) { api.hooks.register("bridge-start", recordBridgeLifecycleInvocation); }',
+                'async function recordBridgeLifecycleInvocation(event = {}) {',
                 '  const markerPath = process.env.HAPPIER_E2E_HOOK_MARKER_PATH;',
                 '  if (typeof markerPath !== "string" || markerPath.length === 0) {',
                 '    throw new Error("Missing HAPPIER_E2E_HOOK_MARKER_PATH");',
@@ -84,15 +85,8 @@ describe('core e2e: bridge lifecycle hook dispatch', () => {
                 contributes: {
                     hooks: [
                         {
-                            hookApiVersion: 1,
-                            id: EXECUTION_RUN_BRIDGE_LIFECYCLE_HOOK_EVENT_IDS_V1[0],
-                            category: 'lifecycle',
-                            scope: 'session',
-                            executionKind: 'observe',
-                            handler: {
-                                target: 'plugin',
-                                exportName: 'recordBridgeLifecycleInvocation',
-                            },
+                            id: 'bridge-start',
+                            on: EXECUTION_RUN_BRIDGE_LIFECYCLE_HOOK_EVENT_IDS_V1[0],
                         },
                     ],
                 },

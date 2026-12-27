@@ -67,7 +67,7 @@ type LastKnownGoodReloadProbeEnvelope = Readonly<{
         result?: Readonly<{
             ok?: boolean;
             result?: Readonly<{
-                data?: Readonly<{ generation?: string }>;
+                generation?: string;
             }>;
         }>;
     }>;
@@ -76,7 +76,7 @@ type LastKnownGoodReloadProbeEnvelope = Readonly<{
         result?: Readonly<{
             ok?: boolean;
             result?: Readonly<{
-                data?: Readonly<{ generation?: string }>;
+                generation?: string;
             }>;
         }>;
     }>;
@@ -110,7 +110,7 @@ type SelfImprovingReloadProbeEnvelope = Readonly<{
         result?: Readonly<{
             ok?: boolean;
             result?: Readonly<{
-                data?: Readonly<{ generation?: string }>;
+                generation?: string;
             }>;
         }>;
     }>;
@@ -119,7 +119,7 @@ type SelfImprovingReloadProbeEnvelope = Readonly<{
         result?: Readonly<{
             ok?: boolean;
             result?: Readonly<{
-                data?: Readonly<{ generation?: string }>;
+                generation?: string;
             }>;
         }>;
     }>;
@@ -128,7 +128,7 @@ type SelfImprovingReloadProbeEnvelope = Readonly<{
         result?: Readonly<{
             ok?: boolean;
             result?: Readonly<{
-                data?: Readonly<{ generation?: string }>;
+                generation?: string;
             }>;
         }>;
     }>;
@@ -192,13 +192,10 @@ function createReloadableDaemonModule(params: Readonly<{
         '',
         'export async function activate(api) {',
         `  await appendFile(${JSON.stringify(params.activationMarkerPath)}, ${JSON.stringify(`activate:${params.generation}\n`)}, "utf8");`,
-        '  api.registerAction({',
-        `    id: ${JSON.stringify(params.actionId)},`,
-        '    handler: async () => ({ ok: true, data: { generation: ' + JSON.stringify(params.generation) + ' } }),',
-        '  });',
-        '  api.onDispose(async () => {',
+        `  api.actions.register(${JSON.stringify(params.actionId)}, async () => ({ generation: ${JSON.stringify(params.generation)} }));`,
+        '  return { async dispose() {',
         `    await appendFile(${JSON.stringify(params.disposeMarkerPath)}, ${JSON.stringify(`dispose:${params.generation}\n`)}, "utf8");`,
-        '  });',
+        '  } };',
         '}',
         '',
     ].join('\n');
@@ -214,7 +211,7 @@ describe('core e2e: plugin extension reload', () => {
 
         try {
             const pluginId = 'acme.reload.integration';
-            const actionId = 'acme.reload.integration.action';
+            const actionId = 'action';
             await writeReloadableActivationPluginFixture({
                 pluginRoot,
                 pluginId,
@@ -279,7 +276,7 @@ describe('core e2e: plugin extension reload', () => {
             await writeReloadableActivationPluginFixture({
                 pluginRoot,
                 pluginId,
-                actionId: 'acme.reload.lkg.action',
+                actionId: 'action',
                 generation: 'good',
                 activationMarkerPath,
                 disposeMarkerPath,
@@ -339,7 +336,7 @@ describe('core e2e: plugin extension reload', () => {
 
         try {
             const pluginId = 'acme.reload.last-known-good';
-            const actionId = 'acme.reload.last-known-good.action';
+            const actionId = 'action';
             await writeReloadableActivationPluginFixture({
                 pluginRoot,
                 pluginId,
@@ -370,9 +367,10 @@ describe('core e2e: plugin extension reload', () => {
                 'cli',
                 'src',
                 'plugins',
-                'projection',
+                'runtime',
+                'invocation',
                 'actions',
-                'execute.ts',
+                'executeContributedAction.ts',
             )).href;
             const fixtureHelpersUrl = pathToFileURL(join(
                 repoRootDir(),
@@ -405,15 +403,15 @@ describe('core e2e: plugin extension reload', () => {
                     'if (!actionId) throw new Error("Missing PLUGIN_ACTION_ID");',
                     '',
                     'const { createPluginReloadController } = await import(reloadControllerUrl);',
-                    'const { executePluginActionIfAvailable } = await import(actionExecutorUrl);',
+                    'const { executeContributedAction } = await import(actionExecutorUrl);',
                     'const { writeBrokenActivationPluginFixture } = await import(fixtureHelpersUrl);',
                     'const pluginReloadController = createPluginReloadController({ happyHomeDir });',
                     '',
                     'const firstReload = await pluginReloadController.reload({ pluginId });',
                     'const beforeFailureLease = await pluginReloadController.acquireRuntimeRegistry();',
-                    'const beforeFailure = await executePluginActionIfAvailable({',
+                    'const beforeFailure = await executeContributedAction({',
                     '  runtimeRegistry: beforeFailureLease.registry,',
-                    '  actionId,',
+                    '  actionId: pluginId + "/" + actionId,',
                     '  input: { phase: "before-failure" },',
                     '  context: { surface: "cli" },',
                     '});',
@@ -425,9 +423,9 @@ describe('core e2e: plugin extension reload', () => {
                     '});',
                     'const failedReload = await pluginReloadController.reload({ pluginId });',
                     'const afterFailureLease = await pluginReloadController.acquireRuntimeRegistry();',
-                    'const afterFailure = await executePluginActionIfAvailable({',
+                    'const afterFailure = await executeContributedAction({',
                     '  runtimeRegistry: afterFailureLease.registry,',
-                    '  actionId,',
+                    '  actionId: pluginId + "/" + actionId,',
                     '  input: { phase: "after-failure" },',
                     '  context: { surface: "cli" },',
                     '});',
@@ -544,7 +542,7 @@ describe('core e2e: plugin extension reload', () => {
 
         try {
             const pluginId = 'acme.reload.self-improving';
-            const actionId = 'acme.reload.self-improving.action';
+            const actionId = 'action';
             await writeReloadableActivationPluginFixture({
                 pluginRoot,
                 pluginId,
@@ -575,9 +573,10 @@ describe('core e2e: plugin extension reload', () => {
                 'cli',
                 'src',
                 'plugins',
-                'projection',
+                'runtime',
+                'invocation',
                 'actions',
-                'execute.ts',
+                'executeContributedAction.ts',
             )).href;
             const fixtureHelpersUrl = pathToFileURL(join(
                 repoRootDir(),
@@ -610,15 +609,15 @@ describe('core e2e: plugin extension reload', () => {
                     'if (!actionId) throw new Error("Missing PLUGIN_ACTION_ID");',
                     '',
                     'const { createPluginReloadController } = await import(reloadControllerUrl);',
-                    'const { executePluginActionIfAvailable } = await import(actionExecutorUrl);',
+                    'const { executeContributedAction } = await import(actionExecutorUrl);',
                     'const { writeReloadableActivationPluginFixture } = await import(fixtureHelpersUrl);',
                     'const pluginReloadController = createPluginReloadController({ happyHomeDir });',
                     '',
                     'const firstReload = await pluginReloadController.reload({ pluginId });',
                     'const firstLease = await pluginReloadController.acquireRuntimeRegistry();',
-                    'const firstAction = await executePluginActionIfAvailable({',
+                    'const firstAction = await executeContributedAction({',
                     '  runtimeRegistry: firstLease.registry,',
-                    '  actionId,',
+                    '  actionId: pluginId + "/" + actionId,',
                     '  input: { phase: "one" },',
                     '  context: { surface: "cli" },',
                     '});',
@@ -633,9 +632,9 @@ describe('core e2e: plugin extension reload', () => {
                     '});',
                     'const secondReload = await pluginReloadController.reload({ pluginId });',
                     'const secondLease = await pluginReloadController.acquireRuntimeRegistry();',
-                    'const secondAction = await executePluginActionIfAvailable({',
+                    'const secondAction = await executeContributedAction({',
                     '  runtimeRegistry: secondLease.registry,',
-                    '  actionId,',
+                    '  actionId: pluginId + "/" + actionId,',
                     '  input: { phase: "two" },',
                     '  context: { surface: "cli" },',
                     '});',
@@ -650,9 +649,9 @@ describe('core e2e: plugin extension reload', () => {
                     '});',
                     'const thirdReload = await pluginReloadController.reload({ pluginId });',
                     'const thirdLease = await pluginReloadController.acquireRuntimeRegistry();',
-                    'const thirdAction = await executePluginActionIfAvailable({',
+                    'const thirdAction = await executeContributedAction({',
                     '  runtimeRegistry: thirdLease.registry,',
-                    '  actionId,',
+                    '  actionId: pluginId + "/" + actionId,',
                     '  input: { phase: "three" },',
                     '  context: { surface: "cli" },',
                     '});',
@@ -774,7 +773,7 @@ describe('core e2e: plugin extension reload', () => {
 
         try {
             const pluginId = 'acme.reload.tool';
-            const actionId = 'acme.reload.tool.action';
+            const actionId = 'action';
             await writeReloadableActivationPluginFixture({
                 pluginRoot,
                 pluginId,

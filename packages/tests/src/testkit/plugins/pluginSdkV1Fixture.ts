@@ -12,25 +12,11 @@ export type PluginSdkV1Manifest = Readonly<{
     displayName: string;
     description: string;
     engines: Readonly<{ happier: string }>;
-    uses: readonly string[];
     entrypoints: Readonly<{
-        main: string;
-        dev?: string;
+        daemon: string;
+        development?: string;
     }>;
-    declares: Readonly<{
-        capabilities: readonly unknown[];
-    }>;
-    permissions: Readonly<{
-        required: readonly Readonly<{
-            capability: string;
-            reason?: string;
-        }>[];
-        optional: readonly Readonly<{
-            capability: string;
-            reason?: string;
-        }>[];
-    }>;
-    activationEvents: readonly string[];
+    activation?: Readonly<{ events: readonly Readonly<{ kind: 'startup' }>[] }>;
     contributes: PluginSdkV1ContributionMap;
 }>;
 
@@ -39,12 +25,10 @@ export function createPluginSdkV1Manifest(params: Readonly<{
     version?: string;
     displayName?: string;
     description?: string;
-    uses?: readonly string[];
-    permissions?: readonly string[];
-    activationEvents?: readonly string[];
+    activateOnStartup?: boolean;
     entrypoints?: Readonly<{
-        main?: string;
-        dev?: string;
+        daemon?: string;
+        development?: string;
     }>;
     contributes?: PluginSdkV1ContributionMap;
 }>): PluginSdkV1Manifest {
@@ -57,22 +41,11 @@ export function createPluginSdkV1Manifest(params: Readonly<{
         engines: {
             happier: '^0.3.0',
         },
-        uses: Object.freeze([...(params.uses ?? [])]),
         entrypoints: {
-            main: params.entrypoints?.main ?? './daemon.mjs',
-            ...(params.entrypoints?.dev ? { dev: params.entrypoints.dev } : {}),
+            daemon: params.entrypoints?.daemon ?? './daemon.mjs',
+            ...(params.entrypoints?.development ? { development: params.entrypoints.development } : {}),
         },
-        declares: {
-            capabilities: [],
-        },
-        permissions: {
-            required: Object.freeze((params.permissions ?? []).map((capability) => ({
-                capability,
-                reason: `Fixture requires ${capability}.`,
-            }))),
-            optional: [],
-        },
-        activationEvents: Object.freeze([...(params.activationEvents ?? ['startup'])]),
+        ...(params.activateOnStartup === false ? {} : { activation: { events: [{ kind: 'startup' }] } }),
         contributes: params.contributes ?? {},
     };
 }
@@ -102,13 +75,13 @@ export async function writePluginSdkV1Fixture(params: Readonly<{
     );
     await writeEntrypoint({
         pluginRoot: params.pluginRoot,
-        entrypoint: params.manifest.entrypoints.main,
+        entrypoint: params.manifest.entrypoints.daemon,
         contents: params.daemonModuleContents,
     });
-    if (params.devModuleContents && params.manifest.entrypoints.dev) {
+    if (params.devModuleContents && params.manifest.entrypoints.development) {
         await writeEntrypoint({
             pluginRoot: params.pluginRoot,
-            entrypoint: params.manifest.entrypoints.dev,
+            entrypoint: params.manifest.entrypoints.development,
             contents: params.devModuleContents,
         });
     }
@@ -144,13 +117,10 @@ export function createReloadablePluginSdkV1DaemonModule(params: Readonly<{
         '',
         'export async function activate(host) {',
         `  await appendFile(activationLogPath, ${JSON.stringify(`activate:${params.generation}\n`)}, "utf8");`,
-        '  host.registerAction({',
-        `    id: ${JSON.stringify(params.actionId)},`,
-        `    handler: async () => ({ ok: true, data: { generation: ${JSON.stringify(params.generation)} } }),`,
-        '  });',
-        '  host.onDispose(async () => {',
+        `  host.actions.register(${JSON.stringify(params.actionId)}, async () => ({ generation: ${JSON.stringify(params.generation)} }));`,
+        '  return { async dispose() {',
         `    await appendFile(disposalLogPath, ${JSON.stringify(`dispose:${params.generation}\n`)}, "utf8");`,
-        '  });',
+        '  } };',
         '}',
         '',
     ].join('\n');

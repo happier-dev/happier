@@ -3,6 +3,12 @@ import { join } from 'node:path';
 
 import type { PluginContributesV2 } from '@happier-dev/protocol';
 
+import {
+    createPluginSdkV1Manifest,
+    type PluginSdkV1Manifest,
+    writePluginSdkV1Fixture,
+} from '../plugins/pluginSdkV1Fixture';
+
 type LocalExtensionContribution = Readonly<Record<string, unknown>>;
 type LocalExtensionContributionMap = Readonly<Record<string, readonly LocalExtensionContribution[] | undefined>>;
 const SUPPORTED_CONTRIBUTION_FAMILIES = new Set<string>([
@@ -29,36 +35,7 @@ const SUPPORTED_CONTRIBUTION_FAMILIES = new Set<string>([
     'voiceProviders',
 ] satisfies readonly (keyof PluginContributesV2)[]);
 
-export type LocalExtensionPackageManifest = Readonly<{
-    schemaVersion: 2;
-    id: string;
-    version: string;
-    displayName: string;
-    description: string;
-    engines: Readonly<{
-        happier: string;
-    }>;
-    uses: readonly ExtensionRuntimeCapability[];
-    entrypoints: Readonly<{
-        main: string;
-        dev?: string;
-    }>;
-    declares: Readonly<{
-        capabilities: readonly unknown[];
-    }>;
-    permissions: Readonly<{
-        required: readonly Readonly<{
-            capability: string;
-            reason?: string;
-        }>[];
-        optional: readonly Readonly<{
-            capability: string;
-            reason?: string;
-        }>[];
-    }>;
-    activationEvents: readonly string[];
-    contributes: LocalExtensionContributionMap;
-}> & Readonly<Record<string, unknown>>;
+export type LocalExtensionPackageManifest = PluginSdkV1Manifest;
 
 export type LocalExtensionPackageFixture = Readonly<{
     pluginId: string;
@@ -73,48 +50,18 @@ export function createLocalExtensionPackageManifest(params: Readonly<{
     description?: string;
     daemonEntry?: string;
     contributes?: LocalExtensionContributionMap;
-    extraManifestFields?: Readonly<Record<string, unknown>>;
 }>): LocalExtensionPackageManifest {
     const contributes = params.contributes ?? {};
-    const inferredCapabilities = inferRuntimeCapabilitiesFromContributes(contributes);
-
-    return {
-        schemaVersion: 2,
-        id: params.pluginId,
-        version: params.version ?? '1.0.0',
-        displayName: params.displayName ?? params.pluginId,
-        description: params.description ?? `Local extension fixture for ${params.pluginId}`,
-        engines: {
-            happier: '^0.3.0',
-        },
-        uses: inferredCapabilities,
-        entrypoints: {
-            main: params.daemonEntry ?? './daemon.mjs',
-        },
-        declares: {
-            capabilities: [],
-        },
-        permissions: {
-            required: [],
-            optional: [],
-        },
-        activationEvents: ['startup'],
+    assertSupportedContributionFamilies(contributes);
+    return createPluginSdkV1Manifest({
+        pluginId: params.pluginId,
+        version: params.version,
+        displayName: params.displayName,
+        description: params.description,
+        entrypoints: { daemon: params.daemonEntry },
         contributes,
-        ...(params.extraManifestFields ?? {}),
-    };
+    });
 }
-
-type ExtensionRuntimeCapability =
-    | 'agents'
-    | 'actions'
-    | 'hooks'
-    | 'resources'
-    | 'settings'
-    | 'managedDependencies'
-    | 'mcp'
-    | 'notifications'
-    | 'executionRunProfiles'
-    | 'reload';
 
 function assertSupportedContributionFamilies(contributes: LocalExtensionContributionMap): void {
     const unsupported = Object.keys(contributes)
@@ -125,158 +72,12 @@ function assertSupportedContributionFamilies(contributes: LocalExtensionContribu
     }
 }
 
-function inferRuntimeCapabilitiesFromContributes(
-    contributes: LocalExtensionContributionMap,
-): readonly ExtensionRuntimeCapability[] {
-    assertSupportedContributionFamilies(contributes);
-    const capabilities = new Set<ExtensionRuntimeCapability>();
-
-    if ((contributes.agents?.length ?? 0) > 0) capabilities.add('agents');
-    if ((contributes.actions?.length ?? 0) > 0) capabilities.add('actions');
-    if ((contributes.hooks?.length ?? 0) > 0) capabilities.add('hooks');
-    if ((contributes.resources?.length ?? 0) > 0) capabilities.add('resources');
-    if ((contributes.settings?.length ?? 0) > 0) capabilities.add('settings');
-    if ((contributes.managedDependencies?.length ?? 0) > 0) capabilities.add('managedDependencies');
-    if (contributes.mcp) capabilities.add('mcp');
-    if ((contributes.notifications?.length ?? 0) > 0) capabilities.add('notifications');
-    if ((contributes.notificationChannels?.length ?? 0) > 0) capabilities.add('notifications');
-    if ((contributes.executionRunProfiles?.length ?? 0) > 0) {
-        capabilities.add('executionRunProfiles');
-    }
-
-    return [...capabilities];
-}
-
-function normalizeResourceContributionV1ish(value: LocalExtensionContribution): LocalExtensionContribution {
-    const id = typeof value.id === 'string' ? value.id : null;
-    const path = typeof value.path === 'string' ? value.path : null;
-    const resourceKindCandidate = value.resourceKind ?? value.type;
-    const resourceKind = typeof resourceKindCandidate === 'string' ? resourceKindCandidate : null;
-    if (!id || !path || !resourceKind) {
-        throw new Error('Invalid legacy resource contribution; expected id, path, and type/resourceKind');
-    }
-
-    const normalized: Record<string, unknown> = {
-        kind: 'resource',
-        id,
-        resourceKind,
-        path,
-    };
-
-    if (typeof value.digest === 'string') normalized.digest = value.digest;
-    if (typeof value.contentType === 'string') normalized.contentType = value.contentType;
-
-    return normalized;
-}
-
-function normalizeLegacyActionContributionV1ish(value: LocalExtensionContribution): LocalExtensionContribution {
-    // If this already looks like a V2 action contribution, keep it.
-    if (value.kind === 'action') return value;
-
-    const actionId = typeof value.id === 'string' ? value.id : null;
-    if (!actionId) {
-        throw new Error('Invalid legacy action contribution; expected id');
-    }
-
-    const title = typeof value.title === 'string' ? value.title : 'Extension Action';
-    const description = typeof value.description === 'string' ? value.description : undefined;
-    const inputSchema = typeof value.inputSchema === 'object' && value.inputSchema !== null ? value.inputSchema : undefined;
-
-    const execution = typeof value.execution === 'object' && value.execution !== null ? (value.execution as Record<string, unknown>) : null;
-    const handlerRef = execution && typeof execution.handler === 'object' && execution.handler !== null
-        ? (execution.handler as Record<string, unknown>)
-        : null;
-    const exportName = handlerRef && typeof handlerRef.exportName === 'string' ? handlerRef.exportName : 'executeAction';
-
-    const placements = Array.isArray(value.placements) ? value.placements : [];
-    const placement = placements.includes('command_palette') ? 'commandPalette' : 'commandPalette';
-
-    const surfacesRaw = typeof value.surfaces === 'object' && value.surfaces !== null ? (value.surfaces as Record<string, unknown>) : {};
-    const surfaces: string[] = [];
-    if (surfacesRaw.cli === true) surfaces.push('cli');
-    if (surfacesRaw.agent === true) surfaces.push('agent');
-    if (surfacesRaw.mcp === true) surfaces.push('mcp');
-    for (const surfaceName of Object.keys(surfacesRaw)) {
-        if (surfaceName !== 'cli' && surfaceName !== 'agent' && surfaceName !== 'mcp') {
-            throw new Error(`Unsupported action surface '${surfaceName}'`);
-        }
-    }
-    if (surfaces.length === 0) surfaces.push('cli');
-
-    return {
-        kind: 'action',
-        id: actionId,
-        title,
-        description,
-        scopes: ['global'],
-        surfaces,
-        execution: { target: 'daemon' },
-        placement,
-        inputSchema,
-        handler: {
-            target: 'daemon',
-            exportName,
-        },
-        dangerLevel: 'safe',
-    };
-}
-
-function normalizeManifestForWrite(manifest: LocalExtensionPackageManifest): Record<string, unknown> {
-    const contributes = normalizeContributesForWrite(manifest.contributes);
-
-    const normalized: Record<string, unknown> = {
-        schemaVersion: 2,
-        id: manifest.id,
-        version: manifest.version,
-        displayName: manifest.displayName,
-        description: manifest.description,
-        engines: manifest.engines,
-        uses: manifest.uses.length > 0 ? manifest.uses : inferRuntimeCapabilitiesFromContributes(contributes),
-        entrypoints: manifest.entrypoints,
-        declares: manifest.declares,
-        permissions: manifest.permissions,
-        activationEvents: manifest.activationEvents,
-        contributes,
-    };
-
-    if (typeof manifest.source === 'object' && manifest.source !== null) normalized.source = manifest.source;
-    if (typeof manifest.marketplace === 'object' && manifest.marketplace !== null) normalized.marketplace = manifest.marketplace;
-
-    return normalized;
-}
-
-function normalizeContributesForWrite(contributes: LocalExtensionContributionMap): LocalExtensionContributionMap {
-    assertSupportedContributionFamilies(contributes);
-    const normalized: Record<string, readonly LocalExtensionContribution[]> = {};
-
-    for (const [family, entries] of Object.entries(contributes)) {
-        if (!Array.isArray(entries)) continue;
-        if (family === 'actions') {
-            normalized.actions = entries.map((entry) => normalizeLegacyActionContributionV1ish(entry));
-        } else if (family === 'resources') {
-            normalized.resources = entries.map((entry) => normalizeResourceContributionV1ish(entry));
-        } else {
-            normalized[family] = entries;
-        }
-    }
-
-    return normalized;
-}
-
 export async function writeLocalExtensionPackageFixture(params: Readonly<{
     pluginRoot: string;
     daemonModuleContents: string;
     manifest: LocalExtensionPackageManifest;
 }>): Promise<void> {
-    const manifestDir = join(params.pluginRoot, '.happier-plugin');
-    await mkdir(manifestDir, { recursive: true });
-
-    await writeFile(join(params.pluginRoot, 'daemon.mjs'), params.daemonModuleContents, 'utf8');
-    await writeFile(
-        join(manifestDir, 'plugin.json'),
-        JSON.stringify(normalizeManifestForWrite(params.manifest), null, 2),
-        'utf8',
-    );
+    await writePluginSdkV1Fixture(params);
 }
 
 export async function writeEnabledLocalExtensionPackageState(params: Readonly<{
@@ -310,10 +111,8 @@ export function createPluginActionContribution(params: Readonly<{
     actionId: string;
     title?: string;
     description?: string;
-    exportName?: string;
 }>): LocalExtensionContribution {
     return {
-        kind: 'action',
         id: params.actionId,
         title: params.title ?? 'Plugin Fixture Action',
         description: params.description,
@@ -325,53 +124,7 @@ export function createPluginActionContribution(params: Readonly<{
             type: 'object',
             additionalProperties: true,
         },
-        handler: {
-            target: 'daemon',
-            exportName: params.exportName ?? 'executeAction',
-        },
         dangerLevel: 'safe',
-    };
-}
-
-export async function writeActionExecutionPluginFixture(params: Readonly<{
-    pluginRoot: string;
-    pluginId: string;
-    actionId: string;
-    markerPath: string;
-    resultValue?: string;
-}>): Promise<LocalExtensionPackageFixture> {
-    const manifest = createLocalExtensionPackageManifest({
-        pluginId: params.pluginId,
-        displayName: 'Action Execution Fixture',
-        description: 'Contributes a daemon-executed action for core e2e validation',
-        contributes: {
-            actions: [
-                createPluginActionContribution({
-                    actionId: params.actionId,
-                    title: 'Fixture Action',
-                    exportName: 'executeAction',
-                }),
-            ],
-        },
-    });
-    const resultValue = params.resultValue ?? 'plugin-action-fired';
-    await writeLocalExtensionPackageFixture({
-        pluginRoot: params.pluginRoot,
-        manifest,
-        daemonModuleContents: [
-            'import { writeFile } from "node:fs/promises";',
-            '',
-            'export async function executeAction(input = {}) {',
-            `  await writeFile(${JSON.stringify(params.markerPath)}, ${JSON.stringify(`${resultValue}\n`)}, "utf8");`,
-            `  return { ok: true, data: { value: ${JSON.stringify(resultValue)}, input } };`,
-            '}',
-            '',
-        ].join('\n'),
-    });
-    return {
-        pluginId: params.pluginId,
-        pluginRoot: params.pluginRoot,
-        manifest,
     };
 }
 
@@ -382,27 +135,10 @@ export async function writeActivatedActionExecutionPluginFixture(params: Readonl
     markerPath: string;
     resultValue?: string;
 }>): Promise<LocalExtensionPackageFixture> {
-    const manifest: LocalExtensionPackageManifest = {
-        schemaVersion: 2,
-        id: params.pluginId,
-        version: '1.0.0',
+    const manifest = createLocalExtensionPackageManifest({
+        pluginId: params.pluginId,
         displayName: 'Activated Action Execution Fixture',
         description: 'Registers a daemon-executed action during activation for core e2e validation',
-        engines: {
-            happier: '^0.3.0',
-        },
-        uses: ['actions'],
-        entrypoints: {
-            main: './daemon.mjs',
-        },
-        declares: {
-            capabilities: [],
-        },
-        permissions: {
-            required: [],
-            optional: [],
-        },
-        activationEvents: ['startup'],
         contributes: {
             actions: [
                 createPluginActionContribution({
@@ -412,7 +148,7 @@ export async function writeActivatedActionExecutionPluginFixture(params: Readonl
                 }),
             ],
         },
-    };
+    });
     const resultValue = params.resultValue ?? 'plugin-action-fired';
     await writeLocalExtensionPackageFixture({
         pluginRoot: params.pluginRoot,
@@ -421,12 +157,9 @@ export async function writeActivatedActionExecutionPluginFixture(params: Readonl
             'import { writeFile } from "node:fs/promises";',
             '',
             'export async function activate(api) {',
-            '  api.registerAction({',
-            `    id: ${JSON.stringify(params.actionId)},`,
-            '    handler: async (request = {}) => {',
-            `      await writeFile(${JSON.stringify(params.markerPath)}, ${JSON.stringify(`${resultValue}\n`)}, "utf8");`,
-            `      return { ok: true, data: { value: ${JSON.stringify(resultValue)}, input: request.input ?? null } };`,
-            '    },',
+            `  api.actions.register(${JSON.stringify(params.actionId)}, async (input) => {`,
+            `    await writeFile(${JSON.stringify(params.markerPath)}, ${JSON.stringify(`${resultValue}\n`)}, "utf8");`,
+            `    return { value: ${JSON.stringify(resultValue)}, input };`,
             '  });',
             '}',
             '',
@@ -446,30 +179,13 @@ export async function writeRuntimeProjectionPluginFixture(params: Readonly<{
     resourceId?: string;
     settingsId?: string;
 }>): Promise<LocalExtensionPackageFixture> {
-    const actionId = params.actionId ?? `${params.pluginId}-refresh`;
-    const resourceId = params.resourceId ?? `${params.pluginId}-prompt`;
+    const actionId = params.actionId ?? 'refresh';
+    const resourceId = params.resourceId ?? 'prompt';
     const settingsId = params.settingsId ?? 'preferences';
-    const manifest: LocalExtensionPackageManifest = {
-        schemaVersion: 2,
-        id: params.pluginId,
-        version: '1.0.0',
+    const manifest = createLocalExtensionPackageManifest({
+        pluginId: params.pluginId,
         displayName: 'Runtime Projection Fixture',
         description: 'Registers runtime actions, resources, and typed settings for projection validation',
-        engines: {
-            happier: '^0.3.0',
-        },
-        uses: ['actions', 'resources', 'settings'],
-        entrypoints: {
-            main: './daemon.mjs',
-        },
-        declares: {
-            capabilities: [],
-        },
-        permissions: {
-            required: [],
-            optional: [],
-        },
-        activationEvents: ['startup'],
         contributes: {
             actions: [
                 createPluginActionContribution({
@@ -481,10 +197,8 @@ export async function writeRuntimeProjectionPluginFixture(params: Readonly<{
             resources: [
                 {
                     id: resourceId,
-                    resourceKind: 'prompt',
-                    title: 'Fixture Prompt',
+                    kind: 'prompt',
                     path: './resources/prompt.md',
-                    digest: 'sha256:fixture-prompt',
                     contentType: 'text/markdown',
                 },
             ],
@@ -493,7 +207,7 @@ export async function writeRuntimeProjectionPluginFixture(params: Readonly<{
                     id: settingsId,
                     title: 'Plugin preferences',
                     target: { kind: 'plugin' },
-                    scope: 'local',
+                    scope: 'daemon',
                     fields: [
                         {
                             id: 'enabled',
@@ -506,7 +220,7 @@ export async function writeRuntimeProjectionPluginFixture(params: Readonly<{
                 },
             ],
         },
-    };
+    });
 
     await mkdir(join(params.pluginRoot, 'resources'), { recursive: true });
     await writeFile(join(params.pluginRoot, 'resources', 'prompt.md'), '# Fixture Prompt\n', 'utf8');
@@ -515,10 +229,7 @@ export async function writeRuntimeProjectionPluginFixture(params: Readonly<{
         manifest,
         daemonModuleContents: [
             'export async function activate(api) {',
-            '    api.registerAction({',
-            `        id: ${JSON.stringify(actionId)},`,
-            '        handler: async () => ({ ok: true, source: "fixture" }),',
-            '    });',
+            `  api.actions.register(${JSON.stringify(actionId)}, async () => ({ source: "fixture" }));`,
             '}',
             '',
         ].join('\n'),
@@ -538,27 +249,10 @@ export async function writeReloadableActivationPluginFixture(params: Readonly<{
     activationMarkerPath: string;
     disposeMarkerPath: string;
 }>): Promise<LocalExtensionPackageFixture> {
-    const manifest: LocalExtensionPackageManifest = {
-        schemaVersion: 2,
-        id: params.pluginId,
-        version: '1.0.0',
+    const manifest = createLocalExtensionPackageManifest({
+        pluginId: params.pluginId,
         displayName: 'Reloadable Activation Fixture',
         description: 'Exercises activation, disposal, and reload for core e2e validation',
-        engines: {
-            happier: '^0.3.0',
-        },
-        uses: ['actions'],
-        entrypoints: {
-            main: './daemon.mjs',
-        },
-        declares: {
-            capabilities: [],
-        },
-        permissions: {
-            required: [],
-            optional: [],
-        },
-        activationEvents: ['startup'],
         contributes: {
             actions: [
                 createPluginActionContribution({
@@ -567,7 +261,7 @@ export async function writeReloadableActivationPluginFixture(params: Readonly<{
                 }),
             ],
         },
-    };
+    });
     await writeLocalExtensionPackageFixture({
         pluginRoot: params.pluginRoot,
         manifest,
@@ -576,13 +270,10 @@ export async function writeReloadableActivationPluginFixture(params: Readonly<{
             '',
             'export async function activate(api) {',
             `  await appendFile(${JSON.stringify(params.activationMarkerPath)}, ${JSON.stringify(`activate:${params.generation}\n`)}, "utf8");`,
-            '  api.registerAction({',
-            `    id: ${JSON.stringify(params.actionId)},`,
-            '    handler: async () => ({ ok: true, data: { generation: ' + JSON.stringify(params.generation) + ' } }),',
-            '  });',
-            '  api.onDispose(async () => {',
+            `  api.actions.register(${JSON.stringify(params.actionId)}, async () => ({ generation: ${JSON.stringify(params.generation)} }));`,
+            '  return { async dispose() {',
             `    await appendFile(${JSON.stringify(params.disposeMarkerPath)}, ${JSON.stringify(`dispose:${params.generation}\n`)}, "utf8");`,
-            '  });',
+            '  } };',
             '}',
             '',
         ].join('\n'),
@@ -599,29 +290,12 @@ export async function writeBrokenActivationPluginFixture(params: Readonly<{
     pluginId: string;
     failureMessage?: string;
 }>): Promise<LocalExtensionPackageFixture> {
-    const manifest: LocalExtensionPackageManifest = {
-        schemaVersion: 2,
-        id: params.pluginId,
-        version: '1.0.0',
+    const manifest = createLocalExtensionPackageManifest({
+        pluginId: params.pluginId,
         displayName: 'Broken Activation Fixture',
         description: 'Exercises last-known-good reload failure behavior',
-        engines: {
-            happier: '^0.3.0',
-        },
-        uses: ['actions'],
-        entrypoints: {
-            main: './daemon.mjs',
-        },
-        declares: {
-            capabilities: [],
-        },
-        permissions: {
-            required: [],
-            optional: [],
-        },
-        activationEvents: ['startup'],
         contributes: {},
-    };
+    });
     await writeLocalExtensionPackageFixture({
         pluginRoot: params.pluginRoot,
         manifest,

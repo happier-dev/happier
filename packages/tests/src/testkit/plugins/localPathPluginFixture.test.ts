@@ -19,8 +19,8 @@ describe('localPathPluginFixture', () => {
             await writeLocalPathPluginFixture({
                 pluginRoot,
                 daemonModuleContents: [
-                    'export async function recordHookInvocation() {',
-                    '  return "plugin-hook-fired";',
+                    'export function activate(api) {',
+                    '  api.hooks.register("after-spawn", () => { return "plugin-hook-fired"; });',
                     '}',
                     '',
                 ].join('\n'),
@@ -30,15 +30,8 @@ describe('localPathPluginFixture', () => {
                     description: 'Deterministic local-path plugin fixture for tests',
                     contributes: {
                         hooks: [{
-                            hookApiVersion: 1,
-                            id: 'session.spawned',
-                            category: 'lifecycle',
-                            scope: 'session',
-                            executionKind: 'observe',
-                            handler: {
-                                target: 'plugin',
-                                exportName: 'recordHookInvocation',
-                            },
+                            id: 'after-spawn',
+                            on: 'session.spawned',
                         }],
                     },
                 }),
@@ -57,9 +50,9 @@ describe('localPathPluginFixture', () => {
                 await readFile(join(storeRoot, 'state', 'plugin-registry-current.v1.json'), 'utf8'),
             ) as {
                 installationState: { revisionId: string };
-                pluginGenerations: Record<string, { immutableGenerationId: string }>;
+                pluginOccurrenceIds: Record<string, { immutableGenerationId: string }>;
             };
-            expect(commit.pluginGenerations['acme.local-path.fixture']?.immutableGenerationId)
+            expect(commit.pluginOccurrenceIds['acme.local-path.fixture']?.immutableGenerationId)
                 .toEqual(expect.any(String));
             const installationState = JSON.parse(
                 await readFile(
