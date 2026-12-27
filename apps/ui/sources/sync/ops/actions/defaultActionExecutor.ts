@@ -5716,9 +5716,16 @@ function deferActionPort<T>(create: () => T): () => T {
               ...(request.definitionId === undefined ? {} : { definitionId: request.definitionId }) }, request.intent, options);
         return { ok: true, jobId: job.jobId };
       } catch (error) {
-        if (!(error instanceof AgentInstallJobRpcError) || !error.agentIsolationRefusal) throw error;
-        return { ok: false, errorCode: 'member_install_unavailable', error: error.message,
-          details: { agentIsolationRefusal: error.agentIsolationRefusal } };
+        if (!(error instanceof AgentInstallJobRpcError)) throw error;
+        const failure = DaemonAgentInstallStartResponseSchema.safeParse({
+          ok: false,
+          errorCode: error.code,
+          error: error.message,
+          ...(error.reason === undefined ? {} : { reason: error.reason }),
+          ...(error.agentIsolationRefusal === undefined ? {} : { details: { agentIsolationRefusal: error.agentIsolationRefusal } }),
+        });
+        if (!failure.success) throw error;
+        return failure.data;
       }
     },
     machineAgentInstallRead: async ({ machineId, jobId, cursor, waitForTerminal, context }) => {

@@ -925,9 +925,10 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             if (!installed.ok) throw new Error('Expected registry admission and install');
             const result = AgentsAcpBackendsInstallFromRegistryOutputV1Schema.parse(installed.result);
             expect(result.jobs).toEqual([{ machineId, jobId: expect.any(String) }]);
-            expect(result.definition).toMatchObject({ launch: { kind: 'npm', package: '@agentclientprotocol/claude-agent-acp', version: npmEntry.version },
+            const definition = (await readCatalog()).record.definitions.find(entry => entry.id === result.definitionId);
+            if (!definition) throw new Error('Expected the saved Agent definition');
+            expect(definition).toMatchObject({ launch: { kind: 'npm', package: '@agentclientprotocol/claude-agent-acp', version: npmEntry.version },
                 origin: { kind: 'registry', provenance: { sourceId: source.id, itemId: npmEntry.id, ref: { kind: 'version', version: npmEntry.version } } } });
-            expect((await readCatalog()).record.definitions).toContainEqual(result.definition);
             const waitForJob = async (jobId: string, version: string, intent: 'install' | 'update') => {
                 let completed: unknown;
                 await vi.waitFor(async () => {
@@ -939,36 +940,36 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
                 }, { timeout: serverIntegrationConfig.test?.testTimeout });
                 expect(completed).toMatchObject({ outcome: { kind: 'succeeded', version } });
                 expect(owner.list(accountId)).toMatchObject({ ok: true,
-                    jobs: [expect.objectContaining({ jobId, definitionId: result.definition.id, intent })] });
+                    jobs: [expect.objectContaining({ jobId, definitionId: result.definitionId, intent })] });
             };
             await waitForJob(result.jobs[0]!.jobId, npmEntry.version, 'install');
-            const ready = await resolveAcpLaunch({ accountId, definition: result.definition, env, platform: process.platform, arch: process.arch });
+            const ready = await resolveAcpLaunch({ accountId, definition, env, platform: process.platform, arch: process.arch });
             expect(ready.kind).toBe('ready');
             if (ready.kind !== 'ready') throw new Error('Expected ready executable');
             expect((await promisify(execFile)(ready.command, ready.args, { env: { ...env, ...ready.env } })).stdout).toBe('registry-agent\n');
             const beforeEdit = await readCatalog();
             const edited = await registryExecutor.execute('agents.acp.backends.upsert', {
-                backend: { ...result.definition, env: { SEAM_ENV: { t: 'literal', v: 'personal-edit' } }, defaultModel: 'personal-model' },
+                backend: { ...definition, env: { SEAM_ENV: { t: 'literal', v: 'personal-edit' } }, defaultModel: 'personal-model' },
                 expectedRevision: beforeEdit.row.revision,
             }, context);
             expect(edited, JSON.stringify(edited)).toMatchObject({ ok: true });
             // An upstream change cannot silently replace the version the user reviewed.
             npmEntry.version = '0.89.2';
             npmEntry.distribution.npx.package = '@agentclientprotocol/claude-agent-acp@0.89.2';
-            const checked = await registryExecutor.execute('registries.updates.check', { kind: 'agent', keys: [result.definition.id] }, context);
+            const checked = await registryExecutor.execute('registries.updates.check', { kind: 'agent', keys: [result.definitionId] }, context);
             expect(checked, JSON.stringify(checked)).toMatchObject({ ok: true });
             if (!checked.ok) throw new Error('Expected Agent checker registration');
             const observation = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].parse(checked.result);
-            expect(observation.results).toEqual([{ kind: 'agent', key: result.definition.id,
+            expect(observation.results).toEqual([{ kind: 'agent', key: result.definitionId,
                 upstream: { state: 'update_available', latest: { kind: 'version', version: npmEntry.version } } }]);
             const observedCatalog = await readCatalog();
             expect(observedCatalog.record.definitions[0]).toMatchObject({ launch: { version: '0.89.1' },
                 env: { SEAM_ENV: { t: 'literal', v: 'personal-edit' } }, origin: { upstream: observation.results[0]!.upstream } });
-            expect(await registryExecutor.execute('registries.updates.check', { kind: 'agent', keys: [result.definition.id] }, context))
+            expect(await registryExecutor.execute('registries.updates.check', { kind: 'agent', keys: [result.definitionId] }, context))
                 .toMatchObject({ ok: true });
             expect((await readCatalog()).row.revision).toBe(observedCatalog.row.revision);
             expect(await registryExecutor.execute('agents.acp.backends.installFromRegistry', input, context)).toMatchObject({ ok: false });
-            expect((await readCatalog()).record.definitions.find(entry => entry.id === result.definition.id))
+            expect((await readCatalog()).record.definitions.find(entry => entry.id === result.definitionId))
                 .toMatchObject({ launch: { version: '0.89.1' }, env: { SEAM_ENV: { t: 'literal', v: 'personal-edit' } } });
             const updated = await registryExecutor.execute('agents.acp.backends.installFromRegistry', {
                 ...input, fromRegistry: { ...input.fromRegistry, version: npmEntry.version },
@@ -976,11 +977,12 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             expect(updated, JSON.stringify(updated)).toMatchObject({ ok: true });
             if (!updated.ok) throw new Error('Expected registry pin update');
             const replacement = AgentsAcpBackendsInstallFromRegistryOutputV1Schema.parse(updated.result);
-            expect(replacement.definition).toMatchObject({ id: result.definition.id, launch: { version: npmEntry.version },
+            const updatedDefinition = (await readCatalog()).record.definitions.find(entry => entry.id === replacement.definitionId);
+            if (!updatedDefinition) throw new Error('Expected the updated Agent definition');
+            expect(updatedDefinition).toMatchObject({ id: result.definitionId, launch: { version: npmEntry.version },
                 env: { SEAM_ENV: { t: 'literal', v: 'personal-edit' } }, defaultModel: 'personal-model' });
             await waitForJob(replacement.jobs[0]!.jobId, npmEntry.version, 'update');
-            expect((await readCatalog()).record.definitions).toEqual([replacement.definition]);
-            const updatedReady = await resolveAcpLaunch({ accountId, definition: replacement.definition, env,
+            const updatedReady = await resolveAcpLaunch({ accountId, definition: updatedDefinition, env,
                 platform: process.platform, arch: process.arch });
             expect(updatedReady.kind).toBe('ready');
             if (updatedReady.kind !== 'ready') throw new Error('Expected updated executable');
@@ -1017,7 +1019,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
                 superseded = await original;
             }
             expect(superseded, JSON.stringify(superseded)).toMatchObject({ ok: false, errorCode: 'agent_install_partial', details: {
-                definition: { id: result.definition.id, launch: { version: '0.89.3' } }, jobs: [],
+                definitionId: result.definitionId, jobs: [],
                 failures: [{ machineId, errorCode: 'definition_version_changed' }],
             } });
             expect(owner.list(accountId)).toEqual(jobsBeforeRace);
@@ -1067,7 +1069,9 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
                     ok: true, done: true, outcome: { kind: 'succeeded', version: '0.10.1' },
                 });
             }, { timeout: serverIntegrationConfig.test?.testTimeout });
-            const uvLaunch = await resolveAcpLaunch({ accountId, definition: uvResult.definition, env,
+            const uvDefinition = (await readCatalog()).record.definitions.find(entry => entry.id === uvResult.definitionId);
+            if (!uvDefinition) throw new Error('Expected the saved uv Agent definition');
+            const uvLaunch = await resolveAcpLaunch({ accountId, definition: uvDefinition, env,
                 platform: process.platform, arch: process.arch });
             expect(uvLaunch.kind).toBe('ready');
             if (uvLaunch.kind !== 'ready') throw new Error('Expected uv executable');

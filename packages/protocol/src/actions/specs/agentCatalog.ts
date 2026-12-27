@@ -782,10 +782,6 @@ function createAcpBackendActionSpecs() {
       return parsed.success ? { fromRegistry: parsed.data.fromRegistry,
         ...(parsed.data.installOn === undefined ? {} : { installOn: parsed.data.installOn }) } : undefined;
     },
-    projectObservationOutput: output => {
-      const parsed = AgentsAcpBackendsInstallFromRegistryOutputV1Schema.safeParse(output);
-      return parsed.success ? { definitionId: parsed.data.definition.id, jobs: parsed.data.jobs } : undefined;
-    },
   } satisfies PreNormalizedActionSpec,
   {
     // The saved agent definition can carry literal environment values.

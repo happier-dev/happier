@@ -1,8 +1,11 @@
 import * as React from 'react';
-import { z } from 'zod/mini';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { AgentsAcpBackendsInstallFromRegistryOutputV1Schema } from '@happier-dev/protocol/acp/catalog/registry/registryInstallActionV1';
+import {
+  AgentsAcpBackendsInstallFromRegistryOutputV1Schema,
+  AgentsAcpBackendsInstallFromRegistryPartialV1Schema,
+  type RegistryAgentInstallFailureV1,
+} from '@happier-dev/protocol/acp/catalog/registry/registryInstallActionV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type {
   AcpRegistryAgentV1,
@@ -107,7 +110,7 @@ export type AgentAddState = Readonly<{
   definitionId: string;
   installOn: readonly string[];
   jobs?: readonly Readonly<{ machineId: string; jobId: string }>[];
-  failures?: readonly Readonly<{ machineId: string; errorCode: string }>[];
+  failures?: readonly RegistryAgentInstallFailureV1[];
 }>;
 
 /** Machines as the add details judge them: published OS/CPU facts, name, presence. */
@@ -174,19 +177,8 @@ export async function addRegistryAgent(
   );
   if (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode)) return null;
   if (!result.ok && result.errorCode === 'agent_install_partial') {
-    const details = z.object({
-      definition: z.unknown(),
-      jobs: z.unknown(),
-      failures: z.array(z.strictObject({
-        machineId: z.string().check(z.minLength(1)),
-        errorCode: z.string().check(z.minLength(1)),
-      })),
-    }).parse(result.details);
-    const output = AgentsAcpBackendsInstallFromRegistryOutputV1Schema.parse({
-      definition: details.definition,
-      jobs: details.jobs,
-    });
-    return { definitionId: output.definition.id, installOn, jobs: output.jobs, failures: details.failures };
+    const { definitionId, jobs, failures } = AgentsAcpBackendsInstallFromRegistryPartialV1Schema.parse(result.details);
+    return { definitionId, installOn, jobs, failures };
   }
   if (!result.ok)
     throw new Error(result.error || t('capabilities.add.addFailed'));
@@ -194,7 +186,7 @@ export async function addRegistryAgent(
     result.result,
   );
   return {
-    definitionId: output.definition.id,
+    definitionId: output.definitionId,
     installOn: output.jobs.map((job) => job.machineId),
     jobs: output.jobs,
     failures: [],

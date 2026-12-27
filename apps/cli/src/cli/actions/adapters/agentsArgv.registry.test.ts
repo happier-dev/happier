@@ -130,13 +130,13 @@ describe('registry Agent CLI through the real registry and Action owners', () =>
     const envelope = JSON.parse(String(output.logs.at(-1)));
     expect(envelope, JSON.stringify(envelope)).toMatchObject({ ok: true });
     const outcome = AgentsAcpBackendsInstallFromRegistryOutputV1Schema.parse(envelope.data);
-    expect(outcome.definition.origin?.provenance).toMatchObject({ itemId: 'junie', ref: { kind: 'version', version: '3579.7.0' } });
-    expect(owner.catalog().backends).toEqual([outcome.definition]);
+    expect(owner.catalog().backends).toMatchObject([{ id: outcome.definitionId,
+      origin: { provenance: { itemId: 'junie', ref: { kind: 'version', version: '3579.7.0' } } } }]);
     expect(outcome.jobs).toEqual(timing === 'now' ? [
       { machineId: 'linux', jobId: 'job-linux' }, { machineId: 'windows-arm', jobId: 'job-windows-arm' },
     ] : []);
     expect(owner.installs).toEqual(timing === 'now' ? ['linux', 'windows-arm'].map(machineId =>
-      expect.objectContaining({ machineId, agentId: 'happier.agent.custom-acp/custom-acp', definitionId: outcome.definition.id })) : []);
+      expect.objectContaining({ machineId, agentId: 'happier.agent.custom-acp/custom-acp', definitionId: outcome.definitionId })) : []);
   });
 
   it('reuses one admitted executor through an Agent install and its observations', async () => {
@@ -224,10 +224,10 @@ describe('registry Agent CLI through the real registry and Action owners', () =>
     const envelope = JSON.parse(String(output.logs.at(-1)));
     expect(envelope, JSON.stringify(envelope)).toMatchObject({ ok: true });
     const outcome = AgentsAcpBackendsInstallFromRegistryOutputV1Schema.parse(envelope.data);
-    expect(outcome.definition.id).toBe(previous.id);
-    expect(outcome.definition.origin?.provenance.ref).toEqual({ kind: 'version', version: '3579.7.1' });
+    expect(outcome.definitionId).toBe(previous.id);
     expect(outcome.jobs).toEqual([{ machineId: 'linux', jobId: 'job-linux' }]);
-    expect(owner.catalog().backends).toEqual([outcome.definition]);
+    expect(owner.catalog().backends).toMatchObject([{ id: previous.id,
+      origin: { provenance: { ref: { kind: 'version', version: '3579.7.1' } } } }]);
     expect(owner.installs).toEqual([expect.objectContaining({ machineId: 'linux', definitionId: previous.id, intent: 'update' })]);
   });
 

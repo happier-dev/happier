@@ -301,12 +301,16 @@ it('opens an added registry Agent once after discarding a command draft', async 
     await waitForHomeGovernance(() => expect(screen.findHostByTestId('agents.add:primary')?.props.disabled).toBe(false));
     await screen.pressByTestIdAsync('agents.add:primary');
     await waitForHomeGovernance(() => expect(screen.findByTestId('agents.add:open-added')).not.toBeNull());
+    expect(screen.findByTestId('agents.add.adding.added')).not.toBeNull();
     vi.mocked(Modal.alert).mockClear();
     await screen.pressByTestIdAsync('agents.add:open-added');
     expect(Modal.alert).toHaveBeenCalledOnce();
     expect(params.onOpenDefinition).not.toHaveBeenCalled();
     await act(async () => vi.mocked(Modal.alert).mock.calls[0]![2]!.find(button => button.style === 'destructive')!.onPress!());
-    expect(params.onOpenDefinition).toHaveBeenCalledExactlyOnceWith(expect.any(String));
+    const saved = AcpCatalogRowMutationV1Schema.shape.content.parse(boundary.acpContent());
+    if (saved.t !== 'plain') throw new Error('Expected the plain Account catalog');
+    expect(saved.v.definitions).toHaveLength(1);
+    expect(params.onOpenDefinition).toHaveBeenCalledExactlyOnceWith(saved.v.definitions[0]?.id);
     expect(boundary.acpWrites()).toBe(1);
 });
 

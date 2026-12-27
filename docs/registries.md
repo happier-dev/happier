@@ -816,8 +816,10 @@ compose the same checker with Skills, MCP and Agent trackers. Agent observations
 update only `origin.upstream` through the ACP catalog CAS: they preserve launch
 pins, environment edits and session defaults, and duplicate observations write
 nothing. A registry Agent update remains an explicitly approved
-`agents.acp.backends.installFromRegistry` Action. Plugins retain their existing
-update policy.
+`agents.acp.backends.installFromRegistry` Action. Installs and updates return the saved
+`definitionId` and the jobs that started. A partial failure also reports each refused
+Machine's error code and any typed recovery instruction. Read the Agent definition
+from the Account catalog. Plugins retain their existing update policy.
 Store Updates binds that Action and its installed inventory to the Store's selected
 Machine through the shared Store Machine owner. Browser extension observations
 keep their Machine, profile and extension identity. Current browser extensions
