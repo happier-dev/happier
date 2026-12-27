@@ -88,19 +88,19 @@ export async function readNativeTcpListeners(output: NativeOutput, options: Read
             // A process may rename its main thread, so its executable names the program.
             const name = options.census && programs[0] ? await executableName(programs[0].pid).catch(() => programs[0]!.name) : undefined;
             return { ...(address ?? parseNativeListenerAddress(local, family, !ssh)), family, ssh,
-                ...(strictIdentity && family === 6 && local.startsWith('*:') ? { dualStack: true } : {}),
+                ...((strictIdentity || options.scope === 'identity' && !options.census) && family === 6 && local.startsWith('*:')
+                    ? { dualStack: true } : {}),
                 ...(options.census ? { protocol, ...(name ? { name } : {}) } : {}) };
         }));
     }));
     const listeners = families.flat();
-    if (!strictIdentity) return listeners;
     // One socket can serve both families; ss lists it once, under IPv6, as `*`.
     listeners.push(...listeners.filter(listener => listener.dualStack).map(listener => ({ ...listener, hostAddress: '0.0.0.0', family: 4 as const })));
-    if (!listeners.some(listener => listener.ssh)) {
+    if (strictIdentity && !listeners.some(listener => listener.ssh)) {
         const connected = await connectedSshPorts();
         for (const listener of listeners) if (listener.protocol !== 'udp' && connected.has(listener.port)) listener.ssh = true;
     }
-    return listeners.filter(listener => listener.ssh || options.census).map(({ dualStack: _dualStack, ...listener }) => listener);
+    return listeners.filter(listener => !strictIdentity || listener.ssh || options.census).map(({ dualStack: _dualStack, ...listener }) => listener);
 }
 
 /** Resolve PID 1's listeners through their actual socket/service association.
