@@ -33,7 +33,10 @@ import type { ManagedInventoryQuery } from './inventory/useManagedInventory';
 
 const homes = createHomeGovernanceHarness();
 // The renderer has no native measurements; expose the same viewport as the Search composed harness.
-vi.mock('@/components/ui/popover/measure', () => ({ measureInWindow: async () => ({ x: 0, y: 0, width: 800, height: 600 }) }));
+vi.mock('@/components/ui/popover/measure', async importOriginal => ({
+    ...await importOriginal<typeof import('@/components/ui/popover/measure')>(),
+    measureInWindow: async () => ({ x: 0, y: 0, width: 800, height: 600 }),
+}));
 installHomeGovernanceBoundaries(homes);
 vi.doUnmock('@/sync/runtime/connectivity/serverReachabilityRuntimeFetch');
 const network = await installSessionOpsNetworkBoundary();
@@ -97,10 +100,10 @@ afterEach(async () => {
 });
 afterAll(async () => { await network.dispose(); });
 
-async function setup() {
+async function setup(accountEncryptionMode?: 'plain') {
     const url = 'https://store-software.test';
     await network.addHome(url, 'alice');
-    const homeId = await homes.addHome({ name: 'Software Home', serverUrl: url, serverIdentityId: 'srv_software', accountId: 'alice', currentAccount: true });
+    const homeId = await homes.addHome({ name: 'Software Home', serverUrl: url, serverIdentityId: 'srv_software', accountId: 'alice', currentAccount: true, accountEncryptionMode });
     const profile = getServerProfileById(homeId)!;
     const scope = { serverId: homeId, accountId: 'alice' };
     const machines = Array.from({ length: 128 }, (_, i) => createMachineFixture({ id: `machine-${i}`, activeAt: Date.now() }));
@@ -1213,6 +1216,79 @@ it('keeps the Software Machine chooser out of a mixed-kind Search that found no 
     expect(screen.findHostByTestId('store.search.software.source')).toBeNull();
 });
 
+
+it('saves exact Node.js configuration to a new preset and keeps a conflicting toolchain intact', async () => {
+    const { target, homeId } = await setup('plain');
+    const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+    const { ManagedMachinePresetCreateInputV1Schema, ManagedMachinePresetV1Schema } =
+        await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+    const { Modal } = await import('@/modal');
+    const { createMachinePresetCollectionClient } = await import('@/sync/ops/machines/machinePresetCollectionClient');
+    const scope = target.scope!;
+    const identity = target.machine.serverIdentityId;
+    const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } =
+        await import('@/sync/domains/plugins/availability/projection');
+    onTestFinished(clearPluginAccountAvailabilityProjection);
+    replacePluginAccountAvailabilityProjection({ scope: { ...scope, serverId: resolveServerProfileScopeIdForIdentifier(scope.serverId) },
+        snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+    const owner = { kind: 'account' as const, accountId: scope.accountId };
+    const toolchain = { adapterId: 'mise', config: '[tools]\nnode = "22"' };
+    const otherToolchain = { ...toolchain, config: '[tools]\nnode = "20"' };
+    const existing = createPlainManagedMachinePresetFixture({ id: 'existing', homeId: identity, name: 'Existing toolchain',
+        owner, revision: 1, setup: { toolchain: otherToolchain } });
+    let saved = existing;
+    network.setHttpResponder(async (input, init) => homes.request(input, init));
+    homes.answer(homeId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [existing] } });
+    homes.answer(homeId, '/v1/machines/presets/recipient-census', { body: { kind: 'ready', contentEncryptionMode: 'plain', recipients: [] } });
+    homes.answer(homeId, '/v1/machines/presets/get', { select: raw => ({ body: {
+        kind: 'found', preset: (raw as { id: string }).id === existing.id ? existing : saved,
+    } }) });
+    homes.answer(homeId, '/v1/machines/presets/create', { select: raw => {
+        const input = ManagedMachinePresetCreateInputV1Schema.parse(raw);
+        saved = ManagedMachinePresetV1Schema.parse({ ...input, revision: 1, setupRevision: 1 });
+        return { body: { kind: 'saved', preset: saved } };
+    } });
+    await homes.setActionPolicy(homeId, ['machines.presets.create'], 'ui', 'allowed');
+    const item = { value: { kind: 'toolchain' as const, adapterId: 'mise', tool: 'node' }, label: 'Node.js' };
+    const screen = await renderScreen(<SoftwareListing target={{ ...target, machine: null }} item={item}
+        machines={{ targets: [] }} pushed={false} onClose={() => {}} />);
+    const prefix = 'store.software.listing.addToPreset';
+    const menu = () => screen.tree.findAll(node => node.props.testID === prefix + '.menu' && typeof node.props.onSelect === 'function')[0];
+    const section = () => screen.tree.findAll(node => node.props.testID === 'managed-config.setup'
+        && typeof node.props.onChange === 'function')[0]?.props.setup;
+    const open = async (id: string) => {
+        await waitForHomeGovernance(() => expect(menu()).toBeDefined());
+        await act(async () => menu()?.props.onOpenChange(true));
+        await waitForHomeGovernance(() => expect(menu()?.props.items).toContainEqual(expect.objectContaining({ id })));
+        await act(async () => menu()?.props.onSelect(id));
+    };
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('store.software.listing:primary')?.props.accessibilityHint,
+        screen.getTextContent()).toBe('Turn on at least one Machine'));
+    await act(async () => changeTextTestInstance(screen.findHostByTestId('store.software.listing.config'), toolchain.config));
+    expect(screen.findByTestId(prefix)).not.toBeNull();
+    await open(existing.id);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.error')).not.toBeNull());
+    expect(section()?.toolchain).toEqual(otherToolchain);
+    expect(homes.requestsFor('/v1/machines/presets/update')).toHaveLength(0);
+    await screen.pressByTestIdAsync('managed-config.continuation-cancel');
+    await open('store.preset.new');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('managed-picker.setup-only')).not.toBeNull());
+    await screen.pressByTestIdAsync('managed-picker.setup-only');
+    await waitForHomeGovernance(() => expect(section()).toEqual({ toolchain }));
+    expect(homes.requestsFor('/v1/machines/presets/create')).toHaveLength(0);
+    const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValueOnce('Node build');
+    onTestFinished(() => prompt.mockRestore());
+    const rename = screen.tree.findAll(node => typeof node.props.testID === 'string'
+        && node.props.testID.endsWith(':rename') && typeof node.props.onPress === 'function')[0]!;
+    await act(async () => rename.props.onPress());
+    await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync('managed-config.create');
+    await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/machines/presets/create')).toHaveLength(1));
+    expect(saved.content).toMatchObject({ t: 'plain', v: { name: 'Node build', setup: { toolchain } } });
+    const reopened = await createMachinePresetCollectionClient(scope, identity)
+        .read('machines.presets.get', { homeId: identity, id: saved.id });
+    expect(reopened).toMatchObject({ kind: 'succeeded', value: { kind: 'found', preset: { setup: { toolchain } } } });
+});
 
 it('leads an unselected Node.js listing to the existing Machine chooser before Review', async () => {
     const { target } = await setup();

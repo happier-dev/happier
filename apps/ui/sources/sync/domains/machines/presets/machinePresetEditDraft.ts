@@ -1,5 +1,5 @@
 import type { ManagedMachinePresetCreateInputV1, ManagedMachinePresetUpdateInputV1, ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
-import { mergeMachineSetupsV1, type MachinePresetItemV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+import { mergeMachineSetupsV1, type MachinePresetItemV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { randomUUID } from '@/platform/randomUUID';
 
@@ -19,13 +19,15 @@ export type MachinePresetEditDraft = Readonly<Pick<ManagedMachinePresetContentV1
     creation?: MachinePresetCreationDraft;
 }>;
 
+export type MachinePresetEditContinuationItem = MachinePresetItemV1 | Readonly<{ toolchain: NonNullable<MachineSetupV1['toolchain']> }>;
+
 /**
  * An Add-to-Preset hand-off into the one existing editor: the exact App or Software item, the editor draft it
  * joins, the Preset revision that draft was based on, and where to go back. Entering or cancelling writes nothing;
  * only the editor's explicit Save does, and a successful Save returns.
  */
 export type MachinePresetEditContinuation = Readonly<{
-    item: MachinePresetItemV1;
+    item: MachinePresetEditContinuationItem;
     draft: MachinePresetEditDraft;
     preset?: Readonly<{ id: string; revision: number }>;
     onReturn: () => void;
@@ -33,9 +35,12 @@ export type MachinePresetEditContinuation = Readonly<{
 
 /** Resume local editing without mutating the caller's draft or restoring an omitted creation part. */
 export function machinePresetEditContinuationDraft(continuation: MachinePresetEditContinuation) {
-    const item = continuation.item.kind === 'app' && continuation.item.definition.definition.from !== 'catalogApp'
-        && !continuation.item.authoredKey ? { ...continuation.item, authoredKey: randomUUID() } : continuation.item;
-    const merged = mergeMachineSetupsV1([continuation.draft.setup ?? {}, { items: [item] }]);
+    const { item } = continuation;
+    const addition = 'toolchain' in item ? { toolchain: item.toolchain } : { items: [
+        item.kind === 'app' && item.definition.definition.from !== 'catalogApp' && !item.authoredKey
+            ? { ...item, authoredKey: randomUUID() } : item,
+    ] };
+    const merged = mergeMachineSetupsV1([continuation.draft.setup ?? {}, addition]);
     return merged.ok ? { ok: true as const, draft: { ...continuation.draft, setup: merged.setup } } : merged;
 }
 

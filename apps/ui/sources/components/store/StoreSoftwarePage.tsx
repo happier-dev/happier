@@ -383,12 +383,25 @@ function SoftwareListingBody(
     });
     return null;
   };
-  // A recipe joins a preset as itself with the values typed here; a runtime's Mise configuration is not a preset item.
   const presetItem = React.useMemo((): StorePresetDoorItem | null => {
-    const recipe = toolchain ? null : MachineRecipeReferenceV1Schema.safeParse(item.value);
+    if (toolchain) {
+      if (!config.trim()) return null;
+      const configured = state.configure(config);
+      return configured.ok && configured.setup.toolchain ? { toolchain: configured.setup.toolchain } : null;
+    }
+    const recipe = MachineRecipeReferenceV1Schema.safeParse(item.value);
     return recipe?.success && state.recipeKind
       ? { kind: state.recipeKind, selection: { ref: recipe.data, inputs: omitBlankSoftwareInputs(draft) ?? {} } } : null;
-  }, [item.value, toolchain, draft, state.recipeKind]);
+  }, [item.value, toolchain, config, draft, state.configure, state.options, state.recipeKind, state.status]);
+  const machinePicker = selectedTargets.length === 0 && props.machines.targets.length > 0 ? (
+    <SoftwareMachineSelect
+      testID="store.software.listing.chooseMachine"
+      machines={props.machines}
+      selectedId={null}
+      placeholder={t('capabilities.store.softwarePage.chooseMachine')}
+      onSelect={entry => setChosen(previous => new Map(previous).set(entry.machine.machineId, entry.target))}
+    />
+  ) : null;
   const [presetHandoff, setPresetHandoff] = React.useState<StorePresetChoice | null>(null);
   const returnFromPreset = React.useCallback(() => setPresetHandoff(null), []);
   const key = actionInputOptionValueKey(item.value);
@@ -409,15 +422,7 @@ function SoftwareListingBody(
           name={item.label}
           onChoose={setPresetHandoff}
         />
-      ) } : selectedTargets.length === 0 && props.machines.targets.length > 0 ? { secondary: (
-        <SoftwareMachineSelect
-          testID="store.software.listing.chooseMachine"
-          machines={props.machines}
-          selectedId={null}
-          placeholder={t('capabilities.store.softwarePage.chooseMachine')}
-          onSelect={entry => setChosen(previous => new Map(previous).set(entry.machine.machineId, entry.target))}
-        />
-      ) } : {}),
+      ) } : machinePicker ? { secondary: machinePicker } : {}),
       provenance: (
         <Text variant="meta" style={{ color: theme.colors.text.secondary }}>
           {/* A disabled Review always says what it waits for, where the note stands beside it. */}
@@ -526,6 +531,7 @@ function SoftwareListingBody(
         <ItemGroup
           title={t('capabilities.store.softwarePage.targetsTitle')}
           description={t('capabilities.store.softwarePage.targetsDescription')}
+          action={toolchain && presetItem ? machinePicker : undefined}
         >
           {props.machines.targets.length === 0 ? (
             <SurfaceStateCard

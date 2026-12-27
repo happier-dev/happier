@@ -3,9 +3,10 @@ import type { MachinePresetItemV1 } from '@happier-dev/protocol/machines/managed
 import type { DeploymentTemplateRefV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import type { RegistryAppMappingV1, RegistryItemV1 } from '@happier-dev/protocol/registries';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { MachinePresetEditContinuationItem } from '@/sync/domains/machines/presets/machinePresetEditDraft';
 
 /** One item carried from a Store listing into the preset editor’s Setup. */
-export type StorePresetDoorItem = MachinePresetItemV1;
+export type StorePresetDoorItem = MachinePresetEditContinuationItem;
 
 /** Only an admitted ready App supplies a template and its exact pin. */
 export function readStoreAppTemplate(item: RegistryItemV1) {
@@ -36,5 +37,10 @@ export function storeAppPresetItem(
 export function projectAddToPresetChoices<Row extends Readonly<{ serverId: string; preset: OpenedManagedMachinePresetV1 }>>(
     rows: readonly Row[], item: StorePresetDoorItem,
 ): readonly (Row & Readonly<{ contains: boolean }>)[] {
-    return rows.map(row => ({ ...row, contains: row.preset.setup?.items?.some(entry => sameStrictJsonValue(entry, item)) ?? false }));
+    return rows.map(row => ({
+        ...row,
+        contains: 'toolchain' in item
+            ? sameStrictJsonValue(row.preset.setup?.toolchain, item.toolchain)
+            : row.preset.setup?.items?.some(entry => sameStrictJsonValue(entry, item)) ?? false,
+    }));
 }
