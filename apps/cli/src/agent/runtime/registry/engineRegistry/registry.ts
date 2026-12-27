@@ -138,7 +138,7 @@ export async function resolveCliEngineRegistry(
                 } = await import('@/agent/executionRuns/profiles/intentRegistry');
                 return buildExecutionRunProfileCatalog(
                     readRuntimeExecutionRunProfileContributions(runtimeRegistryHandle.registry),
-                    options,
+                    { ...options, agentRoutingIds },
                 );
             } finally {
                 await runtimeRegistryHandle.release();

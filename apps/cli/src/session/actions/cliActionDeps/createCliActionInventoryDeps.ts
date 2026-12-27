@@ -703,9 +703,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
       const selectedMachineId = machineId ?? params.localMachineId;
       const { resolveCliEngineRegistry } = await import('@/agent/runtime/registry/engineRegistry');
       const registry = await resolveCliEngineRegistry();
-      const profileCatalog = await registry.resolveExecutionRunProfileCatalog({
-        resolveAgentIdentity: agentId => registry.contributions.agentDefinitionsById.get(agentId)?.identity ?? null,
-      });
+      const profileCatalog = await registry.resolveExecutionRunProfileCatalog();
       const inventory = await (await import('./buildReviewEngineInventoryItemsLazy')).buildReviewEngineInventoryItemsLazy({
         includeDisabled,
         engineIds,

@@ -1,5 +1,5 @@
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
-import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
+import { areSameAgentRoutingIdentity, indexAgentRoutingIdsByContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { configuration } from '@/configuration';
@@ -35,7 +35,7 @@ export function createRunnerExecutionRunProfileCatalog(input: Readonly<{
   dispatch: SnapshotServiceDispatch;
 }>) {
   return buildExecutionRunProfileCatalog(input.snapshot.profiles, {
-    resolveAgentIdentity: agentId => input.engineRegistry.contributions.agentDefinitionsById.get(agentId)?.identity ?? null,
+    agentRoutingIds: indexAgentRoutingIdsByContributionIdentity(input.engineRegistry.contributions.agentDefinitionsById.values()),
     resolvePolicyFacts: ({ agentId }) => resolveInvocationContributionPolicyFacts({ sessionId: input.sessionId,
       facts: { 'session.agentId': agentId, ...(input.machineId ? { 'machine.id': input.machineId } : {}) } }),
     resolveReviewScmScope: async params => {

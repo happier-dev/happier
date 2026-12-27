@@ -174,6 +174,24 @@ export type MachineAgentInventoryTargetV1 =
   | Readonly<{ kind: 'agent'; identity: PluginContributionIdentityV1; definitionId?: string }>
   | Readonly<{ kind: 'backend'; backendId: string; configuredBackendId?: string }>;
 
+type ExactMachineAgentInventorySelectionV1 = Readonly<{ agentId: string; definitionId?: string }>;
+
+/** Select one Agent executable or one of its Account-configured definitions. */
+export function buildExactMachineAgentInventorySelectionV1(
+  target: MachineAgentInventoryTargetV1,
+): ExactMachineAgentInventorySelectionV1 {
+  const definitionId = target.kind === 'agent' ? target.definitionId : target.configuredBackendId;
+  if (definitionId) return { agentId: buildConfiguredAcpAgentSelectionV1(definitionId).agentId, definitionId };
+  return { agentId: target.kind === 'agent' ? readMachineInventoryRoutingId(target.identity) : target.backendId };
+}
+
+function readMachineInventoryRoutingId(
+  identity: PluginContributionIdentityV1,
+  qualifiedId = buildQualifiedPluginContributionKey(identity),
+): string {
+  return resolveBundledAgentRoutingIdForContributionIdentityV1(identity) ?? qualifiedId;
+}
+
 /** Find the inventory row by qualified identity or its exact bundled routing alias. */
 export function findMachineAgentInventoryItemForTargetV1<T extends Readonly<{ agentId: string; definitionId?: string }>>(
   items: readonly T[],
@@ -184,9 +202,10 @@ export function findMachineAgentInventoryItemForTargetV1<T extends Readonly<{ ag
     return items.find(item => buildMachineAgentInventoryKey(item) === key);
   }
   const { identity, definitionId } = target;
-  const key = buildMachineAgentInventoryKey({ agentId: buildQualifiedPluginContributionKey(identity), definitionId });
-  const alias = resolveBundledAgentRoutingIdForContributionIdentityV1(identity);
-  const aliasKey = alias === null ? null : buildMachineAgentInventoryKey({ agentId: alias, definitionId });
+  const qualifiedId = buildQualifiedPluginContributionKey(identity);
+  const key = buildMachineAgentInventoryKey({ agentId: qualifiedId, definitionId });
+  const routingId = readMachineInventoryRoutingId(identity, qualifiedId);
+  const aliasKey = routingId === qualifiedId ? null : buildMachineAgentInventoryKey({ agentId: routingId, definitionId });
   return items.find(item => {
     const itemKey = buildMachineAgentInventoryKey(item);
     return itemKey === key || itemKey === aliasKey;

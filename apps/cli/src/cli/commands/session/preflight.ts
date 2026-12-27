@@ -1,9 +1,9 @@
 import {
   BackendTargetKeyV2InputSchema,
   parseBackendTargetKeyV2,
-  resolveBundledAgentRoutingIdV1,
 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import {
+  buildExactMachineAgentInventorySelectionV1,
   findMachineAgentInventoryItemForTargetV1,
   MachinesAgentsListOutputSchema,
   resolveMachineAgentExecutionStateV1,
@@ -12,7 +12,6 @@ import {
   type MachineAgentInventoryUnavailable,
 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { isMachineRequestReachabilityFailureV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import {
@@ -57,10 +56,7 @@ function readPreflightTarget(argv: readonly string[]) {
     const path = readWorkspacePathSpellingV1(requestedDirectory);
     if (path && machineId && backendTargetKey) {
       const target = parseBackendTargetKeyV2(BackendTargetKeyV2InputSchema.parse(backendTargetKey));
-      const agentId = target.kind === 'agent'
-        ? resolveBundledAgentRoutingIdV1(target.identity) ?? buildQualifiedPluginContributionKey(target.identity)
-        : target.backendId;
-      return { machineId, path, target, agentId };
+      return { machineId, path, target };
     }
   } catch {
     // Keep argv and paths out of the structured error.
@@ -114,15 +110,22 @@ async function readAgent(input: Readonly<{
 }>): Promise<Readonly<{ answered: boolean; agent: Check }>> {
   try {
     const { createCliMachineInventoryActionDeps } = await import('@/session/actions/cliActionDeps/machineInventory');
+    const { machineId, target } = input.target;
+    const selection = buildExactMachineAgentInventorySelectionV1(target);
+    const inventoryDeps = selection.definitionId
+      ? (await import('@/session/actions/cliActionDeps/createCliActionInventoryDeps')).createCliActionInventoryDeps({
+        credentials: input.credentials, token: input.credentials.token, sessionId: '', mode: 'plain', ctx: null,
+      })
+      : undefined;
     const { machinesAgentsList } = createCliMachineInventoryActionDeps({ credentials: input.credentials }, {
+      inventoryDeps,
       includeLatestVersion: false,
       callMachineAction: ({ machineId, method, request, signal }) => callExactMachineRpc({
         credentials: input.credentials, machineId, method, request, signal, requireCurrentMachine: true,
       }),
     });
-    const { machineId, agentId, target } = input.target;
     const inventory = MachinesAgentsListOutputSchema.safeParse(await machinesAgentsList(
-      { machineId, agentId }, { signal: input.signal },
+      { machineId, ...selection }, { signal: input.signal },
     ));
     if (!inventory.success) return { answered: false, agent: agentInventoryUnavailable };
     const fact = findMachineAgentInventoryItemForTargetV1(inventory.data.items, target);

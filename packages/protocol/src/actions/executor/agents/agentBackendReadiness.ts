@@ -1,7 +1,6 @@
-import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, PersistedBackendTargetRefV2Schema, resolveBundledAgentRoutingIdV1 } from '../../../backends/targets/backendTargetRefV2.js';
-import { buildConfiguredAcpAgentSelectionV1 } from '../../../agents/executionTargetV1.js';
-import { buildQualifiedPluginContributionKey } from '../../../plugins/contributionIdentity.js';
+import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, PersistedBackendTargetRefV2Schema } from '../../../backends/targets/backendTargetRefV2.js';
 import {
+  buildExactMachineAgentInventorySelectionV1,
   findMachineAgentInventoryItemForTargetV1,
   MachinesAgentsListOutputSchema,
   resolveMachineAgentExecutionStateV1,
@@ -38,14 +37,11 @@ async function readTargetInventory(
   // The existing inventory query can select one executable or configured definition.
   // Keep the ordinary batched inventory when several targets are demanded.
   const target = targets.length === 1 ? targets[0] : undefined;
-  const definitionId = target?.kind === 'agent' ? target.definitionId : target?.configuredBackendId;
-  const agentId = definitionId ? buildConfiguredAcpAgentSelectionV1(definitionId).agentId
-    : target?.kind === 'agent' ? resolveBundledAgentRoutingIdV1(target.identity) ?? buildQualifiedPluginContributionKey(target.identity)
-    : target?.backendId;
-  if (sessionSource && (!agentId || definitionId)) return null;
+  const selection = target ? buildExactMachineAgentInventorySelectionV1(target) : undefined;
+  if (sessionSource && (!selection?.agentId || selection.definitionId)) return null;
   try {
     const inventory = MachinesAgentsListOutputSchema.safeParse(await deps.machinesAgentsList({ machineId,
-      ...(agentId ? { agentId } : {}), ...(definitionId ? { definitionId } : {}),
+      ...selection,
       ...(sessionSource ? { sessionSource, refresh: true } : {}), ...(ctx.serverId ? { serverId: ctx.serverId } : {}) }, ctx));
     return inventory.success ? inventory.data : null;
   } catch {
