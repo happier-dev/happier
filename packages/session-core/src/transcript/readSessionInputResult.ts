@@ -5,6 +5,8 @@ import { assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputAutho
     type SessionInputResultGetResultV1, type SessionInputResultV1,
     type SessionInputRefusalDispositionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1,
+    type SessionMessageNotDeliveredV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import type { SessionMessageRefV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
 import type { SessionMessageReplyReadResultV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
@@ -35,6 +37,15 @@ export function projectBlockedInputResult(reason: PendingDeliveryBlockedReason, 
     return !issue && isPendingDeliveryProviderEffectPossibleV1({ status: 'blocked', reason })
         ? { kind: 'pending' }
         : { kind: 'failed', message: formatBlockedPromptDeliveryFailure(reason), ...(issue ? { runtimeIssueV1: issue } : {}) };
+}
+
+function projectWithdrawnInputResult({ reason, runtimeIssueV1 }: SessionMessageNotDeliveredV1): SessionInputResultV1 {
+    if (reason === SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1) {
+        return { kind: 'cancelled', message: 'Input moved to a new Session' };
+    }
+    if (!reason && !runtimeIssueV1) return { kind: 'cancelled', message: 'Input withdrawn before delivery' };
+    return { kind: 'failed', message: reason ? `Input was not delivered (${reason})` : 'Input was not delivered',
+        ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) };
 }
 
 /** Read one admitted original. A Session grant alone supplies no proof of plugin authorship. */
@@ -95,6 +106,7 @@ export async function readSessionInputResult(params: Readonly<{
             ...(message.turn ? { turnStatus: message.turn.status } : {}),
             ...(message.followDeliveryProjection ? { followDeliveryProjection: message.followDeliveryProjection } : {}),
             result: message.inputDeliveryIssue && !message.turn ? projectBlockedInputResult('team_access_removed', message.inputDeliveryIssue)
+                : message.notDelivered && !message.turn ? projectWithdrawnInputResult(message.notDelivered)
                 : resultFromAssistantTurnOutcome(outcome, target.address),
         };
     } catch (error) {

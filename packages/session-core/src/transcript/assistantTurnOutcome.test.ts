@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 
 import { readAssistantTurnOutcomeAfterCurrentUserTurn, type AssistantTurnTranscriptReader } from './assistantTurnOutcome.js';
 import { readSessionInputResult } from './readSessionInputResult.js';
+import { parseTranscriptLookupMessageFromUnknown } from './sessionInputOriginal.js';
 
 it('keeps main results pending through a metadata-only child completion and still resolves an explicit sidechain', async () => {
     const row = (seq: number, id: string, content: Record<string, unknown>, sidechainId?: string) => ({
@@ -91,5 +92,42 @@ it.each([
             messageRef: { kind: 'session', session: address, messageId: final.id } },
     } : {
         ok: false, code: 'result_read_failed',
+    });
+});
+
+it('settles the exact withdrawn original while its sibling and discussion reply keep their own outcomes', async () => {
+    const runtimeIssue = {
+        v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+        code: 'model_not_found', occurredAt: 3,
+    } as const;
+    const cases = [
+        { localId: 'withdrawn', notDelivered: {}, kind: 'cancelled' },
+        { localId: 'moved', notDelivered: { reason: 'moved_to_new_session' }, kind: 'cancelled' },
+        { localId: 'refused', notDelivered: { reason: 'provider_rejected_before_acceptance', runtimeIssueV1: runtimeIssue }, kind: 'failed' },
+        { localId: 'pending', kind: 'pending' },
+    ] as const;
+    const address = { serverId: 'home', sessionId: 'session' };
+    const read = (localId: string, projection?: 'reply') => readSessionInputResult({ localId, projection }, {
+        resolveSession: async () => ({ ok: true, address, transcript: {
+            openContent: content => content.t === 'plain' ? content.v : null,
+            readPage: async () => [],
+        } }),
+        readOriginal: async (_sessionId, requestedLocalId) => {
+            const original = cases.find(entry => entry.localId === requestedLocalId);
+            const message = parseTranscriptLookupMessageFromUnknown({
+                ...original, id: requestedLocalId, seq: 1, createdAt: 1, updatedAt: 2,
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: requestedLocalId } } },
+            });
+            return message ? { type: 'found', message } : { type: 'not_found' };
+        },
+        readReply: async () => ({ v: 1, status: 'unavailable' }),
+    });
+    for (const { localId, kind } of cases) {
+        expect.soft(await read(localId)).toMatchObject({ ok: true, localId, result: { kind,
+            ...(kind === 'failed' ? { runtimeIssueV1: runtimeIssue } : {}) } });
+    }
+    await expect(read('withdrawn', 'reply')).resolves.toEqual({
+        ok: true, sessionId: address.sessionId, localId: 'withdrawn', projection: 'reply',
+        reply: { v: 1, status: 'unavailable' },
     });
 });
