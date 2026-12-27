@@ -50,8 +50,11 @@ afterEach(async () => {
 });
 
 describe('ordinary managed machine picker demand', () => {
-    it('opens a pool-backed preset directly and carries its preset selection without resolving or reading a controller', async () => {
-        const serverId = await harness.addHome({ name: 'Compute', serverUrl: 'https://compute.example', serverIdentityId: 'srv_compute', accountId: 'owner', currentAccount: true });
+    it.each([false, true])('reviews and uses a pool-backed preset without reading a controller (other Home: %s)', async (otherHome) => {
+        const accountId = otherHome ? 'remote-owner' : 'owner';
+        const serverId = await harness.addHome({ name: 'Compute', serverUrl: 'https://compute.example', serverIdentityId: 'srv_compute', accountId, currentAccount: !otherHome });
+        const selectedServerId = otherHome ? await harness.addHome({ name: 'Local', serverUrl: 'https://local.example',
+            serverIdentityId: 'srv_local', accountId: 'owner', currentAccount: true }) : serverId;
         const descriptor = { id: 'vm', title: 'Virtual machine', icon: 'server' as const, resourceKind: 'VM' as const,
             schemaVersion: 1, launchSchema: { type: 'object' as const, properties: {}, additionalProperties: false },
             resourceSchema: { type: 'object' as const, properties: {}, additionalProperties: false }, platforms: ['linux' as const], prerequisites: [],
@@ -59,32 +62,51 @@ describe('ordinary managed machine picker demand', () => {
             retention: { supportedIntents: ['delete' as const] },
             actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', destroy: 'destroy' } };
         const exact = createDelegatedManagedPresetFixture({ preset: { id: 'pooled', homeId: 'srv_compute', revision: 2, name: 'Build guest',
-            owner: { kind: 'account', accountId: 'owner' }, controller: { machineId: 'host', installationId: 'installation' },
+            owner: { kind: 'account', accountId }, controller: { machineId: 'host', installationId: 'installation' },
             launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Build guest', choices: {} } },
-            descriptor, custodianAccountId: 'owner', installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3)).publicKey, 'base64url') });
-        const preset = ManagedMachinePresetV1Schema.parse({ ...exact, controller: undefined,
-            controllerPoolId: '6be84651-2df7-4125-aac4-0d093217b198' });
+            descriptor, custodianAccountId: accountId, installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3)).publicKey, 'base64url') });
+        const poolId = '6be84651-2df7-4125-aac4-0d093217b198';
+        const preset = ManagedMachinePresetV1Schema.parse({ ...exact, controller: undefined, controllerPoolId: poolId });
         harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [preset] } });
         harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
         const { storage } = await import('@/sync/domains/state/storage');
-        storage.getState().applyMachines([], true, { sourceServerId: serverId, sourceAccountId: 'owner' });
+        if (otherHome) {
+            const localPreset = ManagedMachinePresetV1Schema.parse({ ...preset, homeId: 'srv_local', owner: { kind: 'account', accountId: 'owner' } });
+            harness.answer(selectedServerId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [localPreset] } });
+            harness.answer(selectedServerId, '/v1/machines/presets/get', { body: { kind: 'found', preset: localPreset } });
+        }
+        storage.getState().applyMachines([], true, { sourceServerId: serverId, sourceAccountId: accountId });
         storage.getState().markMachineListSettled(serverId);
         const onSelectManagedMachine = vi.fn();
         const { NewSessionMachineSelectionContent } = await import('./NewSessionMachineSelectionContent');
         const { ModalProvider } = await import('@/modal');
+        const { presentManagedOneOffMachineFlow } = await import('@/components/settings/machines/managed/presentManagedOneOffMachineFlow');
+        const presentConfiguration = vi.fn(presentManagedOneOffMachineFlow);
         // The sheet loads when it opens; loading its source for the first time isn't what this case measures.
         await import('@/components/settings/machines/managed/ManagedOneOffMachineFlow');
         const screen = await renderScreen(<ModalProvider><NewSessionMachineSelectionContent groups={[]} selectedMachine={null}
-            selectedServerId={serverId} recentMachines={[]} favoriteMachines={[]} onSelectMachine={vi.fn()}
-            onSelectScopedMachine={vi.fn()} onSelectManagedMachine={onSelectManagedMachine} testIdPrefix="pool-picker" showSearch={false} /></ModalProvider>);
-        await waitForHomeGovernance(() => expect(screen.findByTestId('pool-picker-managed-machine:srv_compute:preset:pooled:2')).not.toBeNull());
-        await act(async () => screen.pressByTestId('pool-picker-managed-machine:srv_compute:preset:pooled:2'));
-        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.use')).not.toBeNull());
+            selectedServerId={selectedServerId} recentMachines={[]} favoriteMachines={[]} onSelectMachine={vi.fn()}
+            onSelectScopedMachine={vi.fn()} onSelectManagedMachine={onSelectManagedMachine} testIdPrefix="pool-picker" showSearch={false}
+            presentManagedMachineConfiguration={presentConfiguration} poolSelectionStatus={otherHome
+                ? { kind: 'start_preset', homeId: 'srv_compute', serverId, accountId, presetId: 'pooled', poolId }
+                : undefined} /></ModalProvider>);
+        const diagnostics = () => JSON.stringify({ text: screen.getTextContent(), requests: harness.requests.map(value => [value.serverId, value.path]) });
+        if (!otherHome) {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('pool-picker-managed-machine:srv_compute:preset:pooled:2'), diagnostics()).not.toBeNull());
+            await flushHookEffects();
+            await screen.pressByTestIdAsync('pool-picker-managed-machine:srv_compute:preset:pooled:2');
+        }
+        await waitForHomeGovernance(() => expect(presentConfiguration, diagnostics()).toHaveBeenCalledWith(expect.objectContaining({
+            serverId, accountId, preset: expect.objectContaining({ homeId: 'srv_compute', id: 'pooled', revision: 2 }),
+        })));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.use'), screen.getTextContent()).not.toBeNull());
         // The reviewed preset fixes its choices: the review never claims there are none beside an enabled Use.
         const { t } = await import('@/text');
         expect(screen.getTextContent()).not.toContain(t('managedMachines.options.empty', { provider: 'Virtual machine' }));
         await act(async () => screen.pressByTestId('managed-config.use'));
-        expect(onSelectManagedMachine.mock.calls[0]?.[0]).toMatchObject({ selection: { kind: 'preset', homeId: 'srv_compute', id: 'pooled', revision: 2 } });
+        expect(onSelectManagedMachine.mock.calls[0]?.[0]).toMatchObject({ selection: { kind: 'preset', homeId: 'srv_compute', id: 'pooled', revision: 2,
+            ...(otherHome ? { poolId } : {}) } });
+        if (otherHome) expect(onSelectManagedMachine.mock.calls[0]?.[2]).toBe(serverId);
         expect(onSelectManagedMachine.mock.calls[0]?.[0]).not.toHaveProperty('receipt');
         expect(onSelectManagedMachine.mock.calls[0]?.[0].presetOrigin.controller).toBeUndefined();
         expect(harness.requests.filter(request => request.path.includes('machines.provisioners') || request.path.includes('pools/resolve')
