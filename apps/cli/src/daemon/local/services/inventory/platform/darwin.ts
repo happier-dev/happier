@@ -1,3 +1,4 @@
+import { parseIpAddress } from '@happier-dev/cli-common/net/addressPolicy';
 import type { LocalServiceListenerFact } from '../scanner';
 import type { LocalServiceInventoryDiagnostic } from '../scanner';
 import type { LocalServiceProcessFact } from '../provenance';
@@ -50,12 +51,11 @@ function parseLsofNameField(value: string): Readonly<{ address: string; port: nu
     let addressRaw = text.slice(0, colonIndex).trim();
     if (addressRaw.startsWith('[')) addressRaw = addressRaw.slice(1);
     if (addressRaw.endsWith(']')) addressRaw = addressRaw.slice(0, -1);
-    const address = addressRaw === '*' ? '0.0.0.0' : addressRaw;
-    return { address, port };
+    return { address: addressRaw, port };
 }
 
 function parseDarwinSocketFields(output: string) {
-    const sockets: { pid?: number; name?: string; state?: string }[] = [];
+    const sockets: { pid?: number; name?: string; state?: string; type?: string }[] = [];
     let pid: number | undefined;
     let socket: typeof sockets[number] | undefined;
     for (const rawLine of output.split('\n')) {
@@ -66,6 +66,7 @@ function parseDarwinSocketFields(output: string) {
             socket = undefined;
         }
         if (line.startsWith('f')) { socket = { pid }; sockets.push(socket); }
+        if (line.startsWith('t') && socket) socket.type = line.slice(1);
         if (line.startsWith('n')) {
             if (!socket) { socket = { pid }; sockets.push(socket); }
             socket.name = line.slice(1);
@@ -75,11 +76,16 @@ function parseDarwinSocketFields(output: string) {
     return sockets;
 }
 
+function darwinListener(endpoint: Readonly<{ address: string; port: number }>, pid?: number): LocalServiceListenerFact {
+    return { ...endpoint, address: endpoint.address === '*' ? '0.0.0.0' : endpoint.address,
+        protocol: 'tcp', ...(pid ? { pid } : {}) };
+}
+
 export function parseDarwinLsofTcpListenOutput(output: string): LocalServiceListenerFact[] {
     return parseDarwinSocketFields(output).flatMap(socket => {
         const parsed = socket.name && !socket.name.includes('->') && (!socket.state || socket.state === 'LISTEN')
             ? parseLsofNameField(socket.name) : null;
-        return parsed ? [{ ...parsed, protocol: 'tcp' as const, ...(socket.pid ? { pid: socket.pid } : {}) }] : [];
+        return parsed ? [darwinListener(parsed, socket.pid)] : [];
     });
 }
 
@@ -99,8 +105,10 @@ const KNOWN_DARWIN_TCP_STATES = new Set([
 
 type DarwinPortConnectionStats = {
     totalEstablished: number;
+    ipv4CompatibleEstablished: number;
     establishedByAddress: Map<string, number>;
     hasUnknownState: boolean;
+    hasIpv4CompatibleUnknownState: boolean;
     unknownStateAddresses: Set<string>;
 };
 
@@ -111,7 +119,7 @@ function parseDarwinListenersWithConnections(
     // lsof -F's f record delimits one socket and TST carries its native TCP state.
     // Parse each socket and its endpoint once in O(S), indexing connection stats by port.
     const sockets = parseDarwinSocketFields(output);
-    const listeners: LocalServiceListenerFact[] = [];
+    const listeners: { listener: LocalServiceListenerFact; ipv4Wildcard: boolean }[] = [];
     const statsByPort = new Map<number, DarwinPortConnectionStats>();
 
     for (const socket of sockets) {
@@ -123,34 +131,41 @@ function parseDarwinListenersWithConnections(
         if (!stats) {
             stats = {
                 totalEstablished: 0,
+                ipv4CompatibleEstablished: 0,
                 establishedByAddress: new Map(),
                 hasUnknownState: false,
+                hasIpv4CompatibleUnknownState: false,
                 unknownStateAddresses: new Set(),
             };
             statsByPort.set(endpoint.port, stats);
         }
 
-        if (!socket.state || !KNOWN_DARWIN_TCP_STATES.has(socket.state)) {
-            stats.hasUnknownState = true;
-            stats.unknownStateAddresses.add(endpoint.address);
-        } else if (socket.state === 'ESTABLISHED') {
-            stats.totalEstablished += 1;
-            stats.establishedByAddress.set(
-                endpoint.address,
-                (stats.establishedByAddress.get(endpoint.address) ?? 0) + 1,
-            );
+        const unknownState = !socket.state || !KNOWN_DARWIN_TCP_STATES.has(socket.state);
+        if (unknownState || socket.state === 'ESTABLISHED') {
+            const ip = endpoint.address.includes(':') ? parseIpAddress(endpoint.address) : null;
+            const ipv4Compatible = ip?.version !== 6 || ip.embeddedIpv4 !== null || ip.address === '::';
+            if (unknownState) {
+                stats.hasUnknownState = true;
+                stats.hasIpv4CompatibleUnknownState ||= ipv4Compatible;
+                stats.unknownStateAddresses.add(endpoint.address);
+            } else {
+                stats.totalEstablished++;
+                if (ipv4Compatible) stats.ipv4CompatibleEstablished++;
+                stats.establishedByAddress.set(endpoint.address, (stats.establishedByAddress.get(endpoint.address) ?? 0) + 1);
+            }
         }
 
         if (!socket.name.includes('->') && (!socket.state || socket.state === 'LISTEN')) {
             listeners.push({
-                ...endpoint,
-                protocol: 'tcp' as const,
-                ...(socket.pid ? { pid: socket.pid } : {}),
+                listener: darwinListener(endpoint, socket.pid),
+                // lsof prints both wildcard families as *. An untyped * proves neither.
+                ipv4Wildcard: (endpoint.address === '*' && socket.type === 'IPv4')
+                    || (endpoint.address === '0.0.0.0' && socket.type !== 'IPv6'),
             });
         }
     }
 
-    return listeners.map((listener) => {
+    return listeners.map(({ listener, ipv4Wildcard }) => {
         if (degraded || listener.pid === undefined) {
             return { ...listener, establishedConnections: null };
         }
@@ -160,17 +175,15 @@ function parseDarwinListenersWithConnections(
         }
         // Accepted sockets can move to workers; PID equality would invent a false zero.
         const isWildcard = listener.address === '0.0.0.0' || listener.address === '::';
-        const hasUnknown = isWildcard
-            ? stats.hasUnknownState
-            : stats.unknownStateAddresses.has(listener.address);
+        const hasUnknown = ipv4Wildcard ? stats.hasIpv4CompatibleUnknownState
+            : isWildcard ? stats.hasUnknownState : stats.unknownStateAddresses.has(listener.address);
         if (hasUnknown) {
             return { ...listener, establishedConnections: null };
         }
         return {
             ...listener,
-            establishedConnections: isWildcard
-                ? stats.totalEstablished
-                : (stats.establishedByAddress.get(listener.address) ?? 0),
+            establishedConnections: ipv4Wildcard ? stats.ipv4CompatibleEstablished
+                : isWildcard ? stats.totalEstablished : (stats.establishedByAddress.get(listener.address) ?? 0),
         };
     });
 }
@@ -196,7 +209,7 @@ async function readDarwinTcpListenOutput(
     execFile: DarwinExecFileBoundary,
 ): Promise<Readonly<{ output: string; degraded: boolean }>> {
     try {
-        const result = await execFile('lsof', ['-nP', '-iTCP', '-F', 'pcfnT'], {
+        const result = await execFile('lsof', ['-nP', '-iTCP', '-F', 'pcftnT'], {
             maxBuffer: Number.POSITIVE_INFINITY,
         });
         return { output: stdoutTextFromExecFileResult(result), degraded: false };

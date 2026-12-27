@@ -127,16 +127,18 @@ function attachListenerPids(
     inodeToPid: ReadonlyMap<string, number>,
     complete: boolean = true,
 ): LocalServiceListenerFact[] {
-    const establishedByPort = new Map<number, { total: number; byAddress: Map<string, number> }>();
+    const establishedByPort = new Map<number, { total: number; ipv4Compatible: number; byAddress: Map<string, number> }>();
     if (complete) {
         for (const row of rows) {
             if (row.state !== '01') continue;
             let counts = establishedByPort.get(row.port);
             if (!counts) {
-                counts = { total: 0, byAddress: new Map() };
+                counts = { total: 0, ipv4Compatible: 0, byAddress: new Map() };
                 establishedByPort.set(row.port, counts);
             }
             counts.total++;
+            // Procfs decoding emits canonical literals, including mapped addresses from tcp6.
+            if (!row.address.includes(':') || row.address.startsWith('::ffff:')) counts.ipv4Compatible++;
             counts.byAddress.set(row.address, (counts.byAddress.get(row.address) ?? 0) + 1);
         }
     }
@@ -147,8 +149,8 @@ function attachListenerPids(
             address: row.address,
             port: row.port,
             protocol: 'tcp' as const,
-            establishedConnections: complete ? (row.address === '0.0.0.0' || row.address === '::'
-                ? counts?.total : counts?.byAddress.get(row.address)) ?? 0 : null,
+            establishedConnections: complete ? (row.address === '0.0.0.0' ? counts?.ipv4Compatible
+                : row.address === '::' ? counts?.total : counts?.byAddress.get(row.address)) ?? 0 : null,
             ...(pid ? { pid } : {}),
         };
     });

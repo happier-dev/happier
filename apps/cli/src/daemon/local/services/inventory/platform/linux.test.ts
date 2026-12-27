@@ -64,6 +64,20 @@ describe('parseLinuxProcNetTcpListeners', () => {
             { address: '::1', port: 8081, protocol: 'tcp', pid: 654, establishedConnections: 0 },
         ]);
     });
+    it('excludes only native IPv6 clients from IPv4 wildcard counts', () => {
+        const tcp4 = TCP4_FIXTURE.replace('0100007F:1435', '00000000:1435')
+            + '\n   1: 00000000:1436 00000000:0000 0A 0 0 0 501 0 12346'
+            + '\n   2: 0100007F:1436 0200007F:ABCD 01 0 0 0 501 0 88888';
+        const tcp6 = TCP6_FIXTURE.replace('00000000000000000000000001000000:1F91', '00000000000000000000000000000000:1436')
+            + '\n   1: 00000000000000000000000001000000:1435 00000000000000000000000001000000:ABCD 01 0 0 0 501 0 88889'
+            + '\n   2: 0000000000000000FFFF00000100007F:1436 0000000000000000FFFF00000200007F:ABCD 01 0 0 0 501 0 88890';
+        const result = parseLinuxProcNetTcpListeners({ tcp4, tcp6, inodeToPid: new Map() });
+        expect(result).toEqual([
+            expect.objectContaining({ address: '0.0.0.0', port: 5173, establishedConnections: 0 }),
+            expect.objectContaining({ address: '0.0.0.0', port: 5174, establishedConnections: 2 }),
+            expect.objectContaining({ address: '::', port: 5174, establishedConnections: 2 }),
+        ]);
+    });
 });
 
 type ProcfsFixture = Readonly<{
