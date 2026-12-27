@@ -11,6 +11,7 @@ import { sessionPendingRoutes } from './pendingRoutes';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { registerSessionReadBatchRoute } from './registerSessionReadBatchRoute';
+import { registerSessionTurnMutationRoute } from './registerSessionTurnMutationRoute';
 import { portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import { SESSION_BATCH_MESSAGE_ROLES, SESSION_MESSAGE_PAGE_DEFAULT_LIMIT } from './sessionMessagePageProjection';
 
@@ -195,6 +196,46 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
                 await db.sessionMessage.deleteMany({ where: { session: { accountId } } });
                 await db.session.deleteMany({ where: { accountId } });
                 await db.account.deleteMany({ where: { id: accountId } });
+            }
+        });
+
+        it('returns the steered active Turn input in both Session read routes', async () => {
+            const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+            try {
+                const session = await db.session.create({
+                    data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' },
+                });
+                await withAuthenticatedTestApp(app => {
+                    registerSessionReadBatchRoute(app);
+                    registerSessionTurnMutationRoute(app);
+                }, async app => {
+                    const headers = { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' };
+                    const url = `/v1/sessions/${session.id}/turns`;
+                    const startingInputId = randomUUID();
+                    const steeredInputId = randomUUID();
+                    const base = { v: 1, sessionId: session.id, turnId: 'steered-turn' };
+                    for (const mutation of [
+                        { action: 'begin', mutationId: 'starting-turn', observedAt: 100, startingInputId, currentAuthorityInputId: startingInputId },
+                        { action: 'touch_active', mutationId: 'steering-turn', observedAt: 150, currentAuthorityInputId: steeredInputId },
+                    ]) {
+                        const reply = await app.inject({ method: 'POST', url: `${url}/mutations`, headers, payload: { ...base, ...mutation } });
+                        expect(reply.statusCode, reply.body).toBe(200);
+                        expect(reply.json()).toMatchObject({ applied: true });
+                    }
+                    const standalone = await app.inject({ method: 'GET', url, headers });
+                    expect(standalone.statusCode, standalone.body).toBe(200);
+                    expect(standalone.json()).toMatchObject({
+                        latestTurnAuthorityInput: { turnId: base.turnId, localId: steeredInputId, observedAt: 150 },
+                    });
+                    const batch = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch', headers, payload: { sessionIds: [session.id] } });
+                    expect(batch.statusCode, batch.body).toBe(200);
+                    expect(SessionReadBatchResponseV1Schema.parse(batch.json()).results[0]?.turns).toEqual({
+                        status: 200, body: standalone.json(),
+                    });
+                });
+            } finally {
+                await db.session.deleteMany({ where: { accountId: owner.id } });
+                await db.account.delete({ where: { id: owner.id } });
             }
         });
 

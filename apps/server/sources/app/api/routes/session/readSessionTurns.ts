@@ -4,7 +4,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import { SESSION_ACCESS_SESSION_BATCH_SIZE, type SessionAccessOperationDecision } from '@/app/session/access/sessionAccess';
 import { readSessionTranscriptRowsInTx, type SessionTranscriptAccessWitness, type SessionTranscriptHeader } from '@/app/session/access/readSessionTranscriptRows';
 import { isExternalShareableSessionTurnVisible, isSessionTranscriptShareable, isSessionTurnVisibleWithinPublication, resolveSessionTranscriptNonOwnerRecencyMs, resolveSessionTurnPublicationCeiling, hasSessionTranscriptPublicationLiveFacts } from '@/app/session/sessionTranscriptPublicationPolicy';
-import { parseStoredSessionTurns, readStoredSessionTurnAuthorityInput } from '@/app/session/turns/parseSessionTurnState';
+import { parseStoredSessionTurns, readStoredSessionTurnAuthorityInput, type SessionTurnStoredRow } from '@/app/session/turns/parseSessionTurnState';
 import { inReadSnapshot } from '@/storage/inTx';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
@@ -126,6 +126,30 @@ async function readTurnRowsInTx(tx: Tx, input: Readonly<{
     return bySession;
 }
 
+/** Project the same published Turn facts from portable and PostgreSQL reads. */
+export function projectSessionTurnsBody(
+    session: SessionTranscriptHeader,
+    rows: readonly SessionTurnStoredRow[],
+    recentCommittedTurns?: number,
+): Extract<SessionTurnsReadResponse, { status: 200 }>['body'] {
+    const turns = parseStoredSessionTurns(recentCommittedTurns === undefined
+        ? rows.filter(row => isExternalShareableSessionTurnVisible({ row, publication: session })) : rows);
+    const latestTurnId = session.latestTurnId && turns.some(turn => turn.turnId === session.latestTurnId)
+        ? session.latestTurnId : undefined;
+    const activeRow = recentCommittedTurns === undefined && latestTurnId && hasSessionTranscriptPublicationLiveFacts(session)
+        ? rows.find(row => row.turnId === latestTurnId && row.status === 'in_progress')
+        : undefined;
+    const authorityInput = activeRow ? readStoredSessionTurnAuthorityInput(activeRow.transcriptAnchorsJson) : undefined;
+    return {
+        v: 1,
+        sessionId: session.id,
+        ...(latestTurnId ? { latestTurnId } : {}),
+        ...(authorityInput ? { latestTurnAuthorityInput: authorityInput } : {}),
+        updatedAt: isSessionTranscriptShareable(session) ? resolveSessionTranscriptNonOwnerRecencyMs(session, session.updatedAt) : 0,
+        turns,
+    };
+}
+
 function projectTurns(sessionIds: readonly string[], access: Readonly<{
     rows: TranscriptRows; decisions: ReadonlyMap<string, { status: string }>;
 }>, bySession: Awaited<ReturnType<typeof readTurnRowsInTx>>, recentCommittedTurns?: number) {
@@ -137,23 +161,10 @@ function projectTurns(sessionIds: readonly string[], access: Readonly<{
                 results.set(sessionId, { status: 'fulfilled', value: { status: 404, body: { error: 'Session not found' } } });
                 continue;
             }
-            const rows = bySession.get(sessionId) ?? [];
-            const turns = parseStoredSessionTurns(recentCommittedTurns === undefined
-                ? rows.filter(row => isExternalShareableSessionTurnVisible({ row, publication: session })) : rows);
-            const visible = new Set(turns.map(turn => turn.turnId));
-            const activeRow = recentCommittedTurns === undefined && session.latestTurnId && visible.has(session.latestTurnId)
-                && hasSessionTranscriptPublicationLiveFacts(session)
-                ? rows.find(row => row.turnId === session.latestTurnId && row.status === 'in_progress')
-                : undefined;
-            const authorityInput = activeRow ? readStoredSessionTurnAuthorityInput(activeRow.transcriptAnchorsJson) : undefined;
-            results.set(sessionId, { status: 'fulfilled', value: { status: 200, body: {
-                        v: 1, sessionId, ...(session.latestTurnId && visible.has(session.latestTurnId) ? { latestTurnId: session.latestTurnId } : {}),
-                        ...(authorityInput ? {
-                            latestTurnAuthorityInput: authorityInput,
-                        } : {}),
-                        updatedAt: isSessionTranscriptShareable(session) ? resolveSessionTranscriptNonOwnerRecencyMs(session, session.updatedAt) : 0,
-                        turns,
-                    } } });
+            results.set(sessionId, {
+                status: 'fulfilled',
+                value: { status: 200, body: projectSessionTurnsBody(session, bySession.get(sessionId) ?? [], recentCommittedTurns) },
+            });
         }
         catch (reason) {
             results.set(sessionId, { status: 'rejected', reason });

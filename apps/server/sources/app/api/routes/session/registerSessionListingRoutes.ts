@@ -46,8 +46,8 @@ import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { AUTOMATION_RUN_TERMINAL_STATES } from '@/app/automations/automationTypes';
 import { deriveAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountContentKeyAdmission';
 import { resolveSessionRollbackEligibleTurnRelationLimit } from '@/app/session/listing/readLimits';
-import { isExternalShareableSessionTurnVisible, isSessionTranscriptShareable, resolveSessionTranscriptNonOwnerRecencyMs } from '@/app/session/sessionTranscriptPublicationPolicy';
-import { parseStoredSessionTurns, parseStoredSessionTurnTranscriptAnchors, type SessionTurnStoredRow } from '@/app/session/turns/parseSessionTurnState';
+import { isSessionTranscriptShareable } from '@/app/session/sessionTranscriptPublicationPolicy';
+import { parseStoredSessionTurnTranscriptAnchors, type SessionTurnStoredRow } from '@/app/session/turns/parseSessionTurnState';
 import { QUIET_SESSION_PERSONAL_DISCUSSION_FACTS } from '@/app/session/personal/discussionFacts';
 import { sessionEvidenceSql } from '@/app/usage/query/sessionEvidenceSql';
 import { readSessionObservationCursorInTx } from '@/app/session/access/readObservation';
@@ -73,7 +73,7 @@ import { readAccountFollowRuleProjectionRowsInTx, projectAccountFollowRuleReceiv
 import { createV2SessionListServerTiming } from "@/app/session/listing/timing";
 import { registerSessionFilteredListingRoute } from "./registerSessionFilteredListingRoute";
 import { assembleProjectedSessionRecord, parseProjectedSessionByIdResponse } from './sessionRecordResponse';
-import { readSessionTurnsForRowsInTx, type SessionTurnsReadResponse } from './readSessionTurns';
+import { projectSessionTurnsBody, readSessionTurnsForRowsInTx, type SessionTurnsReadResponse } from './readSessionTurns';
 import type { SessionTranscriptAccessWitness } from '@/app/session/access/readSessionTranscriptRows';
 import {
     createSessionMetadataListRepresentabilityWhere,
@@ -1120,24 +1120,9 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
                 }
                 const raw = rawById.get(id)!;
                 const storedTurns = parsePgJsonArray(raw.all_turns).map(hydratePostgresTurnRow);
-                const visibleTurns = parseStoredSessionTurns(
-                    storedTurns.filter(turn => isExternalShareableSessionTurnVisible({ row: turn, publication: row })),
-                );
-                const visibleIds = new Set(visibleTurns.map(turn => turn.turnId));
                 input.turnResults.set(id, {
                     status: 'fulfilled',
-                    value: {
-                        status: 200,
-                        body: {
-                            v: 1,
-                            sessionId: id,
-                            ...(row.latestTurnId && visibleIds.has(row.latestTurnId) ? { latestTurnId: row.latestTurnId } : {}),
-                            updatedAt: isSessionTranscriptShareable(row)
-                                ? resolveSessionTranscriptNonOwnerRecencyMs(row, row.updatedAt)
-                                : 0,
-                            turns: visibleTurns,
-                        },
-                    },
+                    value: { status: 200, body: projectSessionTurnsBody(row, storedTurns) },
                 });
             } catch (reason) {
                 input.turnResults.set(id, { status: 'rejected', reason });
