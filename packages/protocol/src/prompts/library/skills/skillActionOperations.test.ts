@@ -20,6 +20,7 @@ import retainedFrontmatter from '../../../../fixtures/0.2-retained-skill-frontma
 import { estimateTokensV1 } from '../../../capabilities/estimateTokensV1.js';
 import { readSkillLibraryCatalog } from './readSkillLibraryCatalog.js';
 import { listArtifactHeadersV1 } from '../../../artifacts/artifactListSelectionV1.js';
+import { createSkillsUpdateTracker } from '../../../registries/updates/skillsUpdateTrackerV1.js';
 import { buildApprovalExecutionOriginV1, createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '../../../actions/actionExecutor.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../../../approvals/approvalRequestV1.js';
 import { prepareArtifactHeaderForBodyV1, prepareArtifactHeaderForRevisionV1 } from '../../../artifacts/artifactHeaderRestorationV1.js';
@@ -38,11 +39,12 @@ it('resolves native Happier names while preferring an exact delivered identity',
 });
 type RegistryPorts = Pick<ReturnType<typeof createRegistryHostV1>, 'readRegistryItem' | 'readRegistrySource' | 'filesForPointer' | 'readLinkSkills' | 'fetchLinkSkillFiles'>;
 function gitRegistryHarness() {
-  const initial = '1'.repeat(40), latest = '2'.repeat(40); let head = initial;
+  const initial = '1'.repeat(40), latest = '2'.repeat(40), third = '3'.repeat(40); let head = initial;
   const original = [{ path: 'SKILL.md', unixMode: 0o644 as const, bytes: new TextEncoder().encode(markdown) }];
   const upstream = [{ ...original[0]!, bytes: new TextEncoder().encode(markdown + '\nUpstream') }];
   const source: RegistrySourceDescriptorV1 = { id: 'repo', title: 'Repo', format: 'git', kinds: ['skill'], url: 'https://github.com/a/b', enabled: true, addedAt: 0, origin: { kind: 'user' }, removable: true };
-  const atUrl = (url: string) => url.includes(latest) ? upstream : original;
+  const later = [{ ...original[0]!, bytes: new TextEncoder().encode(markdown + '\nThird') }];
+  const atUrl = (url: string) => url.includes(third) ? later : url.includes(latest) ? upstream : original;
   // GitHub HTTP is the external boundary; registry decoding, pinning and integrity checks stay real.
   const http: RegistryHttpV1 = {
     getJson: async url => {
@@ -54,7 +56,7 @@ function gitRegistryHarness() {
     getText: async url => ({ ok: true, fetchedAt: 1, value: new TextDecoder().decode(atUrl(url)[0]!.bytes) }),
     getBytes: async url => ({ ok: true, fetchedAt: 1, value: atUrl(url)[0]!.bytes }),
   };
-  return { initial, latest, source, registry: createRegistryHostV1({ host: 'node', http, readSources: async () => [source] }),
+  return { initial, latest, third, source, registry: createRegistryHostV1({ host: 'node', http, readSources: async () => [source] }),
     setHead: (commit: string) => { head = commit; } };
 }
 function harness(registry?: RegistryPorts, foundReader?: (machineId: string, path: string) => Promise<FoundSkillBundleV1>) {
@@ -1080,6 +1082,29 @@ describe('skill library Actions', () => {
     const resolved = SkillReadResultV1Schema.parse(await readSkillInLibrary({ store: h.store, request: { skillId } }));
     expect(resolved.skillMd).toBe(markdown + '\nUpstream');
     expect(readSkillLockV1(h.artifacts.get(skillId)!.header).importedDigest).not.toBe(before.importedDigest);
+  });
+  it('keeps a file kept in one update through the next automatic update', async () => {
+    const { initial, latest, third, source, registry } = gitRegistryHarness();
+    const h = harness(registry), caller = { surface: 'ui' as const };
+    await h.execute('skills.install', { source: { kind: 'registry', sourceId: source.id, itemId: '', version: initial } }, caller);
+    await h.execute('skills.update', { skillId: 'skill-1', expectedRevision: '1:1', updatePolicy: 'auto' }, caller);
+    const upstreamAt = async (version: string) => {
+      const item = await registry.readRegistryItem({ sourceId: source.id, itemId: '', version });
+      if (item.payload.kind !== 'skill') throw new Error('Expected registry skill');
+      return { state: 'update_available' as const, latest: item.payload.skill.ref };
+    };
+    const observed = await h.execute.recordRegistryUpstream('skill-1', await upstreamAt(latest));
+    await h.execute('skills.updates.apply', { skillId: 'skill-1', expectedRevision: observed!.revision, choices: { 'SKILL.md': 'mine' } }, caller);
+
+    const lock = readSkillLockV1(h.artifacts.get('skill-1')!.header);
+    if (lock.provenance.kind !== 'registry') throw new Error('Expected registry provenance');
+    await createSkillsUpdateTracker({ execute: h.execute, surface: 'ui' }).record([{ key: 'skill-1',
+      upstream: await upstreamAt(third), provenance: lock.provenance.registry }]);
+
+    const kept = SkillReadResultV1Schema.parse(await readSkillInLibrary({ store: h.store, request: { skillId: 'skill-1' } }));
+    expect(kept.skillMd).toBe(markdown);
+    const listed = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.list'].parse(await h.execute('skills.list', {}, caller));
+    expect(listed.items.find(item => item.skillId === 'skill-1')).toMatchObject({ modified: true, upstream: { state: 'update_available' } });
   });
   it('previews multiple uploaded skill folders and preserves acknowledged identities if a later content write fails', async () => {
     const h = harness(), source = { kind: 'upload', files: [...files.map(file => ({ ...file, path: 'one/' + file.path })), ...files.map(file => ({ ...file, path: 'two/' + file.path, contentBase64: encodeBase64(new TextEncoder().encode(markdown.replace('name: sample', 'name: other')), 'base64') }))] };

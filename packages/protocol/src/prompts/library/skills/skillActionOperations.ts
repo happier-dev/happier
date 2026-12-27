@@ -778,9 +778,9 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
             result = { revision: opened.revision, provenance: opened.lock.provenance }; break;
           }
           const files = resolved.files;
-          const keepMine = changed.some(file => input.choices?.[file.path] === 'mine' || input.choices?.[file.path] === 'both');
+          // The baseline is what the source offers now, so a file kept here still counts as changed at the next automatic update.
           const lock = input.candidate ? opened.lock : { ...opened.lock, provenance: diff.next.provenance, upstream: { state: 'current' as const },
-            ...(!keepMine ? { importedDigest: computePromptBundleDigestV1({ v: 1, entries: files, createdAtMs: 0, updatedAtMs: 0 }) } : {}) };
+            importedDigest: computePromptBundleDigestV1({ v: 1, entries: diff.next.files, createdAtMs: 0, updatedAtMs: 0 }) };
           result = { ...await update(opened, files, lock, signal), provenance: lock.provenance }; break; }
       }
       if (result && typeof result === 'object' && 'ok' in result && result.ok === false) return result;
