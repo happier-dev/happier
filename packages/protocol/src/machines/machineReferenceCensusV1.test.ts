@@ -34,8 +34,12 @@ describe('readMachineReferenceCensusV1', () => {
       readDeployments: async () => { throw new Error('old_server_or_unavailable'); },
     })).resolves.toMatchObject({ coverage: 'partial', unavailable: ['deployments'] });
     await expect(readMachineReferenceCensusV1({ homeId: 'home', machineId: 'machine' }, { ...ports,
-      readDeployments: async () => ({ homeId: 'other-home', machineId: 'machine', coverage: 'complete', references: [], nextCursor: null }),
-    })).resolves.toMatchObject({ coverage: 'partial', unavailable: ['deployments'] });
+      readDeployments: async selection => {
+        if (!selection.cursor) return await ports.readDeployments!(selection);
+        return { homeId: 'other-home', machineId: 'machine', coverage: 'complete',
+          references: [{ kind: 'deployment_environment', id: 'outside-target', name: '' }], nextCursor: null };
+      },
+    })).resolves.toMatchObject({ coverage: 'partial', unavailable: ['deployments'], references: [{ id: 'current' }] });
     const failureCause = { phase: 'project.requester_admission', errorClass: 'Error',
       errorCode: 'project_requester_authority_unavailable', httpStatus: null,
       nativeErrorReason: 'signed_root_projection' } satisfies ActionFailureCauseV1;

@@ -8,7 +8,7 @@ import { DeploymentHealthReadInputV1Schema, DeploymentHealthCurrentInputV1Schema
   DeploymentStageLogsReadInputV1Schema } from './deploymentReadsV1.js';
 
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
-  DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, isDeploymentReadAdmissionActionIdV1 } from './deploymentActionIdsV1.js';
+  DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, isDeploymentReadActionIdV1, isDeploymentReadAdmissionActionIdV1 } from './deploymentActionIdsV1.js';
 import { ProjectReadinessReadInputV1Schema } from '../projects/readinessInputV1.js';
 import { PROJECT_READINESS_ACTION_IDS_V1 } from '../actions/projectReadinessActionIdsV1.js';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/actionIds.js';
@@ -160,10 +160,7 @@ export function isDeploymentReadCarrierAdmissionV1(
 ): admission is DeploymentReadAdmissionV1 {
   if (!admission) return false;
   if (isEnvironmentDatabaseAdmissionV1(admission)) return true;
-  return admission.actionId === 'deployments.health.current'
-    || admission.actionId === 'deployments.health.read'
-    || admission.actionId === 'deployments.drift.read'
-    || admission.actionId === 'deployments.logs.read';
+  return isDeploymentReadActionIdV1(admission.actionId);
 }
 
 /** Only Console statements use the bounded database write role through a Restricted installation. */

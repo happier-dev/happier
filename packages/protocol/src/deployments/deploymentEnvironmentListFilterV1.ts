@@ -44,9 +44,6 @@ export const DeploymentEnvironmentListFilterV1Schema = lazyZodSchema(() =>
 export type DeploymentEnvironmentListFilterV1 = z.infer<
   typeof DeploymentEnvironmentListFilterV1Schema
 >;
-export const DeploymentEnvironmentListFilterPatchV1Schema = lazyZodSchema(() =>
-  z.partial(DeploymentEnvironmentListFilterV1Schema),
-);
 export const DeploymentEnvironmentListFilterV1StoredSchema = lazyZodSchema(() =>
   createEntityListFilterStoredReadSchemaV1(
     DeploymentEnvironmentListFilterV1Schema,

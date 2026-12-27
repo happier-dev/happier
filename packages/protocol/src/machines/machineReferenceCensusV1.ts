@@ -94,9 +94,9 @@ export async function readMachineDeploymentReferencesV1(input: Readonly<{
     let cursor: string | undefined;
     do {
       input.signal?.throwIfAborted();
-      const page = MachineDeploymentReferencesPageV1Schema.parse(await readPage({
+      const page = await readPage({
         homeId: input.homeId, machineId: input.machineId, ...(cursor ? { cursor } : {}),
-      }));
+      });
       if (page.homeId !== input.homeId || page.machineId !== input.machineId
         || page.references.some(reference => reference.kind !== 'deployment_environment')) throw new Error('deployment_references_target_invalid');
       if (page.coverage !== 'complete') coverage = 'partial';
