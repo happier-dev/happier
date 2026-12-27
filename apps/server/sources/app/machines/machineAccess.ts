@@ -438,8 +438,10 @@ export async function countScopedTeamMachinesInTx(tx: Tx, params: Readonly<{
     });
     const machineIds = candidates.filter(id => roles.get(id)?.get(params.actorAccountId));
     let count = 0;
-    for (const ids of portableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: 2 })) {
-        count += await tx.machine.count({ where: { id: { in: [...ids] }, kind: 'persistent', revokedAt: null } });
+    for (const ids of portableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        // As in the list, a replaced Machine stays visible to its owner only.
+        count += await tx.machine.count({ where: { id: { in: [...ids] }, kind: 'persistent', revokedAt: null,
+            OR: [{ accountId: params.actorAccountId }, { replacedByMachineId: null }] } });
     }
     return { ok: true, count };
 }

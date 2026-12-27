@@ -2287,6 +2287,23 @@ describe('Machine current access (real SQLite)', () => {
             expect(await scopedFor(t.f.owner.id)).toEqual(new Map());
         });
 
+        it('counts a replaced computer only for the person who still sees it in the list', async () => {
+            const t = await teamFixture();
+            const successor = await t.ownedMachine();
+            await t.share(t.f.machine.id, 'team');
+            await t.share(successor.id, 'team');
+            await db.machine.update({ where: { id: t.f.machine.id }, data: { replacedByMachineId: successor.id } });
+            const listedAndCounted = (actorAccountId: string) => inTx(async tx => {
+                const candidates = [...(await access.listScopedTeamMachineCandidatesInTx(tx, actorAccountId, t.team.id)).keys()];
+                const listed = await access.readAccessibleMachineOpeningsInTx(tx, { actorAccountId, machineIds: candidates,
+                    discovery: { includeRevoked: false, persistentOnly: true } });
+                const counted = await access.countScopedTeamMachinesInTx(tx, { actorAccountId, sharedWithTeamId: t.team.id });
+                return { listed: [...listed.keys()].sort(), count: counted.count };
+            });
+            expect(await listedAndCounted(t.member.id)).toEqual({ listed: [successor.id], count: 1 });
+            expect(await listedAndCounted(t.f.owner.id)).toEqual({ listed: [t.f.machine.id, successor.id].sort(), count: 2 });
+        });
+
         it('keeps each arm\'s controllers and guests when the other arm is revoked, and handles single and empty arms', async () => {
             const t = await teamFixture();
             const guest = await t.guestOf(t.f.machine);
