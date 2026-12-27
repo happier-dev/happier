@@ -6,7 +6,7 @@ type SpeechLine =
   | Readonly<{ kind: 'marker'; indent: number; marker: '`' | '~'; length: number }>
   | Readonly<{ kind: 'prose' | 'code' | 'closing' }>;
 
-/** Parser context plus only an undecidable inline-link candidate; never the full reply or fenced code.
+/** Parser context plus only an undecided inline link or run of backticks; never the full reply or fenced code.
  * The output ingestor admits each event against its turn payload budget before extending this state.
  */
 export type VoiceSpeechTextState = Readonly<{
@@ -15,10 +15,10 @@ export type VoiceSpeechTextState = Readonly<{
   emphasis: readonly string[];
   previousCharacter: string;
   inlineCodeDelimiter: number;
-  pendingLink: string;
+  pendingMarkup: string;
 }>;
 
-type SpeechEmphasisContext = { emphasis: string[]; previousCharacter: string; inlineCodeDelimiter: number; pendingLink: string };
+type SpeechEmphasisContext = { emphasis: string[]; previousCharacter: string; inlineCodeDelimiter: number; pendingMarkup: string };
 
 type SpeechMarkupToken = Readonly<{ start: number; end: number }> & (
   | Readonly<{ kind: 'code'; delimiterAfter: number }>
@@ -93,8 +93,8 @@ function normalizeSpeechMarkup(
   final: boolean,
   atLineStart = !context.previousCharacter || context.previousCharacter === '\n',
 ): string {
-  const text = context.pendingLink + prose;
-  context.pendingLink = '';
+  const text = context.pendingMarkup + prose;
+  context.pendingMarkup = '';
   let spoken = '';
   let cursor = 0;
   const append = (end: number) => {
@@ -110,13 +110,14 @@ function normalizeSpeechMarkup(
     // Active code owns delimiter detection; link-looking content remains literal.
     const token = nextSpeechMarkupToken(text, cursor, context.inlineCodeDelimiter);
     if (!token) break;
+    // The next delta may finish the link or lengthen the run of backticks.
+    if (!final && (token.kind === 'pending_link' || (token.kind === 'code' && token.end === text.length))) {
+      append(token.start);
+      context.pendingMarkup = text.slice(token.start);
+      cursor = text.length;
+      break;
+    }
     if (token.kind === 'pending_link') {
-      if (!final) {
-        append(token.start);
-        context.pendingLink = text.slice(token.start);
-        cursor = text.length;
-        break;
-      }
       append(token.end);
       cursor = token.end;
       continue;
@@ -148,7 +149,7 @@ export function normalizeVoiceSpeechTextChunk(
     emphasis: [...state?.emphasis ?? []],
     previousCharacter: state?.previousCharacter ?? '',
     inlineCodeDelimiter: state?.inlineCodeDelimiter ?? 0,
-    pendingLink: state?.pendingLink ?? '',
+    pendingMarkup: state?.pendingMarkup ?? '',
   };
   let prose = '';
   const input = markdown.replace(/\r\n?/g, '\n') + (final ? '\n' : '');

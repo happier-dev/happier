@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { batchSpeechTextForSynthesis, isHardTerminatorDot, segmentSentencesForSynthesis, resolveVoiceSpeechSegmentLength, toSpeechText } from './speechText.js';
+import { batchSpeechTextForSynthesis, createStreamingSpeechTextChunker, isHardTerminatorDot, segmentSentencesForSynthesis, resolveVoiceSpeechSegmentLength, toSpeechText } from './speechText.js';
 import { isVoiceSpeechSynthesisInputWithinLimits, resolveVoiceSpeechSynthesisInputLimits } from './speech.js';
 
 describe('shared speech text policy', () => {
@@ -72,6 +72,25 @@ describe('shared speech text policy', () => {
     for (const inputCap of [0, 101, 1.5, '5', null]) {
       expect(() => resolveVoiceSpeechSynthesisInputLimits({ contribution, settings: { inputCap } }))
         .toThrowError(expect.objectContaining({ code: 'provider_settings_invalid' }));
+    }
+  });
+});
+
+describe('streamed speech text', () => {
+  it.each([
+    ['Use ``[docs](https://example.test/docs)`` for this link. Then stop.', 'Use [docs](https://example.test/docs) for this link. Then stop.'],
+    ['Type ``a `b` **c**`` now. Then stop.', 'Type a `b` **c** now. Then stop.'],
+    ['It ends with ``[docs](https://example.test/docs)``', 'It ends with [docs](https://example.test/docs)'],
+  ])('says the same wherever a delta ends: %s', (text, expected) => {
+    const speak = (deltas: readonly string[]) => {
+      const chunker = createStreamingSpeechTextChunker();
+      return [...deltas.flatMap(delta => chunker.push(delta)), ...chunker.flush()].join(' ');
+    };
+    expect(toSpeechText(text)).toBe(expected);
+    expect(speak([...text])).toBe(expected);
+    for (let cut = 1; cut < text.length; cut += 1) {
+      const deltas = [text.slice(0, cut), text.slice(cut)];
+      expect([deltas, speak(deltas)]).toEqual([deltas, expected]);
     }
   });
 });
