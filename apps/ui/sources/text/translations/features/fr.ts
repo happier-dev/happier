@@ -9810,7 +9810,7 @@ const fr: typeof en = {
             timelineEmpty: 'Aucun changement de facturation fait ici pour l’instant.',
             timelineFailed: 'Impossible de lire son historique de facturation.',
             showAll: 'Tout afficher',
-            dangerFootnote: 'Désactiver la déconnecte et arrête ses jetons d’API ; c’est réversible. Supprimer retire définitivement son compte et ses données de ce Home. Aucun des deux ne résilie un abonnement payant : résiliez-le d’abord dans Plan et usage.',
+            dangerFootnote: 'Désactiver la déconnecte et arrête ses jetons d’API ; c’est réversible. Supprimer retire définitivement son compte et ses données de ce Home. Désactiver laisse courir un abonnement payant. Supprimer met fin à celui payé sur le web ; celui de l’App Store ou de Google Play se résilie là-bas.',
         },
         sheets: {
             note: 'Note',

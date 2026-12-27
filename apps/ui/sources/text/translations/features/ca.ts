@@ -9777,7 +9777,7 @@ const ca: typeof en = {
             timelineEmpty: 'Encara no s’ha fet cap canvi de facturació aquí.',
             timelineFailed: 'No s’ha pogut llegir la seva cronologia de facturació.',
             showAll: 'Mostra-ho tot',
-            dangerFootnote: 'Desactivar-lo tanca la sessió i atura els tokens d’API; es pot desfer. Eliminar-lo esborra per sempre el compte i les dades d’aquest Home. Cap dels dos cancel·la una subscripció de pagament: cancel·la-la primer a Pla i ús.',
+            dangerFootnote: 'Desactivar-lo tanca la sessió i atura els tokens d’API; es pot desfer. Eliminar-lo esborra per sempre el compte i les dades d’aquest Home. Si el desactives, la subscripció de pagament continua. Eliminar-lo acaba la que es paga al web; la de l’App Store o de Google Play es cancel·la allà.',
         },
         sheets: {
             note: 'Nota',

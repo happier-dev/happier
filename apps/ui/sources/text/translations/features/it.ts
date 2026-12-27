@@ -9785,7 +9785,7 @@ const it: typeof en = {
             timelineEmpty: 'Nessuna modifica di fatturazione fatta qui finora.',
             timelineFailed: 'Impossibile leggere la sua cronologia di fatturazione.',
             showAll: 'Mostra tutto',
-            dangerFootnote: 'Disattivare la disconnette e ferma i suoi token API; si può annullare. Eliminare rimuove per sempre il suo account e i suoi dati da questa Home. Nessuna delle due annulla un abbonamento a pagamento: annullalo prima in Piano e utilizzo.',
+            dangerFootnote: 'Disattivare la disconnette e ferma i suoi token API; si può annullare. Eliminare rimuove per sempre il suo account e i suoi dati da questa Home. Disattivando, un abbonamento a pagamento continua. Eliminare termina quello pagato sul web; quello dell’App Store o di Google Play si annulla lì.',
         },
         sheets: {
             note: 'Nota',

@@ -9674,7 +9674,7 @@ const zhHans: typeof en = {
             timelineEmpty: '此处还没有做过计费变更。',
             timelineFailed: '无法读取对方的计费时间线。',
             showAll: '查看全部',
-            dangerFootnote: '停用会让其退出登录并停止其 API 令牌,可以撤销。删除会从此 Home 永久移除其账户和数据。两者都不会取消付费订阅：请先在“套餐与用量”中取消。',
+            dangerFootnote: '停用会让其退出登录并停止其 API 令牌,可以撤销。删除会从此 Home 永久移除其账户和数据。停用后付费订阅会继续。删除会终止在网页上付费的订阅；App Store 或 Google Play 的订阅需在那里取消。',
         },
         sheets: {
             note: '备注',

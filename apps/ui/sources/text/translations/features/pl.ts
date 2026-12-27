@@ -9805,7 +9805,7 @@ const pl: typeof en = {
             timelineEmpty: 'Nie wprowadzono tu jeszcze żadnych zmian rozliczeń.',
             timelineFailed: 'Nie udało się odczytać jej historii rozliczeń.',
             showAll: 'Pokaż wszystko',
-            dangerFootnote: 'Wyłączenie wylogowuje tę osobę i zatrzymuje jej tokeny API; można to cofnąć. Usunięcie trwale usuwa jej konto i dane z tego Home. Żadne z nich nie anuluje płatnej subskrypcji: najpierw anuluj ją w sekcji Plan i użycie.',
+            dangerFootnote: 'Wyłączenie wylogowuje tę osobę i zatrzymuje jej tokeny API; można to cofnąć. Usunięcie trwale usuwa jej konto i dane z tego Home. Po wyłączeniu płatna subskrypcja trwa dalej. Usunięcie kończy subskrypcję opłacaną w internecie; tę z App Store lub Google Play anuluje się tam.',
         },
         sheets: {
             note: 'Notatka',

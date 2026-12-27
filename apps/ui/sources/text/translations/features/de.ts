@@ -9786,7 +9786,7 @@ const de: typeof en = {
             timelineEmpty: 'Hier wurden noch keine Abrechnungsänderungen vorgenommen.',
             timelineFailed: 'Der Abrechnungsverlauf der Person konnte nicht gelesen werden.',
             showAll: 'Alle anzeigen',
-            dangerFootnote: 'Deaktivieren meldet die Person ab und stoppt ihre API-Tokens; das lässt sich rückgängig machen. Löschen entfernt ihr Konto und ihre Daten endgültig von diesem Home. Beides kündigt kein kostenpflichtiges Abo: Kündige es zuerst unter Plan & Nutzung.',
+            dangerFootnote: 'Deaktivieren meldet die Person ab und stoppt ihre API-Tokens; das lässt sich rückgängig machen. Löschen entfernt ihr Konto und ihre Daten endgültig von diesem Home. Beim Deaktivieren läuft ein kostenpflichtiges Abo weiter. Löschen beendet ein im Web bezahltes Abo; eines aus dem App Store oder von Google Play wird dort gekündigt.',
         },
         sheets: {
             note: 'Notiz',

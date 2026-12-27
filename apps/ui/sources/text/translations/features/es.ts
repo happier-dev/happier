@@ -9672,7 +9672,7 @@ const es: typeof en = {
             timelineEmpty: 'Aún no se han hecho cambios de facturación aquí.',
             timelineFailed: 'No se pudo leer su historial de facturación.',
             showAll: 'Ver todo',
-            dangerFootnote: 'Desactivar cierra su sesión y detiene sus tokens de API; se puede deshacer. Eliminar borra su cuenta y sus datos de este Home para siempre. Ninguna de las dos cancela una suscripción de pago: cancélala antes en Plan y uso.',
+            dangerFootnote: 'Desactivar cierra su sesión y detiene sus tokens de API; se puede deshacer. Eliminar borra su cuenta y sus datos de este Home para siempre. Al desactivar, una suscripción de pago continúa. Eliminar termina la que se paga en la web; la del App Store o Google Play se cancela allí.',
         },
         sheets: {
             note: 'Nota',

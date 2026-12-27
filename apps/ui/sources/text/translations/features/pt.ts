@@ -9771,7 +9771,7 @@ const pt: typeof en = {
             timelineEmpty: 'Ainda não foram feitas alterações de faturação aqui.',
             timelineFailed: 'Não foi possível ler a cronologia de faturação da pessoa.',
             showAll: 'Mostrar tudo',
-            dangerFootnote: 'Desativar termina a sessão e para os tokens de API; pode ser revertido. Eliminar remove a conta e os dados deste Home para sempre. Nenhuma das duas cancela uma subscrição paga: cancele-a primeiro em Plano e utilização.',
+            dangerFootnote: 'Desativar termina a sessão e para os tokens de API; pode ser revertido. Eliminar remove a conta e os dados deste Home para sempre. Ao desativar, uma subscrição paga continua. Eliminar termina a que é paga na web; a da App Store ou do Google Play cancela-se lá.',
         },
         sheets: {
             note: 'Nota',

@@ -9694,7 +9694,7 @@ const zhHant: typeof en = {
             timelineEmpty: '此處尚未做過計費變更。',
             timelineFailed: '無法讀取對方的計費時間軸。',
             showAll: '查看全部',
-            dangerFootnote: '停用會讓其登出並停止其 API 權杖,可以復原。刪除會從此 Home 永久移除其帳戶與資料。兩者都不會取消付費訂閱：請先在「方案與用量」中取消。',
+            dangerFootnote: '停用會讓其登出並停止其 API 權杖,可以復原。刪除會從此 Home 永久移除其帳戶與資料。停用後付費訂閱會繼續。刪除會終止在網頁上付費的訂閱；App Store 或 Google Play 的訂閱需在那裡取消。',
         },
         sheets: {
             note: '備註',

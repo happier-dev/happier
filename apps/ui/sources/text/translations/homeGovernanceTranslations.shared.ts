@@ -915,7 +915,7 @@ export const en = {
             timelineEmpty: 'No billing changes made here yet.',
             timelineFailed: 'Their billing timeline couldn’t be read.',
             showAll: 'Show all',
-            dangerFootnote: 'Disabling signs them out and stops their API tokens; it can be undone. Deleting removes their account and data from this Home for good. Neither cancels a paid subscription: cancel it in Plan & usage first.',
+            dangerFootnote: 'Disabling signs them out and stops their API tokens; it can be undone. Deleting removes their account and data from this Home for good. Disabling keeps a paid subscription running. Deleting ends one paid on the web; one from the App Store or Google Play is cancelled there.',
         },
         sheets: {
             note: 'Note',
