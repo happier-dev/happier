@@ -47,7 +47,7 @@ it.each([false, true])('draws a turn end once when layout overlaps its move (col
     const pending = new Promise<void>(resolve => { finish = resolve; });
     if (cold) await act(async () => React.startTransition(() => show({ rows: initial, pending })));
     await act(async () => React.startTransition(() => show({ rows: moved, pending })));
-    expect(list.current?.getState().data).toBe(moved);
+    expect(list.current?.getState().data).toEqual(cold ? [] : initial);
     const scroller = list.current?.getScrollableNode();
     if (!(scroller instanceof HTMLElement)) throw new Error('Missing web list scroller');
     scroller.style.height = '400px';

@@ -25,24 +25,9 @@ import {
  * The value was 240 on a 43-row/2,322 px transcript AND on a 419-row/266,020 px one — a constant,
  * not a sum, which is what identifies it as one row rather than lost data.
  *
- * MECHANISM. `state.props` is mutated during Legend's RENDER phase (`react-native.mjs:7437`), so
- * `state.props.data` can be newer than the position model any time an event-driven
- * `calculateItemsInView` pass runs before the list reconciles (`checkResetContainers`, the
- * `dataChanged` pass). When the new `data` is SHORTER, `updateItemPositions`' walk range
- * (`startIndex = minIndexSizeChanged ?? startBuffered`, `:4441`) is already past the new end, so
- * the loop body never runs and `didBreakEarly` stays false — and `updateTotalSize` (`:3468`) then
- * publishes `positions[data.length - 1] + size(data.length - 1)` from positions computed for the
- * LONGER list. With a one-row `data`, `positions[0]` is 0 (the first row is always at the top) and
- * the row's size is unknown, so the absolute total published is `estimatedItemSize`, whatever the
- * real transcript height is.
- *
- * Legend already refuses the mirror-image case: when `data` GREW past the model, `positions[last]`
- * is `undefined` and the `lastPosition !== void 0` guard suppresses the publish. This lane pins the
- * shrink direction to the same rule.
- *
- * The injector below fires the list's own `onScroll` from a layout effect INSIDE the list, which
- * React runs before the list's own layout effects. That is the deterministic expression of the
- * device window: `state.props.data` already advanced, position model not yet reconciled.
+ * The injector fires the list's onScroll from a child layout effect before the list's own
+ * reconciliation. Both the public data and the position model should still describe the
+ * committed rows during that callback.
  */
 
 type Row = Readonly<{ id: string }>;
@@ -62,19 +47,25 @@ function buildRows(count: number): Row[] {
 type LegendStateHandle = Readonly<{
     getState: () => Readonly<{
         contentLength: number;
+        data: readonly Row[];
         positionAtIndex: (index: number) => number | undefined;
         startBuffered: number;
     }>;
 }>;
 
+type Model = Readonly<{
+    contentLength: number;
+    ids: readonly string[];
+    lastRowTop: number | undefined;
+    startBuffered: number;
+}>;
+
 type Harness = Readonly<{
     /** Reads the model + published size the way a consumer (and `UIScrollView`) sees them. */
-    read: () => Readonly<{ contentLength: number; lastRowTop: number | undefined; startBuffered: number }>;
+    read: () => Model;
     render: (data: readonly Row[]) => Promise<void>;
     /** Runs `data` through one commit with a scroll event delivered before the list reconciles. */
-    renderWithScrollBeforeReconcile: (data: readonly Row[]) => Promise<
-        Readonly<{ contentLength: number; lastRowTop: number | undefined }>
-    >;
+    renderWithScrollBeforeReconcile: (data: readonly Row[]) => Promise<Model>;
     scroll: (offset: number) => Promise<void>;
 }>;
 
@@ -103,13 +94,14 @@ async function mountHarness(initial: readonly Row[]): Promise<Harness> {
     });
     const ref = React.createRef<LegendStateHandle | null>();
     let armed = false;
-    let injected: Readonly<{ contentLength: number; lastRowTop: number | undefined }> | null = null;
+    let injected: Model | null = null;
     let scrollOffset = 0;
 
     const readState = () => {
         const state = ref.current?.getState();
         return {
             contentLength: state?.contentLength ?? -1,
+            ids: state?.data.map(row => row.id) ?? [],
             lastRowTop: state?.positionAtIndex(ROW_COUNT - 1),
             startBuffered: state?.startBuffered ?? -1,
         };
@@ -138,8 +130,7 @@ async function mountHarness(initial: readonly Row[]): Promise<Harness> {
                     fire={() => {
                         armed = false;
                         dispatchScroll(scrollOffset);
-                        const observed = readState();
-                        injected = { contentLength: observed.contentLength, lastRowTop: observed.lastRowTop };
+                        injected = readState();
                     }}
                 />
             )}
@@ -210,10 +201,8 @@ describe('shipped native Legend published content size vs its own position model
         // reconciles - the measured device window.
         const observed = await harness.renderWithScrollBeforeReconcile([{ id: 'pending-queue' }]);
 
-        // The position model is still the 43-row one at that instant; only the published size is in
-        // question. Asserting both together is what makes this a contradiction rather than a
-        // coincidence: 240 (== ESTIMATED_ITEM_SIZE) describes one unmeasured row while positions
-        // describe 2,322 px of them.
+        // The callback reads the complete earlier model. After reconciliation, the single-row
+        // dataset is visible with its own positions.
         expect({
             describesFewerRowsThanTheModel: observed.contentLength < LAST_ROW_TOP + ROW_HEIGHT,
             lastRowTop: observed.lastRowTop,
@@ -221,6 +210,9 @@ describe('shipped native Legend published content size vs its own position model
             describesFewerRowsThanTheModel: false,
             lastRowTop: LAST_ROW_TOP,
         });
+        expect(observed.ids).toEqual(base.map(row => row.id));
+        expect(harness.read().ids).toEqual(['pending-queue']);
+        expect(harness.read().lastRowTop).toBeUndefined();
     });
 
     it('still publishes an exact total on every reconciling pass', async () => {
