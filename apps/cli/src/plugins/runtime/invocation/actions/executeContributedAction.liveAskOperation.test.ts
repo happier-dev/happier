@@ -7,6 +7,7 @@ import { createTargetActionApprovalDecision } from '@happier-dev/protocol/action
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, databaseActionLocalIdV1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { withMachineLocalDatabaseAgentLevelV1, type DatabaseMachineLocalAgentAccessV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -228,7 +229,11 @@ function memberRequest(requestId: string, pluginData: RequestPluginDataV1[] = []
     invocation: { requesterPolicy: { pluginData } } } } as never });
 }
 
-async function guestAgentRunsSql(mode: 'read' | 'write', level: DatabaseMachineLocalAgentAccessV1 | typeof closed = closed) {
+const allowsSql = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [`${savedConnection.pluginId}/actions/run`]: ['agent'] } });
+
+async function guestAgentRunsSql(mode: 'read' | 'write', level: DatabaseMachineLocalAgentAccessV1 | typeof closed = closed,
+  { actionsSettings = normalizeActionsSettingsV1({ v: 1 }), session }: Readonly<{
+    actionsSettings?: ReturnType<typeof normalizeActionsSettingsV1>; session?: Partial<ActionExecutorContext> }> = {}) {
   const pluginId = savedConnection.pluginId;
   const scope = { accountId: 'member', machineId: 'machine' };
   const authorization = memberRequest('agent-call');
@@ -261,11 +266,11 @@ async function guestAgentRunsSql(mode: 'read' | 'write', level: DatabaseMachineL
     generateOperationId: () => 'sql' });
   const context = { surface: 'agent', runtimeAccountId: 'member', serverId: 'home', serverIdentityId: 'home', authority: 'account_automation',
     actionCaller: { kind: 'session', sessionId: 'their-session', starterDepth: 0, turnDepth: 0 },
-    externalActionExecutionAuthorization: authorization } satisfies ActionExecutorContext;
+    externalActionExecutionAuthorization: authorization, ...session } satisfies ActionExecutorContext;
   const result = await executeContributedAction({ runtimeRegistry: runtime, actionId: `${pluginId}/run`,
     input: { mode, target: { kind: 'connection', ownerAccountId: 'member', connectionId: 'connection' } },
     context: { ...context, observePluginExecution: host.observePluginExecution }, approvalContext: context, daemonHoldsApprovalWaiter: true,
-    actionsSettings: normalizeActionsSettingsV1({ v: 1 }),
+    actionsSettings,
     requestCurrentIntent: createTargetActionCurrentIntentAdapter({ read, update,
       create: async request => { stored = request; return { artifactId: 'sql-question', request }; } }) });
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
@@ -283,7 +288,7 @@ it.each(['read', 'write'] as const)("runs a guest Agent's %s SQL once, with what
   expect(call.result, JSON.stringify(call.result)).toMatchObject({ matched: true, result: { ok: true, result: { status: 'accepted' } } });
   await call.waitForQuestion();
   expect(call.readQuestion()).toMatchObject({ status: 'open', askedForSavedData: true });
-  // The level may say "ask every time". Until it is known, only the person answers a change, never their saved settings.
+  // Nothing they saved allows this change, so only the person answers it.
   if (mode === 'write') expect(await call.decide('open-app', [savedConnection], { decision: 'approve', bySettings: true }))
     .toMatchObject({ ok: false, errorCode: 'present_user_required' });
   expect(call.ran).toEqual([]);
@@ -291,6 +296,34 @@ it.each(['read', 'write'] as const)("runs a guest Agent's %s SQL once, with what
   expect(await call.ended()).toMatchObject({ state: 'succeeded' });
   await call.decide('laptop', [savedConnection]);
   expect(call.ran).toEqual([{ version: 1, value: 'shop' }]);
+});
+
+it("lets the person's open App answer a write by their settings when they allow it, and waits while the App is closed", async () => {
+  const call = await guestAgentRunsSql('write', closed, { actionsSettings: allowsSql });
+  await call.waitForQuestion();
+  // The level is unread here. Only the App can tell "No approval" from "asks first", so the question doesn't claim either.
+  expect(call.readQuestion()).toMatchObject({ status: 'open', askedForSavedData: true });
+  expect(call.readQuestion()).not.toHaveProperty('targetAsksEveryTime');
+  expect(call.ran).toEqual([]);
+  expect(await call.decide('open-app', [savedConnection], { decision: 'approve', bySettings: true })).toMatchObject({ ok: true });
+  expect(await call.ended()).toMatchObject({ state: 'succeeded' });
+  expect(call.ran).toEqual([{ version: 1, value: 'shop' }]);
+  expect(call.readQuestion()?.decision).toMatchObject({ kind: 'approve', decidedVia: 'settings' });
+});
+
+const teamAsk = { id: 'team', name: 'Team', actions: { [`${savedConnection.pluginId}/actions/run`]: { approvalRequiredSurfaces: ['agent' as const] } } };
+it.each([
+  { rule: 'their own Ask', options: { actionsSettings: normalizeActionsSettingsV1({ v: 1,
+    actions: { [`${savedConnection.pluginId}/actions/run`]: { approvalRequiredSurfaces: ['agent'] } } }) } },
+  { rule: "their Team's Ask", options: { actionsSettings: allowsSql, session: { approvalProfileId: 'team', approvalProfileTeamOrGroupDerived: true,
+    approvalProfile: { profile: ApprovalProfileV1Schema.parse(teamAsk), resolution: { status: 'available' as const, requestedId: 'team' } } } } },
+])('leaves a write to the person for $rule, also when the level is unread', async ({ options }) => {
+  const call = await guestAgentRunsSql('write', closed, options);
+  await call.waitForQuestion();
+  expect(await call.decide('open-app', [savedConnection], { decision: 'approve', bySettings: true }))
+    .toMatchObject({ ok: false, errorCode: 'present_user_required' });
+  expect(call.readQuestion()).toMatchObject({ status: 'open' });
+  expect(call.ran).toEqual([]);
 });
 
 it.each([

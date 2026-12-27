@@ -33,9 +33,13 @@ import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSe
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { recordAccountStoredContentServerRequirements } from '@/sync/http/accountStoredContentCompatibility';
+import { projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { activate } from '../../../../../../../packages/plugins/telemetry/src/exceptions/accountRuntime';
+import { activate as activateDatabase } from '../../../../../../../packages/plugins/database-workbench/src/accountRuntime';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { buildSessionApprovalConsentsHeaderV1, SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1, serializeSessionApprovalConsentsBodyV1, type SessionApprovalConsentRowV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -483,6 +487,122 @@ describe("an encrypted person's saved Capture choice on another person's compute
                 expect(await invoke('acme.tasks/actions/list', null, undefined, { surface, authority: 'present_user', caller: { kind: 'host' } })).toMatchObject({ ok: true });
                 expect(names.mock.calls).toEqual([[{ actionId: 'list', input: null, computer: { machineId, installationId }, agentCaller, authority: 'present_user' }]]);
             });
+    });
+
+    describe("their Agent's changes to a saved database there", () => {
+        const pluginId = 'happier.database';
+        const allow = { approvalWaivedSurfaces: { [DATABASE_STATEMENT_RUN_ACTION_ID_V1]: ['agent'] } };
+        const ownAsk = { actions: { [DATABASE_STATEMENT_RUN_ACTION_ID_V1]: { approvalRequiredSurfaces: ['agent'] } } };
+        const login = 'happier:shared-secret:v1:shop-login';
+
+        beforeEach(async () => {
+            const { manifest } = await import('@happier-dev/plugins-database-workbench/manifest');
+            await installed.dispose();
+            installed = await installPortableAccountPluginReleaseForTest({ manifest, activate: activateDatabase,
+                accountLifetime: account.accountOnlyLifetime, publishProjection: true });
+            homes.answer(serverId, '/v1/account/saved-secrets/resources/materials?resourceId=shop-login', { body: { resources: [{ resourceId: 'shop-login',
+                encryptionMode: 'plain', recipientEnvelope: null, storedContent: { t: 'plain', v: { v: 1, name: 'Shop', kind: 'token', value: 'postgresql://shop' } },
+                entry: { ref: login, source: 'shared_resource', relationship: 'owner', name: 'Shop', kind: 'token', encryptionMode: 'plain', revision: 1,
+                    materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] } });
+        });
+
+        /** Their connection in the encrypted Account, and the questions that computer asks for each change. */
+        async function agentAsksFor(statements: readonly string[], { level, rules, ownerAccountId = accountId, inThisSession }: Readonly<{
+            level: string; rules: object; ownerAccountId?: string; inThisSession?: SessionApprovalConsentRowV1; }>) {
+            const { manifest } = await import('@happier-dev/plugins-database-workbench/manifest');
+            const contribution = manifest.contributes.accountCollections!.find(({ id }) => id === 'database-connections')!;
+            const contract = normalizePluginAccountCollectionContractV1({ pluginId,
+                contribution: contribution as Parameters<typeof normalizePluginAccountCollectionContractV1>[0]['contribution'] });
+            const value = { ownerAccountId, connectionId: 'shop', label: 'Shop', engine: 'postgresql', savedSecretRef: login, placement: 'machine', agentAccess: level,
+                originScope: { kind: 'machine', serverId: serverIdentityId, accountId }, originMachine: { machineId, installationId } };
+            homes.answer(serverId, `POST ${PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1}`, { body: { access: 'writable', contract } });
+            homes.answer(serverId, `POST ${PLUGIN_COLLECTION_GET_HTTP_PATH_V1}`, { select: () => {
+                const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: (row): row is typeof value => row !== null, value, encryptionMode: 'e2ee', ...sealing });
+                if (encoded.status === 'failed') throw new Error(encoded.reason);
+                return { body: { row: { rowId: 'shop', revision: 2, content: encoded.content, projection: encoded.projection }, absenceEpoch: 0 } };
+            } });
+            homes.answer(serverId, '/v2/account/settings', { body: { version: 8, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                kind: 'account_settings', ...sealing, payload: { actionsSettingsV1: { v: 1, actions: {}, ...rules } } }) } } });
+            const { storage } = await import('@/sync/domains/state/storage');
+            const previous = storage.getState();
+            onTestFinished(() => storage.setState(previous));
+            const access = { role: 'manage', accessState: 'ready', resourceMode: 'e2ee', sessionStart: 'scoped', custodian: { accountId: 'custodian', displayName: 'Owner' } } as const;
+            const ownerMetadataView = { path: '/shop', host: 'computer', machineId };
+            const ownerMetadata = { v: 1 as const, sessionId: 'their-session', workspace: { machineId },
+                scopedInstallation: { machineId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) } };
+            storage.setState({ sessions: { 'their-session': createSessionFixture({ id: 'their-session', serverId, active: true, encryptionMode: 'e2ee',
+                metadataLayoutVersion: 1, ownerMetadataView, [SESSION_OWNER_METADATA_PROJECTION]: { kind: 'owner', ownerMetadata, ownerMetadataView,
+                    ownerMetadataEnvelope: sealSessionOwnerMetadataEnvelopeV1({ ...sealing, ownerMetadata }) } }) },
+            machineListByServerId: { [serverId]: [createMachineFixture({ id: machineId, isShared: true, access })] }, machineListStatusByServerId: { [serverId]: 'idle' } });
+            homes.answer(serverId, `/v1/machines/${machineId}`, { body: { machine: { ...createPlainMachineRowFixture({ id: machineId, accountId: 'custodian' }),
+                installationId, installationPublicKey: encodeBase64(installation.publicKey), access } } });
+            const encryption = await createEncryptionFromAuthCredentials(account.credentials);
+            async function store(index: number, header: Parameters<ArtifactEncryption['encryptHeader']>[0], body: string, served: object = { kind: null, kindHint: null }) {
+                const [artifactId, dataKey] = [`01a28ad6-9e6e-7a0b-8c0e-3a5f6f1f0b0${index}`, new Uint8Array(32).fill(50 + index)];
+                const cipher = new ArtifactEncryption(dataKey);
+                homes.artifacts(serverId).replaceStoredRow({ id: artifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
+                    kind: null, ...served, seq: 1, createdAt: 1, updatedAt: 1, headerVersion: 1, bodyVersion: 1,
+                    header: await cipher.encryptHeader(header), body: await cipher.encryptBody({ body }),
+                    dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' })) });
+                return artifactId;
+            }
+            if (inThisSession) await store(9, buildSessionApprovalConsentsHeaderV1('their-session'),
+                serializeSessionApprovalConsentsBodyV1('their-session', [inThisSession]),
+                { ...projectArtifactStoredKind(SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1), approvalSessionId: 'their-session' });
+            const questions = await Promise.all(statements.map(async (sql, index) => {
+                const ask = TargetActionApprovalRequestV1Schema.parse({ v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+                    createdBy: { surface: 'agent' }, requestedSurface: 'agent', qualifiedActionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1, secretInputPaths: [],
+                    input: { operation: 'statement.run', mode: 'write', target: { kind: 'connection', ownerAccountId, connectionId: 'shop' }, statements: [{ sql, parameters: [] }] },
+                    sourceCustody: { kind: 'development', registeredRootId: '/plugins/database' }, policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64),
+                    replayPlacement: { serverId: serverIdentityId, machineId }, askedForSavedData: true,
+                    executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: serverIdentityId, serverIdentityId, accountId, machineId,
+                        caller: { kind: 'session', sessionId: 'their-session', starterDepth: 0, turnDepth: 0 },
+                        target: { kind: 'machine', machineId }, actionId: 'action.invoke', requestId: `agent-call-${index}` }, summary: 'Run SQL' });
+                const artifactId = await store(index, buildTargetActionApprovalArtifactHeaderV1(ask), JSON.stringify(ask));
+                return { artifactId, ask };
+            }));
+            const { createLazyDefaultActionExecutor } = await import('@/sync/ops/actions/lazyDefaultActionExecutor');
+            const sent: unknown[] = [];
+            onComputer = data => { sent.push(data); return { ok: true, result: { status: 'executed' } }; };
+            const results = [];
+            // What the open App does for each question it sees (`observeSavedDataAsks`).
+            for (const { artifactId } of questions) results.push(await createLazyDefaultActionExecutor().execute('approval.request.decide',
+                { artifactId, decision: 'approve', bySettings: true }, { surface: 'ui', serverId, expectedAccountId: accountId }));
+            return { results, sent };
+        }
+        const writes = ['update orders set paid = true', 'delete from drafts'];
+
+        it('answers each one by itself with "No approval" and their own Allow', async () => {
+            const { results, sent } = await agentAsksFor(writes, { level: 'readWriteNoApproval', rules: allow });
+            expect(results, JSON.stringify(results)).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true })]);
+            expect(sent).toEqual(writes.map(() => ({ pluginId, kv: [], secrets: [{ ref: login, value: 'postgresql://shop' }],
+                rows: [{ collectionId: 'database-connections', rowId: 'shop', entry: { revision: 2, value: expect.objectContaining({ agentAccess: 'readWriteNoApproval' }) } }] })));
+        }, 60_000);
+
+        it('keeps the question before an Agent changes who may write or forgets the database', async () => {
+            await agentAsksFor([], { level: 'readWriteNoApproval', rules: {} });
+            const { readChoiceForCaller } = await import('./requestPluginData');
+            const target = { kind: 'connection', ownerAccountId: accountId, connectionId: 'shop' };
+            const choose = (qualifiedId: string, input: Record<string, string>) => readChoiceForCaller({ accountLifetime: account.accountOnlyLifetime },
+                { kind: 'actions', contribution: parseQualifiedPluginActionId(qualifiedId)!, input: { target, ...input } },
+                { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'session', sessionId: 'their-session', starterDepth: 0, turnDepth: 0 }, serverId });
+            expect(await choose('happier.database/actions/access/set', { agentAccess: 'read' })).toBe('ask');
+            expect(await choose('happier.database/actions/targets/forget', {})).toBe('ask');
+        }, 60_000);
+
+        it.each([
+            { rule: 'a database that asks first', level: 'readWriteAsk', rules: allow },
+            { rule: 'a database set to None', level: 'none', rules: allow },
+            { rule: 'a database set to Read', level: 'read', rules: allow },
+            { rule: 'their own Ask', level: 'readWriteNoApproval', rules: ownAsk },
+            { rule: 'Ask first in this Session', level: 'readWriteNoApproval', rules: allow,
+                inThisSession: { actionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1, audience: 'agent', mode: 'ask_first' } as const },
+            { rule: "somebody else's database", level: 'readWriteNoApproval', rules: allow, ownerAccountId: 'olivia' },
+        ])('leaves both questions to the person for $rule', async ({ rule: _rule, ...saved }) => {
+            const { results, sent } = await agentAsksFor(writes, saved);
+            expect(results).toEqual(writes.map(() => expect.objectContaining({ ok: false, errorCode: 'present_user_required' })));
+            expect(sent).toEqual([]);
+        }, 60_000);
     });
 
     it('reads nothing for an Action that names no saved data', async () => {

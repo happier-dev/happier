@@ -1,5 +1,10 @@
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DatabaseTargetV1Schema } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
+import { DatabaseAgentLevelV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentDeployerV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import { PluginActionSurfaceV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
@@ -77,6 +82,29 @@ async function readAskedAction({ accountLifetime: { scope } }: Person, work: Req
     return plugin.kind === 'available' ? plugin.manifest.contributes.actions.find(({ id }) => id === work.contribution.localId) : undefined;
 }
 
+/**
+ * The Agent level that the person saved with their own database connection. That computer can't open it and asks; the App
+ * reads it here. A level that can't be read is a failure, never "No approval", so the question stays the person's.
+ */
+async function admitOwnDatabase(person: Person, { contribution, input }: Extract<RequestPluginWorkV1, { contribution: unknown }>, context: ActionExecutorContext) {
+    const actionId = formatQualifiedPluginActionId(contribution);
+    const target = DatabaseTargetV1Schema.safeParse(readRecord(input).target).data;
+    if (!isDatabaseActionIdV1(actionId) || target?.kind !== 'connection' || target.ownerAccountId !== person.accountLifetime.scope.accountId) return undefined;
+    const [{ withMachineLocalDatabaseAgentLevelV1 }, { summarizeDatabaseAccessV1 }, { DATABASE_CONNECTION_COLLECTION_ID_V1 }] = await Promise.all([
+        import('@happier-dev/protocol/deployments/deploymentApprovalScopeV1'), import('@happier-dev/databases/access'), import('@happier-dev/database-protocol/v1')]);
+    const unread = async () => ({ ok: false as const, errorCode: 'database_target_unavailable', error: 'database_target_unavailable' });
+    return await withMachineLocalDatabaseAgentLevelV1(unread, async () => {
+        try {
+            const { rows } = await openAccountData(person, contribution.pluginId, context.signal);
+            const row = await (await rows(DATABASE_CONNECTION_COLLECTION_ID_V1, context.signal)).get(target.connectionId);
+            const agentAccess = DatabaseAgentLevelV1Schema.parse(row?.value.agentAccess);
+            return { agentAccess, access: summarizeDatabaseAccessV1({ person: { mayWrite: true, editingOff: false }, agentAccess, requester: 'agent' }) };
+        } catch {
+            return await unread();
+        }
+    })({ actionId, input, context, phase: 'prepare' });
+}
+
 /** What the App reads or answers for this caller follows the Action's own rules and the person's Off and Ask, as on the computer. */
 export async function readChoiceForCaller(person: Person, work: RequestPluginWorkV1, caller: ActionExecutorContext) {
     if (work.kind !== 'actions') return 'allowed';
@@ -90,7 +118,9 @@ export async function readChoiceForCaller(person: Person, work: RequestPluginWor
     // The person's own press, or their answer to the question for exactly this request.
     if (surface.data === 'ui' || caller.presentUserConfirmation) return 'allowed';
     const { readPersonsChoiceForCaller } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
-    return await readPersonsChoiceForCaller(contribution, action, input, { ...caller, surface: surface.data });
+    const context = { ...caller, surface: surface.data };
+    return await readPersonsChoiceForCaller(contribution, action, input, context,
+        action.approvalScope === 'environment' ? await admitOwnDatabase(person, work, context) : undefined);
 }
 
 /** The App's part answered for the computer: the person gets it only if it is what that Action promises. */

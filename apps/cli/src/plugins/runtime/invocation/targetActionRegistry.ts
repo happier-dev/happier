@@ -1458,6 +1458,10 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     // A missing settings decision cannot let automation decide the approval.
                     approvalByActionSettings = 'person';
                 }
+                // With an unread target rule, a yes that their own rules here already leave to the person stays theirs. Otherwise
+                // their App, which can open that rule, decides whether it asks.
+                const asksEveryTime = environmentAdmission?.targetApproval?.databaseAgentLevel === 'readWriteAsk'
+                    || ownRuleUnread && approvalByActionSettings !== false && approvalByActionSettings !== 'answeredBySavedAllow';
                 // The data has to be asked for. The person's saved Allow may answer it, through their App.
                 if (invocation.askedForSavedData && approvalByActionSettings !== 'person') approvalByActionSettings = true;
                 return Object.freeze({
@@ -1487,7 +1491,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     ...(availability ? { availability } : {}),
                     input: preparedInput.input,
                     ...(environmentAdmission ? { environmentApprovalScope: environmentAdmission.scope } : {}),
-                    ...(ownRuleUnread || environmentAdmission?.targetApproval?.databaseAgentLevel === 'readWriteAsk' ? { targetAsksEveryTime: true as const } : {}),
+                    ...(asksEveryTime ? { targetAsksEveryTime: true as const } : {}),
                     secretInputPaths: registration.definition.secretInputPaths ?? [],
                     ...(registration.definition.secretInputLabels === undefined ? {} : {
                         secretInputLabels: registration.definition.secretInputLabels,

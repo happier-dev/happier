@@ -61,12 +61,15 @@ async function readSettingsRefusal(account: LazyActionAccountContext, request: T
     if (!work || !origin || origin.accountId !== account.accountId
         || running?.machineId !== machineId || installation?.machineId !== machineId) return refused('present_user_required');
     try {
-        const [{ readChoiceForCaller }, { resolveExecutorActionsSettingsV1 }, { settingsParse }, { raw }] = await Promise.all([
+        const [{ readChoiceForCaller }, { resolveExecutorActionsSettingsV1 }, { settingsParse }, { raw }, sessionApprovalConsents] = await Promise.all([
             import('@/sync/api/plugins/data/requestPluginData'), import('@/sync/domains/settings/actionsSettings'),
-            import('@/sync/domains/settings/settings'), account.readRawSettingsSnapshot()]);
+            import('@/sync/domains/settings/settings'), account.readRawSettingsSnapshot(),
+            // What they chose for this one Session. That computer can't open it either.
+            sessionId ? import('@happier-dev/protocol/actions/sessionApprovalConsentsV1').then(({ loadSessionApprovalConsentsV1 }) =>
+                loadSessionApprovalConsentsV1({ list: account.workflowArtifacts.list }, sessionId, signal)) : null]);
         const choice = await readChoiceForCaller({ accountLifetime: account.accountOnlyLifetime }, work, {
             surface: origin.surface, authority: origin.authority, actionCaller: origin.caller, serverId: account.serverId,
-            actionsSettings: resolveExecutorActionsSettingsV1(settingsParse(raw)), ...(signal ? { signal } : {}) });
+            actionsSettings: resolveExecutorActionsSettingsV1(settingsParse(raw)), sessionApprovalConsents, ...(signal ? { signal } : {}) });
         if (choice !== 'allowed') return refused(choice === 'off' ? 'action_disabled' : 'present_user_required');
         return { askDigest: savedDataAskDigestV1(artifactId, request), executorKeyPin: installation };
     } catch (error) { return refused(signal?.aborted ? 'cancelled' : readErrorCode(error)); }

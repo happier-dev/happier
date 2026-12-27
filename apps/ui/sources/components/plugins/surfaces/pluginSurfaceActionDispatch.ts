@@ -1225,6 +1225,7 @@ function requiresContributedActionCurrentIntent(
             defaultConfirmation: declarationDefault,
             defaultUiConfirmation: declarationDefault,
             approvalScope: environmentAdmission?.scope ?? undefined,
+            ...(environmentAdmission?.targetApproval ? { targetApproval: environmentAdmission.targetApproval } : {}),
             reviewRequired,
         });
         return routing.required || routing.uiConfirmationRequired === true;
@@ -1907,9 +1908,11 @@ export async function readPersonsChoiceForCaller(
     action: Pick<PluginUiActionProjection, 'dangerLevel' | 'confirmation' | 'confirmationWhen' | 'approvalScope'>,
     value: unknown,
     context: ActionExecutorContext & Readonly<{ surface: PluginSurfaceActionInvocationSurface }>,
+    /** What the caller already read of the person's own database, which no Environment holds. */
+    ownDatabase?: ActionEnvironmentApprovalScopeAdmissionV1 | ActionExecuteFailure,
 ): Promise<'off' | 'ask' | 'allowed'> {
     if (!isContributedActionEnabled(identity, context.surface, context)) return 'off';
-    const environment = await admitActionEnvironment(identity, action, value, context, context.signal);
+    const environment = ownDatabase ?? await admitActionEnvironment(identity, action, value, context, context.signal);
     // An Environment that can't be read answers nothing, so the question stays.
     return environment && 'ok' in environment
         || requiresContributedActionCurrentIntent(identity, context.surface, action, value, context.authority, context, environment)
