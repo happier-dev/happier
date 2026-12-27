@@ -451,7 +451,7 @@ export type GrowthPlacementService = Readonly<{
         options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthPlacementWriteResult>;
     finishCloudImport(siteId: string, revision: number,
         options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthPlacementWriteResult>;
-    runSeoCrawl?(siteId: string, input: Readonly<{ baseUrl: string; maxPages: number; noSitemapPageLimit?: number; displayName: string }>,
+    runSeoCrawl?(siteId: string, input: Readonly<{ baseUrl: string; maxPages?: number; noSitemapPageLimit?: number; displayName: string }>,
         options: Readonly<{ idempotencyKey: string; signal?: AbortSignal }>): Promise<GrowthSeoCrawlResponse>;
     measureSpeed?(siteId: string, input: GrowthSpeedInput,
         options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthSpeedResult>;

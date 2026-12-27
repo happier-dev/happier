@@ -989,13 +989,13 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
             metric: "hosted_ingress_events" as const,
         };
         const r1 = await inTx((tx) => reserveHostedUsageBucketInTx(tx, { ...bucketKey, delta: 600, limit: 1_000, now }));
-        expect(r1).toEqual({ ok: true, bucket: { ...bucketKey, reserved: 600, settled: 0 } });
+        expect(r1).toEqual({ ok: true, reservedUnits: 600, bucket: { ...bucketKey, reserved: 600, settled: 0 } });
         const r2 = await inTx((tx) => reserveHostedUsageBucketInTx(tx, { ...bucketKey, delta: 500, limit: 1_000, now }));
         expect(r2).toEqual({ ok: false, error: "bucket_limit_exceeded", limit: 1_000, used: 600 });
         const s1 = await inTx((tx) => settleHostedUsageBucketInTx(tx, { ...bucketKey, reservedDelta: 600, settledDelta: 400, now }));
         expect(s1).toEqual({ ...bucketKey, reserved: 0, settled: 400 });
         const r3 = await inTx((tx) => reserveHostedUsageBucketInTx(tx, { ...bucketKey, delta: 500, limit: 1_000, now }));
-        expect(r3).toEqual({ ok: true, bucket: { ...bucketKey, reserved: 500, settled: 400 } });
+        expect(r3).toEqual({ ok: true, reservedUnits: 500, bucket: { ...bucketKey, reserved: 500, settled: 400 } });
         const rel = await inTx((tx) => releaseHostedUsageBucketInTx(tx, { ...bucketKey, reservedDelta: 500, now }));
         expect(rel).toEqual({ ...bucketKey, reserved: 0, settled: 400 });
         const finalBucket = await inTx((tx) => readHostedUsageBucketInTx(tx, bucketKey));

@@ -919,7 +919,12 @@ describe('Growth worker SQLite execution', () => {
         });
     });
 
-    it.each([false, true])('runs a scheduled Cloud SEO Automation on demand with its discovery limit (sitemap: %s)', async sitemap => {
+    it.each([
+        { sitemap: false, requestedMax: 3 },
+        { sitemap: true, requestedMax: 3 },
+        { sitemap: false, requestedMax: undefined },
+        { sitemap: true, requestedMax: undefined },
+    ])('runs a scheduled Cloud SEO Automation on demand (sitemap: $sitemap, maxPages: $requestedMax)', async ({ sitemap, requestedMax }) => {
         const owner = await account('pro');
         const other = await account('pro');
         const { siteId } = await cloudSite(owner.id);
@@ -932,7 +937,7 @@ describe('Growth worker SQLite execution', () => {
         });
         await withAuthenticatedTestApp(app => { growthPlacementRoutes(app); automationRoutes(app); }, async app => {
             const automationId = randomUUID();
-            const cloudGrowth = { ...seoTarget(siteId), noSitemapPageLimit: 1 };
+            const cloudGrowth = { ...seoTarget(siteId), maxPages: requestedMax, noSitemapPageLimit: 1 };
             const saved = await app.inject({
                 method: 'POST', url: '/v3/automations', headers: { 'x-test-user-id': owner.id },
                 payload: { automationId, name: 'Automation', enabled: true, assignments: [], cloudGrowth,
@@ -961,7 +966,7 @@ describe('Growth worker SQLite execution', () => {
             expect((await start(owner.id, otherSite.siteId)).statusCode).toBe(409);
             expect((await start(owner.id, siteId, { ...payload, noSitemapPageLimit: 2 }, randomUUID())).statusCode).toBe(409);
             expect(network).not.toHaveBeenCalled();
-            const started = await start(owner.id, siteId, sitemap ? payload : { automationId, baseUrl, maxPages });
+            const started = await start(owner.id, siteId, sitemap || requestedMax === undefined ? payload : { automationId, baseUrl, maxPages });
             expect(started.statusCode, started.body).toBe(202);
             const { runId: crawlId } = started.json();
             const repeat = await start(owner.id);
@@ -983,7 +988,7 @@ describe('Growth worker SQLite execution', () => {
             expect(stored.json().rows).toHaveLength(sitemap ? 2 : 1);
             expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: sitemap ? 2 : 1 });
             await db.automation.update({ where: { id: automationId },
-                data: { cloudGrowthTarget: { ...cloudGrowth, maxPages: cloudGrowth.maxPages + 1 } } });
+                data: { cloudGrowthTarget: { ...cloudGrowth, maxPages: (requestedMax ?? 3) + 1 } } });
             const replayAfterEdit = await start(owner.id);
             expect(replayAfterEdit.statusCode, replayAfterEdit.body).toBe(202);
             expect(replayAfterEdit.json().runId).toBe(crawlId);
@@ -1112,6 +1117,26 @@ describe('Growth worker SQLite execution', () => {
         const secondAutomation = await savedSeoAutomation(second.id, seoTarget(secondSite.siteId));
         expect(await waitSeoRun((await startSeoRun(second.id, secondAutomation.id)).id))
             .toMatchObject({ state: 'failed', errorCode: 'bucket_limit_exceeded' });
+    });
+
+    it('crawls a sitemap past the fallback limit until the plan has no pages left', async () => {
+        const owner = await account('pro');
+        const { siteId } = await cloudSite(owner.id);
+        const paths = ['/', '/two', '/three', '/four'];
+        siteNetwork(path => path === '/sitemap.xml'
+            ? { status: 200, body: `<urlset>${paths.map(item => `<url><loc>http://93.184.216.34${item}</loc></url>`).join('')}</urlset>` }
+            : { status: paths.includes(path) ? 200 : 404 });
+        const { maxPages: _maxPages, ...target } = seoTarget(siteId);
+        const automation = await db.automation.create({ data: {
+            accountId: owner.id, name: 'Cloud SEO crawl', templateCiphertext: 'opaque-seo-definition',
+            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'seo_crawl',
+            cloudGrowthTarget: { ...target, noSitemapPageLimit: 1 },
+        } });
+        const { id } = await waitSeoRun((await startSeoRun(owner.id, automation.id)).id);
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id } })).toMatchObject({ state: 'succeeded' });
+        const [crawl] = await createHostedGrowthStore(owner.id).listSiteRows(siteId, 'crawl', { take: 1, idPrefix: id });
+        expect(crawl).toMatchObject({ value: { summary: { pagesTotal: 3, truncated: true } } });
+        expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 3 });
     });
 
     it('releases the unspent crawl reservation, refuses private addresses and keeps the first checked address after a rebind', async () => {
@@ -1855,7 +1880,8 @@ describe('Growth worker SQLite execution', () => {
         }
         if (mode === 'due_staged') {
             const result = (await store.readScheduledSocialPost(scheduledPostId))!.value;
-            expect(result.outcome).toBeNull();
+            // Only an activated draft is sent, so the sent one is the post's current draft.
+            expect(result).toMatchObject({ activeDraftRevision: 1, outcome: { status: 'published' } });
             expect(result.approvedDrafts?.find(draft => draft.triggerRevision === 1)?.outcome)
                 .toMatchObject({ status: 'published' });
             expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toMatchObject({ text: 'Approved edit' });

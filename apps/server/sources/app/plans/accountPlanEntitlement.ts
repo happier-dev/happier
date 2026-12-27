@@ -1193,7 +1193,7 @@ export async function reserveHostedGrowthUsageInTx(tx: Tx, input: Readonly<{
     env: NodeJS.ProcessEnv;
     now: Date;
     units: number;
-}> & (Readonly<{ metric: HostedGrowthMetric; teamId?: string | null }>
+}> & (Readonly<{ metric: HostedGrowthMetric; teamId?: string | null; upTo?: number }>
     | Readonly<{ metric: HostedGrowthSpeedMetric; requestWindow: Readonly<{ seconds: number; allowance: number }> }>)) {
     if ('requestWindow' in input) {
         await requireHostedGrowthPlacementPlanInTx(tx, input.accountId, input.env, input.now);
@@ -1209,7 +1209,7 @@ export async function reserveHostedGrowthUsageInTx(tx: Tx, input: Readonly<{
         : allowance.kind === 'limited' ? Math.min(allowance.value, MAX_HOSTED_USAGE_BUCKET_UNITS) : 0;
     return reserveHostedUsageBucketInTx(tx, { ownerKind: hosted.ownerKind, ownerId: hosted.ownerId,
         accountId: input.accountId,
-        metric: input.metric, delta: input.units, limit, now: input.now });
+        metric: input.metric, delta: input.units, upTo: input.upTo, limit, now: input.now });
 }
 
 function hostedAnalyticsOwnerKey(owner: string | Readonly<{ teamId: string }>): string {

@@ -62,7 +62,8 @@ export const listSitesInput = defineProtocolUnion([
 export type Site = ReturnType<typeof siteSchema.parse>;
 
 export function cloudCrawlLimits(site: Pick<Site, 'sitemapPageLimit' | 'noSitemapPageLimit'>) {
-    return { maxPages: site.sitemapPageLimit ?? site.noSitemapPageLimit, noSitemapPageLimit: site.noSitemapPageLimit };
+    return { ...(site.sitemapPageLimit === undefined ? {} : { maxPages: site.sitemapPageLimit }),
+        noSitemapPageLimit: site.noSitemapPageLimit };
 }
 type SiteActionContext = PluginInvocationContext | PluginAccountActionContext;
 type GrowthPlacementService = NonNullable<SiteActionContext['services']['growthPlacement']>;

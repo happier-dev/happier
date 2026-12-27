@@ -9,7 +9,7 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabaseReadTransa
 import { bingAccountRef, fetchBing } from './bing.js';
 import { listCloudHistory, seoHistoryRowId, transferPrefix, type CloudHistoryReader } from './crawlRepository.js';
 import { collectPages, insertSeoRows, openSeoDatabase, readJsonPage } from './database.js';
-import { projectKeywordTracking, type KeywordTracking } from './keywordSearchEvidence.js';
+import { matchesGscWindow, projectKeywordTracking, type KeywordTracking } from './keywordSearchEvidence.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { httpUrl, readHistoryPlacement, readSite, readSiteAndPlacement, text, writeSiteHistory, type Site } from './sites.js';
 
@@ -183,9 +183,12 @@ export async function readNativeGscSyncState(service: CloudHistoryReader, siteId
     return state?.id === id ? state.value : undefined;
 }
 
-async function readNativeGscWindow(service: CloudHistoryReader, siteId: string, property: string, signal: AbortSignal) {
-    const window = growthGscWindowV1Schema.safeParse(await readNativeGscSyncState(service, siteId, property, signal));
-    return window.success ? window.data : null;
+async function readNativeGscWindows(service: CloudHistoryReader, siteId: string, property: string, signal: AbortSignal) {
+    const state = await readNativeGscSyncState(service, siteId, property, signal);
+    const current = growthGscWindowV1Schema.safeParse(state);
+    const joint = growthGscWindowV1Schema.safeParse(state && typeof state === 'object' && 'queryPageWindow' in state
+        ? state.queryPageWindow : undefined);
+    return { current: current.data ?? null, joint: joint.data ?? null };
 }
 
 async function readNativeQueryDimensions(service: CloudHistoryReader, siteId: string, property: string,
@@ -201,46 +204,46 @@ export function readNativeGscPageWindow(service: CloudHistoryReader, siteId: str
     return listNativeGscRows(service, siteId, 'gscDimension', signal, growthGscDimensionRowPrefix(property, 'page', window));
 }
 
-export async function readNativeGscQueryPages(service: CloudHistoryReader, siteId: string, property: string, signal: AbortSignal) {
-    const state = await readNativeGscSyncState(service, siteId, property, signal);
-    const window = growthGscWindowV1Schema.safeParse(state && typeof state === 'object' && 'queryPageWindow' in state
-        ? state.queryPageWindow : undefined);
-    if (!window.success) return null;
-    const rows = await listNativeGscRows(service, siteId, 'gscDimension', signal,
-        growthGscDimensionRowPrefix(property, 'query_page', window.data));
-    return rows.flatMap(row => row.kind === 'gscDimension' && row.value.dimension === 'query_page' ? [row.value] : []);
+function readNativeGscJointDimensions(service: CloudHistoryReader, siteId: string, property: string,
+    window: GrowthGscWindow, signal: AbortSignal) {
+    return listNativeGscRows(service, siteId, 'gscDimension', signal, growthGscDimensionRowPrefix(property, 'query_page', window));
 }
 
-async function readNativeReportDimensions(service: CloudHistoryReader, site: Pick<Site, 'id' | 'gscProperty'>, signal: AbortSignal) {
-    const property = site.gscProperty;
-    const window = property ? await readNativeGscWindow(service, site.id, property, signal) : null;
-    if (!property || !window) {
-        return { window, rows: await listNativeGscRows(service, site.id, 'gscDimension', signal) };
+type GscWindows = Awaited<ReturnType<typeof readNativeGscWindows>>;
+
+async function readNativeGscDimensions(service: CloudHistoryReader, siteId: string, property: string,
+    signal: AbortSignal, projection: 'full' | 'keywords') {
+    const windows = await readNativeGscWindows(service, siteId, property, signal);
+    if (!windows.current) {
+        const prefix = projection === 'keywords' ? growthGscLegacyDimensionRowPrefix(property, 'query') : undefined;
+        return { windows, rows: await listNativeGscRows(service, siteId, 'gscDimension', signal, prefix) };
     }
-    const [queries, pages] = await Promise.all([
-        readNativeQueryDimensions(service, site.id, property, window, signal),
-        readNativeGscPageWindow(service, site.id, property, window, signal),
+    const [queries, pages, joint] = await Promise.all([
+        readNativeQueryDimensions(service, siteId, property, windows.current, signal),
+        projection === 'full' ? readNativeGscPageWindow(service, siteId, property, windows.current, signal) : [],
+        windows.joint ? readNativeGscJointDimensions(service, siteId, property, windows.joint, signal) : [],
     ]);
-    return { window, rows: [...queries, ...pages] };
+    return { windows, rows: [...queries, ...pages, ...joint] };
 }
 
 function isGscQueryOrPage(row: SearchDimension): boolean {
     return row.dimension === 'query' || row.dimension === 'page';
 }
 
-function isSupersededByNativeGscWindow(row: SearchDimension, window: GrowthGscWindow | null): boolean {
-    return window !== null && isGscQueryOrPage(row)
-        && row.windowStart === window.windowStart && row.windowEnd === window.windowEnd;
+function isSupersededByNativeGscWindow(row: SearchDimension, windows: GscWindows): boolean {
+    // A native window replaces the transferred rows of the same period, also when it holds no rows.
+    const window = row.dimension === 'query_page' ? windows.joint : isGscQueryOrPage(row) ? windows.current : null;
+    return window !== null && matchesGscWindow(row, window);
 }
 
-function mergeCloudSearchDimensions(imported: readonly SearchDimension[], window: GrowthGscWindow | null,
+function mergeCloudSearchDimensions(imported: readonly SearchDimension[], windows: GscWindows,
     native: readonly GrowthGscRowV1[], property: string | null) {
     const rows = new Map<string, SearchDimension>();
     for (const row of imported) {
-        if (!isSupersededByNativeGscWindow(row, window)) rows.set(dimensionKey(row), row);
+        if (!isSupersededByNativeGscWindow(row, windows)) rows.set(dimensionKey(row), row);
     }
     for (const item of native) {
-        if (item.kind !== 'gscDimension' || item.value.property !== property || item.value.dimension === 'query_page') continue;
+        if (item.kind !== 'gscDimension' || item.value.property !== property) continue;
         const { property: _property, syncedAt: _syncedAt, ...row } = item.value;
         const dimension = { ...row, incomplete: row.incomplete ?? false };
         rows.set(dimensionKey(dimension), dimension);
@@ -260,12 +263,12 @@ export async function cloudSearchTransferFilter(
     service: CloudHistoryReader, site: Pick<Site, 'id' | 'gscProperty'>, signal: AbortSignal,
 ) {
     const property = site.gscProperty;
-    const window = property ? await readNativeGscWindow(service, site.id, property, signal) : null;
+    const windows = property ? await readNativeGscWindows(service, site.id, property, signal) : null;
     return (item: GrowthRow) => {
-        if (!window || item.kind !== 'seoHistory' || item.value.table !== 'search_dimensions') return true;
+        if (!windows || item.kind !== 'seoHistory' || item.value.table !== 'search_dimensions') return true;
         const row = transferredDimension(item);
         return row.siteId !== site.id || row.source !== 'gsc' || (row.property !== property && row.property !== '')
-            || !isSupersededByNativeGscWindow(row.dimension, window);
+            || !isSupersededByNativeGscWindow(row.dimension, windows);
     };
 }
 
@@ -285,23 +288,49 @@ export async function readTransferredGscCutoff(service: CloudHistoryReader, site
     return cutoff;
 }
 
+/** The latest transferred period. Reports may read legacy days without a property; a sync still backfills them. */
+async function readTransferredGscWindow(service: CloudHistoryReader, siteId: string, property: string, signal: AbortSignal) {
+    const cutoff = await readTransferredGscCutoff(service, siteId, property, signal)
+        ?? await readTransferredGscCutoff(service, siteId, '', signal);
+    return cutoff ? growthGscWindowEndingAt(cutoff) : null;
+}
+
+async function readTransferredDimensions(service: CloudHistoryReader, siteId: string, source: Source, property: string,
+    signal: AbortSignal, dimension?: 'query_page') {
+    const rows = await listCloudHistory(service, siteId, 'seoHistory', signal,
+        transferPrefix('search_dimensions', siteId, source, property, ...(dimension ? [dimension] : [])));
+    return rows.map(transferredDimension)
+        .filter(row => row.siteId === siteId && row.source === source && row.property === property)
+        .map(row => row.dimension);
+}
+
 export async function readTransferredSearchDimensions(
     service: CloudHistoryReader, siteId: string, source: Source, property: string, signal: AbortSignal,
 ): Promise<SearchDimension[]> {
-    async function read(storageProperty: string) {
-        const rows = await listCloudHistory(service, siteId, 'seoHistory', signal,
-            transferPrefix('search_dimensions', siteId, source, storageProperty));
-        return rows.map(transferredDimension)
-            .filter(row => row.siteId === siteId && row.source === source && row.property === storageProperty)
-            .map(row => row.dimension);
-    }
-    const selected = await read(property);
+    const selected = await readTransferredDimensions(service, siteId, source, property, signal);
     if (source !== 'gsc' || !property || selected.some(isGscQueryOrPage)) return selected;
 
     // Legacy Machine observations can coexist with explicit-property joint evidence.
-    const legacy = await read('');
+    const legacy = await readTransferredDimensions(service, siteId, source, '', signal);
     return selected.length ? [...legacy.filter(isGscQueryOrPage), ...selected] : legacy;
 }
+
+export async function readCloudGscJointEvidence(service: CloudHistoryReader, siteId: string, property: string, signal: AbortSignal) {
+    const windows = await readNativeGscWindows(service, siteId, property, signal);
+    if (windows.joint) {
+        if (windows.current && !matchesGscWindow(windows.joint, windows.current)) return [];
+        const rows = await readNativeGscJointDimensions(service, siteId, property, windows.joint, signal);
+        return mergeCloudSearchDimensions([], windows, rows, property);
+    }
+    const [dimensions, current] = await Promise.all([
+        readTransferredDimensions(service, siteId, 'gsc', property, signal, 'query_page'),
+        windows.current ?? readTransferredGscWindow(service, siteId, property, signal),
+    ]);
+    const window = current ?? latestDimensionWindow(dimensions, 'query_page');
+    return window ? dimensions.filter(row => matchesGscWindow(row, window)) : [];
+}
+
+const noNativeDimensions = { windows: { current: null, joint: null }, rows: [] };
 
 /** Read the transferred observations and overlay native Cloud GSC observations by their storage identity. */
 export async function readCloudSearchHistory(
@@ -317,7 +346,7 @@ export async function readCloudSearchHistory(
         listCloudHistory(service, site.id, 'seoHistory', signal, transferPrefix('search_daily', site.id, source)),
         includeDimensions ? readTransferredSearchDimensions(service, site.id, source, property ?? '', signal) : [],
         source === 'gsc' ? listNativeGscRows(service, site.id, 'gscDay', signal) : [],
-        source === 'gsc' && includeDimensions ? readNativeReportDimensions(service, site, signal) : { window: null, rows: [] },
+        source === 'gsc' && property && includeDimensions ? readNativeGscDimensions(service, site.id, property, signal, 'full') : noNativeDimensions,
     ]);
     const importedDays = dayRows.map(transferredDay);
     const storageProperty = source === 'gsc' && !importedDays.some(row => row.property === property)
@@ -326,21 +355,21 @@ export async function readCloudSearchHistory(
     for (const { site_id, source: rowSource, property: rowProperty, synced_at: _syncedAt, ...row } of importedDays) {
         if (site_id === site.id && rowSource === source && rowProperty === storageProperty) daily.set(row.date, row);
     }
-    const dimensions = mergeCloudSearchDimensions(importedDimensions, nativeDimensions.window, nativeDimensions.rows, property);
+    const dimensions = mergeCloudSearchDimensions(importedDimensions, nativeDimensions.windows, nativeDimensions.rows, property);
     for (const item of nativeDays) if (item.kind === 'gscDay' && item.value.property === property) {
         const { property: _property, syncedAt: _syncedAt, ...row } = item.value;
         daily.set(row.date, row);
     }
     const compare = (a: string | null, b: string | null) => a === b ? 0 : (a ?? '') < (b ?? '') ? -1 : 1;
-    return { source, property, window: nativeDimensions.window, daily: [...daily.values()].sort((a, b) => compare(a.date, b.date)),
+    return { source, property, window: nativeDimensions.windows.current, daily: [...daily.values()].sort((a, b) => compare(a.date, b.date)),
         dimensions: dimensions.sort((a, b) => compare(a.dimension, b.dimension) || compare(a.key, b.key)
             || compare(a.windowStart, b.windowStart) || compare(a.windowEnd, b.windowEnd)) };
 }
 
-function latestQueryWindow(dimensions: readonly SearchDimension[]) {
+function latestDimensionWindow(dimensions: readonly SearchDimension[], dimension: 'query' | 'query_page') {
     let latest: GrowthGscWindow | null = null;
     for (const row of dimensions) {
-        if (row.dimension !== 'query' || !row.windowEnd || !row.windowStart) continue;
+        if (row.dimension !== dimension || !row.windowEnd || !row.windowStart) continue;
         if (latest && row.windowEnd <= latest.windowEnd) continue;
         latest = { windowStart: row.windowStart, windowEnd: row.windowEnd };
     }
@@ -349,15 +378,14 @@ function latestQueryWindow(dimensions: readonly SearchDimension[]) {
 
 async function readCloudKeywordTracking(service: CloudHistoryReader, site: Site, source: Source, property: string,
     terms: readonly string[], signal: AbortSignal): Promise<KeywordTracking> {
-    const window = source === 'gsc' ? await readNativeGscWindow(service, site.id, property, signal) : null;
     const [importedRows, native] = await Promise.all([
         readTransferredSearchDimensions(service, site.id, source, property, signal),
-        source !== 'gsc' ? [] : window
-            ? readNativeQueryDimensions(service, site.id, property, window, signal)
-            : listNativeGscRows(service, site.id, 'gscDimension', signal, growthGscLegacyDimensionRowPrefix(property, 'query')),
+        source === 'gsc' ? readNativeGscDimensions(service, site.id, property, signal, 'keywords') : noNativeDimensions,
     ]);
-    const dimensions = mergeCloudSearchDimensions(importedRows, window, native, property);
-    return projectKeywordTracking(terms, source, window ?? latestQueryWindow(dimensions), dimensions);
+    const window = native.windows.current
+        ?? (source === 'gsc' ? await readTransferredGscWindow(service, site.id, property, signal) : null);
+    const dimensions = mergeCloudSearchDimensions(importedRows, native.windows, native.rows, property);
+    return projectKeywordTracking(terms, source, window ?? latestDimensionWindow(dimensions, 'query'), dimensions);
 }
 
 const localReport = { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.searchReportLocal } as ActionContract<SearchReportInput, SearchReport>;
@@ -376,7 +404,7 @@ async function readPlacedKeywordTracking(site: Site, source: Source, property: s
     if (growthPlacementHasCloudHistory(placement)) return readCloudKeywordTracking(service, site, source, property, terms, context.signal);
     const report = await readMachineReport(site, { siteId: site.id, source }, placement, context);
     const latest = report.daily.at(-1)?.date;
-    const window = source === 'gsc' && latest ? growthGscWindowEndingAt(latest) : latestQueryWindow(report.dimensions);
+    const window = source === 'gsc' && latest ? growthGscWindowEndingAt(latest) : latestDimensionWindow(report.dimensions, 'query');
     return projectKeywordTracking(terms, source, window, report.dimensions);
 }
 
@@ -435,9 +463,10 @@ export async function reportSearchPerformance(input: SearchReportInput, context:
     const dimensions = await collectPages<ReturnType<typeof dimensionRow.parse>>(last => readJsonPage(db, `SELECT dimension,key,window_start,window_end,
         json_object('dimension',dimension,'key',key,'clicks',clicks,'impressions',impressions,'ctr',ctr,'position',position,
             'windowStart',nullif(window_start,''),'windowEnd',nullif(window_end,''),'incomplete',json(CASE incomplete WHEN 1 THEN 'true' ELSE 'false' END)) AS value
-        FROM search_dimensions WHERE site_id=? AND source=? AND property=? AND (dimension,key,window_start,window_end)>(?,?,?,?)
+        FROM search_dimensions WHERE site_id=? AND source=? AND (property=? OR (property=? AND dimension='query_page'))
+            AND (dimension,key,window_start,window_end)>(?,?,?,?)
             AND (? IS NULL OR window_end>=?) AND (? IS NULL OR window_start<=?)`,
-    [...args, last?.dimension ?? '', last?.key ?? '', last?.windowStart ?? '', last?.windowEnd ?? '', ...dateArgs],
+    [...args, input.source === 'gsc' ? property ?? '' : storageProperty, last?.dimension ?? '', last?.key ?? '', last?.windowStart ?? '', last?.windowEnd ?? '', ...dateArgs],
     'dimension,key,window_start,window_end', signal));
     return { source: input.source, property, daily, dimensions };
 }

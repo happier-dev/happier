@@ -168,6 +168,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 const result = await run(signal, async attemptSignal => {
                     const reservation = await reserveCloudGrowthOccurrenceUsage(attempt, env, attemptSignal);
                     if (!reservation.ok) return reservation;
+                    if (reservation.reservedPages === null) return { ok: false as const, error: 'invalid_input' };
                     crawlProgress.current = { attempt, usedPages: 0, persistedPages: 0 };
                     try {
                         const { baseUrl, maxPages, noSitemapPageLimit, indexNowKey } = claim.seoTarget;
@@ -180,10 +181,11 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         }
                         const startedAt = Date.now();
                         const input = { kind: 'seo_crawl' as const, baseUrl, maxPages, noSitemapPageLimit };
-                        const value = await selectVerifiedCloudGrowthJob('seo_crawl').execute(input, attemptSignal, total => {
-                            const progress = crawlProgress.current;
-                            if (progress) progress.usedPages = Math.max(progress.usedPages, total);
-                        });
+                        const value = await selectVerifiedCloudGrowthJob('seo_crawl')
+                            .execute(input, reservation.reservedPages, attemptSignal, total => {
+                                const progress = crawlProgress.current;
+                                if (progress) progress.usedPages = Math.max(progress.usedPages, total);
+                            });
                         attemptSignal.throwIfAborted();
                         const { cloudCrawlRows, createCrawlRecord } = await import('@happier-dev/plugins-seo/hosted');
                         const crawl = createCrawlRecord(claim.runId, {

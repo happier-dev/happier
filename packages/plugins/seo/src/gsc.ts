@@ -1,4 +1,4 @@
-import { cloudCrawlHeaders, listCloudHistory, readCloudCrawlHeader, readCloudCrawlPageRows, readMachineDeployCrawlHeader, transferPrefix, type CloudHistoryReader, type DeployCrawlHeader } from './crawlRepository.js';
+import { cloudCrawlHeaders, listCloudHistory, readCloudCrawlHeader, readCloudCrawlPageRows, readMachineDeployCrawlHeader, type CloudHistoryReader, type DeployCrawlHeader } from './crawlRepository.js';
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { growthGscDimensionRowPrefix, growthGscWindowEndingAt, growthPlacementHasCloudHistory, type GrowthGscWindow } from '@happier-dev/plugin-sdk/protocol';
@@ -8,7 +8,7 @@ import { CRITICAL_NOTIFICATION } from './history.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, gscAccountRef } from './gscContract.js';
 import { collectPages, GSC_DAILY_SQL, GSC_DEPLOYS_SQL, GSC_DIMENSION_SQL, GSC_LATEST_FINAL_SQL, GSC_UNOBSERVED_SQL, openSeoDatabase, readJsonPage } from './database.js';
 import { keywordCannibalization, trackedKeywords } from './keywords.js';
-import { gscStorageProperty, readCloudSearchHistory, readNativeGscPageWindow, readNativeGscQueryPages, readNativeGscSyncState, readTransferredGscCutoff, readTransferredSearchDimensions, replaceSearchWindow, storeSearchRows } from './searchPerformance.js';
+import { gscStorageProperty, readCloudSearchHistory, readCloudGscJointEvidence, readNativeGscPageWindow, readNativeGscSyncState, readTransferredGscCutoff, readTransferredSearchDimensions, replaceSearchWindow, storeSearchRows } from './searchPerformance.js';
 import { noindex } from './robots.js';
 import { httpUrl, readHistoryPlacement, readSite, sites, text, writeSiteHistory, type Site } from './sites.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
@@ -546,12 +546,17 @@ export async function auditSearch(input: ReturnType<typeof gscAuditInput.parse>,
 export async function retainedCannibalization(site: Site, db: DaemonDatabase, context: PluginInvocationContext) {
     if (!site.gscProperty) return [];
     const { signal } = context;
+    const storageProperty = await gscStorageProperty(db, site.id, site.gscProperty, signal);
+    const cutoff = await getLatestFinalDate(db, site.id, storageProperty, signal);
+    const current = cutoff ? growthGscWindowEndingAt(cutoff) : null;
     const rows = await collectPages<{ key: string; impressions: number }>(last => readJsonPage(db, `
         SELECT key,json_object('key',key,'impressions',impressions) AS value FROM search_dimensions own
         WHERE site_id=? AND source='gsc' AND property=? AND dimension='query_page' AND key>?
-            AND window_end=(SELECT max(window_end) FROM search_dimensions
-                WHERE site_id=own.site_id AND source=own.source AND property=own.property AND dimension=own.dimension)
-    `, [site.id, site.gscProperty, last?.key ?? ''], 'key', signal));
+            AND window_end=coalesce(?, (SELECT max(window_end) FROM search_dimensions
+                WHERE site_id=own.site_id AND source=own.source AND property=own.property AND dimension=own.dimension))
+            AND (? IS NULL OR window_start=?)
+    `, [site.id, site.gscProperty, last?.key ?? '', current?.windowEnd ?? null, current?.windowStart ?? null,
+        current?.windowStart ?? null], 'key', signal));
     return retainedKeywordFindings(site, rows, context);
 }
 
@@ -567,24 +572,8 @@ async function retainedKeywordFindings(site: Site, rows: { key: string; impressi
 
 export async function readCloudCannibalization(site: Site, service: CloudHistoryReader, context: PluginAccountActionContext) {
     if (!site.gscProperty || !site.keywordAttachments?.length) return [];
-    const native = await readNativeGscQueryPages(service, site.id, site.gscProperty, context.signal);
-    if (native) return retainedKeywordFindings(site, native, context);
-    const rows = await listCloudHistory(service, site.id, 'seoHistory', context.signal,
-        transferPrefix('search_dimensions', site.id, 'gsc', site.gscProperty, 'query_page'));
-    let latest = '';
-    let latestRows: { key: string; impressions: number }[] = [];
-    for (const item of rows) {
-        if (item.kind !== 'seoHistory' || item.value.table !== 'search_dimensions') continue;
-        const row = cloudRecord(item.value.row);
-        const end = cloudString(row.window_end);
-        if (end < latest) continue;
-        if (end > latest) {
-            latest = end;
-            latestRows = [];
-        }
-        latestRows.push({ key: cloudString(row.key), impressions: cloudNumber(row.impressions) });
-    }
-    return retainedKeywordFindings(site, latestRows, context);
+    const rows = await readCloudGscJointEvidence(service, site.id, site.gscProperty, context.signal);
+    return retainedKeywordFindings(site, rows, context);
 }
 
 function searchDate(value: string | undefined) {

@@ -18,7 +18,7 @@ export type KeywordTracking = {
 };
 
 type Row = Metrics & { dimension: string; key: string; windowStart: string | null; windowEnd: string | null };
-const matchesWindow = (row: Row, window: GrowthGscWindow) =>
+export const matchesGscWindow = (row: Pick<Row, 'windowStart' | 'windowEnd'>, window: GrowthGscWindow) =>
     row.windowStart === window.windowStart && row.windowEnd === window.windowEnd;
 const projectPeriod = (window: GrowthGscWindow | null) => window && {
     startDate: window.windowStart, endDate: window.windowEnd,
@@ -37,10 +37,10 @@ export function projectKeywordTracking(
             const key = normalizePhrase(row.key);
             if (!tracked.has(key)) continue;
             const value = { impressions: row.impressions, clicks: row.clicks, position: row.position };
-            if (matchesWindow(row, current)) currentQueries.set(key, value);
-            if (prior && matchesWindow(row, prior)) priorQueries.set(key, value);
+            if (matchesGscWindow(row, current)) currentQueries.set(key, value);
+            if (prior && matchesGscWindow(row, prior)) priorQueries.set(key, value);
         }
-        if (source !== 'gsc' || row.dimension !== 'query_page' || !matchesWindow(row, current)) continue;
+        if (source !== 'gsc' || row.dimension !== 'query_page' || !matchesGscWindow(row, current)) continue;
         let key: unknown;
         try {
             key = JSON.parse(row.key);

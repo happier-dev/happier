@@ -9,19 +9,22 @@ import { SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/scheduled-posts';
 
 import { MAX_HOSTED_USAGE_BUCKET_UNITS } from '@/app/plans/hostedUsageBucket';
 
-export function cloudSeoCrawlPageCeiling(target: { maxPages: number; noSitemapPageLimit?: number }) {
-    return Math.max(target.maxPages, target.noSitemapPageLimit ?? target.maxPages);
+/** Minimum reservation for the configured limits. Plans supplies the sitemap ceiling when it is omitted. */
+export function cloudSeoCrawlPageCeiling(target: { maxPages?: number; noSitemapPageLimit?: number }) {
+    return Math.max(target.maxPages ?? 0, target.noSitemapPageLimit ?? 0);
 }
 
 export function readCloudSeoCrawlTarget(input: unknown) {
     const target = AutomationCloudSeoCrawlTargetSchema.safeParse(input);
-    return target.success && cloudSeoCrawlPageCeiling(target.data) <= MAX_HOSTED_USAGE_BUCKET_UNITS ? target.data : null;
+    if (!target.success) return null;
+    const ceiling = cloudSeoCrawlPageCeiling(target.data);
+    return ceiling >= 1 && ceiling <= MAX_HOSTED_USAGE_BUCKET_UNITS ? target.data : null;
 }
 
 const seoCrawlInput = z.strictObject({
     kind: z.literal('seo_crawl'),
     baseUrl: z.url({ protocol: /^https?$/ }),
-    maxPages: z.number().int().min(1).max(MAX_HOSTED_USAGE_BUCKET_UNITS),
+    maxPages: z.number().int().min(1).max(MAX_HOSTED_USAGE_BUCKET_UNITS).optional(),
     noSitemapPageLimit: z.number().int().min(1).max(MAX_HOSTED_USAGE_BUCKET_UNITS).optional(),
 });
 const gscSyncInput = z.strictObject({
@@ -157,9 +160,10 @@ const verifiedCloud = {
     seo_crawl: {
         input: seoCrawlInput,
         metric: 'growth_crawl_pages',
-        async execute(job: z.infer<typeof seoCrawlInput>, signal: AbortSignal, onPage: (total: number) => void | Promise<void>): Promise<Awaited<ReturnType<typeof import('@happier-dev/plugins-seo/hosted').crawlSite>>> {
+        async execute(job: z.infer<typeof seoCrawlInput>, reservedPages: number, signal: AbortSignal,
+            onPage: (total: number) => void | Promise<void>): Promise<Awaited<ReturnType<typeof import('@happier-dev/plugins-seo/hosted').crawlSite>>> {
             const { crawlSite } = await import('@happier-dev/plugins-seo/hosted');
-            return crawlSite({ ...job, signal, onPage });
+            return crawlSite({ ...job, reservedPages, signal, onPage });
         },
     },
     gsc_sync: {

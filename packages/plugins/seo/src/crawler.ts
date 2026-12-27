@@ -26,7 +26,7 @@ export { noindex } from './robots.js';
 
 const MAX_SITEMAP_DEPTH = 3;
 const MAX_SITEMAP_FILES = 50;
-const MAX_SITEMAP_PAGES = 5_000;
+export const MAX_SITEMAP_PAGES = 5_000;
 const ROBOTS_REDIRECTS = 5;
 // Bound each attempt, including DNS and a stalled response body.
 const REQUEST_TIMEOUT_MS = 30_000;

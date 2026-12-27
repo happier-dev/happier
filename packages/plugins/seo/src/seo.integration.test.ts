@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { projectHostedBingObservation } from './hosted.js';
+import { crawlSite as crawlHosted, projectHostedBingObservation } from './hosted.js';
 import { measureHostedSpeed } from './hostedSpeed.js';
 import type { LookupAddress, LookupAllOptions } from 'node:dns';
 import dns from 'node:dns/promises';
@@ -2404,14 +2404,25 @@ describe('SEO backend with SQLite and HTTP', () => {
         });
         for (const migration of seoDatabase.migrations) await migration.up(sqlite.db);
         const transferredPage = `${baseUrl}/stale-transferred-page`;
-        const joint = JSON.stringify(['growth', `${baseUrl}/retained-joint-page`]);
+        const urls = [baseUrl + '/', baseUrl + '/article'];
+        const staleJoint = JSON.stringify(['growth', baseUrl + '/retained-joint-page']);
+        const jointWindow = { windowStart: current.startDate, windowEnd: current.endDate };
+        Object.assign(cloudRows[1]!.value, { queryPageWindow: jointWindow });
+        if (hasCurrent) for (const url of urls) {
+            const key = JSON.stringify(['growth', url]);
+            cloudRows.push({ kind: 'gscDimension',
+                id: growthGscDimensionRowId(growthGscDimensionRowPrefix(baseUrl, 'query_page', jointWindow), key),
+                value: { property: baseUrl, dimension: 'query_page', ...jointWindow,
+                    key, clicks: 4, impressions: 32, position: 11, ctr: 0.125, syncedAt: 123 },
+            });
+        }
         const transferredRows = [
             ['query', 'growth', current],
             ['query', 'stale-transferred-term', current],
             ['page', transferredPage, current],
             ['query', 'growth', prior],
             ['query', 'retained-prior-term', prior],
-            ['query_page', joint, current],
+            ['query_page', staleJoint, current],
         ] as const;
         for (const [dimension, key, period] of transferredRows) {
             await sqlite.db.execute(`INSERT INTO search_dimensions
@@ -2437,23 +2448,38 @@ describe('SEO backend with SQLite and HTTP', () => {
                 current: hasCurrent ? { clicks: 12, impressions: 96, position: 8 } : null,
                 prior: { clicks: 4, impressions: 32, position: 11 },
                 delta: hasCurrent ? { clicks: 8, impressions: 64, position: -3 } : null }],
-            cannibalization: { status: 'observed' },
+            cannibalization: { findings: hasCurrent ? [{ keyword: 'growth', urls }] : [] },
         } } } });
         const queryReads = cloudHistoryReads.filter(read => read.kind === 'gscDimension').map(read => read.idPrefix);
         const prefix = ({ startDate, endDate }: typeof current) =>
             growthGscDimensionRowPrefix(baseUrl, 'query', { windowStart: startDate, windowEnd: endDate });
-        expect(queryReads).toHaveLength(4);
-        expect(new Set(queryReads)).toEqual(new Set([prefix(current), prefix(prior)]));
+        expect.soft(queryReads).toHaveLength(6);
+        expect.soft(new Set(queryReads)).toEqual(new Set([prefix(current), prefix(prior),
+            growthGscDimensionRowPrefix(baseUrl, 'query_page', jointWindow)]));
+        const retainedCrawlId = 'cannibalization-crawl';
+        cloudRows.push({
+            kind: 'crawl', id: retainedCrawlId, value: {
+                header: { servingUrl: baseUrl, trigger: 'manual', startedAt: 1, finishedAt: 2 },
+                summary: { state: 'succeeded', pagesTotal: 1, discovery: 'links',
+                    sitemapStatus: 'absent', truncated: false, graphObserved: true },
+            },
+        }, { kind: 'crawlPage', id: JSON.stringify([retainedCrawlId, urls[0]]), value: { crawlId: retainedCrawlId, page: {
+            url: urls[0], statusCode: 200, robotsMeta: null, title: 'Docs',
+            inSitemap: false, schemaTypes: [], jsonLd: 'absent', fetchedAt: 2, analysis: htmlAnalysis,
+        } } });
+        const audit = await host.invokeAction(SEO_ACTION_IDS.audit, { siteId: site.id },
+            { surface: 'ui', requesterAccount: { accountId: 'requester' } }) as { findings: { code: string; urls: string[] }[] };
+        expect(audit.findings.filter(finding => finding.code === 'gsc_keyword_cannibalization')
+            .map(finding => finding.urls)).toEqual(hasCurrent ? [urls] : []);
         const report = await host.invokeAction(SEO_ACTION_IDS.searchReport, { siteId: site.id, source: 'gsc' },
             { surface: 'ui', requesterAccount: { accountId: 'requester' } });
         expect(report).toMatchObject({ dimensions: expect.arrayContaining([
             expect.objectContaining({ dimension: 'query', key: 'retained-prior-term', windowEnd: prior.endDate }),
-            expect.objectContaining({ dimension: 'query_page', key: joint, windowEnd: current.endDate }),
         ]) });
         expect(report).toHaveProperty('dimensions');
         const { dimensions } = report as { dimensions: Array<{ key: string; windowEnd: string | null }> };
         expect(dimensions.filter(row => row.windowEnd === current.endDate).map(row => row.key).sort())
-            .toEqual((hasCurrent ? [joint, 'growth', 'untracked'] : [joint]).sort());
+            .toEqual((hasCurrent ? [...urls.map(url => JSON.stringify(['growth', url])), 'growth', 'untracked'] : []).sort());
         const priorReport = await host.invokeAction(SEO_ACTION_IDS.searchReport, {
             siteId: site.id, source: 'gsc', ...prior,
         }, { surface: 'ui', requesterAccount: { accountId: 'requester' } });
@@ -2534,6 +2560,20 @@ describe('SEO backend with SQLite and HTTP', () => {
             VALUES (?,'gsc',?,?,3,25,0.12,19,100)`, [site.id, baseUrl, current.endDate]);
         await expect(action(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud }))
             .resolves.toMatchObject({ placement: cloud });
+        const keyword = 'retained prior term';
+        await action(SEO_ACTION_IDS.keywordsSave, { name: 'Site terms', siteId: site.id,
+            terms: [{ id: 'term', keyword, priority: 1, source: 'manual' }] });
+        const superseded = rows.find(row => row.kind === 'seoHistory' && row.value.table === 'search_dimensions'
+            && typeof row.value.row === 'object' && row.value.row !== null && 'key' in row.value.row
+            && row.value.row.key === 'superseded current term')!;
+        rows.splice(rows.indexOf(superseded), 1);
+        await expect.soft(host.invokeAction(SEO_ACTION_IDS.keywordsList, { siteId: site.id, includeTracking: true },
+            { surface: 'ui', requesterAccount: { accountId: 'requester' } }))
+            .resolves.toMatchObject({ tracking: { gsc: { status: 'ready', evidence: {
+                periods: { current, prior },
+                terms: [{ keyword, current: null, prior: { position: 19 }, delta: null }],
+            } } } });
+        rows.push(superseded);
         rows.push({ kind: 'site', id: growthGscSyncStateRowId(baseUrl),
             value: { property: baseUrl, latestFinalDate: current.endDate, windowStart: current.startDate,
                 windowEnd: current.endDate, syncedAt: 123 } });
@@ -2952,6 +2992,26 @@ describe('SEO daemon Actions', () => {
             expect.objectContaining({ inputs: expect.objectContaining({ siteId: saved.site.id }),
                 trigger: expect.objectContaining({ kind: 'schedule' }) }),
         ]));
+    });
+
+    it.each([false, true])('keeps a fallback-only crawl the same on Machine and Home (no sitemap: %s)', async interceptSitemap => {
+        const { baseUrl } = await siteFixture({ interceptSitemap });
+        const { site, action } = await hostFixture(baseUrl);
+        const workspaceTarget = { machineId: 'history', directory: '/workspace' };
+        const save = { id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history',
+            serverId: 'srv_' + 'e'.repeat(32), environmentId: 'production', crawlAfterDeploy: true,
+            noSitemapPageLimit: 1, workspaceTarget };
+        await action('sites/save', save);
+        const pagesTotal = interceptSitemap ? 1 : 3;
+        await expect(action(SEO_ACTION_IDS.crawlRun, { siteId: site.id })).resolves.toMatchObject({ pagesTotal });
+        const cloud = await hostFixture(baseUrl, { cloudPlacement: true });
+        await cloud.action('sites/save', { ...save, id: cloud.site.id });
+        const [{ cloudGrowth }] = [...cloud.triggers.values()] as [{ cloudGrowth: {
+            baseUrl: string; maxPages?: number; noSitemapPageLimit: number;
+        } }];
+        // Simulate a three-page reservation from Home. The crawler and HTTP fixture are real.
+        const result = await crawlHosted({ ...cloudGrowth, reservedPages: 3, signal: new AbortController().signal });
+        expect(result).toMatchObject({ state: 'succeeded', pages: { length: pagesTotal } });
     });
 
     it('saves both Cloud crawl limits with the Environment and rebinds when only the fallback changes', async () => {
