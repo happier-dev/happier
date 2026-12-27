@@ -366,6 +366,22 @@ const TeamAttentionSection = React.memo(function TeamAttentionSection(
   );
 });
 
+function TeamOverviewUsageSharing({ context }: Readonly<{ context: TeamSectionContext }>) {
+  const router = useRouter();
+  const { value } = useTeamPlanRead(context, readTeamUsageSharing);
+  return (
+    <Item
+      testID="team-overview-usage-sharing"
+      icon={<Icon name="eye" />}
+      title={t('teams.usage.shared.ownTitle')}
+      subtitle={value
+        ? value.level === 'none' ? t('teams.usage.shared.nothing') : teamUsageSharingLabel(value)
+        : undefined}
+      onPress={() => router.push(teamUsageSharingPath(context.address))}
+    />
+  );
+}
+
 /**
  * The Team's destinations, each stating where things stand before its chevron (DR-12, lab
  * `tsOverview-A`). The facts come from the Team projection and from the reads the destinations
@@ -390,7 +406,6 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
   const usage = useTeamPlanRead(context, readTeamUsage, plansEnabled && destinations.includes('usage'));
   // What the viewer shares of their own usage: every member's own choice, admins included.
   const offersSharing = team.viewerRole !== null && setupSteps === null;
-  const usageSharing = useTeamPlanRead(context, readTeamUsageSharing, offersSharing);
   // A viewer who manages nobody is told who does, by name (lab `tsOverview-M`).
   const manages = capabilities.manageMembers || capabilities.manageInvitations;
   const managerNames = useTeamManagerNames(context, !manages);
@@ -559,17 +574,7 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
             onPress={() => router.push(teamUsagePath(address))}
           />
         ) : null}
-        {offersSharing ? (
-          <Item
-            testID="team-overview-usage-sharing"
-            icon={<Icon name="eye" />}
-            title={t('teams.usage.shared.ownTitle')}
-            subtitle={usageSharing.value
-              ? usageSharing.value.level === 'none' ? t('teams.usage.shared.nothing') : teamUsageSharingLabel(usageSharing.value)
-              : undefined}
-            onPress={() => router.push(teamUsageSharingPath(address))}
-          />
-        ) : null}
+        {offersSharing ? <TeamOverviewUsageSharing context={context} /> : null}
         {shown('groups') ? (
           <Item
             testID="team-overview-groups"
@@ -737,9 +742,12 @@ export const TeamOverviewScreen = React.memo(function TeamOverviewScreen(
       {(context) => {
         const trailing = (
           <>
-            {isTeamViewerSuspended(context.team) ? <TeamSuspendedNotice /> : null}
-            {/* Leave-only viewers retain the Team identity and self-removal without mounting
-                the content's readers or ordinary member guidance. */}
+            {isTeamViewerSuspended(context.team) ? (
+              <>
+                <TeamSuspendedNotice />
+                <ItemGroup><TeamOverviewUsageSharing context={context} /></ItemGroup>
+              </>
+            ) : null}
             {!context.team.capabilities.manageMembers && !context.team.capabilities.manageInvitations ? (
               <TeamLeaveAction context={context} testID="team-overview-leave" />
             ) : null}

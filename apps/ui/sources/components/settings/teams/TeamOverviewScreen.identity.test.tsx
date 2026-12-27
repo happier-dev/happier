@@ -171,6 +171,8 @@ describe('TeamOverviewScreen Team identity', () => {
         harness.answer(serverId, summary.path, {
             body: { teamId: 'team-1', kinds: [{ kind: 'sessions', status: 'available', count: 2 }] },
         });
+        const ownSharingPath = '/v1/teams/usage/sharing';
+        harness.answer(serverId, ownSharingPath, { body: { level: 'none', includeOutside: false } });
         const screen = await renderOverview(serverId);
         await waitForTestId(screen, viewTeam ? 'team-overview-leave' : 'team-overview-suspended');
         await flushHookEffects();
@@ -182,7 +184,9 @@ describe('TeamOverviewScreen Team identity', () => {
             });
             expect(harness.requestsFor(summary.path)).toHaveLength(1);
         } else {
-            expect(harness.requests.filter(({ path }) => path.startsWith('/v1/teams/') && path !== TEAM_GET_PATH)).toHaveLength(0);
+            expect(harness.requests.filter(({ path }) =>
+                path.startsWith('/v1/teams/') && path !== TEAM_GET_PATH && path !== ownSharingPath,
+            )).toHaveLength(0);
         }
         expect(harness.requests.filter(({ path }) =>
             path.startsWith('/v2/sessions') || path.startsWith('/v1/sessions'),
