@@ -110,6 +110,8 @@ import { WORKFLOW_RUN_MACHINE_HOURS_USED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1,
 import { setQueuedWorkflowRunWaitInTx } from '@/app/workflows/workflowRunService';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { settleRunsOfEndedManagedMachineInTx } from '@/app/automations/automationMachineAssignmentRemoval';
+import { prepareMachineRunsEndPoolSelections } from '@/app/automations/automationRunLifecycleAdmission';
+import type { ReadMachineDaemonPresence } from '@/app/machines/machineDaemonPresence';
 import { renewPrivateProvisionBrokerReceipt, submitPrivateProvisionLifecycle, throwPrivateProvisionRefusal } from '@/app/machines/managed/readPrivateProvisionBrokerReceipt';
 import { prepareHostedRestrictedWorkflowReadyGrant } from '@/app/automations/automationArmingGrant';
 import { subscribeHostedPresetWake, type HostedPresetWakeHint } from '@/app/automations/automationScheduleWake';
@@ -731,11 +733,15 @@ async function renewPrivateAllocation(input: Readonly<{ row: HostedLifecycleRow;
 }
 
 /** Its Run can't go on without it, so the Run says why it ended before the computer is deleted. */
-async function settleRunOfEndedPrivateAllocation(row: HostedLifecycleRow, reachedTimeLimit: boolean, now: Date): Promise<void> {
+async function settleRunOfEndedPrivateAllocation(row: HostedLifecycleRow, reachedTimeLimit: boolean, now: Date,
+    readMachinePresence?: ReadMachineDaemonPresence): Promise<void> {
+    const machineId = row.enrolledMachineId!;
+    const lifecyclePoolSelections = readMachinePresence
+        ? await prepareMachineRunsEndPoolSelections({ machineId, readMachinePresence }) : undefined;
     await inTx(async tx => {
         const machineEndCode = reachedTimeLimit ? WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1
             : await areHostedSandboxHoursUsedUpInTx(tx, { managedMachineId: row.id, now }) ? WORKFLOW_RUN_MACHINE_HOURS_USED_V1 : undefined;
-        await settleRunsOfEndedManagedMachineInTx(tx, { machineId: row.enrolledMachineId!, now, machineEndCode });
+        await settleRunsOfEndedManagedMachineInTx(tx, { machineId, now, machineEndCode, lifecyclePoolSelections });
     });
 }
 
@@ -746,6 +752,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
     nextRenewAt: Map<string, number>; retryDelayMs: number; providerRefusals: ProviderRefusals;
     guestUpdates: HostedGuestUpdates;
     now?: () => Date;
+    readMachinePresence?: ReadMachineDaemonPresence;
     stopHostedMachine?: HostedMachinePower;
     wakeStoppedMachine?: HostedMachinePower;
     destroyHostedMachine?: (row: StoredManagedMachine, io: Readonly<{ signal: AbortSignal; fetch: typeof fetch; now?: () => Date }>) => Promise<boolean>;
@@ -1095,6 +1102,9 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 }).catch(input.onError);
                 throw error;
             }
+            const lifecyclePoolSelections = input.readMachinePresence && row.enrolledMachineId
+                ? await prepareMachineRunsEndPoolSelections({ machineId: row.enrolledMachineId,
+                    readMachinePresence: input.readMachinePresence }) : undefined;
             await inTx(async tx => {
                 await noteRefusedStopInTx(tx, row, null);
                 const current = await tx.managedMachine.findUnique({ where: { id: row.id } });
@@ -1113,7 +1123,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     activeStatus: 'hibernated',
                 });
                 await reportManagedStoppedObservationInTx(tx, current, { observedAt: endedAt.getTime() }, {
-                    hostedRetentionStop: true, ...(startNext ? { startNext } : {}),
+                    hostedRetentionStop: true, lifecyclePoolSelections, ...(startNext ? { startNext } : {}),
                     ...(stopOptions.buildHostedLifecycle ? { hostedLifecycle: stopOptions.buildHostedLifecycle(endedAt.getTime()) } : {}),
                 });
                 await failQueuedRunInTx(tx, endedAt);
@@ -1245,7 +1255,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     if (current && current.intentRevision === row.intentRevision) {
                         const allocationEnded = 'allocationEnded' in decision ? decision.allocationEnded : undefined;
                         if (allocationEnded) {
-                            await settleRunOfEndedPrivateAllocation(row, allocationEnded === 'time_limit', new Date(leaseNow));
+                            await settleRunOfEndedPrivateAllocation(row, allocationEnded === 'time_limit', new Date(leaseNow), input.readMachinePresence);
                         }
                         if (await destroyMachine(current, {
                             signal: input.signal,
@@ -1584,6 +1594,7 @@ async function provisionPrivateHostedPreset(
 /** Drains committed Home-owned preset Runs on startup and on durable-change wakes. */
 export function startHostedPresetWorker(options: Readonly<{
     fetch?: typeof fetch;
+    readMachinePresence?: ReadMachineDaemonPresence;
     redisEnabled?: boolean;
     redisClient?: NonNullable<Parameters<typeof subscribeHostedPresetWake>[1]>['redisClient'];
     serverRole?: 'all' | 'api' | 'worker';
@@ -2495,7 +2506,7 @@ export function startHostedPresetWorker(options: Readonly<{
             ...(machineIds ? { machineIds } : {}),
             activeRunIds: new Set(jobs.keys()),
             fetch: options.fetch ?? fetch, nextRenewAt, providerRefusals, guestUpdates, retryDelayMs: recoveryDelayMs,
-            now: clockNow, stopHostedMachine: options.stopHostedMachine,
+            now: clockNow, readMachinePresence: options.readMachinePresence, stopHostedMachine: options.stopHostedMachine,
             wakeStoppedMachine: options.wakeStoppedMachine,
             destroyHostedMachine: options.destroyHostedMachine, changePower, settleIfGone, onSlotFreed: wakeForFreedSlot, onMachineReady, onError });
         if (scanLifecycle) {

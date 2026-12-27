@@ -65,7 +65,7 @@ import { readManagedWakeControllerPublicationAccountIdsInTx } from './managedWak
 import { closeInstalledMachinePublishersInTx, readInstalledMachinePublisherAudienceInTx,
     readInstalledMachinePublisherSessionIdsInTx, type InstalledMachinePublisher,
     type InstalledMachinePublisherScope } from '@/app/presence/sessionPublisherPresence';
-import { prepareMachineRunsEndPoolSelections } from '@/app/automations/automationRunLifecycleAdmission';
+import { prepareMachineRunsEndPoolSelections, type WorkflowLifecyclePoolSelections } from '@/app/automations/automationRunLifecycleAdmission';
 import { prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolSelections,
     type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
 import { publishHostedTelegramWakeFailure } from '@/app/plugins/webhooks/hostedTelegramStatusNotice';
@@ -660,7 +660,8 @@ export async function withdrawHomeManagedStopInTx(tx: Tx, managedId: string): Pr
 /** Publish the provider's stopped fact from an installed controller's Project read. */
 export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredManagedMachine,
     report: Pick<ManagedControllerStoppedObservationV1, 'observedAt'>,
-    options: Readonly<{ hostedRetentionStop?: true; startNext?: true; hostedLifecycle?: ManagedHostedLifecycleV1 }> = {}) {
+    options: Readonly<{ hostedRetentionStop?: true; startNext?: true; hostedLifecycle?: ManagedHostedLifecycleV1;
+        lifecyclePoolSelections?: WorkflowLifecyclePoolSelections }> = {}) {
     if (!hasBoundManagedLifecycle(row) || row.creationState !== 'active' || row.archivedAt !== null || row.desired === 'delete') {
         throw new ManagedMachineError('resource_mismatch');
     }
@@ -692,7 +693,8 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
             && asked.request.action === MANAGED_POWER_SET_ACTION_ID_V1 && asked.request.input.intent === 'stop' ? asked.actorAccountId : undefined);
     }
     if (options.hostedRetentionStop && row.enrolledMachineId) {
-        await settleRunsOfEndedManagedMachineInTx(tx, { machineId: row.enrolledMachineId, now: new Date() });
+        await settleRunsOfEndedManagedMachineInTx(tx, { machineId: row.enrolledMachineId, now: new Date(),
+            lifecyclePoolSelections: options.lifecyclePoolSelections });
         const offline = await markManagedMachineOfflineInTx(tx, row.enrolledMachineId);
         if (offline) afterTx(tx, () => { void publishInactiveMachines([offline]); });
     }

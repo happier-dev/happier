@@ -651,6 +651,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             const hostedPresetWorker = startHostedPresetWorker({
                 redisEnabled: shouldEnableRedisAdapter,
                 serverRole: role,
+                readMachinePresence: await roleWork?.machinePresenceReader(apiListenerOwner ?? undefined),
             });
             onShutdown('hosted-preset-worker', hostedPresetWorker.stop);
             const enterpriseIdentitySyncWorker = startEnterpriseIdentitySyncWorker({

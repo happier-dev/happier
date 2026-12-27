@@ -7,6 +7,7 @@ import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/pr
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { UsageEventIngestRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { MachinePoolMemberInputV1 } from '@happier-dev/protocol/machines/pools/v1';
+import { WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { registerMachinePresetRoutes } from '@/app/api/routes/machines/managed/registerMachinePresetRoutes';
 import { registerMachinePoolRoutes } from '@/app/api/routes/machines/pools/registerMachinePoolRoutes';
@@ -373,6 +374,47 @@ describe('a schedule that runs on a Machine Pool', () => {
                 await inTx(tx => revokeMachineInTx(tx, { accountId: owner, machineId: watched.machineId, lifecyclePoolSelections }));
             }
             expect(await started(automationId)).toEqual(onPool(machineId));
+        });
+
+        it.each([
+            { ending: 'expiry', available: true, reason: WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1 },
+            { ending: 'expiry', available: false, reason: WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1 },
+            { ending: 'stop', available: true, reason: WORKFLOW_RUN_MACHINE_ENDED_V1 },
+        ])('a restricted hosted computer ends ($ending, available Pool member: $available)', async ({ ending, available, reason }) => {
+            const target = available ? await ownPool() : { poolId: await savePool([]), machineId: null };
+            const automationId = await poolSet(target.poolId);
+            const watched = await watchRun(automationId);
+            await db.machine.update({ where: { id: watched.machineId }, data: { accessClass: 'restricted' } });
+            const scheduledFor = Date.now();
+            const maxLeaseSeconds = 600;
+            const expiresAt = scheduledFor + maxLeaseSeconds * 1_000;
+            const managed = await db.managedMachine.create({ data: {
+                homeId, custodianAccountId: owner, presetId: await savePreset(), enrolledMachineId: watched.machineId,
+                admittedActionRequestId: watched.runId, allocation: 'bound', creationState: 'active',
+                desired: ending === 'expiry' ? 'start' : 'stop', desiredWhen: 'now',
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, launch: {},
+                resource: { contributionRef: { pluginId: 'happier.machine.hosted', localId: 'sandbox' }, schemaVersion: 1,
+                    value: { sandboxId: `sandbox-${watched.runId}` } },
+                observation: { observedAt: scheduledFor, availability: 'present', power: 'running' },
+                // Retain the deadline fields consumed by the sweep. Broker enrollment and cleanup have their own integration suite.
+                admittedInput: ending === 'expiry' ? { privateProvisionBroker: {
+                    scheduledFor, arm: { maxLeaseSeconds }, receipt: { expiresAt },
+                } } : {},
+            } });
+            const stopHostedMachine = vi.fn(async () => {});
+            const destroyHostedMachine = vi.fn(async () => false);
+            const onError = vi.fn();
+            const worker = startHostedPresetWorker({ readMachinePresence, stopHostedMachine, destroyHostedMachine, onError,
+                now: () => new Date(expiresAt) });
+            try { await worker.settled(); } finally { await worker.stop(); }
+
+            expect(onError).not.toHaveBeenCalled();
+            if (ending === 'expiry') expect(destroyHostedMachine).toHaveBeenCalledWith(expect.objectContaining({ id: managed.id }), expect.anything());
+            else expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).toMatchObject({ observation: { power: 'stopped' } });
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: watched.runId } }))
+                .toMatchObject({ state: 'cancelled', errorCode: reason });
+            expect(await started(automationId)).toEqual(target.machineId ? onPool(target.machineId)
+                : [{ state: 'failed', errorCode: 'pool_no_available_machine', assignments: [] }]);
         });
     });
 });
