@@ -511,7 +511,8 @@ jobs:
         # The root preparation has already published current plugin runtimes.
         # Reuse the canonical currentness scan and finish physical runtime custody.
         run: pnpm --filter @happier-dev/cli run build:shared --source-dev
-      - name: Setup process-custody Go toolchain
+      - &setup-process-custody-go
+        name: Setup process-custody Go toolchain
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6.5.0
         with:
           go-version-file: apps/cli/native/processcustody/go.mod
@@ -2472,7 +2473,7 @@ jobs:
     name: Server DB Contract (Postgres + SQLite lineage)
     runs-on: ubuntu-24.04
     timeout-minutes: 110
-    services:
+    services: &postgres-test-service
       postgres:
         image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
         env:
@@ -2646,7 +2647,8 @@ jobs:
           node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e "const { prepareSourceCliPluginUiArtifacts } = await import(process.cwd() + '/apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs'); await prepareSourceCliPluginUiArtifacts({ repoRoot: process.cwd(), workspaceNames: ['plugins-inspector'] }); process.exit(0)" || failed=1
           exit $failed
 
-      - name: Build the native programs the unit tests start
+      - &prepare-native-custody
+        name: Build the native programs the unit tests start
         # Also the ones placed in a container of either processor type, which need two more Rust targets.
         run: |
           node packages/iroh-native/scripts/ensure-rust-toolchain.mjs --platform session-targets
@@ -3869,8 +3871,19 @@ jobs:
     permissions:
       contents: read
       actions: read
-    env:
-      AFFECTED_ONLY: ${{ needs.journey-select.result == 'success' && github.event_name != 'workflow_dispatch' }}
+    services: *postgres-test-service
+    env: &core-journey-source-env
+      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: "1"
+      HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: "1"
+      HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: "1"
+      HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: "1"
+      # These journeys run with their own services or release fixtures in Extended Database Tests.
+      CORE_SLOW_EXTENDED_DB_FILES: >-
+        suites/core-e2e/cloudSubscriberCapacity.postgres.slow.e2e.test.ts
+        suites/core-e2e/serverLight.homeIsolation.slow.e2e.test.ts
+        suites/core-e2e/serverRole.brokerGrowth.postgres.redis.slow.e2e.test.ts
+        suites/core-e2e/serverRole.automationDurability.postgres.redis.slow.e2e.test.ts
+        suites/core-e2e/dataContinuity.02to03.slow.e2e.test.ts
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -3900,30 +3913,36 @@ jobs:
           args: --frozen-lockfile
 
       - name: Setup Rust for Database Workbench journeys
-        if: ${{ !cancelled() && (env.AFFECTED_ONLY != 'true' || contains(needs.journey-select.outputs.fast, 'suites/core-layer/databaseWorkbench.') || needs.journey-select.outputs.dbw_native_deployment == 'true') }}
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || needs.journey-select.outputs.dbw_native_deployment == 'true') }}
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
         with:
           toolchain: 1.94.1
 
-      - name: Setup Go for Database Workbench journeys
-        if: ${{ !cancelled() && (env.AFFECTED_ONLY != 'true' || contains(needs.journey-select.outputs.fast, 'suites/core-layer/databaseWorkbench.')) }}
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6.5.0
-        with:
-          go-version-file: apps/cli/native/processcustody/go.mod
-          cache-dependency-path: apps/cli/native/processcustody/go.sum
+      - *setup-process-custody-go
 
-      - name: Prepare CLI host-native helpers for Database Workbench journeys
-        if: ${{ !cancelled() && (env.AFFECTED_ONLY != 'true' || contains(needs.journey-select.outputs.fast, 'suites/core-layer/databaseWorkbench.')) }}
-        run: >-
-          node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module --eval
-          "import { resolve } from 'node:path'; import { prepareNativeCustody } from './apps/cli/src/test-setup.ts'; await prepareNativeCustody(resolve('apps/cli'), undefined, { sessionTargets: false });"
+      - *prepare-native-custody
+
+      - &prepare-core-workspace-packages
+        name: Build the shared workspace packages used by the source journeys
+        env:
+          HAPPIER_WORKSPACE_BUILD_MODE: source-dev
+        run: |
+          pnpm --filter @happier-dev/server run build:shared --first-required-failure
+          HAPPIER_BUILD_DB_PROVIDERS=postgres\|sqlite pnpm --filter @happier-dev/server run generate:providers
+          # Publish the CLI runtime closure after the server finishes writing shared outputs.
+          pnpm --filter @happier-dev/cli run build:shared --source-dev
 
       - name: Run core e2e suite
-        if: ${{ env.AFFECTED_ONLY != 'true' || needs.journey-select.outputs.fast != '' }}
+        if: ${{ needs.journey-select.result != 'success' || github.event_name == 'workflow_dispatch' || needs.journey-select.outputs.fast != '' }}
         env:
           CI: "1"
           HAPPIER_E2E_SAVE_ARTIFACTS: "0"
           HAPPIER_E2E_DB_PROVIDER: sqlite
+          DATABASE_URL: &core-postgres-url postgresql://happier:happier@127.0.0.1:${{ job.services.postgres.ports[5432] }}/happier?sslmode=disable
+          HAPPIER_DB_CONTRACT_CONTAINER_ID: &core-postgres-container ${{ job.services.postgres.id }}
+          HAPPIER_TEST_POSTGRES_DATABASE_URL: *core-postgres-url
+          HAPPIER_DB_CONTRACT_TEMPLATE_URL: *core-postgres-url
+          AFFECTED_ONLY: ${{ needs.journey-select.result == 'success' && github.event_name != 'workflow_dispatch' }}
           FILES: ${{ needs.journey-select.outputs.fast }}
         run: |
           read -r -a files <<< "$FILES"
@@ -3933,21 +3952,35 @@ jobs:
             pnpm run test:e2e:core:fast
           fi
 
+      - name: Install Chromium for core journeys
+        uses: ./.github/actions/install-ci-chromium
+        with:
+          working-directory: packages/tests
+
       - name: Run selected slow core e2e files
         if: ${{ !cancelled() && needs.journey-select.outputs.slow != '' }}
         env:
           CI: "1"
           HAPPIER_E2E_SAVE_ARTIFACTS: "0"
           HAPPIER_E2E_DB_PROVIDER: sqlite
+          DATABASE_URL: *core-postgres-url
+          HAPPIER_DB_CONTRACT_CONTAINER_ID: *core-postgres-container
+          HAPPIER_TEST_POSTGRES_DATABASE_URL: *core-postgres-url
+          HAPPIER_DB_CONTRACT_TEMPLATE_URL: *core-postgres-url
           HAPPIER_TEST_SANDBOX_IMAGE: happier-test-scm-devcontainer:git
-          HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: "1"
-          HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: "1"
-          HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: "1"
           HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS: ${{ contains(needs.journey-select.outputs.slow, 'suites/core-e2e/deployments.journey.slow.e2e.test.ts') && 'happier.machine.vercel,happier.deploy.vercel,happier.deploy.cloudflare,happier.deploy.neon' || '' }}
           FILES: ${{ needs.journey-select.outputs.slow }}
         run: |
+          read -r -a selected <<< "$FILES"
+          files=()
+          for file in "${selected[@]}"; do
+            if [[ " $CORE_SLOW_EXTENDED_DB_FILES " != *" $file "* ]]; then files+=("$file"); fi
+          done
+          if (( ${#files[@]} == 0 )); then
+            echo 'The selected slow journeys are owned by Extended Database Tests.'
+            exit 0
+          fi
           docker build --tag "$HAPPIER_TEST_SANDBOX_IMAGE" --file packages/tests/fixtures/machines/Dockerfile packages/tests/fixtures/machines
-          read -r -a files <<< "$FILES"
           if [[ " $FILES " == *' suites/core-e2e/providers.teamDirect.slow.e2e.test.ts '* ]]; then
             export HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS="${HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS:+$HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS,}happier.provider.openai"
           fi
@@ -3964,25 +3997,19 @@ jobs:
             --contract-workspace cli \
             --contract-file src/deployments/deploymentComposeJourney.composed.integration.spec.ts
 
-      - name: Install browser for Triage regression journeys
-        uses: ./.github/actions/install-ci-chromium
-        with:
-          working-directory: packages/tests
-
       # Plugin Actions are loaded dynamically, so source-import selection alone
       # cannot select their regressions. Reuse the real DB runner, one file per call.
       - name: Run Triage regression journeys (PostgreSQL)
         env:
           CI: "1"
           HAPPIER_E2E_SAVE_ARTIFACTS: "0"
-          HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: "1"
-          HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: "1"
-          HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: "1"
         run: |
           set -euo pipefail
           for file in packages/tests/suites/core-e2e/triage.*.slow.e2e.test.ts; do
             node packages/tests/scripts/run-extended-db-docker.mjs --db postgres --mode e2e --e2e-file "${file#packages/tests/}"
           done
+          # Browser journeys are optional in this directory; never pass a literal glob to Playwright.
+          shopt -s nullglob
           for file in packages/tests/suites/ui-e2e/triage.*.spec.ts; do
             node packages/tests/scripts/run-extended-db-docker.mjs --db postgres --mode ui --ui-file "${file#packages/tests/}"
           done
@@ -3991,10 +4018,10 @@ jobs:
         if: ${{ github.event_name == 'schedule' }}
         env:
           CI: "1"
-          HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: "1"
-          HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: "1"
-          HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: "1"
-          HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: "1"
+          DATABASE_URL: *core-postgres-url
+          HAPPIER_TEST_POSTGRES_DATABASE_URL: *core-postgres-url
+          HAPPIER_DB_CONTRACT_CONTAINER_ID: *core-postgres-container
+          HAPPIER_DB_CONTRACT_TEMPLATE_URL: *core-postgres-url
         run: |
           pnpm --dir packages/tests run test:core:fin-journeys
 
@@ -4016,6 +4043,8 @@ jobs:
     runs-on: ubuntu-22.04
     # About 35 journeys a part, one after the other; the longest one takes half an hour.
     timeout-minutes: 300
+    services: *postgres-test-service
+    env: *core-journey-source-env
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -4044,6 +4073,12 @@ jobs:
         with:
           args: --frozen-lockfile
 
+      - *setup-process-custody-go
+
+      - *prepare-native-custody
+
+      - *prepare-core-workspace-packages
+
       - name: Install exact-compatibility Playwright browser
         uses: ./.github/actions/install-ci-chromium
 
@@ -4059,15 +4094,19 @@ jobs:
           CI: "1"
           HAPPIER_E2E_SAVE_ARTIFACTS: "0"
           HAPPIER_E2E_DB_PROVIDER: sqlite
+          DATABASE_URL: *core-postgres-url
+          HAPPIER_DB_CONTRACT_CONTAINER_ID: *core-postgres-container
+          HAPPIER_TEST_POSTGRES_DATABASE_URL: *core-postgres-url
+          HAPPIER_DB_CONTRACT_TEMPLATE_URL: *core-postgres-url
           HAPPIER_TEST_SANDBOX_IMAGE: happier-test-scm-devcontainer:git
-          HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: "1"
-          HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: "1"
-          HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: "1"
           HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS: happier.machine.vercel,happier.deploy.vercel,happier.deploy.cloudflare,happier.deploy.neon
         run: |
           docker build --tag "$HAPPIER_TEST_SANDBOX_IMAGE" --file packages/tests/fixtures/machines/Dockerfile packages/tests/fixtures/machines
           export HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS="${HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS:+$HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS,}happier.provider.openai"
-          pnpm run test:e2e:core:slow --shard=${{ matrix.part }}/10
+          read -r -a extended_db_files <<< "$CORE_SLOW_EXTENDED_DB_FILES"
+          excludes=()
+          for file in "${extended_db_files[@]}"; do excludes+=("--exclude=$file"); done
+          pnpm run test:e2e:core:slow --shard=${{ matrix.part }}/10 "${excludes[@]}"
 
       - name: Upload e2e artifacts (on failure)
         if: failure()

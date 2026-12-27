@@ -79,6 +79,18 @@ describe("startServerLight planning helpers", () => {
     });
   });
 
+  it("uses the fixture SQLite file when the environment supplies a PostgreSQL service URL", () => {
+    expect(
+      resolveServerLightDatabaseUrlEnv({
+        dbProvider: "sqlite",
+        generatedSqliteUrl: "file:/generated.sqlite?connection_limit=1",
+        explicitDatabaseUrl: "postgresql://localhost/happier_test",
+      }),
+    ).toEqual({
+      DATABASE_URL: "file:/generated.sqlite?connection_limit=1",
+    });
+  });
+
   it("uses generated sqlite DATABASE_URL when no explicit DATABASE_URL is provided", () => {
     expect(
       resolveServerLightDatabaseUrlEnv({

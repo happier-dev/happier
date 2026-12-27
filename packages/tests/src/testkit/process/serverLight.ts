@@ -327,7 +327,7 @@ export function resolveServerLightDatabaseUrlEnv(params: {
   const explicitDatabaseUrl = params.explicitDatabaseUrl?.trim();
   if (params.dbProvider === 'sqlite') {
     return {
-      DATABASE_URL: explicitDatabaseUrl || params.generatedSqliteUrl,
+      DATABASE_URL: explicitDatabaseUrl?.startsWith('file:') ? explicitDatabaseUrl : params.generatedSqliteUrl,
     };
   }
   if ((params.dbProvider === 'postgres' || params.dbProvider === 'mysql') && explicitDatabaseUrl) {
