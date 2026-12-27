@@ -565,6 +565,12 @@
       "import": "./dist/path/index.js",
       "default": "./dist/path/index.js"
     },
+    "./path/homeDirPath": {
+      "happier-source": "./src/path/homeDirPath.ts",
+      "types": "./dist/path/homeDirPath.d.ts",
+      "import": "./dist/path/homeDirPath.js",
+      "default": "./dist/path/homeDirPath.js"
+    },
     "./scm/gitTemporaryIndex": {
       "happier-source": "./src/scm/gitTemporaryIndex.ts",
       "types": "./dist/scm/gitTemporaryIndex.d.ts",

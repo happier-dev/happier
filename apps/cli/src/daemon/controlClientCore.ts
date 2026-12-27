@@ -6,12 +6,11 @@
  */
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
 import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
+import { resolveCliHappyHomeDirForLightweightRead } from '@/configuration/resolveCliHappyHomeDir';
 import { CANONICAL_DAEMON_STATE_BASENAME, resolveDaemonStateCandidatePaths } from '@/daemon/ownership/daemonOwnershipPaths';
 import {
   isPidPresent,
@@ -93,17 +92,8 @@ export function hasAnyDaemonLifecycleArtifactSync(
 ): boolean {
   try {
     const publicReleaseRing = resolveManagedCliReleaseChannelSync({ processEnv: env, argv }).ringId;
-    const override = typeof env.HAPPIER_HOME_DIR === 'string' ? env.HAPPIER_HOME_DIR.trim() : '';
-    let happyHomeDir: string;
-    if (override) {
-      if (!isAbsolute(override)) return true;
-      happyHomeDir = override;
-    } else {
-      const uid = typeof process.getuid === 'function' ? process.getuid() : null;
-      if (uid === 0 && (env.SUDO_USER?.trim() || env.SUDO_UID?.trim())) return true;
-      const baseHomeDir = (env.HOME?.trim() || env.USERPROFILE?.trim() || homedir());
-      happyHomeDir = join(baseHomeDir, getReleaseRingCatalogEntry(publicReleaseRing).defaultHomeDirName ?? '.happier');
-    }
+    const happyHomeDir = resolveCliHappyHomeDirForLightweightRead(env, publicReleaseRing);
+    if (happyHomeDir === null) return true;
     const serversDir = join(happyHomeDir, 'servers');
     let entries;
     try {

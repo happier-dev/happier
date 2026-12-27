@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 import { expect, it } from 'vitest';
 
-import { configuration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { spawnTestProcess } from '@/testkit/process/spawn';
 import { stopDaemon } from './controlClientCore';
 import { readProcessIdentityByPid } from './processIdentity';
@@ -12,7 +12,10 @@ import { withConfiguredDaemonTestHome, writeDaemonSettingsFixture } from './test
 
 const acknowledgementMs = 1_000;
 
-it.each(['blocked', 'graceful', 'identity-changed', 'caller-cancelled', 'session-cleanup', 'session-cleanup-incomplete', 'logout'] as const)(
+it.each([
+  'blocked', 'graceful', 'identity-changed', 'caller-cancelled', 'session-cleanup', 'session-cleanup-incomplete', 'logout',
+  ...(process.platform === 'win32' ? ['windows-profile'] as const : []),
+] as const)(
   'handles the %s stop scenario for a published daemon',
   async (scenario) => {
     await withConfiguredDaemonTestHome({ prefix: 'stop-daemon-ack-', env: {
@@ -22,7 +25,16 @@ it.each(['blocked', 'graceful', 'identity-changed', 'caller-cancelled', 'session
       HAPPIER_DAEMON_HTTP_TIMEOUT: String(acknowledgementMs),
       HAPPIER_DAEMON_PING_TIMEOUT_MS: '300',
       HAPPIER_DAEMON_STOP_WAIT_FOR_DEATH_TIMEOUT_MS: undefined,
-    } }, async ({ homeDir }) => {
+      ...(scenario === 'windows-profile' ? { HOME: undefined, USERPROFILE: undefined } : {}),
+    } }, async ({ homeDir: fixtureDir }) => {
+      if (scenario === 'windows-profile') {
+        process.env.HOME = join(fixtureDir, 'other-home');
+        process.env.USERPROFILE = fixtureDir;
+        delete process.env.HAPPIER_HOME_DIR;
+        reloadConfiguration();
+      }
+      const homeDir = configuration.happyHomeDir;
+      if (scenario === 'windows-profile') await mkdir(homeDir, { recursive: true });
       await writeDaemonSettingsFixture(homeDir);
       const entrypoint = join(homeDir, 'package-dist', 'index.mjs');
       const stateFile = configuration.daemonStateFile;

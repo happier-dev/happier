@@ -10,10 +10,11 @@
 
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import {dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
-import { getReleaseRingCatalogEntry, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { resolveCliHomeStoragePaths } from '@/configuration/homeStoragePaths';
+import { resolveCliHappyHomeDirForLightweightRead } from '@/configuration/resolveCliHappyHomeDir';
 import { CANONICAL_DAEMON_STATE_BASENAME, resolveDaemonStateCandidatePaths } from '@/daemon/ownership/daemonOwnershipPaths';
 import type { DaemonLocallyPersistedState } from '@/persistence';
 
@@ -95,17 +96,8 @@ export function resolveLightweightActiveServerContext(
     }
 
     const publicReleaseRing = resolveManagedCliReleaseChannelSync({ processEnv: env, argv }).ringId;
-    const overrideHome = typeof env.HAPPIER_HOME_DIR === 'string' ? env.HAPPIER_HOME_DIR.trim() : '';
-    let happyHomeDir: string;
-    if (overrideHome) {
-      if (!isAbsolute(overrideHome)) return null;
-      happyHomeDir = overrideHome;
-    } else {
-      const uid = typeof process.getuid === 'function' ? process.getuid() : null;
-      if (uid === 0 && (env.SUDO_USER?.trim() || env.SUDO_UID?.trim())) return null;
-      const baseHomeDir = env.HOME?.trim() || env.USERPROFILE?.trim() || homedir();
-      happyHomeDir = join(baseHomeDir, getReleaseRingCatalogEntry(publicReleaseRing).defaultHomeDirName ?? '.happier');
-    }
+    const happyHomeDir = resolveCliHappyHomeDirForLightweightRead(env, publicReleaseRing);
+    if (happyHomeDir === null) return null;
     const homeStoragePaths = resolveCliHomeStoragePaths(happyHomeDir);
 
     if (existsSync(join(dirname(homeStoragePaths.settingsFile), 'server-profile-observations.json'))) {
