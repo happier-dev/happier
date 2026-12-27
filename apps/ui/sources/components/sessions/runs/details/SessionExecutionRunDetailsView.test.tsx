@@ -908,6 +908,27 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe(''));
             expect(delivered()).toEqual([expect.objectContaining({ message: draft })]);
         });
+
+        it.each(['detached', 'attached'] as const)('keeps Stop available on the %s Run and stops only on manual retry', async scope => {
+            runState = liveRun();
+            stopReply = async () => { runState = liveRun({ status: 'cancelled' }); return { ok: true }; };
+            await mount(scope === 'detached' ? { sessionId: null, workspace: { machineId: 'm1' } } : {});
+            await loaded();
+            const restoreHome = await cutHome();
+
+            await menu();
+            await screen.pressByTestIdAsync('session-run-details-stop');
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('settingsPlugins.targetSelection.unreachableThisHome'));
+            expect(info().stopAction?.stopping).toBe(false);
+            expect(calls(RPC_METHODS.STOP_SESSION)).toEqual([]);
+            await restoreHome();
+            expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toEqual([]);
+            expect(info().run.status).toBe('running');
+            await menu();
+            await screen.pressByTestIdAsync('session-run-details-stop');
+            await vi.waitFor(() => expect(info().run.status).toBe('cancelled'));
+            expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toHaveLength(1);
+        });
     });
 
     it('steers a busy Run from the App through Action and the runtime', async () => {
