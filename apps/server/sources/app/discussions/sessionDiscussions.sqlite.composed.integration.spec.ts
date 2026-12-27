@@ -440,6 +440,39 @@ describe('First-class Discussions service (SQLite)', () => {
         await db.discussionMessage.update({ where: { id: watch.value.message.id }, data: { producerV1: { kind: 'agent' } } });
         expect((await observe()).observations).toEqual([]);
     });
+    it.each(['removed', 'archived'] as const)('keeps replies to a retained message from an Agent who was %s', async state => {
+        const { owner, discussionId } = await fixture();
+        const session = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        const participant = { kind: 'session' as const, sessionId: session.id };
+        const actor = { authentication, actorAccountId: owner.id, discussionId };
+        expect(await inviteDiscussionParticipant({ ...actor, request: { participant, answerPolicy: 'when_addressed' } })).toMatchObject({ ok: true });
+        const original = await postDiscussionMessage({ ...actor, request: postRequest('Original message'),
+            producer: { v: 1, kind: 'agent', sessionId: session.id } });
+        if (!original.ok) throw new Error(original.error);
+        const replyTarget = { kind: 'message' as const, messageId: original.value.message.id };
+        const reply = () => postDiscussionMessage({ ...actor, request: { ...postRequest('A reply'), replyTarget } });
+        const active = await reply();
+        expect(active).toMatchObject({ ok: true, value: { message: { replyTarget,
+            participantDeliveryV1: [{ participantSessionId: session.id, disposition: 'pending' }] } } });
+
+        if (state === 'removed') {
+            expect(await removeDiscussionParticipant({ ...actor, request: { participant } })).toMatchObject({ ok: true });
+        } else {
+            await withAuthenticatedTestApp(registerSessionArchiveRoutes, async app => {
+                const response = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/archive`,
+                    headers: { 'x-test-user-id': owner.id } });
+                expect(response.statusCode, response.body).toBe(200);
+            });
+        }
+        const retained = await reply();
+        expect(retained).toMatchObject({ ok: true, value: { message: { replyTarget } } });
+        if (!retained.ok) throw new Error(retained.error);
+        expect(retained.value.message).not.toHaveProperty('participantDeliveryV1');
+        expect(await postDiscussionMessage({ ...actor, request: { ...postRequest('Explicit mention'), replyTarget,
+            mentionedSessionIds: [session.id], content: { t: 'plain', v: { v: 1, parts: [{ t: 'mention', participant }] } } } }))
+            .toEqual({ ok: false, error: state === 'removed' ? 'discussion_invalid_mention' : 'discussion_subject_ineligible' });
+    });
+
     it.each([{ explicitNewAsk: false, requester: 'local', queue: 'none' }, { explicitNewAsk: true, requester: 'autonomous', queue: 'none' },
         { explicitNewAsk: false, requester: 'foreign', queue: 'none' },
         { explicitNewAsk: false, requester: 'local', queue: 'current' },

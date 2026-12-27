@@ -687,7 +687,7 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
         OR: [{ sessionId: { in: [...ids] } }, { answerPolicy: 'watches_and_speaks_up', sessionId: { not: null } },
             ...(askEveryMessage ? [{ answerPolicy: 'every_message', sessionId: { not: null } }] : [])] },
         select: { sessionId: true, answerPolicy: true, session: { select: { archivedAt: true } } } });
-    if ([...ids].some(id => !participants.some(participant => participant.sessionId === id))) return discussionFailure('discussion_invalid_mention');
+    if ([...mentions].some(id => !participants.some(participant => participant.sessionId === id))) return discussionFailure('discussion_invalid_mention');
     const eligible: Array<Readonly<{ sessionId: string; watcher: boolean; informational: boolean }>> = [];
     for (const participant of participants) {
         if (!participant.sessionId || !discussionParticipantCanAnswerV1(participant.answerPolicy)) continue;
@@ -700,7 +700,7 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
             if (!explicitlySelected && !(askEveryMessage && participant.answerPolicy === 'every_message')) continue;
         }
         if (!participant.session || participant.session.archivedAt) {
-            if (ids.has(participant.sessionId)) return discussionFailure('discussion_subject_ineligible');
+            if (mentions.has(participant.sessionId)) return discussionFailure('discussion_subject_ineligible');
             continue;
         }
         const informational = humanPost && input.canvasComment === true && !mentions.has(participant.sessionId)
