@@ -1,4 +1,4 @@
-import { posix } from 'node:path';
+import { Minimatch } from 'minimatch';
 import type { ScmComparison, ScmRevisionRangeV1 } from '@happier-dev/protocol/scm/comparison';
 
 export type DeploymentPushRangeEvidence = Readonly<{
@@ -29,12 +29,20 @@ export function shouldDeployPushRange(input: DeploymentPushRangeEvidence & Reado
     return true;
   }
   if (!input.paths?.length) return true;
-  const initiallyIncluded = !input.paths.some(rule => !rule.startsWith('!'));
+  const rules = input.paths.map(rule => {
+    const excluded = rule.startsWith('!');
+    // The comparison supplies tracked POSIX paths, including dotfiles.
+    const matcher = new Minimatch(excluded ? rule.slice(1) : rule, {
+      dot: true, platform: 'linux', nocase: process.platform === 'win32' || process.platform === 'darwin',
+      nocaseMagicOnly: true, windowsPathsNoEscape: true, nonegate: true, nocomment: true, optimizationLevel: 2,
+    });
+    return { included: !excluded, matcher };
+  });
+  const initiallyIncluded = rules.every(rule => !rule.included);
   const matches = (path: string) => {
     let included = initiallyIncluded;
-    for (const rule of input.paths!) {
-      const excluded = rule.startsWith('!');
-      if (posix.matchesGlob(path, excluded ? rule.slice(1) : rule)) included = !excluded;
+    for (const rule of rules) {
+      if (rule.matcher.match(path)) included = rule.included;
     }
     return included;
   };
