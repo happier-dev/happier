@@ -2,6 +2,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { create } from 'zustand';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { getStorage } from '@/sync/domains/state/storage';
+import { subscribeRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { createMachinePresenceSummarySource } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -12,6 +13,7 @@ import {
     resolveMachineTargetForSessionFromState,
 } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { isHomeKnownUnreachable } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
 
 import { createVoiceMachineError } from './voiceMachineError';
@@ -162,26 +164,30 @@ export function setVoiceConversationRuntimeSnapshot(
         return;
     }
     if (error.reason === 'machine_offline') call.offlineError = error;
-    if (call.offlineError || call.stopPresence || call.machineIds.size === 0) {
+    if (call.offlineError || call.stopPresence) {
         state.setSnapshot(call.offlineError ? { ...snapshot, error: call.offlineError } : snapshot);
         return;
     }
     const { scope } = call.account;
     const sources = [...call.machineIds].map(id => createMachinePresenceSummarySource(getStorage(), scope.serverId, id, scope));
     const settle = (current: VoiceConversationRuntimeSnapshot): VoiceConversationRuntimeSnapshot => {
-        if (localCall !== call || isHomeKnownUnreachable(scope.serverId)
-            || !sources.some(source => source.getSnapshot().reachability === 'unreachable')) return current;
+        if (localCall !== call) return current;
+        const reason = isHomeKnownUnreachable(scope.serverId) ? SERVER_UNREACHABLE_ERROR_CODE
+            : sources.some(source => source.getSnapshot().reachability === 'unreachable') ? 'machine_offline' : null;
+        if (!reason) return current;
         call.stopPresence?.();
         call.stopPresence = undefined;
-        call.offlineError = createVoiceMachineError({ kind: 'provider_error', reason: 'machine_offline' });
+        call.offlineError = createVoiceMachineError({ kind: 'provider_error', reason });
         return { ...current, error: call.offlineError };
     };
     const settled = settle(snapshot);
     state.setSnapshot(settled);
     if (settled !== snapshot || localCall !== call) return;
-    const subscriptions = sources.map(source => source.subscribe(() => {
+    const resettle = () => {
         if (call.stopPresence) state.setSnapshot(settle);
-    }));
+    };
+    const subscriptions = [...sources.map(source => source.subscribe(resettle)),
+        subscribeRegisteredStorageState(resettle, { endpointStatus: true })];
     call.stopPresence = () => subscriptions.forEach(stop => stop());
     state.setSnapshot(settle);
 }

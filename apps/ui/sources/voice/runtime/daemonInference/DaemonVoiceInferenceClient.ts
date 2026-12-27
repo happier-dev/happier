@@ -38,7 +38,6 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 import { decodeBase64 } from '@/encryption/base64';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
-import { isHomeKnownUnreachable } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 
 import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
@@ -406,9 +405,6 @@ export class DaemonVoiceInferenceClient {
             const causeCode = failureCause && 'errorCode' in failureCause ? failureCause.errorCode : null;
             if (!account?.isCurrent() || (code !== RPC_ERROR_CODES.OUTCOME_UNKNOWN
                 && causeCode !== RPC_ERROR_CODES.OUTCOME_UNKNOWN)) return error;
-            if (isHomeKnownUnreachable(account.scope.serverId)) {
-                return new VoiceMachineFailure('provider_error', SERVER_UNREACHABLE_ERROR_CODE, error);
-            }
             const reason = code === RPC_ERROR_CODES.OUTCOME_UNKNOWN ? 'tts_failed'
                 : classifyVoiceMachineError(error, { kind: 'tts_failed', reason: 'tts_failed' }).reason;
             return new VoiceMachineFailure('tts_failed', reason, error);

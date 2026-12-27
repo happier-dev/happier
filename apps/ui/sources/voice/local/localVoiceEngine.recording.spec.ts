@@ -199,7 +199,7 @@ describe('local voice engine recording lifecycle', () => {
             throw new Error('Expected the Home presence verdict to refuse the RPC');
         });
         await toggleLocalVoiceTurn('s1');
-        expect(await readRecordedFailureCopy()).toBe('settingsProviders.errors.machineUnavailableDescription');
+        expect(await readRecordedFailureCopy()).toBe('settingsProviders.errors.machineOfflineTitle');
     });
 
     it.each([
@@ -215,6 +215,33 @@ describe('local voice engine recording lifecycle', () => {
         storage.__setState({ machines: { ...storage.getState().machines,
             'machine-1': { ...storage.getState().machines['machine-1'], active: false, presenceProtocolVersion: 1 } } });
         expect(getLocalVoiceState().error).toBe(reason);
+    });
+
+    it.each([
+        [RPC_ERROR_CODES.OUTCOME_UNKNOWN, 'before', 'server_unreachable'],
+        [RPC_ERROR_CODES.OUTCOME_UNKNOWN, 'after', 'server_unreachable'],
+        ['model_not_installed', 'after', 'stt_model_not_installed'],
+    ] as const)('names the lost Home when transcription failed with %s and the connection was known lost %s it', async (errorCode, known, reason) => {
+        const { toggleLocalVoiceTurn, getLocalVoiceState } = await loadLocalVoiceEngineWithCompatState();
+        const storage = await getStorage();
+        await toggleLocalVoiceTurn('s1');
+        machineRpcWithServerScope.mockImplementationOnce(async () => {
+            if (known === 'before') storage.__setState({ endpointStatus: 'offline' });
+            throw createRpcCallError({ error: 'no answer', errorCode });
+        });
+        try {
+            await toggleLocalVoiceTurn('s1');
+            if (known === 'after') {
+                expect(getLocalVoiceState().error).not.toBe('server_unreachable');
+                storage.__setState({ endpointStatus: 'offline' });
+            }
+            expect(getLocalVoiceState().error).toBe(reason);
+            // The call has ended: a returning Home does not take its reason away.
+            storage.__setState({ endpointStatus: 'online' });
+            expect(getLocalVoiceState().error).toBe(reason);
+        } finally {
+            storage.__setState({ endpointStatus: 'online' });
+        }
     });
 
     it('resets to idle when STT request throws (network error)', async () => {

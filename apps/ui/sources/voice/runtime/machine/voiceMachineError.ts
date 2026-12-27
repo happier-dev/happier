@@ -59,11 +59,13 @@ function retainsVoiceFailureDuringMachineOutage(
         || error.reason === SERVER_UNREACHABLE_ERROR_CODE
         || isVoiceHomeUnreachableFailure(cause)
         || isVoiceHomeUnreachableFailure(nested)
+        // Start already names the computer that is away, and offers Retry or another computer.
+        || error.reason === 'VOICE_AGENT_TARGET_MACHINE_OFFLINE'
         || error.reason === 'usage_limit' || error.reason === 'too_many_sessions' || error.reason === 'rate_limited'
         || isHostedVoiceConversationStopCause(error.reason)
         || error.uxDiagnostic !== undefined
         || code === RPC_ERROR_CODES.METHOD_NOT_FOUND || code === RPC_ERROR_CODES.FORBIDDEN || code === RPC_ERROR_CODES.MACHINE_REACH_DENIED
-        || code === 'model_not_installed' || code === 'voice_missing' || code === 'runtime_unavailable'
+        || code === 'model_not_installed' || code === 'voice_missing' || code === 'runtime_unavailable' || code === 'provider_unavailable'
         || error.reason === 'daemon_streaming_stt_model_not_installed' || error.reason === 'daemon_voice_inference_model_not_installed'
         || error.providerError?.action === 'choose_model'
         || error.providerError?.action === 'load_model'
