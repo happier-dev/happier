@@ -7,7 +7,7 @@ import {
     HOSTED_SANDBOX_DELETE_AFTER_MS,
 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
-import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { observeSqliteRequests, pauseSqliteRequest, selectsField } from '@/testkit/observeSqliteRequests';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -29,6 +29,7 @@ import { inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createE2bWeb, homeGuestCliEnv } from './hostedE2bWeb.testkit';
+import { createBoatWeb } from './hostedBoatWeb.testkit';
 import { startHostedPresetWorker } from './hostedPresetWorker';
 
 const homeId = `srv_${'d'.repeat(32)}`;
@@ -148,6 +149,114 @@ async function admitRunForPreset(accountId: string, presetId: string) {
 }
 
 describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => {
+    it.each([
+        'before the renewal starts it', 'while the renewal starts it', 'while the renewal starts it, and its own wake is refused',
+    ] as const)('keeps power and hold together when a Run claims a stopped computer %s', async claimed => {
+        process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify([{
+            ...homeProvider, provider: { pluginId: 'happier.machine.boat', localId: 'boat' },
+        }]);
+        process.env.HAPPIER_COMPUTE_PROVIDER_KEYS = JSON.stringify({ main: 'key-of-main' });
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `race:${account.id}`, accountId: account.id, kind: 'purchased', credits: 10_000,
+        }));
+        const presetId = randomUUID();
+        await createHomePreset({ accountId: account.id, presetId });
+        const { run: initial } = await admitRunForPreset(account.id, presetId);
+        let ahead = 0;
+        const now = () => Date.now() + ahead;
+        const web = createBoatWeb(homeId, now);
+        const lease = (id: string) => db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: id } });
+        const row = () => db.managedMachine.findFirstOrThrow({ where: { presetId } });
+        const setup = startHostedPresetWorker({ redisEnabled: false, fetch: web.request, now: () => new Date(now()) });
+        try {
+            await setup.settled();
+            const managed = await row();
+            expect(await lease(managed.id)).toMatchObject({ status: 'running' });
+            await db.automationRun.update({ where: { id: initial.id }, data: {
+                state: 'succeeded', workflowCustodyState: 'settled', finishedAt: new Date(),
+            } });
+            await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+                action: MANAGED_POWER_SET_ACTION_ID_V1, requestId: randomUUID(),
+                input: { homeId, managedId: managed.id, expectedRevision: managed.intentRevision, intent: 'stop', when: 'now' },
+            } });
+            await setup.settled();
+            expect(await lease(managed.id)).toMatchObject({ status: 'hibernated' });
+        } finally { await setup.stop(); }
+        const managed = await row();
+        ahead = 11 * 24 * 60 * 60_000;
+        const { run: waiting } = await admitRunForPreset(account.id, presetId);
+        const renewalFirst = claimed !== 'before the renewal starts it';
+        const page = pauseSqliteRequest(request => request.model === 'HostedSandboxLease' && request.action === 'findMany'
+            && selectsField(request, 'hibernatedAt'), 'after');
+        const renewalStart = Promise.withResolvers<void>();
+        const answerRenewal = Promise.withResolvers<void>();
+        let resumes = 0;
+        const reservation = Promise.withResolvers<void>();
+        const resumeJob = Promise.withResolvers<void>();
+        const transaction = db.$transaction;
+        let jobTransactions = 0;
+        db.$transaction = (async (...args: Parameters<typeof transaction>) => {
+            // Hold the Run before it opens the real reservation transaction, so the sweep still sees the stopped lease.
+            if (new Error().stack?.includes('processJob') && ++jobTransactions === 2) {
+                reservation.resolve();
+                await resumeJob.promise;
+            }
+            return await transaction(...args);
+        }) as typeof transaction;
+        const callsBefore = web.calls.length;
+        const worker = startHostedPresetWorker({ redisEnabled: false, now: () => new Date(now()), onError: vi.fn(), fetch: async (url, init) => {
+            if (String(url).endsWith('/resume')) {
+                resumes++;
+                if (renewalFirst && resumes === 1) {
+                    renewalStart.resolve();
+                    await answerRenewal.promise;
+                } else if (claimed.endsWith('refused')) return Response.json({ ok: false, code: 'unauthorized' }, { status: 401 });
+            }
+            return await web.request(url, init);
+        } });
+        try {
+            await Promise.all([page.reached, reservation.promise]);
+            expect(await lease(managed.id)).toMatchObject({ status: 'hibernated' });
+            if (renewalFirst) {
+                page.release();
+                await renewalStart.promise;
+                resumeJob.resolve();
+                await vi.waitFor(async () => {
+                    expect(await row()).toMatchObject({ admittedActionRequestId: waiting.id, desired: 'start' });
+                }, { timeout: 15_000 });
+                answerRenewal.resolve();
+                await worker.settled();
+                const states = () => [...web.sandboxes.values()].map(({ state }) => state);
+                if (claimed.endsWith('refused')) {
+                    expect(states()).toEqual(['archived']);
+                    expect(await lease(managed.id)).toMatchObject({ status: 'hibernated' });
+                    return;
+                }
+                expect(states()).toEqual(['ready']);
+                expect(await lease(managed.id)).toMatchObject({ status: 'running' });
+                expect(web.calls.slice(callsBefore).flatMap(call => /(resume|stop)$/.exec(call)?.[1] ?? [])).toEqual(['resume', 'stop', 'resume']);
+                return;
+            }
+            resumeJob.resolve();
+            await vi.waitFor(async () => {
+                expect(await row()).toMatchObject({ admittedActionRequestId: waiting.id, desired: 'start' });
+                expect(await lease(managed.id), web.calls.slice(-12).join('\n')).toMatchObject({ status: 'running' });
+            }, { timeout: 15_000 });
+            page.release();
+            await worker.settled();
+            expect(await row()).toMatchObject({ admittedActionRequestId: waiting.id, desired: 'start' });
+            expect(await lease(managed.id)).toMatchObject({ status: 'running' });
+            expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual(['ready']);
+        } finally {
+            resumeJob.resolve();
+            answerRenewal.resolve();
+            page.restore();
+            db.$transaction = transaction;
+            await worker.stop();
+        }
+    }, 60_000);
+
     it('reuses a stopped funded Machine via billed lease re-wake, resets deleteAt, and refuses unbilled reuse', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         // Ten minutes of a small computer, and nothing after that.

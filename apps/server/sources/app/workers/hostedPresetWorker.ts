@@ -498,8 +498,10 @@ type HostedMachinePower = (input: Readonly<{
 
 /** Start a computer the Home pays for: it runs on a hold of its owner's allowance. */
 async function startFundedHostedMachine(row: Parameters<typeof runHostedLifecycleNativeEffect>[0]['row']
-    & Pick<StoredManagedMachine, 'custodianAccountId' | 'intentRevision' | 'admittedInput'>, input: Readonly<{
+    & Pick<StoredManagedMachine, 'custodianAccountId' | 'intentRevision' | 'admittedInput' | 'enrolledMachineId'>, input: Readonly<{
     signal: AbortSignal; fetch: typeof fetch; now(): Date; onError(error: unknown): void;
+    /** Starts and Stops that are going on, by enrolled Machine. */
+    powering: ReadonlyMap<string, Promise<void>>;
 }>): Promise<void> {
     const held = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: row.id } });
     let lease: Readonly<{ id: string; fenceToken: string }>;
@@ -511,6 +513,8 @@ async function startFundedHostedMachine(row: Parameters<typeof runHostedLifecycl
         if (error instanceof SandboxCreditError || error instanceof ManagedMachineError) await withdrawHostedStart(row, error);
         throw error;
     }
+    // Once the hold is there, no storage renewal begins; one that is going on turns the computer off first.
+    await input.powering.get(row.enrolledMachineId!);
     try {
         await runHostedLifecycleNativeEffect({ row, effect: 'start', signal: input.signal, fetch: input.fetch });
     } catch (error) {
@@ -766,7 +770,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
     wakeStoppedMachine?: HostedMachinePower;
     destroyHostedMachine?: (row: StoredManagedMachine, io: Readonly<{ signal: AbortSignal; fetch: typeof fetch; now?: () => Date }>) => Promise<boolean>;
     /** Runs one computer's Start or Stop beside the sweep: a server takes as long as it needs, and nobody else waits for it. */
-    changePower(enrolledMachineId: string, change: () => Promise<void>): void;
+    changePower(enrolledMachineId: string, change: () => Promise<void>): Promise<void>;
+    powering: ReadonlyMap<string, Promise<void>>;
     /** False for every failure except a computer that no longer exists. */
     settleIfGone(error: unknown): Promise<boolean>;
     onSlotFreed(): void;
@@ -1157,9 +1162,12 @@ async function runHostedLifecycleSweep(input: Readonly<{
         };
         /**
          * Starts and stops a computer whose provider would soon delete its files, so the provider counts its time from now.
-         * Nobody uses it meanwhile: no hold is opened for it, and the day the Home deletes it stays.
+         * Nobody uses it meanwhile: a claim holds hours before it waits for this to end, and one that already does is left alone.
+         * No hold is opened for it, and the day the Home deletes it stays.
          */
-        const renewStoppedStorage = async (row: HostedLifecycleRow): Promise<number> => {
+        const renewStoppedStorage = async (row: HostedLifecycleRow): Promise<number | undefined> => {
+            const hold = await db.hostedSandboxLease.findUnique({ where: { managedMachineId: row.id }, select: { status: true } });
+            if (hold?.status === 'reserved' || hold?.status === 'running') return;
             const power = (effect: 'start' | 'stop') => runHostedLifecycleNativeEffect({ row, effect, signal: input.signal, fetch: input.fetch });
             try {
                 await power('start');
@@ -1255,8 +1263,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 ? Math.min(retryAt, now + decision.deleteAt - leaseNow) : retryAt;
             const considerRetry = () => consider(decision.kind === 'delete'
                 ? nextDeleteTryAt(row, leaseByManagedId?.get(row.id)?.expiresAt, leaseNow, input.retryDelayMs)
-                : renewalWait((decision.kind === 'renew-storage' ? readRefusalWait(input.providerRefusals, row) : undefined)
-                    ?? Date.now() + input.retryDelayMs));
+                : renewalWait(Date.now() + input.retryDelayMs));
             try {
                 // A Start or Delete asked for while it is being stopped doesn't wait for a system that ignores its shutdown.
                 // The Stop is still watched: when the computer does go off, the Start comes next.
@@ -1321,9 +1328,16 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     return;
                 }
                 if (decision.kind === 'renew-storage') {
-                    const stoppedAt = await renewStoppedStorage(row);
-                    input.providerRefusals.delete(row.id);
-                    await considerStoppedStorage(row, stoppedAt, decision.deleteAt);
+                    await input.changePower(row.enrolledMachineId!, async () => {
+                        try {
+                            const stoppedAt = await renewStoppedStorage(row);
+                            input.providerRefusals.delete(row.id);
+                            if (stoppedAt !== undefined) await considerStoppedStorage(row, stoppedAt, decision.deleteAt);
+                        } catch (error) {
+                            noteProviderRefusal(input.providerRefusals, row, error, input.retryDelayMs, renewalWait(Number.POSITIVE_INFINITY));
+                            throw error;
+                        }
+                    });
                     return;
                 }
                 if (decision.kind === 'start-happier') {
@@ -1430,9 +1444,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
             } catch (error) {
                 input.onError(error);
                 if (await input.settleIfGone(error)) return;
-                if (decision.kind === 'delete' || decision.kind === 'renew-storage') {
-                    noteProviderRefusal(input.providerRefusals, row, error, input.retryDelayMs, renewalWait(Number.POSITIVE_INFINITY));
-                }
+                if (decision.kind === 'delete') noteProviderRefusal(input.providerRefusals, row, error, input.retryDelayMs);
                 considerRetry();
             }
         }));
@@ -1685,14 +1697,17 @@ export function startHostedPresetWorker(options: Readonly<{
         if (retryPending || jobs.size > 0) wake();
     }
 
-    function changePower(enrolledMachineId: string, change: () => Promise<void>): void {
-        if (powering.has(enrolledMachineId)) return;
-        powering.set(enrolledMachineId, change().then(() => true, (error: unknown) => { onError(error); return settleIfGone(error); }).then(changed => {
+    function changePower(enrolledMachineId: string, change: () => Promise<void>): Promise<void> {
+        const going = powering.get(enrolledMachineId);
+        if (going) return going;
+        const changing = change().then(() => true, (error: unknown) => { onError(error); return settleIfGone(error); }).then(changed => {
             powering.delete(enrolledMachineId);
             // What comes next for this computer is decided from its new state.
             if (changed) wake({ kind: 'machine', machineId: enrolledMachineId });
             else { considerLifecycleAt(Date.now() + recoveryDelayMs); scheduleRecovery(); }
-        }));
+        });
+        powering.set(enrolledMachineId, changing);
+        return changing;
     }
 
     /** Every way to notice a missing computer ends here: it is recorded as deleted, and a Run that waited for it gets another. */
@@ -2217,6 +2232,8 @@ export function startHostedPresetWorker(options: Readonly<{
                     const { lease, reused } = reuse;
                     if (reused) {
                         managedId = reused.managedId;
+                        // A storage renewal that is going on turns the computer off first.
+                        await powering.get(reused.enrolledMachineId);
                         try {
                             await wakeStoppedHostedMachine({
                                 homeId,
@@ -2363,7 +2380,7 @@ export function startHostedPresetWorker(options: Readonly<{
                 // This Run's claim held hours already; they start to count with the computer.
                 if (existingLease?.status === 'reserved') {
                     await startFundedHostedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } }),
-                        { signal, fetch: options.fetch ?? fetch, now: clockNow, onError });
+                        { signal, fetch: options.fetch ?? fetch, now: clockNow, onError, powering });
                 } else await startClaimedMachine({ homeId, managedId: admitted.machine.id, enrolledMachineId: admitted.machine.enrolledMachineId, signal }).catch(async (error: unknown) => {
                     if (error instanceof ManagedMachineNativeRefusal) await withdrawHostedStart(admitted.machine, error);
                     throw error;
@@ -2446,7 +2463,7 @@ export function startHostedPresetWorker(options: Readonly<{
             const job = await inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, { homeId, requesterAccountId, requestId, presetId: row.presetId! }));
             // A setup that failed or was stopped before turned it off.
             if (row.enrolledMachineId && isManagedMachineObservedAsleep(row)) {
-                if (isHomeProvidedMachine(row)) await startFundedHostedMachine(row, { signal, fetch: options.fetch ?? fetch, now: clockNow, onError });
+                if (isHomeProvidedMachine(row)) await startFundedHostedMachine(row, { signal, fetch: options.fetch ?? fetch, now: clockNow, onError, powering });
                 else await startClaimedMachine({ homeId, managedId, enrolledMachineId: row.enrolledMachineId, signal });
             }
             await makeHostedComputer({ job, managed: projectManagedMachine(row), presetContent: readManagedOpaquePresetContent(row),
@@ -2549,7 +2566,7 @@ export function startHostedPresetWorker(options: Readonly<{
             fetch: options.fetch ?? fetch, nextRenewAt, providerRefusals, guestUpdates, retryDelayMs: recoveryDelayMs,
             now: clockNow, readMachinePresence: options.readMachinePresence, stopHostedMachine: options.stopHostedMachine,
             wakeStoppedMachine: options.wakeStoppedMachine,
-            destroyHostedMachine: options.destroyHostedMachine, changePower, settleIfGone, onSlotFreed: wakeForFreedSlot, onMachineReady, onError });
+            destroyHostedMachine: options.destroyHostedMachine, changePower, powering, settleIfGone, onSlotFreed: wakeForFreedSlot, onMachineReady, onError });
         if (scanLifecycle) {
             lifecycleNextAt = undefined;
             const deleteTryAt = await reapHostedPresetOrphans({ homeId, onSlotFreed: wakeForFreedSlot,

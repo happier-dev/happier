@@ -160,6 +160,37 @@ it('ends the hold on credits once when Delete was pressed twice while the provid
     expect(await db.sandboxCreditEntry.count()).toBe(booked);
 }, 60_000);
 
+it('retries a failed Boat renewal Stop without replacing the hold or deletion day', async () => {
+    const boat = { pluginId: 'happier.machine.boat', localId: 'boat' };
+    const { web, net, press, lease, signedIn, clock, look, power, row, onError } = await openHomeWith(
+        [entry('first', { provider: boat })], now => createBoatWeb(homeId, now));
+    const { body: { machine: { id } } } = await press();
+    await signedIn(id);
+    expect(await power(id, 'stop')).toMatchObject({ status: 200 });
+    await vi.waitFor(async () => { expect(await lease(id)).toMatchObject({ status: 'hibernated' }); });
+    await worker.settled();
+    const held = await lease(id);
+    const lifecycle = readManagedAdmissionState((await row(id)).admittedInput).hostedLifecycle;
+    let refused = false;
+    net.before = path => {
+        if (!refused && path.endsWith('/stop')) {
+            refused = true;
+            throw new TypeError('fetch failed');
+        }
+    };
+    onError.mockClear();
+    clock.ahead = 11 * day;
+    await look(id);
+    expect(refused).toBe(true);
+    expect(onError).toHaveBeenCalled();
+    expect(readManagedAdmissionState((await row(id)).admittedInput).hostedLifecycle).toEqual(lifecycle);
+    clock.ahead += 60_000;
+    await look(id);
+    expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual(['archived']);
+    expect(await lease(id)).toEqual(held);
+    expect(readManagedAdmissionState((await row(id)).admittedInput).hostedLifecycle).toMatchObject({ deleteAt: lifecycle?.deleteAt });
+}, 60_000);
+
 it('keeps them as long at a provider that deletes a stopped computer earlier, at no cost to the person', async () => {
     const boat = { pluginId: 'happier.machine.boat', localId: 'boat' };
     const { web, press, lease, signedIn, clock, look, power, row, onError } = await openHomeWith([entry('first', { provider: boat })],
