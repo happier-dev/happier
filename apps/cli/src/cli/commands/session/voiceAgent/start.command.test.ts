@@ -13,6 +13,7 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { cmdSessionVoiceAgentStart } from './start';
+import { handleSessionCommand } from '../handleSessionCommand';
 
 describe('happier session voice-agent start command', () => {
   const sessionId = 'c123456789012345678901234';
@@ -22,9 +23,14 @@ describe('happier session voice-agent start command', () => {
   let envScope = createEnvKeyScope(envKeys);
   let app: FastifyInstance;
   let homeDir = '';
+  let voiceStartDisabled = false;
+  const discoveryFailureCause = {
+    phase: 'action.options.resolve', errorCode: 'action_disabled', errorClass: 'Error', httpStatus: null,
+  };
 
   beforeEach(async () => {
     requests.length = 0;
+    voiceStartDisabled = false;
     homeDir = await createTempDir('happier-voice-command-');
     app = Fastify();
     // Only the Home HTTP service is substituted. The command, selector,
@@ -34,6 +40,18 @@ describe('happier session voice-agent start command', () => {
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.body);
       expect(request.headers.authorization).toBe('Bearer ' + token);
       requests.push({ actionId, envelope });
+      if (voiceStartDisabled && actionId === 'action.options.resolve') {
+        return ExternalActionResponseEnvelopeV1Schema.parse({
+          v: 1, actionId, requestId: envelope.requestId,
+          execution: {
+            ok: false,
+            errorCode: 'action_disabled',
+            error: 'Voice start is unavailable on the CLI.',
+            failureCause: discoveryFailureCause,
+            effectAttempted: false,
+          },
+        });
+      }
       const result = actionId === 'session.list'
         ? { sessions: [{ id: sessionId, tag: 'sess-voice', createdAt: 1, updatedAt: 2,
             active: true, activeAt: 2, share: null, encryption: null }], nextCursor: null, hasNext: false }
@@ -89,6 +107,34 @@ describe('happier session voice-agent start command', () => {
           retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' },
       }]);
     } finally {
+      output.restore();
+    }
+  });
+
+  it('preserves a disabled voice-start refusal from backend discovery', async () => {
+    voiceStartDisabled = true;
+    const output = captureConsoleJsonOutput();
+    const previousExitCode = process.exitCode;
+    process.exitCode = 0;
+    try {
+      await handleSessionCommand([
+        'voice-agent', 'start', 'sess-voice', '--backends', 'Acme Agent',
+        '--instructions', 'Voice.', '--machine-id', 'machine-voice', '--json',
+      ], { readCredentialsFn: async () => ({ token, encryption: null, credentialProvenance: 'api_token' }) });
+
+      expect(output.json()).toMatchObject({
+        v: 1, ok: false, error: {
+          code: 'action_disabled',
+          message: 'Voice start is unavailable on the CLI.',
+          failureCause: discoveryFailureCause,
+          effectAttempted: false,
+        },
+      });
+      expect(process.exitCode).toBe(1);
+      expect(requests.filter(({ actionId }) => actionId !== 'session.list').map(({ actionId }) => actionId))
+        .toEqual(['action.options.resolve']);
+    } finally {
+      process.exitCode = previousExitCode;
       output.restore();
     }
   });

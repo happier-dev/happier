@@ -6,6 +6,7 @@ import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import type { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import {
   normalizeActionExecuteResult,
+  throwCliActionFailure,
   unwrapCliActionSuccessPayload,
 } from './normalizeActionExecuteResult';
 
@@ -143,7 +144,7 @@ export async function resolveBackendTargetKeysFromCsv(params: Readonly<{
   const entries = readBackendTargetEntriesFromCsv(params.value);
   if (entries.length === 0) return [];
 
-  const actionResult = normalizeActionExecuteResult(await params.executor.execute(
+  const result = await params.executor.execute(
     'action.options.resolve',
     {
       actionId: params.actionId,
@@ -153,11 +154,12 @@ export async function resolveBackendTargetKeysFromCsv(params: Readonly<{
       includeDisabled: true,
     },
     { surface: 'cli', defaultSessionId: params.sessionId },
-  ));
+  );
+  if (!result.ok) throwCliActionFailure(result);
+
+  const actionResult = normalizeActionExecuteResult(result);
   if (!actionResult.ok) {
-    throw new Error(
-      actionResult.errorMessage ?? `Unable to resolve available backend targets: ${actionResult.errorCode}.`,
-    );
+    throwCliActionFailure({ ...actionResult, error: actionResult.errorMessage ?? actionResult.errorCode });
   }
 
   const options = readResolvedBackendTargetOptions(unwrapCliActionSuccessPayload(actionResult.data));
