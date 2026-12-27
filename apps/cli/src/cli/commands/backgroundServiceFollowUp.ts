@@ -1,8 +1,5 @@
 import type { HappierService } from '@happier-dev/cli-common/happierRuntime';
-import { isAuthenticationError } from '@/api/client/httpStatusError';
-import { resolveLoopbackHttpUrl } from '@/api/client/loopbackUrl';
 import type { CliAuthState } from '@/capabilities/cliAuth/types';
-import type { StoredCredentials } from '@/persistence';
 import type { DaemonServiceListEntry } from '@/daemon/service/cli';
 
 import { promptInput } from '@/terminal/prompts/promptInput';
@@ -31,46 +28,16 @@ function resolveBackgroundServiceMode(service: BackgroundServiceInventoryEntry):
     return String(service.path ?? '').includes('/etc/systemd/system/') ? 'system' : 'user';
 }
 
-async function readServerChangeCredentialState(
-    credentials: StoredCredentials | null,
-    targetServerUrl: string,
-): Promise<ServerChangeCredentialState> {
-    if (!credentials) {
+/** Asks the Home the terminal now selects, at the address this computer uses for it. */
+async function resolveServerChangeCredentialState(authState: CliAuthState): Promise<ServerChangeCredentialState> {
+    if (authState === 'logged_out') {
         return 'authentication-required';
     }
 
-    try {
-        const [{ default: axios }, { buildCurrentAccountStoredContentCompatibilityHttpHeaders }] = await Promise.all([
-            import('@/api/client/credentialAxios'),
-            import('@/api/clientCompatibility/cliClientCompatibility'),
-        ]);
-        const response = await axios.get(`${resolveLoopbackHttpUrl(targetServerUrl).replace(/\/+$/, '')}/v1/account/profile`, {
-            params: { projection: 'self' },
-            headers: {
-                ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-                Authorization: `Bearer ${credentials.token}`,
-                'Content-Type': 'application/json',
-            },
-            timeout: 5_000,
-        });
-        void response;
-        return 'authenticated';
-    } catch (error) {
-        return isAuthenticationError(error) ? 'authentication-required' : 'unknown';
-    }
-}
-
-async function resolveServerChangeCredentialState(params: Readonly<{
-    authState: CliAuthState;
-    targetServerUrl: string;
-}>): Promise<ServerChangeCredentialState> {
-    if (params.authState === 'logged_out') {
-        return 'authentication-required';
-    }
-
-    const { readStoredCredentials } = await import('@/persistence');
-    const credentials = await readStoredCredentials().catch(() => null);
-    return readServerChangeCredentialState(credentials, params.targetServerUrl);
+    const { resolveActiveServerAuthReadiness } = await import('@/auth/resolveActiveServerAuthReadiness');
+    const readiness = await resolveActiveServerAuthReadiness().catch(() => null);
+    if (!readiness || readiness.credentialState === 'unknown') return 'unknown';
+    return readiness.authenticated ? 'authenticated' : 'authentication-required';
 }
 
 export function resolveInstalledDefaultFollowingDaemonServiceModes(
@@ -358,10 +325,7 @@ export async function runDefaultFollowingBackgroundServiceServerChangeFollowUp(p
         return;
     }
 
-    let credentialState: ServerChangeCredentialState = await resolveServerChangeCredentialState({
-        authState: params.authState,
-        targetServerUrl: params.targetServerUrl,
-    });
+    let credentialState: ServerChangeCredentialState = await resolveServerChangeCredentialState(params.authState);
 
     if (!params.interactive) {
         for (const line of renderManualServerChangeFollowUp({
