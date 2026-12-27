@@ -19,8 +19,8 @@ import type {
   ResolveSessionUsageLimitRecoveryControlAdapter,
   SessionUsageLimitRecoveryControlAdapterParams,
 } from './sessionUsageLimitRecoveryControlTypes';
-import { buildUsageLimitIssueFingerprint, isSessionUsageLimitRecoveryForIssue } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
-import { admitNativeUsageLimitResetCreditIssue, readLatestUsageLimitFailureIssue } from './readLatestUsageLimitFailureIssue';
+import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { admitNativeUsageLimitResetCreditIssue, readLatestUsageLimitFailureIssue, readUsageLimitWaitIssueMismatch } from './readLatestUsageLimitFailureIssue';
 import { buildRecoveryIntentFromLatestUsageLimitIssue, buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
 export { buildRecoveryIntentFromLatestUsageLimitIssue, buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
 import {
@@ -384,10 +384,8 @@ export async function routeSessionUsageLimitRecoveryWaitResumeEnable(
     const context = await ensureLocalInactiveControlContext(params);
     if (!context.ok) return context.result;
     // A card left open since an earlier limit must not start the wait of a later one.
-    const pressed = params.request.issueFingerprint;
-    if (pressed && !isSessionUsageLimitRecoveryForIssue(currentIssue, { issueFingerprint: pressed })) {
-      return stableError('session_usage_limit_recovery_control_issue_mismatch', params.sessionId);
-    }
+    const mismatch = readUsageLimitWaitIssueMismatch(currentIssue, params.request.issueFingerprint);
+    if (mismatch) return stableError(mismatch.errorCode, params.sessionId);
     return await routeRuntimeAuthUsageLimitRecoveryCheckNow({
       sessionId: params.sessionId, metadata: context.metadata, currentIssue, waitAgain: true,
       resumePromptMode: params.request.resumePromptMode,
@@ -410,6 +408,8 @@ export async function routeSessionUsageLimitRecoveryWaitResumeEnable(
   const context = await ensureLocalInactiveControlContext(params);
   if (!context.ok) return context.result;
 
+  const mismatch = readUsageLimitWaitIssueMismatch(currentIssue, params.request.issueFingerprint);
+  if (mismatch) return stableError(mismatch.errorCode, params.sessionId);
   const nextIntent = await buildEnabledRecoveryIntent(params, context.metadata);
   if (!nextIntent) return stableError('session_usage_limit_recovery_control_inactive', params.sessionId);
 

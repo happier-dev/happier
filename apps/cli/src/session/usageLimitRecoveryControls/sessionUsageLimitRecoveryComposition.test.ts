@@ -2,7 +2,7 @@ import '@/testkit/async/mockNodeTimers';
 
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { accountSettingsParse, AgentSessionRuntimeEventSchema, buildUsageLimitIssueFingerprint, type AgentSessionRuntimeEvent, type SessionRuntimeIssueV1, type SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
+import { accountSettingsParse, AgentSessionRuntimeEventSchema, buildUsageLimitIssueFingerprint, isSessionUsageLimitRecoveryForIssue, type AgentSessionRuntimeEvent, type SessionRuntimeIssueV1, type SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { SessionMessageContentSchema, UserMessageSchema } from '@/api/types';
@@ -17,6 +17,7 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { withCodexNativeAttachFixture } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
 
 import { createSessionUsageLimitRecoveryRuntime } from './createSessionUsageLimitRecoveryRuntime';
+import { routeSessionUsageLimitRecoveryWaitResumeEnable } from './sessionUsageLimitRecoveryControlRouter';
 
 const machine = vi.hoisted(() => ({ call: vi.fn() }));
 vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => ({
@@ -79,6 +80,57 @@ describe('native usage-limit recovery composition', () => {
         sessionId, issueFingerprint, armedAtMs: armed?.armedAtMs,
       })).resolves.toMatchObject({ ok: true, status: 'cancelled' });
       expect(metadata.sessionUsageLimitRecoveryV1).toMatchObject({ status: 'cancelled', nextCheckAtMs: null });
+    } finally { recovery.dispose(); rpc.clearHandlers(); vi.useRealTimers(); }
+  });
+
+  it.each([true, false])('keeps a card for an earlier failure from arming the current wait (active=%s)', async active => {
+    vi.useFakeTimers();
+    vi.setSystemTime(2_000);
+    const sessionId = 'stale-quota-card';
+    const credentials = { token: 'stale-quota-card-test', encryption: null };
+    const firstIssue: SessionRuntimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed',
+      source: 'usage_limit', code: 'usage_limit', agentId: 'claude', agentTurnId: 'first-turn', occurredAt: 1_000,
+      usageLimit: { v: 1, resetAtMs: 60_000, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' } };
+    const currentIssue = { ...firstIssue, agentTurnId: 'current-turn', occurredAt: 2_000,
+      usageLimit: { ...firstIssue.usageLimit!, resetAtMs: 120_000 } };
+    const rawSession = createSessionRecordFixture({ id: sessionId, active, encryptionMode: 'plain',
+      latestTurnStatus: 'failed', latestTurnId: 'current-turn', lastRuntimeIssue: currentIssue });
+    let metadata = createTestMetadata({ flavor: 'claude', machineId: 'machine-local' });
+    const stageUsageLimitRecoveryMutation = vi.fn(async () => undefined);
+    const recovery = createSessionUsageLimitRecoveryRuntime({ sessionId, currentMachineId: 'machine-local',
+      getMetadata: () => metadata, updateMetadata: async update => { metadata = update(metadata); },
+      readContext: async () => ({ credentials, rawSession, metadata, mode: 'plain', ctx: null }),
+      runRequest: async operation => await operation(), getAccountSettings: () => null,
+    });
+    const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' });
+    registerSessionControlHandlers(rpc, { getSessionMetadata: () => metadata,
+      sessionRuntimeControls: recovery.controls, isUsageLimitRecoveryEnabled: () => true });
+    const enable = (issueFingerprint?: string) => {
+      const request = { sessionId, ...(issueFingerprint ? { issueFingerprint } : {}) };
+      return routeSessionUsageLimitRecoveryWaitResumeEnable({
+        token: credentials.token, credentials, sessionId, rawSession, metadata, currentMachineId: 'machine-local',
+        ctx: null, mode: 'plain', stageUsageLimitRecoveryMutation, request,
+        callLiveSessionRpc: () => rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, request),
+      });
+    };
+    try {
+      await expect(enable(buildUsageLimitIssueFingerprint(firstIssue))).resolves.toMatchObject({
+        ok: false, errorCode: 'session_usage_limit_recovery_control_issue_mismatch',
+      });
+      expect(metadata.sessionUsageLimitRecoveryV1).toBeUndefined();
+      expect(stageUsageLimitRecoveryMutation).not.toHaveBeenCalled();
+
+      for (const fingerprint of [
+        buildUsageLimitIssueFingerprint({ ...currentIssue, usageLimit: { ...currentIssue.usageLimit, resetAtMs: 110_000 } }),
+        undefined,
+      ]) {
+        const result = await enable(fingerprint);
+        expect(result).toMatchObject({ ok: true, status: 'waiting' });
+        const armed = active ? metadata.sessionUsageLimitRecoveryV1
+          : (result as { metadata?: typeof metadata }).metadata?.sessionUsageLimitRecoveryV1;
+        expect(armed).toMatchObject({ nextCheckAtMs: 120_000 });
+        expect(armed && isSessionUsageLimitRecoveryForIssue(currentIssue, armed)).toBe(true);
+      }
     } finally { recovery.dispose(); rpc.clearHandlers(); vi.useRealTimers(); }
   });
 

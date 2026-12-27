@@ -20,7 +20,7 @@ import type { CliActionMachineAdmissionTransport } from '@/session/actions/creat
 import { logger } from '@/ui/logger';
 import { routeSessionUsageLimitRecoveryCheckNow } from './sessionUsageLimitRecoveryControlRouter';
 import { buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
-import { readLatestUsageLimitFailureIssue } from './readLatestUsageLimitFailureIssue';
+import { readLatestUsageLimitFailureIssue, readUsageLimitWaitIssueMismatch } from './readLatestUsageLimitFailureIssue';
 import { readRuntimeAuthUsageLimitRecoveryAttemptId } from './runtimeAuthUsageLimitRecoveryControl';
 import { hasSameUsageLimitRecoveryIdentity, isPendingUsageLimitRecoveryStatus, mergeUsageLimitRecoveryExplicitRearm } from './mergeUsageLimitRecoveryIntent';
 import { mergeUsageLimitRecoveryFieldIntoMetadata } from './mergeUsageLimitRecoveryFieldIntoMetadata';
@@ -151,6 +151,8 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
     const currentIssue = readLatestUsageLimitFailureIssue(context.rawSession);
     if (!currentIssue) return { ok: false, errorCode: 'usage_limit_issue_unavailable' };
     if (readRuntimeAuthUsageLimitRecoveryAttemptId(context.metadata, currentIssue)) return daemonOwned;
+    const mismatch = readUsageLimitWaitIssueMismatch(currentIssue, request.issueFingerprint);
+    if (mismatch) return mismatch;
     const existing = read();
     const resumePromptMode = await resolveRoutedUsageLimitRecoveryResumePromptMode({ explicit: request.resumePromptMode,
       existingIntent: existing, accountSettings: deps.getAccountSettings() });
