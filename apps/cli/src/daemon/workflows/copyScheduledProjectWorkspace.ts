@@ -37,7 +37,7 @@ export function createScheduledProjectWorkspaceCopy(input: Readonly<{
   return async (claim, workspace): ReturnType<CopyWorkspace> => {
     const { signal } = workspace;
     const source = buildSessionProjectFilesSourceOpenInputV1(workspace.placement);
-    const unavailable = { ok: false as const, code: WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 };
+    const unavailable = { ok: false, code: WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 } as const;
     if (!source || source.source.kind !== 'folder' || source.serverId !== input.homeId
       || workspace.executionTarget.serverId !== input.homeId || workspace.executionTarget.machineId !== input.machineId
       || input.runCredentials.kind === 'requester' && input.runCredentials.attribution.accountId !== input.accountId) return unavailable;
