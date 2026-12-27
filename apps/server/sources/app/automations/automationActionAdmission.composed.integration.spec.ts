@@ -844,6 +844,7 @@ describe("Action occurrence admission through the real router", () => {
             const actions = createAccountWorkflowTriggerActions({
                 automations: { list: unexpected, listDetails: unexpected, get: unexpected, create: unexpected,
                     reconcile: unexpected, delete: unexpected },
+                resolveWorkflow: unexpected,
                 resolveEncryption: async () => ({ kind: "available", witness: { mode: "plain", version: 1, contentKeyFingerprint: null } }),
                 newId: randomUUID, randomBytes,
             });
@@ -889,7 +890,7 @@ describe("Action occurrence admission through the real router", () => {
             } finally {
                 if (featureBefore === undefined) delete process.env.HAPPIER_FEATURE_WORKFLOWS__ENABLED;
                 else process.env.HAPPIER_FEATURE_WORKFLOWS__ENABLED = featureBefore;
-                port.dispose();
+                http.dispose();
                 await app.close();
             }
         },
