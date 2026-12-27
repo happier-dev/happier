@@ -5064,7 +5064,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-No field hints are published. Use the typed input accepted by `execute`.
+- `destination` (json): Destination
 
 ## `composer.attachments.pick`
 
@@ -20303,6 +20303,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `boardId` (text, required): Board id
 - `machineId` (text): Machine id — Select the executing Machine when running from a standalone client.
 - `widgets` (json): Widgets and excluded fields — Select Board Widget instances by widgetId and provide optional excludeFields as lists of displayed field paths.
+- `pricing` (json): Cost estimate — Use &#123;"kind":"estimate"&#125; to quote selected data sources without sending a digest.
 - `channels` (multiselect): Send to
 - `channelDestinations` (json): Channel destinations — Saved Channels selections. When supplied, these replace the channel list.
 - `message` (textarea): Message — Text sent with the digest. When empty, it says the Board’s digest is ready.
@@ -27189,6 +27190,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `accountId` (text, required): Account id
 - `following` (boolean, required): Following
+- `destination` (json): Destination
 
 ## `store.listing.appeal`
 
@@ -27219,6 +27221,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `slug` (text, required): Slug
+- `destination` (json): Destination
 
 ## `store.listing.like`
 
@@ -27234,6 +27237,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `slug` (text, required): Slug
 - `liked` (boolean, required): Liked
+- `destination` (json): Destination
 
 ## `store.listing.mine`
 
@@ -27367,6 +27371,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `slug` (text, required): Slug
+- `destination` (json): Destination
 
 ## `store.withdraw`
 
