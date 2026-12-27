@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type { JsonValue, PluginServices } from '@happier-dev/plugin-sdk';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
-import type { PluginWebSocketConnection } from '@happier-dev/plugin-sdk/http';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   ConversationPairingCreateResultV1Schema, ConversationPairingReadResultV1Schema,
@@ -14,47 +13,8 @@ import { DISCORD_GATEWAY_BACKGROUND_SERVICE_ID, DISCORD_GATEWAY_WORKER_ATTEMPT_A
 import { DISCORD_MESSAGE_CONTENT_INTENT } from '../../channel-discord/src/discordSetup.js';
 import { createChannelsJourneyFixture } from './testkit/channelsJourney.js';
 import { createCurrentConversationConnectionFixture } from './testkit/currentConnectionFixture.js';
+import { gatewaySocket } from './testkit/discordGatewaySocket.js';
 import { MemoryCollection } from './testkit/memoryCollection.js';
-
-type Received = Awaited<ReturnType<PluginWebSocketConnection['receive']>>;
-
-/** Discord is the external boundary; HELLO, READY and dispatches enter the real worker. */
-function gatewaySocket(sessionId: string) {
-  const frames: Received[] = [];
-  let receiver: ((frame: Received) => void) | undefined;
-  let sequence = 1;
-  let resolveClosed!: (close: { kind: 'generationRetired'; wasClean: true }) => void;
-  const intents: number[] = [];
-  function push(frame: Received) {
-    if (receiver === undefined) frames.push(frame);
-    else { const resolve = receiver; receiver = undefined; resolve(frame); }
-  }
-  function dispatch(event: string, payload: unknown) {
-    push({ kind: 'text', text: JSON.stringify({ op: 0, s: sequence++, t: event, d: payload }) });
-  }
-  push({ kind: 'text', text: JSON.stringify({ op: 10, d: { heartbeat_interval: 60_000 } }) });
-  const close = vi.fn(() => {
-    const close = { kind: 'generationRetired', wasClean: true } as const;
-    push({ kind: 'closed', close });
-    resolveClosed(close);
-  });
-  const socket: PluginWebSocketConnection = {
-    url: 'wss://gateway.discord.gg/?v=10&encoding=json', protocol: '',
-    closed: new Promise(resolve => { resolveClosed = resolve; }),
-    async send(frame) {
-      if (frame.kind !== 'text') return;
-      const payload = JSON.parse(frame.text) as { op: number; d?: { intents?: number } };
-      if (payload.op === 2) {
-        intents.push(payload.d?.intents ?? 0);
-        dispatch('READY', { session_id: sessionId, resume_gateway_url: 'wss://gateway.discord.gg' });
-      }
-      if (payload.op === 1) push({ kind: 'text', text: JSON.stringify({ op: 11, d: null }) });
-    },
-    async receive() { return frames.shift() ?? await new Promise<Received>(resolve => { receiver = resolve; }); },
-    close, async dispose() {},
-  };
-  return { socket, dispatch, intents, close };
-}
 
 describe('Channels pairing across Discord history notices', () => {
   it('replaces a READY Gateway for shared proof and finalizes exactly the selected authenticated sender while retaining its gap notice', async () => {

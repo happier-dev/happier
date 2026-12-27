@@ -373,10 +373,10 @@ describe('Discord Gateway supervisor', () => {
 
   it('consumes the strict core-derived Message Content demand without reading bindings or defaulting it', () => {
     expect(requireDiscordGatewayRuntimeFactsFromCoreSnapshot(
-      snapshot({ requiresFullSharedMessageContent: true }),
+      { ...snapshot(), requiresFullSharedMessageContent: true },
     )).toEqual({ requiresFullSharedMessageContent: true });
     expect(requireDiscordGatewayRuntimeFactsFromCoreSnapshot(
-      snapshot({ requiresFullSharedMessageContent: false }),
+      { ...snapshot(), requiresFullSharedMessageContent: false },
     )).toEqual({ requiresFullSharedMessageContent: false });
   });
 

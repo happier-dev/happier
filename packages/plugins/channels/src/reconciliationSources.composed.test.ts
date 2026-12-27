@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ConversationProviderConnectionsSnapshotV1Schema } from '@happier-dev/channels-protocol/v1';
 import { definePlugin, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { activate, PLUGIN_MANIFEST } from '@happier-dev/plugins-channel-discord';
@@ -54,7 +55,8 @@ describe('Channels armed message source demand', () => {
             : await listConversationProviderConnectionsForInvocation({}, invocation);
         } } } });
     const kit = await createPluginTestkit({ manifest: host.manifest, module: { activate: host.activate },
-      targetedContributionContributors: [provider], services: { storage: { account: { collection: () => collection } } as unknown as PluginServices['storage'] } });
+      targetedContributionContributors: [provider], services: { storage: { account: { collection: () => collection } } as unknown as PluginServices['storage'],
+        logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} } } });
     const read = (exact = false) => kit.invokeAction('probe', { exact }, { surface: 'plugin', services: channelsTargetedContributionServices(kit) });
     try {
       expect(await kit.invokeAction('probe', { ineligible: true }, { surface: 'plugin', services: channelsTargetedContributionServices(kit) })).toEqual({});
@@ -66,8 +68,17 @@ describe('Channels armed message source demand', () => {
         'connection-789': { requiresFullSharedMessageContent: false } });
       expect(catalogReads - before).toBe(1);
       expect(await read(true)).toMatchObject({ 'connection-123': { requiresFullSharedMessageContent: true } });
+      // A demand the sources can't decide is absent; one a linked chat already decides stays.
+      await collection.put({ id: 'binding-789', 'record-kind': 'binding', v: 1, 'connection-id': 'connection-789',
+        'binding-id': 'binding-789', payload: { enabled: true, endpoint: { audience: 'shared' }, inputMode: 'allAllowedMessages' } },
+      { expectedRevision: 'absent' });
       available = false;
-      await expect(read()).rejects.toMatchObject({ code: 'automation_event_adopted_definitions_unavailable' });
+      for (const exact of [false, true]) {
+        const unknown = ConversationProviderConnectionsSnapshotV1Schema.parse(await read(exact));
+        expect(unknown['connection-123']).toMatchObject({ enabled: true });
+        expect(unknown['connection-123']).not.toHaveProperty('requiresFullSharedMessageContent');
+        if (!exact) expect(unknown).toMatchObject({ 'connection-789': { requiresFullSharedMessageContent: true } });
+      }
       available = true;
       expect(await read()).toMatchObject({ 'connection-123': { requiresFullSharedMessageContent: true } });
       armed = false;

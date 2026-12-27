@@ -1,4 +1,5 @@
 import {
+  isPluginError,
   type JsonValue,
   type PluginInvocationCaller,
   type PluginInvocationContext,
@@ -636,7 +637,11 @@ export async function readConversationProviderConnectionForInvocation(
   return await withMessageSourceDemand(context, [connection], reconciliationSnapshotMap([snapshot]));
 }
 
-/** Caller admission above is the sole placement gate; source facts add only demand. */
+/**
+ * Caller admission above is the sole placement gate; source facts add only demand.
+ * Unreadable sources leave the demand they would decide out of the result, and
+ * the verified connections stay served.
+ */
 async function withMessageSourceDemand(
   context: PluginInvocationContext,
   connections: readonly PersistedReconciliationConnectionState[],
@@ -654,11 +659,25 @@ async function withMessageSourceDemand(
   });
   const operation = provider.operations.messageObservationSources;
   if (operation === undefined) return snapshots;
-  const { result } = await context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(operation, {}, {
-    signal: context.signal,
-    expectedExecutionRouting: getConversationConnectionExecutionRouting(connection.transportOrigin, connection.providerPluginId),
-  });
-  const keys = new Set(result.providerConnectionKeys);
+  let keys: ReadonlySet<string>;
+  try {
+    const { result } = await context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(operation, {}, {
+      signal: context.signal,
+      expectedExecutionRouting: getConversationConnectionExecutionRouting(connection.transportOrigin, connection.providerPluginId),
+    });
+    keys = new Set(result.providerConnectionKeys);
+  } catch (error) {
+    if (context.signal.aborted) throw error;
+    context.services.logger.warn('[Channels] message source demand is unknown', {
+      providerPluginId: connection.providerPluginId, errorCode: isPluginError(error) ? error.code : 'unknown',
+    });
+    const undecided = new Set(needsSourceDemand);
+    return reconciliationSnapshotMap(Object.values(snapshots).map(snapshot => {
+      if (!undecided.has(snapshot)) return snapshot;
+      const { requiresFullSharedMessageContent: _unknown, ...connectionFacts } = snapshot;
+      return connectionFacts;
+    }));
+  }
   return reconciliationSnapshotMap(Object.values(snapshots).map(snapshot => keys.has(snapshot.providerConnectionKey)
     ? { ...snapshot, requiresFullSharedMessageContent: true }
     : snapshot));

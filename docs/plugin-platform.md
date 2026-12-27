@@ -485,7 +485,14 @@ sources in its existing connection-demand projection. Providers can expose the
 optional `messageObservationSources` operation to map their current armed sources
 to native connection keys using the SDK's `readCurrentSourceDefinitions` reader.
 Channels decides the resulting full-content demand;
-Discord consumes that result when selecting Gateway intents. Event-source
+Discord consumes that result when selecting Gateway intents. If those sources
+can't be read, Channels still returns the verified connections and leaves
+`requiresFullSharedMessageContent` out where only the sources could decide it:
+absent means unknown, not false. Discord then keeps a running worker's demand,
+starts a new connection without the message content intent, and reads again on
+its existing recovery interval. A provider built against an earlier 0.3
+Protocol refuses a connection without the field, as it did the failed read.
+Event-source
 invalidation wakes the existing connection reconciliation path, including after
 arming or disarming a standalone source.
 

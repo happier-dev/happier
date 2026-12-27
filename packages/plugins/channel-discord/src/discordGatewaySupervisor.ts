@@ -72,13 +72,17 @@ const REPLACEMENT_CONTINUITY_GAP_FACT = Object.freeze({
   reason: 'providerHistoryUnavailable',
 } as const);
 
+/** A worker always runs with one decided demand; only a core read can leave it unknown. */
+type GatewayConnectionSnapshot = ConversationProviderConnectionReconciliationSnapshotV1
+  & Readonly<{ requiresFullSharedMessageContent: boolean }>;
+
 type WorkerEntry = {
-  snapshot: ConversationProviderConnectionReconciliationSnapshotV1;
+  snapshot: GatewayConnectionSnapshot;
   fingerprint: string;
   controller: AbortController;
   worker: DiscordGatewayWorker | null;
   stopIntent: WorkerStopIntent | null;
-  replacementSnapshot: ConversationProviderConnectionReconciliationSnapshotV1 | null;
+  replacementSnapshot: GatewayConnectionSnapshot | null;
   completion: Promise<void>;
   supervisorLogger: BackgroundServiceContext['services']['logger'];
 };
@@ -88,13 +92,13 @@ type WorkerEntry = {
  * binding, audience, provider configuration, or persisted provider state.
  */
 export function requireDiscordGatewayRuntimeFactsFromCoreSnapshot(
-  snapshot: ConversationProviderConnectionReconciliationSnapshotV1,
+  snapshot: GatewayConnectionSnapshot,
 ): DiscordGatewayRuntimeFacts {
   return { requiresFullSharedMessageContent: snapshot.requiresFullSharedMessageContent };
 }
 
 export type DiscordGatewaySupervisorOptions = Readonly<{
-  resolveRuntimeFacts?: (snapshot: ConversationProviderConnectionReconciliationSnapshotV1) => DiscordGatewayRuntimeFacts;
+  resolveRuntimeFacts?: (snapshot: GatewayConnectionSnapshot) => DiscordGatewayRuntimeFacts;
   workerFactory?: DiscordGatewayWorkerFactory;
   clock?: DiscordGatewaySupervisorClock;
   reconciliationIntervalMs?: number;
@@ -424,7 +428,7 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
       || entry.controller.signal.aborted
       || context.signal.aborted
     ) return;
-    const runtime = resolveRuntimeFacts(snapshot);
+    const runtime = resolveRuntimeFacts(entry.snapshot);
     let result: DiscordGatewayWorkerResult = { kind: 'stopped' };
     context.services.logger.info('[Discord Gateway] Worker attempt', {
       phase: 'workerAttempt', connectionId: snapshot.connectionId,
@@ -555,7 +559,7 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
   };
 
   const startWorker = (
-    snapshot: ConversationProviderConnectionReconciliationSnapshotV1,
+    snapshot: GatewayConnectionSnapshot,
     _runtime: DiscordGatewayRuntimeFacts,
     context: BackgroundServiceContext,
     fingerprint: string = connectionFingerprint(snapshot),
@@ -619,7 +623,7 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
   };
 
   const skipWorker = (
-    snapshot: ConversationProviderConnectionReconciliationSnapshotV1,
+    snapshot: GatewayConnectionSnapshot,
     context: BackgroundServiceContext,
     reason: string,
     details: Readonly<Record<string, string | number | boolean | null>> = {},
@@ -632,7 +636,7 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
   };
 
   const reportPendingFacts = async (
-    snapshot: ConversationProviderConnectionReconciliationSnapshotV1,
+    snapshot: GatewayConnectionSnapshot,
     context: BackgroundServiceContext,
     parsedConfig: ReturnType<typeof readDiscordConnectionConfiguration> = readDiscordConnectionConfiguration(snapshot),
   ): Promise<boolean> => {
@@ -728,12 +732,21 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
     // The caller-scoped list is the authoritative census. Each snapshot already
     // includes current authority and demand; the next push reconciles changes.
     const snapshots = Object.values(parsed.data);
-    const prepared = snapshots.map((snapshot) => {
-      const config = readDiscordConnectionConfiguration(snapshot);
+    const prepared = snapshots.map((current) => {
+      const config = readDiscordConnectionConfiguration(current);
+      // While core can't tell the demand, a running worker keeps the one it has
+      // and a new one starts without the privileged intent, enough for direct messages.
+      const snapshot: GatewayConnectionSnapshot = {
+        ...current,
+        requiresFullSharedMessageContent: current.requiresFullSharedMessageContent
+          ?? workers.get(current.connectionId)?.snapshot.requiresFullSharedMessageContent
+          ?? false,
+      };
       const fingerprint = connectionFingerprint(snapshot, config);
-      return { snapshot, config, fingerprint };
+      return { snapshot, config, fingerprint, demandKnown: current.requiresFullSharedMessageContent !== undefined };
     // The Home's own Gateway serves a connection through the Home's bot.
     }).filter(({ config }) => 'kind' in config || config.homeInstallation === undefined);
+    if (prepared.some(({ demandKnown }) => !demandKnown)) retryReconciliation();
     const currentIds = new Set<string>();
     for (const { snapshot } of prepared) {
       context.services.logger.info('[Discord Gateway] Current connection', {
@@ -766,7 +779,7 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
     }
 
     const readyForFacts: Array<Readonly<{
-      snapshot: ConversationProviderConnectionReconciliationSnapshotV1;
+      snapshot: GatewayConnectionSnapshot;
       config: ReturnType<typeof readDiscordConnectionConfiguration>;
       fingerprint: string;
       comparison: Readonly<{

@@ -160,7 +160,8 @@ export const ConversationProviderObservationBindingsV1ProtocolSchema = definePro
 const reconciliationSnapshotFields = {
     ...ConversationProviderConnectionInputV1Fields,
     authorityEpoch: positiveSafeInteger,
-    requiresFullSharedMessageContent: protocolBoolean,
+    /** Absent while the provider's armed message sources can't be read: the demand is unknown, not false. */
+    requiresFullSharedMessageContent: protocolBoolean.optional(),
     bindings: ConversationProviderObservationBindingsV1ProtocolSchema.optional(),
     webhookEndpoint: defineProtocolObject({
         webhookEndpointId: defineProtocolString(PluginWebhookEndpointIdV1JsonSchema),
