@@ -519,25 +519,21 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                     : state.machineListStatusByServerId;
 
                 const scopedMachines = sourceServerId ? machineListByServerId[sourceServerId] : null;
-                const scopedMachinesWithAdvancedDaemonState = normalizedMachines.filter((machine) => (
-                    hasMachineDaemonStateAdvanced(
-                        Array.isArray(currentScopedMachines)
-                            ? currentMachineById[machine.id]
-                            : undefined,
-                        machine,
-                    )
-                ));
-                for (const machine of scopedMachinesWithAdvancedDaemonState) {
-                    if (!shouldUpdateActiveProjection && sourceServerId) {
+                const hasScopedInventory = Array.isArray(currentScopedMachines);
+                for (const machine of retainedMachines) {
+                    const previous = hasScopedInventory ? currentMachineById[machine.id]
+                        : shouldUpdateActiveProjection ? state.machines[machine.id] : undefined;
+                    const daemonStateAdvanced = hasMachineDaemonStateAdvanced(hasScopedInventory ? previous : undefined, machine);
+                    const daemonStateOpened = previous?.offlineDaemonStateOmitted === true
+                        && !machine.offlineDaemonStateOmitted && machine.daemonStateVersion === previous.daemonStateVersion;
+                    if (!daemonStateAdvanced && !daemonStateOpened) continue;
+                    if (daemonStateAdvanced && !shouldUpdateActiveProjection && sourceServerId) {
                         invalidateCachedTransferRoutesForMachine({
                             serverId: sourceServerId,
                             remoteMachineId: machine.id,
                         });
                     }
-                    const previous = Array.isArray(currentScopedMachines)
-                        ? currentMachineById[machine.id]
-                        : shouldUpdateActiveProjection ? state.machines[machine.id] : undefined;
-                    const projectionInvalidation = sourceServerId
+                    const projectionInvalidation = daemonStateAdvanced && sourceServerId
                         ? readMachineContributionRegistryProjectionInvalidation(previous, machine) : null;
                     if (sourceServerId && projectionInvalidation) {
                         publishMachineContributionRegistryProjectionInvalidation({

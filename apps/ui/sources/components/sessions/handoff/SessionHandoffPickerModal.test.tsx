@@ -1875,6 +1875,59 @@ describe('SessionHandoffPickerModal', () => {
         screen.unmount();
     });
 
+    it('enables Start when the omitted target daemon state opens at the same revision', async () => {
+        const { buildUpdatedMachineFromSocketUpdate } = await import('@/sync/engine/machines/syncMachines');
+        const { applyWorkspaceSyncEngineReadinessEvent, resetWorkspaceSyncEngineReadinessStoreForTests } = await import(
+            '@/sync/domains/sessionHandoff/workspaceSyncEngineReadinessStore'
+        );
+        const ready = { engine: { state: 'ready' }, carrier: { state: 'ready' } } as const;
+        resetWorkspaceSyncEngineReadinessStoreForTests();
+        applyWorkspaceSyncEngineReadinessEvent({ serverId: homeA.id, machineId: 'machine_source' }, ready);
+        const omitted = { daemonStateVersion: 4, daemonState: null, offlineDaemonStateOmitted: true };
+        Object.assign(allMachinesState[0], omitted);
+        Object.assign(machineListByServerIdState[homeA.id][0], omitted);
+
+        let chrome: CustomModalChromeConfig | null = null;
+        const onResolve = vi.fn();
+        const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
+        const screen = await renderScreen(<SessionHandoffPickerModal onClose={vi.fn()} onResolve={onResolve}
+            setChrome={next => { chrome = next; }} sessionId="sess_1" sourceMachineId="machine_source" serverId={homeA.id} />);
+        await act(async () => {
+            invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', allMachinesState[0]);
+            screen.changeTextByTestId('path-selection-list:header:input', '/home/target/happier');
+        });
+        const start = () => findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start') as React.ReactElement<{
+            disabled: boolean; onPress: () => void; accessibilityHint?: string;
+        }>;
+        expect(start().props.accessibilityHint).toBe('workspaceSync.engine.checking');
+
+        const publish = async (version: number, readiness: Parameters<typeof applyWorkspaceSyncEngineReadinessEvent>[1]) => {
+            await act(async () => {
+                const update = await buildUpdatedMachineFromSocketUpdate({
+                    machineUpdate: { machineId: 'machine_target', active: true,
+                        daemonState: { version, value: encodePlainMachineStoredContent({ status: 'running', workspaceSync: { v: 1, readiness } }) } },
+                    updateSeq: version, updateCreatedAt: Date.now(), existingMachine: storage.getState().machines.machine_target,
+                    getMachineEncryption: () => null,
+                });
+                if (update) storage.getState().applyMachines([update], false, { sourceServerId: homeA.id, sourceAccountId: 'account-a' });
+            });
+        };
+        await publish(3, ready);
+        expect(storage.getState().machines.machine_target.offlineDaemonStateOmitted).toBe(true);
+        expect(start().props.disabled).toBe(true);
+
+        await publish(4, ready);
+        expect(storage.getState().machines.machine_target.offlineDaemonStateOmitted).toBeUndefined();
+        expect(storage.getState().machines.machine_target.daemonState?.workspaceSync?.readiness).toEqual(ready);
+        expect(start().props.disabled).toBe(false);
+
+        await publish(4, { ...ready, engine: { state: 'unavailable', errorCode: 'engine_unavailable' } });
+        expect(start().props.disabled).toBe(false);
+        await act(async () => start().props.onPress());
+        expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({ targetMachineId: 'machine_target',
+            workspaceAction: expect.objectContaining({ kind: 'copy_once' }) }));
+    });
+
     it('uses daemon-state readiness and reports the exact projected engine failure', async () => {
         const { applyWorkspaceSyncEngineReadinessEvent, resetWorkspaceSyncEngineReadinessStoreForTests } = await import(
             '@/sync/domains/sessionHandoff/workspaceSyncEngineReadinessStore'
