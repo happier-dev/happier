@@ -15127,6 +15127,9 @@ The capture-status result can include `environmentReadiness` for the admitted
 Environment. Match Home, daemon and App development sources for the closed
 shapes. An unstamped assignment reports redeploy required. A stamped assignment
 uses the latest retained sample to distinguish waiting from receiving.
+The same status can include an Environment Analytics revision scoped to the
+collector lifetime and admitted partition. Collector-backed Insights refreshes
+retained Analytics reads on a revision change and uses sample time for coverage.
 
 Unreleased 0.3 Domain admission accepts an optional collector deployment
 identity in the derived native placement. Home matches it against the selected

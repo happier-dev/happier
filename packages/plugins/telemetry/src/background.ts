@@ -77,7 +77,12 @@ export function createCaptureBackgroundOwner() {
  const databaseDefinition = { ...captureDatabaseDefinition, onRetention(change: DaemonDatabaseRetentionChange) {
   publish(change.keys);
  } };
- const publishAnalytics = (partition: string) => publish([partition], new Map([[partition, { kinds: new Set(['analytics']) }]]));
+ const analyticsRevisions = new Map<string, number>();
+ const changeRevision = (partition: string) => analyticsRevisions.get(partition) ?? 0;
+ const publishAnalytics = (partition: string) => {
+  analyticsRevisions.set(partition, changeRevision(partition) + 1);
+  publish([partition], new Map([[partition, { kinds: new Set(['analytics']) }]]));
+ };
  const analyticsDefinition = { ...analyticsDatabaseDefinition, onRetention(change: DaemonDatabaseRetentionChange) {
   for (const partition of change.keys) publishAnalytics(partition);
  } };
@@ -87,7 +92,7 @@ export function createCaptureBackgroundOwner() {
   retentionDays: resolveAnalyticsRetentionDays(process.env.HAPPIER_ANALYTICS_RETENTION_DAYS),
  }) : undefined;
  function analyticsStore(context: CaptureRuntimeContext) {
-  if (clickHouse) return clickHouse;
+  if (clickHouse) return { ...clickHouse, changeRevision };
   let opened: Promise<DaemonDatabase> | undefined;
   const active = () => opened ??= context.services.storage.daemon.database('analytics', {
    ...analyticsDefinition, signal: context.signal,
@@ -100,6 +105,7 @@ export function createCaptureBackgroundOwner() {
   const store = createSqliteAnalyticsStore(database, publishAnalytics);
   return {
    ...store,
+   changeRevision,
    async listPartitions(prefix: string) {
     if (!opened && await context.services.storage.daemon.databaseExists?.('analytics', { signal: context.signal }) !== true) return [];
     return store.listPartitions(prefix);

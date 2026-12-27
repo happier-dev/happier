@@ -93,6 +93,8 @@ export const DatabaseCaptureStatusResultV1Schema = z.union([DatabaseFailureV1Sch
     storageFull: z.optional(z.literal(true)),
     /** Environment status from the admitted assignment and latest retained evidence. */
     environmentReadiness: z.optional(z.enum(['redeploy_required', 'waiting_for_first_data', 'receiving'])),
+    /** Environment Analytics revision for the current collector lifetime and admitted partition. */
+    analyticsRevision: z.optional(count),
     /** Environment status: latest retained evidence times, independent of the selected chart window. */
     capabilityLastSampleAt: z.optional(z.strictObject({
         metrics: z.nullable(time), appLlmCost: z.nullable(time), exceptions: z.nullable(time), events: z.optional(z.nullable(time)),

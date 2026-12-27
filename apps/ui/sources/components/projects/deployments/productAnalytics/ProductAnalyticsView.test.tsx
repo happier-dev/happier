@@ -372,7 +372,7 @@ describe('ProductAnalyticsView', () => {
     }
   });
 
-  it('marks retained Overview numbers as old until a refresh succeeds', async () => {
+  it('shows the Overview refresh refusal beside retained numbers and retries without a push', async () => {
     let failOverview = false;
     const { reads } = productReads({
       beforeRead: async (actionId) => {
@@ -394,9 +394,16 @@ describe('ProductAnalyticsView', () => {
       await vi.waitFor(() => expect(notice()).not.toBeNull());
       expect(pageviews()).toContain('4');
 
+      const unavailable = `${root}.unavailable`;
+      await screen.pressByTestIdAsync(`${unavailable}-details-toggle`);
+      expect(textIn(screen.findByTestId(`${unavailable}-details-code`))).toContain('analytics_store_unavailable');
+
       failOverview = false;
-      await screen.update(productTab(reads, PRODUCT_ANALYTICS_NOW + 2_000));
-      await vi.waitFor(() => expect(notice()).toBeNull());
+      await screen.pressByTestIdAsync(`${unavailable}-action`);
+      await vi.waitFor(() => {
+        expect(notice()).toBeNull();
+        expect(screen.findByTestId(`${unavailable}-action`)).toBeNull();
+      });
       expect(pageviews()).toContain('4');
     } finally {
       await screen.unmount();

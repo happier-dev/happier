@@ -1991,12 +1991,14 @@ describe('Environment Telemetry capability views', () => {
     await publishMachineInventoryForTest(lifetime.scope, [collectorMachine]);
     let metricAt = now;
     let eventAt: number | null = null;
+    let analyticsRevision = 0;
     let events = 0;
     const { invoke, calls } = collector(read => {
       switch (read.actionId) {
         case DATABASE_CAPTURE_STATUS_ACTION_ID_V1:
           return { ok: true, source, coverage: { lostObservations: 0, reason: null },
-            lastReceivedAt: eventAt ?? metricAt, capabilityLastSampleAt: { metrics: metricAt, appLlmCost: null, exceptions: null, events: eventAt } };
+            lastReceivedAt: eventAt ?? metricAt, analyticsRevision,
+            capabilityLastSampleAt: { metrics: metricAt, appLlmCost: null, exceptions: null, events: eventAt } };
         case TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1: {
           const trend = { totalEvents: events, uniqueActors: events, buckets: [{ at: now - 60_000, events, uniqueActors: events }] };
           const previous = { totalEvents: 4, uniqueActors: 4, buckets: [{ at: now - 86_460_000, events: 4, uniqueActors: 4 }] };
@@ -2039,6 +2041,7 @@ describe('Environment Telemetry capability views', () => {
       await settle();
       expect(reads(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)).toBe(1);
       eventAt = metricAt + 1;
+      analyticsRevision++;
       events = 1;
       await act(async () => transport.invalidate());
       await settle();
@@ -2072,21 +2075,34 @@ describe('Environment Telemetry capability views', () => {
       await settle();
       expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(1);
       expect(transport.watchers).toBe(2);
-      eventAt += 1;
+      // A late insert changes Analytics without moving the latest retained sample.
+      analyticsRevision++;
       events = 2;
       await act(async () => transport.invalidate());
       await settle();
+      expect(reads(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)).toBe(3);
       expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(2);
       expect(screen.getTextContent()).toContain('2 live now');
       expect(visitors()?.props.accessibilityLabel).toContain('↓');
       expect(visitors()?.props.accessibilityLabel).toContain('2');
       expect(conversion()?.props.accessibilityLabel).toContain('↓');
+      // A second client erases the older visitor, leaving the newest timestamp unchanged.
+      analyticsRevision++;
+      events = 1;
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(reads(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)).toBe(4);
+      expect(visitors()?.props.accessibilityLabel).toContain('1');
+
       await screen.pressByTestIdAsync('project-deployments.telemetry.product.live');
       await settle();
       expect(transport.watchers).toBe(1);
+      const beforeDuplicate = calls.filter(call => call.actionId !== DATABASE_CAPTURE_STATUS_ACTION_ID_V1).length;
       await act(async () => transport.invalidate());
       await settle();
-      expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(2);
+      expect(calls.filter(call => call.actionId !== DATABASE_CAPTURE_STATUS_ACTION_ID_V1)).toHaveLength(beforeDuplicate);
+      await settle();
+      expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(3);
     } finally { await screen.unmount(); }
 
     calls.length = 0;

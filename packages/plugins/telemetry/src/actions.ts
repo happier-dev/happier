@@ -182,7 +182,7 @@ export type AdmittedCaptureSource = Readonly<{
     source: database.DatabaseCaptureSourceV1;
     partition: string;
     runtime: CaptureRuntime;
-    analytics?: import('./analytics/types.js').AnalyticsStore;
+    analytics?: Pick<ReturnType<ReturnType<typeof createCaptureBackgroundOwner>['analyticsStore']>, 'lastSampleAt' | 'changeRevision'>;
     databaseMember?: DatabaseWorktreeTargetV1;
     collectorMachineId?: string;
     assignmentStamped?: boolean;
@@ -214,17 +214,19 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
             const status = { ok: true as const, source: selected.source };
             const coverage = selected.runtime.ingest.readCoverage(selected.partition);
             if (selected.source.kind !== 'environment') return { ...status, coverage: await coverage };
+            const analytics = selected.capabilities?.events === true ? selected.analytics : undefined;
+            const analyticsRevision = analytics?.changeRevision(selected.partition);
             const [retainedCoverage, capture, events] = await Promise.all([
                 coverage,
                 selected.runtime.store.environmentStatus(selected.partition),
-                selected.capabilities?.events === true ? selected.analytics?.lastSampleAt(selected.partition).catch((error: unknown) => {
+                analytics?.lastSampleAt(selected.partition).catch((error: unknown) => {
                     // Analytics schema creation can be deferred at the Machine reserve.
                     if (isPluginError(error) && error.code === 'daemon_database_quota_exceeded') return null;
                     throw error;
-                }) : undefined,
+                }),
             ]);
             const writeStatus = selected.runtime.ingest.storageFull(selected.partition) ? { storageFull: true as const } : {};
-            const observations = events === undefined ? capture : { ...capture,
+            const observations = events === undefined ? capture : { ...capture, analyticsRevision,
                 lastReceivedAt: events === null ? capture.lastReceivedAt : Math.max(events, capture.lastReceivedAt ?? 0),
                 capabilityLastSampleAt: { ...capture.capabilityLastSampleAt, events },
             };

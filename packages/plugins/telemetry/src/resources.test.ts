@@ -495,6 +495,66 @@ describe('capture demanded Resource through real public Actions', () => {
         } finally { lifetime.abort(); await host.dispose(); await lease.release(); fixture.close(); }
     });
 
+    it('pushes Product status for a late event and a second client’s actor erasure without moving sample time', async () => {
+        const owner = localCaptureBackground;
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of [...captureMigrations, ...owner.analyticsDatabaseDefinition.migrations]) await migration.up(fixture.db);
+        const lifetime = new AbortController();
+        const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+        const source = { kind: 'environment' as const, serverId: 'home', environmentId: 'late-events' };
+        const partition = captureSourcePartition(source, undefined);
+        const deploymentDatabases = {
+            async admitTelemetryRead() {
+                return { environment: { environmentId: source.environmentId }, collectorMachineId: 'collector', capabilities: { events: true } };
+            },
+            async admitTelemetryClear() {},
+        } as unknown as PluginServices['deploymentDatabases'];
+        const host = await createPluginTestkit({
+            manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN, services: { storage, deploymentDatabases },
+        });
+        const chosenMachine = { machineId: 'collector', installationId: 'installation' };
+        try {
+            const resource = host.registration('resources', database.DATABASE_CAPTURE_RESOURCE_ID_V1);
+            if (!resource?.createProducer) throw new Error('Capture Resource is missing');
+            const options = createTestResourceInvocationContext({
+                signal: lifetime.signal, requesterAccount: { accountId: 'viewer' }, chosenMachine,
+                daemonStorage: storage.daemon, deploymentDatabases,
+                context: { kind: 'surface', mountInstanceKey: 'product', launchInput: { view: 'status', input: { source } } },
+            });
+            const producer = await resource.createProducer(options);
+            const invalidate = vi.fn();
+            const watch = await producer.observe(invalidate, options);
+            try {
+                const readStatus = async () => database.DatabaseCaptureResourceSnapshotV1Schema.parse(JSON.parse(String(await producer.read(options))));
+                const store = owner.analyticsStore({ signal: lifetime.signal, services: { storage } });
+                const at = Date.now();
+                const newest = { id: 'newest', actorId: 'newest-visitor', name: '$pageview', at };
+                const older = { ...newest, id: 'older', actorId: 'older-visitor', at: at - 60_000 };
+
+                await expect(store.ingest(partition, [newest])).resolves.toEqual({ accepted: 1 });
+                expect(invalidate).toHaveBeenCalledTimes(1);
+                const first = await readStatus();
+                expect(first).toMatchObject({ view: 'status', result: { ok: true, analyticsRevision: 1, capabilityLastSampleAt: { events: at } } });
+
+                await expect(store.ingest(partition, [older])).resolves.toEqual({ accepted: 1 });
+                expect(invalidate).toHaveBeenCalledTimes(2);
+                const late = await readStatus();
+                expect(late).toMatchObject({ result: { analyticsRevision: 2, capabilityLastSampleAt: { events: at } } });
+
+                await expect(host.invokeAction(databaseActionLocalIdV1(database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1),
+                    { serverId: source.serverId, environmentId: source.environmentId, actorId: older.actorId },
+                    { requesterAccount: { accountId: 'second-client' }, chosenMachine })).resolves.toEqual({ deleted: 1 });
+                expect(invalidate).toHaveBeenCalledTimes(3);
+                const erased = await readStatus();
+                expect(erased).toMatchObject({ result: { analyticsRevision: 3, capabilityLastSampleAt: { events: at } } });
+
+                await expect(store.ingest(partition, [newest])).resolves.toEqual({ accepted: 0 });
+                expect(invalidate).toHaveBeenCalledTimes(3);
+                expect(await readStatus()).toEqual(erased);
+            } finally { await watch.dispose(); await producer.dispose(); }
+        } finally { lifetime.abort(); await host.dispose(); fixture.close(); }
+    });
+
     it('pushes a fresh live analytics snapshot after a write to the admitted Environment', async () => {
         const fixture = createCaptureSqliteFixture();
         for (const migration of localCaptureBackground.analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);

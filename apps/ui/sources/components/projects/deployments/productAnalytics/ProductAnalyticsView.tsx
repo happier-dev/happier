@@ -444,20 +444,20 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   );
 
   const data = props.data;
+  const unavailable = props.failure ? (
+    <SurfaceStateCard
+      testID={`${testID}.unavailable`}
+      kind="unavailable"
+      size={data ? 'line' : undefined}
+      title={t('deploymentTelemetry.product.unavailable')}
+      diagnosticCode={props.failure.code}
+      diagnosticDetail={props.failure.detail}
+      action={props.onRetry ? { label: t('common.retry'), onPress: props.onRetry } : undefined}
+    />
+  ) : null;
   const body = (() => {
     if (!data) {
-      return props.failure ? (
-        <SurfaceStateCard
-          testID={`${testID}.unavailable`}
-          kind="unavailable"
-          title={t('deploymentTelemetry.product.unavailable')}
-          diagnosticCode={props.failure.code}
-          diagnosticDetail={props.failure.detail}
-          {...(props.onRetry
-            ? { action: { label: t('common.retry'), onPress: props.onRetry } }
-            : {})}
-        />
-      ) : (
+      return unavailable ?? (
         <SurfaceStateCard
           testID={`${testID}.reading`}
           kind="loading"
@@ -662,6 +662,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
               ),
             })}
           </Text>
+          {unavailable}
         </View>
       ) : null}
       {filteredEmpty ? (

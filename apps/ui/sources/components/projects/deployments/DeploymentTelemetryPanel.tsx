@@ -731,6 +731,7 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
       reads={reads} active={active} environmentName={props.environmentName} collectorName={machine}
       window={{ label: windowTabs.find(entry => entry.id === windowId)?.label ?? '', ms: WINDOW_MS[windowId] }}
       refreshKey={collectorStatus?.pending === 'initial' ? undefined : status?.capabilityLastSampleAt?.events ?? null}
+      refreshRevision={status?.analyticsRevision}
       offlineSince={offline ? status?.capabilityLastSampleAt?.events ?? null : null}
       lifetime={lifetime} createResourceClient={createResourceClient} servingDeploymentId={servingDeploymentId}
       projectSourceId={environment.projectSourceId} environmentId={environment.id}
