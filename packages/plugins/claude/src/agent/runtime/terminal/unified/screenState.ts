@@ -945,7 +945,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   // their generic answer path requires exactly one bounded, unambiguous selection block.
   const nativeQuestionPresentation = parseClaudeNativeQuestionScreen(text);
   const autoModeSafetyDialogVisible = /^\s*Auto mode can't check actions in this session\s*$/imu.test(selectionText)
-    && /enter to stay in auto mode · shift\+tab to leave for accept edits mode and stop · esc to cancel/iu.test(selectionTail);
+    && /enter to stay in auto mode \u00b7 shift\+tab to leave for accept edits mode and stop \u00b7 esc to cancel/iu.test(selectionTail);
   const unrecognizedConfirmationDialogVisible = autoModeSafetyDialogVisible || clippedWorkspaceTrustExit || securityNotesContinuation !== null || (
     (NUMBERED_SELECTION_OPTION.test(selectionText) || visibleDialogSelection?.kind === 'focused')
     && !activeComposerOwnsInput
