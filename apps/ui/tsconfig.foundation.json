@@ -4169,7 +4169,6 @@
     "sources/utils/strings/compareCodeUnits.ts",
     "sources/utils/strings/countTextLinesUpTo.ts",
     "sources/utils/strings/normalizeNonEmptyString.ts",
-    "sources/utils/strings/trimIdent.ts",
     "sources/utils/system/aiAutoDebuggingEnv.ts",
     "sources/utils/system/bugReportActionTrail.ts",
     "sources/utils/system/bugReportLogBuffer.ts",

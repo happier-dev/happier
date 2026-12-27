@@ -3,7 +3,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { ToolSectionView } from '../../shell/presentation/ToolSectionView';
 import { ToolViewProps } from '../core/_registry';
 import { ToolDiffView } from '@/components/tools/shell/presentation/ToolDiffView';
-import { trimIdent } from '@/utils/strings/trimIdent';
+import { trimIdent } from '@happier-dev/protocol/strings/trimIdent';
 import { useSetting } from '@/sync/domains/state/storage';
 
 import { Text } from '@/components/ui/text/Text';

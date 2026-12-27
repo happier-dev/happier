@@ -474,7 +474,6 @@
     "src/utils/future.ts",
     "src/utils/sync.ts",
     "src/utils/text.ts",
-    "src/utils/trimIdent.ts",
     "src/vitestHomeGuard.ts",
     "src/workspaces/activation/workspaceCheckoutNative.testkit.ts",
     "src/workspaces/projectAccountRows.testkit.ts",

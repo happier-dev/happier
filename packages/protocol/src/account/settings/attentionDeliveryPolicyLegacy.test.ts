@@ -3,28 +3,16 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   accountSettingsParse,
   BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID,
-  NotificationsSettingsV1Schema,
 } from './accountSettings.js';
 import { AttentionDeliveryPolicyV1Schema } from './attentionDeliveryPolicy.js';
 import { deriveAttentionDeliveryPolicyFromLegacySettings } from './attentionDeliveryPolicyLegacy.js';
-import { NotificationChannelsV1Schema } from './notificationChannels.js';
-
-// Explicit retained-source callers still own the predecessor's combined policy.
-// Current finite preferences must not acquire endpoint membership from that seam.
-function retainedSourcePolicy(raw: Readonly<Record<string, unknown>>) {
-  return { attentionDeliveryPolicyV1: deriveAttentionDeliveryPolicyFromLegacySettings({
-    notificationsSettings: NotificationsSettingsV1Schema.parse(raw.notificationsSettingsV1),
-    notificationChannels: NotificationChannelsV1Schema.parse(raw.notificationChannelsV1),
-  }) };
-}
 
 describe('attentionDeliveryPolicyV1 legacy backfill', () => {
-  it.each([{ notificationChannels: undefined }, { notificationChannels: [] }] as const)('parses the assembled policy once for %j', ({ notificationChannels }) => {
+  it('parses the assembled policy once', () => {
     const parse = vi.spyOn(AttentionDeliveryPolicyV1Schema, 'parse');
     try {
       const result = deriveAttentionDeliveryPolicyFromLegacySettings({
         notificationsSettings: { ready: false, foregroundBehavior: 'silent', mutePhoneWhenComputerFocused: true },
-        ...(notificationChannels ? { notificationChannels } : {}),
       });
       expect(result).toMatchObject({ foregroundBehavior: 'silent', mutePhoneWhenComputerFocused: true,
         events: { ready: { enabled: false } } });
@@ -150,181 +138,6 @@ describe('attentionDeliveryPolicyV1 legacy backfill', () => {
       },
     });
     expect(parsed.attentionDeliveryPolicyV1.foregroundBehavior).toBe('silent');
-  });
-
-  it('preserves explicit retained-source channel event toggles at the compatibility helper', () => {
-    const parsed = retainedSourcePolicy({
-      notificationsSettingsV1: {
-        v: 1,
-        pushEnabled: true,
-        ready: true,
-        readyIncludeMessageText: true,
-        permissionRequest: true,
-        userActionRequest: true,
-        foregroundBehavior: 'full',
-      },
-      notificationChannelsV1: [
-        {
-          v: 1,
-          id: BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID,
-          kind: 'expo_push',
-          enabled: true,
-          topics: {
-            ready: false,
-            permissionRequest: true,
-            userActionRequest: false,
-          },
-          readyIncludeMessageText: false,
-        },
-        {
-          v: 1,
-          id: 'audit-webhook',
-          kind: 'webhook',
-          enabled: true,
-          url: 'https://hooks.example.test/happier',
-          topics: {
-            ready: true,
-            permissionRequest: false,
-            userActionRequest: true,
-          },
-        },
-      ],
-    });
-
-    expect(parsed.attentionDeliveryPolicyV1.channels.expo_push.events).toMatchObject({
-      ready: { enabled: false },
-      permission_request: { enabled: true },
-      user_action_request: { enabled: false },
-    });
-    expect(parsed.attentionDeliveryPolicyV1.channels.webhook.events).toMatchObject({
-      ready: { enabled: true },
-      permission_request: { enabled: false },
-      user_action_request: { enabled: true },
-    });
-  });
-
-  it('backfills connected-service notification topic toggles into attention events', () => {
-    const parsed = retainedSourcePolicy({
-      notificationChannelsV1: [
-        {
-          v: 1,
-          id: BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID,
-          kind: 'expo_push',
-          enabled: true,
-          topics: {
-            ready: true,
-            permissionRequest: true,
-            userActionRequest: true,
-            connectedServiceAccountSwitch: false,
-            connectedServiceQuotaBlocked: false,
-            connectedServiceQuotaRecovered: true,
-          },
-        },
-      ],
-    });
-
-    expect(parsed.attentionDeliveryPolicyV1.channels.expo_push.events).toMatchObject({
-      connected_service_account_switch: { enabled: false },
-      connected_service_quota_blocked: { enabled: false },
-      connected_service_quota_recovered: { enabled: true },
-    });
-  });
-
-  it('aggregates webhook channels instead of leaving the canonical webhook policy enabled after removal', () => {
-    const withoutWebhooks = retainedSourcePolicy({
-      notificationChannelsV1: [
-        {
-          v: 1,
-          id: BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID,
-          kind: 'expo_push',
-          enabled: true,
-          topics: {
-            ready: true,
-            permissionRequest: true,
-            userActionRequest: true,
-          },
-        },
-      ],
-    });
-
-    expect(withoutWebhooks.attentionDeliveryPolicyV1.channels.webhook.enabled).toBe(false);
-
-    const withMixedWebhooks = retainedSourcePolicy({
-      notificationChannelsV1: [
-        {
-          v: 1,
-          id: 'webhook-disabled',
-          kind: 'webhook',
-          enabled: false,
-          url: 'https://hooks.example.test/disabled',
-          topics: {
-            ready: true,
-            permissionRequest: true,
-            userActionRequest: true,
-          },
-        },
-        {
-          v: 1,
-          id: 'webhook-permission-only',
-          kind: 'webhook',
-          enabled: true,
-          url: 'https://hooks.example.test/permission',
-          topics: {
-            ready: false,
-            permissionRequest: true,
-            userActionRequest: false,
-          },
-        },
-        {
-          v: 1,
-          id: 'webhook-action-only',
-          kind: 'webhook',
-          enabled: true,
-          url: 'https://hooks.example.test/action',
-          topics: {
-            ready: false,
-            permissionRequest: false,
-            userActionRequest: true,
-          },
-        },
-      ],
-    });
-
-    expect(withMixedWebhooks.attentionDeliveryPolicyV1.channels.webhook).toMatchObject({
-      enabled: true,
-      events: {
-        ready: { enabled: false },
-        permission_request: { enabled: true },
-        user_action_request: { enabled: true },
-      },
-    });
-  });
-
-  it('treats an explicit webhook-only legacy channel list as disabling Expo push backfill', () => {
-    const parsed = retainedSourcePolicy({
-      notificationChannelsV1: [
-        {
-          v: 1,
-          id: 'webhook-primary',
-          kind: 'webhook',
-          enabled: true,
-          url: 'https://hooks.example.test/notify',
-          topics: {
-            ready: true,
-            permissionRequest: true,
-            userActionRequest: true,
-          },
-        },
-      ],
-    });
-
-    expect(parsed.attentionDeliveryPolicyV1.channels.expo_push.enabled).toBe(false);
-    expect(parsed.attentionDeliveryPolicyV1.channels.expo_push.events).toMatchObject({
-      ready: { enabled: false },
-      permission_request: { enabled: false },
-      user_action_request: { enabled: false },
-    });
-    expect(parsed.attentionDeliveryPolicyV1.channels.webhook.enabled).toBe(true);
   });
 
   it('parses legacy camelCase topic ids inside explicit attention policy event maps', () => {

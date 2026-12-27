@@ -9,7 +9,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
 import { resolveSessionListPreferredSessionMetadataFromState } from '@/sync/domains/session/listing/sessionListLookupState';
 import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
-import { trimIdent } from "@/utils/strings/trimIdent";
+import { trimIdent } from "@happier-dev/protocol/strings/trimIdent";
 import { formatVoiceToolDescription, redactVoicePathLikeData, redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 import { resolveVoiceSessionLabel } from "@/voice/context/resolveVoiceSessionLabel";
 import { resolveVoiceToolResultHumanSummary } from "@/voice/context/resolveVoiceToolResultHumanSummary";

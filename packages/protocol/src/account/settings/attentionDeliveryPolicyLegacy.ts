@@ -1,9 +1,7 @@
-import type { NotificationChannelsV1 } from './notificationChannels.js';
 import {
   AttentionDeliveryEventIdSchema,
   AttentionDeliveryPolicyV1Schema,
   DEFAULT_ATTENTION_DELIVERY_POLICY_V1,
-  normalizeAttentionDeliveryEventId,
   type AttentionDeliveryEventId,
   type AttentionDeliveryPolicyV1,
 } from './attentionDeliveryPolicy.js';
@@ -22,15 +20,6 @@ type LegacyNotificationsSettings = {
   foregroundBehavior?: 'full' | 'silent' | 'off';
 };
 
-const NOTIFICATION_CHANNEL_EVENT_IDS = [
-  'ready',
-  'permission_request',
-  'user_action_request',
-  'connected_service_account_switch',
-  'connected_service_quota_blocked',
-  'connected_service_quota_recovered',
-] as const satisfies ReadonlyArray<AttentionDeliveryEventId>;
-
 function eventEnabledFromLegacySettings(
   settings: Readonly<LegacyNotificationsSettings>,
   eventId: AttentionDeliveryEventId,
@@ -44,15 +33,8 @@ function eventEnabledFromLegacySettings(
   return true;
 }
 
-function eventIdFromChannelTopic(topic: string): AttentionDeliveryEventId | null {
-  const normalized = normalizeAttentionDeliveryEventId(topic);
-  const parsed = AttentionDeliveryEventIdSchema.safeParse(normalized);
-  return parsed.success ? parsed.data : null;
-}
-
 export function deriveAttentionDeliveryPolicyFromLegacySettings(params: {
   notificationsSettings: Readonly<LegacyNotificationsSettings>;
-  notificationChannels?: Readonly<NotificationChannelsV1>;
 }): AttentionDeliveryPolicyV1 {
   const notificationsSettings = params.notificationsSettings;
   const policy = {
@@ -102,93 +84,6 @@ export function deriveAttentionDeliveryPolicyFromLegacySettings(params: {
     },
   };
 
-  // Current preferences describe global intent, not endpoint membership. Only
-  // explicit retained-source callers aggregate the predecessor's channel list.
-  if (params.notificationChannels === undefined) {
-    return AttentionDeliveryPolicyV1Schema.parse({ ...policy, events, channels });
-  }
-
-  const expoPushChannels = params.notificationChannels.filter((channel) => channel.kind === 'expo_push');
-  if (expoPushChannels.length === 0) {
-    channels.expo_push = {
-      ...channels.expo_push,
-      enabled: false,
-      events: {
-        ...channels.expo_push.events,
-        ready: { ...channels.expo_push.events.ready, enabled: false },
-        permission_request: { ...channels.expo_push.events.permission_request, enabled: false },
-        user_action_request: { ...channels.expo_push.events.user_action_request, enabled: false },
-        connected_service_account_switch: {
-          ...channels.expo_push.events.connected_service_account_switch,
-          enabled: false,
-        },
-        connected_service_quota_blocked: {
-          ...channels.expo_push.events.connected_service_quota_blocked,
-          enabled: false,
-        },
-        connected_service_quota_recovered: {
-          ...channels.expo_push.events.connected_service_quota_recovered,
-          enabled: false,
-        },
-      },
-    };
-  }
-
-  for (const channel of expoPushChannels) {
-    if (channel.kind !== 'expo_push') continue;
-    const channelId = 'expo_push';
-    const current = channels[channelId];
-    const nextEvents = { ...current.events };
-    for (const [topic, enabled] of Object.entries(channel.topics ?? {})) {
-      const eventId = eventIdFromChannelTopic(topic);
-      if (!eventId) continue;
-      nextEvents[eventId] = { ...nextEvents[eventId], enabled };
-    }
-    for (const eventId of ['permission_request', 'user_action_request'] as const) {
-      nextEvents[eventId] = {
-        ...nextEvents[eventId],
-        previewBehavior: channel.requestIncludeMessageText !== false ? 'include_preview' : 'status_only',
-      };
-    }
-    channels[channelId] = {
-      ...current,
-      enabled: channel.enabled !== false,
-      previewBehavior: channel.readyIncludeMessageText === false ? 'status_only' : current.previewBehavior,
-      events: nextEvents,
-    };
-  }
-
-  const webhookChannels = params.notificationChannels.filter((channel) => channel.kind === 'webhook');
-  const enabledWebhookChannels = webhookChannels.filter((channel) => channel.enabled !== false);
-  const webhookEvents = { ...channels.webhook.events };
-  for (const eventId of NOTIFICATION_CHANNEL_EVENT_IDS) {
-    webhookEvents[eventId] = {
-      ...webhookEvents[eventId],
-      enabled: enabledWebhookChannels.some((channel) => {
-        const topicEntry = Object.entries(channel.topics ?? {}).find(([topic]) => eventIdFromChannelTopic(topic) === eventId);
-        return topicEntry?.[1] === true;
-      }),
-    };
-  }
-  for (const eventId of ['permission_request', 'user_action_request'] as const) {
-    webhookEvents[eventId] = {
-      ...webhookEvents[eventId],
-      previewBehavior: enabledWebhookChannels.some((channel) => channel.requestIncludeMessageText !== false)
-        ? 'include_preview' : 'status_only',
-    };
-  }
-  channels.webhook = {
-    ...channels.webhook,
-    enabled: enabledWebhookChannels.length > 0,
-    previewBehavior: enabledWebhookChannels.some((channel) => channel.readyIncludeMessageText === true)
-      ? 'include_preview'
-      : 'status_only',
-    events: webhookEvents,
-  };
-
-  return AttentionDeliveryPolicyV1Schema.parse({
-    ...policy,
-    events,
-    channels,
-  });
+  // Preferences describe global intent; each endpoint keeps its own choices in the channel list.
+  return AttentionDeliveryPolicyV1Schema.parse({ ...policy, events, channels });
 }
