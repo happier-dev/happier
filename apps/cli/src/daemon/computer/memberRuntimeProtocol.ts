@@ -6,7 +6,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
   ComputerAccessibilityNodeV1Schema, ComputerCaptureGeometryV1Schema, ComputerGrantStatusV1Schema,
   ComputerInputOperationV1Schema, ComputerProviderIdV1Schema, ComputerTargetV1Schema, ComputerTargetsListResponseV1Schema,
-  ComputerClipboardOperationV1Schema, ComputerClipboardResultV1Schema,
+  ComputerClipboardOperationV1Schema, ComputerClipboardResultV1Schema, type ComputerNativeGeometryV1,
 } from '@happier-dev/protocol/computer/v1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ComputerDesktopConnection } from './desktop';
@@ -35,7 +35,14 @@ const responseSchema = z.discriminatedUnion('ok', [
     details: z.optional(StrictJsonValueSchema) }),
 ]);
 const connectionSchema = z.strictObject({ displayId: id, environment: z.record(z.string(), z.string()) });
-const frameSchema = z.strictObject({ pngBase64: z.string(), geometry: ComputerCaptureGeometryV1Schema });
+const nativeGeometrySchema = z.strictObject({
+  kind: z.enum(['display', 'window']),
+  bounds: z.strictObject({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }),
+  scaleFactor: z.number(),
+}) satisfies z.ZodMiniType<ComputerNativeGeometryV1>;
+const frameSchema = z.strictObject({
+  pngBase64: z.string(), geometry: ComputerCaptureGeometryV1Schema, nativeGeometry: z.optional(nativeGeometrySchema),
+});
 const captureSchema = z.extend(frameSchema, { captureId: id, accessibility: z.strictObject({
   nodes: z.array(ComputerAccessibilityNodeV1Schema), complete: z.boolean(), degradedReason: z.optional(z.string()),
 }) });
