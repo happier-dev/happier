@@ -131,6 +131,44 @@ describe('happier session create (action executor)', () => {
     }
   });
 
+  it.each([
+    { tail: ['--jsonl'], prompt: '--jsonl' },
+    { tail: ['--help', '--model', 'x'], prompt: '--help --model x' },
+    { tail: ['--model=x'], prompt: '--model=x' },
+    { tail: ['--env', 'FEATURE=enabled'], prompt: '--env FEATURE=enabled' },
+  ])('spawns once with the literal prompt $prompt', async ({ tail, prompt }) => {
+    execute.mockResolvedValueOnce(sessionSpawnSuccess('sess-literal'));
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['create', '--path', '/tmp', '--json', '--', ...tail]);
+
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(execute).toHaveBeenCalledWith(
+        'session.spawn_new',
+        expect.objectContaining({ initialInput: { text: prompt } }),
+        expect.anything(),
+      );
+      const input = execute.mock.calls[0]?.[1];
+      expect(input).not.toHaveProperty('modelSelection');
+      expect(input).not.toHaveProperty('modelSelectionInput');
+      expect(input).not.toHaveProperty('environmentVariables');
+      expect(output.json()).toMatchObject({
+        ok: true, kind: 'session_create', data: { session: { id: 'sess-literal' } },
+      });
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('enforces the follow output format when literal --jsonl follows the separator', async () => {
+    const { cmdSessionCreate } = await import('./create');
+    await expect(cmdSessionCreate(['create', '--follow', '--json', '--', '--jsonl'], {
+      readCredentialsFn: readStoredCredentials,
+    })).rejects.toThrow('--follow requires --jsonl instead of --json.');
+    expect(readStoredCredentials).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it('routes through ActionExecutor with the expected action id and args', async () => {
     execute.mockResolvedValueOnce(sessionSpawnSuccess('sess-1'));
 

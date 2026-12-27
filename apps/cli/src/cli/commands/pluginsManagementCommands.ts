@@ -10,6 +10,7 @@ import {
 
 import type { ActionCliExecutionDeps } from '@/cli/actions/executeCommand';
 import {
+  argvBeforeOptionTerminator,
   hasFlag,
   hasFlagValue,
   readCommandPositionals,
@@ -210,7 +211,8 @@ function readPluginLogsRequest(args: readonly string[]): Readonly<{
   cursor?: number;
   limit?: number;
 }> | null {
-  if (args.some((argument) => argument === '--generation' || argument.startsWith('--generation='))) {
+  const optionArgs = argvBeforeOptionTerminator(args);
+  if (hasFlagValue(optionArgs, '--generation')) {
     throw new Error('Unknown option: --generation; use --occurrence');
   }
   const pluginId = readCommandPositionals(args, {
@@ -230,10 +232,10 @@ function readPluginLogsRequest(args: readonly string[]): Readonly<{
     minimum: number,
     maximum: number,
   ): number | undefined => {
-    const inlineValues = args
+    const inlineValues = optionArgs
       .filter((argument) => argument.startsWith(`${flag}=`))
       .map((argument) => argument.slice(flag.length + 1).trim());
-    const separateCount = args.filter((argument) => argument === flag).length;
+    const separateCount = optionArgs.filter((argument) => argument === flag).length;
     if (inlineValues.length + separateCount > 1) {
       throw new Error(`${flag} may be specified only once`);
     }
@@ -250,10 +252,10 @@ function readPluginLogsRequest(args: readonly string[]): Readonly<{
     }
     return value;
   };
-  const inlineMachineValues = args
+  const inlineMachineValues = optionArgs
     .filter((argument) => argument.startsWith('--machine='))
     .map((argument) => argument.slice('--machine='.length).trim());
-  const separateMachineCount = args.filter((argument) => argument === '--machine').length;
+  const separateMachineCount = optionArgs.filter((argument) => argument === '--machine').length;
   if (inlineMachineValues.length + separateMachineCount > 1) {
     throw new Error('--machine may be specified only once');
   }
@@ -368,7 +370,7 @@ async function runPluginsLogsCommand(
     ?? (await import('./pluginInvocationLogsMachine')).readPluginInvocationLogsOnMachine;
   const { machineId: _machineId, cursor: requestedCursor, ...query } = request;
   if (!wantsJson(args)) printPluginLogsTarget(target);
-  const follow = args.includes('--follow');
+  const follow = hasFlag(args, '--follow');
   let cursor = requestedCursor;
   let logId: string | undefined;
   let waitForChanges = false;

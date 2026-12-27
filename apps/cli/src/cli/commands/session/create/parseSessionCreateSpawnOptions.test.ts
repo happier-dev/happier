@@ -45,12 +45,16 @@ describe('parseSessionCreateSpawnOptions', () => {
       .spawnRequest.capabilitySelection?.mcp).toMatchObject({ happierToolsEnabled: false });
   });
 
-  it('accepts repeated capability names for resolution at the Action transport boundary', () => {
+  it.each([
+    { spelling: 'spaced', options: ['--model', 'gpt-5', '--skill', 'review'] },
+    { spelling: 'inline', options: ['--model=gpt-5', '--skill=review'] },
+  ])('accepts a prefix model option and repeated capabilities in $spelling form', ({ options }) => {
     const parsed = parseSessionCreateSpawnOptions([
-      'create', '--path', '/workspace', '--skill', 'lint', '--skill', 'review',
+      'create', '--path', '/workspace', '--skill', 'lint', ...options,
       '--no-skill', 'native-helper', '--mcp', 'docs', '--no-mcp', 'linear',
     ]);
     expect(parsed.spawnRequest).toMatchObject({
+      modelId: 'gpt-5',
       capabilitySelectionNames: { skills: { include: ['lint', 'review'], exclude: ['native-helper'] }, mcp: { include: ['docs'], exclude: ['linear'] } },
     });
   });
