@@ -136,13 +136,28 @@ export function useMachineNetworkReview(
       return;
     }
     const parsed = MachineReachabilityInspectResultV1Schema.safeParse(result.result);
-    const configureInput = parsed.success ? parsed.data.initialPostureReview?.configureInput : undefined;
+    if (!parsed.success) {
+      setReview({ kind: 'failed', failure: invalidOutput('machines.reachability.inspect'), plan: null });
+      return;
+    }
+    const configureInput = parsed.data.initialPostureReview?.configureInput;
+    if (configureInput) {
+      setReview({ kind: 'review', plan: { basis: configureInput.reviewedPlanBasis, reviewedPlanDigest: configureInput.reviewedPlanDigest } });
+      return;
+    }
+    const firewall = parsed.data.observation.nativeFirewall;
     setReview(
-      configureInput
-        ? { kind: 'review', plan: { basis: configureInput.reviewedPlanBasis, reviewedPlanDigest: configureInput.reviewedPlanDigest } }
+      firewall?.status === 'available'
+        // Settings are already saved and the look has published its facts, so there is nothing left to review.
+        ? { kind: 'idle' }
         : {
             kind: 'failed',
-            failure: invalidOutput('machines.reachability.inspect'),
+            failure: {
+              ok: false,
+              errorCode: 'native_check_unavailable',
+              error: 'native_check_unavailable',
+              ...(firewall?.remedy ? { details: { remedy: firewall.remedy } } : {}),
+            },
             plan: null,
           },
     );

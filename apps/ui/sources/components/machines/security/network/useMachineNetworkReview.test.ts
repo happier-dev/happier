@@ -351,4 +351,43 @@ describe('Machine → Network reviewed change', () => {
       await hook.unmount();
     }
   });
+
+  it.each([
+    {
+      name: 'shows why the firewall could not be read',
+      result: { posture: null, initialPostureReview: { kind: 'required' as const } },
+      nativeFirewall: { status: 'unavailable' as const, requiredFact: 'firewall_ruleset', remedy: 'Install nftables on this Machine.' },
+      review: { kind: 'failed', plan: null, failure: {
+        errorCode: 'native_check_unavailable', details: { remedy: 'Install nftables on this Machine.' } } },
+    },
+    {
+      name: 'ends without a review when settings are already saved and the firewall was read',
+      result: { posture },
+      nativeFirewall: { status: 'available' as const, ownedTable: 'absent' as const, externalInterfaces: [],
+        privateInterfaces: [], retainedSshEndpoints: [] },
+      review: { kind: 'idle' },
+    },
+  ])('a look at the current settings $name', async ({ result, nativeFirewall, review }) => {
+    executions['machines.reachability.inspect'] = {
+      ok: true,
+      result: MachineReachabilityInspectResultV1Schema.parse({
+        machineId: 'network-machine',
+        metadataVersion: 1,
+        selections: [],
+        observation: { ...inspected.observation, nativeFirewall },
+        ...result,
+      }),
+    };
+    const hook = await renderHook(() =>
+      useMachineNetworkReview({ serverId, machineId: 'network-machine' }),
+    );
+    try {
+      await act(async () => {
+        await hook.getCurrent().prepareObserved();
+      });
+      expect(hook.getCurrent().review).toMatchObject(review);
+    } finally {
+      await hook.unmount();
+    }
+  });
 });
