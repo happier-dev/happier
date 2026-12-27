@@ -88,7 +88,6 @@
     "src/api/machine/liveStreamFrameBudget.ts",
     "src/api/machine/machineAccountChangePages.ts",
     "src/api/machine/machineOwnerConflict.ts",
-    "src/api/machine/projectIncomingMachineRpcDebugPayload.ts",
     "src/api/machine/projectMachineRpcTransportAcknowledgement.ts",
     "src/api/machine/resolveMachineRpcWorkingDirectory.ts",
     "src/api/machine/sessionHandoff/workspaceSyncGuard.ts",

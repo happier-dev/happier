@@ -630,7 +630,7 @@ describe('CLI input requester through protected custody and danger approval', ()
       handleSessionNewMessageUpdate({ ...crypto, sessionId, serverId, update: { id: `update-${seq}`, seq, createdAt: seq, body: { t: 'new-message', delivery: 'full' as const, sid: sessionId,
         message: { id: `committed-${seq}`, seq, localId: id, messageRole: 'user', inputAdmissionReceipt, content: sealSessionStoredContent({ ...crypto, payload: { ...record, meta } }), createdAt: seq, updatedAt: seq } } },
         receivedMessageIds: new Set(), lastObservedMessageSeq: seq - 1, lastObservedUserMessageSeq: seq - 1,
-        emit: (event, message) => { if (event === 'user-message') receive!(UserMessageSchema.parse(message)); }, debug: () => {}, debugLargeJson: () => {} });
+        emit: (event, message) => { if (event === 'user-message') receive!(UserMessageSchema.parse(message)); }, debug: () => {} });
     };
     const nextTurn = async () => await state.turnRequester.resolve((await state.messageQueue.waitForMessagesAndGetAsString())!.message);
     /** What an Agent's turn for this person gets for the owner's content, settings, outside accounts and sharing. */

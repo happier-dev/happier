@@ -70,7 +70,7 @@ describe('createPermissionModeQueueState (queue key)', () => {
       handleSessionNewMessageUpdate({ update, serverId: 'home', sessionId: 'bot', mode: 'plain', ctx: null,
         receivedMessageIds: new Set(), lastObservedMessageSeq: 0, lastObservedUserMessageSeq: 0,
         emit: (event, message) => { if (event === 'user-message') receive?.(message as UserMessage); },
-        debug() {}, debugLargeJson() {},
+        debug() {},
       });
     }
     expect(state.messageQueue.queue).toHaveLength(2);

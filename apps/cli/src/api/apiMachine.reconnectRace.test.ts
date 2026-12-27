@@ -217,6 +217,23 @@ describe('ApiMachineClient reconnect race handling', () => {
         expect(effect).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps what a plain Account sends to a Machine out of every log line', async () => {
+        const pair = await connectPair();
+        const manager = Reflect.get(pair.client, 'rpcHandlerManager') as RpcHandlerManager;
+        const effect = vi.fn(async () => ({ ok: true }));
+        manager.registerHandler('neutral.input', effect);
+        const params = await socketRpcCodec.encodeParams({ mode: 'plain' }, { data: 'typed-private-text' },
+            { method: 'machine-1:neutral.input', callId: '0123456789abcdef0123456789abcdef' });
+        expect(JSON.stringify(params)).toContain('typed-private-text');
+        const ack = vi.fn();
+        pair.first.trigger(SOCKET_RPC_EVENTS.REQUEST, { method: 'machine-1:neutral.input', params }, ack);
+        await vi.waitFor(() => expect(ack).toHaveBeenCalledTimes(1));
+        expect(effect).toHaveBeenCalledTimes(1);
+        const logged = JSON.stringify(Object.values(logger).flatMap(write => vi.mocked(write).mock.calls));
+        expect(logged).toContain('machine-1:neutral.input');
+        expect(logged).not.toContain('typed-private-text');
+    });
+
     it.each([
         ['transport close', { description: 'websocket connection closed', context: { code: 1006, reason: 'private peer text' } }, { closeCode: 1006 }],
         ['transport error', Object.assign(new Error('websocket error'), {

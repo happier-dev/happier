@@ -76,7 +76,16 @@ export function createSessionClientUpdateRuntime(
     return {
         handleUpdate(data, opts) {
             try {
-                logger.debugLargeJson(`[SOCKET] [UPDATE:${opts.source}] Received update:`, data);
+                const received = data.body;
+                // Kind and ids only: a plain Account's update carries readable content.
+                logger.debugLargeJson(`[SOCKET] [UPDATE:${opts.source}] Received update:`, {
+                    id: data.id,
+                    seq: data.seq,
+                    type: received?.t,
+                    ...(received?.t === 'new-message' || received?.t === 'message-updated'
+                        ? { sessionId: received.sid, messageId: received.message.id, messageSeq: received.message.seq }
+                        : {}),
+                });
 
                 if (!data.body) {
                     logger.debug('[SOCKET] [UPDATE] [ERROR] No body in update!');
@@ -124,7 +133,6 @@ export function createSessionClientUpdateRuntime(
                     consumeLocallyAuthoredTranscriptObservationLocalId: (localId) =>
                         deps.consumeLocallyAuthoredTranscriptObservationLocalId?.(localId) === true,
                     debug: (message, payload) => logger.debug(message, payload),
-                    debugLargeJson: (message, payload) => logger.debugLargeJson(message, payload),
                     observeMessage: (message, seq) => {
                         const extracted = extractAssistantTextSnapshotFromSessionContent(message);
                         if (!extracted) return;

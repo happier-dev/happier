@@ -48,7 +48,6 @@ function handle(
     lastObservedUserMessageSeq: 0,
     emit: vi.fn(),
     debug: vi.fn(),
-    debugLargeJson: vi.fn(),
     ...overrides,
     ...(overrides.mode === 'e2ee'
       ? { mode: 'e2ee' as const, ctx: { encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy' as const } }

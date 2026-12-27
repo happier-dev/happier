@@ -429,7 +429,6 @@ import { createLiveWorkProducerGroup, sameActivityDecision, type LiveWorkInvento
 import { createExecutionBudgetRegistry } from '@/daemon/executionBudget/createExecutionBudgetRegistry';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { projectIncomingMachineRpcDebugPayload } from './machine/projectIncomingMachineRpcDebugPayload';
 import { projectMachineRpcTransportAcknowledgement } from './machine/projectMachineRpcTransportAcknowledgement';
 import { resolveMachineRpcWorkingDirectory } from './machine/resolveMachineRpcWorkingDirectory';
 import {
@@ -7430,10 +7429,8 @@ export class ApiMachineClient {
                 this.warnRetiredRpcTransport(data, 'before-handler', socket, transportGeneration);
                 return;
             }
-            logger.debugLargeJson(
-                `[API MACHINE] Received RPC request:`,
-                projectIncomingMachineRpcDebugPayload(data),
-            );
+            // The method only: params can be readable text, such as typed terminal input.
+            logger.debugLargeJson('[API MACHINE] Received RPC request:', { method: data.method });
             // Only this authenticated, current Home socket can supply transport
             // provenance. Direct/peer ingress retains its own Home verification.
             await this.rpcHandlerManager.handleRequest(data, callback, 'authenticated_home_socket');

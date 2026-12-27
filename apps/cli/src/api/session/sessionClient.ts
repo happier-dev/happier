@@ -5332,7 +5332,6 @@ export class ApiSessionClient extends EventEmitter {
                 new SessionOwnerAuthorityUnavailableError('Session Agent-state write'),
             );
         }
-        logger.debugLargeJson('Updating agent state', this.agentState);
         const queuedAt = performance.now();
         return this.metadataLock.inLock(() => this.withInFlightTupleCommit(async () => {
             logger.infoFile('[API] Session tuple mutation phase', { operation: 'agent_state', phase: 'lock_wait',

@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { registerTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { mkdir } from 'node:fs/promises';
 import { withTempDir, withTempDirSync } from '@/testkit/fs/tempDir';
@@ -129,6 +130,29 @@ describe('ToolTraceWriter', () => {
 });
 
 describe('recordToolTraceEvent', () => {
+  it('writes no registered secret, in an ordinary payload or in one that cannot be written', async () => {
+    await withToolTraceFile('happy-tool-trace-secret-', (filePath) => {
+      const secret = 'quoted"secret-value-123';
+      const unregister = registerTranscriptSecret(secret);
+      try {
+        const input: Record<string, unknown> = { command: `login ${secret}` };
+        input.self = input;
+        const broken = { get input(): never { throw new Error(`cannot read ${secret}`); } };
+        for (const payload of [{ name: 'Bash', input }, broken]) {
+          recordToolTraceEvent({ direction: 'outbound', sessionId: 'session-1', kind: 'tool-call', payload,
+            source: { protocol: 'native', agent: { pluginId: 'acme.muse', localId: 'muse' } } });
+        }
+        const [ordinary, unwritable] = readFileSync(filePath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+        expect(ordinary).toMatchObject({ sessionId: 'session-1', payload: { name: 'Bash' } });
+        expect(ordinary.payload.input.command).toMatch(/^login /);
+        expect(unwritable.payload).toContain('unserializable payload: cannot read');
+        expect(JSON.stringify([ordinary, unwritable])).not.toContain('secret-value-123');
+      } finally {
+        unregister();
+      }
+    });
+  });
+
   it('records qualified native provenance without a vendor protocol', async () => {
     await withToolTraceFile('happy-tool-trace-native-', (filePath) => {
       const source = { protocol: 'native' as const, agent: { pluginId: 'acme.muse', localId: 'muse' } };
