@@ -190,6 +190,7 @@ export const en = {
     setupConnectedCount: ({ count }: { count: number }) => `${count} connected`,
     settleConnectedAs: ({ identity }: { identity: string }) => `Connected just now as ${identity}.`,
     settleConnected: 'Connected just now.',
+    keySavedCheckedAtFirstUse: 'Key saved. It’s checked the first time it’s used.',
     settleUseFor: ({ agent }: { agent: string }) => `Use it for ${agent}?`,
     settleUseForAction: ({ agent }: { agent: string }) => `Use for ${agent}`,
     notNow: 'Not now',

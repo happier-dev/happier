@@ -25,7 +25,7 @@ export const CRABBOX_CONFIGURATION_LABELS = {
 } as const;
 
 export const MACHINE_PRESENTATION_LABELS = {
-  "en": {"kind":"machine","description":"Local or remote dev machines","coordinatorDescription":"Servers from your coordinator","ready":"Ready","unavailable":"Account unavailable","provider_unavailable":"Crabbox unavailable on this computer"},
+  "en": {"kind":"machine","description":"Local machines, or paid cloud ones","coordinatorDescription":"Paid cloud servers from your coordinator","ready":"Ready","unavailable":"Account unavailable","provider_unavailable":"Crabbox unavailable on this computer"},
 } as const;
 
 export function machinePresentationLabel(id: keyof typeof MACHINE_PRESENTATION_LABELS.en): PresentationLocalizedString {

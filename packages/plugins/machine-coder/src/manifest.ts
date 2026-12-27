@@ -92,7 +92,7 @@ export const PLUGIN = definePlugin({
       },
     }] } },
   connectedAccountDescriptors: { [ACCOUNT_SERVICE.localId]: {
-    declaration: { title: { key: 'plugins.machineCoder.text.coderAccount', fallback: 'Coder account' }, ui: { category: 'cloud-machines', shortName: 'Coder' }, authentication: {
+    declaration: { title: { key: 'plugins.machineCoder.text.coderAccount', fallback: 'Coder account' }, ui: { category: 'cloud-machines', shortName: 'Coder' }, capabilities: ['keyCheckedAtFirstUse'], authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
       defaultModeId: 'token', modes: [{ id: 'token', title: { key: 'plugins.machineCoder.text.userToken', fallback: 'User token' }, kind: 'manual', apiKey: true,
         outcomeReconciliation: 'none', credentialOrigin: 'authentication',

@@ -148,6 +148,8 @@ export type QualifiedAccountDetailViewProps = Readonly<{
     signInFlow?: React.ReactNode;
     /** How the account signed in ("Signed in with a code") and when a session last used it. */
     authenticationModeTitle?: string | null;
+    /** Connecting only saved the key; until a use is known, the page doesn't call it connected. */
+    keyCheckedAtFirstUse?: boolean;
     /** Held authentication evidence; absence is unknown, including native imports. */
     authenticationProvenance?: QualifiedConnectedAccountProfileV4['authenticationProvenance'];
     /** The provenance Machine's name when this Home knows it; otherwise the row says when, not where. */
@@ -454,7 +456,9 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
                         subtitle={[
                             signedOut ? t('connectedServicesSettings.detailSignInNeeded') : null,
                             ...(signInFacts.length > 0 ? signInFacts : [lastUsedFact]),
-                        ].filter(Boolean).join(' · ') || (status && !signedOut ? resolveConnectedAccountCredentialStatusLabel(status) : undefined)}
+                        ].filter(Boolean).join(' · ') || (status === 'connected' && props.keyCheckedAtFirstUse
+                            ? t('connectedServicesSettings.keySavedCheckedAtFirstUse')
+                            : status && !signedOut ? resolveConnectedAccountCredentialStatusLabel(status) : undefined)}
                         mode="info"
                         showChevron={false}
                         // Signed out, the banner above owns Sign in again; a running sign-in owns this section.

@@ -11,7 +11,7 @@ import type {
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ConnectedAccountUiNegotiation } from './resolveConnectedAccountUiNegotiation';
-import { isAccountDirectConnectedAccountModeV1, resolveConnectedAccountPlanLabel, resolveConnectedAccountUsageModelFamily } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { CONNECTED_ACCOUNT_KEY_CHECKED_AT_FIRST_USE_CAPABILITY, isAccountDirectConnectedAccountModeV1, resolveConnectedAccountPlanLabel, resolveConnectedAccountUsageModelFamily } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
 import { readBundledAccountNativeLoginConstraints } from './bundledAccountNativeLoginConstraints';
@@ -604,6 +604,21 @@ export function getConnectedAccountAuthenticationMode(
   return getConnectedAccountAuthentication(service)?.modes.find(
     (mode) => mode.id === authenticationModeId,
   ) ?? null;
+}
+
+/**
+ * Whether connecting with this method only saved the pasted key, so it is not known to work before its first use:
+ * the method saves straight to the Account, or its service declares it. A path pastes no key, and a method that sets
+ * the service up signs in to it itself.
+ */
+export function isConnectedAccountKeyCheckedAtFirstUse(
+  service: PluginContributionIdentityV1,
+  authenticationModeId: string | null,
+): boolean {
+  const mode = getConnectedAccountAuthenticationMode(service, authenticationModeId);
+  if (mode?.kind !== 'manual' || mode.machineSetup || !mode.fields.some(field => field.secret)) return false;
+  return isAccountDirectConnectedAccountModeV1(mode)
+    || readConnectedServiceDeclaredCapabilities(service)?.includes(CONNECTED_ACCOUNT_KEY_CHECKED_AT_FIRST_USE_CAPABILITY) === true;
 }
 
 /**

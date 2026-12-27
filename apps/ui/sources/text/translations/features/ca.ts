@@ -6321,6 +6321,7 @@ const ca: ConnectedServicesSettingsCopy = {
     setupConnectedCount: ({ count }) => `${count} connectats`,
     settleConnectedAs: ({ identity }) => `Connectat ara mateix com a ${identity}.`,
     settleConnected: 'Connectat ara mateix.',
+    keySavedCheckedAtFirstUse: 'Clau desada. Es comprova la primera vegada que s’utilitza.',
     settleUseFor: ({ agent }) => `El vols fer servir per a ${agent}?`,
     settleUseForAction: ({ agent }) => `Fes-lo servir per a ${agent}`,
     notNow: 'Ara no',

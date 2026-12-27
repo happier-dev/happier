@@ -6329,6 +6329,7 @@ const it: ConnectedServicesSettingsCopy = {
     setupConnectedCount: ({ count }) => `${count} collegati`,
     settleConnectedAs: ({ identity }) => `Collegato ora come ${identity}.`,
     settleConnected: 'Collegato ora.',
+    keySavedCheckedAtFirstUse: 'Chiave salvata. Viene verificata al primo utilizzo.',
     settleUseFor: ({ agent }) => `Usarlo per ${agent}?`,
     settleUseForAction: ({ agent }) => `Usa per ${agent}`,
     notNow: 'Non ora',

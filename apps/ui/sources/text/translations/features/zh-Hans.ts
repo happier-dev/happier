@@ -6220,6 +6220,7 @@ const zhHans: ConnectedServicesSettingsCopy = {
     setupConnectedCount: ({ count }) => `已连接 ${count} 个`,
     settleConnectedAs: ({ identity }) => `刚刚以 ${identity} 连接。`,
     settleConnected: '刚刚已连接。',
+    keySavedCheckedAtFirstUse: '密钥已保存，首次使用时会进行检查。',
     settleUseFor: ({ agent }) => `用于 ${agent}？`,
     settleUseForAction: ({ agent }) => `用于 ${agent}`,
     notNow: '暂不',

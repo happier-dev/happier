@@ -28,6 +28,9 @@ export const CONNECTED_ACCOUNT_HOME_OAUTH_CLIENT_CAPABILITY = 'homeOAuthClient';
 /** The plugin definition declares this for a service whose runtime answers a connection test. */
 export const CONNECTED_ACCOUNT_CONNECTION_TEST_CAPABILITY = 'connectionTest';
 
+/** A service declares this when connecting saves a pasted key without asking the provider: a wrong key shows at its first use. */
+export const CONNECTED_ACCOUNT_KEY_CHECKED_AT_FIRST_USE_CAPABILITY = 'keyCheckedAtFirstUse';
+
 const PluginConnectedAccountAuthenticationFieldV2Schema =
   lazyZodSchema(() => z.pipe(PluginSettingFieldV2Schema, z.transform((field) => ({
     ...field,

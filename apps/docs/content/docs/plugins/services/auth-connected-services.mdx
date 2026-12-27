@@ -24,6 +24,11 @@ use the shared `connectedServices.accounts.testConnection` Action.
 `connectionTest` when its runtime implements `testConnection`, and an account
 page offers **Test** only for those services.
 
+Verify a pasted key before you return `connected`. If the provider can't be asked at
+that point, declare `capabilities: ['keyCheckedAtFirstUse']` on the service. The
+App then says that the key was saved and is checked at its first use, and doesn't
+call the account connected.
+
 ## Authentication-mode presentation in development
 
 In unreleased 0.3 development source, a manual authentication mode can declare

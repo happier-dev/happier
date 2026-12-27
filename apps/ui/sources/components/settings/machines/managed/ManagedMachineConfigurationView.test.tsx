@@ -2220,11 +2220,12 @@ describe('mounted managed configurator', () => {
       expect(screen.findByTestId('managed-config.field:configuration.image')).toBeNull();
 
       await screen.pressByTestIdAsync('managed-config.start-from:hand');
-      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('managedMachines.add.chooseController')));
-      // Starting afresh waits for a controller; it has not issued a read that could fail or need Retry.
+      // Starting afresh needs a machine and there is none to choose; it has not issued a read that could fail or need Retry.
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.flow.needs-machine')).not.toBeNull());
+      expect(screen.getTextContent()).not.toContain(t('managedMachines.add.chooseController'));
+      expect(screen.findByTestId('managed-config.start-from:hand')).not.toBeNull();
       expect(screen.findByTestId('managed-config.error')).toBeNull();
       expect(screen.findByTestId('managed-config.error-action')).toBeNull();
-      expect(screen.findByTestId('managed-config.field:configuration.image')).not.toBeNull();
       expect(screen.findByTestId('managed-config.create')?.props.disabled).toBe(true);
       expect(harness.requestsFor('/v1/actions/machines.provisioners.check')).toHaveLength(0);
       expect(harness.requestsFor('/v1/actions/machines.provisioners.options')).toHaveLength(0);
@@ -3216,7 +3217,7 @@ describe('mounted managed configurator', () => {
       }
     } finally { await screen.unmount(); }
   });
-  it('as a flow step that needs one of your machines, offers Connect and returns to the preserved SSH step (REREVIEW-F-1209 N3)', async () => {
+  it.each(['flow', 'page'] as const)('on a %s that needs one of your machines, offers Connect and keeps what is behind it (REREVIEW-F-1209 N3)', async place => {
     runtimeHost.current = 'browser';
     const plugin = 'ssh';
     const { PLUGIN } = await import('../../../../../../../packages/plugins/machine-ssh/src/manifest');
@@ -3261,6 +3262,23 @@ describe('mounted managed configurator', () => {
     const { ManagedOneOffMachineFlow } = await import('./ManagedOneOffMachineFlow');
     const { ModalChromeHost } = await import('@/dev/testkit/harness/modalChromeHost');
     const { Modal } = await import('@/modal');
+    if (place === 'page') {
+      const page = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+        provisioner={buildQualifiedPluginContributionKey(selected.contribution)} />);
+      try {
+        await waitForHomeGovernance(() => expect(page.findByTestId('managed-config.flow.needs-machine'), page.getTextContent()).not.toBeNull());
+        expect(page.getTextContent()).not.toContain(t('managedMachines.add.chooseController'));
+        expect(page.findByTestId('managed-config.create')?.props.disabled).toBe(true);
+        expect(harness.requestsFor('/v1/actions/machines.provisioners.check')).toHaveLength(0);
+        const shown = vi.mocked(Modal.show).mock.calls.length;
+        await page.pressByTestIdAsync('managed-config.flow.needs-machine:action');
+        expect(vi.mocked(Modal.show).mock.calls.length).toBe(shown + 1);
+        // The computer it leads to connects: the page goes on by itself.
+        await act(async () => { await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]); });
+        await waitForHomeGovernance(() => expect(page.findByTestId('managed-config.flow.needs-machine')).toBeNull());
+      } finally { await page.unmount(); }
+      return;
+    }
     const onClose = vi.fn();
     const screen = await renderScreen(<ModalChromeHost>
       {setChrome => <ManagedOneOffMachineFlow serverId={serverId} preset={null} accountId="owner"
@@ -7519,20 +7537,23 @@ describe('mounted managed configurator', () => {
     } finally { await phone.unmount(); }
   });
 
-  it('keeps a local VM receipt free of a bill before any choice exists (UIR5c)', async () => {
+  it.each(['a local VM', 'a provider with paid ways'] as const)('says who bills %s before any choice exists (UIR5c)', async kind => {
+    const paid = kind !== 'a local VM';
     const serverId = await addPresetHome({
       name: 'Compute',
-      serverUrl: 'https://local-empty-receipt.example',
-      serverIdentityId: 'srv_local_empty_receipt',
+      serverUrl: `https://${paid ? 'paid' : 'local'}-empty-receipt.example`,
+      serverIdentityId: `srv_${paid ? 'paid' : 'local'}_empty_receipt`,
       accountId: 'owner',
       currentAccount: true,
     });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [
           createMachineFixture({ id: 'host', installationId: 'installation' }),
         ]);
+    const { CRABBOX_PLUGIN } = await import('../../../../../../../packages/plugins/machine-crabbox/src/manifest');
     const local = {
       ...provisioner,
-      descriptor: {
+      descriptor: paid ? MachineProvisionerContributionV1Schema.parse(
+        CRABBOX_PLUGIN.manifest.contributes?.machineProvisioners?.find(entry => entry.id === 'crabbox')) : {
         ...provisioner.descriptor,
         billing: { location: 'local', stoppedBilling: 'not-billed' },
       },
@@ -7579,14 +7600,11 @@ describe('mounted managed configurator', () => {
         initialController={defaultController}
       />,
     );
-    await waitForHomeGovernance(() =>
-      expect(screen.getTextContent()).toContain(
-        t('managedMachines.price.noBill'),
-      ),
-    );
-    expect(screen.getTextContent()).not.toContain(
-      t('managedMachines.price.unavailable', { provider: 'Virtual machine' }),
-    );
+    const title = paid ? 'Crabbox' : 'Virtual machine';
+    const billed = t('managedMachines.price.unavailable', { provider: title });
+    const noBill = t('managedMachines.price.noBill');
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(paid ? billed : noBill));
+    expect(screen.getTextContent()).not.toContain(paid ? noBill : billed);
     await screen.unmount();
   });
   it('does not call an untouched launch "no choices": the required fields are what it awaits, and once filled a truly empty answer says so', async () => {

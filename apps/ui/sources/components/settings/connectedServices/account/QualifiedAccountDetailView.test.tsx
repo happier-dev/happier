@@ -143,6 +143,17 @@ it('keeps rename, connection testing and sign-in on the connected account page',
     expect(screen.findByTestId('qualified-account-detail:action:disconnect')).toBeTruthy();
 });
 
+it('says that a key was only saved instead of Connected, and still shows a status that is known to be wrong', async () => {
+    const view = (status: 'connected' | 'needs_reauth') => <QualifiedAccountDetailView account={ACCOUNT} serviceLabel="Cloud"
+        presentation={{ primaryLabel: 'Work', accessibilityLabel: 'Work' }} status={status} keyCheckedAtFirstUse
+        authenticationModeTitle="Enter a token" onReconnect={vi.fn()} />;
+    const screen = await renderScreen(view('connected'));
+    expect(screen.getTextContent()).toContain('checked the first time');
+    expect(screen.getTextContent()).not.toContain('Connected');
+    await screen.update(view('needs_reauth'));
+    expect(screen.getTextContent()).not.toContain('checked the first time');
+});
+
 // Lab muse-accounts A1: a key has no sign-in; Replace lives with the key, and the page ends with "Remove key".
 it('gives an API-key account no Sign-in section and ends its page with Remove key', async () => {
     const run = vi.fn(async () => {});

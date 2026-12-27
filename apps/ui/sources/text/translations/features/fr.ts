@@ -6356,6 +6356,7 @@ const fr: ConnectedServicesSettingsCopy = {
     setupConnectedCount: ({ count }) => `${count} connectés`,
     settleConnectedAs: ({ identity }) => `Connecté à l’instant en tant que ${identity}.`,
     settleConnected: 'Connecté à l’instant.',
+    keySavedCheckedAtFirstUse: 'Clé enregistrée. Elle est vérifiée à la première utilisation.',
     settleUseFor: ({ agent }) => `L’utiliser pour ${agent} ?`,
     settleUseForAction: ({ agent }) => `Utiliser pour ${agent}`,
     notNow: 'Pas maintenant',

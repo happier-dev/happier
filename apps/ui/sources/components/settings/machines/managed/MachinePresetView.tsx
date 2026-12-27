@@ -47,7 +47,7 @@ import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/sett
 import { buildManagedMachineConfigurationRoute } from './managedMachineConfigurationRoute';
 import { useManagedControllerScope } from './useManagedControllerScope';
 import { describeControllerPresence, managedFromField } from './managedFromField';
-import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets, managedSizeDimensions } from './managedConfigurationPresentation';
+import { buildManagedConfigurationReceipt, readDeclaredManagedBilling, managedCredentialReceiptTargets, managedSizeDimensions } from './managedConfigurationPresentation';
 import { cloudComputerSizeFacts, describeCloudComputerHours } from './cloudComputerPresentation';
 import { useCloudComputerOffer } from './useCloudComputerOffer';
 import { useCloudComputerHoldsHours } from './useRunningCloudComputers';
@@ -491,7 +491,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         othersAccounts: visiblePreset.owner.kind === 'team' && !canManage, ...(lastSaved ? { lastSaved } : {}),
         providerTitle: presentation.title, localized: presentation.localized,
         controllerName, homeName,
-        ...(pooled ? { pooledController: { sentenceName: controllerSentenceName } } : {}), declaredBilling: presentation.billing, setup: visiblePreset.setup,
+        ...(pooled ? { pooledController: { sentenceName: controllerSentenceName } } : {}), declaredBilling: readDeclaredManagedBilling(presentation.descriptor, visibleCreation.launch.choices), setup: visiblePreset.setup,
         preset: { id: visiblePreset.id, revision: visiblePreset.revision, name: visiblePreset.name },
         presetPolicy: { ...(visiblePreset.retention ? { retention: visiblePreset.retention } : {}),
             ...(visiblePreset.wakeOnAcceptedMessage !== undefined ? { wakeOnAcceptedMessage: visiblePreset.wakeOnAcceptedMessage } : {}) },

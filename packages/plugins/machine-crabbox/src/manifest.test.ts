@@ -168,7 +168,7 @@ describe('Crabbox lazy family authoring', () => {
     expect(await checkCrabboxCoordinator(context)).toMatchObject({ available: true });
     const launch = { backendId: 'aws', transport: 'coordinator', namespace: 'test-org', target: 'linux',
       nativeImageId: 'ami-reviewed', nativeSizeId: 'm7i.large', ttlSeconds: 5400, idleTimeoutSeconds: 1800 };
-    expect(await runtime.handlers.get('options')!(launch, context)).toMatchObject({ base: { available: true, launch } });
+    expect(await runtime.handlers.get('options')!(launch, context)).toMatchObject({ base: { available: true, launch, billing: { location: 'cloud' } } });
     const unavailable: PluginInvocationContext = { ...context, services: { ...runtime.context.services,
       connectedAccounts: { ...context.services.connectedAccounts, getBinding: async () => null },
       get managedServices() { localReads++; throw new Error('coordinator has no local process host'); },
@@ -467,7 +467,7 @@ describe('Crabbox lazy family authoring', () => {
       nativeSizeId: 'retained-cloud-size', gcpProject: 'retained-project', gcpZone: 'retained-zone', location: 'retained-location' }, context));
     const projected = projectMachineProvisionerSelectionV1({ options, selection: {}, launchSchema: CrabboxLaunchV1Schema.jsonSchema });
     expect(options.base).toMatchObject({ guestPlatform: 'linux', enrollmentRole: 'sandbox' });
-    expect(projected).toMatchObject({ kind: 'ready', guestPlatform: 'linux', enrollmentRole: 'sandbox', launch: selected });
+    expect(projected).toMatchObject({ kind: 'ready', guestPlatform: 'linux', enrollmentRole: 'sandbox', billing: { location: 'local' }, launch: selected });
     if (projected.kind !== 'ready') throw new Error('Reviewed local resources unavailable');
     const acquired = await runtime.handlers.get('acquire')!({ launch: projected.launch, managedId: 'host-managed-row',
       bootstrapPublicKey: 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQExample host-owned' }, context);

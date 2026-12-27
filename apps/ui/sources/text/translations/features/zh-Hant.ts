@@ -6241,6 +6241,7 @@ const zhHant: ConnectedServicesSettingsCopy = {
     setupConnectedCount: ({ count }) => `已連接 ${count} 個`,
     settleConnectedAs: ({ identity }) => `剛剛以 ${identity} 連接。`,
     settleConnected: '剛剛已連接。',
+    keySavedCheckedAtFirstUse: '金鑰已儲存，首次使用時會進行檢查。',
     settleUseFor: ({ agent }) => `用於 ${agent}？`,
     settleUseForAction: ({ agent }) => `用於 ${agent}`,
     notNow: '暫不',

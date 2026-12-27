@@ -1,6 +1,6 @@
 import type * as React from 'react';
 import { readManagedCredentialSelectionValueV1, type ManagedMachineEnrollmentIdentityV1, type ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import type { MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { readMachineProvisionerSessionPlacementV1, type MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { actionInputOptionValueKey, resolveEffectiveActionInputFields, type ActionInputHints } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { deriveActionInputHints } from '@happier-dev/protocol/actions/schemaInputHints';
 import type { JsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
@@ -107,6 +107,16 @@ export type ManagedConfigurationReceiptInput = Readonly<{
     /** The page already says the managing computer can't be read: the cost doesn't repeat it as unchecked headroom. */
     headroomUnreadable?: boolean;
 }>;
+/**
+ * The declared billing for these choices. A provider that also makes machines elsewhere says which choices keep one on the
+ * managing computer; until those are chosen it is not known to be free, so the provider is named as the one who bills.
+ */
+export function readDeclaredManagedBilling(descriptor: MachineProvisionerContributionV1 | undefined, choices: unknown,
+    billing: BillingCapabilitiesV1 | undefined = descriptor?.billing): BillingCapabilitiesV1 | undefined {
+    return billing?.location === 'local' && descriptor?.sessionPlacement?.when && !readMachineProvisionerSessionPlacementV1(descriptor, choices)
+        ? { ...billing, location: 'unknown' } : billing;
+}
+
 /** Account-default sign-in is display data, independent of reviewed native launch facts. */
 export function managedAgentSignInReceiptFacts(agentSignIn: ManagedConfigurationReceiptInput['agentSignIn']): ManagedReceiptModel['facts'] {
     const signIn = agentSignIn ?? [];
@@ -358,7 +368,7 @@ export function describeMachineMadeFromPreset(preset: Pick<ManagedMachinePresetC
     const providerTitle = provider && !homePays ? fallbackLocalized(provider.descriptor.title) : null;
     const facts = describeManagedPresetFacts({ ...preset, providerTitle,
         ...(provider ? { savedLaunchPresentation: { schema: provider.descriptor.launchSchema, inputHints: provider.inputHints } } : {}) });
-    const local = !homePays && (preset.reviewedFacts?.billing ?? provider?.descriptor.billing)?.location === 'local';
+    const local = !homePays && (preset.reviewedFacts?.billing ?? readDeclaredManagedBilling(provider?.descriptor, preset.launch?.choices))?.location === 'local';
     const payer = homePays ? teamName ? describeCloudComputerPayer({ team: { name: teamName } }) : t('common.homeProductName')
         : !local && providerTitle ? t('managedMachines.receipt.paidByAccount', { provider: providerTitle }) : null;
     return { label: t(local ? 'newSession.managedMachine.title' : 'managedMachines.receipt.newCloudComputer'), note: [

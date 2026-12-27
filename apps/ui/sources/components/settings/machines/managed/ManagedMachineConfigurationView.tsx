@@ -3,6 +3,7 @@ import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime } from
 import { buildManagedMachineAcquireInput, runManagedMachineCreation } from './managedMachineCreation';
 import * as React from 'react';
 import { showManagedGetTheAppModal } from './ManagedGetTheAppModal';
+import { presentMachineAddSheet } from '@/components/machines/add/presentMachineAddSheet';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -99,7 +100,7 @@ import type { MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1'
 import { ManagedMachineConfigurator } from './ManagedMachineConfigurator';
 import { ManagedCreationDisabledBanner } from './ManagedMachineStateRow';
 import { useManagedControllerScope } from './useManagedControllerScope';
-import { buildManagedConfigurationReceipt, describeLocalHeadroom, describeManagedConfigurationSummary, formatManagedSizeBytes, managedAgentSignInReceiptFacts, managedCredentialReceiptTargets, managedCredentialPresentations } from './managedConfigurationPresentation';
+import { buildManagedConfigurationReceipt, readDeclaredManagedBilling, describeLocalHeadroom, describeManagedConfigurationSummary, formatManagedSizeBytes, managedAgentSignInReceiptFacts, managedCredentialReceiptTargets, managedCredentialPresentations } from './managedConfigurationPresentation';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MachineSetupSection, describeMachineSetup } from './MachineSetupSection';
 import { ManagedEnrollmentIdentitySection, describeManagedEnrollmentIdentityFact, isManagedEnrollmentIdentityReviewed } from './ManagedEnrollmentIdentitySection';
@@ -157,7 +158,7 @@ export type ManagedMachineConfigurationViewProps = Readonly<{
      * this heading instead of a page header, and `onCancel` is the step's Back.
      */
     flowHeading?: (heading: string, subtitle?: string) => void;
-    /** A flow step for a kind only one of your machines can run, with none connected, leads here instead of a form. */
+    /** Where Connect leads when only one of your machines can run the kind and none is connected; absent, the Connect a machine sheet. */
     onConnectMachine?: () => void;
     /** Isolation asks the selected launch's canonical declaration for local hosting. */
     sessionPlacement?: 'controller-local';
@@ -613,9 +614,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const createsWithoutMachine = accountAcquire || delegatedPreset || homeCreates || cloudRunsStartAccount !== null
         || !!creationPreset && hostAvailability?.available === true && hostAvailability.executionTarget === 'account';
     const creatorPending = accountHostPending || !!props.presetId && !creationPreset || !catalogProvisioner && catalog.loading;
-    // Otherwise one of the person's machines starts it; with none, the step says so once and leads to Connect a machine.
-    const needsMachine = !!flowHeading && !!props.onConnectMachine && !props.presetOnly && !pooledDraft
+    // Otherwise one of the person's machines starts it; with none, the page or step says so once and leads to Connect a machine.
+    const needsMachine = !props.presetOnly && !pooledDraft
         && !createsWithoutMachine && !creatorPending && scope.machineList === 'settled' && !scope.hasCandidates;
+    const connectMachine = props.onConnectMachine
+        ?? (() => { presentMachineAddSheet({ serverId: props.serverId, purpose: 'machine', onUseMachine: () => {} }); });
     const teams = useTeamsDirectory({ serverIds: [props.serverId], enabled: !!draft });
     const team = useTeamBinding(props.serverId, teamId || (preset?.owner.kind === 'team' ? preset.owner.teamId : ''));
     const ownPreset = preset?.owner.kind === 'account' && preset.owner.accountId === catalog.binding?.accountId;
@@ -968,6 +971,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // Account roles can require a managing Machine for delivery. Their Account input comes first.
     const accountCredentialFirst = requiresControllerSelection && declaredAcquireTarget === 'account'
         && !creationPreset && requiredCredentialPurposes && requiredCredentialPurposes.length > 0;
+    // A page asks for that account in its form before it asks for a machine; a flow step asks for the machine first.
+    const asksForMachine = needsMachine && (!!props.flowHeading || !(accountCredentialFirst && credentialStep));
     const creationReadiness = busy ? blockedCreation('busy', t('common.loading'))
         : !activeBinding?.isCurrent() ? blockedCreation('homeUnavailable', t('common.unavailable'))
         // Delegated review consumes its saved facts; authoring consumes the current options scope.
@@ -1331,7 +1336,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     };
     // A preset describes every machine made from it, not one about to exist.
     const receiptCaption = props.presetOnly ? t('machinePresets.receiptCaption') : undefined;
-    const draftCost = resolveManagedConfigurationCost({ billing: billing ?? presentation.billing, provider: title });
+    const draftCost = resolveManagedConfigurationCost({ billing: readDeclaredManagedBilling(presentation.descriptor, fieldInput, billing), provider: title });
     // A flow step's one primary names the result (lab o-2 "Start in Vercel sandbox").
     const leftToItsPerson = isLeftToItsPerson({ managed: !accountAcquire, homeLooksAfter: homeCreates || createsFromSavedPreset, finiteOnly });
     const flowPrimaryLabel = !managedFlowIsForSession(props)
@@ -1354,7 +1359,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             // Before choices exist the receipt still tells the truth: a local VM bills nobody, and an unnamed draft
             // names its kind under the provider rather than repeating the provider twice.
             : creationPreset && presentation.descriptor ? buildManagedConfigurationReceipt({
-                caption: receiptCaption, launch: creationPreset.launch, providerTitle: title, declaredBilling: presentation.billing,
+                caption: receiptCaption, launch: creationPreset.launch, providerTitle: title, declaredBilling: readDeclaredManagedBilling(presentation.descriptor, creationPreset.launch.choices),
                 savedLaunchPresentation: presentation.savedLaunchPresentation,
                 controllerName: receiptAtHome ? homeName : controllerName, homeName, mark: receiptMark, localized,
                 credentialPresentations, preset: { id: creationPreset.id, revision: creationPreset.revision, name: creationPreset.name },
@@ -1410,7 +1415,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             // Why the action is off, or who bills, under the action that starts the billing.
             ...(props.presetOnly ? saveUnavailableReason ? { footnote: saveUnavailableReason } : {}
                 // The step itself says it needs one of your machines; the footer doesn't say it again.
-                : needsMachine ? {}
+                : asksForMachine ? {}
                 : !creationUnavailableReason && flowSavesPreset && saveUnavailableReason ? { footnote: saveUnavailableReason }
                 : creationUnavailableReason ?? (billingFootnote || accountSignInLine)
                     ? { footnote: creationUnavailableReason ?? [billingFootnote, props.flowHeading ? null : accountSignInLine].filter(Boolean).join(' ') } : {}) },
@@ -1528,7 +1533,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         const delegatedReceipt: ManagedReceiptModel = {
             ...buildManagedConfigurationReceipt({ launch: { ...creationPreset.launch, name }, providerTitle: title,
                 controllerName: receiptAtHome ? homeName : creationPreset.controllerDisplayName ?? controllerName, homeName, mark: receiptMark, localized,
-                declaredBilling: presentation.billing,
+                declaredBilling: readDeclaredManagedBilling(presentation.descriptor, creationPreset.launch.choices),
                 savedLaunchPresentation: presentation.savedLaunchPresentation,
                 credentialPresentations,
                 ...(pooledDraft ? { pooledController: { sentenceName: controllerSentence } } : {}),
@@ -1797,9 +1802,17 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 resolveFieldTestID={candidate => `managed-config.field:${candidate.path}`} onPatch={patchLaunch} />;
         return field.description || wide ? <ManagedFlowWideField key={`launch:${field.path}`}>{cell}</ManagedFlowWideField> : cell;
     };
-    const flowStepBody = needsMachine && props.onConnectMachine
-        // None of your machines can run it: the step is that one field, saying so and leading to Connect a machine.
-        ? <ManagedFlowNeedsMachine provider={title} onConnect={props.onConnectMachine} />
+    const startFromSection = props.startFrom ? <ManagedStartFromSection testID="managed-config.start-from" presets={props.startFrom.presets}
+        selectedId={props.presetId ?? null} disabled={busy} onChange={props.startFrom.onChange} /> : null;
+    const flowStepBody = asksForMachine
+        // None of your machines can run it: the page or step is that one field, saying so and leading to Connect a machine.
+        // A page keeps its saved presets: one that its Team starts needs no machine of yours.
+        ? props.flowHeading ? <ManagedFlowNeedsMachine provider={title} onConnect={connectMachine} /> : <>
+            {startFromSection}
+            <ItemGroup surface="none"><SectionContentRow>
+                <ManagedFlowNeedsMachine provider={title} onConnect={connectMachine} />
+            </SectionContentRow></ItemGroup>
+        </>
         : props.flowHeading && draft && !props.presetOnly ? (() => {
         const credentialEditable = !!catalogProvisioner && catalogPlacementAvailable && !busy && !preset;
         const purposeAt = (field: Readonly<{ path: string }>) => credentialPurposes?.[Number(field.path)]?.purpose.purpose;
@@ -1982,8 +1995,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         {flowStepBody ? null : errorNotice}
         {props.startFromPending ? <ItemGroup surface="none"><SurfaceStateCard kind="loading" size="line" testID="managed-config.start-from-pending"
             title={t('managedMachines.options.loading', { provider: title })} /></ItemGroup> : flowStepBody ?? <>
-        {props.startFrom ? <ManagedStartFromSection testID="managed-config.start-from" presets={props.startFrom.presets}
-            selectedId={props.presetId ?? null} disabled={busy} onChange={props.startFrom.onChange} /> : null}
+        {startFromSection}
         {draft && credentialPurposes?.length ? <ItemGroup title={t('managedMachines.receipt.account')}
             description={!requiredCredentialPurposes?.length ? t('common.optional') : credentialsReady ? undefined
                 : credentialReason}>

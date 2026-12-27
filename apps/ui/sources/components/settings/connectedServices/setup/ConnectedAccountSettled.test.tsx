@@ -33,6 +33,20 @@ describe('ConnectedAccountSettledView (lab muse-accounts D8)', () => {
     expect(screen.findByTestId('connected-services-settle:done')).toBeTruthy();
   });
 
+  it('does not call an account connected when its key was only saved', async () => {
+    const screen = await renderScreen(
+      <ConnectedAccountSettledView
+        identity="Work"
+        offer={null}
+        primaryAction={null}
+        onDismiss={vi.fn()}
+        keyCheckedAtFirstUse
+      />,
+    );
+    expect(screen.getTextContent()).toContain('checked the first time');
+    expect(screen.getTextContent()).not.toContain('Connected');
+  });
+
   it('says nothing about a key when the connection created none', async () => {
     const screen = await renderScreen(
       <ConnectedAccountSettledView

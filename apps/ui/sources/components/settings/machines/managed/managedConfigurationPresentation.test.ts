@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildManagedConfigurationReceipt, describeManagedConfigurationSummary, describeManagedPresetOffer, describeManagedPresetSize, formatManagedSizeBytes, describeLocalHeadroom, managedCredentialReceiptTargets, managedCredentialPresentations } from './managedConfigurationPresentation';
+import { readDeclaredManagedBilling, buildManagedConfigurationReceipt, describeManagedConfigurationSummary, describeManagedPresetOffer, describeManagedPresetSize, formatManagedSizeBytes, describeLocalHeadroom, managedCredentialReceiptTargets, managedCredentialPresentations } from './managedConfigurationPresentation';
 import { actionInputOptionValueKey } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { ValidatedLaunchSnapshotV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { presentQualifiedConnectedAccountTarget } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
@@ -11,6 +11,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { InputHintsSchema, LocalizedInputHintsSchema, normalizeInputHintsText } from '@happier-dev/protocol/inputs/inputFields';
 import { PLUGIN as E2B_PLUGIN } from '../../../../../../../packages/plugins/machine-e2b/src/manifest';
+import { CRABBOX_PLUGIN } from '../../../../../../../packages/plugins/machine-crabbox/src/manifest';
 import { DEVCONTAINER_PLUGIN } from '../../../../../../../packages/plugins/devcontainer/src/manifest';
 
 const fallbackText = (text: string | Readonly<{ fallback: string }>) => typeof text === 'string' ? text : text.fallback;
@@ -48,6 +49,19 @@ describe('saved image roles', () => {
         expect(receipt.facts.some(fact => fact.id === 'saved:image' || fact.id === 'saved:memory')).toBe(false);
         expect(describeManagedPresetOffer({ launch: { ...saved, choices: { ...saved.choices, image: '' } }, savedLaunchPresentation }))
             .toBe(formatManagedSizeBytes(4 * 1024 ** 3).replace(/ /g, '\u00a0'));
+    });
+});
+
+describe('the declared billing of a provider that also makes machines elsewhere', () => {
+    const descriptor = CRABBOX_PLUGIN.manifest.contributes?.machineProvisioners?.find(entry => entry.id === 'crabbox');
+    it.each([
+        ['nothing is chosen', {}, 'unpriced'],
+        ['a cloud way is chosen', { transport: 'direct', backendId: 'aws' }, 'unpriced'],
+        ['the managing computer is chosen', { transport: 'direct', backendId: 'local-container' }, 'local'],
+    ])('answers when %s', (_case, choices, kind) => {
+        const receipt = buildManagedConfigurationReceipt({ providerTitle: 'Crabbox', declaredBilling: readDeclaredManagedBilling(descriptor, choices),
+            launch: { provider: { pluginId: CRABBOX_PLUGIN.manifest.id, localId: 'crabbox' }, schemaVersion: 1, name: 'Guest', choices } });
+        expect(receipt.cost?.kind).toBe(kind);
     });
 });
 

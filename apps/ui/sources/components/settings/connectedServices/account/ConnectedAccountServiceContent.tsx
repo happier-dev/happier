@@ -46,6 +46,7 @@ import {
     buildConnectedAccountSettingsRoute,
     type ConnectedAccountSettingsRouteFocus,
 } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
+import { isConnectedAccountKeyCheckedAtFirstUse } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { getPreferredLanguage, t } from '@/text';
 import { resolveConnectedAccountModeTitle } from '../model/resolveConnectedAccountModeTitle';
 import { resolveConnectedAccountAccessMode } from '../model/resolveConnectedAccountAccessMode';
@@ -490,6 +491,7 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
                 accessMode={resolveConnectedAccountAccessMode(account)}
                 includedApiKey={account.includesApiKey ? { keySuffix: null } : null}
                 authenticationModeTitle={authenticationMode ? resolveConnectedAccountModeTitle(authenticationMode, props.localize) : null}
+                keyCheckedAtFirstUse={isConnectedAccountKeyCheckedAtFirstUse(account.ref.service, account.authenticationModeId)}
                 lastUsedAt={account.lastUsedAt ?? null}
                 authenticationProvenance={account.authenticationProvenance}
                 lastRefreshSuccessAt={account.lastRefreshSuccessAt}

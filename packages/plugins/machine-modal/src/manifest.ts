@@ -73,7 +73,7 @@ export const MODAL_PLUGIN = definePlugin({
       { kind: 'httpsHostSuffix', hostSuffix: 'modal.run' }] },
   }], optional: [] },
   connectedAccountDescriptors: { [MODAL_ACCOUNT_ID]: {
-    declaration: { title: 'Modal', description: { key: 'plugins.machineModal.text.runCodingSessionsInModalSandboxes', fallback: 'Run coding sessions in Modal Sandboxes.' }, ui: { category: 'cloud-machines' },
+    declaration: { title: 'Modal', description: { key: 'plugins.machineModal.text.runCodingSessionsInModalSandboxes', fallback: 'Run coding sessions in Modal Sandboxes.' }, ui: { category: 'cloud-machines' }, capabilities: ['keyCheckedAtFirstUse'],
       authentication: { account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{ id: 'token', kind: 'manual',
       setup: { url: 'https://modal.com/settings/tokens', createKeyTitle: { key: 'plugins.machineModal.text.openModalApiTokens', fallback: 'Open Modal API tokens' },
         checklist: [{ key: 'plugins.machineModal.text.openYourWorkspaceSettingsInTheModal', fallback: 'Open your workspace settings in the [Modal Dashboard].' }, { key: 'plugins.machineModal.text.createAnApiTokenThenPasteIts', fallback: 'Create an API token, then paste its token ID and token secret here.' }],

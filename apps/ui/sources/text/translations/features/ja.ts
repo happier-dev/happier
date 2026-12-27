@@ -6280,6 +6280,7 @@ const ja: ConnectedServicesSettingsCopy = {
     setupConnectedCount: ({ count }) => `${count} 件接続済み`,
     settleConnectedAs: ({ identity }) => `${identity} として接続しました。`,
     settleConnected: '接続しました。',
+    keySavedCheckedAtFirstUse: 'キーを保存しました。最初に使うときに確認されます。',
     settleUseFor: ({ agent }) => `${agent} で使いますか？`,
     settleUseForAction: ({ agent }) => `${agent} で使う`,
     notNow: '今はしない',

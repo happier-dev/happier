@@ -6355,6 +6355,7 @@ const ru: ConnectedServicesSettingsCopy = {
     setupConnectedCount: ({ count }) => `Подключено: ${count}`,
     settleConnectedAs: ({ identity }) => `Только что подключено: ${identity}.`,
     settleConnected: 'Только что подключено.',
+    keySavedCheckedAtFirstUse: 'Ключ сохранён. Он проверяется при первом использовании.',
     settleUseFor: ({ agent }) => `Использовать для ${agent}?`,
     settleUseForAction: ({ agent }) => `Использовать для ${agent}`,
     notNow: 'Не сейчас',
