@@ -156,6 +156,7 @@ export type WorkspaceSyncHandoffAdapterDeps = Readonly<{
     basis?: WorkspaceSyncHandoffExecutionBasis, materializedEndpoints?: Pick<MaterializedWorkspaceSyncEndpoints, 'source' | 'target'>) => Promise<Readonly<{
     release(reason: 'abort' | 'commit'): Promise<void>;
     ownershipHandles?: readonly WorkspaceRootOwnershipHandle[];
+    sourceWorkspace?: WorkspaceRefV1;
     targetWorkspace?: WorkspaceRefV1;
     managedCopySource?: WorkspaceSyncManagedCopySource;
     copyOnceBaseline?: WorkspaceManifest;
@@ -174,7 +175,7 @@ export interface WorkspaceSyncHandoffAdapter {
   resolvePrivateWorkspaceRef?(workspaceRefId: string, serverId: string, operationId?: string): WorkspaceSyncPrivateWorkspaceResolution;
   releasePrivateExecution?(operationId: string): Promise<void>;
   releaseAllPrivateExecutions?(): Promise<void>;
-  resolvePreparedCopyTarget?(operationId: string, workspaceRefId: string): WorkspaceRefV1 | null;
+  resolvePreparedCopyWorkspaceRef?(operationId: string, workspaceRefId: string): WorkspaceRefV1 | null;
   resolvePreparedManagedCopySource?(operationId: string, workspaceRefId: string): WorkspaceSyncManagedCopySource | null;
   prepareBetween(request: Readonly<{ sourceWorkspaceRefId: string; targetWorkspaceRefId: string }>,
     signal?: AbortSignal, context?: RpcHandlerContext,
@@ -323,10 +324,13 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
       const source = preparedOperations.get(operationId)?.fence?.managedCopySource;
       return source?.workspace.id === workspaceRefId ? source : null;
     },
-    resolvePreparedCopyTarget(operationId, workspaceRefId) {
+    resolvePreparedCopyWorkspaceRef(operationId, workspaceRefId) {
       const operation = preparedOperations.get(operationId);
-      const target = operation?.fence?.targetWorkspace;
-      return operation?.prepared.action.kind === 'copy_once' && target?.id === workspaceRefId ? target : null;
+      if (operation?.prepared.action.kind !== 'copy_once') return null;
+      const source = operation.fence?.sourceWorkspace;
+      const target = operation.fence?.targetWorkspace;
+      if (source?.id === workspaceRefId) return source;
+      return target?.id === workspaceRefId ? target : null;
     },
     async prepareBetween(request, signal, context, admittedRoute) {
       if (!deps.prepareBetween) throw adapterError('workspace_sync_unavailable', 'Linked workspace preparation is unavailable');

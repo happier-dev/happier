@@ -56,6 +56,7 @@ import type {
   WorkspaceSyncConflictResolveActionInputV1,
   WorkspaceSyncPrepareBetweenRequestV1,
   WorkspaceSyncPrepareBetweenResultV1,
+  MachineWorkspaceRefV1,
   WorkspaceRefV1,
   WorkspaceAddressV1,
   WorkspaceAddressV2,
@@ -2568,7 +2569,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       const copySource = copyOperationId ? runtime?.handoffAdapter.resolvePreparedManagedCopySource?.(copyOperationId, workspaceRefId) : null;
       if (copySource) return copySource.workspace;
       const privateResolution = executionRegistry()?.resolveWorkspaceRef(workspaceRefId, semanticServerId, copyOperationId);
-      const ref = (copyOperationId ? runtime?.handoffAdapter.resolvePreparedCopyTarget?.(copyOperationId, workspaceRefId) : null)
+      const ref = (copyOperationId ? runtime?.handoffAdapter.resolvePreparedCopyWorkspaceRef?.(copyOperationId, workspaceRefId) : null)
         ?? (privateResolution && privateResolution.kind !== 'unowned'
           ? privateResolution.kind === 'resolved' ? privateResolution.workspace : null
           : resolveWorkspaceRefById(factories.getProjectSnapshot()?.workspaceRefs ?? [], workspaceRefId, semanticServerId));
@@ -2825,6 +2826,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       }
       let sourceOwnership: WorkspaceRootOwnershipHandle | null = null;
       let releaseSourceOwnership: (() => Promise<void>) | null = null;
+      let acceptedCopySource: MachineWorkspaceRefV1 | undefined;
       let managedCopySource: WorkspaceSyncManagedCopySource | undefined;
       let managedSeedReader: PrivateProjectNativeSync | undefined;
       let copySourceWorkspaceRefId: string | null = null;
@@ -2889,6 +2891,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
             throw error;
           }
         } else {
+          acceptedCopySource = sourceRef;
           const loan = await runtime?.managedWorkspaceSync.borrowSourceRootForCopy(
             bootstrapInput.operationId, sourceWorkspaceRefId,
             ...(context?.machineAdmission ? [{ accountId: context.machineAdmission.actorAccountId, rootPath: sourceRef.rootPath }] : []),
@@ -2992,6 +2995,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
               betaWorkspaceRefId: copyTargetWorkspaceRefId,
               contentPolicy: bootstrapInput.action.contentPolicy,
             }, [sourceOwnership], prepareTarget, {
+              ...(acceptedCopySource ? { acceptedSource: acceptedCopySource } : {}),
               ...(sourceSeedTargetWorkspace ? { acceptedTarget: sourceSeedTargetWorkspace } : {}),
               ...(bootstrapInput.onCopyStarted ? { onCopyStarted: bootstrapInput.onCopyStarted } : {}),
               ...(managedCopySource && managedSeedReader ? { managedSource: { workspace: managedCopySource.workspace,
@@ -3036,6 +3040,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       let released = false;
       let sourceReleased = false;
       return {
+        ...(acceptedCopySource ? { sourceWorkspace: acceptedCopySource } : {}),
         ...(acceptedTargetWorkspace ? { targetWorkspace: acceptedTargetWorkspace } : {}),
         ...(copyOnceBaseline ? { copyOnceBaseline } : {}),
         ...(copyOnceExcludedPaths ? { copyOnceExcludedPaths } : {}),

@@ -2602,14 +2602,14 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     if (!areContentPoliciesEqual(operation.contentPolicy, request.contentPolicy)) {
       throw Object.assign(new Error('Workspace sync source seed policy does not match the active operation'), { code: 'relationship_definition_conflict' });
     }
-    const { acceptedTarget } = authorization.endpoints;
+    const { acceptedSource, acceptedTarget } = authorization.endpoints;
     const managedSource = authorization.endpoints.managedSource ?? request.managedSource;
     if (managedSource && (managedSource.workspace.id !== operation.alphaWorkspaceRefId || managedSource.workspace.serverId !== this.localServerId
       || managedSource.workspace.controller.machineId !== this.localMachineId)) {
       throw Object.assign(new Error('Workspace sync managed source does not match the active operation'), { code: 'workspace_machine_not_enrolled' });
     }
     const [alpha, beta] = await Promise.all([
-      managedSource?.workspace ?? this.resolveRef(operation.alphaWorkspaceRefId, 'operationId' in operation ? operation.operationId : undefined),
+      managedSource?.workspace ?? acceptedSource ?? this.resolveRef(operation.alphaWorkspaceRefId, 'operationId' in operation ? operation.operationId : undefined),
       acceptedTarget ?? this.resolveRef(operation.betaWorkspaceRefId, 'operationId' in operation ? operation.operationId : undefined),
     ]);
     if (!alpha || !beta) {
@@ -2669,6 +2669,11 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       throw Object.assign(new Error('Workspace sync source seed operation is already active'), { code: 'relationship_definition_conflict' });
     }
     const { managedSource } = endpoints;
+    const source = endpoints.acceptedSource;
+    if (source && (!('operationId' in operation) || source.id !== operation.alphaWorkspaceRefId
+      || source.serverId !== this.localServerId || source.machineId !== this.localMachineId)) {
+      throw Object.assign(new Error('Workspace sync seed source does not match the active copy'), { code: 'workspace_machine_not_enrolled' });
+    }
     const target = endpoints.acceptedTarget ? WorkspaceRefV1Schema.parse(endpoints.acceptedTarget) : undefined;
     if (target && (!('operationId' in operation) || target.id !== operation.betaWorkspaceRefId
       || !this.localServerId || target.serverId !== this.localServerId)) {
@@ -2682,6 +2687,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     }
     let onCopyStarted = endpoints.onCopyStarted;
     this.sourceSeedAuthorizations.set(operationId, { operation, ownershipHandles, endpoints: {
+      ...(source ? { acceptedSource: source } : {}),
       ...(target ? { acceptedTarget: target } : {}),
       ...(onCopyStarted ? { onCopyStarted: () => {
         const notify = onCopyStarted;
