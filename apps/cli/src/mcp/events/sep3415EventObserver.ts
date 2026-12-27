@@ -921,59 +921,63 @@ export function createSep3415EventObserverManager(
     ): Promise<Sep3415EventSettlementDisposition> {
       if (signal.aborted) return { kind: 'unsettled', reason: 'aborted' };
       const event = McpEventEnvelopeV1Schema.parse(rawEvent);
-      const occurrenceId = buildMcpEventDedupeKey(sourceIdentity, event.eventId);
+      // Correlation routes the envelope here. Its name decides admission.
+      // Other names can still mark progress through the subscription's replay.
+      if (event.name === spec.eventName) {
+        const occurrenceId = buildMcpEventDedupeKey(sourceIdentity, event.eventId);
 
-      const subscriptionOccurrence = `${spec.subscriptionId}:${occurrenceId}`;
-      if (!recentOccurrences.has(subscriptionOccurrence)) {
-        const receivedAtMs = now();
-        let wrapped: McpUntrustedExternalEventEnvelopeV1;
-        try {
-          wrapped = wrapMcpUntrustedExternalEvent({
-            sourceIdentity,
-            event,
-            receivedAtMs,
-            maxPayloadBytes: options.maxPayloadBytes,
-            eventAlreadyValidated: true,
-          });
-        } catch (error) {
-          if (error instanceof McpEventPayloadTooLargeError) {
-            if (historyGapAt === null) {
-              void options.onStatus?.({
-                subscriptionId: spec.subscriptionId,
-                sourceIdentity,
-                state: 'attention',
-                code: 'mcp_event_payload_too_large',
-                cursor: lastCursor,
-                message: error.message,
-              });
+        const subscriptionOccurrence = `${spec.subscriptionId}:${occurrenceId}`;
+        if (!recentOccurrences.has(subscriptionOccurrence)) {
+          const receivedAtMs = now();
+          let wrapped: McpUntrustedExternalEventEnvelopeV1;
+          try {
+            wrapped = wrapMcpUntrustedExternalEvent({
+              sourceIdentity,
+              event,
+              receivedAtMs,
+              maxPayloadBytes: options.maxPayloadBytes,
+              eventAlreadyValidated: true,
+            });
+          } catch (error) {
+            if (error instanceof McpEventPayloadTooLargeError) {
+              if (historyGapAt === null) {
+                void options.onStatus?.({
+                  subscriptionId: spec.subscriptionId,
+                  sourceIdentity,
+                  state: 'attention',
+                  code: 'mcp_event_payload_too_large',
+                  cursor: lastCursor,
+                  message: error.message,
+                });
+              }
+              return { kind: 'unsettled', reason: 'mcp_event_payload_too_large' };
             }
-            return { kind: 'unsettled', reason: 'mcp_event_payload_too_large' };
+            throw error;
           }
-          throw error;
-        }
 
-        const admissionDisposition = await options.admitOccurrence({
-          subscriptionId: spec.subscriptionId,
-          serverId: spec.serverId,
-          eventName: spec.eventName,
-          sourceIdentity,
-          eventId: event.eventId,
-          occurrenceId,
-          occurredAt: readMcpEventOccurredAtMs(event.timestamp, receivedAtMs),
-          observationReceivedAt: receivedAtMs,
-          payload: wrapped,
-        });
-        if (admissionDisposition?.admissionStatus) {
-          const admissionStatus = admissionDisposition.admissionStatus;
-          await reportStatus({ state: admissionStatus.state, code: admissionStatus.code, admissionStatus });
-        }
-        if (admissionDisposition !== undefined && admissionDisposition.kind !== 'checkpointSafe') {
-          return admissionDisposition;
-        }
-        recentOccurrences.add(subscriptionOccurrence);
-        if (recentOccurrences.size > MAX_RECENT_OCCURRENCES) {
-          const oldest = recentOccurrences.values().next().value;
-          if (oldest !== undefined) recentOccurrences.delete(oldest);
+          const admissionDisposition = await options.admitOccurrence({
+            subscriptionId: spec.subscriptionId,
+            serverId: spec.serverId,
+            eventName: spec.eventName,
+            sourceIdentity,
+            eventId: event.eventId,
+            occurrenceId,
+            occurredAt: readMcpEventOccurredAtMs(event.timestamp, receivedAtMs),
+            observationReceivedAt: receivedAtMs,
+            payload: wrapped,
+          });
+          if (admissionDisposition?.admissionStatus) {
+            const admissionStatus = admissionDisposition.admissionStatus;
+            await reportStatus({ state: admissionStatus.state, code: admissionStatus.code, admissionStatus });
+          }
+          if (admissionDisposition !== undefined && admissionDisposition.kind !== 'checkpointSafe') {
+            return admissionDisposition;
+          }
+          recentOccurrences.add(subscriptionOccurrence);
+          if (recentOccurrences.size > MAX_RECENT_OCCURRENCES) {
+            const oldest = recentOccurrences.values().next().value;
+            if (oldest !== undefined) recentOccurrences.delete(oldest);
+          }
         }
       }
 

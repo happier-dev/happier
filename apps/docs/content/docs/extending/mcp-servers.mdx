@@ -282,7 +282,7 @@ Editing the server keeps its events and its running triggers. After you change i
 
 You can watch a server you added yourself or from a registry on any of your own Machines where it is on. If you turn the server off for a Machine, its events stop there. A server from **Found on your machines** is watched only on the Machine where it was found. The trigger keeps the Machine you chose, called the watching Machine below. A later test on another Machine doesn't move or stop it. A server that runs as a command provides no events.
 
-- **Stream or poll** uses the watching Machine and the credentials configured for the server. Observation runs while an enabled trigger needs the event and the Machine is online.
+- **Stream or poll** uses the watching Machine and the credentials configured for the server. Observation runs while an enabled trigger needs the event and the Machine is online. Only events with the selected name can start the trigger.
 - **Webhook delivery** requires a public HTTPS Home and an event that advertises webhooks. Keep the watching Machine online while saving so it can subscribe. If the subscription cannot be set up, the editor shows the reason. You can choose polling when the event supports it.
 
 Home verifies signed webhook deliveries and drops duplicates. For a Plain Account, Home evaluates the filter before waking a Machine or starting the Workflow. For an encrypted Account, Home keeps the delivery sealed. The enrolled Machine opens it and checks the private filter before starting the Workflow. If the Machine is offline, the sealed delivery can wait for it to return, subject to Home's delivery retention.

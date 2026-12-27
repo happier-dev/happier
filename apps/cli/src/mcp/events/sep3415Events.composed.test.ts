@@ -373,9 +373,11 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       { name: 'pr.opened', delivery: ['push'] },
     ];
     const streamRequests: Array<{ name: string; cursor?: string | null }> = [];
+    const requestIds: Array<string | number> = [];
     const pair = await createStubSep3415McpPair({
       listEvents: () => advertisedEvents,
-      onStreamRequest: (params) => {
+      onStreamRequest: (params, id) => {
+        requestIds.push(id);
         streamRequests.push({ name: params.name, cursor: params.cursor });
       },
     });
@@ -407,12 +409,23 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         eventName: 'pr.opened',
         input: { repo: 'happier/core' },
         mode: 'stream',
+        initialBackoffMs: 10,
         enabled: true,
       };
       await manager.reconcileSubscriptions([spec]);
       expect(manager.getActiveSubscriptionCount()).toBe(1);
       expect(manager.getOpenConnectionCount()).toBe(1);
       expect(streamRequests).toEqual([{ name: 'pr.opened', cursor: null }]);
+
+      const cursorBeforeMatch = 'cursor-other';
+      await pair.emitEventNotification({
+        eventId: 'evt-pr-100', name: 'pr.merged', timestamp: '2026-12-06T23:09:00.000Z',
+        data: {}, cursor: cursorBeforeMatch,
+      }, { relatedRequestId: requestIds[0] });
+      await vi.waitFor(() => {
+        expect(checkpointStore.cursors.get('trig-stream-1')).toBe(cursorBeforeMatch);
+      });
+      expect(admitted).toEqual([]);
 
       // Deliver 1st event -> 1 canonical occurrence wrapped as untrusted external event.
       await pair.emitEventNotification({
@@ -435,6 +448,18 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       expect(firstPayload.data).toEqual({ pr: 100 });
       expect(checkpointStore.cursors.get('trig-stream-1')).toBe('cursor-100');
 
+      await pair.server.notification({
+        method: 'notifications/events/terminated',
+        params: { _meta: { relatedRequestId: requestIds[0] } },
+      });
+      await vi.waitFor(() => {
+        expect(streamRequests.at(-1)).toEqual({ name: 'pr.opened', cursor: 'cursor-100' });
+      });
+      await pair.emitEventNotification({
+        eventId: 'evt-pr-101', name: 'pr.merged', timestamp: '2026-12-06T23:10:30.000Z',
+        data: {}, cursor: 'cursor-other-after-reconnect',
+      }, { relatedRequestId: requestIds[1] });
+
       // Replay the SAME eventId with a DIFFERENT cursor -> 0 new occurrences!
       await pair.emitEventNotification({
         eventId: 'evt-pr-100',
@@ -455,7 +480,9 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       await vi.waitFor(() => {
         expect(admitted).toHaveLength(2);
       });
-      expect(admitted.map(item => item.eventId)).toEqual(['evt-pr-100', 'evt-pr-101']);
+      expect(admitted.map(item => [item.payload.name, item.eventId])).toEqual([
+        ['pr.opened', 'evt-pr-100'], ['pr.opened', 'evt-pr-101'],
+      ]);
       expect(checkpointStore.cursors.get('trig-stream-1')).toBe('cursor-102');
 
       // notifications/events/list_changed triggers catalog refresh.
@@ -781,30 +808,32 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
   });
 
   it('skips an admitted poll replay after reconnect and preserves history-gap recovery', async () => {
-    let initialPolls = 0;
     let replayPolls = 0;
     let reconnected = false;
     const pollCursorsSeen: Array<string | null | undefined> = [];
     const handlers: Parameters<typeof createStubSep3415McpPair>[0] = {
       listEvents: () => [{ name: 'job.completed', delivery: ['poll'] }],
       pollEvents: (params) => {
-        if (!reconnected && ++initialPolls === 1) {
-          pollCursorsSeen.push(params.cursor);
-          return {
-            events: [
-              {
-                eventId: 'job-1',
-                name: 'job.completed',
-                timestamp: '2026-12-06T23:20:00.000Z',
-                data: { jobId: 1 },
-                cursor: 'cur-job-1',
-              },
-            ],
-            cursor: 'cur-job-1',
-            hasMore: false,
-          };
+        if (!reconnected) {
+          if (params.cursor !== 'cur-other' && params.cursor !== 'cur-job-1') {
+            pollCursorsSeen.push(params.cursor);
+            return {
+              events: [{ eventId: 'job-1', name: 'job.updated', timestamp: '2026-12-06T23:19:00.000Z',
+                data: {}, cursor: 'cur-other' }],
+              hasMore: true,
+            };
+          }
+          if (params.cursor === 'cur-other') {
+            pollCursorsSeen.push(params.cursor);
+            return {
+              events: [{ eventId: 'job-1', name: 'job.completed', timestamp: '2026-12-06T23:20:00.000Z',
+                data: { jobId: 1 }, cursor: 'cur-job-1' }],
+              cursor: 'cur-job-1',
+              hasMore: false,
+            };
+          }
+          return { events: [], cursor: params.cursor, hasMore: false };
         }
-        if (!reconnected) return { events: [], cursor: params.cursor ?? null, hasMore: false };
         if (++replayPolls === 1) {
           pollCursorsSeen.push(params.cursor);
           return {
@@ -816,6 +845,13 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
                 timestamp: '2026-12-06T23:20:00.000Z',
                 data: { jobId: 1 },
                 cursor: 'cur-job-1-dup',
+              },
+              {
+                eventId: 'job-99',
+                name: 'job.updated',
+                timestamp: '2026-12-06T23:24:00.000Z',
+                data: {},
+                cursor: 'cur-other-99',
               },
               {
                 eventId: 'job-99',
@@ -886,7 +922,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       await vi.waitFor(() => {
         expect(checkpointStore.cursors.get('trig-poll-1')).toBe('cur-job-1');
       });
-      expect(admitted.map(item => item.eventId)).toEqual(['job-1']);
+      expect(admitted.map(item => item.payload.name)).toEqual(['job.completed']);
 
       await manager.reconcileSubscriptions([]);
       await pair.close();
@@ -899,7 +935,8 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       });
 
       expect(admitted.map(item => item.eventId)).toEqual(['job-1', 'job-99', 'job-emit-only']);
-      expect(pollCursorsSeen).toEqual([null, 'cur-job-1', 'cur-job-99']);
+      expect(admitted.map(item => item.payload.name)).toEqual(['job.completed', 'job.completed', 'job.completed']);
+      expect(pollCursorsSeen).toEqual([null, 'cur-other', 'cur-job-1', 'cur-job-99']);
 
       // The next successful poll must leave the reported gap available to the operator.
       expect(statusEvents.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
