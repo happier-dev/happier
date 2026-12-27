@@ -1519,6 +1519,26 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       }
     });
   }
+  private async throwTransferRefusal(
+    error: unknown,
+    definition: WorkspaceSyncRelationshipV1 | undefined,
+    signal?: AbortSignal,
+    admitted?: WorkspaceSyncFlushExpectation,
+  ): Promise<never> {
+    if (!definition || signal?.aborted || readErrorCode(error) !== 'peer_unavailable') throw error;
+    // A remote ingress refusal closes the carrier without a reason. Ask the
+    // target owner for a folder result before reporting reachability.
+    try {
+      await this.prepareTarget(definition, signal, undefined, admitted);
+    } catch (targetError) {
+      abortIfRequested(signal);
+      const code = readErrorCode(targetError);
+      if (code === 'root_changed' || code === 'workspace_root_unsafe' || code === 'target_bootstrap_required') {
+        throw targetError;
+      }
+    }
+    throw error;
+  }
   async flush(id: string, signal?: AbortSignal, expected?: WorkspaceSyncFlushExpectation): Promise<WorkspaceSyncStatusV1> { return this.enqueue(id, signal, () => timeWebLatencyPhase('workspaceSync.controller.flush', async () => {
     const transfer = this.queues.get(id)!.transfer;
     if (expected) {
@@ -1595,19 +1615,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       try {
         return this.publish(await this.adapter.flush(id, signal));
       } catch (error) {
-        if (!definition || signal?.aborted || readErrorCode(error) !== 'peer_unavailable') throw error;
-        // A remote ingress refusal closes the carrier without a reason. Ask the
-        // existing target owner for a folder result before reporting reachability.
-        try {
-          await this.prepareTarget(definition, signal, undefined, transfer.preparation);
-        } catch (targetError) {
-          abortIfRequested(signal);
-          const code = readErrorCode(targetError);
-          if (code === 'root_changed' || code === 'workspace_root_unsafe' || code === 'target_bootstrap_required') {
-            throw targetError;
-          }
-        }
-        throw error;
+        return await this.throwTransferRefusal(error, definition, signal, transfer.preparation);
       }
     } finally {
       delete transfer.preparation;
@@ -1631,7 +1639,11 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     if (definition) await this.recoverConflictResolutionForRelationship(definition, signal);
     await this.lifecycle.start();
     await this.assertRelationshipOwnershipCurrent(id);
-    return this.publish(await this.adapter.resume(id, signal));
+    try {
+      return this.publish(await this.adapter.resume(id, signal));
+    } catch (error) {
+      return await this.throwTransferRefusal(error, definition, signal);
+    }
   }); }
   async terminate(id: string, signal?: AbortSignal): Promise<void> { return this.enqueue(id, signal, async () => {
     await this.lifecycle.start();
