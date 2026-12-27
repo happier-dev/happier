@@ -64,7 +64,7 @@ import type { PluginUiHostApi, RenderSurface } from '@happier-dev/plugin-sdk/ui'
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { listDesignArtifacts, readListedDesignSystem } from '../designArtifactReads.js';
 import { duplicateDesignArtifact } from '../designArtifactWrites.js';
-import { listDesignProjects } from '../designProjects.js';
+import { designProjectLabel, listDesignProjects } from '../designProjects.js';
 import {
   DESIGN_STUDIO_IMPORT_PATH,
   designStudioSystemsPath,
@@ -72,6 +72,7 @@ import {
   designStudioWorkPath,
   openDesignStudio,
   readDesignSocialDraft,
+  readDesignStudioProject,
   type DesignStudioLaunch,
 } from '../designStudioRoutes.js';
 import { readWebsiteUrl } from '../systems/designSystemsModel.js';
@@ -777,10 +778,12 @@ function RedesignFlowSheet({
 export function DesignHomePage({
   hostApi,
   socialDraft,
+  project,
 }: Readonly<{
   hostApi: PluginUiHostApi;
   /** The post Social's Design visual opened Home from; every design opened from here carries it to the Studio. */
   socialDraft?: DesignStudioLaunch['socialDraft'];
+  project?: DesignStudioLaunch['project'];
 }>) {
   const serverId = useSurfaceContext().accountScope?.serverId;
   const works = useCatalog(hostApi, 'work');
@@ -906,6 +909,7 @@ export function DesignHomePage({
   const studioLaunch = (extra?: Partial<DesignStudioLaunch>): DesignStudioLaunch | undefined => {
     const base: DesignStudioLaunch = {
       ...(socialDraft ? { socialDraft } : {}),
+      ...(project ? { project } : {}),
       ...extra,
     };
     return Object.keys(base).length > 0 ? base : undefined;
@@ -1128,7 +1132,8 @@ export function DesignHomePage({
     <DesignCreateWorkSheet
       hostApi={hostApi}
       folder={openFolder === null ? undefined : tree.byId.get(openFolder)}
-      {...(socialDraft ? { initialPresetId: 'social-landscape-post' as const } : {})}
+      {...(socialDraft ? { initialPresetId: socialDraft.network === 'instagram'
+        ? 'social-instagram-portrait' as const : 'social-landscape-post' as const } : {})}
       onClose={() => setCreateWorkOpen(false)}
       onCreate={(options) => {
         setCreateWorkOpen(false);
@@ -1368,12 +1373,14 @@ export const renderSurface: RenderSurface = defineUiSurface(function DesignHomeS
   // Before anything below reads its words.
   setDesignTranslations(surface);
   const socialDraft = readDesignSocialDraft(launchInput);
+  const project = readDesignStudioProject(launchInput);
   // Designs and folders are saved on the Home, so a computer that is off is not why this page still loads or fails.
   return (
     <PluginUiSurfaceNoticeContext.Provider value={null}>
       <DesignHomePage
         hostApi={hostApi}
         {...(socialDraft ? { socialDraft } : {})}
+        {...(project ? { project: { ...project, name: designProjectLabel(project.name) } } : {})}
       />
     </PluginUiSurfaceNoticeContext.Provider>
   );

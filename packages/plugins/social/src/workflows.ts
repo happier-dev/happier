@@ -5,14 +5,14 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/conne
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolArray, defineProtocolNumber, defineProtocolObject, defineProtocolUnion, type ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
-import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js';
+import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_WEEKLY_LEARNING, socialActionId } from './actionIds.js';
 import type { PublishComposeInput } from './composePublication.js';
 import { closed, part, parts, readScheduledPostHistoryPage, recordedPosts, savedPost, scheduledPosts, scheduledProject, text, type SavedPostValue } from './postRecords.js';
 import { asObject, refusal } from './providers/contract.js';
 import { draftInput } from './postDraft.js';
 import { requireMediaDigest } from './media.js';
 import { assertScheduledProject } from './scheduled.js';
-import { previewPublication, readPostSiteVisits, type SiteVisits } from './posting.js';
+import { previewPublication, readMachinePostSiteVisits, type SiteVisits } from './posting.js';
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -51,7 +51,7 @@ function plugReply(accountInput: 'account' | 'contributedAccount') {
 
 const evergreenTitle = 'Review and republish an evergreen draft';
 const evergreenAction = { kind: 'action' as const, name: evergreenTitle, actionId: socialActionId(SOCIAL_ACTIONS.evergreen) };
-export const SOCIAL_WEEKLY_LEARNING = 'social-weekly-learning';
+export { SOCIAL_WEEKLY_LEARNING } from './actionIds.js';
 
 export const creatorWorkflows: Record<
     'social-timed-auto-plug' | 'social-evergreen' | typeof SOCIAL_WEEKLY_LEARNING,
@@ -220,8 +220,8 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
     signal: AbortSignal;
     readPage(cursor: string | undefined): Promise<LearningPage>;
     readMetrics(account: QualifiedConnectedAccountRef, postId: string): Promise<string[]>;
-    /** Site visits by saved post; absent where Analytics cannot be read. */
-    readSiteVisits?(rows: readonly SavedPostValue[]): Promise<ReadonlyMap<string, SiteVisits>>;
+    /** Site visits by saved post, including unavailable measurements. */
+    readSiteVisits(rows: readonly SavedPostValue[]): Promise<ReadonlyMap<string, SiteVisits>>;
 }>) {
     const { invokedAtMs, signal } = effects;
     const min = invokedAtMs - (request.lookbackDays ?? 21) * day;
@@ -256,12 +256,12 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
             (item) => effects.readMetrics(item.account, item.id),
             signal,
         );
-        const visits = await effects.readSiteVisits?.(selected);
+        const visits = await effects.readSiteVisits(selected);
         for (let index = 0; index < pagePosts.length; index += 1) {
             const post = pagePosts[index]!;
             const metrics = metricsByPost[index]!;
             if (metrics.length) observedMetrics++;
-            const site = post.visitRecordId === null ? undefined : visits?.get(post.visitRecordId);
+            const site = post.visitRecordId === null ? undefined : visits.get(post.visitRecordId);
             if (site?.status === 'available') measuredVisits++;
             const siteResult = site?.status === 'available'
                 ? ' · ' + [`${site.count} site clicks`, ...site.goals.map(goal => `${goal.event} ${goal.count}`),
@@ -275,8 +275,7 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
         markdown: ['# Weekly Social takeaways', '', '## Publications old enough for feedback', '',
             ...(entries.length ? entries : ['No eligible publications in this window.']), '', '## Takeaways', '',
             `Provider metrics were available for ${observedMetrics} of ${entries.length} eligible publications.`,
-            effects.readSiteVisits ? `Site visits were measured for ${measuredVisits} of ${eligibleVisitRecords} eligible publications.`
-                : 'Site visits are not part of reports written by your Home. Open a post to see them.'].join('\n'),
+            `Site visits were measured for ${measuredVisits} of ${eligibleVisitRecords} eligible publications.`].join('\n'),
         posts: entries.length,
     };
 }
@@ -288,7 +287,7 @@ export function readAccountLearning(request: ReturnType<typeof learningInput.par
     return readWeeklyLearningDocument(request, { invokedAtMs, signal,
         readPage: cursor => readScheduledPostHistoryPage(cursor, context),
         readMetrics: (account, postId) => feedbackMetrics(account, postId, context),
-        readSiteVisits: rows => { rows.forEach(row => selected?.(row)); return readPostSiteVisits(rows, context); },
+        readSiteVisits: rows => { rows.forEach(row => selected?.(row)); return readMachinePostSiteVisits(rows, context); },
     });
 }
 

@@ -203,30 +203,6 @@ export function validatedCalendarDayFilter(range: ScheduledCalendarRange) {
     return socialCalendarDayFilter(fromDay, throughDay, networks);
 }
 
-export async function readScheduledCalendar(range: ScheduledCalendarRange, context: PluginInvocationContext) {
-    const dayInRange = validatedCalendarDayFilter(range);
-    type HistoryPage = Extract<Awaited<ReturnType<typeof readScheduledPostHistoryPage>>, { rows: readonly unknown[] }>;
-    const rows: Array<HistoryPage['rows'][number]> = [];
-    let cursor: string | undefined;
-    do {
-        context.signal.throwIfAborted();
-        const cloud = cursor?.startsWith('cloud:') === true;
-        const page = await readScheduledPostHistoryPage(cursor, context);
-        if (isPluginActionApprovalRequestCreated(page)) return page;
-        let earlierPublication = false;
-        for (const row of page.rows) {
-            const publishedAt = recordedPublicationTime(row.value.outcome);
-            if (publishedAt === undefined) continue;
-            const publishedDay = socialCalendarDate(publishedAt, range.timeZone);
-            if (publishedDay < range.fromDay) earlierPublication = true;
-            if (dayInRange(publishedDay, row.value.account.service.localId)) rows.push(row);
-        }
-        // Home lists its rows by ID. Only the decrypted account history is in recency order.
-        cursor = !cloud && earlierPublication ? 'cloud:' : page.nextCursor ?? undefined;
-    } while (cursor);
-    return { rows, nextCursor: null };
-}
-
 export function historyError(error: unknown) {
     return { code: isPluginError(error) ? error.code : 'social_storage_unavailable' };
 }

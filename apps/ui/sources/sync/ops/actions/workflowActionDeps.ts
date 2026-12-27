@@ -4,6 +4,8 @@ import { Platform } from 'react-native';
 import { createUiSessionRead } from './sessionReadAction';
 import { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
+import type { AutomationCloudGrowthTarget } from '@happier-dev/protocol/automations/automationApiV3';
+import { seoSitesListRef } from '@happier-dev/seo-protocol/v1';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { projectWorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -425,6 +427,37 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             return await current(operation);
         }
     };
+    const withSiteAnalytics = async <T extends { cloudGrowth?: AutomationCloudGrowthTarget }>(
+        input: T, caller: WorkflowActionExecuteArgs['context'] | undefined, signal: AbortSignal | undefined,
+    ): Promise<T> => {
+        const target = input.cloudGrowth;
+        if (target?.jobKind !== 'workflow_template' || target.siteAnalytics !== undefined) return input;
+        const workflow = parseWorkflowDefinitionRefV1(target.workflow);
+        if (workflow?.kind !== 'plugin') return input;
+        const { SOCIAL_PLUGIN_ID, SOCIAL_WEEKLY_LEARNING, readSitePage } = await import('@happier-dev/plugins-social/ui');
+        if (workflow.contribution.pluginId !== SOCIAL_PLUGIN_ID || workflow.contribution.localId !== SOCIAL_WEEKLY_LEARNING) return input;
+        return withActionAccountRequestSignal(account, signal ?? caller?.signal, async signal => {
+            const siteAnalytics: NonNullable<Extract<AutomationCloudGrowthTarget, { jobKind: 'workflow_template' }>['siteAnalytics']> = [];
+            let cursor: string | undefined;
+            do {
+                const result = await current(() => executeDefaultActionInCapturedAccount(account, 'action.invoke', {
+                    action: seoSitesListRef,
+                    input: target.siteId !== null ? { siteId: target.siteId } : cursor ? { cursor } : {},
+                }, { ...caller, surface: caller?.surface ?? 'ui', signal }));
+                throwIfAborted(signal);
+                if (!result.ok) break;
+                const page = readSitePage(result.result);
+                for (const site of page.items) {
+                    if (!site.id || !site.environmentId || (target.siteId !== null && target.siteId !== site.id)
+                        || !areServerProfileIdentifiersEquivalent(account.serverId, site.serverId)) continue;
+                    siteAnalytics.push({ siteId: site.id, environmentId: site.environmentId,
+                        ...(site.conversionGoalEvent ? { goalEvent: site.conversionGoalEvent } : {}) });
+                }
+                cursor = target.siteId === null ? page.nextCursor : undefined;
+            } while (cursor);
+            return siteAnalytics.length ? { ...input, cloudGrowth: { ...target, siteAnalytics } } : input;
+        });
+    };
     // Trigger sets are Account-persisted Automations: the captured Home's HTTP
     // owner serves them with no Machine reachable (03 §3.1).
     const automations: WorkflowTriggerAutomationOperations = {
@@ -448,7 +481,10 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 throw error;
             }
         }),
-        create: (input, _beforeWrite, _signal, caller) => admitHostedComputerTerms(caller, () => createAutomationDefinition(account.credentials, input, account, { hostedWorkflowSite: true })),
+        create: async (input, _beforeWrite, signal, caller) => {
+            const captured = await withSiteAnalytics(input, caller, signal);
+            return admitHostedComputerTerms(caller, () => createAutomationDefinition(account.credentials, captured, account, { hostedWorkflowSite: true }));
+        },
         reconcile: async (automationId, input, previous, _beforeWrite, signal, caller) => {
             if (previous?.hostedDataViewArtifactId) {
                 await disarmHostedDataViewTriggers(previous, triggerId => !input.enabled
@@ -456,7 +492,8 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     || input.triggers.some(trigger => trigger.kind === 'existing' && trigger.triggerId === triggerId && trigger.enabled === false),
                 { accountLifetime: account.accountLifetime, signal: signal ?? account.invocationSignal });
             }
-            const detail = await admitHostedComputerTerms(caller, () => reconcileAutomationDefinition(account.credentials, automationId, input, account, { hostedWorkflowSite: true }));
+            const captured = await withSiteAnalytics(input, caller, signal);
+            const detail = await admitHostedComputerTerms(caller, () => reconcileAutomationDefinition(account.credentials, automationId, captured, account, { hostedWorkflowSite: true }));
             if (areServerAccountScopesEqual(account.accountLifetime.scope, getActiveServerAccountScope())) {
                 storage.getState().applyAutomationDefinitionDetail(detail, { replaceEqualRevision: true });
             }

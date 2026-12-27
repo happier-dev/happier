@@ -288,20 +288,35 @@ function attributedPost(row: SavedPostValue, before: number): AttributedPost | n
         ? { siteId: attributionSiteId, publicToken, publishedAt } : null;
 }
 
-/** Visits by link key for posts of one Site, from one Analytics read. */
-async function readSiteVisits(siteId: string, posts: readonly AttributedPost[], context: PluginInvocationContext) {
+type SiteVisitReader = Readonly<{
+    signal: AbortSignal;
+    invokedAtMs: number;
+    readSiteAnalytics(siteId: string, input: { since: number; until: number; postKeys: string[] }): Promise<unknown>;
+}>;
+
+function machineSiteVisitReader(context: PluginInvocationContext): SiteVisitReader {
     const { services, signal, invokedAtMs } = context;
-    const every = (visits: SiteVisits) => () => visits;
-    try {
+    return { signal, invokedAtMs, async readSiteAnalytics(siteId, { postKeys, ...window }) {
         const site = await readAuthorizedSite(siteId, context);
-        if (!site.environmentId) return every(unavailableVisits);
+        if (!site.environmentId) return null;
         const address = { serverId: site.serverId, environmentId: site.environmentId };
         const read = deploymentProductAnalyticsReader(services.actions, address, signal);
-        const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.result.safeParse(await read({
-            operation: 'referralChannels', input: { ...address,
-                since: Math.min(...posts.map(post => post.publishedAt)), until: invokedAtMs + 1,
-                attribution: { postKeys: posts.map(post => post.publicToken), goalEvents: site.conversionGoalEvent ? [site.conversionGoalEvent] : [] } },
-        }));
+        return read({ operation: 'referralChannels', input: { ...address, ...window,
+            attribution: { postKeys, goalEvents: site.conversionGoalEvent ? [site.conversionGoalEvent] : [] } } });
+    } };
+}
+
+/** Visits by link key for posts of one Site, from one Analytics read. */
+async function readSiteVisits(siteId: string, posts: readonly AttributedPost[], reader: SiteVisitReader) {
+    const { signal, invokedAtMs } = reader;
+    const every = (visits: SiteVisits) => () => visits;
+    try {
+        const result = await reader.readSiteAnalytics(siteId, {
+            since: Math.min(...posts.map(post => post.publishedAt)), until: invokedAtMs + 1,
+            postKeys: posts.map(post => post.publicToken),
+        });
+        if (result === null) return every(unavailableVisits);
+        const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.result.safeParse(result);
         if (!parsed.success) return every({ ...unavailableVisits, code: 'analytics_result_unavailable' });
         const attribution = parsed.data.attribution;
         if (!attribution?.observedEntries) return every(unavailableVisits);
@@ -329,7 +344,7 @@ async function siteVisits(
         const post = attributedPost(row, context.invokedAtMs);
         if (!post || !sameQualifiedConnectedAccountRef(account, row.account)
             || !recordedPosts(asObject(row.outcome)).some(({ id }) => id === postId)) return unavailableVisits;
-        return (await readSiteVisits(post.siteId, [post], context))(post.publicToken);
+        return (await readSiteVisits(post.siteId, [post], machineSiteVisitReader(context)))(post.publicToken);
     } catch (error) {
         context.signal.throwIfAborted();
         if (!isPluginError(error)) throw error;
@@ -338,8 +353,8 @@ async function siteVisits(
 }
 
 /** Site visits of several saved posts, with one Analytics read for each Site they link to. */
-export async function readPostSiteVisits(rows: readonly SavedPostValue[], context: PluginInvocationContext) {
-    const posts = rows.map(row => ({ id: row.id, post: attributedPost(row, context.invokedAtMs) }));
+export async function readPostSiteVisits(rows: readonly SavedPostValue[], reader: SiteVisitReader) {
+    const posts = rows.map(row => ({ id: row.id, post: attributedPost(row, reader.invokedAtMs) }));
     const bySite = new Map<string, NonNullable<(typeof posts)[number]['post']>[]>();
     for (const { post } of posts) {
         if (!post) continue;
@@ -348,9 +363,13 @@ export async function readPostSiteVisits(rows: readonly SavedPostValue[], contex
         else bySite.set(post.siteId, [post]);
     }
     const visits = new Map(await Promise.all([...bySite].map(async ([siteId, group]) =>
-        [siteId, await readSiteVisits(siteId, group, context)] as const)));
+        [siteId, await readSiteVisits(siteId, group, reader)] as const)));
     return new Map<string, SiteVisits>(posts.map(({ id, post }) =>
         [id, post ? visits.get(post.siteId)!(post.publicToken) : unavailableVisits]));
+}
+
+export function readMachinePostSiteVisits(rows: readonly SavedPostValue[], context: PluginInvocationContext) {
+    return readPostSiteVisits(rows, machineSiteVisitReader(context));
 }
 
 export async function publishedSiteVisits({ scheduledPostIds }: { scheduledPostIds: readonly string[] }, context: PluginInvocationContext) {
@@ -365,7 +384,7 @@ export async function publishedSiteVisits({ scheduledPostIds }: { scheduledPostI
             return [];
         }
     }))).flat();
-    const visits = await readPostSiteVisits(rows, context);
+    const visits = await readMachinePostSiteVisits(rows, context);
     return { items: scheduledPostIds.map(scheduledPostId => ({ scheduledPostId,
         siteVisits: visits.get(scheduledPostId) ?? failed.get(scheduledPostId) ?? unavailableVisits })) };
 }

@@ -39,6 +39,25 @@ const INITIAL_INBOX_STATE = {
 
 type ScheduledCopyReceipt = ReturnType<typeof scheduledCopyUpdateReceipt.parse>;
 
+async function readVisualProject(host: PluginUiHostApi, serverId: string, project: NonNullable<SocialComposerDraft['project']>) {
+  try {
+    const { items } = await host.executeAction('projects.list', {
+      serverId, machineId: project.machineId, includeUnlisted: true,
+    }, {});
+    const item = items.find(row => row.machineId === project.machineId && (
+      project.workspaceRefId ? row.workspaceAddress.workspaceId === project.workspaceRefId : row.rootPath === project.directory
+    ));
+    if (item) return {
+      projectKey: item.project.projectKey,
+      name: item.label ?? item.rootPath,
+      ...(item.sourceId ? { sourceId: item.sourceId } : {}),
+      checkout: { serverId, workspaceId: item.workspaceAddress.workspaceId, machineId: project.machineId, rootPath: item.rootPath },
+    };
+  } catch (error) {
+    if (!isPluginError(error)) throw error;
+  }
+}
+
 function ScheduledPostContext({ hostApi, row, reload, undo }: Readonly<{
   hostApi: PluginUiHostApi;
   row: HistoryRow;
@@ -490,9 +509,18 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         const result = await hostApi.executeAction(socialRef(SOCIAL_ACTIONS.mediaPreview), target, { signal });
         return result && typeof result === 'object' && 'uri' in result && typeof result.uri === 'string' ? result.uri : null;
       },
-      designVisual: (draft, draftId) => hostApi.openSurface(DESIGN_HOME_SURFACE, { socialDraft: {
-        ...(draft.text ? { text: draft.text } : {}), ...(draftId ? { draftId } : {}),
-      } }),
+      designVisual: async (draft, draftId) => {
+        const networks = new Set(draft.accounts.map(({ service }) => service.localId));
+        const network = networks.size === 1 ? networks.values().next().value : undefined;
+        const project = draft.project && projectServerId
+          ? await readVisualProject(hostApi, projectServerId, draft.project) : undefined;
+        await hostApi.openSurface(DESIGN_HOME_SURFACE, {
+          socialDraft: {
+            ...(draft.text ? { text: draft.text } : {}), ...(draftId ? { draftId } : {}), ...(network ? { network } : {}),
+          },
+          ...(project ? { project } : {}),
+        });
+      },
     }}
     campaignIntents={{
       draftForCampaign: campaign => openAgent(`Draft a social post for my review in campaign ${JSON.stringify(campaign.tag)}${campaign.keywordListIds.length ? `, using Keyword Lists ${JSON.stringify(campaign.keywordListIds)} from Happier SEO` : ''}.`, { campaign }),

@@ -266,6 +266,14 @@ describe('the Social calendar', () => {
     expect(range.days.every((day) => day.inPeriod)).toBe(true);
   });
 
+  it('shows a partly published post only once, at the time it went out', () => {
+    const post = { ...queue[0]!, scheduledAt: NOW };
+    const published = { ...PUBLISHED[0]!, recordId: post.id, account: post.account, publishedAt: NOW };
+    const range = socialCalendarRange('week', NOW, ZONE);
+    const days = projectSocialCalendar({ queue: [post], published: [published], range, networks: null, timeZone: ZONE });
+    expect([...days.values()].flat().map(({ postId, kind }) => [postId, kind])).toEqual([[post.id, 'published']]);
+  });
+
   it('steps a month or a week from the anchor and keeps today reachable', () => {
     expect(socialCalendarRange('month', shiftSocialCalendarAnchor('month', NOW, 1, ZONE), ZONE).days
       .find((day) => day.inPeriod)?.date).toBe('2027-01-01');

@@ -1,3 +1,5 @@
+export { SOCIAL_PLUGIN_ID, SOCIAL_WEEKLY_LEARNING } from '../actionIds.js';
+export { readSitePage } from '../siteSelection.js';
 export {
   countSocialNeedsYou,
   projectSocialColumnRows,

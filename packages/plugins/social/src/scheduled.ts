@@ -10,7 +10,7 @@ import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js
 import { draftInput } from './postDraft.js';
 import { hashContent } from './postHash.js';
 import {
-    campaignFields, cloudCredential, closed, collection, historyError, isReconciledFailure, isSocialQueuePost, jsonValue, parts, postRefs, publicationFields, readScheduledCalendar, readScheduledPostHistoryPage, recordedPosts, recordedPublicationTime,
+    campaignFields, cloudCredential, closed, collection, historyError, isReconciledFailure, isSocialQueuePost, jsonValue, parts, postRefs, publicationFields, readScheduledPostHistoryPage, recordedPosts, recordedPublicationTime,
     recordPublication, retainedScheduledPublication, savedPost, scheduledDraftContent, scheduledPosts, scheduledProject, scheduledPublicationClaim,
     selectedScheduledDraft, selectedScheduledOutcome, providerOperand, selection, sha256, text, timestamp, validatedCalendarDayFilter, withScheduledDraft, type ScheduledCalendarRange,
 } from './postRecords.js';
@@ -743,15 +743,12 @@ export async function listScheduled({ cursor, campaign, summary, calendar }: {
         return countScheduledAttention(campaign, context);
     }
     const { signal, services } = context;
-    const publicationRange = calendar?.includeScheduled ? undefined : calendar;
-    if (publicationRange && cursor !== undefined) throw refusal('invalid_input');
-
-    const scheduleRange = calendar?.includeScheduled ? scheduledCalendarFilter(calendar) : undefined;
-    const page = publicationRange ? await readScheduledCalendar(publicationRange, context) : await readScheduledPostHistoryPage(cursor, context);
+    const scheduleRange = calendar ? scheduledCalendarFilter(calendar) : undefined;
+    const page = await readScheduledPostHistoryPage(cursor, context);
     if (isPluginActionApprovalRequestCreated(page)) return page;
     const { rows: publications, nextCursor } = page;
     const rows = campaign === undefined ? publications : publications.filter(({ value }) => value.campaign === campaign);
-    const automationIds = publicationRange ? [] : [...new Set(rows.flatMap(({ value }) => value.automationId ?? []))];
+    const automationIds = [...new Set(rows.flatMap(({ value }) => value.automationId ?? []))];
     const projection = automationIds.length > 0
         ? await services.actions.execute('workflow.trigger.list', { scope: 'account_inline', automationIds }, { signal }) : { sets: [] };
     if (!('sets' in projection)) return projection;
@@ -760,12 +757,10 @@ export async function listScheduled({ cursor, campaign, summary, calendar }: {
         const automation = value.automationId === null ? undefined : automations.get(value.automationId);
         const row = value.approvedDrafts ? activeScheduledPost(value, oneShotSchedule(automation)?.revision) : value;
         if (scheduleRange) {
-            const network = row.account.service.localId;
-            const publishedAt = recordedPublicationTime(row.outcome);
-            const published = publishedAt !== undefined && scheduleRange(publishedAt, network);
-            const queued = isSocialQueuePost(row.outcome === null ? null : asObject(row.outcome), automation?.enabled ?? false) &&
-                scheduleRange(row.scheduledAt, network);
-            if (!published && !queued) return [];
+            const at = recordedPublicationTime(row.outcome) ??
+                (isSocialQueuePost(row.outcome === null ? null : asObject(row.outcome), automation?.enabled ?? false)
+                    ? row.scheduledAt : undefined);
+            if (at === undefined || !scheduleRange(at, row.account.service.localId)) return [];
         }
         return [{ ...row, revision, parts: draftInput(row.parts), automation: automation ?? null }];
     });

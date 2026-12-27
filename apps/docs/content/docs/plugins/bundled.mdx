@@ -233,6 +233,8 @@ To withdraw permission for daily Search Console sync or scheduled publishing, de
 
 Enable **Social weekly learning** to review previous posts from retained history. On an eligible Always-On Cloud plan, the Workflow can write its editable Artifact while your Machines are offline. When drafting for a campaign that uses weekly learning, the Social skill opens your latest editable takeaways. Scheduling and publishing a new draft follow the ordinary approval settings.
 
+Weekly takeaways include visits from posts’ tagged links when the Site has Analytics configured on that Home. When you save a Home target in the App, it captures the current Analytics environment and optional goal for the selected Site, or for all Sites on that Home. If you change a Site’s environment or goal, update the schedule’s Home target to capture the new settings. If you set the target through the CLI, supply `siteAnalytics` with a `siteId`, `environmentId`, and optional `goalEvent` for each Site you want to measure.
+
 To schedule this review on an Always-On Home through Actions, use `workflow.trigger.add` with the Social weekly template and the `workflow_template` Cloud target. Supply your Project’s Machine ID and directory, then review the request normally. This example schedules Monday at 09:00 UTC.
 
 ```bash
@@ -254,7 +256,7 @@ happier actions invoke workflow.trigger.add --input-json '{
 
 Open the run in Workflows when it finishes. Its result links to the editable Artifact. Pause the saved schedule in Automations to stop future reviews.
 
-To get next week's posts proposed, schedule **Propose next week's Social posts** with `workflow: plugin:happier.social/social-weekly-proposals` on one of your Machines. It reads how recent posts did, your last saved weekly takeaways with your edits (when one weekly learning schedule exists) and which drafts already wait, asks your default Agent for a few posts and leaves them under Drafts on the Social page, marked **Proposed**. You edit, schedule or delete them. The Workflow never schedules or publishes a post, and it stays off until you schedule it.
+To get next week's posts proposed, schedule **Propose next week's Social posts** with `workflow: plugin:happier.social/social-weekly-proposals` on one of your Machines. It reads recent post performance, drafts already waiting, and the latest saved takeaways from each weekly learning schedule with your edits. Your default Agent uses that context to write posts that appear under Drafts on the Social page, marked **Proposed**. You edit, schedule or delete them. The Workflow never schedules or publishes a post, and it stays off until you schedule it.
 
 | Plugin | Id | What it does |
 | --- | --- | --- |

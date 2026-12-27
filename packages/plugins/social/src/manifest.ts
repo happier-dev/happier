@@ -177,8 +177,8 @@ export const actions = {
         ...safe, readsAccountContent: true, hostAccess: [storage], title: { key: 'plugins.social.text.listScheduledSocialPosts', fallback: 'List scheduled social posts' },
         inputSchema: defineProtocolObject({ cursor: text.optional(), campaign: text.optional(), summary: defineProtocolLiteral(true).optional(),
             calendar: scheduledCalendarRange.optional() }, closed),
-        inputHints: { fields: [{ path: 'calendar', title: { key: 'plugins.social.text.publicationRange', fallback: 'Publication range' }, widget: 'json' as const,
-            description: { key: 'plugins.social.text.publicationsWhoseReceiptFallsInThisRange', fallback: 'Publications whose receipt falls in this range. Omit calendar to list queued posts.' } }] },
+        inputHints: { fields: [{ path: 'calendar', title: { key: 'plugins.social.text.calendarRange', fallback: 'Calendar range' }, widget: 'json' as const,
+            description: { key: 'plugins.social.text.calendarDateRangeDescription', fallback: 'Shows queued posts by scheduled date and published posts by publication date. Pass the next cursor with the same range.' } }] },
         run: listScheduled,
     },
     [ids.scheduledReconcile]: {

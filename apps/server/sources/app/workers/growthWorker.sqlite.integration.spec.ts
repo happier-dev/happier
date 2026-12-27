@@ -418,10 +418,13 @@ describe('Growth worker SQLite execution', () => {
     });
 
     it.each([
-        { pluginId: 'happier.social', localId: 'social-weekly-learning', needsSite: false },
-        { pluginId: 'happier.seo', localId: 'seo-deploy-impact-learning', needsSite: true },
-    ].flatMap(template => (['plain', 'e2ee'] as const).map(mode => ({ ...template, mode }))))(
-        'runs an opted-in $localId ($mode) offline, reopens editable output and reveals the admitted Site only on selected detail', async template => {
+        ...[
+            { pluginId: 'happier.social', localId: 'social-weekly-learning', needsSite: false },
+            { pluginId: 'happier.seo', localId: 'seo-deploy-impact-learning', needsSite: true },
+        ].flatMap(template => (['plain', 'e2ee'] as const).map(mode => ({ ...template, mode, hostedVisits: false }))),
+        { pluginId: 'happier.social', localId: 'social-weekly-learning', needsSite: false, mode: 'plain', hostedVisits: true },
+    ] as const)(
+        'runs an opted-in $localId ($mode, hosted visits: $hostedVisits) offline, reopens editable output and reveals the admitted Site only on selected detail', async template => {
         const owner = await account('pro');
         const rotated = template.mode === 'e2ee' ? await createRotatedE2eeAccount({ existingAccountId: owner.id }) : null;
         const ownerEncryption = rotated ? {
@@ -451,6 +454,9 @@ describe('Growth worker SQLite execution', () => {
         const deployedAt = now.getTime() + 60_000 - (hasSearchEvidence ? 9 : 21) * dayMs;
         const hasProviderEvidence = template.mode === 'plain' && !template.needsSite;
         const metricsReads: Array<{ post: string | null; authorization: string | null }> = [];
+        const siteAnalytics: Array<{ siteId: string; environmentId: string; goalEvent: string }> = [];
+        const attributionReads: string[] = [];
+        const postKey = 'post.weekly-learning';
         if (hasProviderEvidence) {
             await db.machine.create({ data: { id: randomUUID(), accountId: other.id, metadata: '{}' } });
             vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -464,6 +470,16 @@ describe('Growth worker SQLite execution', () => {
                     metricsReads.push({ post, authorization: new Headers(init?.headers).get('authorization') });
                     return Response.json({ posts: [{ uri: post, likeCount: 17, replyCount: 0 }] });
                 }
+                if (url.hostname === 'clickhouse.test') {
+                    const requested = url.searchParams.get('param_postKeys');
+                    if (requested === null) return new Response('');
+                    attributionReads.push(requested);
+                    return new Response([
+                        { kind: 'channel', channel: 'social', entries: 13, actors: 10 },
+                        { kind: 'post', postKey, event: '$pageview', entries: 7, actors: 5 },
+                        { kind: 'post', postKey, event: 'signup', entries: 2, actors: 2 },
+                    ].map(row => JSON.stringify(row)).join('\n'));
+                }
                 throw new Error('Unexpected provider request');
             });
             vi.useFakeTimers({ toFake: ['Date'] });
@@ -472,6 +488,8 @@ describe('Growth worker SQLite execution', () => {
                 for (const [publisher, did] of [[owner, 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa'],
                     [other, 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb']] as const) {
                     const { store, siteId } = await cloudSite(publisher.id);
+                    if (publisher === owner) siteAnalytics.push({ siteId, environmentId: await analyticsEnvironment(owner.id), goalEvent: 'signup' });
+                    const publicToken = publisher === owner ? postKey : 'post.other-account';
                     const postId = randomUUID();
                     const resourceId = randomUUID();
                     const storedContent = encodeSensitiveContentForAtRestStorage({
@@ -495,7 +513,8 @@ describe('Growth worker SQLite execution', () => {
                     } });
                     expect(await store.createScheduledSocialPost({ id: postId, siteId,
                         account: { service: { pluginId: 'happier.social', localId: 'bluesky' }, accountId: did },
-                        parts: [{ text: 'Publication for the feedback window' }], scheduledAt: due.getTime(),
+                        attributionSiteId: siteId, publicToken,
+                        parts: [{ text: `Publication https://synthetic.example/?happier_post=${publicToken}` }], scheduledAt: due.getTime(),
                         automationId: automation.id, outcome: null, cloudCredential: { resourceId, revision: 1 },
                     })).toMatchObject({ ok: true });
                     expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({
@@ -546,7 +565,7 @@ describe('Growth worker SQLite execution', () => {
         }
         const conversionGoal = site && template.mode === 'plain'
             ? { environmentId: await analyticsEnvironment(owner.id), event: 'signup' } : undefined;
-        const reportEnv = conversionGoal
+        const reportEnv = conversionGoal || template.hostedVisits
             ? { ...env, HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: 'http://clickhouse.test:8123' } : env;
         const trendReads: number[] = [];
         const gscProperty = hasSearchEvidence ? 'sc-domain:synthetic.example' : undefined;
@@ -647,7 +666,8 @@ describe('Growth worker SQLite execution', () => {
                     method: 'POST', url: '/v3/automations', headers: ownerHeaders,
                     payload: {
                         automationId, name: template.localId, enabled, assignments: [], workflowDefinitionId: workflow,
-                        cloudGrowth: { jobKind: 'workflow_template', siteId: site?.siteId ?? null, workflow, conversionGoal, gscProperty },
+                        cloudGrowth: { jobKind: 'workflow_template', siteId: site?.siteId ?? null, workflow, conversionGoal, gscProperty,
+                            ...(siteAnalytics.length ? { siteAnalytics } : {}) },
                         triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
                             schedule: { kind: 'once', scheduledAt: scheduledFor } } }],
                         executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: workflowContent },
@@ -823,6 +843,16 @@ describe('Growth worker SQLite execution', () => {
                     post: 'at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3laaaaaaaaaaa', authorization: null,
                 }]);
                 expect(result).toMatchObject({ posts: 1 });
+                const report = await openBody(body);
+                expect(report).toMatchObject({ body: expect.stringContaining(
+                    `Site visits were measured for ${template.hostedVisits ? 1 : 0} of 1 eligible publications.`) });
+                if (template.hostedVisits) {
+                    expect(report).toMatchObject({ body: expect.stringContaining('7 site clicks, signup 2') });
+                    expect(attributionReads).toEqual([expect.stringContaining(postKey)]);
+                } else {
+                    expect(report).not.toMatchObject({ body: expect.stringContaining('site clicks') });
+                    expect(attributionReads).toEqual([]);
+                }
             }
             if (site) {
                 const saved = await openBody(body);

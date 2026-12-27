@@ -790,6 +790,107 @@ describe('UI Workflow Action front door', () => {
         }
     });
 
+    it('captures configured Site Analytics when the App saves a weekly Social schedule for the Home', async () => {
+        const previousState = storage.getState();
+        const previousApplied = getAppliedActiveServerSnapshot();
+        const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+        const h = await createHarness('plain', { identity: true });
+        try {
+            const { creatorWorkflows, SOCIAL_PLUGIN_ID, SOCIAL_WEEKLY_LEARNING } = await import('@happier-dev/plugins-social/scheduled-posts');
+            const { PLUGIN_MANIFEST } = await import('@happier-dev/plugins-seo/manifest');
+            const { activateAccount } = await import('@happier-dev/plugins-seo/happier-plugin-ui/account-runtime');
+            const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+            const contribution = PLUGIN_MANIFEST.contributes?.accountCollections?.find(entry => entry.id === 'sites');
+            if (!contribution) throw new Error('Missing Sites collection');
+            const contract = normalizePluginAccountCollectionContractV1({ pluginId: PLUGIN_MANIFEST.id,
+                contribution: PluginAccountCollectionContributionV1Schema.parse(contribution) });
+            const validate = compilePluginJsonSchema(contract.schema);
+            const machineId = 'machine-a';
+            const workflow = `plugin:${SOCIAL_PLUGIN_ID}/${SOCIAL_WEEKLY_LEARNING}`;
+            const site = (id: string, environmentId: string | null, serverId = h.account.serverId) => ({
+                id, displayName: id, baseUrl: `https://${id}.example.test`, homeMachineId: machineId, serverId, environmentId,
+                gscProperty: null, gscConnectedAccountId: null, noSitemapPageLimit: 100, createdAt: 1, updatedAt: 1,
+            });
+            const sites = [
+                { ...site('first', 'analytics-first'), conversionGoalEvent: 'signup' },
+                site('unconfigured', null), site('second', 'analytics-second'), site('other-home', 'analytics-other', 'other-home'),
+            ];
+            const row = (value: typeof sites[number]) => {
+                const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: null, contract,
+                    isValidLogicalValue: value => isValidPluginJsonSchemaValue(validate, value),
+                    value, encryptionMode: 'plain', material: null,
+                    randomBytes: length => new Uint8Array(length).fill(9) });
+                if (encoded.status !== 'encoded') throw new Error(`Invalid Site fixture: ${encoded.reason}`);
+                return { rowId: encoded.rowId, revision: 1, projection: encoded.projection, content: encoded.content };
+            };
+            await upsertAndActivateServer({ serverUrl: h.home.serverUrl, scope: 'device' });
+            publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+            await publishMachineInventoryForTest(h.account, [createAnsweredMachineFixture({ id: machineId, activeAt: Date.now(),
+                daemonState: { status: 'running', pid: 17, contributionRegistryProjectionRevision: 0 },
+                access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+            })]);
+            machineRpc.mockResolvedValue({ protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+                familiesById: { workflows: { family: 'workflows', entriesById: {
+                    [`${SOCIAL_PLUGIN_ID}/${SOCIAL_WEEKLY_LEARNING}`]: {
+                        id: `${SOCIAL_PLUGIN_ID}/${SOCIAL_WEEKLY_LEARNING}`, pluginId: SOCIAL_PLUGIN_ID, pluginVersion: '1.0.0',
+                        definition: { id: SOCIAL_WEEKLY_LEARNING, ...creatorWorkflows[SOCIAL_WEEKLY_LEARNING] },
+                    },
+                } } },
+            }) });
+            const request = runtimeFetch.getMockImplementation()!;
+            const savedTargets: unknown[] = [];
+            let selectedSite = sites[0]!;
+            runtimeFetch.mockImplementation(async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/plugins/data/contract') return json({ access: 'readOnly', contract });
+                if (path === '/v1/plugins/data/query') {
+                    const { cursor } = JSON.parse(String(init?.body));
+                    return json(cursor ? { rows: sites.slice(2).map(row), changeCursor: 1 }
+                        : { rows: sites.slice(0, 2).map(row), nextCursor: 'second-page', changeCursor: 1 });
+                }
+                if (path === '/v1/plugins/data/get') {
+                    const { rowId } = JSON.parse(String(init?.body));
+                    const selected = row(selectedSite);
+                    return json({ row: selected.rowId === rowId ? selected : null, absenceEpoch: 0 });
+                }
+                if (path === '/v1/account/plugin-settings/happier.seo') return json({ status: 'absent' });
+                if ((path === '/v3/automations' && init?.method === 'POST')
+                    || (path.startsWith('/v3/automations/') && init?.method === 'PUT')) {
+                    savedTargets.push(JSON.parse(String(init.body)).cloudGrowth);
+                }
+                return request(url, init);
+            });
+            const installed = await installPortableAccountPluginReleaseForTest({ manifest: PLUGIN_MANIFEST,
+                activate: activateAccount, accountLifetime: h.account.accountLifetime });
+            onTestFinished(() => installed.dispose());
+            const target = { jobKind: 'workflow_template' as const, siteId: null, workflow };
+            const saved = await h.execute('workflow.trigger.add', {
+                workflow, project: { machineId, directory: '/repo' }, cloudGrowth: target, trigger: scheduleTrigger,
+            }, h.context);
+            expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true });
+            if (!saved.ok) throw new Error(saved.errorCode);
+            const original = WorkflowTriggerWriteResultV1Schema.parse(saved.result);
+            selectedSite = site('first', 'analytics-replacement');
+            const selectedTarget = { ...target, siteId: 'first' };
+            const updated = await h.execute('workflow.trigger.update', {
+                automationId: original.set.automationId, triggerId: original.triggerId, expectedRevision: original.set.revision,
+                patch: { inputs: { siteId: 'first' }, cloudGrowth: selectedTarget },
+            }, h.context);
+            expect(updated, JSON.stringify(updated)).toMatchObject({ ok: true });
+            expect(savedTargets).toEqual([
+                { ...target, siteAnalytics: [
+                    { siteId: 'first', environmentId: 'analytics-first', goalEvent: 'signup' },
+                    { siteId: 'second', environmentId: 'analytics-second' },
+                ] },
+                { ...selectedTarget, siteAnalytics: [{ siteId: 'first', environmentId: 'analytics-replacement' }] },
+            ]);
+        } finally {
+            h.account.dispose();
+            storage.setState(previousState);
+            publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
+        }
+    });
+
     it('links a current contributed Action when an unrelated Action body cannot be read', async () => {
         const h = await createHarness('plain', { identity: true });
         try {

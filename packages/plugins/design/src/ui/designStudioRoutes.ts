@@ -141,8 +141,12 @@ export const DesignStudioProjectSchema = z.object({
 });
 export type DesignStudioProject = z.infer<typeof DesignStudioProjectSchema>;
 
-/** The post Social's Design visual came from: its text and its saved draft, neither for a post not begun yet. Send to Social hands both back with the images. */
-const DesignSocialDraftSchema = z.object({ text: z.string().min(1).optional(), draftId: z.string().min(1).optional() });
+/** The draft and destination from Social’s Design visual. The destination suggests the first frame size. */
+const DesignSocialDraftSchema = z.object({
+  text: z.string().min(1).optional(),
+  draftId: z.string().min(1).optional(),
+  network: z.string().min(1).optional(),
+});
 export type DesignSocialDraft = z.infer<typeof DesignSocialDraftSchema>;
 
 /** The saved proposal a chat row opens for review. */

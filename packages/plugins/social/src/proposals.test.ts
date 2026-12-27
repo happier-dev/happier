@@ -17,30 +17,33 @@ const now = Date.now();
 const alice = { service: { pluginId: social.manifest.id, localId: 'bluesky' }, accountId: 'alice' };
 const bob = { service: { pluginId: social.manifest.id, localId: 'x' }, accountId: 'bob' };
 
-async function fixture(seoInstalled = true, learning?: { placement: 'machine' | 'cloud'; body?: string }) {
+async function fixture(seoInstalled = true, learning?: { placement: 'machine' | 'cloud'; body?: string; otherBody?: string }) {
     const posts = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id }).collection;
     const drafts = createInMemoryAccountCollection({ definition: socialDrafts, pluginId: social.manifest.id }).collection;
     const effects: unknown[] = [];
     const execute = vi.fn(async (action: string | { pluginId: string; localId: string }, input: unknown, options?: ActionExecutionOptions) => {
         if (action === 'workflow.trigger.list') {
             expect(input).toEqual({ workflow: 'plugin:happier.social/social-weekly-learning' });
-            return { sets: learning ? [{ automationId: 'learning-schedule' }] : [] };
+            return { sets: learning ? [{ automationId: 'learning-schedule' },
+                ...(learning.otherBody ? [{ automationId: 'other-schedule' }, { automationId: 'no-runs' }] : [])] : [] };
         }
         if (action === 'workflow.run.list') {
-            expect(input).toMatchObject({ automationId: 'learning-schedule', origin: 'automation', states: ['succeeded'], limit: 1 });
-            return { runs: [{ id: 'learning-run', machineId: learning?.placement === 'cloud' ? null : 'learning-machine' }] };
+            expect(input).toMatchObject({ origin: 'automation', states: ['succeeded'], limit: 1 });
+            const { automationId } = input as { automationId: string };
+            if (automationId === 'no-runs') return { runs: [] };
+            return { runs: [{ id: automationId, machineId: (learning?.placement === 'cloud') === (automationId === 'learning-schedule') ? null : 'learning-machine' }] };
         }
         if (action === 'workflow.run.get') {
-            expect(input).toMatchObject({ runId: 'learning-run' });
-            return { result: { artifactId: 'learning-artifact', posts: 1 } };
+            const { runId } = input as { runId: string };
+            return { result: { artifactId: runId === 'other-schedule' ? 'other-artifact' : 'learning-artifact', posts: 1 } };
         }
         if (action === 'artifact.create' && learning) {
             learning.body = (input as { body: string }).body;
             return { artifactId: 'learning-artifact' };
         }
         if (action === 'artifact.get') {
-            expect(input).toEqual({ artifactId: 'learning-artifact' });
-            return { artifact: { body: learning?.body } };
+            const { artifactId } = input as { artifactId: string };
+            return { artifact: { body: artifactId === 'other-artifact' ? learning?.otherBody : learning?.body } };
         }
         if (action === SOCIAL_SCHEDULED_POST_ACTION_V1.list) { options?.cloudSocialPost?.openedPage?.({ rows: [] }); return { count: 0 }; }
         if (typeof action !== 'string' && action.localId === SOCIAL_ACTIONS.metrics) return { status: 'available', counts: { likes: 7 } };
@@ -99,8 +102,9 @@ it('stores next week’s proposals as drafts marked Proposed, and schedules, pub
     expect(account.effects).toEqual([]);
 });
 
-it.each(['machine', 'cloud'] as const)('uses the current revision of the Artifact from a %s learning run in the next proposal input', async placement => {
-    const learning: { placement: 'machine' | 'cloud'; body?: string } = { placement };
+it.each(['machine', 'cloud'] as const)('uses the current revision of the Artifacts from multiple learning schedules, starting with a %s run', async placement => {
+    const learning: { placement: 'machine' | 'cloud'; body?: string; otherBody: string } = { placement,
+        otherBody: 'An editor added: show a concrete example.' };
     const account = await fixture(true, learning);
     await account.publish('launch', 2.5, 'Lumen 1.43 is out.', alice, 'lumen');
     if (placement === 'machine') {
@@ -130,6 +134,7 @@ it.each(['machine', 'cloud'] as const)('uses the current revision of the Artifac
     const prompt = await materializeWorkflowStepInput({ document: write.document, references: write.input, runtime });
     const { takeaways } = input as { takeaways: string };
     expect(takeaways).toContain(learning.body);
+    expect(takeaways).toContain(learning.otherBody);
     expect(prompt.values).toContain(takeaways);
     // Today's numbers stay beside the saved text.
     expect(takeaways.split('# Weekly Social takeaways')).toHaveLength(3);

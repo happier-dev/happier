@@ -686,9 +686,12 @@ describe('Social scheduled publication', () => {
         }
     });
 
-    it('pages decrypted Calendar publications and leaves scheduled cards to Queue', async () => {
+    it('lists Machine and Home schedules even after older publication receipts', async () => {
         const fixture = harness();
         const calendar = { fromDay: '2026-12-21', throughDay: '2026-12-27', timeZone: 'America/New_York' };
+        const host = await fixture.actionHost();
+        const now = Date.parse('2026-12-19T12:00:00Z');
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
         const publication = (id: string, scheduled: string, published?: string) => scheduledPosts.schema.parse({
             id, account, scheduledAt: Date.parse(scheduled), parts: [{ text: id }],
             automationId: published === undefined ? null : `automation-${id}`,
@@ -696,21 +699,25 @@ describe('Social scheduled publication', () => {
                 status: 'published', publishedAt: Date.parse(published), posts: [{ id, url: 'https://social.example/1' }],
             },
         });
-        for (const row of [
-            publication('visible-queue', '2026-12-27T18:00:00Z'),
-            publication('unread-old-page', '2026-12-19T13:00:00Z', '2026-12-19T13:00:00Z'),
-            publication('cutoff', '2026-12-20T13:00:00Z', '2026-12-21T02:00:00Z'),
-            publication('visible-publication', '2026-12-20T13:00:00Z', '2026-12-21T06:00:00Z'),
-            publication('within-scanned-queue', '2026-12-26T18:00:00Z'),
-            publication('after-range', '2026-12-28T16:00:00Z', '2026-12-28T17:00:00Z'),
-        ]) await fixture.store.put(row, { expectedRevision: 'absent' });
-        for (const row of [
-            publication('cloud-outside', '2026-12-19T13:00:00Z', '2026-12-19T13:00:00Z'),
-            publication('cloud-visible', '2026-12-22T13:00:00Z', '2026-12-22T13:00:00Z'),
-        ]) fixture.cloudPosts.set(row.id, { value: row, revision: 1 });
-        const query = vi.spyOn(fixture.collection, 'query').mockImplementation(request => fixture.store.query({ ...request, limit: 2 }));
-        const host = await fixture.actionHost();
         try {
+            const schedule = (cloud: boolean) => host.invokeAction(SOCIAL_ACTIONS.schedule, {
+                account, project, scheduledAt: Date.parse('2026-12-27T18:00:00Z'), parts: [{ text: cloud ? 'Home' : 'Machine' }],
+                ...(cloud ? { siteId: 'site-1', cloudCredential } : {}),
+            }, fixture.context(now)) as Promise<{ scheduledPostId: string }>;
+            const machine = await schedule(false);
+            const home = await schedule(true);
+            for (const row of [
+                publication('old-page', '2026-12-19T13:00:00Z', '2026-12-19T13:00:00Z'),
+                publication('cutoff', '2026-12-20T13:00:00Z', '2026-12-21T02:00:00Z'),
+                publication('visible-publication', '2026-12-20T13:00:00Z', '2026-12-21T06:00:00Z'),
+                publication('within-scanned-queue', '2026-12-26T18:00:00Z'),
+                publication('after-range', '2026-12-28T16:00:00Z', '2026-12-28T17:00:00Z'),
+            ]) await fixture.store.put(row, { expectedRevision: 'absent' });
+            for (const row of [
+                publication('cloud-outside', '2026-12-19T13:00:00Z', '2026-12-19T13:00:00Z'),
+                publication('cloud-visible', '2026-12-22T13:00:00Z', '2026-12-22T13:00:00Z'),
+            ]) fixture.cloudPosts.set(row.id, { value: row, revision: 1 });
+            vi.spyOn(fixture.collection, 'query').mockImplementation(request => fixture.store.query({ ...request, limit: 2 }));
             const ids: string[] = [];
             let cursor: string | null = null;
             do {
@@ -719,11 +726,8 @@ describe('Social scheduled publication', () => {
                 ids.push(...page.items.map(row => row.id));
                 cursor = page.nextCursor;
             } while (cursor);
-            expect(query.mock.calls.map(([request]) => request.cursor)).toEqual([undefined, '2']);
-            expect(fixture.trigger.mock.calls.filter(([id]) => id === 'growth.social.post.list')).toHaveLength(1);
-            expect(ids).toEqual(['visible-publication', 'cloud-visible']);
-            expect(fixture.trigger.mock.calls.filter(([id]) => id === 'workflow.trigger.list')).toHaveLength(0);
-        } finally { await host.dispose(); }
+            expect(ids.sort()).toEqual(['visible-publication', 'cloud-visible', machine.scheduledPostId, home.scheduledPostId].sort());
+        } finally { clock.mockRestore(); await host.dispose(); }
     });
     it('lists Calendar cards in the same network and local day as the requested schedule', async () => {
         const fixture = harness();

@@ -35,10 +35,10 @@ Cut stock greetings and promotional filler such as “excited to announce,” �
 To see the same date and network selection as the Posts Calendar, call `happier.social/actions/scheduled-list` with `calendar`. Use inclusive local dates, the calendar's IANA time zone, and network IDs from `providers-list`. For example:
 
 ```json
-{"calendar":{"fromDay":"2026-12-21","throughDay":"2026-12-27","timeZone":"America/New_York","includeScheduled":true,"networks":["x","mastodon"]}}
+{"calendar":{"fromDay":"2026-12-21","throughDay":"2026-12-27","timeZone":"America/New_York","networks":["x","mastodon"]}}
 ```
 
-Pass any `nextCursor` back with the same filter, even if a page contains no matches. Omit `networks` to include every network. A `calendar` argument without `includeScheduled` returns only dated publication receipts.
+Pass any `nextCursor` back with the same filter, even if a page contains no matches. Omit `networks` to include every network. Queued posts use their scheduled date. Posts with a dated publication receipt use their publication date.
 
 ## Drafts
 

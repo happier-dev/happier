@@ -966,13 +966,26 @@ describe('Design Home (native)', () => {
   });
 
   it('carries the post text from Social’s Design visual into the Studio, whichever design it opens', async () => {
-    const draft = { socialDraft: { text: 'Lumen 1.43 ships today.', draftId: 'draft-1' } };
+    const draft = { socialDraft: { text: 'Lumen 1.43 ships today.', draftId: 'draft-1', network: 'instagram' },
+      project: { projectKey: 'launch', name: 'Launch project', sourceId: 'launch-source',
+        checkout: { serverId: 'home', workspaceId: 'launch-checkout', machineId: 'machine', rootPath: '/work/launch' } } };
     const view = await mount(renderHome, catalog, {}, draft);
     await view.pressStarting('Pricing');
     await view.press('New design');
     await view.pressStarting('Blank', 'menuitem');
     await view.press('Create design');
+    expect(view.calls.filter(call => call.id === DESIGN_ACTION_IDS.create)).toMatchObject([{
+      input: { work: { viewports: [{ id: 'social-instagram-portrait', width: 1080, height: 1350 }] } },
+    }]);
     expect(view.opened).toEqual([studio('work/pricing', draft), studio('work/untitled', draft)]);
+
+    await view.press('New design');
+    await view.pressStarting('Blank', 'menuitem');
+    await view.pressStarting('Square carousel', 'radio');
+    await view.press('Create design');
+    expect(view.calls.filter(call => call.id === DESIGN_ACTION_IDS.create).at(-1)).toMatchObject({
+      input: { work: { viewports: [{ id: 'social-carousel-square', width: 1080, height: 1080 }] } },
+    });
   });
 
   it.each([{ text: 'Lumen 1.43 ships today.' }, {}])('starts a visual for a post in a post’s size, not as a screen (%j)', async socialDraft => {

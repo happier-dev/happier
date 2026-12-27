@@ -3467,15 +3467,14 @@ describe('Social surface: Send to Social', () => {
     await enterText('Post text', 'Lumen 1.43 ships today.');
     await first.press(await first.getByRole('button', { name: 'Design visual' }));
     expect(opened).toEqual([[{ pluginId: 'happier.design', localId: 'design-home' }, { socialDraft: {
-      text: 'Lumen 1.43 ships today.', draftId: expect.any(String) } }]]);
+      text: 'Lumen 1.43 ships today.', draftId: expect.any(String), network: 'x' } }]]);
     await first.dispose();
     mounted.splice(mounted.indexOf(first), 1);
 
     const empty = await mountNative(surface, handlers);
     await empty.press(await empty.findByRole('button', { name: 'New post' }));
     await empty.press(await empty.getByRole('button', { name: 'Design visual' }));
-    // Design still learns that a post asked for the picture.
-    expect(opened.at(-1)).toEqual([{ pluginId: 'happier.design', localId: 'design-home' }, { socialDraft: {} }]);
+    expect(opened.at(-1)).toEqual([{ pluginId: 'happier.design', localId: 'design-home' }, { socialDraft: { network: 'x' } }]);
     await empty.dispose();
     mounted.splice(mounted.indexOf(empty), 1);
 
@@ -3510,7 +3509,10 @@ describe('Social surface: drafts', () => {
   const [alice, bob] = [accountOf('alice', 'x'), accountOf('bob', 'linkedin')];
 
   /** One Account's saved drafts, opened by any number of pages through the plugin's own Actions. */
-  async function draftAccount(actions: Readonly<Record<string, (input: unknown) => unknown>> = {}) {
+  async function draftAccount(
+    actions: Readonly<Record<string, (input: unknown) => unknown>> = {},
+    surfaceContext?: Parameters<typeof mountNative>[4],
+  ) {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const { collection } = createInMemoryAccountCollection({ definition: socialDrafts, pluginId: social.manifest.id });
     const put = vi.fn(collection.put);
@@ -3541,7 +3543,7 @@ describe('Social surface: drafts', () => {
       },
       openSurface: ({ view, input }) => { expect(guard.unsaved).toBe(false); opened.push([view, input]); },
       setUnsavedChanges: ({ isDirty }) => { guard.unsaved = isDirty; },
-    }, launchInput);
+    }, launchInput, undefined, surfaceContext);
     const leave = async (page: PluginUiTestkit) => {
       await page.dispose();
       mounted.splice(mounted.indexOf(page), 1);
@@ -3761,8 +3763,23 @@ describe('Social surface: drafts', () => {
   });
 
   it('brings a picture from Design back to the same draft, beside its accounts, campaign and first picture', async () => {
-    const account = await draftAccount();
-    const before = { id: 'd1', text: 'Lumen ships today.', accounts: [bob], campaign: 'lumen', media: [{ path: 'first.png', ...capture }] };
+    const checkout = { serverId: 'home', workspaceId: 'checkout', machineId: 'laptop', rootPath: '/work/lumen' };
+    const instagram = accountOf('studio', 'instagram');
+    const account = await draftAccount({
+      'connectedServices.accounts.list': () => ({ accounts: [alice, instagram].map(ref => ({
+        account: { ref, displayName: ref.accountId, status: 'connected' },
+      })) }),
+      [SOCIAL_ACTIONS.scheduledList]: () => ({ nextCursor: null, items: [{
+        id: 'scheduled', account: alice, scheduledAt: NOW, parts: [{ text: 'Next week' }], outcome: null,
+        automation: { enabled: true, project: { machineId: 'laptop', directory: '/work/lumen', workspaceRefId: 'checkout' } },
+      }] }),
+      'projects.list': () => ({ coverage: 'complete', truncated: false, items: [{
+        serverId: 'home', rootPath: checkout.rootPath, machineId: checkout.machineId, workspaceAddress: checkout, label: 'Lumen',
+        projectKey: { serverId: 'home', id: 'lumen-project' }, project: { serverId: 'home', projectKey: 'lumen-project' },
+        hidden: false, pinned: false, listed: true, reachable: true, worktrees: [],
+      }] }),
+    }, createSurfaceContextFixture({ locale: 'en-US', platform: 'web', accountScope: { serverId: 'home', accountId: 'author' } }));
+    const before = { id: 'd1', text: 'Lumen ships today.', accounts: [instagram], campaign: 'lumen', media: [{ path: 'first.png', ...capture }] };
     await account.put(before, { expectedRevision: 'absent' });
     const composing = await account.open();
     await composing.press(await buttonNamed(composing, 'Lumen ships today.'));
@@ -3771,6 +3788,10 @@ describe('Social surface: drafts', () => {
     await vi.waitFor(() => expect(account.opened).toHaveLength(1));
     const [view, launch] = account.opened[0]!;
     expect(view).toEqual({ pluginId: 'happier.design', localId: 'design-home' });
+    expect(launch).toEqual({
+      socialDraft: { draftId: 'd1', text: 'Lumen 1.43 ships today.', network: 'instagram' },
+      project: { projectKey: 'lumen-project', name: 'Lumen', checkout },
+    });
     expect(await account.saved()).toEqual([{ ...before, text: 'Lumen 1.43 ships today.' }]);
     await account.leave(composing);
 

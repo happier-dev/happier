@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { WorkflowAcceptedCloudSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { CloudWorkflowTemplateOutput } from '@/app/workflows/settleCloudWorkflowTemplateOutput';
 import { AutomationCloudGrowthLearningTargetSchema, AutomationCloudGscCredentialSchema, AutomationCloudSeoCrawlTargetSchema } from '@happier-dev/protocol/automations/automationApiV3';
@@ -41,7 +41,7 @@ export async function readCloudGrowthLearningTemplate(input: unknown, workflow: 
         return localId === SOCIAL_WEEKLY_LEARNING
             ? { kind: 'social' as const, target: target.data, workflow: creatorWorkflows[SOCIAL_WEEKLY_LEARNING] } : null;
     }
-    if (pluginId === SEO_PLUGIN_ID && target.data.siteId !== null && target.data.campaign === undefined) {
+    if (pluginId === SEO_PLUGIN_ID && target.data.siteId !== null && target.data.campaign === undefined && target.data.siteAnalytics === undefined) {
         const { deployImpactLearning, SEO_DEPLOY_IMPACT_LEARNING } = await import('@happier-dev/plugins-seo/hosted');
         return localId === SEO_DEPLOY_IMPACT_LEARNING
             ? { kind: 'seo' as const, target: { ...target.data, siteId: target.data.siteId }, workflow: deployImpactLearning } : null;
@@ -68,20 +68,26 @@ export const CloudGrowthLearningOccurrenceSchema = z.strictObject({
     accepted: WorkflowAcceptedCloudSnapshotV1Schema, blockId: z.string().min(1),
 });
 
-/** Reads the goal's counts from the Home's own Analytics, as the Account that set the schedule. */
-async function conversionTrend(goal: { environmentId: string; event: string }, accountId: string,
-    env: NodeJS.ProcessEnv, signal: AbortSignal) {
+/** Reads this Home's Analytics as the Account that set the schedule. */
+async function createGrowthAnalyticsReader(accountId: string, env: NodeJS.ProcessEnv, signal: AbortSignal) {
     const [{ createHostedAnalyticsService }, { getOrCreateServerIdentityId }] = await Promise.all([
         import('@/app/deployments/hostedAnalyticsService'), import('@/app/serverIdentity/serverIdentity'),
     ]);
     const analytics = createHostedAnalyticsService(env);
     const serverId = await getOrCreateServerIdentityId(env);
-    return { event: goal.event, async readTrend(window: { since: number; until: number; bucketMs: number; event: string }) {
+    return async (operation: 'trend' | 'referralChannels', query: { environmentId: string } & Record<string, unknown>) => {
         const { body } = await analytics.queryHostedAnalytics(accountId, { authenticationAuthority: 'account_automation' },
-            'trend', { serverId, environmentId: goal.environmentId, ...window }, signal);
+            operation, { ...query, serverId }, signal);
         if ('code' in body) throw new PluginError({ code: body.code });
         return body.result;
-    } };
+    };
+}
+
+async function conversionTrend(goal: { environmentId: string; event: string }, accountId: string,
+    env: NodeJS.ProcessEnv, signal: AbortSignal) {
+    const read = await createGrowthAnalyticsReader(accountId, env, signal);
+    return { event: goal.event, readTrend: (window: { since: number; until: number; bucketMs: number; event: string }) =>
+        read('trend', { environmentId: goal.environmentId, ...window }) };
 }
 
 export async function executeCloudGrowthLearning(input: Readonly<{
@@ -93,10 +99,12 @@ export async function executeCloudGrowthLearning(input: Readonly<{
     const store = createHostedGrowthStore(requesterAccountId);
     signal.throwIfAborted();
     if (kind === 'social') {
-        const { readAdmittedPublicPostMetrics, readProviderFeedback, readWeeklyLearningDocument } =
+        const { readAdmittedPublicPostMetrics, readPostSiteVisits, readProviderFeedback, readWeeklyLearningDocument } =
             await import('@happier-dev/plugins-social/scheduled-posts');
         const { createFetchPluginHttpRuntime } = await import('@happier-dev/cli-common/plugins/http');
         const http = createFetchPluginHttpRuntime(globalThis.fetch);
+        const siteAnalytics = new Map(target.siteAnalytics?.map(site => [site.siteId, site]));
+        let analytics: ReturnType<typeof createGrowthAnalyticsReader> | undefined;
         const document = await readWeeklyLearningDocument({ campaign: target.campaign }, {
             invokedAtMs, signal,
             async readPage(cursor) {
@@ -104,6 +112,21 @@ export async function executeCloudGrowthLearning(input: Readonly<{
                 return { rows: page.rows.filter(row => row.value.teamId == null
                     && (target.siteId === null || target.siteId === row.value.siteId)), nextCursor: page.nextAfterId ?? null };
             },
+            readSiteVisits: rows => readPostSiteVisits(rows, { invokedAtMs, signal,
+                async readSiteAnalytics(siteId, { postKeys, ...window }) {
+                    const site = siteAnalytics.get(siteId);
+                    if (!site) return null;
+                    try {
+                        analytics ??= createGrowthAnalyticsReader(requesterAccountId, env, signal);
+                        return await (await analytics)('referralChannels', { ...window, environmentId: site.environmentId,
+                            attribution: { postKeys, goalEvents: site.goalEvent ? [site.goalEvent] : [] } });
+                    } catch (error) {
+                        signal.throwIfAborted();
+                        if (isPluginError(error)) throw error;
+                        throw new PluginError({ code: 'analytics_result_unavailable' }, { cause: error });
+                    }
+                },
+            }),
             readMetrics: (account, postId) => readProviderFeedback(
                 () => readAdmittedPublicPostMetrics(account, postId, { http, signal }), signal,
             ),

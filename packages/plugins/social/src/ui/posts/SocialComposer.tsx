@@ -115,7 +115,7 @@ export type SocialComposerIntents = Readonly<{
   nextSlot?: (accounts: readonly QualifiedConnectedAccountRef[], localTime: string) => Promise<number | null>;
   requestHomeDelivery?: () => void;
   /** Open Happier Design to make this post's image; its Send to Social returns to this draft with the image attached. */
-  designVisual: (draft: SocialComposerDraft, draftId?: string) => void;
+  designVisual: (draft: SocialComposerDraft, draftId?: string) => void | Promise<void>;
   draftStore?: SocialDraftStore;
   /** Verify a project file through `media/prepare`; `null` when it was refused (the owner says why). */
   prepareMedia?: (source: SocialMediaSource) => Promise<StoredAttachment | null>;
@@ -711,7 +711,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                     onPress={async () => {
                       // The draft has to be there when Design brings the image back.
                       await autosave.flush();
-                      props.intents.designVisual(draft, kept ? slot.id : undefined);
+                      await props.intents.designVisual(project ? { ...draft, project } : draft, kept ? slot.id : undefined);
                     }}
                     testID="social.compose.designVisual"
                   />

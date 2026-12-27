@@ -41,28 +41,30 @@ async function readKeywords(context: PluginInvocationContext) {
     return lists;
 }
 
-/** The last weekly learning as it reads now, with what the person changed in it. */
+/** Each schedule’s latest weekly learning as it reads now, including the person’s edits. */
 async function readSavedTakeaways(context: PluginInvocationContext) {
     const { services, signal } = context;
     const schedules = await services.actions.execute('workflow.trigger.list', {
         workflow: `plugin:${SOCIAL_PLUGIN_ID}/${SOCIAL_WEEKLY_LEARNING}`,
     }, { signal });
     if (isPluginActionApprovalRequestCreated(schedules)) return schedules;
-    // With several schedules nothing says which one this proposal should follow.
-    if (schedules.sets.length !== 1) return;
-    const runs = await services.actions.execute('workflow.run.list', {
-        automationId: schedules.sets[0]!.automationId, origin: 'automation', states: ['succeeded'], limit: 1,
-    }, { signal });
-    if (isPluginActionApprovalRequestCreated(runs)) return runs;
-    const run = runs.runs[0];
-    if (!run) return;
-    const detail = await services.actions.execute('workflow.run.get', { runId: run.id, includeUsage: false }, { signal });
-    if (isPluginActionApprovalRequestCreated(detail)) return detail;
-    const { artifactId } = asObject(detail.result);
-    if (typeof artifactId !== 'string') return;
-    const result = await services.actions.execute('artifact.get', { artifactId }, { signal });
-    if (isPluginActionApprovalRequestCreated(result)) return result;
-    if (typeof result.artifact?.body === 'string') return result.artifact.body;
+    const takeaways: string[] = [];
+    for (const { automationId } of schedules.sets) {
+        const runs = await services.actions.execute('workflow.run.list', {
+            automationId, origin: 'automation', states: ['succeeded'], limit: 1,
+        }, { signal });
+        if (isPluginActionApprovalRequestCreated(runs)) return runs;
+        const run = runs.runs[0];
+        if (!run) continue;
+        const detail = await services.actions.execute('workflow.run.get', { runId: run.id, includeUsage: false }, { signal });
+        if (isPluginActionApprovalRequestCreated(detail)) return detail;
+        const { artifactId } = asObject(detail.result);
+        if (typeof artifactId !== 'string') continue;
+        const result = await services.actions.execute('artifact.get', { artifactId }, { signal });
+        if (isPluginActionApprovalRequestCreated(result)) return result;
+        if (typeof result.artifact?.body === 'string' && result.artifact.body) takeaways.push(result.artifact.body);
+    }
+    return takeaways.join('\n\n');
 }
 
 /** What next week's posts can build on: how recent posts did, their words, campaigns and phrasing. Saves nothing. */
@@ -121,7 +123,7 @@ export const proposalsWorkflow: Omit<PluginWorkflowContributionV1, 'id'> = {
                     kind: 'step', id: 'write', name: 'Write the proposals',
                     document: document([
                         'Propose three to five social posts for next week. The values are: how recent posts did, the campaigns with their networks, keywords and recent posts, and the drafts that already wait.',
-                        'Takeaways can hold two reports: the last saved one, which the person may have edited, then today’s numbers. Follow the person’s conclusions; take the numbers from the newer one.',
+                        'Takeaways can include the latest saved report from each learning schedule, including the person’s edits, followed by today’s report. Follow the person’s conclusions and use the numbers from today’s report.',
                         'Build on what did well and vary the angle. Do not repeat a recent post or a waiting draft.',
                         'Use only facts found in these posts. Do not invent features, numbers, dates or links. Missing metrics mean unknown, not zero.',
                         'Write in the language and voice of the recent posts, use a campaign’s keywords where they fit naturally, and stay within the length limit of every network that campaign posts to.',

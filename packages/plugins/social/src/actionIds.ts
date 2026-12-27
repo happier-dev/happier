@@ -2,6 +2,7 @@ export const SOCIAL_PLUGIN_ID = 'happier.social';
 export const SOCIAL_PURPOSE = 'social';
 export const SOCIAL_SETTINGS_PAGE = 'social';
 export const SOCIAL_POSTS_PAGE = 'posts';
+export const SOCIAL_WEEKLY_LEARNING = 'social-weekly-learning';
 export const SOCIAL_ACTIONS = {
     providersList: 'providers-list',
     preview: 'publication-preview',

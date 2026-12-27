@@ -778,7 +778,9 @@ export function projectSocialCalendar(input: Readonly<{
     list.push(entry);
     days.set(date, list);
   };
+  const publishedIds = new Set(input.published.map(post => post.recordId));
   for (const post of input.queue) {
+    if (publishedIds.has(post.id)) continue;
     add({ key: `queue:${post.id}`, kind: 'queued', postId: post.id, at: post.scheduledAt, account: post.account,
       text: post.parts[0]?.text ?? '', status: calendarStatus(post),
       ...(post.campaign === undefined ? {} : { campaign: post.campaign }) });
