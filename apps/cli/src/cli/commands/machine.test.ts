@@ -47,8 +47,20 @@ describe('handleMachineCommand', () => {
     await handleMachineCommand(['effect-internal'], boundary.deps);
     expect(process.exitCode).toBe(1);
     expect(errorSpy).toHaveBeenCalled();
+    expect(logSpy.mock.calls.flat().join('\n')).toContain('Set up remote machines (SSH)');
     expect(stdoutChunks.join('')).toBe('');
     expect(boundary.start).not.toHaveBeenCalled();
+  });
+
+  it('prints the task failure without command help', async () => {
+    const boundary = createEnrollmentBoundary();
+    boundary.poll.mockResolvedValueOnce({ events: [], nextCursor: 1, pendingPrompt: null,
+      result: { protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION, taskId: 'identity-entry', ok: false,
+        error: { code: 'native_ssh_key_authentication_failed', message: 'The SSH key was rejected.' } } });
+    await handleMachineCommand(['setup', '--ssh', 'tester@example.test', '--yes'], boundary.deps);
+    expect(process.exitCode).toBe(1);
+    expect(errorSpy.mock.calls.flat().join('\n')).toContain('The SSH key was rejected.');
+    expect(logSpy.mock.calls.flat().join('\n')).not.toContain('Set up remote machines (SSH)');
   });
 
   it.each(['server', 'deployTarget'])('admits explicit %s identity without inheriting the SSH bootstrap user', async role => {

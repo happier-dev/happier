@@ -211,7 +211,8 @@ describe('installRemoteFirstPartyComponent', () => {
         runRemoteText: async () => ({ status: 0, stdout: 'managed_guest_cli_absent\n', stderr: '' }),
         copyLocalDirectoryToRemote: async () => { throw new Error('An unavailable admitted archive must not be installed'); },
       }).catch((error: unknown) => error);
-      expect.soft(outcome).toMatchObject({ code: 'guest_payload_missing' });
+      expect.soft(outcome).toMatchObject({ code: 'guest_payload_missing',
+        message: 'This Home does not offer Happier for this kind of computer.' });
       expect(requested).toEqual([]);
     } finally {
       server.closeAllConnections();

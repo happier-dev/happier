@@ -20,6 +20,8 @@ export const SSH_COMMAND_FAILURE_MESSAGES = {
 
 export type SshCommandFailureCode = keyof typeof SSH_COMMAND_FAILURE_MESSAGES;
 
+export const SSH_HOST_KEY_UNAVAILABLE_MESSAGE = 'Could not read the SSH host key. Check that the SSH server is running and reachable.';
+
 // Presentation vocabulary only; these labels cannot select or execute a command.
 const phases = ['ssh.command', 'preflight.platform', 'server.configure', 'auth.status', 'daemon.status',
     'daemon.service.list', 'daemon.service.install', 'daemon.service.uninstallAll', 'daemon.service.start',

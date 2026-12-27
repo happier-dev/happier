@@ -31,6 +31,7 @@ export function createOpenSshRemoteCliTransport(input: Readonly<{
   exec?: DedicatedDaemonBootstrapExec;
   emit?: InteractiveSystemTaskContext['emit'];
 }>): RemoteCliInstallTransport {
+  const failureContext = { login: { target: input.ssh.target, mode: input.auth.mode } };
   const execute: DedicatedDaemonBootstrapExec = async request => {
     try {
       return await runOpenSshRemoteCommand({
@@ -43,7 +44,7 @@ export function createOpenSshRemoteCliTransport(input: Readonly<{
       });
     } catch (error) {
       request.signal?.throwIfAborted();
-      throw sshCommandFailure(error instanceof Error ? error : '');
+      throw sshCommandFailure(error instanceof Error ? error : '', undefined, undefined, failureContext);
     }
   };
   let sshReady = false;
@@ -75,7 +76,7 @@ export function createOpenSshRemoteCliTransport(input: Readonly<{
           '"$(uname -s | tr \'[:upper:]\' \'[:lower:]\')"',
           '"$(uname -m | tr \'[:upper:]\' \'[:lower:]\')"',
         ].join(' '), signal });
-        if (result.status !== 0) throw sshCommandFailure(result.stderr || result.stdout, result);
+        if (result.status !== 0) throw sshCommandFailure(result.stderr || result.stdout, result, undefined, failureContext);
         const facts = parseJsonLinesBestEffort<Record<string, unknown>>(result.stdout);
         return { os: normalizeRemoteReleaseOs(facts?.platform), arch: normalizeRemoteReleaseArch(facts?.arch) };
       },
@@ -101,7 +102,7 @@ export function createOpenSshRemoteCliTransport(input: Readonly<{
             });
           } catch (error) {
             signal?.throwIfAborted();
-            throw sshCommandFailure(error instanceof Error ? error : '');
+            throw sshCommandFailure(error instanceof Error ? error : '', undefined, undefined, failureContext);
           }
           if (temporary) {
             const archiveRoot = posix.join(remotePath, basename(localPath));

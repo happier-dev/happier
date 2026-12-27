@@ -59,6 +59,8 @@ const DEFAULT_DEPS: Omit<MachineCommandDeps, 'readRelaySelection' | 'isInteracti
   },
 };
 
+class MachineUsageError extends Error {}
+
 function takeFlagValue(args: string[], name: string): { value: string | null; rest: string[] } {
   const rest: string[] = [];
   let value: string | null = null;
@@ -68,7 +70,7 @@ function takeFlagValue(args: string[], name: string): { value: string | null; re
     if (current === name) {
       const next = String(args[index + 1] ?? '');
       if (!next || next.startsWith('--')) {
-        throw new Error(`Missing value for ${name}`);
+        throw new MachineUsageError(`Missing value for ${name}`);
       }
       value = next;
       index += 1;
@@ -77,7 +79,7 @@ function takeFlagValue(args: string[], name: string): { value: string | null; re
     if (current.startsWith(`${name}=`)) {
       const next = current.slice(`${name}=`.length);
       if (!next) {
-        throw new Error(`Missing value for ${name}`);
+        throw new MachineUsageError(`Missing value for ${name}`);
       }
       value = next;
       continue;
@@ -110,7 +112,7 @@ function normalizeSshAuth(raw: string | null): 'agent' | 'keyfile' | 'password' 
   if (text === 'agent' || text === 'keyfile' || text === 'password') {
     return text;
   }
-  throw new Error(`Unsupported SSH auth mode: ${raw}`);
+  throw new MachineUsageError(`Unsupported SSH auth mode: ${raw}`);
 }
 
 async function normalizeTaskChannel(args: readonly string[]): Promise<PublicReleaseRingLabel> {
@@ -152,10 +154,10 @@ async function buildMachineSetupSpec(params: Readonly<{
   const sshPort = takeFlagValue(args, '--ssh-port');
   args = sshPort.rest;
   if (!ssh.value && !sshHost.value) {
-    throw new Error('Missing required flag: --ssh <user@host> or --ssh-host <host>.');
+    throw new MachineUsageError('Missing required flag: --ssh <user@host> or --ssh-host <host>.');
   }
   if (ssh.value && (sshUser.value || sshHost.value)) {
-    throw new Error('Do not combine --ssh with --ssh-user/--ssh-host.');
+    throw new MachineUsageError('Do not combine --ssh with --ssh-user/--ssh-host.');
   }
   const { buildSshTarget, parseSshTarget } = await import('@happier-dev/cli-common/systemTasks');
   const parsedLegacyTarget = parseSshTarget(ssh.value ?? '');
@@ -171,18 +173,18 @@ async function buildMachineSetupSpec(params: Readonly<{
     host: sshTargetHost,
   });
   if (!normalizedSshTarget) {
-    throw new Error('Missing required SSH host.');
+    throw new MachineUsageError('Missing required SSH host.');
   }
   if (ssh.value) {
     const sshTargetAfterUser = normalizedSshTarget.includes('@')
       ? normalizedSshTarget.slice(normalizedSshTarget.lastIndexOf('@') + 1)
       : normalizedSshTarget;
     if (/\]:\d+$/.test(sshTargetAfterUser)) {
-      throw new Error('SSH target does not support specifying a port in --ssh. Use --ssh-config-file to set Port.');
+      throw new MachineUsageError('SSH target does not support specifying a port in --ssh. Use --ssh-config-file to set Port.');
     }
     const sshTargetHostParts = sshTargetAfterUser.split(':');
     if (sshTargetHostParts.length === 2 && /^\d+$/.test(sshTargetHostParts[1] ?? '')) {
-      throw new Error('SSH target does not support specifying a port in --ssh. Use --ssh-config-file to set Port.');
+      throw new MachineUsageError('SSH target does not support specifying a port in --ssh. Use --ssh-config-file to set Port.');
     }
   }
   const sshPortText = sshPort.value?.trim() ?? '';
@@ -190,7 +192,7 @@ async function buildMachineSetupSpec(params: Readonly<{
   if (sshPortText) {
     const parsedPort = Number.parseInt(sshPortText, 10);
     if (!Number.isInteger(parsedPort) || parsedPort <= 0) {
-      throw new Error('Missing or invalid value for --ssh-port');
+      throw new MachineUsageError('Missing or invalid value for --ssh-port');
     }
     normalizedPort = parsedPort;
   }
@@ -220,15 +222,15 @@ async function buildMachineSetupSpec(params: Readonly<{
   const requireLocalApproval = takeFlag(args, '--require-local-approval');
   args = requireLocalApproval.rest;
   if (args.length > 0) {
-    throw new Error(`Unknown machine enroll arguments: ${args.join(' ')}`);
+    throw new MachineUsageError(`Unknown machine enroll arguments: ${args.join(' ')}`);
   }
 
   const explicitSshAuth = normalizeSshAuth(sshAuth.value);
   if (explicitSshAuth === 'password' && identityFile.value?.trim()) {
-    throw new Error('--ssh-auth=password cannot be combined with --identity-file.');
+    throw new MachineUsageError('--ssh-auth=password cannot be combined with --identity-file.');
   }
   if (explicitSshAuth === 'keyfile' && !identityFile.value?.trim()) {
-    throw new Error('--ssh-auth=keyfile requires --identity-file <path>.');
+    throw new MachineUsageError('--ssh-auth=keyfile requires --identity-file <path>.');
   }
   const sshAuthMode = explicitSshAuth ?? (identityFile.value && identityFile.value.trim() ? 'keyfile' : 'agent');
   const [{ normalizeTrustedHostKeyFlag }, { ManagedMachineEnrollmentIdentityV1Schema }] = await Promise.all([
@@ -239,10 +241,10 @@ async function buildMachineSetupSpec(params: Readonly<{
   const selectedRole = role.value?.trim() ?? 'personal';
   const dedicated = selectedRole === 'server' || selectedRole === 'deployTarget';
   if (dedicated && serviceMode.value !== null) {
-    throw new Error('Dedicated servers use a user service. Do not combine --role server/deployTarget with --service-mode.');
+    throw new MachineUsageError('Dedicated servers use a user service. Do not combine --role server/deployTarget with --service-mode.');
   }
   if (!dedicated && (adminAccess.value !== null || administrator.value !== null)) {
-    throw new Error('--admin-access and --administrator require --role server or --role deployTarget.');
+    throw new MachineUsageError('--admin-access and --administrator require --role server or --role deployTarget.');
   }
   const selectedAdminAccess = adminAccess.value?.trim() ?? 'ask';
   let administratorUsername = administrator.value?.trim()
@@ -258,7 +260,7 @@ async function buildMachineSetupSpec(params: Readonly<{
     : selectedRole === 'sandbox' ? { kind: 'guestProcess', role: selectedRole }
       : { kind: 'existingUser', role: selectedRole });
   if (enrollmentIdentity.kind === 'dedicatedDaemonUser' && enrollmentIdentity.adminAccessAtCreation === 'ask' && !params.interactive) {
-    throw new Error('Ask administrator access requires an interactive terminal. Choose --admin-access preauthorized or --admin-access none for headless or JSON enrollment.');
+    throw new MachineUsageError('Ask administrator access requires an interactive terminal. Choose --admin-access preauthorized or --admin-access none for headless or JSON enrollment.');
   }
 
   return {
@@ -551,7 +553,7 @@ export async function handleMachineCommand(args: string[], deps: Partial<Machine
     }
 
     if (subcommand !== 'enroll' && subcommand !== 'setup') {
-      throw new Error(`Unknown machine subcommand: ${subcommand}`);
+      throw new MachineUsageError(`Unknown machine subcommand: ${subcommand}`);
     }
 
     await runEnrollSubcommand(args.slice(1), deps);
@@ -571,7 +573,7 @@ export async function handleMachineCommand(args: string[], deps: Partial<Machine
     }
 
     console.error(errorFrame(error instanceof Error ? error.message : 'Unknown error'));
-    showMachineHelp();
+    if (error instanceof MachineUsageError) showMachineHelp();
     if (process.env.DEBUG) {
       console.error(error);
     }

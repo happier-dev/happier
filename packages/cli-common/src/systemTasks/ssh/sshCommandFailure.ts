@@ -19,13 +19,16 @@ export function sshCommandError(code: SshCommandFailureCode, result?: RemoteFirs
 
 /** Classify native evidence, retaining process facts but never native content. */
 export function sshCommandFailure(failure: string | Error, result?: RemoteFirstPartyCommandResult,
-  phase?: SshCommandFailurePhase, serviceReason?: SshCommandFailureReason): SystemTaskExecutionError {
+  phase?: SshCommandFailurePhase, options?: Readonly<{
+    login?: Parameters<typeof readOpenSshSignInFailure>[1];
+    serviceReason?: SshCommandFailureReason;
+  }>): SystemTaskExecutionError {
   const diagnostic = failure instanceof Error ? failure.message : failure;
-  const code = readOpenSshSignInFailure(diagnostic)?.code ?? 'ssh_command_failed';
+  const code = readOpenSshSignInFailure(diagnostic, options?.login)?.code ?? 'ssh_command_failed';
   if (!result && failure instanceof OpenSshExecutionError && failure.status !== undefined) {
     return new SystemTaskExecutionError(code, formatSshCommandFailure(code, {
       phase: phase ?? 'ssh.command', exitStatus: failure.status,
     }));
   }
-  return sshCommandError(code, result, phase, code === 'ssh_command_failed' ? serviceReason : undefined);
+  return sshCommandError(code, result, phase, code === 'ssh_command_failed' ? options?.serviceReason : undefined);
 }

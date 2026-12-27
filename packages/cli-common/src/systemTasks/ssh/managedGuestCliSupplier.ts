@@ -60,7 +60,7 @@ export function selectManagedGuestCliPayload(input: Readonly<{
 }>): GuestCliPayloadV1 {
   const payload = input.guestCli.source === 'home-payload' ? input.guestCli.payloads?.find(candidate =>
     candidate.target.os === input.target.os && candidate.target.arch === input.target.arch) : undefined;
-  if (!payload) throw new SystemTaskExecutionError('guest_payload_missing', 'The admitted Home CLI archive for this guest target is unavailable.');
+  if (!payload) throw new SystemTaskExecutionError('guest_payload_missing', 'This Home does not offer Happier for this kind of computer.');
   const home = new URL(input.homeUrl);
   const url = new URL(payload.url, home);
   if (url.origin !== home.origin) {

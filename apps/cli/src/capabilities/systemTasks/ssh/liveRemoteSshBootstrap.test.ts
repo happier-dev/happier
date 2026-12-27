@@ -383,6 +383,23 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
     expect(command).not.toContain('$HOME/.happier/cli');
   });
 
+  it('settles a refused SSH key with a typed task failure and no native output', async () => {
+    const previousImplementation = spawnSync.getMockImplementation()!;
+    spawnSync.mockImplementation((command: string, args: readonly string[] = []) => command === 'ssh'
+      ? { status: 255, stdout: '', stderr: 'private native diagnostic\ntester@example.test: Permission denied (publickey).\n' }
+      : previousImplementation(command, args));
+    const runner = createSystemTasksRunner({ kinds: { bootstrap: createLiveRemoteSshBootstrapTaskKind() } });
+    const task = await runner.start({ taskId: 'refused-key', kind: 'bootstrap', params: {
+      ssh: { target: 'tester@example.test', auth: 'keyfile', identityFile: '/test/identity' },
+      relay: { relayUrl: 'https://relay.example.test' }, knownHostsMode: 'system', serviceMode: 'none',
+    } });
+    const result = await runner.wait(task);
+    expect(result).toEqual({ protocolVersion: 1, taskId: 'refused-key', ok: false, error: {
+      code: 'native_ssh_key_authentication_failed', message: expect.stringMatching(/^The SSH key was rejected\./u),
+    } });
+    expect(JSON.stringify(result)).not.toMatch(/private native|tester@example/u);
+  });
+
   it.each(['unreachable', 'empty', 'missing-tool'] as const)('settles a %s host-key scan with a typed failure before installation', async failure => {
     spawnSync.mockImplementation((command: string) => {
       if (command !== 'ssh-keyscan') throw new Error('No guest command may run without host trust');
@@ -393,7 +410,8 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
     await expect(createLiveRemoteSshBootstrapTaskKind().run({
       params: { ssh: { target: 'dev@example.test', auth: 'agent' },
         relay: { relayUrl: 'https://relay.example.test' }, serviceMode: 'none' }, emit: () => undefined, prompt,
-    })).rejects.toMatchObject({ code: 'native_ssh_host_key_unavailable' });
+    })).rejects.toMatchObject({ code: 'native_ssh_host_key_unavailable',
+      message: 'Could not read the SSH host key. Check that the SSH server is running and reachable.' });
     expect(prompt).not.toHaveBeenCalled();
     expect(transferOpenSshFile).not.toHaveBeenCalled();
   });

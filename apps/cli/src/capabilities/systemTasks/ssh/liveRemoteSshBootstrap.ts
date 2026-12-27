@@ -16,7 +16,7 @@ import type {
   SystemTaskSshConnectionConfig,
 } from '@happier-dev/cli-common/systemTasks';
 import type { SystemTaskJsonObject } from '@happier-dev/protocol';
-import type { SshCommandFailurePhase } from '@happier-dev/protocol/ssh/commandFailure';
+import { SSH_HOST_KEY_UNAVAILABLE_MESSAGE, type SshCommandFailurePhase } from '@happier-dev/protocol/ssh/commandFailure';
 import {
   resolvePublicReleaseRingIdForLabel,
   type PublicReleaseRingLabel,
@@ -65,7 +65,8 @@ async function transferOpenSshFile(params: Parameters<typeof transferOpenSshFile
     await transferOpenSshFileBoundary(params);
   } catch (error) {
     params.signal?.throwIfAborted();
-    throw sshCommandFailure(error instanceof Error ? error : '');
+    throw sshCommandFailure(error instanceof Error ? error : '', undefined, undefined,
+      { target: params.target, mode: params.auth.mode });
   }
 }
 
@@ -266,7 +267,8 @@ async function runSshCommand(params: Readonly<{
   input?: string;
 }>): Promise<string> {
   const result = await runSshCommandResult(params);
-  if (result.status !== 0) throw sshCommandFailure(result.stderr || result.stdout, result);
+  if (result.status !== 0) throw sshCommandFailure(result.stderr || result.stdout, result, undefined,
+    { target: params.ssh.target, mode: params.auth.mode });
   return result.stdout;
 }
 
@@ -284,6 +286,7 @@ async function runSshCommandResult(params: Readonly<{
   input?: string;
   onStderrChunk?: (text: string) => void;
 }>): Promise<RemoteCommandResult> {
+  const login = { target: params.ssh.target, mode: params.auth.mode };
   if ((params.knownHostsMode ?? 'app') === 'app' && params.knownHostsPath) {
     mkdirSync(dirname(params.knownHostsPath), { recursive: true });
   }
@@ -308,7 +311,7 @@ async function runSshCommandResult(params: Readonly<{
       rejectOnNonZero: false,
     });
     if (result.status !== 0) {
-      const failure = sshCommandFailure(result.stderr || result.stdout, result, params.phase);
+      const failure = sshCommandFailure(result.stderr || result.stdout, result, params.phase, login);
       if (failure.code !== 'ssh_command_failed' || result.status === 255
         || (params.includeStdoutInError !== false && !parseJsonLinesBestEffort(result.stdout))) throw failure;
       // Text results stay internal: the enrollment owner must recognize released
@@ -318,7 +321,7 @@ async function runSshCommandResult(params: Readonly<{
   } catch (error) {
     params.signal?.throwIfAborted();
     if (error instanceof systemTasks.SystemTaskExecutionError) throw error;
-    throw sshCommandFailure(error instanceof Error ? error : '', undefined, params.phase);
+    throw sshCommandFailure(error instanceof Error ? error : '', undefined, params.phase, login);
   }
 }
 
@@ -343,7 +346,8 @@ async function runSshJson<T extends JsonRecord>(params: Readonly<{
   if (result.status === 0) {
     throw sshCommandError('ssh_invalid_response', result, params.phase);
   }
-  throw sshCommandFailure(result.stderr || stdout, result, params.phase);
+  throw sshCommandFailure(result.stderr || stdout, result, params.phase,
+    { target: params.ssh.target, mode: params.auth.mode });
 }
 
 async function runSshPosixJson<T extends JsonRecord>(params: Readonly<{
@@ -593,8 +597,9 @@ export async function resolveLiveRemoteHostTrust(params: Readonly<{
   const parsedTarget = await resolveSshEndpoint({ ssh: params.ssh, signal: params.signal });
   let scanned: ReturnType<typeof systemTasks.extractFirstScannedSshKnownHostLine>;
   const unavailable = (resultClass: Extract<MachineProvisionerNativeCauseV1, { localCause: 'ssh_keyscan_failed' }>['resultClass']) =>
-    new ManagedMachineControllerError('native_ssh_host_key_unavailable', undefined,
-      { kind: 'managedNative', nativeCause: { localCause: 'ssh_keyscan_failed', resultClass } });
+    Object.assign(new ManagedMachineControllerError('native_ssh_host_key_unavailable', undefined,
+      { kind: 'managedNative', nativeCause: { localCause: 'ssh_keyscan_failed', resultClass } }),
+    { message: SSH_HOST_KEY_UNAVAILABLE_MESSAGE });
   const invocation = buildSshKeyscanInvocation({ host: parsedTarget.host, port: parsedTarget.port, timeoutSec: 5, keyType: 'ed25519' });
   let result: RemoteCommandResult;
   try {
