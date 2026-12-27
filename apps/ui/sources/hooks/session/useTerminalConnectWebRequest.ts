@@ -18,7 +18,19 @@ function scrubResumableRequest(request: ParsedTerminalConnectUrl) {
 }
 
 /** Web-only input/bootstrap adapter. Continuation and approval have no browser-location dependency. */
-export function useTerminalConnectWebRequest(routeHash: string | undefined) {
+export function useTerminalConnectWebRequest(routerHash: string | undefined) {
+    // A link opened in the tab that already shows this page changes only the part after '#', which the router doesn't tell.
+    const [opened, setOpened] = React.useState<Readonly<{ hash: string; routerHash: string | undefined }> | null>(null);
+    React.useEffect(() => {
+        if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+        const readOpened = () => {
+            const hash = window.location.hash.slice(1);
+            if (hash) setOpened({ hash, routerHash });
+        };
+        window.addEventListener('hashchange', readOpened);
+        return () => window.removeEventListener('hashchange', readOpened);
+    }, [routerHash]);
+    const routeHash = opened && opened.routerHash === routerHash ? opened.hash : routerHash;
     const processedInputRef = React.useRef<string | undefined>(undefined);
     const [request, setRequest] = React.useState<ParsedTerminalConnectUrl | null>(null);
     const [hashProcessed, setHashProcessed] = React.useState(false);

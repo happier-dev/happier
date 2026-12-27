@@ -29,14 +29,18 @@ export function TerminalConnectRouteBody(props: Readonly<{
 }>) {
     const router = useDestinationRouter();
     const auth = useAuth();
-    const [declined, setDeclined] = React.useState<TerminalConnectDeclineOutcome | null>(null);
+    const [answered, setAnswered] = React.useState<Readonly<{
+        request: ParsedTerminalConnectUrl | null; outcome: TerminalConnectDeclineOutcome;
+    }> | null>(null);
+    // The answer belongs to its link; the next link opened here is asked about again.
+    const declined = answered && (!props.request || !answered.request || props.request === answered.request) ? answered.outcome : null;
     const revealHome = useConnectFamilyGoHome();
     const goHome = () => {
         clearTerminalConnectPresentation();
         revealHome();
     };
     const connection = useTerminalConnectContinuation({
-        ...props, replace: router.replace, revealHome, onReject: setDeclined,
+        ...props, replace: router.replace, revealHome, onReject: outcome => setAnswered({ request: props.request, outcome }),
     });
     const admission = connection.presentation;
     const details = connection.approvalDetails;

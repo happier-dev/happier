@@ -155,6 +155,8 @@ it('presents typed Home unavailability in the terminal step without redirecting 
     vi.stubGlobal('localStorage', createStorage());
     vi.stubGlobal('sessionStorage', createStorage());
     vi.stubGlobal('window', {
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
         location: {
             href: `https://app.example.test${buildTerminalConnectWebHref(terminalRequest('https://unreachable.example.test', 'srv_new_home'))}`,
             pathname: '/terminal/connect',
@@ -194,6 +196,8 @@ it('retries opening terminal sign-in without rechecking the link or changing the
     vi.stubGlobal('localStorage', createStorage());
     vi.stubGlobal('sessionStorage', createStorage());
     vi.stubGlobal('window', {
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
         location: { href: `https://app.example.test${buildTerminalConnectWebHref(captured)}`, pathname: '/terminal/connect' },
         history: { replaceState: vi.fn() }, sessionStorage: globalThis.sessionStorage,
     });
@@ -264,6 +268,8 @@ it('opens terminal sign-in at the address in the link with its certificate, with
     vi.stubGlobal('localStorage', createStorage());
     vi.stubGlobal('sessionStorage', createStorage());
     vi.stubGlobal('window', {
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
         location: { href: `https://app.example.test${buildTerminalConnectWebHref(request)}`, pathname: '/terminal/connect' },
         history: { replaceState: vi.fn() }, sessionStorage: globalThis.sessionStorage,
     });
@@ -323,6 +329,8 @@ it('prepares the exact same-origin Home for sign-in from a bound web terminal li
     vi.stubGlobal('localStorage', createStorage());
     vi.stubGlobal('sessionStorage', createStorage());
     vi.stubGlobal('window', {
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
         location: new URL(`${address}${buildTerminalConnectWebHref(request)}`),
         history: { replaceState: vi.fn() },
         sessionStorage: globalThis.sessionStorage,
@@ -360,6 +368,8 @@ it('retains the single anonymous status admission across in-app sign-in and equi
     vi.stubGlobal('localStorage', createStorage());
     vi.stubGlobal('sessionStorage', createStorage());
     vi.stubGlobal('window', {
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
         location: new URL(`${address}${buildTerminalConnectWebHref(request)}`),
         history: { replaceState: vi.fn() },
         sessionStorage: globalThis.sessionStorage,
@@ -454,6 +464,8 @@ it.each(['web-link', 'native-link', 'scanner-hook', 'same-address'])(
     vi.stubGlobal('localStorage', createStorage());
     vi.stubGlobal('sessionStorage', createStorage());
     vi.stubGlobal('window', {
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
         location: {
             href: entryPoint === 'scanner-hook'
                 ? `https://app.example.test${scannerApprovalRoute}`
@@ -552,6 +564,8 @@ it.each([
     vi.stubGlobal('localStorage', createStorage());
     vi.stubGlobal('sessionStorage', createStorage());
     vi.stubGlobal('window', {
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
         location: { href: `https://app.example.test${href}`, pathname: '/terminal/connect' },
         history: { replaceState: vi.fn() }, sessionStorage: globalThis.sessionStorage,
     });
@@ -676,6 +690,8 @@ it('retains an unavailable descriptor pairing without changing focus or redirect
     });
     expect(pushSpy).toHaveBeenCalledWith(route);
     vi.stubGlobal('window', {
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
         location: { href: `https://app.example.test${route}`, pathname: route },
         history: { replaceState: vi.fn() }, sessionStorage: globalThis.sessionStorage,
     });
@@ -722,6 +738,8 @@ it('retains the web intent across a remount while transport discovery is pending
     getIrohHomeTunnelRuntime({ native: { ensureHomeTunnel: nativeBoundary.ensureHomeTunnel, releaseHomeTunnel: async () => {} } });
     const location = { href: `https://app.example.test${buildTerminalConnectWebHref(captured)}`, pathname: '/terminal/connect' };
     vi.stubGlobal('window', {
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
         location, sessionStorage: globalThis.sessionStorage,
         history: { replaceState: vi.fn((_state, _title, url: string) => { location.href = `https://app.example.test${url}`; }) },
     });
