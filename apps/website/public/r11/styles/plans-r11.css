@@ -90,7 +90,7 @@
 .plainhero__note span { display: inline-block; text-wrap: balance; }
 
 /* Sections share the plans' page column: their sheets and headings start on the same edge as the Cloud sheet. */
-.s > .page { width: min(100%, var(--page)); padding-inline: max(20px, env(safe-area-inset-left, 0px)); }
+.s > .page { width: min(100%, calc(var(--page) - 40px + 2 * var(--gutter))); padding-inline: max(var(--gutter), env(safe-area-inset-left, 0px)); }
 
 /* ── When Happier runs it for you: one sheet, a row per service; Happier Cloud's way and your own way side by side, equal ─ */
 .runs { overflow: hidden; }

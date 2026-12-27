@@ -69,6 +69,8 @@
   --ease-spring: cubic-bezier(0.2, 0.8, 0.2, 1); /* no overshoot: calm */
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   --page: 1240px;
+  /* The space beside a page: 20px on a phone, growing on tablets, so nothing sits against the edge there. */
+  --gutter: clamp(20px, calc(20px + (100vw - 700px) * .08), 64px);
 }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
@@ -123,8 +125,8 @@ code, kbd, .mono { font-family: var(--mono); font-size: 0.9em; letter-spacing: 0
 .tnum { font-variant-numeric: tabular-nums; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-.wrap { width: 100%; max-width: var(--page); margin-inline: auto;
-  padding-left: max(20px, env(safe-area-inset-left, 0px)); padding-right: max(20px, env(safe-area-inset-right, 0px)); }
+.wrap { width: 100%; max-width: calc(var(--page) - 40px + 2 * var(--gutter)); margin-inline: auto;
+  padding-left: max(var(--gutter), env(safe-area-inset-left, 0px)); padding-right: max(var(--gutter), env(safe-area-inset-right, 0px)); }
 
 /* ── The world behind every page: sky (z -2) and the dot field (z -1). Pages mount them with mountWorld(). ── */
 .sky { position: fixed; inset: 0; z-index: -2; width: 100%; height: 100%; display: block; pointer-events: none; }

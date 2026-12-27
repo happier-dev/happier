@@ -48,7 +48,7 @@
   .ig-body { padding-top: 28px; }
   /* One line of names that scrolls sideways, so the first group shows on the first screen. */
   .ig-find { gap: 14px; }
-  .ig-jump { flex-wrap: nowrap; justify-content: flex-start; gap: 20px; width: calc(100% + 40px); margin-inline: -20px; padding-inline: 20px; overflow-x: auto; scrollbar-width: none; }
+  .ig-jump { flex-wrap: nowrap; justify-content: flex-start; gap: 20px; width: calc(100% + 2 * var(--gutter)); margin-inline: calc(-1 * var(--gutter)); padding-inline: var(--gutter); overflow-x: auto; scrollbar-width: none; }
   .ig-jump a { flex: none; padding: 9px 0; }
   .ig-find + .ig-group { margin-top: 34px; }
   .ig-body:not([data-filtered]) .ig-group:has(.ig-more input:not(:checked)) li:nth-child(n + 7) { display: none; }

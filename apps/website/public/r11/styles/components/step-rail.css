@@ -24,7 +24,7 @@ span.ed-stop[aria-current="step"]:hover { color: var(--fg); }
 .ed-loop__agent[data-jump] { transition: none; }
 @media (max-width: 720px) {
   /* Phones: the stops keep their row and scroll sideways; the rail keeps the current stop in view. */
-  .ed-loop__rail { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; margin-inline: -20px; padding: 8px 20px 0; scroll-padding-inline: 20px; }
+  .ed-loop__rail { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; margin-inline: calc(-1 * var(--gutter)); padding: 8px var(--gutter) 0; scroll-padding-inline: 20px; }
   .ed-loop__rail::-webkit-scrollbar { display: none; }
   .ed-loop__stops { grid-template-columns: repeat(var(--n, 6), minmax(92px, 1fr)); min-width: calc(var(--n, 6) * 92px); }
   .ed-stop { gap: 8px; padding: 22px 2px 6px; }

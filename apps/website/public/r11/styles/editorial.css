@@ -703,7 +703,7 @@ a.ed-gets__row:focus-visible { outline: 2px solid var(--azure); outline-offset: 
   .ed-spot__pic > .ed-fit--phone { width: min(100%, 232px); }
   .ed-spot__stage { padding: 16px; }
   .ed-spot__text h3 { font-size: clamp(26px, 7.2vw, 34px); }
-  .ed-tabs__rail { flex-wrap: nowrap; gap: 6px; margin: 0 -20px 22px; padding: 0 20px; overflow-x: auto; scroll-snap-type: x proximity; scroll-padding-inline: 20px; scrollbar-width: none; }
+  .ed-tabs__rail { flex-wrap: nowrap; gap: 6px; margin: 0 calc(-1 * var(--gutter)) 22px; padding: 0 var(--gutter); overflow-x: auto; scroll-snap-type: x proximity; scroll-padding-inline: 20px; scrollbar-width: none; }
   .ed-tabs__rail::-webkit-scrollbar { display: none; }
   .ed-tabs__rail li { scroll-snap-align: start; }
   .ed-tabs__tab { font-size: 14.5px; padding: 8px 14px; }
@@ -1114,7 +1114,7 @@ a.ed-gets__row:focus-visible { outline: 2px solid var(--azure); outline-offset: 
    strip you swipe, the next one peeking, so the figure is one card tall: its three-step chain with the hidden or shown
    value, then what that way guarantees. */
 @media (max-width: 720px) {
-  .tsh__modes { display: flex; gap: 10px; margin-inline: -20px; padding-inline: 20px; overflow-x: auto; overscroll-behavior-x: contain;
+  .tsh__modes { display: flex; gap: 10px; margin-inline: calc(-1 * var(--gutter)); padding-inline: var(--gutter); overflow-x: auto; overscroll-behavior-x: contain;
     scroll-snap-type: x mandatory; scroll-padding-inline: 20px; scrollbar-width: none; }
   .tsh__modes::-webkit-scrollbar { display: none; }
   .tsh__mode { flex: 0 0 86%; scroll-snap-align: start; }

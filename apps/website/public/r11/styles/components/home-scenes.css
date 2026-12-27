@@ -49,7 +49,7 @@
 .sc .crew.is-done em { color: var(--live); }
 
 /* 2 · Needs you: a tree of crews */
-.sc--needs { max-width: 1240px; margin: 0 auto; padding: 0 24px clamp(80px, 12vh, 140px); }
+.sc--needs { max-width: calc(1192px + 2 * var(--gutter)); margin: 0 auto; padding: 0 var(--gutter) clamp(80px, 12vh, 140px); }
 .sc--needs .sc__h--l { padding-left: 0; padding-right: 0; }
 .sc .fn { position: relative; height: 580px; margin-top: 48px; }
 .sc .fn__c { position: absolute; left: 0; top: calc(var(--i) * 100% / 6 + 4px); z-index: 2; font-size: 14px; line-height: 20px; color: var(--fg-3); white-space: nowrap; }
@@ -152,7 +152,7 @@
 .sc--voice { padding-bottom: clamp(80px, 11vh, 130px); text-align: center; }
 .sc .vo__q { margin: 26px auto 0; padding: 0 24px; max-width: 900px; font-size: clamp(22px, 2.2vw, 32px); line-height: 1.32; letter-spacing: -.025em; color: var(--fg); text-wrap: balance; }
 .sc .vo__w { display: block; width: min(600px, 86%); height: 64px; margin: 22px auto 26px; }
-.sc .vo { position: relative; width: min(780px, calc(100% - 48px)); margin: 0 auto; border-radius: 20px; text-align: left; }
+.sc .vo { position: relative; width: min(780px, calc(100% - 2 * var(--gutter))); margin: 0 auto; border-radius: 20px; text-align: left; }
 .sc .vo header { display: flex; align-items: center; gap: 7px; height: 44px; padding: 0 16px; border-bottom: 1px solid var(--line); }
 .sc .vo header i { width: 10px; height: 10px; border-radius: 50%; background: var(--fill-2); }
 .sc .vo header b { font-size: 13.5px; font-weight: 500; color: var(--fg-3); margin: 0 auto; transform: translateX(-24px); }
@@ -205,7 +205,7 @@
 
 /* Design */
 .sc--design { padding-bottom: clamp(80px, 11vh, 130px); }
-.sc .ds { position: relative; width: min(1040px, calc(100% - 48px)); height: 470px; margin: 48px auto 0; }
+.sc .ds { position: relative; width: min(1040px, calc(100% - 2 * var(--gutter))); height: 470px; margin: 48px auto 0; }
 .sc .ds__c { position: absolute; top: 0; left: 0; width: 320px; text-align: left; transform: translateX(calc(var(--i) * 360px)); transition: transform .7s var(--ease-out), opacity .5s; }
 .sc .ds__c.is-on { transform: none; z-index: 2; }
 .sc .ds__c.is-off { opacity: 0; pointer-events: none; }
@@ -244,7 +244,7 @@
 .sc .ds__k .s { color: var(--claude); }
 
 /* Reviews · team · Slack: text on one side, the thing on the other */
-.sc .sc__two { width: min(1192px, calc(100% - 48px)); margin: 0 auto; display: grid; align-items: center; gap: 72px; padding: clamp(90px, 13vh, 150px) 0; }
+.sc .sc__two { width: min(1192px, calc(100% - 2 * var(--gutter))); margin: 0 auto; display: grid; align-items: center; gap: 72px; padding: clamp(90px, 13vh, 150px) 0; }
 .sc .rv { grid-template-columns: 1fr 1.25fr; }
 .sc .tm { grid-template-columns: 1.15fr 1fr; }
 .sc .sl { grid-template-columns: 1fr 1fr; }
@@ -298,7 +298,7 @@
 /* Dashboards */
 .sc--boards { padding-bottom: clamp(80px, 11vh, 130px); text-align: center; }
 .sc .bd__q { width: fit-content; max-width: min(760px, calc(100% - 32px)); margin: 32px auto 34px; padding: 15px 22px; border-radius: 20px; background: var(--fill-2); font-size: 17px; font-weight: 500; line-height: 1.4; text-align: left; }
-.sc .bd { width: min(1100px, calc(100% - 48px)); margin: 0 auto; display: grid; grid-template-columns: 1.55fr 1fr; gap: 14px; text-align: left; }
+.sc .bd { width: min(1100px, calc(100% - 2 * var(--gutter))); margin: 0 auto; display: grid; grid-template-columns: 1.55fr 1fr; gap: 14px; text-align: left; }
 .sc .bd article { background: var(--card); box-shadow: 0 0 0 1px var(--cardline); border-radius: 20px; padding: 20px 22px; }
 .sc .bd header { font-size: 15px; font-weight: 500; color: var(--fg-2); }
 .sc .bd header b { display: block; font-weight: 500; font-size: 38px; letter-spacing: -.045em; line-height: 1.2; color: var(--fg); font-variant-numeric: tabular-nums; }
@@ -322,7 +322,7 @@
 
 /* Make it your app */
 .sc--app { padding-bottom: clamp(80px, 11vh, 130px); }
-.sc .ya { width: min(1000px, calc(100% - 48px)); margin: 46px auto 0; }
+.sc .ya { width: min(1000px, calc(100% - 2 * var(--gutter))); margin: 46px auto 0; }
 .sc .ya__w { --app-back: #171614; --app-side: #211f1c; --app-text: #f2efe9; --app-accent: #e58a63; position: relative; display: grid; grid-template-columns: 220px 1fr; height: 460px; border-radius: 22px; overflow: hidden; background: var(--app-back); color: var(--app-text); box-shadow: 0 0 0 1px color-mix(in oklab, var(--app-text) 12%, transparent), 0 50px 90px -50px rgba(0,0,0,.5); transition: background .6s, color .6s; }
 .sc .ya__n { background: var(--app-side); padding: 22px 12px; transition: background .6s; }
 .sc .ya__n p { display: flex; align-items: center; gap: 11px; height: 42px; margin: 0; padding: 0 12px; border-radius: 11px; font-size: 15.5px; font-weight: 500; overflow: hidden; white-space: nowrap; transition: height .45s var(--ease-out), opacity .3s, background .5s; }
@@ -420,7 +420,7 @@
 .sc .fa__me svg { width: 28px; height: auto; }
 .sc .fa__o { position: absolute; right: -150px; bottom: 40px; margin: 0; padding: 13px 18px; border-radius: 15px; background: var(--card); box-shadow: 0 0 0 1px var(--cardline), 0 20px 40px -20px rgba(0,0,0,.6); font-size: 14.5px; color: var(--fg-2); }
 .sc .fa__o b { display: block; font-weight: 600; color: var(--live); }
-.sc .fa__r { position: relative; list-style: none; width: min(1080px, calc(100% - 48px)); margin: 52px auto 0; padding: 26px 0 0; display: grid; grid-template-columns: repeat(5, 1fr); }
+.sc .fa__r { position: relative; list-style: none; width: min(1080px, calc(100% - 2 * var(--gutter))); margin: 52px auto 0; padding: 26px 0 0; display: grid; grid-template-columns: repeat(5, 1fr); }
 .sc .fa__r button { display: grid; gap: 1px; width: 100%; padding: 4px 6px; text-align: center; font-size: 14px; line-height: 1.4; color: var(--fg-3); justify-items: center; transition: color .3s; }
 .sc .fa__r time { font-size: 14px; font-variant-numeric: tabular-nums; }
 .sc .fa__r b { font-size: 18px; font-weight: 500; letter-spacing: -.02em; }
@@ -456,7 +456,7 @@
 .sc .st__a a { color: var(--fg); font-weight: 500; margin: 0 0 0 16px; white-space: nowrap; }
 
 /* Questions, and the map between the scenes */
-.sc--faq { display: grid; grid-template-columns: 1fr 1.9fr; gap: 72px; width: min(1192px, calc(100% - 48px)); margin: 0 auto; padding: clamp(76px, 11vh, 132px) 0; overflow: visible; }
+.sc--faq { display: grid; grid-template-columns: 1fr 1.9fr; gap: 72px; width: min(1192px, calc(100% - 2 * var(--gutter))); margin: 0 auto; padding: clamp(76px, 11vh, 132px) 0; overflow: visible; }
 .sc--faq h2 { position: sticky; top: 100px; align-self: start; margin: 0; font-weight: 400; font-size: clamp(29px, min(3.1vw, 6.2svh), 46px); line-height: 1.1; letter-spacing: -.042em; text-wrap: balance; }
 .sc .qa { border-top: 1px solid var(--line); }
 .sc--faq > div { border-bottom: 1px solid var(--line); }
@@ -471,7 +471,7 @@
 .sc .qa__more > summary { border-top: 1px solid var(--line); font-size: 16px; color: var(--fg-2); }
 .sc .qa__more[open] > summary { display: none; }
 .map { position: relative; }
-.map > .page { width: min(100% - 24px, var(--page)); margin-inline: auto; padding: clamp(40px, 4vw, 64px) var(--gut); }
+.map > .page { width: min(100% - 2 * var(--gutter), var(--page)); margin-inline: auto; }
 .scenes .map__more { width: min(100%, 1240px); }
 
 @media (max-width: 819px) {
