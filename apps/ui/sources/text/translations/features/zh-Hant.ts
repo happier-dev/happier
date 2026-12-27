@@ -20994,6 +20994,7 @@ const traditionalChinese: TeamsTranslationRoot = {
                 presetChanged: ({ team }: { team: string }) => `自這台機器套用以來，${team} 變更了此設定`,
                 findClones: '尋找現有複製',
                 clonesFailed: ({ folder }: { folder: string }) => `無法搜尋 ${folder}`,
+                clonesGitMissing: '此機器上未安裝 Git。請先安裝，然後重新搜尋。',
                 repositoryExisting: ({ path }: { path: string }) => `你在 ${path} 的複製，維持原樣`,
                 startSession: '開始工作階段',
                 sourceChanged: ({ team }: { team: string }) => `${team} 變更了此儲存庫的共用設定`,

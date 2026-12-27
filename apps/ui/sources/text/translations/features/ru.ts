@@ -21137,6 +21137,7 @@ const russian: TeamsTranslationRoot = {
                 presetChanged: ({ team }: { team: string }) => `${team} изменил эту настройку после того, как эта машина её применила`,
                 findClones: 'Найти существующие клоны',
                 clonesFailed: ({ folder }: { folder: string }) => `Не удалось просмотреть ${folder}`,
+                clonesGitMissing: 'Git не установлен на этой машине. Установите его и повторите поиск.',
                 repositoryExisting: ({ path }: { path: string }) => `Ваш клон в ${path}, как есть`,
                 startSession: 'Начать сессию',
                 sourceChanged: ({ team }: { team: string }) => `${team} изменил общую настройку этого репозитория`,

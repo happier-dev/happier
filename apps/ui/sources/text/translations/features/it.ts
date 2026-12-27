@@ -21098,6 +21098,7 @@ const italian: TeamsTranslationRoot = {
                 presetChanged: ({ team }: { team: string }) => `${team} ha cambiato questa configurazione da quando questa macchina l’ha applicata`,
                 findClones: 'Trova cloni esistenti',
                 clonesFailed: ({ folder }: { folder: string }) => `Impossibile cercare in ${folder}`,
+                clonesGitMissing: 'Git non è installato su questa macchina. Installalo, poi cerca di nuovo.',
                 repositoryExisting: ({ path }: { path: string }) => `Il tuo clone in ${path}, così com’è`,
                 startSession: 'Avvia una sessione',
                 sourceChanged: ({ team }: { team: string }) => `${team} ha cambiato la configurazione condivisa di questo repository`,

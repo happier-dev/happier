@@ -20974,6 +20974,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
                 presetChanged: ({ team }: { team: string }) => `自这台机器应用以来，${team} 更改了此设置`,
                 findClones: '查找现有克隆',
                 clonesFailed: ({ folder }: { folder: string }) => `无法搜索 ${folder}`,
+                clonesGitMissing: '此机器上未安装 Git。请先安装，然后重新搜索。',
                 repositoryExisting: ({ path }: { path: string }) => `你在 ${path} 的克隆，保持原样`,
                 startSession: '开始会话',
                 sourceChanged: ({ team }: { team: string }) => `${team} 更改了此仓库的共享设置`,

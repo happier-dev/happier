@@ -1162,6 +1162,7 @@ export const english = {
                 presetChanged: ({ team }: { team: string }) => `${team} changed this setup since this machine applied it`,
                 findClones: 'Find existing clones',
                 clonesFailed: ({ folder }: { folder: string }) => `Couldn’t search ${folder}`,
+                clonesGitMissing: 'Git isn’t installed on this machine. Install it, then search again.',
                 repositoryExisting: ({ path }: { path: string }) => `Your clone at ${path}, as it is`,
                 startSession: 'Start a session',
                 sourceChanged: ({ team }: { team: string }) => `${team} changed this repository’s shared setup`,

@@ -21034,6 +21034,7 @@ const japanese: TeamsTranslationRoot = {
                 presetChanged: ({ team }: { team: string }) => `このマシンに適用した後、${team} がこのセットアップを変更しました`,
                 findClones: '既存のクローンを探す',
                 clonesFailed: ({ folder }: { folder: string }) => `${folder} を検索できませんでした`,
+                clonesGitMissing: 'このマシンに Git がインストールされていません。インストールしてから、もう一度検索してください。',
                 repositoryExisting: ({ path }: { path: string }) => `${path} にあるあなたのクローン（そのまま）`,
                 startSession: 'セッションを開始',
                 sourceChanged: ({ team }: { team: string }) => `${team} がこのリポジトリの共有セットアップを変更しました`,

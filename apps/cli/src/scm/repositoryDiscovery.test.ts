@@ -12,6 +12,7 @@ import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionSc
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { createScmHostingProviderRegistry } from './hostingProviders/registry';
 import { discoverScmRepositories } from './repositoryDiscovery';
+import { runWithScmCommandRunner } from './runtime';
 
 const temporaryDirectories: string[] = [];
 let testkit: Awaited<ReturnType<typeof createPluginTestkit>>;
@@ -109,6 +110,43 @@ describe('discoverScmRepositories on the real filesystem and Git boundary', () =
     expect(await readFile(join(matching, '.git', 'index'))).toEqual(indexBefore);
     expect(git(matching, 'rev-parse', 'HEAD')).toBe(headBefore);
     expect(git(matching, 'status', '--porcelain')).toBe(statusBefore);
+  });
+
+  it('says that Git is not installed instead of finding nothing', async () => {
+    const directory = await temporaryDirectory();
+    const folder = join(directory, 'selected');
+    await repository(join(folder, 'existing'), 'git@github.com:Happier-Dev/Onboarding.git');
+    const empty = join(directory, 'empty');
+    await mkdir(empty);
+    const discover = (cwd: string) => runAddedHostedSession({
+      environment: { ...process.env, PATH: '' }, workingDirectory: directory, end() {},
+    }, () => discoverScmRepositories({
+      request: { cwd, repositories: [{ kind: 'github', deployment: 'https://github.com',
+        repository: 'happier-dev/onboarding' }] }, workingDirectory: directory,
+      accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY, hostingProviderRegistry: registry,
+    }));
+
+    expect(await discover(folder)).toMatchObject({ success: false, errorCode: 'BACKEND_NOT_INSTALLED' });
+    // A folder without checkouts asks Git nothing.
+    expect(await discover(empty)).toEqual({ success: true, matches: [], skipped: [] });
+  });
+
+  it('keeps the checkouts it could read when Git was missing for another', async () => {
+    const directory = await temporaryDirectory();
+    const readable = join(directory, 'readable');
+    const refused = join(directory, 'refused');
+    await repository(readable);
+    await repository(refused);
+    const result = await runWithScmCommandRunner(async command => command.cwd === readable
+      ? { success: true, stdout: 'https://github.com/happier-dev/onboarding.git\n', stderr: '', exitCode: 0 }
+      : { success: false, stdout: '', stderr: 'The requested tool is absent', exitCode: -1, executableMissing: true },
+    () => discoverScmRepositories({
+      request: { cwd: directory, repositories: [{ kind: 'github', deployment: 'https://github.com',
+        repository: 'happier-dev/onboarding' }] }, workingDirectory: directory,
+      accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY, hostingProviderRegistry: registry,
+    }));
+    expect(result).toMatchObject({ success: true, matches: [{ rootPath: readable }],
+      skipped: [{ rootPath: refused, errorCode: 'BACKEND_NOT_INSTALLED' }] });
   });
 
   it('preserves the native failure code when the selected folder is missing', async () => {

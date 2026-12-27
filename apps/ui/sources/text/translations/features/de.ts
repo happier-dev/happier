@@ -20904,6 +20904,7 @@ const german: TeamsTranslationRoot = {
                 presetChanged: ({ team }: { team: string }) => `${team} hat dieses Setup geändert, seit dieser Rechner es angewendet hat`,
                 findClones: 'Vorhandene Klone suchen',
                 clonesFailed: ({ folder }: { folder: string }) => `${folder} konnte nicht durchsucht werden`,
+                clonesGitMissing: 'Git ist auf diesem Rechner nicht installiert. Installiere es und suche dann erneut.',
                 repositoryExisting: ({ path }: { path: string }) => `Dein Klon in ${path}, unverändert`,
                 startSession: 'Session starten',
                 sourceChanged: ({ team }: { team: string }) => `${team} hat das geteilte Setup dieses Repositorys geändert`,

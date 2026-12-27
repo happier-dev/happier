@@ -21126,6 +21126,7 @@ const polish: TeamsTranslationRoot = {
                 presetChanged: ({ team }: { team: string }) => `${team} zmienił tę konfigurację, odkąd ta maszyna ją zastosowała`,
                 findClones: 'Znajdź istniejące klony',
                 clonesFailed: ({ folder }: { folder: string }) => `Nie udało się przeszukać ${folder}`,
+                clonesGitMissing: 'Git nie jest zainstalowany na tej maszynie. Zainstaluj go i wyszukaj ponownie.',
                 repositoryExisting: ({ path }: { path: string }) => `Twój klon w ${path}, bez zmian`,
                 startSession: 'Rozpocznij sesję',
                 sourceChanged: ({ team }: { team: string }) => `${team} zmienił wspólną konfigurację tego repozytorium`,

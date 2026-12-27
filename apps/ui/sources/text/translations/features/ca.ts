@@ -21111,6 +21111,7 @@ const catalan: TeamsTranslationRoot = {
                 presetChanged: ({ team }: { team: string }) => `${team} ha canviat aquesta configuració des que aquesta màquina la va aplicar`,
                 findClones: 'Cerca clons existents',
                 clonesFailed: ({ folder }: { folder: string }) => `No s’ha pogut cercar a ${folder}`,
+                clonesGitMissing: 'Git no està instal·lat en aquesta màquina. Instal·la’l i torna a cercar.',
                 repositoryExisting: ({ path }: { path: string }) => `El teu clon a ${path}, tal com és`,
                 startSession: 'Comença una sessió',
                 sourceChanged: ({ team }: { team: string }) => `${team} ha canviat la configuració compartida d’aquest repositori`,
