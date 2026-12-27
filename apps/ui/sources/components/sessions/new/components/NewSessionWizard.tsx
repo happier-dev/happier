@@ -130,7 +130,7 @@ export interface NewSessionWizardProfilesProps {
     setFavoriteProfileIds: (ids: string[]) => void | Promise<void>;
     selectedProfileId: string | null;
     startAsLabel?: string;
-    roleSelection?: Readonly<{ value: string | null; onChange: (roleId: string) => void }>;
+    roleSelection?: import('../startAs/startAsPickerTypes').NewSessionRoleSelection;
     crewSelection?: import('../startAs/startAsPickerTypes').NewSessionCrewSelection;
     useOwnAccountForThisStart?: () => void;
     openStartAs?: () => void;

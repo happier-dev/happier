@@ -3,6 +3,7 @@ import type { CrewArtifactV1 } from '@happier-dev/protocol/sessions';
 
 import type { AgentInputChoiceMark } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import type { IconName } from '@/components/ui/icons/Icon';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 /** What a new Session starts as: a Preset (Code and Work included), a Role, or a Crew. */
 export type StartAsKind = 'preset' | 'role' | 'crew';
@@ -76,6 +77,12 @@ export type StartAsSection = Readonly<{
     /** Leads the list, above Recent, and keeps its rows: they are not listed again below (a Project's own picks). */
     leads?: boolean;
     source: StartAsSource;
+}>;
+
+export type NewSessionRoleSelection = Readonly<{
+    value: string | null;
+    onChange: (roleId: string) => void;
+    accountLifetime?: ServerAccountScopeLifetime;
 }>;
 
 /** The composer's Crew choice and what the Project it starts in picked. */

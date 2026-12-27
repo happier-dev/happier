@@ -191,10 +191,11 @@ export function useRoleCatalogEntry(roleId: string | null, serverId?: string | n
  * A role's name as people read it, never its id (`null` only without a role). Built-in and workflow
  * roles name themselves; only an Account Role reads the catalog, and says so while it loads.
  */
-export function useRoleDisplayName(roleId: string | null, workflowRoles?: readonly WorkflowRoleV1[], serverId?: string | null): string | null {
+export function useRoleDisplayName(roleId: string | null, workflowRoles?: readonly WorkflowRoleV1[], serverId?: string | null,
+    addressed?: ServerAccountScopeLifetime): string | null {
     const inlineName = roleId === null ? null : findRoleDisplayName(roleId, workflowRoles);
     const select = React.useCallback((entries: ReadonlyArray<RoleCatalogEntry>) => entries.find((entry) => entry.roleId === roleId) ?? null, [roleId]);
-    const { selection: entry, status } = useRoleCatalogSelection(select, true, serverId, roleId !== null && inlineName === null);
+    const { selection: entry, status } = useRoleCatalogSelection(select, true, serverId, roleId !== null && inlineName === null, addressed);
     if (roleId === null) return null;
     return inlineName ?? resolveRoleDisplayName(roleId, workflowRoles, { entry, status });
 }
@@ -208,9 +209,10 @@ export function readKnownRoleCatalogEntry(scope: ServerAccountScope, roleId: str
 }
 
 /** Summary readers observe the selected value, not unrelated catalog loading/status changes. */
-export function useRoleCatalogEntryValue(roleId: string | null, serverId?: string | null, refreshOnMount = true): RoleCatalogEntry | null {
+export function useRoleCatalogEntryValue(roleId: string | null, serverId?: string | null, refreshOnMount = true,
+    addressed?: ServerAccountScopeLifetime): RoleCatalogEntry | null {
     const select = React.useCallback((entries: ReadonlyArray<RoleCatalogEntry>) => entries.find((entry) => entry.roleId === roleId) ?? null, [roleId]);
-    return useRoleCatalogSelectionValue(select, refreshOnMount, serverId).selection;
+    return useRoleCatalogSelectionValue(select, refreshOnMount, serverId, true, addressed).selection;
 }
 
 /** Delegating role previews consume the callable-role list through the canonical renderer. */

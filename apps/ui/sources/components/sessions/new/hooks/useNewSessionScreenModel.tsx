@@ -1048,8 +1048,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         if (authoredAgentChoice?.kind !== 'crew') return;
         setStartAsEdit({ key: approvalProfileDraftKey, choice: authoredAgentChoice, keepRunningAsBot: enabled ? true : undefined });
     }, [approvalProfileDraftKey, authoredAgentChoice]);
-    const roleSelection = React.useMemo(() => ({ value: selectedRoleId, onChange: selectRole }), [selectedRoleId, selectRole]);
-    const selectedRoleName = useRoleDisplayName(selectedRoleId, undefined, targetServerId);
+    const roleAccountLifetime = targetAccountLifetime ?? undefined;
+    const roleSelection = React.useMemo(() => ({ value: selectedRoleId, onChange: selectRole, accountLifetime: roleAccountLifetime }),
+        [selectedRoleId, selectRole, roleAccountLifetime]);
+    const selectedRoleName = useRoleDisplayName(selectedRoleId, undefined, targetServerId, roleAccountLifetime);
     const hydratedPersistedContentAuthoringDraft = React.useMemo(() => {
         return scopedPersistedDraft
             ? buildNewSessionAuthoringDraftFromPersistedDraft(scopedPersistedDraft)
@@ -1621,7 +1623,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const eligibleRowPreset = rowPreset && isCrewRowPresetEligibleV1(rowPreset, previewCrew?.lead?.roleId) ? rowPreset : undefined;
     const crewLeadSetup = leadSetup?.kind === 'custom' ? leadSetup.setup : eligibleRowPreset;
     const startRoleId = selectedRoleId ?? previewCrew?.lead?.roleId ?? (presetStartsAs?.kind === 'role' ? presetStartsAs.roleId : null);
-    const startRole = useRoleCatalogEntryValue(startRoleId, targetServerId, startRoleId !== null)?.role;
+    const startRole = useRoleCatalogEntryValue(startRoleId, targetServerId, startRoleId !== null, roleAccountLifetime)?.role;
     const toStartRouting = React.useCallback((backendTarget: PersistedBackendTargetRefV2): SessionStartRoutingV1 | undefined => {
         const target = resolveAgentExecutionTargetForBackendTarget({ backendTarget, daemonMergedProjectionInputs: currentProjectionInputs });
         return target ? { target, key: resolveBackendTargetKeyV2(target) } : undefined;

@@ -15,7 +15,7 @@ import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/
 import { t } from '@/text';
 
 import { StartAsPicker } from './StartAsPicker';
-import type { NewSessionCrewSelection, StartAsChoice, StartAsFact, StartAsRow, StartAsSection } from './startAsPickerTypes';
+import type { NewSessionCrewSelection, NewSessionRoleSelection, StartAsChoice, StartAsFact, StartAsRow, StartAsSection } from './startAsPickerTypes';
 import { useStartAsCrewSource } from './useStartAsCrewSource';
 import { useStartAsPresetSource } from './useStartAsPresetSource';
 import { useStartAsRoleSource } from './useStartAsRoleSource';
@@ -30,7 +30,7 @@ type Props = Readonly<{
   machineName?: string | null;
   folderLabel?: string | null;
   /** Absent where this composer can't start as a Role or a Crew; its section is then not listed. */
-  roleSelection?: Readonly<{ value: string | null; onChange: (roleId: string) => void }>;
+  roleSelection?: NewSessionRoleSelection;
   crewSelection?: NewSessionCrewSelection;
   useOwnAccount?: () => void;
 }>;
@@ -66,7 +66,7 @@ export function NewSessionStartAsContent(props: Props) {
     describeTeam,
     onEditPreset: onEditProfile,
   });
-  const roles = useStartAsRoleSource(props.serverId);
+  const roles = useStartAsRoleSource(props.serverId, { accountLifetime: roleSelection?.accountLifetime });
   const { serverId } = props;
   const onNewCrew = React.useCallback(
     () => router.push(crewSettingsHref(newCrewRoute(), serverId ?? undefined)),

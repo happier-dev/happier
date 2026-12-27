@@ -14,8 +14,8 @@ import { START_AS_ICONS, type StartAsRow, type StartAsSource } from './startAsPi
  * and unavailable causes the Roles rail shows. Mounted only while the picker is open.
  */
 export function useStartAsRoleSource(serverId?: string | null, options?: Readonly<{
-  runsAs: 'session' | 'background_run';
-  accountLifetime: ServerAccountScopeLifetime;
+  runsAs?: 'session' | 'background_run';
+  accountLifetime?: ServerAccountScopeLifetime;
   active?: boolean;
 }>): StartAsSource {
   const { theme } = useUnistyles();
