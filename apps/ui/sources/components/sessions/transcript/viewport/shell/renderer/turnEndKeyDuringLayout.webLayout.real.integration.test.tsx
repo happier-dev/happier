@@ -59,6 +59,6 @@ it.each([false, true])('draws a turn end once when layout overlaps its move (col
     const afterCommit = [...harness.container.querySelectorAll('[data-row]')].map(element => element.getAttribute('data-row'));
     expect(beforeCommit.filter(id => id === marker.id).length).toBeLessThanOrEqual(1);
     expect(afterCommit).toHaveLength(moved.length);
-    expect(afterCommit.toSorted()).toEqual(moved.map(row => row.id).sort());
+    expect(afterCommit.sort()).toEqual(moved.map(row => row.id).sort());
     expect(errors.mock.calls.flat().filter(value => typeof value === 'string' && value.includes('Detected overlapping key'))).toEqual([]);
 });

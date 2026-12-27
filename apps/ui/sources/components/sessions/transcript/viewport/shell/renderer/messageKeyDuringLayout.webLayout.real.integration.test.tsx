@@ -120,10 +120,10 @@ it.each([
     await harness.flush();
     const ending = renderedIds();
     expect(errors.mock.calls.flat().filter(value => typeof value === 'string' && value.includes('Detected overlapping key'))).toEqual([]);
-    expect(during.toSorted()).toEqual(beforeIds.toSorted());
+    expect(during.sort()).toEqual(beforeIds.sort());
     expect(duringRows).toEqual(cold ? [] : before);
     if (!cold) expect(duringPosition).toBe(duringPositionAtIndex);
-    expect(ending.toSorted()).toEqual(after.map(row => row.id).sort());
+    expect(ending.sort()).toEqual(after.map(row => row.id).sort());
     const state = list.current?.getState();
     expect(state?.positionByKey(after[after.length - 1].id)).toBe(state?.positionAtIndex(after.length - 1));
     expect(state?.contentLength).toBe(after.length * 40 + (after.includes(reply) ? replyHeight - 40 : 0));
