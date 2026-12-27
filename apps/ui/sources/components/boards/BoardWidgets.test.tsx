@@ -555,7 +555,8 @@ describe('WorkBoard widgets', () => {
     it.each([
         { status: 'unknown', code: 'board_write_unknown' },
         { status: 'refused', code: 'action_unavailable' },
-    ] as const)('offers Undo again for the arrivals a save lost as $status left on the Board', async (lostOutcome) => {
+        { status: 'refused', code: 'widget_area_unavailable' },
+    ] as const)('offers Undo again for the arrivals a save lost as $status $code left on the Board', async (lostOutcome) => {
         const agentA = placement(copy('agent-a', NOTES));
         const agentB = placement(copy('agent-b', NOTES));
         const b = boardStore(boardWith([]));

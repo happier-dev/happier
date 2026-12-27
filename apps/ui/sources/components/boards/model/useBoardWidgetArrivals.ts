@@ -1,11 +1,16 @@
 import * as React from 'react';
-import type { WorkBoardIntentV1, WorkBoardV1, WorkBoardWidgetPlacementV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import type { WorkBoardIntentV1, WorkBoardV1, WorkBoardWidgetMutationErrorV1, WorkBoardWidgetPlacementV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { captureWorkBoardWidgetMoveV1 } from '@happier-dev/protocol/widgets';
 
 import { useSessionBoardArrivals } from '@/components/sessions/board/useSessionBoardArrivals';
 
 import { useAcknowledgedWorkBoard } from './useWorkBoards';
 import type { WorkBoardSaveOutcome } from './workBoardSaveQueue';
+
+/** The copy's own answers: it is gone already, or somebody changed it since it arrived. */
+const COPY_ANSWERS: ReadonlySet<string> = new Set<WorkBoardWidgetMutationErrorV1['code']>([
+    'widget_instance_not_found', 'widget_instance_changed', 'widget_placement_changed',
+]);
 
 /**
  * Which acknowledged widgets are arrival news: those that appeared while the Board was on screen
@@ -75,7 +80,7 @@ export function useAcknowledgedBoardWidgetArrivals(
         for (const [index, { placement, capture }] of removals.entries()) {
             const outcome = await dispatch({ kind: 'widget_remove', boardId, ref: placement.ref, ...capture });
             // A copy changed since it arrived answers for itself and stays; the others are still tried.
-            if (outcome.status !== 'unknown' && (outcome.status !== 'refused' || outcome.code.startsWith('widget_'))) continue;
+            if (outcome.status !== 'unknown' && (outcome.status !== 'refused' || COPY_ANSWERS.has(outcome.code))) continue;
             // The save never reached the Account: this copy and those not tried yet are offered again.
             const left = new Set(removals.slice(index).map(removal => removal.placement.instance.id));
             setDismissed(previous => new Set([...previous].filter(id => !left.has(id))));
