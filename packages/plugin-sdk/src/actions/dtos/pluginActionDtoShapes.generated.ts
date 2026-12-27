@@ -1536,6 +1536,9 @@ export type ActionDtoShape_0583b901534e9a64 = [
         defaultValue: string;
     }
 ][0];
+export type ActionDtoShape_0584cc853a9e7b04 = [
+    undefined | ActionDtoShape_c8bafb71c3346cda
+][0];
 export type ActionDtoShape_0585487ac0dc26b6 = [
     {
         kind: 'managedAgentStart';
@@ -7021,6 +7024,21 @@ export type ActionDtoShape_1bfa264d0b7f9e83 = [
     {
         fields: Record<'activeDays' | 'agentActiveDays' | 'agentMix' | 'agentTime' | 'avatar' | 'bestStreak' | 'bio' | 'calendar' | 'currentStreak' | 'dayNightActivity' | 'footprint' | 'highlights' | 'links' | 'machineKinds' | 'mergedPrs' | 'name' | 'peakParallel' | 'projects' | 'punch' | 'sessionDurations' | 'since' | 'sourceSplit' | 'supporter' | 'tokens' | 'weeklyAgentMix' | 'weeklyPeakParallel', boolean>;
         indexable: boolean;
+    }
+][0];
+export type ActionDtoShape_1bfc22c48a0ea61a = [
+    {
+        roleId: string;
+        role: ActionDtoShape_2b67a06fea88d62f;
+        shared: boolean;
+        viewOnly: boolean;
+        migratedFromV0_2: boolean;
+        override?: ActionDtoShape_0584cc853a9e7b04;
+        revision?: ActionDtoShape_fd53b42ff78cf321;
+        owner?: ActionDtoShape_7329bd0273040256;
+        ownerDisplayName?: null | string | undefined;
+        canDelete?: boolean | undefined;
+        pluginDisplayName?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_1c0f14ae924c8733 = [
@@ -21000,20 +21018,6 @@ export type ActionDtoShape_557907b1175bd46a = [
         params?: Record<string, number> | undefined;
         dissolve?: ActionDtoShape_2611761e7c880354;
         strength?: number | undefined;
-    }
-][0];
-export type ActionDtoShape_55882ad5df326e61 = [
-    {
-        roleId: string;
-        role: ActionDtoShape_2b67a06fea88d62f;
-        shared: boolean;
-        viewOnly: boolean;
-        migratedFromV0_2: boolean;
-        revision?: ActionDtoShape_fd53b42ff78cf321;
-        owner?: ActionDtoShape_7329bd0273040256;
-        ownerDisplayName?: null | string | undefined;
-        canDelete?: boolean | undefined;
-        pluginDisplayName?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_5590a0ccfec6b239 = [
@@ -49008,6 +49012,18 @@ export type ActionDtoShape_c8b4f1b61fa6272b = [
 export type ActionDtoShape_c8b7603b54cf3613 = [
     undefined | {
         id: string;
+    }
+][0];
+export type ActionDtoShape_c8bafb71c3346cda = [
+    {
+        roleId: string;
+        engine?: ActionDtoShape_cb63c0a65e12e3d7;
+        runsAs?: ActionDtoShape_9a4118be0ceeccf0;
+        workspaceWrites?: 'allow' | 'deny' | undefined;
+        secondOpinion?: 'encouraged' | 'off' | undefined;
+        canDelegateToOtherRoles?: boolean | undefined;
+        instructionsOverride?: ActionDtoShape_8f8f48fb482e2006;
+        automations?: ActionDtoShape_378746510c3c3c6d;
     }
 ][0];
 export type ActionDtoShape_c8c0dc53f541a3df = [
