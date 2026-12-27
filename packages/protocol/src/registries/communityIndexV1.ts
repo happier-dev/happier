@@ -53,6 +53,8 @@ const listingMetadata = {
   publisherByline: indexedText,
 };
 
+const communityIndexListingStatus = z.enum(['live', 'restricted', 'withdrawn']);
+
 export const CommunityIndexPublisherPreviewQueryV1Schema = z.strictObject({ slug: z.optional(CommunityIndexSlugV1Schema) });
 export const CommunityIndexPublisherPreviewV1Schema = z.union([
   z.strictObject({ publicByline: z.nullable(z.string()) }),
@@ -61,6 +63,7 @@ export const CommunityIndexPublisherPreviewV1Schema = z.union([
     summary: listingMetadata.summary,
     license: listingMetadata.license,
     publisherByline: listingMetadata.publisherByline,
+    status: z.optional(communityIndexListingStatus),
     expectedWorkflowVersion: z.optional(CommunityIndexVersionV1Schema),
   }) }),
 ]);
@@ -133,7 +136,7 @@ export const CommunityIndexListingUpdatesV1Schema = z.strictObject({ listings: z
 export type CommunityIndexListingUpdatesV1 = z.infer<typeof CommunityIndexListingUpdatesV1Schema>;
 export const CommunityIndexPublisherListingV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string(), slug: CommunityIndexSlugV1Schema, kind: RegistryKindV1Schema,
-  status: z.enum(['live', 'restricted', 'withdrawn']), restrictionReason: z.nullable(z.string()),
+  status: communityIndexListingStatus, restrictionReason: z.nullable(z.string()),
   ...listingMetadata,
   versions: z.array(CommunityIndexVersionSummaryV1Schema), reportCount: count,
 }));

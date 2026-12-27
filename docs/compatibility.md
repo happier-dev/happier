@@ -20647,9 +20647,14 @@ Store publish confirmation reads `GET /v1/community-index/publisher-preview`
 on the selected Index using native Home or scoped publisher authentication.
 The response carries the currently disclosed public profile name, or `null`
 when the publisher can enter an alias. With `?slug=…` it carries the owned
-listing’s title, summary, licence and stored byline for version publication.
-The read is uncached. Creation and metadata updates still validate the
-byline at the Index when they write.
+listing’s title, summary, licence, stored byline and current status for version
+publication. The sheet shows the restriction before submission and the Index
+accepts new versions while the listing is restricted. Older development Indexes
+may omit status. The sheet can still submit a version and only describes it as
+public when the preview says the listing is live. Older strict clients need
+matching Home and Protocol sources to read the new response. The read is
+uncached. Creation and metadata updates still validate the byline at the Index
+when they write.
 
 For a Workflow listing with a numeric current version, the publisher preview
 can include `expectedWorkflowVersion`. Passing that value when publishing a

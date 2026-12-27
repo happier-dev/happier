@@ -137,8 +137,11 @@ happier actions invoke store.listing.mine --input-json '{}' --json
 happier actions invoke store.listing.publisher_preview --input-json '{"slug":"my-listing"}' --json
 ```
 
-The inventory is scoped to the signed-in Account. If that Account cannot open
-the requested publisher preview, the command returns `not_found`.
+The inventory is scoped to the signed-in Account. An owned listing’s preview
+includes its current status. You can publish a new version while a listing is
+under review. It stays restricted until the Store operator restores it. If the
+Account cannot open the requested publisher preview, the command returns
+`not_found`.
 
 ## Verified Community listings in 0.3 development
 

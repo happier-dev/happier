@@ -273,6 +273,12 @@ export function StorePublishSheet(
   const title = existingListing?.title ?? (draft.title.trim() || props.name);
   const summary = existingListing?.summary ?? draft.summary.trim();
   const license = existingListing?.license ?? (publishedAs ? '' : storePublishLicenceName(draft));
+  const listingStatus = existingListing?.status;
+  const publicDraft = !publishedAs || listingStatus === 'live';
+  const versionNotice = listingStatus === 'restricted'
+    ? t('capabilities.store.community.listing.restrictedFallback')
+    : listingStatus === 'withdrawn' ? t('capabilities.store.community.publish.errors.listing_unavailable')
+    : listingStatus === 'live' ? t('capabilities.store.community.publish.newVersionNotice', { name: title }) : null;
   React.useEffect(() => {
     setChrome?.({
       kind: 'card',
@@ -315,7 +321,7 @@ export function StorePublishSheet(
       ) : (
         <ModalCardFooterActions
           cancel={{ onPress: onClose, testID: 'store.publish.cancel' }}
-          status={toFile ? null : publishedAs ? t('capabilities.store.community.publish.newVersionNotice', { name: title }) : byline
+          status={toFile ? null : publishedAs ? versionNotice : byline
             ? t('capabilities.store.community.publish.publicNoticeAs', { name: byline })
             : t(publisherFacts ? 'capabilities.store.community.publish.bylineMissing' : 'capabilities.store.community.publish.publicNotice')}
           statusTestID="store.publish.notice"
@@ -353,8 +359,12 @@ export function StorePublishSheet(
     setChrome,
     title,
     toFile,
+    versionNotice,
   ]);
 
+  const visibility = listingStatus === 'restricted' || listingStatus === 'withdrawn'
+    ? t(`capabilities.store.community.mine.status.${listingStatus}`)
+    : publicDraft ? t('capabilities.store.community.publish.visibilityValue') : null;
   const bylineFact = { label: t('capabilities.store.community.publish.byline'), value: byline };
   const licenceFact = { label: t('capabilities.store.community.publish.licence'), value: license };
   const listedOn = t('capabilities.store.community.publish.listedOn');
@@ -365,7 +375,7 @@ export function StorePublishSheet(
     licenceFact,
     bylineFact,
   ] : [
-    ...(toFile ? [] : [{ label: t('capabilities.store.community.publish.visibility'), value: t('capabilities.store.community.publish.visibilityValue') }]),
+    ...(!toFile && visibility ? [{ label: t('capabilities.store.community.publish.visibility'), value: visibility }] : []),
     ...(byline ? [bylineFact] : []),
     licenceFact,
     ...(selectedDestination ? [{ label: listedOn, value: selectedDestination.label }] : []),
@@ -390,9 +400,9 @@ export function StorePublishSheet(
     <View style={styles.section} testID="store.publish.content">
       {payload.kind === 'designTemplate' ? null : <View style={styles.asideHead}>
         <Text variant="label" emphasis="semiBold">{t('capabilities.store.community.publish.contentTitle')}</Text>
-        <Text variant="meta" style={styles.quiet}>
+        {publicDraft ? <Text variant="meta" style={styles.quiet}>
           {t('capabilities.store.community.publish.contentHint')}
-        </Text>
+        </Text> : null}
       </View>}
       <StorePayloadPreview payload={payload} title={props.name} exact bounded collapseVisual={payload.kind === 'designTemplate'} />
     </View>
@@ -608,9 +618,9 @@ export function StorePublishSheet(
         <View style={styles.aside(phone)}>
           <View style={styles.asideHead}>
             <Text variant="label" emphasis="semiBold">{t('capabilities.store.community.publish.previewTitle')}</Text>
-            <Text variant="meta" style={styles.quiet}>
+            {publicDraft ? <Text variant="meta" style={styles.quiet}>
               {t('capabilities.store.community.publish.previewHint')}
-            </Text>
+            </Text> : null}
           </View>
           {/* The card fills its parent; here it keeps its own height instead of the column's. */}
           <View>{preview}</View>
@@ -625,7 +635,7 @@ export function StorePublishSheet(
             </ListPresentationProvider>
           </View> : null}
           {content}
-          {publication.removed ? <View style={styles.removed}>
+          {publication.removed && (publicDraft || publication.removed.length > 0) ? <View style={styles.removed}>
             <View style={styles.asideHead}>
               <Text variant="label" emphasis="semiBold">{t('capabilities.store.community.publish.removedTitle')}</Text>
               <Text variant="meta" style={styles.quiet}>

@@ -130,7 +130,7 @@ describe('Publish to Store', () => {
       route: request => {
         if (request.path === '/v1/community-index/publisher-preview') return Response.json({ listing: {
           title: 'Release notes', summary: 'Prepare notes', license: 'CC0', publisherByline: 'Public Creator',
-          expectedWorkflowVersion: currentVersion,
+          expectedWorkflowVersion: currentVersion, status: 'live',
         } });
         if (request.path !== `/v1/community-index/listings/${listingId}/versions`) return undefined;
         posts.push(request);
@@ -625,11 +625,13 @@ describe('Publish to Store', () => {
   });
 
   it.each([
-    { republish: false, linked: true, restricted: false },
-    { republish: true, linked: true, restricted: false },
-    { republish: true, linked: true, restricted: true },
-    { republish: true, linked: false, restricted: false },
-  ])('publishes from a self-hosted Home to the selected or recorded Account Service (republish: $republish, linked: $linked, restricted: $restricted)', async ({ republish, linked, restricted }) => {
+    { republish: false, linked: true, status: undefined },
+    { republish: true, linked: true, status: undefined },
+    { republish: true, linked: true, status: 'restricted' },
+    { republish: true, linked: true, status: 'withdrawn' },
+    { republish: true, linked: false, status: undefined },
+  ])('publishes from a self-hosted Home to the selected or recorded Account Service (republish: $republish, linked: $linked, status: $status)', async ({ republish, linked, status }) => {
+    const restricted = status === 'restricted';
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
     const { APP_HAPPIER_COMMUNITY_SOURCE } = await import('@/registries/appRegistrySources');
     const cloudEndpoint = new URL(APP_HAPPIER_COMMUNITY_SOURCE.url).origin;
@@ -658,10 +660,11 @@ describe('Publish to Store', () => {
           }
           if (request.path === '/v1/community-index/publisher-preview') {
             return Response.json(republish ? { listing: {
-              title: 'The original Store listing', summary: 'A frozen collection', license: 'CC0', publisherByline: 'Original Byline',
+              title: 'The original Store listing', summary: 'A frozen collection', license: 'CC0', publisherByline: 'Original Byline', status,
             } } : { publicByline: 'Community Creator' });
           }
           if (request.path === (republish ? '/v1/community-index/listings/line-icons/versions' : '/v1/community-index/listings')) {
+            if (status === 'withdrawn') return Response.json({ error: 'listing_unavailable' }, { status: 409 });
             return Response.json({ slug: 'line-icons', version: '3', ...(republish ? { status: restricted ? 'restricted' : 'live' } : {}) }, { status: 201 });
           }
           return undefined;
@@ -720,15 +723,34 @@ describe('Publish to Store', () => {
         expect(screen.getTextContent()).toContain('The original Store listing');
         expect(screen.findByTestId('store.publish.byline')).toBeNull();
         expect(screen.findByTestId('store.publish.title')).toBeNull();
+        expect(screen.getTextContent()).not.toContain(t('capabilities.store.community.publish.visibilityValue'));
+        expect(screen.getTextContent()).not.toContain(t('capabilities.store.community.publish.removedNothing'));
+        if (restricted) {
+          expect(screen.findByTestId('store.publish.notice')?.props.children)
+            .toBe(t('capabilities.store.community.listing.restrictedFallback'));
+          expect(screen.getTextContent()).toContain(t('capabilities.store.community.mine.status.restricted'));
+        } else if (status === 'withdrawn') {
+          expect(screen.findByTestId('store.publish.notice')?.props.children)
+            .toBe(t('capabilities.store.community.publish.errors.listing_unavailable'));
+          expect(screen.getTextContent()).toContain(t('capabilities.store.community.mine.status.withdrawn'));
+        } else {
+          expect(screen.findByTestId('store.publish.notice')).toBeNull();
+        }
       } else {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Home Creator'));
         await screen.pressByTestIdAsync(`store.publish.destination:account-service:${cloudIdentityId}`);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Community Creator'));
         expect(screen.getTextContent()).not.toContain('Home Creator');
       }
+      expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false);
       await screen.pressByTestIdAsync('store.publish.primary');
 
-      await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
+      if (status === 'withdrawn') {
+        await vi.waitFor(() => expect(screen.findByTestId('store.publish.failure')).not.toBeNull());
+        expect(screen.findByTestId('store.publish.result')).toBeNull();
+      } else {
+        await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
+      }
       expect(homePosts).toHaveLength(0);
       expect(cloudRequests).toHaveLength(4);
       expect(cloudRequests[0]!.path).toBe('/v1/account-directory/community-index/publisher-credential');
@@ -750,7 +772,7 @@ describe('Publish to Store', () => {
         expect(screen.findByTestId('store.publish.copyLink')).toBeNull();
         expect(screen.findByTestId('store.publish.openListing')).toBeNull();
         expect(screen.findByTestId('store.publish.mine')).not.toBeNull();
-      } else {
+      } else if (status !== 'withdrawn') {
         expect(screen.findByTestId('store.publish.copyLink')).not.toBeNull();
       }
     } finally {

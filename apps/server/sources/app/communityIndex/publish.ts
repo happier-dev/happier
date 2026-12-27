@@ -65,7 +65,7 @@ export async function readOwnedCommunityIndexVersionPreview(accountId: string, s
         const listing = await tx.communityIndexListing.findUnique({
             where: { slug, publisherAccountId: accountId },
             select: {
-                kind: true, title: true, summary: true, license: true, publisherByline: true,
+                kind: true, title: true, summary: true, license: true, publisherByline: true, status: true,
                 // The next Workflow publish follows the latest reserved identity, including a purged version.
                 versions: { select: { version: true }, orderBy: versionOrder, take: 1 },
             },

@@ -609,7 +609,7 @@ describe('Community Index through the server API', () => {
             const existing = await app.inject({ url: `${previewPath}?slug=creator-profile-listing`, headers: bearer(publisher) });
             expect(existing.statusCode).toBe(200);
             expect(CommunityIndexPublisherPreviewV1Schema.parse(existing.json())).toEqual({ listing: {
-                title: 'Creator profile listing', summary: '', license: 'CC0-1.0', publisherByline: 'Creator Profile',
+                title: 'Creator profile listing', summary: '', license: 'CC0-1.0', publisherByline: 'Creator Profile', status: 'live',
             } });
             const other = await db.account.create({ data: { publicKey: 'community-other-creator-profile' } });
             const otherNative = await auth.createToken(other.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
@@ -856,11 +856,26 @@ describe('Community Index through the server API', () => {
             expect(restricted.statusCode).toBe(403);
             expect(restricted.json()).toEqual({ status: 'restricted', reason: 'Attribution review' });
             expect(restricted.headers['access-control-allow-origin']).toBe('*');
+            const previewUrl = `${COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1}?slug=${listing.slug}`;
+            expect((await app.inject(previewUrl)).statusCode).toBe(401);
+            const foreignPreview = await app.inject({ url: previewUrl, headers: bearer(readerToken) });
+            expect(foreignPreview.statusCode).toBe(404);
+            expect(foreignPreview.json()).toEqual({ error: 'not_found' });
+            for (const token of [creatorToken, credential.json().token]) {
+                const preview = await app.inject({ url: previewUrl, headers: bearer(token) });
+                expect(preview.statusCode, preview.body).toBe(200);
+                expect(preview.headers['cache-control']).toBe('no-store');
+                expect(preview.json()).toEqual({ listing: {
+                    title: 'Weekly review system', summary: listing.summary, license: listing.license,
+                    publisherByline: listing.publisherByline, status: 'restricted',
+                } });
+            }
             const third = { ...payload, version: '3.0.0' };
             const thirdVersion = { version: third.version, payload: third };
             const savedDuringRestriction = await send('POST', `${path}/versions`, credential.json().token, thirdVersion);
             expect(savedDuringRestriction.statusCode, savedDuringRestriction.body).toBe(201);
             expect(savedDuringRestriction.json()).toEqual({ slug: 'weekly-review', version: third.version, status: 'restricted' });
+            expect((await app.inject(`${path}/versions/${third.version}`)).statusCode).toBe(403);
             const replayDuringRestriction = await send('POST', `${path}/versions`, credential.json().token, thirdVersion);
             expect(replayDuringRestriction.statusCode).toBe(201);
             expect(replayDuringRestriction.json()).toEqual(savedDuringRestriction.json());
@@ -1015,6 +1030,10 @@ describe('Community Index through the server API', () => {
             const withdraw = await app.inject({ method: 'DELETE', url: path, headers: bearer(publisherToken) });
             expect(withdraw.statusCode, withdraw.body).toBe(200);
             expect((await app.inject(path)).statusCode).toBe(404);
+            const preview = await app.inject({ url: `${COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1}?slug=${listing.slug}`,
+                headers: bearer(publisherToken) });
+            expect(preview.statusCode, preview.body).toBe(200);
+            expect(preview.json().listing.status).toBe('withdrawn');
             const queue = await app.inject({ url: moderationReportsPath, headers: bearer(operatorToken) });
             expect(CommunityIndexReportsV1Schema.parse(queue.json()).reports).toContainEqual(expect.objectContaining({
                 id: report.id, slug: listing.slug, listingOperation: null,
