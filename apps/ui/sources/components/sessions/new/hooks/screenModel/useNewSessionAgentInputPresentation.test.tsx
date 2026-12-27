@@ -160,6 +160,15 @@ describe('useNewSessionAgentInputPresentation', () => {
         expect(canAttemptMachineSpawn({ scope, selectedMachineId, machine, spawnReadiness: readiness })).toBe(false);
         machine = { ...machine, active: true, activeAt: Date.now() };
         publishMachineActivityForTest([machine]);
+        const sessionsEnabledMachine = machine;
+        machine = { ...machine, metadata: { ...machine.metadata!, rolesV1: { active: [] } } };
+        readiness = resolveMachineSpawnReadiness({ scope, selectedMachineId: 'm1', machine, keyAvailable: true, rpcAvailable: true });
+        await hook.rerender();
+        expect(canAttemptMachineSpawn({ scope, selectedMachineId, machine, spawnReadiness: readiness })).toBe(false);
+        expect(hook.getCurrent().connectionStatus).toMatchObject({
+            text: 'machineDetailPage.startUnavailable.sessionsOff(machine=Host one)', isPulsing: false, recovery: 'machine',
+        });
+        machine = sessionsEnabledMachine;
         readiness = resolveMachineSpawnReadiness({ scope, selectedMachineId: 'm1', machine, keyAvailable: false, rpcAvailable: true });
         await hook.rerender();
         expect(hook.getCurrent().connectionStatus).toMatchObject({

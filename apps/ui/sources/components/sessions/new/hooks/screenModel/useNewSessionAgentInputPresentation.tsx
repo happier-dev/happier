@@ -9,6 +9,7 @@ import type { BackendTargetRefV2} from '@happier-dev/protocol/backends/targets/b
 import type { WindowsRemoteSessionLaunchMode } from '@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode';
 import type { ImperativeRouter } from 'expo-router';
 
+import { describeMachineStartUnavailable } from '@/components/machines/page/machineStartAvailability';
 import { useNewSessionCheckoutActionChip, type NewSessionPullRequestReview } from '@/components/sessions/new/hooks/screenModel/useNewSessionCheckoutActionChip';
 import { useNewSessionAgentInputExtraActionChips } from '@/components/sessions/new/hooks/screenModel/useNewSessionAgentInputExtraActionChips';
 import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
@@ -138,6 +139,10 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     });
     // The sentence names the machine, or says "this machine" while its details are locked or loading; never its id.
     const selectedMachineLabel = getMachineSentenceName(params.selectedMachine);
+    const sessionsOffDescription = selectedMachineReachability === 'reachable'
+        && params.selectedMachineSpawnReadiness?.status === 'roleInactive'
+        ? describeMachineStartUnavailable(params.selectedMachineSpawnReadiness, selectedMachineLabel)
+        : undefined;
     const destination = resolveMachineDestinationPurposeEligibility('session', undefined, params.selectedMachine ?? undefined, scope);
     const nativePresence = params.selectedMachineManagedPresence?.offline;
     const wakeDescription = nativePresence?.state === 'starting' ? nativePresence.word
@@ -184,7 +189,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
                 ? selectedMachineKeyPending
                     ? t('errors.machineKeyPending')
                     : t('machineRequester.keyPending', { machine: selectedMachineLabel })
-                : t('newSession.machineOfflineInlineTitle'),
+                : sessionsOffDescription ?? t('newSession.machineOfflineInlineTitle'),
             color: params.theme.colors.state.danger.textForeground,
             dotColor: params.theme.colors.state.danger.foreground,
             isPulsing: false,
@@ -201,6 +206,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         selectedMachineMissing,
         selectedMachineReadinessStatus,
         selectedMachineKeyPending,
+        sessionsOffDescription,
         selectedMachineLabel,
         params.theme.colors.state.danger.foreground,
         params.theme.colors.state.danger.textForeground,
