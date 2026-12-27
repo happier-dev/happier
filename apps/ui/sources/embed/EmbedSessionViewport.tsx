@@ -10,7 +10,6 @@ import {
     type EmbeddedSessionTarget,
     type SessionViewEmbeddedPresentation,
 } from '@/components/sessions/shell/embedded/EmbeddedSessionProvider';
-import { clearSessionSurfaceVisibilityForNonSessionRoute } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { useEmbedSessionRuntime } from '@/embed/runtime/EmbedSessionRuntimeProvider';
 import { EmbedRuntimeStateSurface } from '@/embed/state/EmbedRuntimeStateSurface';
 import { buildEmbedSessionPresentation } from '@/embed/embedSessionPresentation';
@@ -47,7 +46,6 @@ export function EmbedSessionViewport() {
     const { theme } = useUnistyles();
     const pathname = usePathname();
     const facts = useEmbedSurfaceFacts();
-    React.useEffect(() => { clearSessionSurfaceVisibilityForNonSessionRoute(pathname); }, [pathname]);
     const onCreate = React.useCallback((draft: EmbeddedNewSessionDraft, attempt: Readonly<{ attemptId: string }>) => (
         runtime.createSession(draft, attempt)
     ), [runtime]);

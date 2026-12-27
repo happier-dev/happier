@@ -34,10 +34,7 @@ import { tracking } from '@/track/tracking';
 import '@/sync/localHydration';
 import { restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
 import { storage } from '@/sync/domains/state/storage';
-import {
-    clearSessionSurfaceVisibilityForNonSessionRoute,
-    isSessionSurfaceVisible,
-} from '@/sync/domains/session/sessionSurfaceVisibility';
+import { isSessionSurfaceVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { InboxWorkSourcesBoundary } from '@/hooks/inbox/InboxWorkSourcesBoundary';
 import { NotificationsSettingsV1Schema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { useTrackScreens } from '@/track/useTrackScreens';
@@ -827,15 +824,6 @@ const AppBootScreenTracker = React.memo(function AppBootScreenTracker(): null {
     return null;
 });
 
-/** Isolated leaf so pathname changes clear non-session visibility without re-rendering AppBoot. */
-const AppBootSessionVisibilityRouteSync = React.memo(function AppBootSessionVisibilityRouteSync(): null {
-    const pathname = useCurrentRoutePathname();
-    React.useEffect(() => {
-        clearSessionSurfaceVisibilityForNonSessionRoute(pathname);
-    }, [pathname]);
-    return null;
-});
-
 /** Isolated leaf that holds the web launch curtain only while standalone lazy routes mount. */
 const AppBootLaunchCurtainHold = React.memo(function AppBootLaunchCurtainHold(props: Readonly<{ enabled: boolean }>): null {
     const pathname = useCurrentRoutePathname();
@@ -920,7 +908,6 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
     const renderFirstOpen = (content: React.ReactNode, launch?: React.ReactNode) => (
         <>
             <AppBootScreenTracker />
-            <AppBootSessionVisibilityRouteSync />
             {launchCurtain ? <AppBootLaunchCurtainHold enabled={launchCurtain} /> : null}
             {!bootReady ? <AppBootFirstOpenSegmentsSync segmentsRef={firstOpenSegments} /> : null}
             {launch}

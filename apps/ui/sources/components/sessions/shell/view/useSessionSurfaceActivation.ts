@@ -1,10 +1,12 @@
 import * as React from 'react';
 
+import { useCurrentRoutePathnameSelector } from '@/components/appShell/workspace/currentRouteLocation';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import {
     clearFocusedSessionId,
     clearRouteAnchorSessionId,
     getSessionSurfaceVisibilityResetVersion,
+    isSessionRoutePathname,
     markSessionSurfaceHidden,
     markSessionSurfaceVisible,
     setFocusedSessionId,
@@ -30,6 +32,7 @@ export type UseSessionSurfaceActivationInput = Readonly<{
     surfaceRetained?: boolean;
     surfaceVisible: boolean;
     routeAnchor: boolean;
+    nativeRouteSurface?: boolean;
 }>;
 
 export type UseSessionSurfaceActivationResult = Readonly<{
@@ -37,6 +40,7 @@ export type UseSessionSurfaceActivationResult = Readonly<{
     isVisible: boolean;
 }>;
 
+const allowIndependentSurface = () => true;
 const selectHasWorkspace = (value: WorkspaceNavigationContextValue | null) => value !== null;
 
 export function useSessionSurfaceActivation(
@@ -44,6 +48,12 @@ export function useSessionSurfaceActivation(
 ): UseSessionSurfaceActivationResult {
     const normalizedSessionId = normalizeSessionId(input.sessionId);
     const workspaceOwnsRouteAnchor = useOptionalWorkspaceNavigation(selectHasWorkspace);
+    // A native back-stack screen can stay mounted after navigation leaves Sessions.
+    const routeAllowsDemand = useCurrentRoutePathnameSelector(
+        input.nativeRouteSurface ? isSessionRoutePathname : allowIndependentSurface,
+    );
+    const surfaceVisible = input.surfaceVisible && routeAllowsDemand;
+    const routeAnchor = input.routeAnchor && routeAllowsDemand;
     const visibilityResetVersion = React.useSyncExternalStore(
         subscribeSessionSurfaceVisibilityReset,
         getSessionSurfaceVisibilityResetVersion,
@@ -52,7 +62,7 @@ export function useSessionSurfaceActivation(
 
     React.useLayoutEffect(() => {
         if (!normalizedSessionId) return;
-        if (!input.surfaceVisible) {
+        if (!surfaceVisible) {
             return;
         }
         markSessionSurfaceVisible(normalizedSessionId, input.serverId);
@@ -65,14 +75,14 @@ export function useSessionSurfaceActivation(
     }, [
         input.onSessionVisible,
         input.serverId,
-        input.surfaceVisible,
+        surfaceVisible,
         normalizedSessionId,
         visibilityResetVersion,
     ]);
 
     React.useLayoutEffect(() => {
         if (!normalizedSessionId) return;
-        if (!input.surfaceVisible || !input.surfaceFocused) {
+        if (!surfaceVisible || !input.surfaceFocused) {
             return;
         }
         setFocusedSessionId(normalizedSessionId, input.serverId);
@@ -87,7 +97,7 @@ export function useSessionSurfaceActivation(
     }, [
         input.surfaceFocused,
         input.serverId,
-        input.surfaceVisible,
+        surfaceVisible,
         normalizedSessionId,
         visibilityResetVersion,
     ]);
@@ -103,7 +113,7 @@ export function useSessionSurfaceActivation(
 
     React.useLayoutEffect(() => {
         if (!normalizedSessionId) return;
-        if (!input.routeAnchor || workspaceOwnsRouteAnchor) {
+        if (!routeAnchor || workspaceOwnsRouteAnchor) {
             return;
         }
         // Standalone/onboarding surfaces have no workspace route owner.
@@ -111,12 +121,12 @@ export function useSessionSurfaceActivation(
         return () => {
             clearRouteAnchorSessionId(normalizedSessionId);
         };
-    }, [input.routeAnchor, input.serverId, normalizedSessionId, visibilityResetVersion, workspaceOwnsRouteAnchor]);
+    }, [routeAnchor, input.serverId, normalizedSessionId, visibilityResetVersion, workspaceOwnsRouteAnchor]);
 
     const hasSessionId = normalizedSessionId.length > 0;
 
     return React.useMemo(() => ({
-        isSurfaceFocused: hasSessionId && input.surfaceVisible && input.surfaceFocused,
-        isVisible: hasSessionId && input.surfaceVisible,
-    }), [hasSessionId, input.surfaceFocused, input.surfaceVisible]);
+        isSurfaceFocused: hasSessionId && surfaceVisible && input.surfaceFocused,
+        isVisible: hasSessionId && surfaceVisible,
+    }), [hasSessionId, input.surfaceFocused, surfaceVisible]);
 }

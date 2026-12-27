@@ -327,6 +327,7 @@ const SessionSurfaceActivationHost = React.memo(function SessionSurfaceActivatio
     serverId: string | null;
     sessionAccepted: boolean;
     foreground: boolean;
+    nativeRouteSurface: boolean;
 }>) {
     const presence = useSessionSurfacePresence();
     useSessionSurfaceActivation({
@@ -338,6 +339,7 @@ const SessionSurfaceActivationHost = React.memo(function SessionSurfaceActivatio
         surfaceRetained: Platform.OS === 'web' ? presence.presented : true,
         surfaceVisible: presence.visible,
         routeAnchor: props.foreground && presence.routeAnchor,
+        nativeRouteSurface: props.nativeRouteSurface,
     });
     return null;
 });
@@ -2091,6 +2093,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                 serverId={session?.serverId ?? currentSessionRouteServerId}
                 sessionAccepted={session != null}
                 foreground={embedded?.panePlacement !== 'sideChat'}
+                nativeRouteSurface={Platform.OS !== 'web' && !embedded && props.surfaceVisibleOverride === undefined}
             />
             {embedded ? null : <SessionSurfaceEscapeToHome router={router} />}
             {/* ⌘J / ⌥J: Jump to a terminal of this session. An embedded presentation is not the focused session. */}
