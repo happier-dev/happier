@@ -20,15 +20,28 @@ export function readBackendExecutionRunTurnInFlight(controller: ExecutionRunBack
     || controller.hostWorkPending === true || Boolean(controller.pendingHostInput) : undefined;
 }
 
+export function hasRestingExecutionRunInputTurn(inputTurns: ExecutionRunState['inputTurns']): boolean {
+  return !inputTurns?.current && (inputTurns?.last?.state === 'completed' || inputTurns?.last?.state === 'cancelled');
+}
+
+export function readExecutionRunTurnInFlight(
+  run: ExecutionRunState,
+  controller: ExecutionRunController | null,
+  voiceTurnInFlight?: boolean,
+): boolean | undefined {
+  if (controller?.kind === 'backend') return readBackendExecutionRunTurnInFlight(controller);
+  if (controller?.kind === 'voice_agent') return voiceTurnInFlight;
+  if (run.status === 'running' && run.runClass === 'long_lived' && hasRestingExecutionRunInputTurn(run.inputTurns)) return false;
+  return undefined;
+}
+
 /** The same owner projection serves retained readers and live controller reads. */
 export function projectExecutionRunPublicState(
   run: ExecutionRunState,
   controller: ExecutionRunController | null = null,
   voiceTurnInFlight?: boolean,
 ): ExecutionRunPublicState {
-  const turnInFlight = controller?.kind === 'backend'
-    ? readBackendExecutionRunTurnInFlight(controller)
-    : controller?.kind === 'voice_agent' ? voiceTurnInFlight : undefined;
+  const turnInFlight = readExecutionRunTurnInFlight(run, controller, voiceTurnInFlight);
   const requestedConfiguration = projectExecutionRunRequestedConfiguration({
     modelId: run.launch?.modelSelection?.modelId ?? run.launch?.modelId,
     sessionConfigOptionOverrides: run.launch?.sessionConfigOptionOverrides,

@@ -25,7 +25,7 @@ import { readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/a
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureRequestSchema, ExecutionRunActionRequestSchema, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 import { ExecutionRunCancelTurnRequestSchema } from '@happier-dev/protocol/execution/runs/cancelTurn';
-import { ExecutionRunGetRequestSchema, ExecutionRunListRequestSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails, ExecutionRunTransportErrorCodeSchema, type ExecutionRunStartFailureDetailsV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetRequestSchema, ExecutionRunListRequestSchema, isExecutionRunActive, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails, ExecutionRunTransportErrorCodeSchema, type ExecutionRunStartFailureDetailsV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunLaunchOriginSchema, ExecutionRunStartAdmissionRequestSchema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { canSaveOwnTokenReview, canUseLocalRuntimeReviewAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution, readAdmittedActionRequesterAccountId, withoutSessionOwnerReceipt } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -1157,15 +1157,18 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (sessionId !== null) {
         // Ordinary attached input uses Session Pending. Exact recovery takes
         // the same checkpoint lifecycle decision the host publishes to callers.
-        const lifecycle = run.intent === 'side_question' ? undefined : params.manager.projectPublicState(run).lifecycle?.state;
+        const projected = run.intent === 'side_question' ? undefined : params.manager.projectPublicState(run);
+        const lifecycle = projected?.lifecycle?.state;
         const recoverable = lifecycle === 'recoverable_with_input';
         const canSend = run.intent === 'side_question'
           ? run.promoted === true
           : parsed.resume === true && parsed.localInputId !== undefined && recoverable;
         if (!canSend) {
-          return refuseExecutionRunSendV1(recoverable ? 'not_continuing'
-            : run.status === 'running' && run.intent !== 'side_question' ? 'working'
-              : lifecycle === 'recoverable' && isExecutionRunWaitingForReopen(run) ? 'waiting' : 'closed');
+          if (recoverable) return refuseExecutionRunSendV1('not_continuing');
+          if (projected?.status === 'running') {
+            return refuseExecutionRunSendV1(isExecutionRunActive(projected) ? 'working' : 'waiting');
+          }
+          return refuseExecutionRunSendV1(lifecycle === 'recoverable' && isExecutionRunWaitingForReopen(run) ? 'waiting' : 'closed');
         }
       }
       const refusal = admitExecutionRunCallerTurn(run, actionOptions?.authority, actionOptions?.runtimeAccountContext);

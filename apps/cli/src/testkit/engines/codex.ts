@@ -30,6 +30,7 @@ const readText = (input: unknown) => (Array.isArray(input) ? input : [])
 type CodexEngine = SimulatedEngine & {
   vendor: {
     requestCommandApproval(params: Record<string, unknown>): Promise<unknown>;
+    endConnection(): void;
     finishWithoutTerminal(): void;
     emitStdout(line: string): void;
     failTurn(message: string): void;
@@ -120,6 +121,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         },
         info() {}, warn() {}, error() {},
       } }, vendor: {
+        endConnection() { readNative().socket.terminate(); },
         emitStdout(line) { readNative().socket.send(line); },
         get prompts() {
           if (connectedAccount && readTurnStarts().length > 0 && !sent('account/login/start').some(params =>

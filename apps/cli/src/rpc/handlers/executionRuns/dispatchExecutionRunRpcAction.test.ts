@@ -1325,24 +1325,26 @@ describe('createExecutionRunRpcActionExecutor', () => {
 
   it('says why a Run takes no message this way, so the Agent knows what to do next', async () => {
     const send = vi.fn(async () => ({ ok: true }));
-    const answer = async (status: ExecutionRunState['status'], state: 'current' | 'recoverable' | 'recoverable_with_input' | 'unavailable', input: object) => {
+    const answer = async (status: ExecutionRunState['status'], state: 'current' | 'recoverable' | 'recoverable_with_input' | 'unavailable', input: object, turnInFlight?: boolean) => {
       const run = { runId: 'run_1', callId: 'call_1', sidechainId: 'sidechain_1', intent: 'delegate',
         backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only', retentionPolicy: 'ephemeral',
         runClass: state === 'recoverable' ? 'long_lived' : 'bounded', ioMode: 'request_response', status, startedAtMs: 1, sessionId: 'sess_1', depth: 0, backendId: 'codex',
         instructions: 'Work.' } satisfies ExecutionRunState;
       const executor = createExecutionRunRpcActionExecutor({
         manager: createUnusedExecutionRunBridge({ get: () => run, send,
-          projectPublicState: () => ({ lifecycle: { v: 1, state } }) as never }),
+          projectPublicState: () => ({ status, runClass: run.runClass, turnInFlight, lifecycle: { v: 1, state } }) as never }),
         context: { sessionId: 'sess_1', cwd: '/workspace' }, policy: resolveExecutionRunPolicy(), isExecutionRunsEnabled: () => true });
       const result = await executor.execute('execution.run.send', { sessionId: 'sess_1', runId: 'run_1', message: 'Continue', resume: true, ...input }, { surface: 'rpc' });
       expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'session_input_target_update_required' });
       return result.ok ? '' : result.error;
     };
     const working = await answer('running', 'current', { localInputId: 'input_1' });
+    const resting = await answer('running', 'recoverable', { localInputId: 'input_1' }, false);
     const ended = await answer('succeeded', 'unavailable', { localInputId: 'input_1' });
     const incomplete = await answer('succeeded', 'recoverable_with_input', {});
     const waiting = await answer('succeeded', 'recoverable', { localInputId: 'input_1' });
     expect(working).toMatch(/still working.*session\.message\.send/u);
+    expect(resting).toMatch(/next message.*session\.message\.send/u);
     expect(ended).toMatch(/new Run/u);
     expect(incomplete).toMatch(/localInputId/u);
     expect(waiting).toMatch(/next message.*session\.message\.send/u);

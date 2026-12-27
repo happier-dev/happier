@@ -223,7 +223,7 @@ import { redactTranscriptSecrets, runInExecutionRunTranscriptSecretScope } from 
 import { projectSessionComposerAttachmentDispatchInput } from '@/agent/runtime/runPermissionModePromptLoop';
 import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
-import { projectExecutionRunPublicState, readBackendExecutionRunTurnInFlight, type ExecutionRunPublicStateUpdateOptions } from './publicState';
+import { hasRestingExecutionRunInputTurn, projectExecutionRunPublicState, readBackendExecutionRunTurnInFlight, readExecutionRunTurnInFlight, type ExecutionRunPublicStateUpdateOptions } from './publicState';
 import { ExecutionRunPermissionOfferSchema, ExecutionRunQuestionOfferSchema, isExecutionRunActive,
   type ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readExecutionRunAttentionRequestIds } from '@happier-dev/protocol/execution/runs/runPrimitives';
@@ -1171,14 +1171,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     catch (error) { publicationFailure = projectExecutionRunError(error, { runId }); }
     const run = this.runs.get(runId);
     if (!run || run.status !== 'running' || !isCurrent()) return;
-    const canReopen = !publicationFailure && controller.lastInputTurn?.state === 'completed'
-      && !controller.currentInputTurn && !controller.turnInFlight
-      && !controller.heldChildJobs?.hasUnfinished() && !this.readRunAttention(run, controller)
+    const inputTurns = this.projectInputTurns(run, controller);
+    const canReopen = !publicationFailure && hasRestingExecutionRunInputTurn(inputTurns)
+      && !controller.turnInFlight && !this.readRunAttention(run, controller)
       && !this.waitsForProjectSetupAnswer(run, controller)
       && resolveExecutionRunLifecycle(run, null, 'input').projection.state === 'recoverable';
     controller.cancelled = true;
     if (canReopen) {
-      this.runs.set(runId, { ...run, inputTurns: this.projectInputTurns(run, controller) });
+      this.runs.set(runId, { ...run, inputTurns });
       await settleExecutionRunController({ runId, controller, controllers: this.controllers });
       this.emitPublicStateUpdated(runId);
       if (run.sessionId !== null) await this.reconcilePendingExecutionRunTarget(runId);
@@ -2906,13 +2906,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const controller = this.controllers.get(runId);
     const runtimeId = run.retentionPolicy === 'resumable' ? readBackendResumableRuntimeId(controller ?? null, run.resumeHandle) : null;
     const ownedVendorSessionId = controller?.kind === 'backend' ? controller.backend.readOwnedVendorSessionId?.() : null;
-    const inputTurns = this.projectInputTurns(run, controller);
-    const turnInFlight = run.status !== 'running' ? undefined
-      : controller?.kind === 'backend' ? readBackendExecutionRunTurnInFlight(controller)
-      : controller?.kind === 'voice_agent' ? this.voiceAgentManager.isTurnInFlight(controller.voiceAgentId) : undefined;
+    const projected = { ...run, inputTurns: this.projectInputTurns(run, controller) };
     return {
-      ...run, ...(ownedVendorSessionId ? { ownedVendorSessionId } : {}), attention: this.readRunAttention(run, controller), ...(inputTurns ? { inputTurns } : {}),
-      turnInFlight,
+      ...projected, ...(ownedVendorSessionId ? { ownedVendorSessionId } : {}), attention: this.readRunAttention(run, controller),
+      turnInFlight: run.status === 'running' ? readExecutionRunTurnInFlight(projected, controller ?? null,
+        controller?.kind === 'voice_agent' ? this.voiceAgentManager.isTurnInFlight(controller.voiceAgentId) : undefined) : undefined,
       ...(runtimeId ? { resumeHandle: { kind: 'provider_session.v1' as const, backendTarget: readBackendTargetRefV2(run.backendTarget), providerSessionId: runtimeId } } : {}),
     };
   }
@@ -5290,12 +5288,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
   async releaseCompletedWorkflowRuns(workflowRunId: string, accountId: string): Promise<void> {
     const releases: Promise<boolean>[] = [];
-    for (const [runId, controller] of this.controllers) {
-      const run = this.runs.get(runId);
-      if (run?.sessionId === null && run.originWorkflowRunId === workflowRunId
-        && (run.admittedAccountId ?? run.requesterWorkAttributionV1?.accountId) === accountId
-        && controller.kind === 'backend' && controller.workflowRunId === workflowRunId) {
-        releases.push(this.finishIdleResumableRun(runId));
+    for (const run of this.runs.values()) {
+      if (run.status === 'running' && run.sessionId === null && run.originWorkflowRunId === workflowRunId
+        && (run.admittedAccountId ?? run.requesterWorkAttributionV1?.accountId) === accountId) {
+        releases.push(this.finishIdleResumableRun(run.runId));
       }
     }
     await Promise.all(releases);
@@ -5303,24 +5299,23 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
   private async finishIdleResumableRun(runId: string): Promise<boolean> {
     const controller = this.controllers.get(runId);
-    if (controller?.kind !== 'backend' || controller.turnInFlight) return false;
-    let run = this.captureRetainedState(runId);
-    if (run?.retentionPolicy !== 'resumable') return false;
+    if (controller && (controller.kind !== 'backend' || controller.turnInFlight)) return false;
+    if (this.runs.get(runId)?.retentionPolicy !== 'resumable') return false;
     // Native completion can precede its host-owned structured publication.
-    await joinFinishedTurnPublication(controller);
-    run = this.captureRetainedState(runId);
+    if (controller) await joinFinishedTurnPublication(controller);
+    const run = this.captureRetainedState(runId);
     if (run?.status !== 'running' || run.retentionPolicy !== 'resumable'
-      || !isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers })
-      || isExecutionRunActive(projectExecutionRunPublicState(run, controller))
+      || this.controllers.get(runId) !== controller || controller?.cancelled
+      || isExecutionRunActive(run)
       || !isExecutionRunResultSettled(run)) return false;
 
     // Close native custody while keeping the result and exact resume identity.
-    controller.cancelled = true;
+    if (controller) controller.cancelled = true;
     try {
       await this.finishRun(runId, { status: 'succeeded', finishedAtMs: this.getNowMs(), summary: run.summary },
         { output: run.latestToolResult }, run.structuredMeta);
     } finally {
-      await settleExecutionRunController({ runId, controller, controllers: this.controllers });
+      if (controller) await settleExecutionRunController({ runId, controller, controllers: this.controllers });
     }
     return true;
   }
