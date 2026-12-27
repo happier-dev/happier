@@ -7,6 +7,8 @@ export type SessionMediaInlineImageAvailableSummary = Readonly<{
     id: string;
     status?: 'available';
     name: string;
+    /** A picture carried by a native transcript row, with no workspace file to open. */
+    inlinePreviewUri?: string;
     path: string;
     mimeType: string;
     sizeBytes: number;

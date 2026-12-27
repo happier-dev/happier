@@ -89,7 +89,7 @@ import { isAgentSentInput, isHostAuthoredInputMeta, isHostOnboardingInputMeta, r
 import { useDiscussionTitles } from '@/components/discussions/useDiscussionTitles';
 import type { AgentEvent } from "@happier-dev/session-core/raw";
 import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
-import { readTranscriptSessionMediaMeta } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
+import { readTranscriptDisplaySessionMediaMeta } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
 import { SessionMediaInlineImages } from '@/components/sessions/media/SessionMediaInlineImages';
 import { SessionMessageMedia, SessionMessagePicturesRow } from '@/components/sessions/media/SessionMessageMedia';
 import { resolveMessageMediaComposition } from '@/components/sessions/media/messageMediaComposition';
@@ -1115,7 +1115,7 @@ function UserTextBlock(props: {
 	    debugInformationEnabled: props.messageDisplayCommon.debugInformationEnabled,
 	  }), [forgeEvidence, props.message, props.sessionId, props.serverId, props.interaction, handleJumpToAnchor,
     props.messageDisplayCommon.debugInformationEnabled]);
-  const sessionMediaMeta = React.useMemo(() => readTranscriptSessionMediaMeta(props.message.meta), [props.message.meta]);
+  const sessionMediaMeta = React.useMemo(() => readTranscriptDisplaySessionMediaMeta(props.message.meta, 'user'), [props.message.meta]);
   const isStructuredOnly = structuredNode != null;
 
   const attachmentsMeta = React.useMemo(() => readTranscriptAttachmentsMeta(props.message.meta), [props.message.meta]);
@@ -1818,7 +1818,7 @@ function AgentTextBlock(props: {
     openPath: handleOpenAgentSessionMediaPath,
     surface: 'agent',
   });
-  const agentSessionMediaMeta = React.useMemo(() => readTranscriptSessionMediaMeta(props.message.meta), [props.message.meta]);
+  const agentSessionMediaMeta = React.useMemo(() => readTranscriptDisplaySessionMediaMeta(props.message.meta, 'agent'), [props.message.meta]);
 
   // L7: an interactive transcript (one that can navigate) offers Second opinion and Discuss… on a committed answer.
   const discussionPaneScopeId = useDestinationPaneScopeId(createSessionPaneScopeId(props.sessionId, props.serverId ?? transcriptSource.serverId));

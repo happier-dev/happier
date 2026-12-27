@@ -1,3 +1,6 @@
+import { normalizeExternalSessionTranscriptMessages } from '@/sync/runtime/external/normalizeExternalSessionTranscriptMessages';
+import { normalizeOpenCodeV2Message } from '../../../../../../packages/plugins/opencode/src/agent/runtime/server/openCodeV2Wire';
+import { projectOpenCodeExternalSessionMessage } from '../../../../../../packages/plugins/opencode/src/agent/surfaces/sessions/external/messages';
 import React from 'react';
 import renderer, { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
@@ -698,6 +701,53 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
 
         expect(screen.findByTestId('message-session-media-inline-images')).toBeTruthy();
         expect(screen.findByTestId('message-session-media-inline-image:.happier/uploads/generated/session-1/message-1/generated.png')).toBeTruthy();
+    });
+
+    it('opens the picture from an imported OpenCode transcript in the Session media viewer', async () => {
+        const { MessageView } = await import('./MessageView');
+        // Captured OpenCode v2 export from the outside conversation.
+        const nativeUserMessage = {
+            "id": "msg_2b6820eca001RslwIC32hHJNzE",
+            "type": "user",
+            "time": {
+                "created": 1798358307009
+            },
+            "text": "BR-P5-PICTURE-PROMPT",
+            "files": [
+                {
+                    "data": "iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAABT0lEQVR4nO3asQkDQQxEUfXixO26Axfm2HU4P/ZutJz5aGBA8eOjeOr7emzd8/3ZOne/rOsBf+NBA+sBv/ugmfWA33rQ2HrA1w+aXA/44kHD6wH/6kHz6wH/9EEW9YC/fpBLPeAvHmRUD/jHB3nVA35Z1wN+WdcDflnXA35Z1wN+WdcD/t6DptUD/saDBtYDfvdBM+sBv/WgsfWArx80uR7wxYOG1wP+1YPm1wP+6YMs6gF//SCXesBfPMioHvCPD/KqB/yyrgf8sq4H/LKuB/yyrgf8vfnLtHrAzz5I+NkHCT/7IOFnHyT87IOEn32Q8LMPEn72QcLPPkj42QdlH3TPzz6o/SDHesDPPqjxIN96wM8+6K8PmlYP+NkHCT/7IOFnHyT87IOEn32Q8LMPEn72QcLPPkj42QdlH3TPzz6o/SDHesDPPqjxIN96wP8BW3DqOyjfM4EAAAAASUVORK5CYII=",
+                    "mime": "image/png",
+                    "source": {
+                        "type": "inline"
+                    },
+                    "name": "BR-P5-PROBE.png"
+                }
+            ]
+        };
+        const sessionId = 'ses_d497df150ffe7YwoI7QkST9I9O';
+        const nativeMessage = normalizeOpenCodeV2Message({
+            raw: nativeUserMessage, sessionId, precedingUserMessageId: null,
+        });
+        const projection = projectOpenCodeExternalSessionMessage(nativeMessage, sessionId);
+        expect(projection.disposition).toBe('mapped');
+        const state = createReducer();
+        const [message] = reducer(state, normalizeExternalSessionTranscriptMessages(projection.items, {
+            agentId: 'opencode', remoteSessionId: sessionId,
+        })).messages;
+        expect(message).toMatchObject({ kind: 'user-text', text: nativeUserMessage.text });
+        sessionReadFileSpy.mockClear();
+        modalShowSpy.mockClear();
+        const screen = await renderScreen(<MessageView message={message!} metadata={null} sessionId="s1" />, {
+            reducerState: state,
+        });
+        expect(screen.findByTestId('message-session-media-inline-images')).toBeTruthy();
+        await screen.pressByTestIdAsync('message-session-media-inline-image:external-image-1');
+        const modalConfig = modalShowSpy.mock.calls[0]?.[0] as { props?: MediaStageProps } | undefined;
+        expect(modalConfig?.props?.items).toMatchObject([{
+            kind: 'image', source: { source: { kind: 'uri', uri: `data:image/png;base64,${nativeUserMessage.files[0]!.data}` } },
+        }]);
+        expect(modalConfig?.props?.items[0]).not.toHaveProperty('openFile');
+        expect(sessionReadFileSpy).not.toHaveBeenCalled();
     });
 
     it('renders failure-only session_media.v1 image rows from the dedicated media metadata slot', async () => {

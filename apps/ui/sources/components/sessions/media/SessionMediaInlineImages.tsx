@@ -36,11 +36,13 @@ function inlineImagePreviewInput(
     workspaceScope: WorkspaceScopeBase | null | undefined,
 ): UseFilePreviewSourceInput {
     return {
-        source: media.attachmentHandle
-            ? { kind: 'attachment', handle: media.attachmentHandle, fileName: media.path }
-            : workspaceScope
-                ? { kind: 'workspace', scope: workspaceScope, filePath: media.path }
-                : { kind: 'session', sessionId, filePath: media.path },
+        source: media.inlinePreviewUri
+            ? { kind: 'uri', uri: media.inlinePreviewUri }
+            : media.attachmentHandle
+                ? { kind: 'attachment', handle: media.attachmentHandle, fileName: media.path }
+                : workspaceScope
+                    ? { kind: 'workspace', scope: workspaceScope, filePath: media.path }
+                    : { kind: 'session', sessionId, filePath: media.path },
         enabled: true,
         cacheKey: media.sha256 ?? null,
         mimeType: media.mimeType,
@@ -405,7 +407,8 @@ export const SessionMediaInlineImages = React.memo(function SessionMediaInlineIm
             const key = `${media.id}:${media.path}`;
             const stageIndex = nextStageIndex;
             nextStageIndex += 1;
-            const openFile = props.fileOpenEnabled ? () => props.onOpenPath(media.path) : undefined;
+            const hasFile = isInlineVideo(media) || !media.inlinePreviewUri;
+            const openFile = props.fileOpenEnabled && hasFile ? () => props.onOpenPath(media.path) : undefined;
             return {
                 media,
                 key,
@@ -465,7 +468,7 @@ export const SessionMediaInlineImages = React.memo(function SessionMediaInlineIm
                         originRef={originRefFor(entry.key)}
                         testIdPrefix={testIdPrefix}
                         onOpenPath={props.onOpenPath}
-                        fileOpenEnabled={props.fileOpenEnabled}
+                        fileOpenEnabled={entry.stageItem?.openFile !== undefined}
                         onOpenPreview={openStage}
                         number={props.numbers?.get(entry.media.path)}
                         ringed={props.ringedPath === entry.media.path}
