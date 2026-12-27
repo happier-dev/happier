@@ -1,5 +1,4 @@
 import { readFile } from 'node:fs/promises';
-import { posix } from 'node:path';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
@@ -13,6 +12,7 @@ import {
     resolveHostedWebFrameAncestors,
 } from './frameAncestors';
 import {
+    resolveContainedFile,
     resolveHostedWebStaticAssetRequest,
     type HostedWebStaticAssetResolveInput,
 } from './resolve';
@@ -112,26 +112,6 @@ function rawRequestPath(request: IncomingMessage): string {
     return pathname.startsWith('/') ? pathname : '/%00';
 }
 
-function normalizeArtifactPath(path: string): string {
-    return posix.normalize(path.trim().replace(/^\/+/u, ''));
-}
-
-function requestPathForDeclaredFile(input: Readonly<{
-    assetRootId: string;
-    entryPath: string;
-    relativePath: string;
-}>): string {
-    const assetRootId = normalizeArtifactPath(input.assetRootId).replace(/\/+$/u, '');
-    const entryPath = normalizeArtifactPath(input.entryPath);
-    const relativePath = normalizeArtifactPath(input.relativePath);
-    if (relativePath === entryPath) return '/';
-    const prefix = `${assetRootId}/`;
-    if (relativePath.startsWith(prefix)) {
-        return `/${relativePath.slice(prefix.length)}`;
-    }
-    return `/${relativePath}`;
-}
-
 const VERIFY_READ_CONCURRENCY = 16;
 
 async function readVerifiedArtifactFiles(
@@ -139,10 +119,6 @@ async function readVerifiedArtifactFiles(
 ): Promise<readonly Readonly<{ relativePath: string; bytes: Uint8Array }>[]> {
     const declaredFiles = input.files;
     const files = new Array<Readonly<{ relativePath: string; bytes: Uint8Array }>>(declaredFiles.length);
-    const sourceMaps = {
-        enabled: true,
-        allowedDigests: new Set([input.digest]),
-    };
     let nextIndex = 0;
     let firstFailure: Readonly<{ index: number; error: unknown }> | null = null;
     const workerCount = Math.min(VERIFY_READ_CONCURRENCY, declaredFiles.length);
@@ -155,21 +131,17 @@ async function readVerifiedArtifactFiles(
             nextIndex += 1;
             const relativePath = declaredFiles[index]!;
             try {
-                const resolved = await resolveHostedWebStaticAssetRequest({
-                    ...input,
-                    sourceMaps,
-                    requestPath: requestPathForDeclaredFile({
-                        assetRootId: input.assetRootId,
-                        entryPath: input.entryPath,
-                        relativePath,
-                    }),
+                const resolved = await resolveContainedFile({
+                    installedRoot: input.installedRoot,
+                    assetRootId: input.assetRootId,
+                    relativePath,
                 });
                 if (!resolved.ok) {
                     throw new Error(`Hosted-web static asset verification could not resolve '${relativePath}'`);
                 }
                 const bytes = await readFile(resolved.filePath);
                 files[index] = Object.freeze({
-                    relativePath: resolved.relativePath,
+                    relativePath,
                     bytes,
                 });
             } catch (error) {
