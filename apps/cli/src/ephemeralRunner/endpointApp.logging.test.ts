@@ -36,7 +36,7 @@ afterEach(async () => {
 });
 
 describe('ephemeral Runner logging custody', () => {
-  it.each(['endpoint', 'main'] as const)('isolates local diagnostics and cleans up the default state after %s start', async (entry) => {
+  it.each(['endpoint', 'main'] as const)('isolates local diagnostics and cleans up the default state after %s startup fails', async (entry) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-runner-logging-'));
     roots.push(root);
     const tempRoot = await realpath(root);
@@ -106,52 +106,34 @@ describe('ephemeral Runner logging custody', () => {
     let activationHome: string | null = null;
     let capturedLogPath: string | null = null;
     let capturedLogText: string | null = null;
+    const connectionFailure = new Error('Fixture Home connection failed');
+    const unexpectedRuntimeWork = async (): Promise<never> => {
+      throw new Error('The Runner tried to start a Session after the Home connection failed');
+    };
     try {
-      const application: Pick<Parameters<typeof runEphemeralRunner>[0], 'artifact' | 'dependencies' | 'ui'> = {
+      const createApplication: typeof import('./runtimeIntegrations').createProductionEphemeralRunnerApplication = async () => ({
         artifact,
         dependencies: {
-          createConnection: vi.fn(async () => ({
-            claim: vi.fn(async ({ claim }: { claim: unknown }) => claim),
-            storeEndpointFacts: vi.fn(async () => undefined),
-            reportProgress: vi.fn(async () => undefined),
-            waitForReview: vi.fn(async () => ({
-              manifest: { agentId: 'codex' },
-              launchManifestCommitment: encodeBase64(new Uint8Array(32).fill(79), 'base64url'),
-              authoringCommitment,
-              directory: '/workspace/project',
-            })),
-            submitConsent: vi.fn(async () => undefined),
-            submitReadiness: vi.fn(async () => undefined),
-            decline: vi.fn(async () => ({ status: 'declined' as const })),
-            onConnectionState: () => () => undefined,
-            close: vi.fn(async () => undefined),
-          })),
-          prepareReviewedPluginAcquisition: vi.fn(async () => ({
-            review: null,
-            apply: vi.fn(async () => undefined),
-            release: vi.fn(async () => undefined),
-          })),
-          prepareAgent: vi.fn(async ({ homeDirectory }: { homeDirectory: string }) => {
+          createConnection: async ({ homeDirectory }) => {
             activationHome = homeDirectory;
             expect(dirname(homeDirectory)).toBe(tempRoot);
             if (process.platform !== 'win32') expect((await stat(homeDirectory)).mode & 0o777).toBe(0o700);
             loggerModule.logger.infoFile(
-              '[RUNNER] managed preparation failed',
+              '[RUNNER] Home connection failed',
               'Authorization: Bearer runner-secret-token',
             );
             loggerModule.logger.flushSync();
             capturedLogPath = loggerModule.logger.getLogPath();
             capturedLogText = await readFile(capturedLogPath, 'utf8');
-            return { executablePath: '/managed/codex' };
-          }),
-          releasePreparation: vi.fn(async () => undefined),
-          checkNonInferenceReadiness: vi.fn(async () => ({ status: 'ready' as const, readiness: {} as never })),
-          materialize: vi.fn(async () => ({ sessionId: 'runner-session' })),
-          startSession: vi.fn(async () => ({
-            terminal: Promise.resolve({ status: 'completed' as const }),
-            stop: vi.fn(async () => undefined),
-          })),
-          releaseMaterialized: vi.fn(async () => undefined),
+            throw connectionFailure;
+          },
+          prepareReviewedPluginAcquisition: unexpectedRuntimeWork,
+          prepareAgent: unexpectedRuntimeWork,
+          releasePreparation: unexpectedRuntimeWork,
+          checkNonInferenceReadiness: unexpectedRuntimeWork,
+          materialize: unexpectedRuntimeWork,
+          startSession: unexpectedRuntimeWork,
+          releaseMaterialized: unexpectedRuntimeWork,
         },
         ui: {
           selectDirectory: vi.fn(async () => '/workspace/project'),
@@ -162,15 +144,18 @@ describe('ephemeral Runner logging custody', () => {
           bindControls: vi.fn(() => () => undefined),
           present: vi.fn(),
         },
-      };
+      });
       if (entry === 'main') {
-        await runEphemeralRunnerMain({
+        await expect(runEphemeralRunnerMain({
           argv: [],
           executablePath: join(root, 'happier-runner-executable'),
-          createApplication: async () => application,
-        });
+          createApplication,
+        })).rejects.toBe(connectionFailure);
       } else {
-        await expect(runEphemeralRunner({ activationFilePath, ...application })).resolves.toEqual({ status: 'completed' });
+        const application = await createApplication({ activationFilePath });
+        await expect(runEphemeralRunner({ activationFilePath, ...application })).resolves.toEqual({
+          status: 'failed', error: connectionFailure,
+        });
       }
     } finally {
       env.restore();
@@ -178,7 +163,7 @@ describe('ephemeral Runner logging custody', () => {
     }
 
     expect(capturedLogPath).toBe(join(activationHome!, 'logs', 'runner.log'));
-    expect(capturedLogText).toContain('[RUNNER] managed preparation failed');
+    expect(capturedLogText).toContain('[RUNNER] Home connection failed');
     expect(capturedLogText).toContain('[REDACTED]');
     expect(capturedLogText).not.toContain('runner-secret-token');
     expect(fetchSpy).not.toHaveBeenCalled();

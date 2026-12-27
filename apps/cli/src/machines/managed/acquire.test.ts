@@ -122,7 +122,6 @@ import { PLUGIN as SSH_PLUGIN } from '../../../../../packages/plugins/machine-ss
 import { PLUGIN as HETZNER_PLUGIN } from '../../../../../packages/plugins/machine-hetzner/src/manifest';
 import { createDigitalOceanNativeClient } from '../../../../../packages/plugins/machine-digitalocean/src/machine/nativeClient';
 import { machineProvisionerAuthorFixture } from '../../../../../packages/plugin-sdk/fixtures/authoring-inference/machineProvisioners';
-import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { resolveMachineProvisionerSshBootstrap } from '@happier-dev/plugin-sdk/machine-provisioners/ssh';
 import { activateContributionModule } from '@/plugins/runtime/lifecycle/activation/activateContributionModule';
 import type { TargetActionInvocationRegistration } from '@/plugins/runtime/invocation/targetActionRegistry';
@@ -4362,6 +4361,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         const occurrenceId = createPluginRuntimeOccurrenceId(pluginId);
         const activated = await activateContributionModule({ pluginId, occurrenceId, manifest,
             moduleNamespace: { activate: machineProvisionerAuthorFixture.activate }, isOccurrenceCurrent: () => true });
+        onTestFinished(() => activated.dispose());
         const effects: string[] = [];
         const actionHandlers = new Map(activated.registrations.flatMap((registration): [string, TargetActionInvocationRegistration['handler']][] =>
             registration.family === 'actions' ? [[registration.localId, (body, context) => {
@@ -4371,13 +4371,15 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         const native = nativeFixture({ fixtureManifest: manifest, reconciliation: true, actionHandlers });
         const homeId = 'srv_author_recovery';
         const provider = { pluginId, localId: 'guest' };
-        const producer = await createPluginTestkit({
-            manifest: machineProvisionerAuthorFixture.manifest,
-            module: { activate: machineProvisionerAuthorFixture.activate },
+        const submission = await executeContributedAction({
+            runtimeRegistry: native.runtimeRegistry,
+            actionId: `${pluginId}/acquire`,
+            input: { launch: { name: 'lost-response' } },
+            admittedManagedProviderOperation: { ...native.custody, managedId: machine.id, homeId, controller },
+            context: { surface: 'plugin' },
         });
-        let submitted: ReturnType<typeof AcquireResultV1Schema.parse>;
-        try { submitted = AcquireResultV1Schema.parse(await producer.invokeAction('acquire', { launch: { name: 'lost-response' } })); }
-        finally { await producer.dispose(); }
+        if (!submission.matched || !submission.result.ok) throw new Error('Expected the author fixture to accept the initial submission');
+        const submitted = AcquireResultV1Schema.parse(submission.result.result);
         if (submitted.kind !== 'pending') throw new Error('Expected the author fixture to retain its submission');
         const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId,
             launch: { ...machine.launch, provider, choices: { name: 'lost-response' } },
@@ -4395,7 +4397,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             controller, runtimeRegistry: native.runtimeRegistry, ...accountInputs, homeTarget });
         await expect(recovery.execute('machines.managed.inspect', { homeId, managedId: retained.id }, { requestId: 'retry' }))
             .resolves.toMatchObject({ machine: { id: retained.id, allocation: 'may-exist' } });
-        expect(effects).toEqual(['reconcile']);
+        expect(effects).toEqual(['acquire', 'reconcile']);
         expect(reports).toEqual([expect.objectContaining({ managedId: retained.id,
             result: { kind: 'unknown', recovery: { reference: correlationOnly ? retained.id : 'lost-response', reason: 'native_identity_unavailable' } } })]);
         expect(retained.resource).toBeUndefined();

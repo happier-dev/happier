@@ -979,7 +979,10 @@ it.each(['same key', 'different key', 'unknown'] as const)('reconciles a cancell
     const ref = { service: { ...hostedServerProviders.hetzner.provider, localId: 'hetzner-account' }, accountId: 'fixture-project' };
     const replacement = 'replacement-fixture-token';
     const writeKey = (value: string, expectedCredentialRevision: string | null) => mutateQualifiedConnectedServiceCredential({
-        accountId: account.id, ref, expectedCredentialRevision, expectedConfigurationRevision: null, authenticationModeId: 'api-key',
+        accountId: account.id, ref, authenticationModeId: 'api-key',
+        ...(expectedCredentialRevision === null
+            ? { expectedCredentialRevision }
+            : { expectedCredentialRevision, expectedConfigurationRevision: null }),
         content: { t: 'plain', v: { v: 1, values: { token: value } } }, metadata: { scopes: [] },
     });
     const linked = await writeKey(token, null);

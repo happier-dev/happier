@@ -25,7 +25,6 @@ it('uses the addressed Machine request for rooted read, list and tree while reta
     const rpc = new RpcHandlerManager({
       scopePrefix: host.machineId,
       localMachineId: host.machineId,
-      scopeKind: 'machine',
       encryptionMode: 'plain',
       authorizeRequest: request => authorizeMachineRpcRequest(request, {
         machineId: host.machineId,
