@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -30,7 +31,7 @@ import * as serverProfiles from '@/server/serverProfiles';
 import { resolveActiveHomeHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { ApiMachineClient } from '@/api/apiMachine';
-import { admitDeploymentArchiveChildForHost } from '@/api/deploymentChildExecutionAuthorization';
+import { admitDeploymentArchiveChildForHost, retainLocalDeploymentChildContext } from '@/api/deploymentChildExecutionAuthorization';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { accountSettingsParse, API_TOKEN_FULL_GRANT_V1, decodePlainArtifactStoredContent, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
@@ -65,7 +66,7 @@ import { registerApprovalRpcHandlers } from '@/rpc/handlers/approvals';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { create as createTar } from 'tar';
 import { DeploymentChildRpcV1Schema, HomeConnectionDescriptorV1Schema, IrohMachineHandshakeV1Schema,
-  readDeploymentArchiveRpcEffectV1, type ActionExecutorContext } from '@happier-dev/protocol';
+  projectDeploymentChildRoutingV1, readDeploymentArchiveRpcEffectV1, type ActionExecutorContext } from '@happier-dev/protocol';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -75,6 +76,7 @@ import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnve
 import { createExternalActionMachineRpcExecution, type DeploymentArchiveOriginForHost } from '@/api/externalActionExecutionAuthorization';
 import { createDeploymentChildRequesterHarness } from '@/testkit/backends/deploymentChildRequesterHarness';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createNativeComposeImageIdentity } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
@@ -84,7 +86,7 @@ import { resolveOwnServerDeploymentIdentityForHost } from '@/deployments/targets
 import { configuration } from '@/configuration';
 import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import { createDeploymentImageArchiveCopyForHost } from '@/deployments/targets/ownServer/imageArchiveCopy';
-import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
+import { buildDeploymentChildMachineReadProof, callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { ActionAutomationIndexV1Schema } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -688,19 +690,28 @@ describe('exact-machine filesystem Actions', () => {
       expect(observation).toMatchObject({ operation: { state: 'succeeded' } });
     } finally { await client.shutdown(); await lifecycle.stop(); await rm(rootPath, { recursive: true, force: true }); }
   });
-  it('copies an older rollback archive through the installed provenance gate before accepting byte custody', async () => {
+  it.each(['older rollback archive', 'local deploy member'] as const)('acquires an image from a separate holder for %s', async scenario => {
+    const local = scenario === 'local deploy member';
     const channel = await createRequesterCurrentnessSocketHarness();
     const directory = await mkdtemp(join(tmpdir(), 'happier-rollback-archive-owner-'));
-    const environmentId = `rollback-archive-${randomUUID()}`;
-    let removeArchive: (() => Promise<void>) | undefined;
-    const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'member', actionId: 'deployments.rollback',
-      machineId: 'receiver', installationId: 'receiver-installation', phase: 'activate', deploymentId: 'rollback-operation',
-      selectedDeploymentId: 'rollback-selected', actionOperationId: 'parent-operation',
+    const environmentId = `image-archive-${randomUUID()}`;
+    const controllerHome = join(directory, 'controller');
+    const builderHome = join(directory, 'builder');
+    const machineHome = new AsyncLocalStorage<string>();
+    const homeProperty = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
+    const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'member', actionId: local ? 'deployments.deploy' : 'deployments.rollback',
+      machineId: local ? 'controller' : 'receiver', installationId: local ? 'controller-installation' : 'receiver-installation',
+      phase: 'activate', deploymentId: local ? 'deploy-operation' : 'rollback-operation',
+      selectedDeploymentId: local ? 'deploy-operation' : 'rollback-selected', actionOperationId: 'parent-operation',
       input: { serverId: 'srv_archive_home', environmentId, targetLinkId: 'link', expectedRevision: 1,
-        expectedTargetLinkRevision: 1, requestKey: 'rollback-request', deploymentId: 'rollback-selected',
+        expectedTargetLinkRevision: 1, requestKey: 'archive-request', ...(local ? {} : { deploymentId: 'rollback-selected' }),
         contentArtifactId: 'selected-content', contentHeaderVersion: 1, contentBodyVersion: 1 } });
-    if (job.kind !== 'member') throw new Error('Expected the parsed rollback member job');
-    const fixture = await createDeploymentChildRequesterHarness({ job, encryptionMode: 'plain' });
+    if (job.kind !== 'member') throw new Error('Expected a member job');
+    const fixture = await createDeploymentChildRequesterHarness({ job, encryptionMode: 'plain', ...(local ? {
+      receivingIdentity: { machineId: job.machineId, installationId: job.installationId, homeIdentityId: 'srv_archive_home' },
+      rootActionId: 'deployments.deploy' as const,
+      requesterOwnsController: true as const,
+    } : {}) });
     const prepared: { value?: Awaited<ReturnType<typeof fixture.prepare>> } = {};
     const clients: ApiMachineClient[] = [];
     const lifecycles = new Map<string, ReturnType<typeof createDirectTransferServerLifecycle>>();
@@ -720,7 +731,7 @@ describe('exact-machine filesystem Actions', () => {
         if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: fixture.currentness };
         if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
         const path = new URL(url).pathname;
-        if (path === '/v1/machines/machine-test' || path === '/v1/machines/receiver') {
+        if (path === '/v1/machines/machine-test' || path === `/v1/machines/${job.machineId}`) {
           expect(options?.headers?.Authorization).toBeUndefined();
           const machineId = path.split('/').at(-1)!;
           return { status: 200, data: { machine: { id: machineId, kind: 'persistent', active: true,
@@ -737,9 +748,14 @@ describe('exact-machine filesystem Actions', () => {
         createdAt: 0, updatedAt: 0, lastUsedAt: 0, homeConnectionDescriptor: descriptor, homeConnectionDescriptorAuthority: 'exact' as const };
       const savedSettings = await persistence.readSettingsWithServerProfileObservations();
       vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ ...savedSettings, servers: { [fixture.profileId]: profile } });
+      Object.defineProperty(configuration, 'happyHomeDir', {
+        configurable: true, get: () => machineHome.getStore() ?? controllerHome,
+      });
       const { deploymentRoot, environmentInstanceId } = await resolveOwnServerDeploymentIdentityForHost({
-        happierHomeDir: configuration.happyHomeDir, serverId: fixture.profileId, environmentId });
-      removeArchive = () => rm(join(deploymentRoot, environmentInstanceId), { recursive: true, force: true });
+        happierHomeDir: controllerHome, serverId: fixture.profileId, environmentId });
+      const builder = await resolveOwnServerDeploymentIdentityForHost({
+        happierHomeDir: builderHome, serverId: fixture.profileId, environmentId });
+      const originDeploymentId = local ? job.deploymentId : 'original-build';
       vi.spyOn(persistence, 'readStoredCredentialsForServerId').mockResolvedValue(fixture.ann);
       const issuer = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(87));
       const trustRoot = { keyId: 'archive-home', publicKey: Buffer.from(issuer.publicKey).toString('base64url') };
@@ -762,7 +778,12 @@ describe('exact-machine filesystem Actions', () => {
         return { status: 200, data: { ok: true, grant: { payload, signature: { alg: 'Ed25519', keyId: trustRoot.keyId,
           valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), issuer.secretKey)).toString('base64url') } } } };
       });
-      prepared.value = await fixture.prepare();
+      const requesterAuthorization = local ? await projectRequesterAccountActionAuthorization({
+        authorization: fixture.root, serverIdentityId: fixture.homeIdentityId,
+        bootstrap: { credentials: fixture.bob, serverHttpBaseUrl: fixture.serverHttpBaseUrl, async isCurrent() { return true; },
+          attribution: { accountId: 'bob', serverId: fixture.profileId, machineId: job.machineId, installationId: job.installationId } },
+      }) : (prepared.value = await fixture.prepare()).authorization;
+      if (!requesterAuthorization) throw new Error('Expected admitted requester custody');
       const variant = nativeRegistryPause310.variants[0];
       const config = Buffer.from(variant.config);
       const image = { service: 'app', platform: variant.platform,
@@ -783,11 +804,11 @@ describe('exact-machine filesystem Actions', () => {
       const exported = await machineNativeEffectAdmission.run({ operation: { operationId: 'archive-export', kind: 'deployment' }, keys },
         context => native.exportImage(image, { references: ['owned:image'], ownedTag: 'owned:image', authority: { context } }));
       const [archive] = await adoptOwnServerImageArchives({ archives: [exported], serverId: fixture.homeIdentityId,
-        admission: { deploymentRoot, environmentInstanceId, deploymentId: 'original-build',
+        admission: { ...builder, deploymentId: originDeploymentId,
           machineId: 'machine-test', installationId: 'holder-installation' },
         signal: new AbortController().signal, async assertCurrent() {} });
       if (!archive) throw new Error('Expected an actual native adopted archive');
-      const origin: DeploymentArchiveOriginForHost = { environmentId, deploymentId: 'original-build',
+      const origin: DeploymentArchiveOriginForHost = { environmentId, deploymentId: originDeploymentId,
         holderMachineId: archive.holder.machineId, holderInstallationId: archive.holder.installationId };
       const destination = resolveOwnServerImageArchivePathForHost({ deploymentRoot, environmentInstanceId,
         deploymentId: job.deploymentId }, archive.sha256);
@@ -860,7 +881,8 @@ describe('exact-machine filesystem Actions', () => {
               const effectContext = { ...context, ...rpcContext, ...operation,
                 serverId: fixture.profileId, runtimeAccountId: 'ann', externalActionTarget: { kind: 'machine' as const, machineId } };
               if (actionId === 'daemon.filesystem.download') downloads.push({ input: FilesystemDownloadInputSchema.parse(input), context: effectContext });
-              const value = await effect({ actionId, input, context: effectContext });
+              const value = await machineHome.run(machineId === origin.holderMachineId ? builderHome : controllerHome,
+                () => effect({ actionId, input, context: effectContext }));
               const execution = ActionExecuteResultSchema.safeParse(value);
               if (execution.success) return execution.data;
               return projectPreparedFilesystemActionResult(actionId === 'daemon.filesystem.download'
@@ -911,8 +933,15 @@ describe('exact-machine filesystem Actions', () => {
       } satisfies Extract<ReturnType<typeof irohNative.loadIrohNodeNativeAtPath>, { available: true }>['native'];
       vi.spyOn(irohNative, 'resolveIrohNodeAddonPath').mockReturnValue(import.meta.filename);
       vi.spyOn(irohNative, 'loadIrohNodeNativeAtPath').mockReturnValue({ available: true, native: nativeTransport, addonPath: import.meta.filename });
-      const invocation = { signal: new AbortController().signal, originalActionEnvelope: fixture.envelope,
-        externalActionExecutionAuthorization: prepared.value.authorization, externalActionTarget: fixture.root.binding.target };
+      const rootContext = { signal: new AbortController().signal, originalActionEnvelope: fixture.envelope,
+        externalActionExecutionAuthorization: requesterAuthorization, externalActionTarget: fixture.root.binding.target };
+      const invocation = local ? retainLocalDeploymentChildContext(rootContext, job,
+        await buildDeploymentChildMachineReadProof({
+          child: job, originalActionEnvelope: fixture.envelope,
+          sign: request => createExternalActionMachineRpcExecution({ ...request, context: rootContext,
+            effectActionId: job.actionId, installationId: fixture.installed.installationId,
+            privateKey: fixture.installed.privateKey, deploymentChildRouting: projectDeploymentChildRoutingV1(job) })!,
+        })) : rootContext;
       const boundaryErrors: unknown[] = [];
       channel.server.on('connection', socket => {
         if (socket.handshake.auth.token !== fixture.ann.token) return;
@@ -933,9 +962,41 @@ describe('exact-machine filesystem Actions', () => {
       const factory = createDeploymentImageArchiveCopyForHost({ credentials: fixture.ann, credentialProfileId: fixture.profileId,
         serverId: fixture.homeIdentityId, serverHttpBaseUrl: fixture.serverHttpBaseUrl,
         machineId: job.machineId, installationId: fixture.installed.installationId, deploymentRoot });
-      const copyArchive = () => factory({ archive, destination, context: invocation, signal: invocation.signal, async assertCurrent() {
+      const copyArchive = () => factory({ archive, destination, context: invocation, signal: rootContext.signal, async assertCurrent() {
         if (!current) throw Object.assign(new Error('action_forbidden'), { code: 'action_forbidden' });
       } });
+      if (local) {
+        let loads = 0;
+        const receiver = createNativeComposeImageIdentity({ directory: async () => directory, async run(args) {
+          if (args[1] === 'inspect') return loads === 0 ? { stdout: '', exitCode: 1 }
+            : { stdout: JSON.stringify([{ Id: 'native-image-id' }]), exitCode: 0 };
+          if (args[1] === 'load') {
+            expect(args.at(-1)).toBe(destination.path);
+            expect(await readFile(destination.path)).toEqual(originalBytes);
+            loads++;
+            return { stdout: '', exitCode: 0 };
+          }
+          if (args[1] === 'save') {
+            await copyFile(engineArchive, args[args.indexOf('--output') + 1]!);
+            return { stdout: '', exitCode: 0 };
+          }
+          throw new Error('Unexpected receiver image operation');
+        } });
+        const acquired = await machineNativeEffectAdmission.run({
+          operation: { operationId: 'archive-import', kind: 'deployment' }, keys,
+        }, context => receiver.acquire(image, { references: ['owned:image'], authority: { context },
+          acquisition: { operation: 'deploy', archives: [{ image, sha256: archive.sha256, sizeBytes: archive.sizeBytes, acquire: copyArchive }] },
+          async pull() { throw new Error('The deployment has no registry copy'); },
+        }));
+        expect(acquired).toMatchObject({ config: { os: 'linux' } });
+        expect(loads).toBe(1);
+        expect(boundaryErrors).toEqual([]);
+        expect(downloads).toEqual([expect.objectContaining({ input: expect.objectContaining({ path: archive.holder.path }) })]);
+        expect(terminal).toEqual([
+          expect.objectContaining({ operation: expect.objectContaining({ actionId: 'daemon.filesystem.copy', state: 'succeeded' }) }),
+        ]);
+        return;
+      }
       const copied = await copyArchive().catch((error: unknown) => { throw new Error(JSON.stringify({ error: error instanceof Error ? error.message : 'Unknown factory failure',
         cause: error instanceof Error ? error.cause : undefined,
         acceptedCount: accepted.length, terminalCount: terminal.length, networkPhases,
@@ -996,9 +1057,9 @@ describe('exact-machine filesystem Actions', () => {
       const opensForOwner = async (path: string) => {
         const abort = new AbortController();
         let opened = false;
-        await effects.get(origin.holderMachineId)!({ actionId: 'daemon.filesystem.download', input: { ...ownDownload.input, path },
+        await machineHome.run(builderHome, () => effects.get(origin.holderMachineId)!({ actionId: 'daemon.filesystem.download', input: { ...ownDownload.input, path },
           context: { ...ownerContext, signal: abort.signal, actionRequestId: `owner-download-${++sequence}`, operationAcceptance: {
-            operationId: `owner-operation-${sequence}`, accept: () => { opened = true; abort.abort(); } } } }).catch(() => undefined);
+            operationId: `owner-operation-${sequence}`, accept: () => { opened = true; abort.abort(); } } } })).catch(() => undefined);
         return opened;
       };
       const otherFile = join(archive.holder.rootPath, 'private.txt');
@@ -1020,7 +1081,7 @@ describe('exact-machine filesystem Actions', () => {
       await Promise.all(clients.map(client => client.shutdown()));
       await Promise.all([...lifecycles.values()].map(lifecycle => lifecycle.stop()));
       await prepared.value?.dispose(); await channel.close();
-      await removeArchive?.();
+      Object.defineProperty(configuration, 'happyHomeDir', homeProperty);
       await rm(directory, { recursive: true, force: true });
       vi.restoreAllMocks();
     }

@@ -73,7 +73,7 @@ type ArchiveChildRequest = Readonly<{
 }>;
 
 export type AdmittedDeploymentArchiveChildForHost = Readonly<{
-    job: NativeDeploymentChild; execution: WorkspaceSyncSourceExecutionV1; placement: 'local' | 'rpc';
+    job: NativeDeploymentChild; execution: WorkspaceSyncSourceExecutionV1;
 }>;
 
 /** Prove reviewed receiver custody and exact source once before the byte continuation. */
@@ -100,5 +100,5 @@ export async function admitDeploymentArchiveChildForHost(input: ArchiveChildRequ
         // requester's request can't be opened here again: it carries no Account keys.
     }
     input.context.signal?.throwIfAborted();
-    return { job, execution, placement: local ? 'local' : 'rpc' };
+    return { job, execution };
 }
