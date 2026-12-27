@@ -65,7 +65,7 @@ import {
 } from '@/auth/accountDirectory/accountDirectoryCredentialStorage';
 import type { AccountDirectoryCredentialCustody, AccountDirectoryCredentialTarget, AuthCredentials } from '@/auth/storage/tokenStorage';
 import { captureAccountDirectoryCredentialCustody } from '@/auth/storage/tokenStorage';
-import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import type { HomeAuthenticationTransport, HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { withAccountServiceContactTransport } from '@/auth/accountDirectory/accountServiceContactTransport';
 import type { AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 
@@ -153,7 +153,7 @@ export function createAccountDirectoryClient(
     const credentialTarget = { endpoint: baseUrl, serverIdentityId };
     const custody = credentialCustody ?? captureAccountDirectoryCredentialCustody(credentialTarget);
     const requestResponse = async <T>(
-        path: string, init: RequestInit | undefined, read: (response: Response) => Promise<T>, onIssued?: () => void,
+        path: string, init: RequestInit | undefined, read: (response: Response, transport: HomeAuthenticationTransport) => Promise<T>, onIssued?: () => void,
     ): Promise<T> => {
         if (!path.startsWith('/v1/account-directory/')) throw new Error('Account Service path is not an Account Directory route');
         const credentials = await custody.read();
@@ -172,7 +172,7 @@ export function createAccountDirectoryClient(
                 { ...init, headers },
                 { includeAuth: Boolean(credentials), retry: 'none', ...(onIssued ? { onIssued } : {}) },
             ));
-            return await read(response);
+            return await read(response, resolved);
         });
     };
     const request = async <T>(path: string, init: RequestInit | undefined, schema: z.ZodMiniType<T>): Promise<T> =>
@@ -301,10 +301,18 @@ export function createAccountDirectoryClient(
             { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(HomeLoginAssertionRequestV1Schema.parse({ v: 1, homeServerIdentityId, ...body })) },
             HomeLoginAssertionResponseV1Schema,
         ),
-        requestCommunityIndexPublisherCredential: (signal?: AbortSignal) => request(
+        withCommunityIndexPublisherCredential: <T>(
+            signal: AbortSignal | undefined,
+            run: (token: string, transport: HomeAuthenticationTransport) => Promise<T>,
+        ): Promise<T> => requestResponse(
             COMMUNITY_INDEX_PUBLISHER_CREDENTIAL_HTTP_PATH_V1,
             { method: 'POST', ...(signal ? { signal } : {}) },
-            CommunityIndexPublisherCredentialV1Schema,
+            async (response, resolved) => {
+                const { token } = await readDirectoryResponse(
+                    response, COMMUNITY_INDEX_PUBLISHER_CREDENTIAL_HTTP_PATH_V1, CommunityIndexPublisherCredentialV1Schema,
+                );
+                return await run(token, resolved);
+            },
         ),
     };
 }

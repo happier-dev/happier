@@ -23,7 +23,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { resolveAdmittedServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
-import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyForUrl';
 
 const httpError = z.object({ error: z.string() });
@@ -137,7 +137,7 @@ export async function refreshCliDesignCloudPublication(params: Readonly<{
     });
     if (!matched) throw failure('directory_identity_not_linked');
     if (matched !== destination.accountId) throw failure('cloud_link_destination_changed');
-    const transport = { endpoint: selected.endpoint, token: credential.token, signal };
+    const transport = { endpoint: selected.endpoint, token: credential.token, signal, fetchImpl: createAccountServiceTransportFetch() };
     const account = await requestJson({ ...transport, path: ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, schema: AccountDirectoryMeResponseV1Schema });
     if (account?.accountId !== matched) throw failure('cloud_link_destination_changed');
     if (account.encryptionMode !== 'e2ee' || !accountContentPrivateKey) throw failure('artifact_encryption_material_unavailable');

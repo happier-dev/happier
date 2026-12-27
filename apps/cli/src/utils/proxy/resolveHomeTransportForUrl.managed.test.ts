@@ -3,8 +3,15 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { resolveInstalledOrganizationPolicy } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { Server } from 'socket.io';
+import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, buildAccountDirectoryLinkHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { COMMUNITY_INDEX_PUBLISHER_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/registries';
 import { expect, it, vi } from 'vitest';
 
+import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { executeCliConnectedCommunityIndexPublisher } from '@/api/communityIndexPublisher';
+import { createCliAccountServiceSessionOwner } from '@/auth/accountService/cliAccountServiceSession';
+import { refreshCliDesignCloudPublication } from '@/session/actions/cliActionDeps/designCloudRefresh';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import credentialAxios from '@/api/client/credentialAxios';
 import { createMachineSocketTransport } from '@/api/machine/connection/createMachineSocketTransport';
 import { configuration } from '@/configuration';
@@ -12,7 +19,7 @@ import { prepareDaemonHomeIrohTransport } from '@/daemon/peer/iroh/daemonHomeIro
 import { probeServerVersion } from '@/server/serverTest';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import {
-  fetchHomeConnectionObservation, fetchWithConfiguredHomeTransport, fetchWithRecheckedHomeTransport, prepareHomeCertificateTrial, resolveConfiguredHomeTransportForUrl,
+  fetchHomeConnectionObservation, fetchWithConfiguredHomeTransport, fetchWithRecheckedHomeTransport, prepareConfiguredManagedCertificateForUrl, prepareHomeCertificateTrial, resolveConfiguredHomeTransportForUrl,
 } from './resolveHomeTransportForUrl';
 
 const native = vi.hoisted(() => ({
@@ -171,5 +178,88 @@ it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSo
     prepareConfiguredManagedCertificateForUrl?.('https://unrelated.invalid', 'home');
     prepareConfiguredManagedCertificateForUrl?.('https://unrelated.invalid', 'accountService');
     await socketServer.close();
+  }
+});
+
+const tokenFor = (subject: string) => `e30.${Buffer.from(JSON.stringify({ sub: subject })).toString('base64url')}.signature`;
+
+it('contacts the protected Directory with its own grant for connected Index and Design actions', async () => {
+  const accountOrigin = 'https://managed-action-directory.invalid:8443';
+  const homeOrigin = 'http://127.0.0.1:49163';
+  const directoryId = 'srv_action_directory';
+  const directoryAccountId = 'linked-directory-account';
+  const directoryToken = tokenFor(directoryAccountId);
+  const homeToken = tokenFor('home-requester');
+  const service = { endpoint: accountOrigin, canonicalServerUrl: accountOrigin, serverIdentityId: directoryId,
+    advertisedMethods: { keyLoginAvailable: true, oauthProviderIds: [], preferredProvisionProviderId: null } };
+  const mintPath = COMMUNITY_INDEX_PUBLISHER_CREDENTIAL_HTTP_PATH_V1;
+  const indexPath = '/v1/community-index/mine';
+  const seen: string[] = [];
+  const listener = createServer((request, response) => {
+    if (request.headers[admissionHeader] !== 'directory-action-admission') {
+      response.writeHead(403).end();
+      return;
+    }
+    const pathname = request.url ?? '';
+    seen.push(pathname);
+    const payload = pathname === mintPath ? { token: 'fixture-publisher' } : pathname === indexPath ? { listings: [] }
+      : { v: 1, accountId: directoryAccountId, encryptionMode: 'plain', displayName: null, avatar: null,
+          linkedAuthenticationMethods: [] };
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(payload));
+  });
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  native.prepareManagedHomeHttps.mockResolvedValue({
+    handle: 'directory-action', port: (listener.address() as AddressInfo).port, capability: 'directory-action-admission',
+  });
+  const originalPolicy = configuration.organizationPolicy;
+  const policy = resolveInstalledOrganizationPolicy({ file: { status: 'present', raw: JSON.stringify({
+    schemaVersion: 4, organization: 'Example',
+    accountService: { url: accountOrigin, locked: true, clientCertificate: { reference: 'directory-action-identity', locked: true } },
+  }) } });
+  Object.defineProperty(configuration, 'organizationPolicy', { value: policy });
+  const direct = globalThis.fetch;
+  const unguarded: string[] = [];
+  const boundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (resource, init) => {
+    const url = new URL(resource instanceof Request ? resource.url : String(resource));
+    if (url.origin === accountOrigin) {
+      unguarded.push(url.pathname);
+      return Response.json({ error: 'client_certificate_required' }, { status: 400 });
+    }
+    if (url.origin === homeOrigin && url.pathname === buildAccountDirectoryLinkHttpPathV1(directoryId)) {
+      return Response.json({ v: 1, issuerSubjectId: directoryAccountId });
+    }
+    return await direct(resource, init);
+  });
+  try {
+    await withTempDir('happier-managed-action-directory-', async happyHomeDir => {
+      const session = createCliAccountServiceSessionOwner({ happyHomeDir });
+      await session.selectService(service);
+      await session.replaceCredential({ service, credential: { token: directoryToken } });
+      const requester = { accountId: 'home-requester', homeId: 'srv_action_home', endpoint: homeOrigin, token: homeToken };
+      const index = await executeCliConnectedCommunityIndexPublisher({
+        happyHomeDir, home: requester, requesterAccountId: requester.accountId,
+        destination: { kind: 'account_service', endpoint: accountOrigin, serverIdentityId: directoryId, accountId: directoryAccountId },
+        request: { method: 'GET', path: indexPath, body: undefined },
+      });
+      const store = createAccountArtifactStore({ credentials: { token: homeToken, encryption: null },
+        getAccountEncryptionMode: async () => 'plain' });
+      const design = await refreshCliDesignCloudPublication({
+        artifactId: 'design-artifact', shareId: 'design-share', happyHomeDir, store, requester,
+        destination: { endpoint: accountOrigin, serverIdentityId: directoryId, accountId: directoryAccountId },
+      }).catch((error: unknown) => error);
+      expect(unguarded).toEqual([]);
+      expect(index).toEqual({ listings: [] });
+      expect(design).toMatchObject({ errorCode: 'artifact_encryption_material_unavailable' });
+      expect(seen).toEqual([mintPath, indexPath, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1]);
+    });
+  } finally {
+    boundary.mockRestore();
+    Object.defineProperty(configuration, 'organizationPolicy', { value: originalPolicy });
+    prepareConfiguredManagedCertificateForUrl('https://unrelated.invalid', 'accountService');
+    await new Promise<void>(resolve => {
+      listener.close(() => resolve());
+      listener.closeAllConnections();
+    });
   }
 });

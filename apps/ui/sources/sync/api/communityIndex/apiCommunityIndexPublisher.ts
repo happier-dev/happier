@@ -38,6 +38,8 @@ import { parseToken } from '@/utils/auth/parseToken';
 import { homeDomainActionFailureFromDomainFailure, homeDomainFailureFromActionFailure, type HomeDomainActionExecutor } from '@/sync/api/home/homeDomainActions';
 import { classifyHomeDomainHttpFailure, type HomeDomainResult } from '@/sync/api/home/homeServerActionTransport';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { homeTransportFields } from '@/sync/runtime/homeCarrier';
+import { HomeClientCertificateTransportError } from '@/sync/runtime/homeClientCertificates/types';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
@@ -232,38 +234,43 @@ function bindAccountServiceCommunityIndex(
   custody = captureAccountDirectoryCredentialCustody(target),
 ): (request: HomeDomainHttpRequestV1, signal?: AbortSignal) => Promise<HomeDomainResult<unknown, string>> {
   const directory = createAccountDirectoryClient(target, undefined, custody);
-  const fetchAtEndpoint = createServerFetchAtEndpoint({
-    endpointUrl: target.endpoint,
-    serverId: target.serverIdentityId,
-    credentials: null,
-    isCurrent: custody.isCurrent,
-  });
   return async (request, signal) => {
     let issued = false;
     try {
-      const { token } = await directory.requestCommunityIndexPublisherCredential(signal);
-      const response = await custody.issue(() => fetchAtEndpoint(
-        request.path,
-        {
-          method: request.method,
-          headers: {
-            Authorization: `Bearer ${token}`,
-            Accept: 'application/json',
-            ...(request.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      return await directory.withCommunityIndexPublisherCredential(signal, async (token, transport) => {
+        const fetchAtEndpoint = createServerFetchAtEndpoint({
+          endpointUrl: target.endpoint,
+          ...homeTransportFields(transport),
+          serverId: target.serverIdentityId,
+          credentials: null,
+          isCurrent: custody.isCurrent,
+        });
+        const response = await custody.issue(() => fetchAtEndpoint(
+          request.path,
+          {
+            method: request.method,
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: 'application/json',
+              ...(request.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+            },
+            ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+            ...(signal ? { signal } : {}),
           },
-          ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
-          ...(signal ? { signal } : {}),
-        },
-        { includeAuth: false, retry: 'none', onIssued: () => { issued = true; } },
-      ));
-      const payload: unknown = await response.json().catch(() => undefined);
-      if (request.method === 'GET' && !custody.isCurrent()) {
-        return { ok: false, failure: { kind: 'unauthorized', code: 'action_account_scope_changed', retryable: false } };
-      }
-      return response.ok ? { ok: true, value: payload } : classifyHomeDomainHttpFailure(response.status, payload);
+          { includeAuth: false, retry: 'none', onIssued: () => { issued = true; } },
+        ));
+        const payload: unknown = await response.json().catch(() => undefined);
+        if (request.method === 'GET' && !custody.isCurrent()) {
+          return { ok: false, failure: { kind: 'unauthorized', code: 'action_account_scope_changed', retryable: false } };
+        }
+        return response.ok ? { ok: true, value: payload } : classifyHomeDomainHttpFailure(response.status, payload);
+      });
     } catch (error) {
       if (error instanceof AccountDirectoryRequestError) {
         return classifyHomeDomainHttpFailure(error.status, { error: error.code }, AccountDirectoryErrorCodeV1Schema);
+      }
+      if (error instanceof HomeClientCertificateTransportError) {
+        return { ok: false, failure: { kind: 'unreachable', code: error.code, retryable: error.retryable } };
       }
       const disposition = classifyHttpMutationRequestFailure({ error, issued, ...(signal ? { signal } : {}) });
       if (disposition === 'cancelled') return { ok: false, failure: { kind: 'unknown', code: 'cancelled', retryable: false } };

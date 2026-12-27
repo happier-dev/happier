@@ -7,7 +7,7 @@ import { classifyHomeDomainHttpMutationFailureV1, type HomeDomainHttpRequestV1 }
 import { COMMUNITY_INDEX_PUBLISHER_CREDENTIAL_HTTP_PATH_V1, CommunityIndexPublisherCredentialV1Schema } from '@happier-dev/protocol/registries';
 import { createCliAccountServiceSessionOwner } from '@/auth/accountService/cliAccountServiceSession';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyForUrl';
 
 const refusal = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
@@ -50,9 +50,10 @@ export async function executeCliConnectedCommunityIndexPublisher(input: Readonly
       },
     });
     if (!subject) return refusal('directory_identity_not_linked');
+    const fetchAtService = createAccountServiceTransportFetch();
     const mint = await fetchWithCredentialRedirectRefusal(`${service.endpoint}${COMMUNITY_INDEX_PUBLISHER_CREDENTIAL_HTTP_PATH_V1}`, {
       method: 'POST', headers: { Authorization: `Bearer ${credential.token}`, Accept: 'application/json' }, signal: input.signal,
-    });
+    }, fetchAtService);
     const issued: unknown = await mint.json().catch(() => undefined);
     if (!mint.ok) return readFailure(issued, mint.status);
     const { token } = CommunityIndexPublisherCredentialV1Schema.parse(issued);
@@ -64,7 +65,7 @@ export async function executeCliConnectedCommunityIndexPublisher(input: Readonly
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/json',
         ...(input.request.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       ...(input.request.body === undefined ? {} : { body: JSON.stringify(input.request.body) }), signal: input.signal,
-    });
+    }, fetchAtService);
     const result: unknown = await response.json().catch(() => undefined);
     return response.ok ? result : readFailure(result, response.status);
   } catch (error) {

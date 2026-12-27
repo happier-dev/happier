@@ -11,6 +11,27 @@ import {
   type ServedHomeRequest,
 } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import type { HomeCertificateBindingResolution } from '@/sync/runtime/homeClientCertificates/types';
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+
+const protectedIndex = 'https://connected-index.example.test';
+const certificateListener = 'http://127.0.0.1:49162';
+const certificateAdmission = 'connected-index-admission';
+const certificateHeader = 'x-happier-home-client-certificate-admission';
+let listenerActive = false;
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+  homeClientCertificateNative: {
+    async prepareBinding(address: string): Promise<HomeCertificateBindingResolution> {
+      return address === protectedIndex ? { status: 'ready', bindingId: 'approved-index-certificate' } : { status: 'unbound' };
+    },
+    async startEndpoint() {
+      listenerActive = true;
+      return { handle: 'connected-index-listener', port: 49162, capability: certificateAdmission };
+    },
+    async stopEndpoint() { listenerActive = false; },
+    async isEndpointListening() { return listenerActive; },
+  },
+}));
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -155,7 +176,7 @@ describe('Community Index publisher client', () => {
   });
 
   it('replays the reviewed Index through the linked Directory subject and refuses a replacement subject', async () => {
-    const endpoint = 'https://connected-index.example.test';
+    const endpoint = protectedIndex;
     const serverIdentityId = 'srv_connected_index';
     const directoryAccountId = 'directory-publisher';
     const otherAccountId = 'directory-replacement';
@@ -186,6 +207,17 @@ describe('Community Index publisher client', () => {
         if (request.path === publishPath) return Response.json({ slug: pack.slug, version: pack.version }, { status: 201 });
         return undefined;
       },
+    });
+    const homeBoundary = served.fetch;
+    setRuntimeFetch((input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname !== publisherCredentialPath && url.pathname !== publishPath) return homeBoundary(input, init);
+      const headers = new Headers(init?.headers);
+      if (url.origin !== certificateListener || !listenerActive || headers.get(certificateHeader) !== certificateAdmission) {
+        return Promise.resolve(new Response(null, { status: 400 }));
+      }
+      headers.delete(certificateHeader);
+      return homeBoundary(new URL(url.pathname + url.search, endpoint), { ...init, headers });
     });
     const scope = { serverId: served.homes.home!.id, accountId };
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
