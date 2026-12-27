@@ -299,10 +299,12 @@ describe('Project Open rendered choices', () => {
     });
 
     it.each([
-        { completion: 'focus', cleanupRefused: false },
-        { completion: 'select', cleanupRefused: false },
-        { completion: 'focus', cleanupRefused: true },
-    ] as const)('shows a completed Open ($completion, cleanup refused $cleanupRefused)', async ({ completion, cleanupRefused }) => {
+        { completion: 'focus', cleanupRefused: false, worktree: false },
+        { completion: 'select', cleanupRefused: false, worktree: false },
+        { completion: 'focus', cleanupRefused: true, worktree: false },
+        { completion: 'focus', cleanupRefused: false, worktree: true },
+        { completion: 'select', cleanupRefused: false, worktree: true },
+    ] as const)('shows a completed Open ($completion, cleanup refused $cleanupRefused, worktree $worktree)', async ({ completion, cleanupRefused, worktree }) => {
         const draftId = completion === 'focus' ? '00000000-0000-4000-8000-000000000085' : '00000000-0000-4000-8000-000000000086';
         const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const home = createHomeGovernanceHarness();
@@ -313,9 +315,11 @@ describe('Project Open rendered choices', () => {
         installFileFindAccountBoundaryMocks(serverId, 'account');
         const scope = { serverId, accountId: 'account' };
         await seedOpenDraft(draftId, scope);
-        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { getSessionDraftSnapshot, writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
         writeProjectOpenDraft({ scope, draftId, patch: { selection: { serverId, machineId: 'machine',
-            source: { kind: 'folder', path: '/Users/tester/fixture' }, materialization: { kind: 'attach' } } } });
+            source: { kind: 'folder', path: '/Users/tester/fixture' }, materialization: worktree ? {
+                kind: 'worktree', checkout: { kind: 'git_worktree', displayName: 'feature', baseRef: 'main' },
+            } : { kind: 'attach' } } } });
         const checkout = { id: 'fixture-ref', serverId, machineId: 'machine', rootPath: '/Users/tester/fixture', createdAtMs: 1, projectKey: 'fixture-ref' };
         // The accepted Open lists its Workspace through the pushed row owner; this fixture has no push, so the census already holds it.
         const { storage: rowsStorage } = await import('@/sync/domains/state/storage');
@@ -336,6 +340,9 @@ describe('Project Open rendered choices', () => {
         projectOpenAccountActionBoundary.opened = { kind: 'opened', setup: 'notRequired', directory: checkout.rootPath,
             workspace: { serverId, machineId: 'machine', workspaceId: checkout.id, rootPath: checkout.rootPath },
             facts: { projectKey: checkout.projectKey },
+            ...(worktree ? { worktreeInclude: {
+                copiedPaths: ['.env.local'], skippedPaths: [], refusedPaths: [{ path: '../outside.cfg', reason: 'path_traversal' as const }],
+            } } : {}),
             ...(cleanupRefused ? { copyCleanupFailure: { phase: 'workspace_sync.target.release', errorClass: 'Error',
                 errorCode: 'RPC_FORBIDDEN', httpStatus: 403 } } : {}) };
         const { readPresentationNotices, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
@@ -347,6 +354,20 @@ describe('Project Open rendered choices', () => {
         await vi.waitFor(() => expect(screen.findByTestId('projects.open.submit')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('projects.open.submit');
         await vi.waitFor(() => expect(projectOpenAccountActionBoundary.calls).toHaveLength(1));
+        if (worktree) {
+            expect(projectOpenAccountActionBoundary.calls[0]).toMatchObject({ input: { includeWorktreeSummary: true } });
+            await vi.waitFor(() => {
+                const notices = readPresentationNotices().filter(value => value.key === noticeKey);
+                expect(notices).toHaveLength(1);
+                expect(notices[0]).toMatchObject({ severity: 'warning' });
+                expect(notices[0]?.message).toContain('.env.local');
+                expect(notices[0]?.message).toContain('../outside.cfg');
+            });
+            const { ProjectOpenDraftDocumentV2Schema } = await import('@happier-dev/protocol/projects/openProjectDraftV1');
+            const saved = ProjectOpenDraftDocumentV2Schema.parse(getSessionDraftSnapshot(scope, { kind: 'projectOpen', draftId })?.document);
+            expect(saved.result.value).toMatchObject({ kind: 'opened' });
+            expect(saved.result.value).not.toHaveProperty('worktreeInclude');
+        }
         if (completion === 'select') {
             await vi.waitFor(() => expect(selected).toHaveBeenCalledWith(projectOpenAccountActionBoundary.opened));
             expect(routerSpies.navigation).toEqual([]);

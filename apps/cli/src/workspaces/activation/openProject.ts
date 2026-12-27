@@ -903,6 +903,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
       context.signal.throwIfAborted();
       return { kind: 'opened', workspace, directory: checkout.directory, setup, ...readChangedProjectRequestRows(requester.rows),
         ...(cloneSource ? { cloneSource } : {}),
+        ...(input.includeWorktreeSummary && checkout.worktreeInclude ? { worktreeInclude: checkout.worktreeInclude } : {}),
         ...(noRepository && input.materialization.kind === 'attach' ? { noRepository: true as const } : {}),
         ...((copyOnceBaseline ?? checkout.copyOnceBaseline) ? { copyOnceBaseline: copyOnceBaseline ?? checkout.copyOnceBaseline } : {}),
         ...((copyOnceExcludedPaths ?? checkout.copyOnceExcludedPaths) ? { copyOnceExcludedPaths: copyOnceExcludedPaths ?? checkout.copyOnceExcludedPaths } : {}),

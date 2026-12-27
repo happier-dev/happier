@@ -25,6 +25,7 @@ export type MaterializedProjectCheckout = Readonly<{
   rootPath: string;
   directory: string;
   created?: boolean;
+  worktreeInclude?: Extract<OpenProjectResultV1, { kind: 'opened' }>['worktreeInclude'];
   repositoryIdentity?: ScmHostingRepositoryIdentityV1;
   copyOnceBaseline?: WorkspaceManifest;
   copyOnceExcludedPaths?: readonly string[];
@@ -237,5 +238,6 @@ export async function materializeProjectCheckout(input: MaterializeProjectChecko
   return {
     rootPath, directory: await containedDirectory(rootPath, input.subdir ? await explicitSubdirectory(rootPath, input.subdir) : mapped),
     created: checkout.realization.created,
+    ...(checkout.realization.worktreeInclude ? { worktreeInclude: checkout.realization.worktreeInclude } : {}),
   };
 }

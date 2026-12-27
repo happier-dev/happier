@@ -17,6 +17,7 @@ import {
   useRouter,
 } from '@/components/appShell/workspace/destinationRoute';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { formatWorktreeIncludeSummary } from '@/components/workspaces/scm/worktrees/worktreeIncludePresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -236,7 +237,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
     attachedDashboard: readProjectAttachedDashboardSelection(params), sharedSetupSourceId: readProjectOpenSharedSetupSourceId(params), onOpened: opened,
     ...(props.onSelected ? { onSelected: (result: Extract<OpenProjectResultV1, { kind: 'opened' }>) => {
       props.onSelected?.(result);
-      if (result.copyCleanupFailure) opened(result);
+      if (result.copyCleanupFailure || result.worktreeInclude) opened(result);
       else props.onClose?.();
     } } : {}) });
   const draftRef = React.useRef(open.draft);
@@ -328,10 +329,12 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
         : result.setup === 'approvalRequired'
           ? t('projects.open.setupPending')
           : t('projects.open.opened', { machine: machineName });
+      const worktreeSummary = formatWorktreeIncludeSummary(result.worktreeInclude);
       publishPresentationNotice({
         key: `project-opened:${result.workspace.workspaceId}`,
-        message: result.copyCleanupFailure ? `${message} ${t('projects.open.copyCleanupFailed')}` : message,
-        severity: result.setup === 'failed' || result.copyCleanupFailure ? 'warning' : 'info',
+        message: [message, result.copyCleanupFailure ? t('projects.open.copyCleanupFailed') : null, worktreeSummary]
+          .filter(Boolean).join(' '),
+        severity: result.setup === 'failed' || result.copyCleanupFailure || result.worktreeInclude?.refusedPaths.length ? 'warning' : 'info',
       });
       props.onClose?.();
   }

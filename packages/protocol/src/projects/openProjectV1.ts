@@ -6,6 +6,7 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
 import type { ActionExecuteFailure } from '../actions/executor/types.js';
 import { ScmRepositoryCloneSourceV1Schema, ScmRepositoryCloneInputSchema, ScmRepositoryContainedSubdirV1Schema } from '../scm/repositoryClone.js';
+import { ScmWorktreeIncludeSummarySchema } from '../scm/worktrees.js';
 import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { GitHubAppCloneSelectionV1Schema } from '../identity/githubApps.js';
 import { SessionAuthoringCheckoutCreationDraftV1Schema } from '../sessions/authoring/creationFieldsV1.js';
@@ -74,6 +75,8 @@ export const OpenProjectInputV1Schema = lazyZodSchema(() => z.strictObject({
   materialization: WorkspaceActivationRequestV1Schema,
   /** Opt-in facts from the admitted attached folder, before destination clone effects. */
   cloneSource: z.optional(z.literal(true)),
+  /** Returns the copied, skipped and refused files when a new worktree reports them. */
+  includeWorktreeSummary: z.optional(z.literal(true)),
 }).check(z.superRefine((input, context) => {
   if (input.cloneSource && input.materialization.kind !== 'attach') {
     context.addIssue({ code: 'custom', path: ['cloneSource'], message: 'Clone source facts require attachment' });
@@ -127,6 +130,7 @@ export const OpenProjectResultV1Schema = lazyZodSchema(() => z.discriminatedUnio
     setup: z.enum(['notRequired', 'approvalRequired', 'prepared', 'failed']),
     facts: z.optional(WorkspaceProjectFactsV1Schema),
     cloneSource: z.optional(ScmRepositoryCloneSourceV1Schema),
+    worktreeInclude: z.optional(ScmWorktreeIncludeSummarySchema),
     /** The attached folder belongs to no repository, so no ignore rules can choose its files. */
     noRepository: z.optional(z.literal(true)),
     copyOnceBaseline: z.optional(WorkspaceManifestSchema),

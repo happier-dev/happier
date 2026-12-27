@@ -20456,6 +20456,14 @@ at `9d13311c372a320c3fb82ea83981612cf1fa0102` has none of these three owners
 `sessions/creation/sessionProjectFilesOpenV1.ts`), and no scoped dirty changes,
 so it supplies no predecessor reader for this unreleased choice.
 
+For worktree creation, matching 0.3 development clients can request the SCM
+copy report with `includeWorktreeSummary: true` on `projects.open`. The strict
+opened result includes `worktreeInclude` only when requested and supplied by
+SCM. A request from an older App or CLI omits the opt-in and receives the
+previous result shape. Older development daemons
+reject the new request field. The 0.2 App and CLI have no `projects.open`
+reader. Project Open drafts keep their existing shape.
+
 ## Saved SCM generator options (unreleased 0.3)
 
 The 0.3 Settings owner imports an explicit 0.2 commit-message Agent choice as

@@ -1,4 +1,7 @@
 import axios from 'axios';
+import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
+import { z } from 'zod/v4-mini';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { writeConnectedAccountPurposeDefault } from '@happier-dev/protocol/account/settings/connected-services';
@@ -353,6 +356,64 @@ describe('openProject with a subfolder the repository lacks', () => {
       }
       expect(publishedBeforeDispatch).toBe(true);
     });
+
+  it('returns copied and refused paths to the Agent calling Project Open while preserving the previous strict reader', async () => {
+    const directory = await realpath(await mkdtemp(join(tmpdir(), 'happier-open-worktree-summary-')));
+    temporaryRoots.push(directory);
+    runGit(directory, ['init', '-b', 'main']);
+    runGit(directory, ['-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '--allow-empty', '-m', 'source']);
+    await writeFile(join(directory, '.git/info/exclude'), '.env.local\n.worktreeinclude\n');
+    await writeFile(join(directory, '.env.local'), 'APP_MODE=fixture\n');
+    await writeFile(join(directory, '.worktreeinclude'), '.env.local\n../outside.cfg\n');
+    const registration = createGitScmBackendRuntimeRegistration();
+    if (!registration.runtime) throw new Error('Git SCM test runtime is unavailable');
+    const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+      definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.git/git',
+      executableDefinition: registration.runtime, registration,
+      hostingProviderRuntimeServices: createScmHostingProviderRuntimeServicesForTest(makeProviderRegistry(makeCloneTargetDescription(directory))),
+    })]);
+    const rows: ProjectAccountRowV1[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(plainAccountRead);
+    vi.spyOn(axios, 'post').mockImplementation(createProjectAccountRowsHttpBoundary(rows));
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+    const request = (displayName: string): OpenProjectInputV1 => ({
+      serverId: 'srv_test_home', machineId: 'machine', source: { kind: 'folder', path: directory },
+      materialization: { kind: 'worktree', checkout: { kind: 'git_worktree', displayName, baseRef: 'main', branchMode: 'new' } },
+    });
+    // The Machine transport is in-process here. It supplies the fixture's admitted Machine context.
+    const executor = createActionExecutor({
+      projectsOpen: (input, context) => runWithRealGitScmRuntime(() => openProject(input, {
+        serverId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example', machineId: 'machine', accountId: 'account',
+        registry, readCredentials: async () => ({ token, encryption: null }),
+      }, {
+        signal: context.signal ?? new AbortController().signal, callerAuthority: 'present_user',
+        machineAdmission: { actorAccountId: 'account', custodianAccountId: 'account', machineId: 'machine',
+          installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
+        verifyMachineAdmissionCurrent: async () => true,
+      })),
+    });
+    const legacy = await executor.execute('projects.open', request('legacy-reader'), {
+      surface: 'ui', authority: 'present_user', presentUserConfirmation: { actionId: 'projects.open' },
+    });
+    const bridge = createActionToolExecutorBridge({ executor, surface: 'agent', actionsSettings: {
+      v: 1, actions: {}, approvalWaivedSurfaces: { 'projects.open': ['agent'] },
+    } });
+    const current = await bridge.executeActionByToolName('action_execute', {
+      actionId: 'projects.open', input: { ...request('current-reader'), includeWorktreeSummary: true },
+    }, 'source-session');
+    expect(current).toMatchObject({ ok: true, result: { kind: 'opened', worktreeInclude: {
+      copiedPaths: ['.env.local'], skippedPaths: [], refusedPaths: [{ path: '../outside.cfg', reason: 'path_traversal' }],
+    } } });
+    if (!legacy.ok || !current.ok) throw new Error('Expected successful Project Open Action results');
+    const opened = OpenProjectResultV1Schema.parse(current.result);
+    if (opened.kind !== 'opened') throw new Error('Expected a worktree');
+    await expect(readFile(join(opened.directory, '.env.local'), 'utf8')).resolves.toBe('APP_MODE=fixture\n');
+    // Before the opt-in, the opened branch had this same strict shape without the summary.
+    const { worktreeInclude: _summary, ...legacyShape } = OpenProjectResultV1Schema.def.options[0].shape;
+    const legacyReader = z.strictObject(legacyShape);
+    expect(legacyReader.parse(legacy.result)).toMatchObject({ kind: 'opened' });
+    expect(legacyReader.safeParse(current.result).success).toBe(false);
+  });
 
   it.each(['named', 'detached', 'no-remote', 'credentialed'] as const)('projects credential-free clone facts from the admitted source folder: %s', async state => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-open-clone-source-'));

@@ -54,6 +54,10 @@ function matchesOpenDestination(input: OpenProjectInputV1, workspace: WorkspaceA
         && workspace.controller.installationId === target.controller.installationId;
 }
 
+function withoutWorktreeSummary({ worktreeInclude: _worktreeInclude, ...result }: Extract<OpenProjectResultV1, { kind: 'opened' }>) {
+    return result;
+}
+
 /** Only confirmation admits the Action; the incumbent draft owns recovery across mounts. */
 export function createProjectOpenController(options: ProjectOpenControllerOptions): ProjectOpenController {
     const { repository, scope, draftId } = options;
@@ -110,7 +114,16 @@ export function createProjectOpenController(options: ProjectOpenControllerOption
         // Repository notifications own change detection, including writes made
         // before a view subscribes or while an unsubscribed attempt settles.
         const unsubscribeWrite = unsubscribe ? null : repository.subscribeSessionDraft(scope, address, refresh);
-        try { repository.writeProjectOpenDraft({ scope, draftId, patch }); }
+        try {
+            // The worktree report belongs to the Action receipt. Shared drafts retain the existing result shape.
+            const { result, retiredAttempt } = patch;
+            repository.writeProjectOpenDraft({ scope, draftId, patch: {
+                ...patch,
+                ...(result?.kind === 'opened' ? { result: withoutWorktreeSummary(result) } : {}),
+                ...(retiredAttempt?.result.kind === 'opened'
+                    ? { retiredAttempt: { ...retiredAttempt, result: withoutWorktreeSummary(retiredAttempt.result) } } : {}),
+            } });
+        }
         finally { unsubscribeWrite?.(); }
     };
     const selectionCurrentness = () => repository.captureSessionDraftCurrentness({ scope, address, fieldIds: ['selection'] });
@@ -252,7 +265,10 @@ export function createProjectOpenController(options: ProjectOpenControllerOption
                             'failureCause' in saved ? saved.failureCause : undefined);
                     } else {
                         issued = true;
-                        const executed = await options.executor.executeConfirmed('projects.open', input, {
+                        const request = input.materialization.kind === 'worktree'
+                            ? { ...input, includeWorktreeSummary: true as const }
+                            : input;
+                        const executed = await options.executor.executeConfirmed('projects.open', request, {
                             surface: 'ui', authority: 'present_user', serverId: input.serverId,
                             expectedAccountId: lifetime.scope.accountId, signal: abort.signal,
                         });
