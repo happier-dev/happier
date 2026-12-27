@@ -57,7 +57,7 @@ it('offers to stop one of the working agents when the Home refused the turn, and
     homes.answer(serverId, '/v1/account/plan?includeQuota=1', { body: { ...plan, limits: { ...plan.limits, concurrentInteractiveRuns: 2 },
         quota: { period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [], live: { workflowRuns: 0, activeVoiceSessions: 0, connectedMachines: 1, concurrentAgents: 2, sandboxAvailableMillicredits: null } } } });
     const working = (id: string, status: 'in_progress' | 'completed', shared = false) => createSessionListRenderableSessionFixture({
-        id, latestTurnStatus: status, ...(shared ? { owner: 'someone-else' } : {}) });
+        id, latestTurnStatus: status, metadata: null, ...(shared ? { owner: 'someone-else' } : {}) });
     const publish = (rows: readonly ReturnType<typeof working>[]) => act(async () => {
         storage.setState({ sessionListRowsByServerId: { [serverId]: Object.fromEntries(rows.map(row => [row.id, row])) } });
     });
@@ -83,10 +83,13 @@ it('offers to stop one of the working agents when the Home refused the turn, and
     const Sheet = shown.component as React.ComponentType<Record<string, unknown>>;
     const onClose = vi.fn();
     const setChrome = vi.fn();
+    const read = vi.spyOn(sync, 'hydrateSessionListRows').mockResolvedValue(undefined);
     const sheet = await renderBareScreen(<Sheet {...shown.props} onClose={onClose} setChrome={setChrome} />);
     // The sheet names the limit, and lists the Account's own working Sessions only.
     await waitForHomeGovernance(() => expect(setChrome).toHaveBeenLastCalledWith(expect.objectContaining({
         title: t('planLimit.agentsTitle'), subtitle: t('planLimit.agentsLead', { plan: t('planSurface.free'), limit: '2', working: '2' }) })));
+    // On a phone no list is open beneath the sheet, so the sheet asks for the names it shows.
+    expect(read).toHaveBeenCalledWith([{ serverId, sessionId: 'busy-1' }, { serverId, sessionId: 'busy-2' }], { contentDemand: 'list-display' });
     expect(sheet.findByTestId('agents-limit-sheet.stop:busy-1')).not.toBeNull();
     expect(sheet.findByTestId('agents-limit-sheet.stop:idle')).toBeNull();
     expect(sheet.findByTestId('agents-limit-sheet.stop:theirs')).toBeNull();
