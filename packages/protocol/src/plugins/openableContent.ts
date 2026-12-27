@@ -1,11 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-import {
-  decodeBase64,
-  encodeBase64,
-  readCanonicalPaddedBase64DecodedLength,
-} from '../crypto/base64.js';
+import { readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import {
   OpenableContentClassV1Schema,
   normalizeOpenableContentExactMimeTypeV1 as normalizedExactMimeType,
@@ -65,12 +61,7 @@ function utf8ByteLength(value: string): number {
 
 function isCanonicalBase64WithinOpenableContentHardLimit(value: string): boolean {
   const decodedLength = readCanonicalPaddedBase64DecodedLength(value);
-  if (decodedLength === null || decodedLength > HARD_OPENABLE_CONTENT_MAX_BYTES_V1) return false;
-  try {
-    return encodeBase64(decodeBase64(value, 'base64'), 'base64') === value;
-  } catch {
-    return false;
-  }
+  return decodedLength !== null && decodedLength <= HARD_OPENABLE_CONTENT_MAX_BYTES_V1;
 }
 
 export const OpenableContentRefV1Schema = lazyZodSchema(() => z.strictObject({

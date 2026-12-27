@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   DEFAULT_OPENABLE_CONTENT_MAX_BYTES_V1,
@@ -106,6 +106,38 @@ describe('openable workspace content contract', () => {
       bytes: new Uint8Array([0, 1]),
       revision: 'revision-1',
     }).success).toBe(false);
+  });
+
+  it('validates binary preview responses without materializing another copy', () => {
+    const base64 = 'AAEC'.repeat(87_381) + 'AA==';
+    const response = { status: 'ready', content: { kind: 'base64', base64 }, revision: 'revision-1' };
+    const nativeBytes = Uint8Array as typeof Uint8Array & { fromBase64?: (input: string) => Uint8Array };
+    const nativeDecode = nativeBytes.fromBase64 && vi.spyOn(nativeBytes, 'fromBase64');
+    const bufferFrom = vi.spyOn(Buffer, 'from');
+    try {
+      expect(OpenableContentReadResultV1Schema.parse(response)).toEqual(response);
+      const decodes = (nativeDecode ? nativeDecode.mock.calls : bufferFrom.mock.calls)
+        .filter((args) => Object.is(args[0], base64)).length;
+      const bufferCalls: readonly (readonly unknown[])[] = bufferFrom.mock.calls;
+      const encodes = bufferCalls.filter((args) => (
+        typeof args[0] === 'object' && args.length === 3 && args[2] === DEFAULT_OPENABLE_CONTENT_MAX_BYTES_V1
+      )).length;
+      expect({ decodes, encodes }).toEqual({ decodes: 0, encodes: 0 });
+    } finally {
+      nativeDecode?.mockRestore();
+      bufferFrom.mockRestore();
+    }
+  });
+
+  it('keeps canonical padding and the decoded hard byte limit for binary previews', () => {
+    const parse = (base64: string) => OpenableContentReadResultV1Schema.safeParse({
+      status: 'ready', content: { kind: 'base64', base64 }, revision: 'revision-1',
+    }).success;
+    for (const canonical of ['', 'AA==', 'AAA=', 'AAAA']) expect(parse(canonical)).toBe(true);
+    for (const invalid of ['AB==', 'AAB=', 'AA=?', 'AA\n=', '___=']) expect(parse(invalid)).toBe(false);
+    const fullQuanta = 'AAAA'.repeat(Math.floor(HARD_OPENABLE_CONTENT_MAX_BYTES_V1 / 3));
+    expect(parse(fullQuanta + 'AA==')).toBe(true);
+    expect(parse(fullQuanta + 'AAA=')).toBe(false);
   });
 
   it('accepts a default only for explicitly declared extensions', () => {
