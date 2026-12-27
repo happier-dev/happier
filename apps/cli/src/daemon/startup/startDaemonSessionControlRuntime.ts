@@ -12200,8 +12200,8 @@ export async function startDaemonSessionControlRuntime(
           throw new Error('requester_session_not_current');
         await applyConnectedServiceProjectionCredentialUpdate({
           input,
-          listRuntimeTargets: () =>
-            runtimeRegistry?.listRefreshTargets() ?? [],
+          listSessionRuntimeTargets: () =>
+            runtimeRegistry?.listRefreshTargets().filter(target => runtimeRegistry.isSessionTarget(target)) ?? [],
           stopSession,
           getRefreshCoordinator: () =>
             accountContext

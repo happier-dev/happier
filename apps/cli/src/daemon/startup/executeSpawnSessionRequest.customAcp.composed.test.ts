@@ -5953,7 +5953,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     await applyConnectedServiceProjectionCredentialUpdate({
       input: { serviceId: 'happier.agent.claude/anthropic', profileId: 'member-work',
         credentialPresence: { status: 'absent' }, executionAuthority: 'passive_projection' },
-      listRuntimeTargets: () => accountTargets.listRefreshTargets(),
+      listSessionRuntimeTargets: () => accountTargets.listRefreshTargets().filter(target => accountTargets.isSessionTarget(target)),
       stopSession: async id => { stopped.push(id); return { status: 'stopped' }; },
       getRefreshCoordinator: () => null,
     });

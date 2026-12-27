@@ -36,12 +36,59 @@ describe('applyConnectedServiceProjectionCredentialUpdate', () => {
         credentialPresence: { status: 'absent' },
         executionAuthority: 'passive_projection',
       },
-      listRuntimeTargets: () => targets,
+      listSessionRuntimeTargets: () => targets,
       stopSession,
       getRefreshCoordinator: () => null,
     })).resolves.toBeUndefined();
 
     expect(stopSession).toHaveBeenCalledWith('session-42');
+  });
+
+  it('keeps the parent Session running when the removed binding belongs only to its Run', async () => {
+    const registry = new ConnectedServiceRuntimeRegistry();
+    const serviceId = 'acme.plugin/novel-service';
+    const sessionId = 'session-42';
+    const bindings = (profileId: string) => ({
+      v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'profile', profileId } },
+    });
+    registry.registerTarget({ ...target(), connectedServicesBindingsRaw: bindings('parent') });
+    registry.registerRunTarget({
+      ...target(), pid: 43, runKey: 'owned-run', materializationKey: 'run-materialization',
+      connectedServicesBindingsRaw: bindings('run'),
+    });
+    const onAuthUpdated = vi.fn();
+    const coordinator = new ConnectedServiceRefreshCoordinator({
+      api: {} as ApiClient, credentials: { token: 'token', encryption: null },
+      machineIdProvider: () => 'machine', activeServerDir: '/tmp/qualified-projection', baseDir: '/tmp/qualified-projection',
+      refreshWindowMs: 60_000, refreshLeaseMs: 30_000, now: () => 1_000,
+      runtimeRegistry: registry, onAuthUpdated,
+    });
+    const stopSession = vi.fn(async () => {
+      registry.unregisterPid(42);
+      return { status: 'stopped' as const };
+    });
+    const deps = {
+      listSessionRuntimeTargets: () => registry.listRefreshTargets().filter(target => registry.isSessionTarget(target)),
+      stopSession,
+      getRefreshCoordinator: () => coordinator,
+    };
+    const present = { status: 'present', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa' } as const;
+    const base = { serviceId, executionAuthority: 'passive_projection' } as const;
+    await applyConnectedServiceProjectionCredentialUpdate({
+      ...deps, input: { ...base, profileId: 'run', credentialPresence: present },
+    });
+    expect(onAuthUpdated).toHaveBeenCalledWith(expect.objectContaining({
+      affectedTargets: [expect.objectContaining({ materializationKey: 'run-materialization' })],
+    }));
+    const absent = { status: 'absent' } as const;
+    await expect(applyConnectedServiceProjectionCredentialUpdate({
+      ...deps, input: { ...base, profileId: 'run', credentialPresence: absent },
+    })).resolves.toBeUndefined();
+    expect(stopSession).not.toHaveBeenCalled();
+    await expect(applyConnectedServiceProjectionCredentialUpdate({
+      ...deps, input: { ...base, profileId: 'parent', credentialPresence: absent },
+    })).resolves.toBeUndefined();
+    expect(stopSession).toHaveBeenCalledExactlyOnceWith(sessionId);
   });
 
   it('does not acknowledge a present credential revision without its materialization owner', async () => {
@@ -55,7 +102,7 @@ describe('applyConnectedServiceProjectionCredentialUpdate', () => {
         },
         executionAuthority: 'passive_projection',
       },
-      listRuntimeTargets: () => [target()],
+      listSessionRuntimeTargets: () => [target()],
       stopSession: vi.fn(),
       getRefreshCoordinator: () => null,
     })).rejects.toThrow('connected_service_credential_projection_materialization_owner_unavailable');
@@ -75,7 +122,7 @@ describe('applyConnectedServiceProjectionCredentialUpdate', () => {
 
     await applyConnectedServiceProjectionCredentialUpdate({
       input,
-      listRuntimeTargets: () => [target()],
+      listSessionRuntimeTargets: () => [target()],
       stopSession: vi.fn(),
       getRefreshCoordinator: () => ({ handleExternalCredentialUpdate }),
     });
@@ -109,7 +156,7 @@ describe('applyConnectedServiceProjectionCredentialUpdate', () => {
       executionAuthority: 'passive_projection',
     } as const;
     await applyConnectedServiceProjectionCredentialUpdate({
-      input, listRuntimeTargets: () => runtimeRegistry.listRefreshTargets(),
+      input, listSessionRuntimeTargets: () => runtimeRegistry.listRefreshTargets(),
       stopSession: async () => { throw new Error('Present credential must not stop the lifecycle'); },
       getRefreshCoordinator: () => coordinator,
     });
@@ -155,7 +202,7 @@ describe('applyConnectedServiceProjectionCredentialUpdate', () => {
         credentialPresence: { status: 'present', credentialRevision: revision },
         executionAuthority: 'passive_projection' } as const;
       const apply = () => applyConnectedServiceProjectionCredentialUpdate({
-        input, listRuntimeTargets: () => runtimeRegistry.listRefreshTargets(),
+        input, listSessionRuntimeTargets: () => runtimeRegistry.listRefreshTargets(),
         stopSession: async () => { throw new Error('Present credential must not stop the lifecycle'); },
         getRefreshCoordinator: () => coordinator,
       });
@@ -205,7 +252,7 @@ describe('applyConnectedServiceProjectionCredentialUpdate', () => {
       await applyConnectedServiceProjectionCredentialUpdate({
         input: { serviceId, profileId: 'work', credentialPresence: { status: 'present', credentialRevision: revision },
           executionAuthority: 'passive_projection' },
-        listRuntimeTargets: () => runtimeRegistry.listRefreshTargets(),
+        listSessionRuntimeTargets: () => runtimeRegistry.listRefreshTargets(),
         stopSession: async () => { throw new Error('Present credential must not stop the lifecycle'); },
         getRefreshCoordinator: () => coordinator,
       });
@@ -222,7 +269,7 @@ describe('applyConnectedServiceProjectionCredentialUpdate', () => {
         credentialPresence: { status: 'legacy_unfenced' },
         executionAuthority: 'runtime_recovery',
       },
-      listRuntimeTargets: () => [target()],
+      listSessionRuntimeTargets: () => [target()],
       stopSession,
       getRefreshCoordinator: () => null,
     })).resolves.toBeUndefined();

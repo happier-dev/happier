@@ -49,7 +49,7 @@ export async function applyConnectedServiceProjectionCredentialUpdate(params: Re
     credentialPresence: ConnectedServiceProjectedCredentialPresence;
     executionAuthority: ConnectedServiceExecutionAuthorityV1;
   }>;
-  listRuntimeTargets: () => ReadonlyArray<CredentialProjectionRuntimeTarget>;
+  listSessionRuntimeTargets: () => ReadonlyArray<CredentialProjectionRuntimeTarget>;
   stopSession: (sessionId: string) => Promise<StopSessionResult>;
   getRefreshCoordinator: () => Readonly<{
     handleExternalCredentialUpdate(input: Readonly<{
@@ -67,7 +67,7 @@ export async function applyConnectedServiceProjectionCredentialUpdate(params: Re
     profileId: params.input.profileId,
   } as const;
   if (params.input.credentialPresence.status === 'absent') {
-    const affectedTargets = params.listRuntimeTargets().filter((target) =>
+    const affectedTargets = params.listSessionRuntimeTargets().filter((target) =>
       targetContainsBinding(target, binding),
     );
     if (affectedTargets.length === 0) return;
@@ -76,7 +76,7 @@ export async function applyConnectedServiceProjectionCredentialUpdate(params: Re
       affectedTargets,
       stopSession: params.stopSession,
       isCredentialTargetPresent: ({ target }) =>
-        params.listRuntimeTargets().some((candidate) =>
+        params.listSessionRuntimeTargets().some((candidate) =>
           isSameLifecycleTarget(target, candidate)
           && targetContainsBinding(candidate, binding),
         ),
