@@ -44,7 +44,7 @@ export function createDeploymentMoveWorkflowV1(): WorkflowDefinitionV1 {
             ...address, machineId: operand('destinationMachineId'), composeService: operand('primaryService'),
           } },
           { kind: 'if', id: 'destinationObserved', name: 'Verify the observed destination service', when: {
-            kind: 'compare', operator: 'neq', left: result('services', ['services']), right: literal([]),
+            kind: 'exists', value: result('services', ['services', 0, 'deployment', 'service']),
           }, then: [
           { kind: 'action', id: 'health', name: 'Check the destination health once', actionId: 'deployments.health.read', input: {
             ...address, targetLinkId: result('link', ['targetLinkId'], { kind: 'outer', levels: 2 }),

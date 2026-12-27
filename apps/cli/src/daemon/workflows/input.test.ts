@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { parseWorkflowDocumentJsonV1, serializeWorkflowDocumentJsonV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
-import type { WorkflowCondition } from '@happier-dev/protocol/workflows';
+import { getWorkflowStarterExamplesV1, type WorkflowCondition } from '@happier-dev/protocol/workflows';
 import type { JsonValue } from '@happier-dev/protocol';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { Session } from 'node:inspector/promises';
@@ -418,6 +418,25 @@ describe('workflow input materialization', () => {
         { check: { passed: false, failures: 'First attempt failed' } },
         { check: { passed: true, failures: '' } },
       ] })).resolves.toEqual({ passed: true, failures: '' });
+  });
+  it.each([undefined, false, true])('requests a restart only with positive native evidence (%s)', async rebootNeeded => {
+    const { definition } = getWorkflowStarterExamplesV1().find(example => example.key === 'restart-when-needed')!;
+    const restart = definition.blocks.find(block => block.id === 'restart');
+    if (restart?.kind !== 'action' || !restart.onlyWhen) throw new Error('Missing restart condition');
+    const observation = rebootNeeded === undefined ? { status: 'unavailable' } : { status: 'satisfied', rebootNeeded };
+    await expect(evaluateWorkflowCondition(restart.onlyWhen, { ...runtime,
+      resolveResult: async () => ({ updates: { observation } }),
+    })).resolves.toBe(rebootNeeded === true);
+  });
+  it('retains the source when the stateless move cannot read its destination service identity', async () => {
+    const { definition } = getWorkflowStarterExamplesV1().find(example => example.key === 'deployment-move')!;
+    const move = definition.blocks.find(block => block.id === 'move');
+    const settled = move?.kind === 'if' && move.then.find(block => block.id === 'destinationSettled');
+    const observed = settled && settled.kind === 'if' && settled.then.find(block => block.id === 'destinationObserved');
+    if (!observed || observed.kind !== 'if') throw new Error('Missing destination observation condition');
+    await expect(evaluateWorkflowCondition(observed.when, { ...runtime,
+      resolveResult: async () => ({ kind: 'snapshot', services: [{ serviceId: 'unavailable-service' }] }),
+    })).resolves.toBe(false);
   });
   it('projects an item field for Action CAS bindings and distinguishes missing fields in conditions', async () => {
     const reference = { kind: 'item' as const, field: 'value' as const, path: ['path'] };

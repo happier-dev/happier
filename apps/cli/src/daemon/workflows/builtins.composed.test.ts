@@ -176,6 +176,8 @@ type Fixtures = {
   checks?: readonly JsonValue[];
   rawAgentOutput?: (value: JsonValue) => string;
   agentResult?: JsonValue;
+  triggeringPendingRequest?: NonNullable<import('@happier-dev/protocol/sessions/control/contract').SessionStatusResult['pendingRequests']>[number];
+  sessionUserActionAnswer?: ActionExecutorDeps['sessionUserActionAnswer'];
   opinion?: 'agree' | 'disagree' | 'uncertain';
   recentSessionTurn?: string;
   usage?: number; budget?: number;
@@ -444,9 +446,11 @@ function harness(fixtures: Fixtures = {}) {
       return { items: [engine, otherEngine].map((value) => ({ value, label: value })) };
     },
     agentsBackendsList: async () => ({ items: [engine, otherEngine].map((targetKey) => ({ targetKey, label: targetKey, enabled: true })) }),
+    sessionUserActionAnswer: fixtures.sessionUserActionAnswer,
     sessionStatusGet: async ({ sessionId }) => {
       return { session: { id: sessionId, title: 'Selected reviewer', createdAt: 1, updatedAt: 1,
-        active: true, activeAt: 1, encryption: null, path: workspace.directory, machineId: workspace.machineId } };
+        active: true, activeAt: 1, encryption: null, path: workspace.directory, machineId: workspace.machineId },
+        ...(fixtures.triggeringPendingRequest ? { triggeringPendingRequest: fixtures.triggeringPendingRequest } : {}) };
     },
     reviewCommentAction: Object.assign(async ({ actionId, input, reviewCommentPrincipal }: Parameters<NonNullable<ActionExecutorDeps['reviewCommentAction']>>[0]) => {
       if (fixtures.requireReviewWorkflowReadProof && actionId === 'reviews.comments.list'
@@ -771,6 +775,35 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const response = h.store.list().find(row => row.blockId === (kind === 'bug' ? 'fix' : 'reply'));
     expect(response?.input?.input).toContain(issue);
     expect(response?.input?.input).toContainEqual({ kind, summary: 'A deliberately lossy summary' });
+  });
+  it.each([
+    { name: 'answer without a turn', decision: 'answer', turnId: undefined, answers: [{ question: 'choice', values: ['yes'] }] },
+    { name: 'answer with a turn', decision: 'answer', turnId: 'native-turn', answers: [{ question: 'choice', values: ['yes'] }] },
+    { name: 'abstain', decision: 'abstain', turnId: undefined, answers: undefined },
+    { name: 'missing answers', decision: 'answer', turnId: 'native-turn', answers: undefined },
+    { name: 'empty answers', decision: 'answer', turnId: 'native-turn', answers: [] },
+  ])('triages a native pending question ($name)', async ({ decision, turnId, answers }) => {
+    const reason = 'The person can choose';
+    const submit = vi.fn<NonNullable<ActionExecutorDeps['sessionUserActionAnswer']>>().mockResolvedValue({ ok: true });
+    const h = harness({
+      agentResult: { decision, reason, ...(answers === undefined ? {} : { answers }) },
+      triggeringPendingRequest: { requestId: 'native-question', kind: 'user_action', tool: 'question',
+        arguments: { questions: [{ id: 'choice', question: 'Continue?', options: [{ id: 'yes', label: 'Yes' }] }] },
+        ...(turnId === undefined ? {} : { turnId }) },
+      sessionUserActionAnswer: submit,
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'session.user_action.answer': ['agent'] } }),
+    });
+    const { definition } = getWorkflowStarterExamplesV1().find(example => example.key === 'triage-session-questions')!;
+    const outcome = await h.run(definition, { sourceSessionId: 'origin' });
+    if (decision === 'answer' && answers?.length) {
+      expect(outcome).toMatchObject({ state: 'succeeded' });
+      expect(submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 'origin', requestId: 'native-question', answers }));
+      expect(submit.mock.calls[0]?.[0].turnId).toBe(turnId);
+    } else {
+      expect(outcome).toMatchObject({ state: 'skipped', skippedReason: 'abstain' });
+      expect(submit).not.toHaveBeenCalled();
+    }
   });
   const participants = ['one', 'two'].map(sessionId => ({ kind: 'session' as const, session: { serverId: 'home', sessionId } }));
   it('executes every captured role participant and preserves exact nested answer dependencies after a roster edit', async () => {

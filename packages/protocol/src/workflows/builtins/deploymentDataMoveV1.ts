@@ -68,12 +68,13 @@ export function createDeploymentDataMoveWorkflowV1(reviewed?: StatefulDeployment
   const writer = (index: number, operation: 'start' | 'stop'): Bindings => ({ serverId: input('dataMove', ['serverId']),
     machineId: operand('writers', index, 'machineId'), serviceId: operand('writers', index, 'serviceId'),
     expectedGeneration: operand('writers', index, 'expectedGeneration'), operation: literal(operation) });
+  const nativePhase = ['service', 'native', 'phase'];
   const resume = (id: string, index = 0): WorkflowBlock[] => {
     if (index === writerCount) return [];
     const { operation: _operation, ...target } = writer(index, 'start');
     const observedId = `${id}Resumed${index}`;
-    const running = all(equal(result(observedId, ['kind']), 'service'),
-      equal(result(observedId, ['service', 'native', 'phase']), 'running'),
+    const phase = result(observedId, nativePhase);
+    const running = all({ kind: 'exists', value: phase }, equal(phase, 'running'),
       { kind: 'any', conditions: [equal(result(observedId, ['service', 'state']), 'running'),
         equal(result(observedId, ['service', 'state']), 'healthy')] });
     const next = resume(id, index + 1);
@@ -99,9 +100,11 @@ export function createDeploymentDataMoveWorkflowV1(reviewed?: StatefulDeployment
         equal(ref(`quiesce${index}`, ['kind']), 'accepted')] }) },
     { id: `stopped${index}`, name: 'Observe this source writer stopped', actionId: 'machines.services.detail',
       fields: () => { const { operation: _operation, ...target } = writer(index, 'stop'); return target; },
-      success: ref => all(equal(ref(`stopped${index}`, ['kind']), 'service'),
-        equal(ref(`stopped${index}`, ['service', 'state']), 'stopped'),
-        equal(ref(`stopped${index}`, ['service', 'native', 'phase']), 'stopped')) },
+      success: ref => {
+        const phase = ref(`stopped${index}`, nativePhase);
+        return all({ kind: 'exists', value: phase }, equal(phase, 'stopped'),
+          equal(ref(`stopped${index}`, ['service', 'state']), 'stopped'));
+      } },
   ]).flat();
   const restore = (ref: References): Bindings => ({
     ...fields('restoreTarget', keys(DeploymentBackupRestorePrepareInputV1Schema, reviewed?.restoreTarget)
@@ -112,16 +115,17 @@ export function createDeploymentDataMoveWorkflowV1(reviewed?: StatefulDeployment
       backup: ref('backup') } },
   });
   const healthPhases = (target: 'health' | 'appHealth', id: 'destination' | 'app'): Phase[] => {
+    const serviceIdentity = ['services', 0, 'deployment', 'service'];
     const phases: Phase[] = [
     { id: `${id}Services`, name: 'Read the exact destination service', actionId: 'machines.services.list',
       fields: () => ({ serverId: input('dataMove', ['serverId']), environmentId: operand(target, 'environmentId'),
         machineId: operand(target, 'machineId'), composeService: operand(target, 'composeService') }),
-      success: ref => ({ kind: 'compare', operator: 'neq', left: ref(`${id}Services`, ['services']), right: literal([]) }) },
+      success: ref => ({ kind: 'exists', value: ref(`${id}Services`, serviceIdentity) }) },
     { id: `${id}Health`, name: 'Verify current serving health', actionId: 'deployments.health.read',
       fields: ref => ({ serverId: input('dataMove', ['serverId']), environmentId: operand(target, 'environmentId'),
         machineId: operand(target, 'machineId'), installationId: operand(target, 'installationId'), targetLinkId: operand(target, 'targetLinkId'),
         deploymentId: target === 'appHealth' ? ref('deploy', ['deploymentId']) : operand(target, 'deploymentId'),
-        service: ref(`${id}Services`, ['services', 0, 'deployment', 'service']) }),
+        service: ref(`${id}Services`, serviceIdentity) }),
       success: ref => all(equal(ref(`${id}Health`, ['health']), 'healthy'), equal(ref(`${id}Health`, ['freshness']), 'current')) },
     ];
     return phases.map(phase => ({ ...phase, ...(id === 'app' ? { afterCutover: true } : { recoverRefusal: true }) }));

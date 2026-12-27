@@ -42,7 +42,7 @@ type FailurePhase = 'copyRestoreSeal' | 'quiesce' | 'stopped' | 'backup' | 'veri
     | 'destinationServices' | 'destinationHealth' | 'cutover' | 'deploy' | 'appServices' | 'appHealth' | 'teardown';
 type Options = { failAt?: FailurePhase; throwAt?: FailurePhase; acceptedButRunning?: boolean; nativeStillRunning?: boolean;
     rolledBackRestore?: boolean; unhealthyDestination?: boolean; unhealthyApp?: boolean; teardown?: boolean; missingSelectedSource?: boolean;
-    resumeButStopped?: boolean; sameMachine?: boolean };
+    resumeButStopped?: boolean; sameMachine?: boolean; missingNativeStop?: boolean; missingDestinationDeployment?: boolean };
 
 /** Only native/server transports and invocation persistence are substituted. Admission,
  * Action result contracts, references, branches and persisted continuation stay real. */
@@ -148,10 +148,11 @@ function fixture(options: Options = {}) {
                 if (failure) return failure;
                 if (!('serviceId' in input)) throw new Error('Service target missing');
                 // A source writer row carries no deployment leaf; an Action result is strict JSON, so the key is omitted.
-                const { deployment: _deployment, ...writerRow } = serviceRow('source-environment', 'app',
+                const { deployment: _deployment, native, ...writerRow } = serviceRow('source-environment', 'app',
                     options.nativeStillRunning || !serving.has(input.serviceId));
                 return output(actionId, { kind: 'service', service: { ...writerRow,
-                    ...(options.nativeStillRunning ? { native: { phase: 'running', readiness: 'not_ready' } } : {}),
+                    ...(options.missingNativeStop && !serving.has(input.serviceId) ? {}
+                        : { native: options.nativeStillRunning ? { phase: 'running', readiness: 'not_ready' } : native }),
                     serviceId: input.serviceId } });
             }
             if (actionId !== 'machines.services.list' || !('environmentId' in input)) throw new Error(`Unexpected native read: ${actionId}`);
@@ -159,7 +160,9 @@ function fixture(options: Options = {}) {
             record(phase, actionId, input);
             const failure = failed(phase);
             if (failure) return failure;
-            return output(actionId, { kind: 'snapshot', services: [serviceRow(String(input.environmentId), phase === 'destinationServices' ? 'postgres' : 'app')] });
+            const { deployment, ...row } = serviceRow(String(input.environmentId), phase === 'destinationServices' ? 'postgres' : 'app');
+            const service = options.missingDestinationDeployment && phase === 'destinationServices' ? row : { ...row, deployment };
+            return output(actionId, { kind: 'snapshot', services: [service] });
         },
     });
     const input = { runId: 'data-move', definition: createDeploymentDataMoveWorkflowV1(dataMove),
@@ -246,6 +249,13 @@ describe('Data Move through the existing Workflow and Action owners', () => {
         expect([...f.serving]).toEqual(reviewed.writers.map(writer => writer.serviceId));
     });
 
+    it('holds for source recovery when the writer row has no native stop observation', async () => {
+        const f = fixture({ missingNativeStop: true });
+        expect(await f.run(), f.diagnostics()).toMatchObject({ state: 'waiting_for_review' });
+        expect(f.calls.map(call => call.phase)).toEqual(['copyRestoreSeal', 'quiesce', 'stopped']);
+        expect(f.store.list().find(row => row.lifecycle === 'waiting_for_review')?.blockId).toBe('stopped0Recovery');
+    });
+
     it('holds when the verified capture does not include the reviewed source without cutting over or losing source recovery', async () => {
         const f = fixture({ missingSelectedSource: true });
         expect(await f.run(), f.diagnostics()).toMatchObject({ state: 'waiting_for_review' });
@@ -300,6 +310,15 @@ describe('Data Move through the existing Workflow and Action owners', () => {
         expect(recovered, f.diagnostics()).toMatchObject({ state: 'succeeded' });
         expect(readCompletedDeploymentDataMoveTargetV1(recovered.state === 'succeeded' ? recovered.finalOutput : undefined, reviewed)).toBeNull();
         expect(f.calls.some(call => call.input.operation === 'start')).toBe(false);
+    });
+
+    it('offers source recovery when the observed destination has no deployment service identity', async () => {
+        const f = fixture({ missingDestinationDeployment: true });
+        expect(await f.run(), f.diagnostics()).toMatchObject({ state: 'waiting_for_review' });
+        expect(f.store.list().find(row => row.lifecycle === 'waiting_for_review')?.blockId).toBe('destinationServicesRecovery');
+        expect(f.calls.some(call => call.phase === 'destinationHealth' || call.phase === 'cutover')).toBe(false);
+        expect(await f.completeReview(), f.diagnostics()).toMatchObject({ state: 'succeeded' });
+        expect(f.serving).toEqual(new Set(reviewed.writers.map(writer => writer.serviceId)));
     });
 
     it.each(['verify', 'prepareRestore', 'restore', 'destinationServices', 'destinationHealth'] as const)(

@@ -219,11 +219,16 @@ const triageSessionQuestions: WorkflowDefinitionV1 = {
         summary: result('triage', ['reason'], { kind: 'outer', levels: 1 }),
       }],
       otherwise: [{
+        kind: 'finish', id: 'finish-no-answer', name: 'Abstained for human decision', outcome: 'abstain',
+        onlyWhen: { kind: 'not', condition: {
+          kind: 'exists', value: result('triage', ['answers', 0], { kind: 'outer', levels: 1 }),
+        } },
+      }, {
         kind: 'action', id: 'submit-answer', name: 'Answer within approval profile bounds', actionId: 'session.user_action.answer',
         input: {
           sessionId: input('sourceSessionId'),
           requestId: result('status', ['triggeringPendingRequest', 'requestId'], { kind: 'outer', levels: 1 }),
-          turnId: result('status', ['triggeringPendingRequest', 'turnId'], { kind: 'outer', levels: 1 }),
+          turnId: { ...result('status', ['triggeringPendingRequest', 'turnId'], { kind: 'outer', levels: 1 }), optional: true },
           answers: result('triage', ['answers'], { kind: 'outer', levels: 1 }),
           reason: result('triage', ['reason'], { kind: 'outer', levels: 1 }),
         },
@@ -288,6 +293,8 @@ const runJobOnSchedule: WorkflowDefinitionV1 = {
   finalOutput: result('job'),
 };
 
+const rebootNeeded = result('check', ['updates', 'observation', 'rebootNeeded']);
+
 const restartWhenNeeded: WorkflowDefinitionV1 = {
   version: 1, defaults: {},
   inputs: ['serverId', 'machineId', 'expectedInstallationId']
@@ -296,7 +303,10 @@ const restartWhenNeeded: WorkflowDefinitionV1 = {
     { kind: 'action', id: 'check', name: 'Check whether updates require a restart', actionId: 'machines.setup.plan',
       input: { homeId: input('serverId'), machineId: input('machineId'), mode: literal('check'), updates: literal({ scope: 'all' }) } },
     { kind: 'action', id: 'restart', name: 'Restart when needed', actionId: 'machines.reboot',
-      onlyWhen: { kind: 'compare', operator: 'eq', left: result('check', ['updates', 'observation', 'rebootNeeded']), right: literal(true) },
+      onlyWhen: { kind: 'all', conditions: [
+        { kind: 'exists', value: rebootNeeded },
+        { kind: 'compare', operator: 'eq', left: rebootNeeded, right: literal(true) },
+      ] },
       input: { serverId: input('serverId'), machineId: input('machineId'), expectedInstallationId: input('expectedInstallationId') } },
   ],
   finalOutput: result('check'),
