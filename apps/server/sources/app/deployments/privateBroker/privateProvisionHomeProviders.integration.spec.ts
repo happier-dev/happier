@@ -243,7 +243,7 @@ it('deletes an exact Boat sandbox with degraded guest health and settles only af
     const [sandboxId] = [...web.sandboxes.keys()];
     await control('delete', { intent: 'delete', reviewedDependencies: true });
 
-    const cleanup = async () => destroyHostedPresetMachine(await row(), { signal: new AbortController().signal });
+    const cleanup = async () => destroyHostedPresetMachine(await row(), { signal: new AbortController().signal, fetch: globalThis.fetch });
     const deleteCalls = () => vendor.calls.map(({ call }) => call).filter(call => call.startsWith('DELETE '));
     // Boat GET sandbox.info can confirm identity independently of its guest health.
     const degraded = (id: string) => Response.json({ ok: true, type: 'sandbox.info', sandbox: { id, state: 'ready', health: 'degraded' } });

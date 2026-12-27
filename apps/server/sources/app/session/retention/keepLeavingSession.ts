@@ -52,7 +52,7 @@ export async function keepLeavingSession(input: Readonly<{
         return { ok: true as const, pin: kept.pin, publication: publishCommittedUnarchive(sessionId, kept.unarchived) };
     } catch (error) {
         if (error instanceof RollBackKeep) return { ok: false as const, ...error.refusal };
-        if (error instanceof ManagedCreationBusyError) return { ok: false as const, error: SESSION_MANAGED_TARGET_BUSY_CODE };
+        if (error instanceof ManagedCreationBusyError) return { ok: false as const, error: SESSION_MANAGED_TARGET_BUSY_CODE as typeof SESSION_MANAGED_TARGET_BUSY_CODE };
         throw error;
     }
 }
