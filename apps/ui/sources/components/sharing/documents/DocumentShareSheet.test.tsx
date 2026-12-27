@@ -72,6 +72,8 @@ import {
     PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1,
     PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1,
 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
+import type { PluginCollectionRowV1 } from '@happier-dev/protocol/plugins/data/collectionRowV1';
 import { PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { recordAccountStoredContentServerRequirements } from '@/sync/http/accountStoredContentCompatibility';
 
@@ -148,6 +150,7 @@ const host = vi.hoisted(() => ({
     cloudPublication: null as CloudDesignPreviewPublicationV1 | null,
     cloudRequests: [] as Array<Readonly<{ path: string; method: string; accountId: string | null }>>,
     cloudUnreachable: false,
+    previewAssociationRows: [] as PluginCollectionRowV1[],
     previewAssociationReads: null as number | null,
     previewAssociationWrites: [] as unknown[],
     designStorePosts: null as { path: string; body: unknown }[] | null,
@@ -319,7 +322,7 @@ async function serveHome(): Promise<void> {
                 if (request.path === PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1) {
                     host.previewAssociationReads += 1;
                     await host.previewAssociationReadGate;
-                    return Response.json({ rows: [], changeCursor: 1 });
+                    return Response.json({ rows: host.previewAssociationRows, changeCursor: 1 });
                 }
                 if (request.path === PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1) {
                     const { manifest } = await import('@happier-dev/plugins-design');
@@ -1949,6 +1952,10 @@ describe('DocumentShareSheet', () => {
         await screen.pressByTestIdAsync('document-share-public-link');
         expect(screen.findByTestId('session-public-link-new')).not.toBeNull();
         expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull();
+        expect(screen.findByTestId('document-share-public-link-update-preview')?.props.disabled).toBe(false);
+        const detail = screen.findByTestId('session-public-link-detail');
+        expect(detail?.props.children).toContain(t('approvals.status.expired'));
+        expect(detail?.props.children).not.toContain(t('session.collaboration.pane.linkExpires', { date: '' }).trim());
     });
 
     it('offers the connected Cloud Account only when its source Home enables Cloud links and leaves Home selected without publishing', async () => {
@@ -2226,7 +2233,7 @@ describe('DocumentShareSheet', () => {
         }
     });
 
-    it('opens the checkout Work in the document link controls without writing an Artifact or grant', async () => {
+    it('shows the checkout Work’s expired link and leaves Update enabled without writing anything', async () => {
         const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
         const { createPluginSurfaceLocalHostHandlers } = await import('@/components/plugins/surfaces/pluginSurfaceLocalHostHandlers');
         const { DESIGN_PLUGIN_ID } = await import('@happier-dev/plugins-design/render-actions');
@@ -2242,7 +2249,26 @@ describe('DocumentShareSheet', () => {
         const repo = { kind: 'design_repo_work', presentation: 'share', name: 'Checkout pricing',
             ref: { kind: 'repo', workspaceId: 'pricing', machineId: 'desktop', path: '.happier/designs/pricing/work.json' },
             repoSaveBasis: { files: {}, manifestHash: 'a'.repeat(64) } } as const;
+        const { manifest } = await import('@happier-dev/plugins-design');
+        const contribution = manifest.contributes?.accountCollections?.find(row => row.id === 'preview-sources');
+        if (!contribution) throw new Error('Missing Design Preview collection declaration');
+        const { normalized: contract } = preparePluginAccountCollectionContractV1({ pluginId: manifest.id, contribution });
+        const previewId = 'wf-1';
+        const row = encodePluginCollectionLogicalValueV1({ contract, value: { id: previewId, repo: repo.ref },
+            isValidLogicalValue: value => value.id === previewId, encryptionMode: 'plain', writePolicy: null,
+            material: null, randomBytes: length => new Uint8Array(length) });
+        if (row.status !== 'encoded') throw new Error(row.reason);
+        host.previewAssociationRows = [{ rowId: row.rowId, content: row.content, projection: row.projection, revision: 1 }];
+        host.previewAssociationReads = 0;
+        host.document = { header: { kind: 'design_preview.v1', title: repo.name }, body: '{}' };
+        host.publicShare = { id: 'expired-checkout-share', subject: { kind: 'artifact', id: previewId },
+            expiresAt: Date.now() - 1, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        let disposeDesign: (() => Promise<void>) | undefined;
         try {
+            await activateWidgetHome();
+            vi.useRealTimers();
+            disposeDesign = await installDesignForShare();
             await act(async () => {
                 await expect(built.handleRequest({ version: 1, requestId: 'share-checkout', method: 'openResource',
                     payload: repo, surface: surfaceContext })).resolves.toBeNull();
@@ -2251,12 +2277,20 @@ describe('DocumentShareSheet', () => {
             expect(renderedModalHost.show).toHaveBeenCalledWith(expect.objectContaining({
                 chrome: expect.objectContaining({ title: t('shareSheet.documents.shareTitle', { name: repo.name }) }),
             }));
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId('session-public-link-detail')?.props.children).toContain(t('approvals.status.expired'));
+                expect(screen.findByTestId('document-share-public-link-update-preview')?.props.disabled).toBe(false);
+            });
             expect(host.requests).toEqual([]);
             expect(host.publicRequests.filter(request => request.method !== 'GET')).toEqual([]);
             expect(host.artifactRequests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts')).toEqual([]);
         } finally {
             built.dispose?.();
             await screen.unmount();
+            await disposeDesign?.();
+            host.previewAssociationReads = null;
+            host.previewAssociationRows = [];
+            recordAccountStoredContentServerRequirements({ serverUrl: HOME_ENDPOINT, requirements: undefined });
         }
     });
 

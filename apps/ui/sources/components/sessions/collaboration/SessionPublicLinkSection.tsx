@@ -74,17 +74,15 @@ function readOptions(expiry: Expiry, uses: Uses, isConsentRequired: boolean, net
 export type PublicLinkCardPublication = Pick<SessionPublicLinkPublication, 'id' | 'expiresAt' | 'maxUses' | 'useCount' | 'isConsentRequired'>
     & Readonly<{ token?: string | null; publicUrl?: string | null; networkOff?: boolean }>;
 
-export function describeSessionPublicLink(publicShare: PublicLinkCardPublication, grantsLabel = t('session.collaboration.pane.linkGrants')): string {
+function describeSessionPublicLink(publicShare: PublicLinkCardPublication, grantsLabel: string, expiryLabel: string): string {
     const limits = [
-        publicShare.expiresAt
-            ? t('session.collaboration.pane.linkExpires', { date: formatCalendarDate(publicShare.expiresAt) })
-            : t('session.collaboration.pane.linkNeverExpires'),
+        expiryLabel,
         typeof publicShare.maxUses === 'number'
             ? t('session.sharing.usageCountWithMax', { used: publicShare.useCount, max: publicShare.maxUses })
             : t('session.sharing.usageCountUnlimited', { used: publicShare.useCount }),
         publicShare.isConsentRequired ? t('session.collaboration.pane.linkAsksConsent') : t('session.collaboration.pane.linkNoConsent'),
     ];
-    return [grantsLabel, limits.join(' · ')].filter(Boolean).join(' ');
+    return [grantsLabel, limits.filter(Boolean).join(' · ')].filter(Boolean).join(' ');
 }
 
 export type SessionCollaborationPublicLink = ReturnType<typeof useSessionPublicLinkController> & Readonly<{
@@ -284,6 +282,12 @@ export function SessionPublicLinkCard(props: Readonly<{
     };
     const published = publicShare !== null;
     const active = isStoredContentPublicShareActiveV1(publicShare, Date.now());
+    const expiredLabel = t('approvals.status.expired');
+    const expiryLabel = active
+        ? publicShare?.expiresAt
+            ? t('session.collaboration.pane.linkExpires', { date: formatCalendarDate(publicShare.expiresAt) })
+            : t('session.collaboration.pane.linkNeverExpires')
+        : props.presentation === 'inline' ? expiredLabel : '';
     // A sheet's Link tab is the link's setup step: an unpublished link opens on its options, with
     // nothing to cancel back to. The card keeps Create public link first.
     const inlineSetup = props.presentation === 'inline' && !published && props.loaded && !setupBlocked;
@@ -346,9 +350,9 @@ export function SessionPublicLinkCard(props: Readonly<{
             shareUrl={shareUrl}
             {...(props.urlLabel ? { urlLabel: props.urlLabel } : {})}
             title={t('session.sharing.publicLink')}
-            status={t(active ? 'session.collaboration.pane.linkOn' : published ? 'approvals.status.expired' : 'session.collaboration.pane.linkOff')}
+            status={published && !active ? expiredLabel : t(active ? 'session.collaboration.pane.linkOn' : 'session.collaboration.pane.linkOff')}
             hiddenLabel={t('session.collaboration.pane.linkHidden')}
-            detail={publicShare ? describeSessionPublicLink(publicShare, active ? props.grantsLabel : '') : ''}
+            detail={publicShare ? describeSessionPublicLink(publicShare, active ? props.grantsLabel ?? t('session.collaboration.pane.linkGrants') : '', expiryLabel) : ''}
             description={props.description ?? t('session.sharing.publicLinkDescription')}
             expiresLabel={t('session.sharing.expiresIn')}
             usesLabel={t('session.sharing.maxUsesLabel')}
