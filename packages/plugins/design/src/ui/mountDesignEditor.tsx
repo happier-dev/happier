@@ -1276,11 +1276,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function tellAgent(target: { frameId: string; nodeId: string }, note: string): Promise<DesignCommentSubmissionResult | undefined> {
     if (input.signal.aborted) return;
     try {
-      const handoff = await tellDesignAgent(input.executeAction, { serverId: input.serverId,
+      const result = await tellDesignAgent(input.executeAction, { serverId: input.serverId,
         ...(input.sessionId ? { sessionId: input.sessionId } : {}), title, work, target: nodeRef(target), note }, options);
       if (!root || input.signal.aborted) return;
-      input.onStatus(handoff.outcome);
-      return { accepted: handoff.delivered && handoff.sendResult !== undefined, handoff };
+      input.onStatus(result.handoff.outcome);
+      return result;
     } catch (error) {
       await presentActionFailure(error, say('plugins.design.ui.theFeedbackWasNotSent', 'The feedback was not sent.'));
       return { accepted: false };

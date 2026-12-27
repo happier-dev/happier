@@ -40,7 +40,7 @@ export async function tellDesignAgent(executeAction: ExecuteAction, feedback: Re
   const { serverId, sessionId, title, work, target, note } = feedback;
   const frame = work.frames[target.frameId];
   const location = frame ? designLayerName(frame, target.nodeId) : say('plugins.design.ui.canvas', 'Canvas');
-  return readDesignHandoff(await executeAction(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
+  const handoff = readDesignHandoff(await executeAction(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
     v: 1,
     ...(sessionId
       ? { sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [{ serverId, sessionId }] } }, delivery: 'send' }
@@ -52,6 +52,7 @@ export async function tellDesignAgent(executeAction: ExecuteAction, feedback: Re
         ...(target.viewportId ? { viewportId: target.viewportId } : {}), ...(target.modeId ? { modeId: target.modeId } : {}) })] } : {}) },
     idempotencyKey: `design-feedback:${globalThis.crypto.randomUUID()}`,
   }, options));
+  return { accepted: handoff.delivered && (handoff.newDraftOpened === true || handoff.sendResult !== undefined), handoff };
 }
 
 /** One comment, prepared once per draft so that posting it again is the same comment. */
@@ -113,9 +114,8 @@ export function DesignFeedbackSheet(props: Readonly<{
     const note = designCommentInputText(draft).trim();
     if (!note || !subject) return { accepted: false };
     try {
-      const handoff = await tellDesignAgent(props.executeAction, { serverId: subject.ref.serverId, sessionId: props.sessionId,
+      return await tellDesignAgent(props.executeAction, { serverId: subject.ref.serverId, sessionId: props.sessionId,
         title: where, work: subject.work, target, note }, { signal });
-      return { accepted: handoff.delivered && handoff.sendResult !== undefined, handoff };
     } catch (error) {
       return { accepted: false, handoff: { delivered: false,
         outcome: await failureText(error, say('plugins.design.ui.theFeedbackWasNotSent', 'The feedback was not sent.'), props.presentFailure, signal) } };

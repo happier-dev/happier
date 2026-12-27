@@ -2791,6 +2791,7 @@ describe('hosted Studio parity', () => {
             detach = mountDesignEditor({
                 element: host, signal: lifetime.signal, serverId: 'home', chrome: 'touch',
                 opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 }, title: 'Pricing', work },
+                onStatus() {},
                 hostApi: {
                     openSideChat: async () => {},
                     publishCurrentUiContext() {},
@@ -2821,6 +2822,8 @@ describe('hosted Studio parity', () => {
         });
         await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
         expect(receivedDrafts).toEqual([expect.stringContaining('Feedback on "Pricing", Start a Team: Raise contrast.')]);
+        const acknowledgement = host.querySelector('[aria-label="Comment thread"] .tell[role=status]');
+        expect(acknowledgement?.className).toBe('tell done');
     });
 
     it.each(['shared', 'private-plain', 'private-e2ee'] as const)('handles mounted phone feedback (%s)', async flow => {

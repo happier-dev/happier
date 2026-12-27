@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import { DesignPanelCandidateSchema } from '../workflows/designPanelResults.js';
-import { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
+import { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema, type SessionInputHandoffResultV1 } from '@happier-dev/plugin-sdk/sessions';
 import { ComposerTransactionV1Schema, type ComposerSnapshotV1, type PluginUiDeviceStateRequestV1 } from '@happier-dev/plugin-sdk/ui';
 import { createDesignMixFixture, frameId, pinned, work } from '../../testkit/designMixFixture.js';
 import { DesignExploreAttachmentValueSchema } from '../artifacts/designExplore.js';
@@ -1532,6 +1532,7 @@ describe('Design Panel journeys from the mounted card', () => {
         } } }];
         const started: string[] = [];
         const drafts = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
+        let receipt: SessionInputHandoffResultV1 | undefined;
         const page = await mountJourney(runId, {
             async deviceState(request) {
                 if (request.operation === 'update') {
@@ -1547,7 +1548,7 @@ describe('Design Panel journeys from the mounted card', () => {
                 if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants } });
                 if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
                 if (id === 'discussion.list') return { v: 1, serverId: targetSession.serverId, nextCursor: null, incomplete: false, discussions: [] };
-                if (id === SESSION_INPUT_HANDOFF_ACTION_ID_V1) return native.executeNative(id, input);
+                if (id === SESSION_INPUT_HANDOFF_ACTION_ID_V1) return receipt ?? native.executeNative(id, input);
                 if (id === DESIGN_ACTION_IDS.panelStart || id === WORKFLOW_RUN_START_ACTION_ID_V1) started.push(id);
                 return native.executeNative(id, input);
             }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
@@ -1574,6 +1575,21 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(sent.input.text).not.toContain(source.ref.artifactId);
         expect(sent.input).toMatchObject({ attachments: [{ value: { value: { ref: source.ref, expectedRevision: source.revision } } }] });
         expect(page.element.textContent).toContain('Delivered to this session');
+
+        const remaining = [
+            { result: { kind: 'composed', destination: { kind: 'existing', session: targetSession } }, status: '.tell.waiting[role=status]' },
+            { result: { kind: 'sendResult', session: targetSession,
+                result: { status: 'held', localId: 'held-feedback', code: 'autonomous_check_in' } }, status: '.tell.waiting[role=status]' },
+            { result: { kind: 'failed', phase: 'send',
+                failure: { ok: false, errorCode: 'permission_denied', error: 'Choose a writable Session.' } }, status: '.tell.failed[role=alert]' },
+        ] satisfies Array<{ result: SessionInputHandoffResultV1; status: string }>;
+        for (const { result, status } of remaining) {
+            receipt = result;
+            await page.click('Send');
+            expect(page.element.querySelector(status)).toBeTruthy();
+            expect(page.element.querySelector('textarea')).toHaveProperty('value', note);
+        }
+        expect(native.sends).toHaveLength(1);
         expect(started).toEqual([]);
     });
 
