@@ -1728,7 +1728,7 @@ describe('useNewSessionConnectedServices', () => {
         await hook.unmount();
     });
 
-    it('preserves a per-agent default group binding when the active profile changes', async () => {
+    it.each(['owned', 'shared'] as const)('keeps the default pool on the chip and in the launch payload with a %s active member', async active => {
         const { useNewSessionConnectedServices } = await import('./useNewSessionConnectedServices');
         publishLegacyTestPurposeBindings({ v: 1, bindings: [{
             purpose: { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'primary' },
@@ -1736,7 +1736,7 @@ describe('useNewSessionConnectedServices', () => {
         }] });
 
         profileState.current = {
-            connectedAccountsV4: [
+            connectedAccountsV4: active === 'shared' ? [] : [
                 v4Account({
                     pluginId: 'happier.agent.codex',
                     localId: 'openai-codex',
@@ -1752,13 +1752,17 @@ describe('useNewSessionConnectedServices', () => {
                 incarnation: 'primary:1',
                 displayName: 'Primary pool',
                 policy: { v: 1, strategy: 'least_limited', autoSwitch: true, switchOn: { usageLimit: true, authExpired: true, accountChanged: false, refreshFailure: true } },
-                activeConnectedAccountId: 'fresh-profile',
+                activeConnectedAccountId: active === 'shared' ? null : 'fresh-profile',
+                ...(active === 'shared' ? { activeTeamCredentialMemberKey: 'member-one' } : {}),
                 generation: 1,
                 runtimeStateRevision: 1,
                 state: { status: 'ready' },
                 createdAt: 0,
                 updatedAt: 0,
-                members: [
+                members: active === 'shared' ? [{
+                    v: 1, teamCredential: { teamId: 'team-one', resourceId: 'share-one' }, memberKey: 'member-one',
+                    enabled: true, priority: 100, state: {}, createdAt: 0, updatedAt: 0,
+                }] : [
                     { v: 1, connectedAccountId: 'fresh-profile', priority: 100, enabled: true, state: {}, createdAt: 0, updatedAt: 0 },
                 ],
             }],
@@ -1796,6 +1800,21 @@ describe('useNewSessionConnectedServices', () => {
         });
         await waitForHomeGovernance(() => expect(requireCollapsedContentPopover(hook.getCurrent().connectedServicesAuthChip).label)
             .toBe('Runs through Codex · Primary pool'));
+        const chip = hook.getCurrent().connectedServicesAuthChip;
+        if (!chip) throw new Error('Expected the New Session sign-in chip');
+        const chipScreen = await renderScreen(<>{chip.render({
+            chipStyle: () => null,
+            iconColor: '#000',
+            showLabel: true,
+            textStyle: null,
+            countTextStyle: null,
+            chipAnchorRef: { current: null },
+            popoverAnchorRef: { current: null },
+            toggleCollapsedPopover: vi.fn(),
+        })}</>);
+        expect(chipScreen.getTextContent()).toContain('Runs through Codex · Primary pool');
+        expect(chipScreen.findByTestId('new-session-connected-services-auth-chip')?.props.dataSet?.authSource).toBe('connected');
+        await chipScreen.unmount();
         // "Runs through <account>": the account is the route's native source.
         expect(hook.getCurrent().routePresentation.applied).toMatchObject({ kind: 'native', sourceLabel: 'Codex · Primary pool' });
         const { SessionModelPicker } = await import('@/components/sessions/modelPicker/SessionModelPicker');

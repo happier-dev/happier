@@ -137,18 +137,6 @@ function resolveConnectedBindingState(
 
     const connectedProfiles = (params.profileOptionsByServiceId[serviceId] ?? [])
         .filter(isConnectedServiceProfileOptionSelectable);
-    if (connectedProfiles.length === 0) {
-        return {
-            requestedSource: 'connected',
-            requestedSelection,
-            effectiveSource: 'native',
-            ...(binding.selection === 'group' ? { groupId: binding.groupId } : { profileId: binding.profileId }),
-            warningCode: requestedSelection === 'group'
-                ? 'connected_group_unavailable'
-                : 'connected_profile_unavailable',
-        };
-    }
-
     const explicitGroupId = binding.selection === 'group'
         ? readOptionalString(binding.groupId)
         : '';
@@ -186,6 +174,18 @@ function resolveConnectedBindingState(
             effectiveSource: 'native',
             groupId: explicitGroupId,
             warningCode: 'connected_group_unavailable',
+        };
+    }
+
+    if (connectedProfiles.length === 0) {
+        return {
+            requestedSource: 'connected',
+            requestedSelection,
+            effectiveSource: 'native',
+            ...(binding.selection === 'group' ? { groupId: binding.groupId } : { profileId: binding.profileId }),
+            warningCode: requestedSelection === 'group'
+                ? 'connected_group_unavailable'
+                : 'connected_profile_unavailable',
         };
     }
 
