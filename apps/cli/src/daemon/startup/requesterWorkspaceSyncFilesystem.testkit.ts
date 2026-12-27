@@ -2,17 +2,18 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 export const requesterWorkspaceSyncTargetInstallationFiles = new AsyncLocalStorage<Readonly<{ path: string; backingPath: string }>>();
 
-/** Each genuine receiver reads its own installation file at the filesystem boundary. */
+/** Both identity and KEM seed reads use the receiver's own installation file. */
+export function requesterWorkspaceSyncInstallationPath<P>(path: P) {
+  const selected = requesterWorkspaceSyncTargetInstallationFiles.getStore();
+  return selected && String(path) === selected.path ? selected.backingPath : path;
+}
+
 export function requesterWorkspaceSyncInstallationFilesystemBoundary(actual: typeof import('node:fs')): typeof import('node:fs') {
-  const installationPath = <P>(path: P) => {
-    const selected = requesterWorkspaceSyncTargetInstallationFiles.getStore();
-    return selected && String(path) === selected.path ? selected.backingPath : path;
-  };
   return { ...actual,
     readFileSync: ((path: Parameters<typeof actual.readFileSync>[0], ...args: unknown[]) =>
-      Reflect.apply(actual.readFileSync, actual, [installationPath(path), ...args])) as typeof actual.readFileSync,
+      Reflect.apply(actual.readFileSync, actual, [requesterWorkspaceSyncInstallationPath(path), ...args])) as typeof actual.readFileSync,
     statSync: ((path: Parameters<typeof actual.statSync>[0], ...args: unknown[]) =>
-      Reflect.apply(actual.statSync, actual, [installationPath(path), ...args])) as typeof actual.statSync,
+      Reflect.apply(actual.statSync, actual, [requesterWorkspaceSyncInstallationPath(path), ...args])) as typeof actual.statSync,
   };
 }
 

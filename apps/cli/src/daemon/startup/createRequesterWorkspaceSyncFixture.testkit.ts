@@ -843,7 +843,8 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
             machineId: 'target-parent', installationId: targetInstallation.installationId, accountId: targetCustodianAccountId, rpcAdmission }) });
         return { status: ok ? 200 : 403, data: ok ? { v: 1, ok: true,
           ...('workspaceSyncSeedRouting' in body ? { destinationInstallation: { machineId: installed.machineId,
-            installationId: installed.installation.installationId, installationPublicKey: installed.installation.publicKey } } : {})
+            installationId: installed.installation.installationId, installationPublicKey: installed.installation.publicKey },
+            destinationRecipient: installedRecipient } : {})
         } : { error: 'access_denied' } };
       }
       const path = new URL(url).pathname;

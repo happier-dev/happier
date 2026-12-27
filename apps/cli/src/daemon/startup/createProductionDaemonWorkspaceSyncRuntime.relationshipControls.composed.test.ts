@@ -63,10 +63,10 @@ vi.mock('node:fs', async original => {
 vi.mock('node:fs/promises', async original => {
   const actual = await original<typeof import('node:fs/promises')>();
   const { workspaceCheckoutFilesystemBoundary, workspaceCheckoutNativeBoundary } = await import('@/workspaces/activation/workspaceCheckoutNative.testkit');
-  const { readRequesterWorkspaceSyncAccountFile } = await import('./requesterWorkspaceSyncFilesystem.testkit');
+  const { readRequesterWorkspaceSyncAccountFile, requesterWorkspaceSyncInstallationPath } = await import('./requesterWorkspaceSyncFilesystem.testkit');
   const filesystem = workspaceCheckoutFilesystemBoundary(actual);
   return { ...filesystem, readFile: (path: unknown, ...args: unknown[]) =>
-    readRequesterWorkspaceSyncAccountFile(workspaceCheckoutNativeBoundary.accountLookups, path, args[0]) ?? filesystem.readFile(path, ...args) };
+    readRequesterWorkspaceSyncAccountFile(workspaceCheckoutNativeBoundary.accountLookups, path, args[0]) ?? filesystem.readFile(requesterWorkspaceSyncInstallationPath(path), ...args) };
 });
 vi.mock('../../../../../packages/cli-common/src/process/execFileWithDeadline', async original => {
   const actual = await original<typeof import('../../../../../packages/cli-common/src/process/execFileWithDeadline')>();
