@@ -7,6 +7,7 @@ import type { PluginDeclarativeProjectedModelV1, PluginDeclarativeProjectedNodeV
 
 import { EMPTY_PLUGIN_UI_EXECUTION_ORIGIN_CANDIDATES, readCurrentAppShellPluginUiProjection, readCurrentAppShellPluginUiExecutionOriginCandidates,
     subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { useAppShellMachineProjectionPublication } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { ensureAddressedPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { ScopedPluginUiOriginPublicationContext } from '@/components/plugins/projection/useScopedPluginUiProjection';
@@ -28,6 +29,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { machineInventoryPresentation } from '@/sync/store/machineInventoryPresentation';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { publishMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjectionRevision';
+import { createPluginConnectionSettlement } from './connectionSettlement';
 
 function record(value: unknown): Readonly<Record<string, unknown>> | null {
     return value && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
@@ -188,6 +190,8 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
     const presented = useLayoutPresentationActive();
     const active = params.enabled && presented;
     const addressed = React.useContext(ScopedPluginUiOriginPublicationContext);
+    const appShellPublication = useAppShellMachineProjectionPublication();
+    const publication = addressed?.publication ?? appShellPublication;
     const accountLifetime = addressed?.accountLifetime ?? captureActiveServerAccountScopeLifetime();
     const checkout = params.surfaceTarget?.kind === 'project' ? params.surfaceTarget.checkout : undefined;
     const projectMachineId = checkout?.machineId;
@@ -426,9 +430,38 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
         // named read already demanded by this page before asking the same
         // selector again, including when that read wins the race with React.
         const machines = machineInventoryPresentation(storage).home(storage.getState(), accountLifetime.scope.serverId, 'facts');
-        if (machines && selectMachineFleet(machines).length === 0) return null;
+        const fleet = machines ? selectMachineFleet(machines) : null;
+        if (fleet?.length === 0) return null;
         await ensureAddressedPluginAccountAvailability(accountLifetime, params.pluginId, { refresh: true, signal });
-        return signal.aborted ? undefined : readTarget();
+        const isCurrent = () => accountLifetime.isCurrent() && !signal.aborted;
+        if (!isCurrent()) return undefined;
+        const actionTarget = readTarget();
+        if (actionTarget || !publication || !fleet || contextualTarget === null) return actionTarget;
+        // Availability can finish before a newly visible Machine answers its first catalogue.
+        // Wait only on catalogues already owed by these Machines. Administration still chooses the target.
+        const pinnedMachineId = (contextualTarget ?? selection.storedTarget)?.machineId;
+        const fleetIds = new Set(fleet.filter(machine => !pinnedMachineId || machine.id === pinnedMachineId).map(machine => machine.id));
+        const getPendingMachines = () => {
+            const snapshot = publication.getSnapshot();
+            return snapshot.accountLifetime === accountLifetime ? snapshot.registrySourcesPendingTargets : [];
+        };
+        const pendingIds = new Set(getPendingMachines().filter(machine => fleetIds.has(machine.machineId)).map(machine => machine.machineId));
+        if (pendingIds.size === 0) return undefined;
+        const settlement = createPluginConnectionSettlement();
+        const pending = settlement.wait({ signal, isCurrent,
+            isPending: () => getPendingMachines().some(machine => pendingIds.has(machine.machineId)) && !readTarget(),
+        });
+        const unsubscribe = publication.subscribe(settlement.notify);
+        const retirement = accountLifetime.onRetire(settlement.notify);
+        try {
+            settlement.notify();
+            await pending;
+            return isCurrent() ? readTarget() : undefined;
+        } finally {
+            retirement.dispose();
+            unsubscribe();
+            settlement.dispose();
+        }
     };
     return { selection, selectedSupply, machinePresentationOrigin, loading, unverified, retry, isExecutionOriginCurrent,
         resolveMountedActionTarget,

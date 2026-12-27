@@ -2049,6 +2049,85 @@ describe('Account plugin Data storage host', () => {
             };
         }
 
+        it('holds a signed own-Account read until the installed writer registers at its Home', async () => {
+            const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+            const accountId = 'installed-owner';
+            const token = (id: string, signature: string) =>
+                `header.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.${signature}`;
+            const installed = { ...encryptedCredentials, token: token(accountId, 'installed') };
+            const requester = { ...encryptedCredentials, token: token(accountId, 'requester') };
+            const guest = { ...plainCredentials, token: token('another-person', 'guest') };
+            const home = 'https://data.example.test';
+            const claimStarted = Promise.withResolvers<void>();
+            const releaseClaim = Promise.withResolvers<void>();
+            const reads: string[] = [];
+            let registered = false;
+            const currentness = vi.spyOn(axios, 'get').mockImplementation(async (_url, config) => ({
+                status: 200, data: currentnessFor(config?.headers?.Authorization === `Bearer ${guest.token}` ? guest : requester),
+            }));
+            const host = createAccountPluginDataStorageHost({
+                contracts: [admitted],
+                readCredentials: async () => installed,
+                resolveAccountScopeKey: () => resolveAccountSettingsScopeKey(installed),
+                resolveBaseUrl: () => home,
+                isCurrentAccount: credentials => credentials === installed,
+                resolveAccountEncryptionCurrentness: async credentials => currentnessFor(credentials),
+                resolveReleaseLessDeclaration: () => declaredManifest,
+                http: {
+                    get: async () => ({ status: 200, data: currentnessFor(installed) }),
+                    post: async (url, _body, config) => {
+                        if (url === CLAIM_URL) {
+                            expect(config.headers?.Authorization === `Bearer ${installed.token}`).toBe(true);
+                            claimStarted.resolve();
+                            await releaseClaim.promise;
+                            registered = true;
+                            return { status: 200, data: {} };
+                        }
+                        reads.push(config.headers?.Authorization === `Bearer ${guest.token}` ? 'guest'
+                            : config.headers?.Authorization === `Bearer ${requester.token}` ? 'requester' : 'unexpected bearer');
+                        return registered ? { status: 200, data: { row: null, absenceEpoch: 0 } }
+                            : { status: 404, data: { error: 'collection_unavailable' } };
+                    },
+                },
+            });
+            const lifetime = new AbortController();
+            const binding = { pluginId: PLUGIN_ID, occurrenceId: 'fresh-pairing', signal: lifetime.signal,
+                isOccurrenceCurrent: () => !lifetime.signal.aborted };
+            const requesterCollection = (id: string, credentials: StoredCredentials) => {
+                const authorization = {
+                    binding: { accountId: id, custodianAccountId: accountId, authentication: { kind: 'account' } },
+                    requesterAccountProjection: { [requesterActionContext]: {
+                        credentials, serverHttpBaseUrl: home, isCurrent: async () => true,
+                    } },
+                };
+                return host.bind({ ...binding, requester: { accountId: id,
+                    approvalContext: { externalActionExecutionAuthorization: authorization } as never,
+                } })!.collection(collectionDefinition);
+            };
+            const publication = host.claimReleaseLessDeclaration(binding);
+            try {
+                await claimStarted.promise;
+                const collection = requesterCollection(accountId, requester);
+                const read = collection.get('task-1').catch((error: unknown) => error);
+                const operation = new AbortController();
+                const cancelled = collection.get('cancelled-row', { signal: operation.signal }).catch((error: unknown) => error);
+                await expect(requesterCollection('another-person', guest).get('task-1')).rejects
+                    .toMatchObject({ code: 'collection_unavailable' });
+                await new Promise<void>(resolve => setImmediate(resolve));
+                expect(reads).toEqual(['guest']);
+                operation.abort();
+                expect(await cancelled).toMatchObject({ code: 'plugin_collection_cancelled' });
+                releaseClaim.resolve();
+                await expect(read).resolves.toBeNull();
+                expect(reads).toEqual(['guest', 'requester']);
+            } finally {
+                releaseClaim.resolve();
+                await publication;
+                lifetime.abort();
+                currentness.mockRestore();
+            }
+        });
+
         it('waits once for a shared writer attempt across concurrent demand and reuses its settled result', async () => {
             vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
             let release!: () => void;

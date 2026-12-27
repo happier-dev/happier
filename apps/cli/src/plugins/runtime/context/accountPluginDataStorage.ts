@@ -1383,8 +1383,29 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             publication?: DeclarationClaimPublication,
         ): Promise<PluginError | null> => {
             const manifest = resolveReleaseLessDeclaration(lifecycle.pluginId);
+            if (!manifest) return null;
             const scopeKey = accountScopeKey();
-            if (!manifest || scopeKey === null) return null;
+            if (scopeKey === null) {
+                // A requester read can join an installed declaration for the same Account and Home.
+                // Its own transport still makes the read. Only the installed Account publishes the claim.
+                if (!transport || trigger !== 'read') return null;
+                const claim = writerClaimsByScope.get(writerClaimKey(accountBaseUrl(),
+                    resolveAccountSettingsScopeKey(credentials), lifecycle.pluginId));
+                if (!claim || claim.manifest !== manifest || claim.occurrenceId !== lifecycle.occurrenceId
+                    || claim.accountLifetimeToken !== lifecycle.accountLifetimeToken
+                    || !claim.result || isPluginError(claim.result)) return null;
+                const { result, diagnosticClaimAttemptId } = claim;
+                const pending = diagnosticClaimAttemptId
+                    ? result.tracedWait ??= runTracedExternalActionInnerStage('collection.writer_claim.wait',
+                        () => result.promise, { claimAttemptId: diagnosticClaimAttemptId })
+                    : result.promise;
+                try {
+                    return await waitForObservation(pending, signalFor(operationSignal));
+                } catch (error) {
+                    await assertBoundCurrent(lifecycle, operationSignal);
+                    throw error;
+                }
+            }
             const key = writerClaimKey(accountBaseUrl(), scopeKey, lifecycle.pluginId);
             const availabilityChangeKey = readPluginAccountAvailabilityChangeKey(scopeKey, lifecycle.pluginId);
             const realDemand = trigger !== 'declaration-publication';

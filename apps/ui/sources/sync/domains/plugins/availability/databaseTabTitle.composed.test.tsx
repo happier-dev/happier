@@ -399,19 +399,23 @@ async function signInBeforePairing() {
             ({ body: await createMachineReadBatchResponseFixture(input, id => id === MACHINE_ID ? latest : null).json() }) });
         deliverServerSocketUpdate(socket, { id: 'database-machine-registered', seq: 2, createdAt: now,
             body: { ...row, t: 'new-machine', machineId: MACHINE_ID } });
-        function announceOnline(reportMaterialization = true) {
-            latest = { ...row, active: true, activeAt: Date.now() };
+        function announceActivity(active: boolean) {
+            latest = { ...row, active, activeAt: Date.now() };
             const activity = { type: 'machine-activity', id: MACHINE_ID,
-                active: true, activeAt: latest.activeAt, reconnected: true };
+                active, activeAt: latest.activeAt, ...(active ? { reconnected: true } : {}) };
             for (const listener of socket.listeners('ephemeral')) listener(activity);
             for (const listener of socket.listenersAny()) listener('ephemeral', activity);
+        }
+        function announceOnline(reportMaterialization = true) {
+            announceActivity(true);
             if (!reportMaterialization) return;
             paired = true;
             deliverServerSocketUpdate(socket, { id: 'database-materialization-reported', seq: change.cursor, createdAt: Date.now(),
                 body: { t: 'account-change', changeKinds: ['pluginDomain'], entityIds: [change.entityId],
                     rows: { v: 1, after: 0, page: { changes: [change], nextCursor: change.cursor } } } });
         }
-        return { announceOnline, restoreSocket: () => { ack.mockRestore(); timeout.mockRestore(); } };
+        return { announceOnline, announceOffline: () => announceActivity(false),
+            restoreSocket: () => { ack.mockRestore(); timeout.mockRestore(); } };
     } };
 }
 
@@ -789,7 +793,10 @@ async function signInBeforeSharing() {
 }
 
 describe('the first Connect on a newly available computer', () => {
-    it.each(['share', 'pairing', 'no computer', 'share after selection'] as const)(
+    it.each([
+        'share', 'pairing', 'pairing with catalogue still arriving', 'cancellation during pairing',
+        'computer going offline during pairing', 'no computer', 'share after selection',
+    ] as const)(
         'settles the first Connect with %s on a page opened without a computer', async arrival => {
         const { apiSocket } = await import('@/sync/api/session/apiSocket');
         const { storage } = await import('@/sync/domains/state/storage');
@@ -797,28 +804,36 @@ describe('the first Connect on a newly available computer', () => {
         const { SavedSecretReferenceChoice } = await import('@/components/ui/forms/valueRefs/SavedSecretPickerModal');
         const originModule = await import('@/components/plugins/surfaces/pluginSurfaceExecutionOrigin');
         const dispatchModule = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
-        const share = arrival === 'pairing' ? undefined : await signInBeforeSharing();
-        const pair = arrival === 'pairing' ? (await signInBeforePairing()).pair : undefined;
-        packaged.useProjectionSocket = arrival === 'pairing';
+        const cancel = arrival === 'cancellation during pairing';
+        const offline = arrival === 'computer going offline during pairing';
+        const delayedCatalogue = arrival === 'pairing with catalogue still arriving' || cancel || offline;
+        const pairsMachine = arrival === 'pairing' || delayedCatalogue;
+        const share = pairsMachine ? undefined : await signInBeforeSharing();
+        const pair = pairsMachine ? (await signInBeforePairing()).pair : undefined;
+        packaged.useProjectionSocket = pairsMachine;
         const { isMachineOnline } = await import('@/sync/domains/machines/reachability/machinePresence');
         const { subscribeMachineActivity } = await import('@/sync/domains/machines/machineActivity');
         const label = `${arrival}_database`;
         const daemon = await serveDatabases([database(label)], true);
         const releasePageProjection = createDeferred<void>();
         const releaseActions = createDeferred<void>();
+        const releaseCatalogue = createDeferred<void>();
         const snapshot = buildDeferredDaemonProjectionSections({
             protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection: daemon.wire,
         });
         const pageDigest = snapshot.manifest.sections.resourcesById;
         const actionDigest = snapshot.manifest.sections.actionsById;
+        const catalogueDigest = snapshot.manifest.sections.installedPackagesById;
         const answer = packaged.machineRpc.getMockImplementation()!;
         packaged.machineRpc.mockImplementation(request => {
             if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return answer(request);
             const { sectionRead } = request.payload as { sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] } };
             if (!sectionRead) return snapshot.manifest;
             const pending = sectionRead.digest === pageDigest ? releasePageProjection.promise
-                : sectionRead.digest === actionDigest ? releaseActions.promise : Promise.resolve();
-            const include = sectionRead.includeDigests?.filter(digest => digest !== pageDigest && digest !== actionDigest);
+                : sectionRead.digest === actionDigest ? releaseActions.promise
+                : delayedCatalogue && sectionRead.digest === catalogueDigest ? releaseCatalogue.promise : Promise.resolve();
+            const include = sectionRead.includeDigests?.filter(digest => digest !== pageDigest && digest !== actionDigest
+                && (!delayedCatalogue || digest !== catalogueDigest));
             return pending.then(() => snapshot.read(sectionRead.digest, sectionRead.offset, include));
         });
         const readOrigin = originModule.usePluginSurfaceExecutionOrigin;
@@ -895,7 +910,7 @@ describe('the first Connect on a newly available computer', () => {
             });
             try {
                 await act(async () => {
-                    if (pairing) pairing.announceOnline();
+                    if (pairing) pairing.announceOnline(!delayedCatalogue);
                     else share!(socket);
                 });
                 if (arrival === 'share after selection') {
@@ -906,6 +921,31 @@ describe('the first Connect on a newly available computer', () => {
                     expect(selectionAtPress?.machineId).toBeUndefined();
                 }
             } finally { unsubscribe?.(); }
+            if (delayedCatalogue) {
+                const busyConnect = () => screen.tree.root.findAll(node => node.props.title === 'Connect' && node.props.loading === true);
+                await workspace.settle(() => expect(busyConnect(), workspace!.report(daemon.seen)).not.toHaveLength(0));
+                expect(screen.tree.root.findAll(node => node.props.failure?.errorCode === 'plugin_action_machine_required')).toEqual([]);
+                const signedConnects = () => daemon.seen.filter(entry => entry === `signed ${DATABASE_TARGETS_CONNECT_ACTION_ID_V1}`);
+                expect(signedConnects()).toHaveLength(0);
+                if (cancel) {
+                    const cancelButton = screen.tree.root.findAll(node => typeof node.props.onPress === 'function'
+                        && (node.props.title === 'Cancel' || node.props.accessibilityLabel === 'Cancel')).at(-1);
+                    expect(cancelButton).toBeDefined();
+                    await act(async () => { cancelButton!.props.onPress(); });
+                }
+                if (offline) {
+                    await act(async () => { pairing!.announceOffline(); });
+                    await workspace.settle(() => expect(busyConnect(), workspace!.report(daemon.seen)).toHaveLength(0));
+                }
+                await act(async () => { pairing!.announceOnline(); releaseCatalogue.resolve(); });
+                if (cancel || offline) {
+                    await act(async () => { releaseActions.resolve(); releasePageProjection.resolve(); });
+                    await workspace.settle(() => expect(selection?.machineId).toBe(MACHINE_ID));
+                    expect(signedConnects()).toHaveLength(0);
+                    expect(outcomes).toEqual([]);
+                    return;
+                }
+            }
             await act(async () => { releaseActions.resolve(); });
             await workspace.settle(() => expect(confirmation.presented.length + outcomes.length, workspace!.report(daemon.seen)).toBeGreaterThan(0));
             if (confirmation.presented.length) await act(async () => { confirmation.settle(true); });
@@ -915,6 +955,7 @@ describe('the first Connect on a newly available computer', () => {
             await workspace.settle(() => expect(selection?.machineId).toBe(MACHINE_ID));
         } finally {
             confirmation.settle(false);
+            releaseCatalogue.resolve();
             releaseActions.resolve();
             releasePageProjection.resolve();
             await workspace?.screen.unmount();

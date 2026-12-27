@@ -1182,13 +1182,18 @@ export function useAppShellPluginUiProjectionSubscription(): AppShellPluginUiPro
     return React.useContext(AppShellPluginUiProjectionContext);
 }
 
+/** Imperative readers can follow Machine catalogue publication without subscribing the mounted tree. */
+export function useAppShellMachineProjectionPublication() {
+    return React.useContext(MachineProjectionPublicationContext);
+}
+
 /** A finite presentation reader waits on the exact Machine answers the union has committed. */
 export function useAppShellMachinePresentationCoverage(
     lifetime: ActiveServerAccountScopeLifetime | null,
     machineIds: readonly string[],
     sections: readonly AppShellPresentationSection[],
 ): 'pending' | 'complete' | 'partial' {
-    const publication = React.useContext(MachineProjectionPublicationContext);
+    const publication = useAppShellMachineProjectionPublication();
     const presented = useLayoutPresentationActive();
     usePluginAccountAvailabilityDemand(lifetime?.scope ?? null, presented && publication !== null);
     const subscribe = React.useCallback((listener: () => void) =>
