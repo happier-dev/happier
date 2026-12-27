@@ -16,8 +16,9 @@ import { ReviewScopeSchema } from '../reviews/scope.js';
 import {
   WorkflowDefinitionBaseSchema,
   WorkflowDefinitionV1Schema,
-  type WorkflowBlock,
   type WorkflowDefinitionV1,
+  walkWorkflowBlocks,
+  workflowDefinitionInvocationBlocksV1,
   WorkflowAcceptedStepExecutionSelectionV1Schema,
   WorkflowStepExecutionSelectionSchema,
   WorkflowLiteralEngineSelectionV1Schema,
@@ -469,9 +470,7 @@ export function deriveWorkflowAcceptedPermissionCeilingV1(
     maximumOrdinal = Math.max(maximumOrdinal, ordinal);
   }
   for (const program of [definition, ...additionalDefinitions]) {
-    const pending: WorkflowBlock[] = [...program.blocks];
-    while (pending.length > 0) {
-      const block = pending.pop()!;
+    for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(program))) {
       if (block.kind === 'step' || block.kind === 'action' || block.kind === 'wait' || block.kind === 'workflow' || block.kind === 'code') {
         const ordinal = resolvePermissionPrivilegeOrdinal(
           block.kind === 'code'
@@ -481,29 +480,6 @@ export function deriveWorkflowAcceptedPermissionCeilingV1(
         );
         if (ordinal === null) throw new TypeError('Workflow step permission mode is invalid');
         maximumOrdinal = Math.max(maximumOrdinal, ordinal);
-        continue;
-      }
-      if (block.kind === 'group') {
-        for (const child of block.body) pending.push(child);
-        if (block.always) {
-          for (const child of block.always) pending.push(child);
-        }
-        continue;
-      }
-      if (block.kind === 'parallel') {
-        for (const branch of block.branches) {
-          for (const child of branch.blocks) pending.push(child);
-        }
-        continue;
-      }
-      if (block.kind === 'if') {
-        for (const child of block.then) pending.push(child);
-        for (const child of block.otherwise) pending.push(child);
-        continue;
-      }
-      if (block.kind === 'loop') {
-        for (const child of block.body) pending.push(child);
-        if (block.repetition.kind === 'evaluate') pending.push(block.repetition.evaluator);
       }
     }
   }

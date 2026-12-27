@@ -1655,6 +1655,83 @@ describe('production workflow coordinator', () => {
     await store.commitFact({ key, lifecycle: 'admitting', execution });
     expect(boundary.calls.length - admitted).toBe(1);
   });
+  it.each([
+    { placement: 'step failure', callerPermissionMode: 'default' },
+    { placement: 'step failure', callerPermissionMode: 'read-only' },
+    { placement: 'nested step failure', callerPermissionMode: 'safe-yolo' },
+    { placement: 'run failure', callerPermissionMode: 'default' },
+    { placement: 'run cleanup', callerPermissionMode: 'default' },
+  ] as const)('admits existing Session permissions for $placement at Start ($callerPermissionMode)', async ({
+    placement, callerPermissionMode,
+  }) => {
+    const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+    const sessionId = 'retained-session';
+    const handler = { ...onlyStep, id: 'handler', execution: {
+      conversation: { kind: 'existing_session' as const, sessionId, machineId },
+      ...(placement === 'nested step failure' ? { permissionMode: 'safe-yolo' as const } : {}),
+    } };
+    const main: WorkflowActionLeafV1 = { kind: 'action', id: 'inventory', actionId: 'machines.list', input: {} };
+    const recover: WorkflowActionLeafV1 = { ...main, onFailure: { then: 'continue', steps: [handler] } };
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {},
+      blocks: placement === 'nested step failure' ? [{ kind: 'group', id: 'group', body: [recover] }]
+        : [placement === 'step failure' ? recover : main],
+      ...(placement === 'run failure' ? { onRunFailure: [handler] } : {}),
+      ...(placement === 'run cleanup' ? { alwaysAtEnd: [handler] } : {}),
+    };
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+    const owner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId, storage,
+      definitions: { get: async () => { throw new Error('inline_has_no_artifact'); } },
+      resolveEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+      normalizeAbsolutePath: path => path.startsWith('/') ? path : null,
+      randomBytes: () => { throw new Error('plain_has_no_keys'); },
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
+      resolveMaterializationContext: async () => ({ effects: {
+        resolveTargetAvailability: async () => true,
+        readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      } }),
+    });
+    const context = { surface: 'ui', authority: 'present_user', callerPermissionMode,
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: '/repo' } } } as const;
+    const start = () => owner.execute({ actionId: 'workflow.run.start', context,
+      input: { runId, source: { kind: 'inline', definition }, inputs: {} } });
+    if (callerPermissionMode === 'read-only') {
+      await expect(start()).rejects.toMatchObject({ code: 'run_access_denied' });
+      expect(storage.acceptedEnvelope()).toBeNull();
+      return;
+    }
+    await expect(start()).resolves.toMatchObject({ admission: 'created', run: { id: runId } });
+    const acceptedEnvelope = storage.acceptedEnvelope();
+    if (!acceptedEnvelope) throw new Error('missing accepted Run');
+    const sent: string[] = [];
+    const executor = createActionExecutor({ machinesList: async () => {
+      if (placement !== 'run cleanup') throw new Error('Inventory transport unavailable');
+      return { items: [] };
+    } });
+    const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage,
+      execution: { ...productionExecution({
+        enqueue: async request => {
+          sent.push(request.sessionId);
+          return { status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) };
+        },
+        observe: async ({ sessionId, localId }) => ({ ok: true, sessionId, localId, result: { kind: 'final_text', text: 'handled' } }),
+      }), action: { executor, buildContext: async execution => buildWorkflowActionContext(execution),
+        observeRun: async () => { throw new Error('machines.list does not launch work'); } } },
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+    });
+    await coordinate({ runId, attempt: 0, expectedRevision: storage.run().revision, acceptedEnvelope, accountCurrentness });
+    const invocations = WorkflowActionOutputSchemasV1['workflow.run.invocations.list'].parse(await owner.execute({
+      actionId: 'workflow.run.invocations.list', context, input: { runId, includeContent: true },
+    })).invocationDetails;
+    expect(invocations?.find(row => row.progress.invocationPath.blockId === handler.id)).toMatchObject({
+      index: { lifecycle: 'completed' }, progress: { execution: { kind: 'session', sessionId } },
+    });
+    expect(sent).toEqual([sessionId]);
+    expect(storage.run().state).toBe(placement === 'run failure' ? 'failed' : 'succeeded');
+  });
+
   it('rejoins a committed Start without creating another Session while its selected model step is running', async () => {
     const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
     const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
