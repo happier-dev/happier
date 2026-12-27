@@ -19,7 +19,7 @@ export type ArtifactAccessActionTransportV1 = Readonly<{
   remove: (input: ArtifactAccessGrantRemoveInputV1, signal?: AbortSignal, shares?: ItemSharesV1) => Promise<ArtifactAccessGrantMutationResponseV1>;
 }>;
 
-/** Mutations validate private content; the authenticated storage owner authorizes roster reads. */
+/** New grants validate private content. The Home authorizes roster reads and revocation. */
 export function createArtifactAccessActionsV1(params: Readonly<{
   read: (artifactId: string, options: Readonly<{ signal?: AbortSignal; prepareRecipients: false }>) => Promise<ArtifactSharingResourceV1 | null>;
   transport: ArtifactAccessActionTransportV1;
@@ -34,28 +34,26 @@ export function createArtifactAccessActionsV1(params: Readonly<{
         args.signal?.throwIfAborted();
         return ArtifactAccessActionOutputSchemasV1[args.actionId].parse(result);
       }
+      if (args.actionId === 'artifact.access.grants.remove') {
+        const removal = ArtifactAccessActionInputSchemasV1[args.actionId].parse(input);
+        const result = await params.transport.remove(removal, args.signal, args.shares);
+        return ArtifactAccessActionOutputSchemasV1[args.actionId].parse(result);
+      }
       const resource = await params.read(input.artifactId, { signal: args.signal, prepareRecipients: false });
       args.signal?.throwIfAborted();
       if (!resource) throw Object.assign(new Error('artifact_not_found'), { code: 'artifact_not_found' });
-      // Kind admission prevents new grants, not inspection or revocation of retained access.
-      if (args.actionId === 'artifact.access.grants.set' && !getArtifactUseTargetV1(resource).canShare) {
+      if (!getArtifactUseTargetV1(resource).canShare) {
         throw Object.assign(new Error('artifact_kind_not_shareable'), { code: 'artifact_kind_not_shareable' });
       }
       if (!resource.access) throw Object.assign(new Error('artifact_access_unavailable'), { code: 'artifact_access_unavailable' });
       if (resource.access !== 'owner' && resource.access !== 'admin') {
         throw Object.assign(new Error('artifact_access_forbidden'), { code: 'artifact_access_forbidden' });
       }
-      let result: ArtifactAccessGrantMutationResponseV1;
-      switch (args.actionId) {
-        case 'artifact.access.grants.set': {
-          await params.prepareSharing?.(resource, args.signal);
-          args.signal?.throwIfAborted();
-          // The person's own record already settled whether the share may follow that Project.
-          const { projectSourceId: _projectSourceId, ...grant } = ArtifactAccessActionInputSchemasV1[args.actionId].parse(input);
-          result = await params.transport.set(grant, args.signal, args.shares); break;
-        }
-        case 'artifact.access.grants.remove': result = await params.transport.remove(ArtifactAccessActionInputSchemasV1[args.actionId].parse(input), args.signal, args.shares); break;
-      }
+      await params.prepareSharing?.(resource, args.signal);
+      args.signal?.throwIfAborted();
+      // The person's own record already settled whether the share may follow that Project.
+      const { projectSourceId: _projectSourceId, ...grant } = ArtifactAccessActionInputSchemasV1[args.actionId].parse(input);
+      const result = await params.transport.set(grant, args.signal, args.shares);
       return ArtifactAccessActionOutputSchemasV1[args.actionId].parse(result);
     } catch (error) {
       args.signal?.throwIfAborted();

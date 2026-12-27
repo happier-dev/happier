@@ -237,7 +237,10 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
                     suite: 'legacy', purpose: 'artifact', dataKey: new Uint8Array(32).fill(21), recipientPublicKey: x25519.getPublicKey(new Uint8Array(32).fill(23)),
                     randomBytes: length => new Uint8Array(length).fill(25) })) };
             }
-            if (init?.method === 'DELETE') grants = [];
+            if (init?.method === 'DELETE') {
+                if (access !== 'owner' && access !== 'admin') return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
+                grants = [];
+            }
             return Response.json({ ...projection(), ...(init?.method === 'PUT' || init?.method === 'DELETE' ? { changed: true } : {}) });
         }
         if (stored && target.pathname === '/v1/artifacts/document/access/recipients') return Response.json(recipientCensus());
@@ -785,7 +788,7 @@ describe('UI Artifact sharing Action front door', () => {
         } finally { f.account.dispose(); }
     });
 
-    it('allows grantee roster reads but refuses non-owner mutations before grant transport', async () => {
+    it('allows grantee roster reads and preserves the Home refusal to remove access', async () => {
         const f = await fixture('plain');
         try {
             f.setAccess('edit');
@@ -796,7 +799,8 @@ describe('UI Artifact sharing Action front door', () => {
                 await expect(f.executor.execute(action, { artifactId: 'document', principal, ...(action.endsWith('.set') ? { accessLevel: 'view' } : {}) }, f.context))
                     .resolves.toMatchObject({ ok: false, error: 'artifact_access_forbidden' });
             }
-            expect(f.requests.filter((path) => /^(PUT|DELETE) .*\/access\/grants$/.test(path))).toEqual([]);
+            expect(f.requests.filter((path) => /^(PUT|DELETE) .*\/access\/grants$/.test(path)))
+                .toEqual(['DELETE /v1/artifacts/document/access/grants']);
         } finally { f.account.dispose(); }
     });
 
@@ -860,10 +864,16 @@ describe('UI Artifact sharing Action front door', () => {
         try {
             f.makeMutationUnreadable();
             // The grant is committed, but the recipient has no key and can't open the item.
+            const principal = { kind: 'account', accountId: 'recipient' } as const;
             await expect(f.executor.execute('artifact.access.grants.set', {
-                artifactId: 'document', principal: { kind: 'account', accountId: 'recipient' }, accessLevel: 'view',
+                artifactId: 'document', principal, accessLevel: 'view',
             }, f.context)).resolves.toMatchObject({ ok: false, errorCode: 'artifact_encryption_material_unavailable' });
             expect(f.envelopes).toEqual([]);
+            f.setAccess('admin');
+            await expect(f.executor.execute('artifact.access.grants.list', { artifactId: 'document' }, f.context))
+                .resolves.toMatchObject({ ok: true, result: { access: 'admin', grants: [{ principal }] } });
+            await expect(f.executor.execute('artifact.access.grants.remove', { artifactId: 'document', principal }, f.context))
+                .resolves.toMatchObject({ ok: true, result: { changed: true, grants: [] } });
         } finally { f.account.dispose(); }
     });
 
