@@ -1688,6 +1688,7 @@ export class ApiSessionClient extends EventEmitter {
                 }
             },
             reconcilePendingExecutionRunTarget: (runId) => this.notifyExecutionRunPendingTarget(runId),
+            refreshAccountSettingsForMinimumVersion: version => this.refreshAccountSettingsForMinimumVersion(version),
             refreshDemandedAccountCatalogs: (catalogs, approvalProfileArtifactIds) =>
                 this.refreshDemandedAccountCatalogs(catalogs, approvalProfileArtifactIds),
             onSessionFollowInvalidated: options.onSessionFollowInvalidated
