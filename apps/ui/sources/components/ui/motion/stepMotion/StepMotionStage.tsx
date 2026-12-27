@@ -662,7 +662,9 @@ function createStepMotionStage(
                 return;
             }
             const due = focusDue?.layer === layer.key ? focusDue : undefined;
-            const giveCommittedFocus = () => giveFocus(layer, due);
+            // The page may draw the pressed button outside the step, in the render right after this commit.
+            const giveCommittedFocus = () => Platform.OS === 'web' && due?.kind === 'back'
+                ? queueMicrotask(() => giveFocus(layer, due)) : giveFocus(layer, due);
             // A phone's screen reader passes over a view that is still transparent: return focus once the step stands.
             if (Platform.OS === 'web' || due?.kind === 'step') giveCommittedFocus();
             if (pending?.destination !== layer.key) {
