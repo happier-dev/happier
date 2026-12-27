@@ -4,7 +4,8 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { markRpcRequestDisposition } from '@happier-dev/sync-client';
 import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { tagMachineInstallationPairingCandidateV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { computeHomeQrBindingProofV2} from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { type ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -17,7 +18,9 @@ import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGov
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { createDataKeyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { REMOTE_HOST_ROWS_ROUTE_V1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -72,18 +75,21 @@ describe('UI machine connection Actions', () => {
     it.each([{ mode: 'plain' as const, mismatch: false }, { mode: 'e2ee' as const, mismatch: false },
         { mode: 'plain' as const, mismatch: true }])('approves requester pairing without a controller key and refuses another enrollment Account ($mode, mismatch=$mismatch)', async ({ mode, mismatch }) => {
         const nacl = (await import('tweetnacl')).default;
-        const machineKey = new Uint8Array(32).fill(3);
-        const requesterPublicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+        const recoverySecret = new Uint8Array(32).fill(3);
         const requesterToken = createAccountTokenForTests('member');
         const homeId = `srv_requester_pairing_${mode}_${mismatch}`;
         const serverId = await harness.addHome({ name: 'Requester Home', serverUrl: `https://requester-pairing-${mode}-${mismatch}.example`,
             serverIdentityId: homeId, accountId: 'member', accountEncryptionMode: mode,
-            ...(mode === 'e2ee' ? { credentials: { token: requesterToken,
-                encryption: { publicKey: encodeBase64(requesterPublicKey), machineKey: encodeBase64(machineKey),
-                    contentRoot: encodeBase64(deriveAccountContentRootV2(machineKey)) } } } : {}) });
+            ...(mode === 'e2ee' ? { credentials: { token: requesterToken, secret: encodeBase64(recoverySecret, 'base64url') } } : {}) });
         await activateSshAccount(serverId, 'member');
-        if (mode === 'e2ee') harness.answer(serverId, '/v1/account/encryption/currentness', { body: createDataKeyAccountEncryptionCurrentnessFixture({
-            machineKey, publicKey: requesterPublicKey }) });
+        if (mode === 'e2ee') {
+            const { projection } = await makeSignedAccountResourceRecipient({
+                homeId, accountId: 'member', recoverySecret, pqSigningSeed: deriveAccountSigningSeedV2(recoverySecret),
+            });
+            harness.answer(serverId, '/v1/account/encryption/currentness', {
+                body: { ...createLegacyAccountEncryptionCurrentnessFixture({ secret: recoverySecret }), ...projection },
+            });
+        }
         const features = createRootLayoutFeaturesResponse({ features: { encryption: { plaintextStorage: { enabled: true } },
             e2ee: { keylessAccounts: { enabled: true } } }, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
         harness.answer(serverId, '/v1/features', { body: features });
@@ -95,11 +101,20 @@ describe('UI machine connection Actions', () => {
             allocation: 'bound', creationState: 'active', intentRevision: 0, desired: 'start', desiredWhen: 'now',
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
         harness.answer(serverId, '/v1/machines/managed/actions/get', { body: machine });
-        harness.answer(serverId, '/v1/auth/request/status', { body: { status: 'pending', supportsV2: true } });
-        harness.answer(serverId, '/v1/auth/response', { body: { success: true } });
+        const guest = nacl.box.keyPair();
+        const pairingSecret = new Uint8Array(32).fill(9);
+        const installation = installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(10)), 'guest-installation');
+        const candidate = mode === 'e2ee' ? tagMachineInstallationPairingCandidateV1({
+            candidate: { v: 1, installationId: installation.installationId, machineId: 'guest-runtime',
+                installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey,
+                supportsAccountSigningKeyPin: true },
+            pairingSecret, terminalPublicKey: guest.publicKey,
+        }) : undefined;
+        harness.answer(serverId, '/v1/auth/request/status', { body: { status: 'pending', supportsV2: true,
+            ...(candidate ? { installationBindingCandidate: candidate } : {}) } });
+        harness.answer(serverId, '/v1/auth/response', { body: { success: true, ...(candidate ? { installationBinding: 'stored' } : {}) } });
         const { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         const { SOCKET_RPC_EVENTS } = await import('@happier-dev/protocol/socketRpc');
-        const guest = nacl.box.keyPair();
         const calls: unknown[] = [];
         installDisconnectedServerSocketBoundary(socket => {
             configureConnectedServerSocketBoundary(socket);
@@ -112,7 +127,7 @@ describe('UI machine connection Actions', () => {
                 const delivery = input && typeof input === 'object' && 'delivery' in input;
                 return { ok: true, result: { ok: true, result: delivery ? {
                     publicKey: encodeBase64(guest.publicKey), homeServerIdentityId: homeId,
-                    pairing: { secretB64Url: encodeBase64(new Uint8Array(32).fill(9), 'base64url'), createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 },
+                    pairing: { secretB64Url: encodeBase64(pairingSecret, 'base64url'), createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 },
                     supportsTokenOnly: true, pairingRequirement: 'v3', enrollmentAccountId: mismatch ? 'company' : 'member',
                 } : { ok: true } } };
             });
@@ -129,7 +144,9 @@ describe('UI machine connection Actions', () => {
         expect(harness.requestsFor('/v1/auth/response')).toHaveLength(mismatch ? 0 : 1);
         if (!mismatch) {
             const approval = harness.requestsFor('/v1/auth/response')[0];
-            expect(approval?.input).toMatchObject({ responseKind: mode === 'plain' ? 'tokenOnly' : 'dataKey' });
+            expect(approval?.input).toMatchObject(mode === 'plain' ? { responseKind: 'tokenOnly' }
+                : { responseKind: 'restricted', accessClass: 'restricted',
+                    admittedManagedMachine: { homeId, managedId: machine.id, installationKeySelfBindingV1: expect.any(String) } });
             expect(approval?.token).toBe(requesterToken);
         }
     });
