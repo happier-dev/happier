@@ -123,13 +123,20 @@ export function setSessionAttentionKindFilter(
     return { v: 1, all: [attention, ...remaining] };
 }
 
+export function isSessionNumericThresholdClause(
+    clause: Pick<AutomationEventFilterV1['all'][number], 'field' | 'op'>,
+    field: SessionNumericThresholdField,
+): boolean {
+    return clause.field === field && (clause.op === 'gte' || clause.op === 'gt');
+}
+
 export function setSessionNumericThresholdFilter(
     filter: AutomationEventFilterV1 | undefined,
     field: SessionNumericThresholdField,
     threshold: number | null,
 ): AutomationEventFilterV1 | undefined {
     const remaining = (filter?.all ?? []).filter(
-        (candidate) => candidate.field !== field,
+        (candidate) => !isSessionNumericThresholdClause(candidate, field),
     );
     if (threshold === null || !Number.isFinite(threshold)) {
         return remaining.length === 0 ? undefined : { v: 1, all: remaining };

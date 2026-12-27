@@ -2,13 +2,19 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
+import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 import { AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { AutomationEventFilterFields } from '@/components/automations/editor/AutomationEventFilterFields';
 import { useAutomationEventFilterDraft } from '@/components/automations/editor/useAutomationEventFilterDraft';
-import { readPluginEventAutomationFilterClauses } from '@/components/automations/editor/pluginEventAutomationFilterBuilder';
+import {
+    readPluginEventAutomationFilterClauses,
+    readPluginEventAutomationFilterDraft,
+    type PluginEventAutomationFilterClauseDraft,
+} from '@/components/automations/editor/pluginEventAutomationFilterBuilder';
 import { Text } from '@/components/ui/text/Text';
 import {
     isSessionLifecycleFilterComplete,
+    isSessionNumericThresholdClause,
     readSessionLifecycleFilterOptions,
     readSessionAttentionFilterOptions,
     readSessionAttentionKindFilter,
@@ -88,6 +94,12 @@ export function SessionLifecycleFilterFields(props: Readonly<{
             : props.when.kind === 'sessionIdle' ? IDLE_MINUTES_FILTER_POINTER : undefined,
         onEdit,
     });
+    const thresholdPreset = THRESHOLD_PRESETS_BY_KIND[props.when.kind] ?? null;
+    const editsAttention = props.when.kind === 'needsYou';
+    const isChipClause = React.useCallback((clause: Pick<PluginEventAutomationFilterClauseDraft, 'field' | 'op'>) => (
+        editsAttention ? clause.field === SESSION_ATTENTION_KIND_FILTER_POINTER
+            : thresholdPreset !== null && isSessionNumericThresholdClause(clause, thresholdPreset.field)
+    ), [editsAttention, thresholdPreset]);
     const reportedFilter = React.useRef({ value: props.when.filter, invalid: props.when.filterInvalid });
     // Undo and restored Sentence snapshots replace the editable clauses. Our own published edit
     // already has those clauses, so it must preserve the person's operand text and focus.
@@ -100,14 +112,18 @@ export function SessionLifecycleFilterFields(props: Readonly<{
         if (!edited.current) return;
         edited.current = false;
         const { filter: _filter, filterInvalid: _invalid, ...when } = props.when;
-        // An invalid generic operand does not erase the existing selection under the attention chips.
-        const filter = model.filter.valid ? model.filter.value ?? undefined
-            : when.kind === 'needsYou' ? props.when.filter : undefined;
+        let filter = model.filter.value ?? undefined;
+        if (!model.filter.valid && (editsAttention || thresholdPreset !== null)) {
+            // Keep the chip selection visible while the complete draft still blocks saving.
+            const chipDraft = readPluginEventAutomationFilterDraft(model.filterClauses.filter(isChipClause),
+                () => editsAttention ? 'string' : 'number');
+            if (chipDraft.valid) filter = chipDraft.filter ?? undefined;
+        }
         const invalid = model.filter.valid ? undefined : true;
         reportedFilter.current = { value: filter, invalid };
         props.onChange({ ...when, ...(filter === undefined ? {} : { filter }),
             ...(invalid === undefined ? {} : { filterInvalid: invalid }) });
-    }, [model.filter, props.when, props.onChange]);
+    }, [model.filter, model.filterClauses, props.when, props.onChange, editsAttention, thresholdPreset, isChipClause]);
 
     const selectedAttentionKind = props.when.kind === 'needsYou'
         ? readSessionAttentionKindFilter(props.when.filter)
@@ -117,27 +133,29 @@ export function SessionLifecycleFilterFields(props: Readonly<{
         ? model.filterClauses.filter(clause => clause.field !== SESSION_ATTENTION_KIND_FILTER_POINTER)
         : model.filterClauses;
     const attentionOptions = props.when.kind === 'needsYou' ? readSessionAttentionFilterOptions() : null;
-    const thresholdPreset = THRESHOLD_PRESETS_BY_KIND[props.when.kind] ?? null;
     const selectedThreshold = thresholdPreset !== null
         ? readSessionNumericThresholdFilter(props.when.filter, thresholdPreset.field)
         : null;
 
+    const applyChip = React.useCallback((nextFilter: AutomationEventFilterV1 | undefined) => {
+        const next = readPluginEventAutomationFilterClauses(nextFilter ?? null).find(isChipClause);
+        model.setFilterClauses(current => {
+            const remaining = current.filter(clause => !isChipClause(clause));
+            if (!next) return remaining;
+            const id = current.find(isChipClause)?.id ?? `chip-${next.field}`;
+            return [{ ...next, id }, ...remaining];
+        });
+        onEdit();
+    }, [isChipClause, model.setFilterClauses, onEdit]);
+
     const handleSelectAttentionKind = React.useCallback((option: SessionAttentionFilterOption) => {
-        const nextFilter = setSessionAttentionKindFilter(props.when.filter, option);
-        const { filter: _filter, filterInvalid: _invalid, ...when } = props.when;
-        reportedFilter.current = { value: nextFilter, invalid: undefined };
-        model.setFilterClauses(readPluginEventAutomationFilterClauses(nextFilter ?? null));
-        props.onChange({ ...when, ...(nextFilter === undefined ? {} : { filter: nextFilter }) });
-    }, [model.setFilterClauses, props.onChange, props.when]);
+        applyChip(setSessionAttentionKindFilter(props.when.filter, option));
+    }, [applyChip, props.when.filter]);
 
     const handleSelectThreshold = React.useCallback((threshold: number) => {
         if (thresholdPreset === null) return;
-        const nextFilter = setSessionNumericThresholdFilter(props.when.filter, thresholdPreset.field, threshold);
-        const { filter: _filter, filterInvalid: _invalid, ...when } = props.when;
-        reportedFilter.current = { value: nextFilter, invalid: undefined };
-        model.setFilterClauses(readPluginEventAutomationFilterClauses(nextFilter ?? null));
-        props.onChange({ ...when, ...(nextFilter === undefined ? {} : { filter: nextFilter }) });
-    }, [model.setFilterClauses, props.onChange, props.when, thresholdPreset]);
+        applyChip(setSessionNumericThresholdFilter(undefined, thresholdPreset.field, threshold));
+    }, [applyChip, thresholdPreset]);
 
     // Its host draws "Only when" on the When card's label track; the add and clauses take the value column.
     return (

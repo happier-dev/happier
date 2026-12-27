@@ -156,6 +156,11 @@ it('preserves the chip-owned clause when a different filter is changed, and rese
     expect(current).toMatchObject({ filterInvalid: true });
     expect(screen.findHostByTestId('session-lifecycle-attention-kind-decision')?.props['aria-pressed']).toBe(true);
     expect(screen.findByTestId('automation-event-filter-clause-persisted-0-value')).toBeNull();
+    await screen.pressByTestIdAsync('session-lifecycle-attention-kind-blocked');
+    expect.soft(screen.findByTestId('automation-event-filter-clause-persisted-1-value')?.props.value).toBe('');
+    expect(current).toMatchObject({ filterInvalid: true });
+    expect(screen.findHostByTestId('session-lifecycle-attention-kind-blocked')?.props['aria-pressed']).toBe(true);
+    await screen.pressByTestIdAsync('session-lifecycle-attention-kind-blocked');
     await screen.pressByTestIdAsync('automation-event-filter-clause-persisted-1-remove');
     expect(current.filter).toEqual({ v: 1, all: [attention] });
     await screen.pressByTestIdAsync('automation-event-filter-add-clause');

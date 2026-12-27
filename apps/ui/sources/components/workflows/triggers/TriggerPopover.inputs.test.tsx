@@ -170,7 +170,7 @@ describe('Run a workflow trigger inputs', () => {
         }
     });
 
-    it.each(['decision', 'approval', 'blocked', 'decision-or-blocked'] as const)('saves and reopens the Session attachment attention filter (%s), then removes it with Any', async (attentionKind) => {
+    it.each(['decision', 'approval', 'blocked', 'decision-or-blocked', 'context-band'] as const)('saves and reopens the Session attachment filter (%s)', async (filterCase) => {
         const { AccountTriggerEditorPopover } = await import('./AccountTriggersSection');
         const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
         const { createWorkflowAutomationHttpBoundary, createWorkflowAutomationDetailFixture,
@@ -178,12 +178,14 @@ describe('Run a workflow trigger inputs', () => {
         const { AutomationTriggerIdSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const automations = createWorkflowAutomationHttpBoundary();
-        const kinds = attentionKind === 'decision-or-blocked' ? ['decision', 'blocked'] : [attentionKind];
-        const expectedClause = attentionKind === 'decision-or-blocked'
-            ? { field: '/attentionKind', op: 'in', values: kinds }
-            : { field: '/attentionKind', op: 'eq', value: attentionKind };
-        const automationId = `session-attention-${attentionKind}`;
-        const triggerId = AutomationTriggerIdSchema.parse(`attention-${attentionKind}`);
+        const numeric = filterCase === 'context-band';
+        const automationId = `session-filter-${filterCase}`;
+        const triggerId = AutomationTriggerIdSchema.parse(`filter-${filterCase}`);
+        const upperBound = { field: '/contextUsagePercent', op: 'lt', value: 95 } as const;
+        const initialFilter = { v: 1, all: [
+            { field: '/contextUsagePercent', op: 'gte', value: 60 },
+            upperBound,
+        ] } as const;
         const subject = { kind: 'session' as const, serverId, sessionId: 'original-source-session' };
         const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
@@ -195,7 +197,8 @@ describe('Run a workflow trigger inputs', () => {
             ...createWorkflowAutomationDetailFixture({ id: automationId, revision: 1, definition }),
             triggers: [createWorkflowAutomationTriggerDetailFixture(automationId, {
                 triggerId, trigger: { kind: 'sessionLifecycle', enabled: true, subject,
-                    events: ['userActionRequired'], policy: { kind: 'everyMatch' } },
+                    events: [numeric ? 'contextNearLimit' : 'userActionRequired'], policy: { kind: 'everyMatch' },
+                    ...(numeric ? { filter: { ...initialFilter, all: [...initialFilter.all] } } : {}) },
             })],
         });
         // Requester custody reads the actual assigned Machine's explicit Full access class.
@@ -229,6 +232,38 @@ describe('Run a workflow trigger inputs', () => {
         }
         const mount = async () => renderScreen(<ModalProvider><SavedEditor saved={await readSaved()} /></ModalProvider>);
         let screen = await mount();
+        if (numeric) {
+            const submit = 'workflows-column-trigger-popover-submit';
+            const upperValue = () => screen.findByTestId('automation-event-filter-clause-persisted-1-value');
+            expect(upperValue()?.props.value).toBe('95');
+            await act(async () => upperValue()?.props.onChangeText('9.'));
+            expect(screen.findByTestId(submit)?.props.disabled).toBe(true);
+            await screen.pressByTestIdAsync('session-lifecycle-threshold-80');
+            expect.soft(upperValue()?.props.value).toBe('9.');
+            expect.soft(screen.findByTestId(submit)?.props.disabled).toBe(true);
+            expect(screen.getTextContent()).toContain('automations.form.trigger.eventFilterInvalid');
+            expect(automations.reconciles).toHaveLength(0);
+
+            await act(async () => upperValue()?.props.onChangeText('92'));
+            expect(screen.findByTestId(submit)?.props.disabled).toBe(false);
+            await screen.pressByTestIdAsync(submit);
+            await waitForHomeGovernance(() => expect(automations.reconciles, screen.getTextContent()).toHaveLength(1));
+            expect((await readSaved()).triggers[0]).toMatchObject({ filter: { v: 1, all: [
+                { field: '/contextUsagePercent', op: 'gte', value: 80 },
+                { ...upperBound, value: 92 },
+            ] } });
+            await screen.unmount();
+            screen = await mount();
+            expect(screen.findHostByTestId('session-lifecycle-threshold-80')?.props['aria-pressed']).toBe(true);
+            expect(upperValue()?.props.value).toBe('92');
+            await screen.unmount();
+            return;
+        }
+
+        const kinds = filterCase === 'decision-or-blocked' ? ['decision', 'blocked'] : [filterCase];
+        const expectedClause = filterCase === 'decision-or-blocked'
+            ? { field: '/attentionKind', op: 'in', values: kinds }
+            : { field: '/attentionKind', op: 'eq', value: filterCase };
         for (const kind of kinds) {
             await screen.pressByTestIdAsync('session-lifecycle-attention-kind-' + kind);
         }
@@ -248,7 +283,7 @@ describe('Run a workflow trigger inputs', () => {
         }
         expect(screen.findByTestId('automation-event-filter-add-clause')).not.toBeNull();
         expect(screen.findByTestId('automation-event-filter-clause-persisted-0-value')).toBeNull();
-        if (attentionKind === 'decision') {
+        if (filterCase === 'decision') {
             await screen.pressByTestIdAsync('workflows-column-trigger-popover-when:schedule');
             expect(screen.findHostByTestId('workflows-column-trigger-popover-when:schedule')?.props['aria-checked']).toBe(true);
             await screen.pressByTestIdAsync('workflows-column-trigger-popover-when:needsYou');
