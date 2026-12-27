@@ -1725,6 +1725,13 @@ it('preserves a controller owner’s Team preset delegation when the Account tur
         };
         const presetId = await addPreset(controller, true);
         const pooledPresetId = await addPreset(poolId, true);
+        // Made while this Account was encrypted: it stays encrypted, so the Plain Account can't open it.
+        const encryptedPresetId = randomUUID();
+        await db.managedMachinePreset.create({ data: {
+            id: encryptedPresetId, homeId, teamId: team.id, name: '', teamAcquireDelegated: true,
+            controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
+            launch: { contentEncryptionMode: 'e2ee', recipients: [], content: { t: 'encrypted', c: encodeBase64(nacl.randomBytes(64)) } },
+        } });
         await addPreset(controller, false);
         await addPreset({ machineId: randomUUID(), installationId: randomUUID() }, true);
         const { openItemShareRecord } = await import('@/sync/ops/teams/shareRecordTransport');
@@ -1735,7 +1742,7 @@ it('preserves a controller owner’s Team preset delegation when the Account tur
                 return record.mode === 'e2ee' ? (await record.store.read()).items : record.mode;
             } finally { account.dispose(); }
         };
-        const expected = [presetId, pooledPresetId].sort().map(id => ({
+        const expected = [presetId, pooledPresetId, encryptedPresetId].sort().map(id => ({
             id, audience: { accountIds: [], teamIds: [team.id], groupIds: [] },
         }));
         await withEncryptionSettings(fixture, async (toggle, alert) => {

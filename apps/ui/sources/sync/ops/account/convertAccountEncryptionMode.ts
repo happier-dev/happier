@@ -43,7 +43,7 @@ import { readStepSessionOwnerFactsForPlain } from '@/sync/api/session/claimWorkf
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { MACHINE_POOL_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
 import { createMachinePoolActionClient, MachinePoolActionError } from '@/sync/api/machines/machinePoolActions';
-import { createMachinePresetCollectionClient, isOpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { createMachinePresetCollectionClient } from '@/sync/ops/machines/machinePresetCollectionClient';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readTaskSharesOfInventory } from '@/sync/ops/account/buildAccountEncryptionTodosDirective';
 import { AccountEncryptionMachineKeyUnavailableError, buildAccountEncryptionMigrationStorageDirectives } from '@/sync/ops/account/buildAccountEncryptionMigrationStorageDirectives';
@@ -129,8 +129,8 @@ async function readMachinePresetShares(params: Readonly<{
         if (listed.code === 'unsupported_action') return undefined;
         throw new Error(listed.code);
     }
-    const delegated = listed.value.filter(preset => isOpenedManagedMachinePresetV1(preset)
-        && preset.owner.kind === 'team' && preset.teamAcquireDelegated === true && preset.archivedAt === undefined);
+    // A Plain Account can't open the Team presets it made while encrypted. Members may still create from them.
+    const delegated = listed.value.filter(preset => preset.owner.kind === 'team' && preset.teamAcquireDelegated === true && preset.archivedAt === undefined);
     const ownedMachineIds = new Set(ownedMachines.map(machine => machine.id));
     const pools = delegated.some(preset => preset.controllerPoolId)
         ? (await createMachinePoolActionClient({ request }).execute(MACHINE_POOL_LIST_ACTION_ID_V1, {}, { serverId: scope.serverId, signal })
