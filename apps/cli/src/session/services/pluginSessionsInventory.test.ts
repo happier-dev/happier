@@ -11,7 +11,11 @@ import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import type { StoredCredentials } from '@/persistence';
 import type { RawSessionListRow, RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusError';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import {
+  createAccountEncryptionCurrentnessFixture,
+  createCompactSessionListRowFixture,
+  createSessionReadBatchResponseFixture,
+} from '@/testkit/backends/sessionFixtures';
 import {
   FeaturesResponseSchema,
   type AccountEncryptionCurrentnessResponse,
@@ -388,6 +392,65 @@ describe('plugin sessions inventory public service boundary', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it('lists and watches all ordinary pages when the oldest Session is pinned', async () => {
+    const channel = await createRequesterCurrentnessSocketHarness();
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'pinned-inventory' })).toString('base64url')}.signature`;
+    const rows = Array.from({ length: 101 }, (_, index) => rawSession({
+      id: `session-${index}`, updatedAt: 200 - index,
+    }));
+    const pinned = rows[100]!;
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      const request = new URL(url);
+      if (request.pathname === '/v1/account/encryption/currentness') {
+        return { status: 200, data: plainAccountEncryptionCurrentness };
+      }
+      if (request.pathname === '/v2/changes') {
+        return { status: 200, data: { changes: [], nextCursor: 1 } };
+      }
+      if (request.pathname === '/v2/sessions/archived') {
+        return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
+      }
+      if (request.pathname === '/v2/sessions') {
+        const offset = Number(request.searchParams.get('cursor') ?? 0);
+        const limit = Number(request.searchParams.get('limit'));
+        const ordinaryPage = rows.slice(offset, offset + limit);
+        const nextOffset = offset + ordinaryPage.length;
+        const hasNext = nextOffset < rows.length;
+        // The Home prepends an off-page pin without moving the ordinary cursor.
+        const sessions = offset === 0 && request.searchParams.get('includePinned') !== 'false'
+          ? [pinned, ...ordinaryPage] : ordinaryPage;
+        return { status: 200, data: {
+          sessions: sessions.map(createCompactSessionListRowFixture),
+          nextCursor: hasNext ? String(nextOffset) : null,
+          hasNext,
+        } };
+      }
+      throw new Error(`Unexpected inventory HTTP ${url}`);
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url: string, request) => {
+      if (new URL(url).pathname !== '/v2/sessions/read-batch') throw new Error(`Unexpected inventory HTTP ${url}`);
+      return { status: 200, data: createSessionReadBatchResponseFixture({ request, sessions: rows }) };
+    });
+
+    const inventory = createTestPluginSessionsInventory({
+      credentials: { token, encryption: null }, currentSessionId: null, isCurrent: () => true,
+      readStoragePolicy: async () => 'optional', readAccountEncryptionCurrentness: undefined,
+    });
+    const firstEvent = Promise.withResolvers<SessionWatchEvent>();
+    const subscription = inventory.watch({}, firstEvent.resolve);
+    try {
+      await expect.soft(inventory.list({ limit: 1 })).resolves.toMatchObject({
+        items: [{ id: rows[0]!.id }], nextCursor: expect.any(String),
+      });
+      const snapshot = await firstEvent.promise;
+      expect(snapshot.kind).toBe('snapshot');
+      if (snapshot.kind === 'snapshot') expect(snapshot.items.map(item => item.id)).toEqual(rows.map(row => row.id));
+    } finally {
+      subscription.dispose();
+      await channel.close();
+    }
   });
 
   it('parks 4 independent watches over 1,000 Sessions for 300 seconds with no inventory reads or stringify passes', async () => {

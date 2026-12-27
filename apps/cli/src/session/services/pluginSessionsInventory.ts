@@ -128,6 +128,7 @@ export type PluginSessionsInventoryParams = Readonly<{
     cursor?: string;
     limit?: number;
     archivedOnly?: boolean;
+    includePinned?: boolean;
     signal?: AbortSignal;
   }>) => Promise<{ sessions: RawSessionListRow[]; nextCursor: string | null; hasNext: boolean }>;
   fetchById?: (params: Readonly<{
@@ -346,7 +347,7 @@ async function scanSessionInventory(input: Readonly<{
       }
       const page = await callInventoryBoundary(() => input.fetchPage({ token: input.credentials.token,
         ...(upstream ? { cursor: upstream } : {}), limit: MAX_PAGE_LIMIT,
-        ...(phase === 'archived' ? { archivedOnly: true } : {}), ...(input.signal ? { signal: input.signal } : {}) }));
+        ...(phase === 'archived' ? { archivedOnly: true } : { includePinned: false }), ...(input.signal ? { signal: input.signal } : {}) }));
       assertNotAborted(input.signal);
       input.assertCurrent();
       for (const raw of page.sessions) {
