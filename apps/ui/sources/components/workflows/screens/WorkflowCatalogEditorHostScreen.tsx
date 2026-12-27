@@ -36,6 +36,8 @@ import { useWorkflowTriggerSets } from '../triggers/useWorkflowTriggerSets';
 import { accountWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerQuery';
 import { readablePluginVersion } from '@/sync/domains/plugins/ui/installedPluginText';
 import { AccountTriggersReadContent } from '../triggers/AccountTriggersSection';
+import { WorkflowSentenceWord } from '../sentence/WorkflowSentenceChip';
+import { workflowSentenceStyles } from '../sentence/workflowSentenceStyles';
 import { formatTriggerSetSentence } from '../triggers/formatTriggerSummary';
 import { useWorkflowRunComposerModal } from '../run/useWorkflowRunComposerModal';
 import { useWorkflowRunNowController } from '../run/useWorkflowRunNowController';
@@ -101,6 +103,11 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
     const workflowRead = useWorkflowTriggerSets(triggerRequest, accountLifetime);
     const accountSets = React.useMemo(() => accountWorkflowTriggerSets(workflowRead.sets), [workflowRead.sets]);
     const triggerRead = React.useMemo(() => ({ ...workflowRead, sets: accountSets }), [workflowRead, accountSets]);
+    const triggers = React.useMemo(() => accountSets.flatMap(set => set.triggers), [accountSets]);
+    const unmetTriggerRead = triggers.length === 0 && triggerRead.status !== 'ready';
+    const triggerSummary = unmetTriggerRead
+        ? t(triggerRead.status === 'failed' ? 'workflows.triggers.section.accountLoadFailed' : 'common.loading')
+        : formatTriggerSetSentence(triggers);
     const addressedMachines = useMachineListForServer(accountLifetime?.scope.serverId ?? '', accountLifetime !== undefined && open);
     const machines = accountLifetime === undefined ? focusedMachines : addressedMachines ?? [];
     const { recentMachinePaths } = useWorkflowEditorAccountMemory(accountLifetime, { workspaceRefs: false });
@@ -248,7 +255,13 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
             description={plugin.description}
             headerMeta={[{ key: 'catalog', text: 'workflow' in props.plugin ? [props.plugin.pluginId, readablePluginVersion(props.plugin.version)].filter(Boolean).join(' · ') : t('workflows.page.blocks.builtin') }]}
             authoringFacts={host.authoringFacts} composerScope={host.composerScope}
-            triggersSummary={formatTriggerSetSentence(triggerRead.sets.flatMap(set => set.triggers))}
+            triggersSummary={triggerSummary}
+            triggersSentence={unmetTriggerRead ? (
+                <SurfaceStateCard size="line" kind={triggerRead.status === 'failed' ? 'error' : 'loading'} title={triggerSummary}
+                    {...(triggerRead.status === 'failed' ? { action: { label: t('workflows.triggers.popover.tryAgain'), onPress: triggerRead.retry } } : {})} />
+            ) : (
+                <View style={workflowSentenceStyles.line}><WorkflowSentenceWord>{triggerSummary}</WorkflowSentenceWord></View>
+            )}
             triggersSection={<AccountTriggersReadContent first read={triggerRead} accountLifetime={accountLifetime} />}
             currentWorkflowRef={plugin.workflow} testIDPrefix={prefix}
         />

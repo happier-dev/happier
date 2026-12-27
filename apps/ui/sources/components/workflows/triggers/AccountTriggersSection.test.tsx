@@ -2195,6 +2195,39 @@ describe('Account Workflow Library and settings', () => {
         expect(screen.findByTestId('workflows-column-trigger-popover-submit')).not.toBeNull();
     });
 
+    it.each(['schedule', 'manual', 'pending', 'refused'] as const)('shows the %s trigger read in the catalog Canvas and Sentence', async (scenario) => {
+        const { WorkflowBuiltinEditorHostScreen } = await import('../screens/WorkflowCatalogEditorHostScreen');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const set = WorkflowTriggerSetV1Schema.parse(capturedBuiltinTriggerSet);
+        const pending = createDeferred<void>();
+        const manual = t('workflows.triggers.card.manualSentence');
+        if (scenario === 'schedule') serve(set);
+        if (scenario === 'pending') {
+            listReply = async () => { await pending.promise; return listRows(); };
+            home.answer(serverId, 'POST /v3/automations/query', { respondAfter: pending.promise, body: listRows() });
+        }
+        if (scenario === 'refused') home.answer(serverId, 'POST /v3/automations/query', { status: 403, body: { error: 'forbidden' } });
+        const expected = scenario === 'schedule' ? formatTriggerSetSentence(set.triggers)
+            : scenario === 'pending' ? t('common.loading')
+            : scenario === 'refused' ? t('workflows.triggers.section.accountLoadFailed') : manual;
+        const screen = await renderAccountScreen(<AppPaneProvider><WorkflowBuiltinEditorHostScreen workflow="builtin:review-and-converge" /></AppPaneProvider>);
+        const read = (id: string) => {
+            const region = screen.findByTestId(id);
+            expect(region).not.toBeNull();
+            const text = screen.getTextContent(region!);
+            expect(text).toContain(expected);
+            if (expected !== manual) expect(text).not.toContain(manual);
+        };
+        try {
+            await waitForHomeGovernance(() => read('workflow-builtin-flow-starts-when'));
+            await screen.pressByTestIdAsync('workflow-builtin-view:sentence');
+            read('workflow-builtin-sentence');
+        } finally {
+            pending.resolve();
+            await screen.unmount();
+        }
+    });
+
     it('leaves a Session-lifetime rule of the same Workflow out of the catalog page Account triggers', async () => {
         const set = WorkflowTriggerSetV1Schema.parse(capturedBuiltinTriggerSet);
         serve(set);
