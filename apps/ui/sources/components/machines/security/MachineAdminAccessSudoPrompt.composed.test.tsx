@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
 import type { MachineAdminAccessObservationV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2,
@@ -81,20 +81,23 @@ installMachinesSettingsCommonModuleMocks({
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
+beforeEach(() => vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres'));
+afterEach(() => vi.unstubAllEnvs());
 
-it.each(['owner answers', 'colleague cancels'] as const)('presents the Ask withdrawal question only to its requester when the %s', async decision => {
+it.each(['owner answers withdrawal', 'colleague cancels withdrawal', 'owner checks saved Ask'] as const)('presents the sudo question only to its requester when the %s', async decision => {
     const machineId = 'admin-access-ask';
     const installationId = 'admin-access-installation';
     const accountId = 'admin-access-ask-owner';
     const colleagueId = 'admin-access-colleague';
-    const shared = decision === 'colleague cancels';
-    const answers = decision === 'owner answers';
+    const checking = decision === 'owner checks saved Ask';
+    const shared = decision === 'colleague cancels withdrawal';
+    const answers = !shared;
     const requesterId = shared ? colleagueId : accountId;
     const otherAccountId = shared ? accountId : colleagueId;
     const serverUrl = 'https://admin-access-ask.test';
     const homeId = 'srv_admin_access_ask';
     const saved = { version: 1, mode: 'ask', administratorUsername: 'ops.admin' } as const;
-    const policy = { version: 1, mode: 'none' } as const;
+    const policy = checking ? saved : { version: 1, mode: 'none' } as const;
     const observation = { version: 1, observedAt: 1, daemonUid: 998, daemonUsername: 'happier',
         daemonPrimaryGroup: 'happier', daemonIdentity: 'nonRoot', rootEquivalentGroups: [], groupMembership: { state: 'current' },
         passwordlessSudoToRoot: 'denied', managedDropIn: 'valid',
@@ -105,7 +108,7 @@ it.each(['owner answers', 'colleague cancels'] as const)('presents the Ask withd
     homes.answer(home, '/v2/account/settings', { body: { content: { t: 'plain', v: {
         actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'action.operations.cancel': ['ui'] } },
     } }, version: 1 } });
-    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }), encryption: null };
     const connection = await restoreServerAccountForTest({ serverUrl, accountId: requesterId, request: homes.request,
         credentials: { token: createAccountTokenForTests(requesterId, { currentAccount: true }) } });
     const { serverId } = connection;
@@ -271,7 +274,7 @@ it.each(['owner answers', 'colleague cancels'] as const)('presents the Ask withd
         observer: createMachineAdminAccessObserver({ platform: 'win32', onChanged: async () => undefined }),
         reconcile: request => runElevatedAdminAccessTransition(request, {
             installationId, installedCli: '/fixture/happier', readPolicy: async () => saved,
-            observe: async () => passwordAccepted ? { ...observation, managedDropIn: 'absent' } : observation, prompt: request.prompt, emit: request.emit,
+            observe: async () => passwordAccepted && !checking ? { ...observation, managedDropIn: 'absent' } : observation, prompt: request.prompt, emit: request.emit,
             spawn: runNative,
         }),
     });
@@ -322,9 +325,17 @@ it.each(['owner answers', 'colleague cancels'] as const)('presents the Ask withd
             machineName="QA Machine" online={true} metadataVersion={1} metadataReadable={true} canManage={true}
             shared={shared} onOpenApproval={vi.fn()} /></ModalProvider>);
         screen = page;
-        await page.pressByTestIdAsync('machine-security-admin-access:none');
-        expect(page.findHostByTestId('machine-security-admin-save')?.props.disabled).toBe(false);
-        await page.pressByTestIdAsync('machine-security-admin-save');
+        if (checking) {
+            await page.pressByTestIdAsync('machine-security-admin-ask-check');
+            await vi.waitFor(() => expect(rpc.machine).toHaveBeenCalledWith(expect.objectContaining({
+                method: MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1,
+                payload: expect.objectContaining({ adminAccess: saved, expectedAdminAccess: saved }),
+            })));
+        } else {
+            await page.pressByTestIdAsync('machine-security-admin-access:none');
+            expect(page.findHostByTestId('machine-security-admin-save')?.props.disabled).toBe(false);
+            await page.pressByTestIdAsync('machine-security-admin-save');
+        }
         const { requestId: callerId, payload: savePayload } = await submit.promise;
         otherApp.register({ serverId, accountId: otherAccountId, requestId: callerId, onStart: 'sudoPrompt' });
         const question = await vi.waitFor(async () => {
@@ -338,6 +349,9 @@ it.each(['owner answers', 'colleague cancels'] as const)('presents the Ask withd
         expect(transportIds[0]).not.toBe(callerId);
         expect(held.requestId).toBe(callerId);
         await vi.waitFor(() => expect(page.findHostByTestId('action-operation-sudo-password')?.props.secureTextEntry).toBe(true));
+        if (checking) {
+            expect.soft(Boolean(page.findHostByTestId('machine-security-admin-save-row')), 'Save row while checking').toBe(false);
+        }
         expect(show).toHaveBeenCalledOnce();
         expect(fanout.mock.calls.map(([event]) => event.userId)).toContain(requesterId);
         expect(fanout.mock.calls.map(([event]) => event.userId)).not.toContain(otherAccountId);
@@ -356,9 +370,17 @@ it.each(['owner answers', 'colleague cancels'] as const)('presents the Ask withd
             await act(async () => page.changeTextByTestId('action-operation-sudo-password', password));
             await page.pressByTestIdAsync('action-operation-sudo-send');
             await vi.waitFor(() => expect(answerOutcome).toBe('accepted'));
-            await vi.waitFor(() => expect(page.getTextContent()).toContain('machineDetailPage.security.admin.saved'));
             expect(passwordAccepted).toBe(true);
-            expect(settled).toMatchObject({ status: 'applied', policy, effect: { outcome: 'applied' } });
+            await vi.waitFor(() => expect(settled).toMatchObject({
+                status: checking ? 'unchanged' : 'applied', policy, effect: { outcome: 'applied' },
+            }));
+            if (checking) {
+                await vi.waitFor(() => expect(page.findHostByTestId('machine-security-admin-ask-check')).not.toBeNull());
+                expect.soft(page.getTextContent(), 'Check again success').not.toContain('machineDetailPage.security.admin.saved');
+                expect(metadataVersion).toBe(1);
+            } else {
+                await vi.waitFor(() => expect(page.getTextContent()).toContain('machineDetailPage.security.admin.saved'));
+            }
         } else {
             await triggerSocketHandler(otherAppSocket, SOCKET_RPC_EVENTS.CANCEL, { requestId: callerId });
             expect(daemon.emit).not.toHaveBeenCalledWith(SOCKET_RPC_EVENTS.CANCEL, expect.anything());

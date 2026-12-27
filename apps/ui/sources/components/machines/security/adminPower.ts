@@ -75,7 +75,7 @@ export function describeAdminPowerHeadline(
   }
   const statement =
     desired === 'ask'
-      ? t(`${s}.headlineAsk`, { machine })
+      ? t(`${s}.headlineAskSelected`, { machine, choice: t(`${s}.ask`) })
       : desired === 'preauthorized'
         ? t(`${s}.headlinePreNotInEffect`, { machine })
         : t(`${s}.headlineNone`, { machine });

@@ -10,7 +10,7 @@ import type { MachineElevatedEffectV1, MachineSetupEffectPlanV1, MachineRecipeSt
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MachineSetupEffectError, readMachineSetupStepExecutionUserV1,
     type MachineSetupApplyResultV1, type MachineSetupStageDecisionV1 } from '@happier-dev/cli-common/machineSetup';
-import { buildManagedSudoersSteps } from './managedSudoers';
+import { buildManagedAskSudoersConsoleCommand, buildManagedSudoersSteps } from './managedSudoers';
 import { resolveNativePreauthorization } from './nativePreauthorization';
 import { createSudoPasswordResponder, passwordFrame } from './sudoPasswordResponder';
 import { MachineEffectInternalRecordSchema, type MachineEffectInternalRequest } from '../setup/effectInternalProtocol';
@@ -263,8 +263,8 @@ export async function runElevatedAdminAccessTransition(input: RunElevatedAdminAc
         if (input.signal?.aborted) return { outcome: 'not_applied', reasonCode: 'cancelled' };
         if (!current) return { outcome: 'not_applied', reasonCode: 'plan_stale' };
         if (observation.reasonCode === 'platformUnsupported') return { outcome: 'not_applied', reasonCode: 'platform_unsupported' };
+        if (policy.mode === 'none' && observation.managedDropIn === 'absent') return { outcome: 'applied', observation };
         if (previousPolicy.mode === 'none' && policy.mode === 'none') {
-            if (observation.managedDropIn === 'absent' && observation.reasonCode !== 'observationFailed') return { outcome: 'applied', observation };
             // None was saved before its grant was removed, and the removal didn't finish. The only grant that
             // still works unattended is Happier's Preauthorized file; the file owner removes exactly those bytes.
             if (resolveNativePreauthorization(observation).kind !== 'authorized') return { outcome: 'not_applied', reasonCode: 'denied' };
@@ -276,6 +276,13 @@ export async function runElevatedAdminAccessTransition(input: RunElevatedAdminAc
             kind: 'nativeApply', steps,
             basis: { kind: 'adminAccess', machineId: input.machineId, operationId: input.operationId, previousPolicy, policy },
         }, previousPolicy.mode === 'ask' ? previousPolicy : { version: 1, mode: 'preauthorized' }, observation);
+        if (policy.mode === 'ask' && steps[0] && result.outcome === 'not_applied'
+            && ((result.reasonCode === 'not_preauthorized' && result.preauthorizationIssue?.cause === 'sudo_denied')
+                || result.failure?.requiredFact === 'administratorSudoFromDaemon')) {
+            return { outcome: 'not_applied', reasonCode: 'native_check_unavailable',
+                failure: { kind: 'native_check_unavailable', reason: 'needs_admin_to_check',
+                    requiredFact: 'managedAskSudoersInstallation', remedy: buildManagedAskSudoersConsoleCommand(steps[0]) } };
+        }
         return result.outcome === 'checked' ? { outcome: 'outcome_unknown' } : result;
     } catch (error) {
         return input.signal?.aborted ? { outcome: 'not_applied', reasonCode: 'cancelled' }

@@ -123,7 +123,8 @@ export function registerDaemonMachineAdminAccessRpcHandlers(rpc: RpcHandlerRegis
           const observation = effect.outcome === 'applied' ? effect.observation : native.observation;
           if (result.policy.mode === 'none') {
             unsettledRevoke = effect.outcome !== 'applied' || observation?.managedDropIn !== 'absent';
-            if (previous.mode === 'ask' && effect.outcome === 'not_applied' && effect.reasonCode === 'cancelled'
+            if (previous.mode === 'ask' && effect.outcome === 'not_applied'
+              && (effect.reasonCode === 'cancelled' || effect.failure?.requiredFact === 'administratorSudoFromDaemon')
               && observation?.managedDropIn !== 'absent') {
               effect = { ...effect, failure: { kind: 'native_check_unavailable', reason: 'needs_admin_to_check',
                 requiredFact: 'managedSudoersWithdrawal' } };
@@ -131,8 +132,10 @@ export function registerDaemonMachineAdminAccessRpcHandlers(rpc: RpcHandlerRegis
           } else if (effect.outcome === 'applied') {
             unsettledRevoke = false;
           }
-          const readiness = effect.outcome === 'not_applied' && effect.reasonCode === 'not_preauthorized'
-            ? effect : observation && resolveNativePreauthorization(observation);
+          const readiness = result.policy.mode === 'preauthorized'
+            ? effect.outcome === 'not_applied' && effect.reasonCode === 'not_preauthorized'
+              ? effect : observation && resolveNativePreauthorization(observation)
+            : undefined;
           return MachineAdminAccessMutationResultV1Schema.parse({
             ...result, effect, ...(observation ? { observation } : {}),
             ...(readiness && 'preauthorizationIssue' in readiness ? { preauthorizationIssue: readiness.preauthorizationIssue } : {}),

@@ -13,7 +13,8 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { createSystemTasksRunner } from '@happier-dev/cli-common/systemTasks/interactiveTaskKinds';
 import { machineSetup } from '@happier-dev/cli-common';
 import type { MachineAdminAccessObservationV1, MachineRecipeStepV1 } from '@happier-dev/protocol';
-import { checkElevatedMachineSetupPlanResult, checkElevatedMachineSetupPlan, runElevatedEffect, runElevatedMachineReboot, runElevatedMachineSetupIntent, prepareMachinePoweroff, type MachineElevationSpawn, type MachineElevationDependencies } from './runElevatedEffect';
+import { checkElevatedMachineSetupPlanResult, checkElevatedMachineSetupPlan, runElevatedAdminAccessTransition, runElevatedEffect, runElevatedMachineReboot, runElevatedMachineSetupIntent, prepareMachinePoweroff, type MachineElevationSpawn, type MachineElevationDependencies } from './runElevatedEffect';
+import { buildManagedSudoersSteps } from './managedSudoers';
 import { MachineEffectInternalRequestSchema } from '../setup/effectInternalProtocol';
 import { inspectMachineReachabilityNativeFirewall } from '../reachability/inspectMachineReachabilityNativeFirewall';
 import { runMachineSetupEffectInternal } from '../setup/effectInternal';
@@ -25,6 +26,31 @@ import { join } from 'node:path';
 import { buildAgentIsolationProvisioningSteps } from '@/daemon/agentIsolation/provisioning';
 
 afterEach(() => vi.restoreAllMocks());
+
+const requestedAsk = { version: 1, mode: 'ask', administratorUsername: 'operator.next' } as const;
+it.each([
+    { version: 1, mode: 'preauthorized' },
+    { version: 1, mode: 'ask', administratorUsername: 'operator.prev' },
+    requestedAsk,
+] as const)('returns a command for $mode when native sudo cannot start the transition to Ask', async previousPolicy => {
+    const daemonUsername = 'happier';
+    const [step] = buildManagedSudoersSteps({ daemonUsername, previousPolicy, policy: requestedAsk });
+    if (step?.content?.kind !== 'literal') throw new Error('Expected the Ask recipe');
+    const prompt = vi.fn();
+    const result = await runElevatedAdminAccessTransition({ machineId: 'machine-a', operationId: 'setup-ask',
+        previousPolicy, policy: requestedAsk, verifyCurrent: async () => true }, {
+        installationId: 'installation', installedCli: '/managed/happier', readPolicy: async () => requestedAsk, prompt,
+        observe: async () => ({ ...observation, daemonUsername, passwordlessSudoToRoot: 'denied', managedDropIn: 'unknown' }),
+        spawn: () => {
+            const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
+            stdout.end(); stderr.end();
+            return { stdin, stdout, stderr, settled: Promise.resolve({ code: 1, signal: null }), terminate: async () => {} };
+        },
+    });
+    expect(result).toMatchObject({ outcome: 'not_applied', failure: { requiredFact: 'managedAskSudoersInstallation',
+        remedy: expect.stringContaining(step.content.value) } });
+    expect(prompt).not.toHaveBeenCalled();
+});
 
 function spawnRootInterpreter(runNative: (input: machineSetup.MachineSetupNativeCommand) => Promise<machineSetup.MachineSetupNativeCommandResult>): MachineElevationSpawn {
     return launch => {
