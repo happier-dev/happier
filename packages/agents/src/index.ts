@@ -502,9 +502,6 @@ export {
   type AgentCliSourcePreference,
 } from './cli/runtime.js';
 
-// Namespaced provider-specific helpers/knobs.
-export * as providers from './providerNamespace/index.js';
-
 export * from './cli/providerCliInstallGuidance.js';
 
 export type {
