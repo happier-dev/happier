@@ -3,6 +3,10 @@ import { createServer, type Server } from 'node:http';
 import nacl from 'tweetnacl';
 import { deriveAccountMachineKeyFromRecoverySecret, FeaturesResponseSchema, projectSessionAccessCapabilitiesV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { applyAccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
+import { createVoiceSettingsOwner } from '@happier-dev/protocol/voice/settings/voiceSettings';
+import { createVoiceSettingsPersistenceOwner, readLegacyVoiceTranscriptEpoch } from '@happier-dev/protocol/voice/settings/voiceSettingsPersistence';
 import { encodeBase64, encrypt } from '@/api/encryption';
 
 import { createCurrentSessionProjectionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -269,6 +273,44 @@ describe('hydrateVoiceReplayDialogFromTranscript (integration)', () => {
       limit: 50,
     });
   }
+
+  it.each([false, true])('excludes turns from before a predecessor Forget after editing speech (canonical-only: %s)', async canonicalOnly => {
+    const voiceOwner = createVoiceSettingsOwner({ bundledContributions: [] });
+    const persistence = createVoiceSettingsPersistenceOwner({ voiceOwner });
+    const raw = { voice: { providerId: 'local_conversation', adapters: { local_conversation: {
+      agent: { transcript: { persistenceMode: 'persistent', epoch: 1 } },
+    } } } };
+    const runtime = persistence.projectVoiceSettingsIntoRuntimeSettings({ parsed: accountSettingsParse(raw), raw });
+    const config = voiceOwner.readLocalConversationVoiceSettings(runtime.voice);
+    const voice = voiceOwner.writeLocalConversationVoiceSettings(runtime.voice, {
+      ...config, tts: { ...config.tts, provider: 'test.speech/tts' },
+    });
+    const local = persistence.normalizeVoiceSettingsLocalDelta({ voice }, runtime);
+    const { voice: _runtimeVoice, ...canonicalDelta } = local;
+    const projection = persistence.projectVoiceSettingsServerDelta(canonicalOnly ? canonicalDelta : local, raw);
+    const saved = applyAccountSettingMutationV1(raw, { operations: [
+      ...Object.entries(projection.delta).map(([key, value]) => ({ op: 'set' as const, key, value })),
+      ...projection.removedPersistedKeys.map(key => ({ op: 'reset' as const, key })),
+    ] });
+    if (saved.status === 'invalid') throw new Error(saved.reason);
+
+    const sessionId = 'forgotten-voice-session';
+    const credentials = await serveVoiceReplaySource({ sessionId, rows: [
+      createVoiceTurnRow({
+        seq: 1, createdAt: 1000, role: 'user', turnRole: 'user', epoch: 0,
+        transcriptText: { type: 'text', text: 'Turn before Forget' },
+      }),
+      createVoiceTurnRow({
+        seq: 2, createdAt: 2000, role: 'user', turnRole: 'user', epoch: 1,
+        transcriptText: { type: 'text', text: 'Turn after Forget' },
+      }),
+    ] });
+    const { hydrateVoiceReplayDialogFromTranscript } = await import('./hydrateVoiceReplayDialogFromTranscript');
+    const result = await hydrateVoiceReplayDialogFromTranscript({
+      credentials, previousSessionId: sessionId, transcriptEpoch: readLegacyVoiceTranscriptEpoch(saved.raw), limit: 50,
+    });
+    expect(result?.dialog.map(turn => turn.text)).toEqual(['Turn after Forget']);
+  });
 
   it('replays a previous Voice Session visible to the reader through a Team', async () => {
     const result = await serveAndHydrate({

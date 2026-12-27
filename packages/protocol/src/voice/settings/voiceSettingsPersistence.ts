@@ -1116,16 +1116,6 @@ function createPredecessorVoiceProjection(
                     preserveUnchangedChat,
                 )
                 : withSpeechCredentials;
-            if (providerId === 'local_conversation') {
-                // Keep the retained 0.2 source through unrelated preference saves.
-                // Current preferences never own/increment it; a memory row wins.
-                const epoch = readLegacyVoiceTranscriptEpoch({ voice: compatibilityVoice });
-                const adapter = adapters[providerId];
-                if (epoch > 0 && isRecord(adapter) && isRecord(adapter.agent)) {
-                    const transcript = isRecord(adapter.agent.transcript) ? adapter.agent.transcript : {};
-                    adapters[providerId] = { ...adapter, agent: { ...adapter.agent, transcript: { ...transcript, epoch } } };
-                }
-            }
             continue;
         }
         // These retired tuning values belong only to the predecessor sidecar.
@@ -1178,6 +1168,15 @@ function createPredecessorVoiceProjection(
         && hasOwn(adapters, selectedPredecessorProviderId)
         ? selectedPredecessorProviderId
         : 'off';
+    // The retained 0.2 Forget boundary survives even when speech cannot be
+    // projected. An epoch-only carrier is not a selectable predecessor adapter.
+    const epoch = readLegacyVoiceTranscriptEpoch({ voice: compatibilityVoice });
+    if (epoch > 0) {
+        const adapter = isRecord(adapters.local_conversation) ? adapters.local_conversation : {};
+        const agent = isRecord(adapter.agent) ? adapter.agent : {};
+        const transcript = isRecord(agent.transcript) ? agent.transcript : {};
+        adapters.local_conversation = { ...adapter, agent: { ...agent, transcript: { ...transcript, epoch } } };
+    }
     const local = preserveUnchangedChat
         ? createStoredReadSchema(VoiceLocalConversationSchema).safeParse(readProviderEnvelope(voice, 'local_conversation')?.config)
         : null;
