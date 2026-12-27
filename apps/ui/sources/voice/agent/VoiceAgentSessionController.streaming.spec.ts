@@ -841,10 +841,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
 
     await controller.sendTurn('s1', 'hello');
     const payload = (daemonStreamStart.mock.calls[0]?.[0] as any)?.message ?? '';
-    expect(daemonStreamStart).toHaveBeenCalledWith(expect.objectContaining({
-      message: 'hello',
-      displayMessage: 'hello',
-    }));
+    expect(daemonStreamStart).toHaveBeenCalledWith(expect.objectContaining({ message: 'hello' }));
     expect(String(payload)).not.toContain('greeting');
   });
 

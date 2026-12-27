@@ -289,7 +289,9 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
         ...(params.speechSegmentTargetChars !== undefined
           ? { speechSegmentTargetChars: params.speechSegmentTargetChars }
           : {}),
+        // Without shown words the daemon shows the message itself.
         ...(typeof params.displayUserText === 'string' && params.displayUserText.trim().length > 0
+          && params.displayUserText !== params.userText
           ? { displayMessage: params.displayUserText }
           : {}),
         ...(params.resume === true ? { resume: true } : {}),

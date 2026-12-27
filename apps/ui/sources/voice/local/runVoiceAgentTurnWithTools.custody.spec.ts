@@ -156,7 +156,7 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
         },
       });
       expect(wireTurns).toHaveLength(2);
-      const followUp = wireTurns[1]?.displayMessage;
+      const followUp = wireTurns[1]?.displayMessage ?? wireTurns[1]?.message;
       expect(parseVoiceToolResultsFollowUp(followUp)).toMatchObject({
         toolResults: [{ t: 'action_execute', args: null, result: mode === 'off'
           ? { ok: false, errorCode: 'privacy_disabled' }
@@ -612,7 +612,7 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     const spoken: string[] = [];
     const result = await run('send it', { onAssistantTurn: async ({ assistantText }) => {
       // The non-streaming TTS consumer awaits this callback before continuing.
-      expect(parseVoiceToolResultsFollowUp(wireTurns.at(-1)?.displayMessage)).toMatchObject({
+      expect(parseVoiceToolResultsFollowUp(wireTurns.at(-1)?.displayMessage ?? wireTurns.at(-1)?.message)).toMatchObject({
         toolResults: [expect.objectContaining({ t: 'sendSessionMessage', result: expect.objectContaining({ ok: false, errorCode: 'approval_context_unavailable' }) })],
       });
       expect(targetPendingRequests()).toEqual([]);

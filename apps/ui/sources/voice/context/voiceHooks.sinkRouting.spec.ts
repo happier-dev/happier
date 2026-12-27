@@ -52,7 +52,7 @@ async function probeLocalTurn(): Promise<string> {
   await voiceAgentSessions.sendTurn(VOICE_AGENT_GLOBAL_SESSION_ID, CONTEXT_QUEUE_PROBE);
   expect(localProviderTurns).toHaveBeenCalledTimes(callCount + 1);
   const [request] = localProviderTurns.mock.calls[callCount]!;
-  expect(request.displayMessage).toBe(CONTEXT_QUEUE_PROBE);
+  expect(request.displayMessage ?? request.message).toBe(CONTEXT_QUEUE_PROBE);
   return request.message;
 }
 

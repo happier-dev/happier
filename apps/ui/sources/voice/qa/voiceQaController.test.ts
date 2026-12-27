@@ -191,7 +191,7 @@ describe('voiceQaController', () => {
         const input = ExecutionRunTurnStreamReadRequestSchema.parse(request.payload);
         const start = streams.get(input.streamId);
         if (!start) return await dispatch(request);
-        const followUp = parseVoiceToolResultsFollowUp(start.displayMessage) !== null;
+        const followUp = parseVoiceToolResultsFollowUp(start.displayMessage ?? start.message) !== null;
         const failedAction = start.message.includes('Answer the absent request') || start.message.includes('"answerUserActionRequest"');
         return ExecutionRunTurnStreamReadResponseSchema.parse({ streamId: input.streamId, nextCursor: 1, done: true,
           events: [{ t: 'done', assistantText: followUp
@@ -220,9 +220,8 @@ describe('voiceQaController', () => {
     }
     expect(starts[0]?.userTranscript).toEqual({ mode: 'suppress', localId: body.localId });
     expect(starts[1]?.userTranscript).toEqual({ mode: 'suppress' });
-    const followUp = starts[1]?.displayMessage;
+    const followUp = starts[1]?.displayMessage ?? starts[1]?.message;
     if (!followUp) throw new Error('Expected actual tool-result custody');
-    expect(starts[1]?.message.endsWith(followUp)).toBe(true);
     expect(parseVoiceToolResultsFollowUp(followUp)).toMatchObject({
       toolResults: [{ t: 'listAgentBackends', result: { ok: true, items: expect.arrayContaining([
         expect.objectContaining({ agentId: 'claude' }), expect.objectContaining({ agentId: 'codex' }),

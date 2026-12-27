@@ -630,6 +630,30 @@ describe('Voice streaming through retained initialization, execution transport a
             await close();
         }
     });
+    it('sends the shown words only when they differ from the turn, and the transcript shows the same words', async () => {
+        const daemon = await createPictureTurnDaemon('unsupported');
+        const starts: Array<ReturnType<typeof ExecutionRunTurnStreamStartRequestSchema.parse>> = [];
+        const f = await createStreamingFixture({ persistent: true, daemon: { ...daemon, dispatch(method, input) {
+            if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START || method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2) {
+                starts.push(ExecutionRunTurnStreamStartRequestSchema.parse(input));
+            }
+            return daemon.dispatch(method, input);
+        } } });
+        const { formatVoiceToolResultsFollowUp } = await import('@happier-dev/protocol/voice/toolResultsChannel');
+        const results = formatVoiceToolResultsFollowUp({ toolResults: [{ t: 'listSessions', args: {}, result: { count: 2 } }] });
+        await f.transport.sendTurn(f.controlSessionId, 'An ordinary question');
+        f.transport.appendAttemptContextUpdate(f.controlSessionId, 'PRIVATE_CONTEXT_SENTINEL');
+        await f.transport.sendTurn(f.controlSessionId, 'A question with context');
+        await f.transport.sendTurn(f.controlSessionId, results, { userTranscript: { mode: 'suppress' } });
+
+        expect(starts.map(start => [start.message, start.displayMessage])).toEqual([
+            ['An ordinary question', undefined],
+            [expect.stringContaining('PRIVATE_CONTEXT_SENTINEL'), 'A question with context'],
+            [results, undefined],
+        ]);
+        expect(daemon.transcript.map(turn => turn.user.text)).toEqual(['An ordinary question', 'A question with context']);
+        expect(JSON.stringify(daemon.assistantHistory)).not.toContain('listSessions');
+    });
     it.each([true, false])('does not visit loaded transcript rows before an ordinary turn (streaming=%s)', async streaming => {
         const f = await createStreamingFixture({ streaming });
         let idReads = 0;
