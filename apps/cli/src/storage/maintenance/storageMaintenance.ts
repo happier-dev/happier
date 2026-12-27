@@ -18,7 +18,7 @@ export type StorageMaintenanceDeps = Readonly<{
   isOnPower(): boolean | Promise<boolean>;
   subscribePower: Subscribe;
   getTrashStore(): Promise<TrashStore>;
-  logs: Readonly<{ run(days: number | null, nowMs: number, input?: Readonly<{ beforeEffect?: () => Promise<void> }>): Promise<LogRetentionPassResult> }>;
+  logs: Readonly<{ run(days: number | null, nowMs: number, input?: Readonly<{ beforeEffect?: () => Promise<void>; protectedFolders?: readonly string[] }>): Promise<LogRetentionPassResult> }>;
   recordings: Pick<BrowserRecordingDaemonService, 'nextExpiryAtMs' | 'cleanupExpiredRecordings' | 'listStorageRecordings'> & Readonly<{
     /** Says only that stored recordings changed; which one is the recording owner's business. */
     subscribeStorageChanges(listener: () => void): () => void;
@@ -125,7 +125,8 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
     } catch { deps.onError(new Error('Trash maintenance failed')); }
     if (!running) { await recordHousekeeping(); return; }
     try {
-      const result = await deps.logs.run(policy.logRetentionDays, at, { beforeEffect });
+      const result = await deps.logs.run(policy.logRetentionDays, at, { beforeEffect,
+        protectedFolders: policy.protectedFolders.map(folder => folder.path) });
       counts.logs = result.pruned; freedBytes += result.freedBytes; nextLogAt = result.nextDueAtMs;
     } catch (error) { deps.onError(error); }
     if (!running) { await recordHousekeeping(); return; }

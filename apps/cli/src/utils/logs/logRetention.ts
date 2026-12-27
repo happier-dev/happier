@@ -113,7 +113,11 @@ export function createLogRetentionOwner(input: Readonly<{
   daemonDatabases?: Pick<import('@/plugins/runtime/context/daemonDatabase').StablePluginDaemonDatabaseHost, 'runRetention'>;
 }>) {
   return {
-    async run(days: number | null, nowMs: number, operation: Readonly<{ beforeEffect?: () => Promise<void> }> = {}): Promise<LogRetentionPassResult> {
+    async run(days: number | null, nowMs: number, operation: Readonly<{
+      beforeEffect?: () => Promise<void>;
+      /** Folders the person protected in Storage: nothing in them is removed. */
+      protectedFolders?: readonly string[];
+    }> = {}): Promise<LogRetentionPassResult> {
       const logsDir = join(input.happyHomeDir, 'logs');
       const policy = resolveLogRetention({ settings: { logRetentionDays: days }, env: input.env });
       const stderrPath = (input.env ?? process.env)[DAEMON_STDERR_LOG_PATH_ENV];
@@ -155,11 +159,25 @@ export function createLogRetentionOwner(input: Readonly<{
           input.onError(error);
         }
       }
+      const checkProtected = operation.protectedFolders?.length
+        ? (await import('@/storage/protection/protectedPaths')).createUserProtectedPathCheck(operation.protectedFolders) : undefined;
       const visited = new Set<string>();
       async function visit(dir: string) {
         if (stopped || visited.has(dir)) return; visited.add(dir);
         let dirents;
         try { dirents = await readdir(dir, { withFileTypes: true }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') input.onError(error); return; }
+        if (checkProtected) {
+          try {
+            // The saved folder is a resolved path, while a log root may be a link to another disk.
+            const physical = await realpath(dir);
+            const [folder] = await checkProtected([physical]);
+            if (folder === 'protected') return;
+            if (folder === 'contains') {
+              const checks = await checkProtected(dirents.map(entry => join(physical, entry.name)));
+              keepPaths.push(...dirents.flatMap((entry, index) => checks[index] === 'protected' ? [join(dir, entry.name)] : []));
+            }
+          } catch (error) { input.onError(error); return; }
+        }
         if (dir === logsDir) {
           await prune(dir, DAEMON_LOG_SUFFIX, undefined, policy.daemonKeepCount);
           await prune(dir, LOG_FILE_SUFFIX, DAEMON_LOG_SUFFIX, policy.sessionKeepCount);
@@ -238,7 +256,7 @@ async function resolveCrashedSessionLogKeepPathsAsync(
 }
 
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { lstat, readdir, readFile, stat } from 'node:fs/promises';
+import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isPidPresent } from '@happier-dev/cli-common/process';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';

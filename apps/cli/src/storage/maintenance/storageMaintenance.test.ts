@@ -670,6 +670,24 @@ describe('one due-time storage maintenance owner with real retained files', () =
     } finally { vi.mocked(fs.rm).mockImplementation(actual.rm); await fs.chmod(path, 0o700); f.maintenance.stop(); }
   });
 
+  it('keeps expired logs the person protected and still removes the others', async () => {
+    const f = await fixture();
+    // Storage saves the resolved folder, so a logs folder moved to another disk is saved under its target.
+    const [toolLogs, movedLogs] = storageLogRoots(f.home).slice(1);
+    const moved = join(f.home, 'moved-logs'); await fs.mkdir(moved);
+    await fs.symlink(moved, movedLogs, process.platform === 'win32' ? 'junction' : 'dir');
+    const protectedFolder = join(toolLogs, 'keep');
+    const kept = [await f.writeLog('expired.log', 40, protectedFolder), await f.writeLog('expired.log', 40, join(protectedFolder, 'nested')),
+      await f.writeLog('expired.log', 40, moved), await f.writeLog('chosen.log', 40)];
+    const removed = [await f.writeLog('expired.log', 40, toolLogs), await f.writeLog('expired.log', 40, `${protectedFolder}-not`),
+      await f.writeLog('expired.log', 40)];
+    await f.setPolicy({ protectedFolders: [protectedFolder, moved, kept[3]].map(path => ({ path, addedAt: Date.now() })) });
+    await f.maintenance.start();
+    for (const path of removed) await expect(fs.lstat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+    for (const path of kept) await expect(fs.lstat(path)).resolves.toBeDefined();
+    expect(f.errors).toEqual([]); f.maintenance.stop();
+  });
+
   it('runs cheap startup cleanup while busy, across Accounts, and emits one housekeeping line without a rail signal', async () => {
     const f = await fixture();
     const current = await f.writeLog('current.log', 40);

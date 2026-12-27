@@ -319,6 +319,19 @@ export function createStoragePathClassifier(facts: StorageProtectionFacts) {
   };
 }
 
+/**
+ * The same decision for the person's own folders alone, for an owner that already cleans its own
+ * files: `protected` lies in such a folder, `contains` has one somewhere below it.
+ */
+export function createUserProtectedPathCheck(folders: readonly string[]) {
+  const facts: StorageProtectionFacts = { homeDir: homedir(), userProtectedFolders: folders };
+  let compiled: ReturnType<typeof compileStoragePathClassifier> | undefined;
+  return async (paths: readonly string[]): Promise<('protected' | 'contains' | undefined)[]> =>
+    (await (await (compiled ??= compileStoragePathClassifier(facts,
+      storageProtectionRules(facts).filter(rule => rule.code === 'user_protected'))))(paths.map(path => ({ path })))).map(({ reason }) =>
+      reason?.code === 'user_protected' ? 'protected' : reason?.code === 'contains' ? 'contains' : undefined);
+}
+
 function isOpaqueDependencyPathError(error: unknown): boolean {
   return isPermissionError(error) || (error as NodeJS.ErrnoException | null)?.code === 'ENAMETOOLONG';
 }
@@ -333,7 +346,7 @@ async function resolveOpaqueDependencyBoundary(path: string, failure: unknown): 
   }
 }
 
-async function compileStoragePathClassifier(facts: StorageProtectionFacts) {
+async function compileStoragePathClassifier(facts: StorageProtectionFacts, rules: readonly Rule[] = storageProtectionRules(facts)) {
   const platform = facts.platform ?? process.platform;
   const env = { ...(facts.env ?? process.env), HOME: facts.homeDir, USERPROFILE: facts.homeDir };
   const expand = (value: string) => {
@@ -342,7 +355,7 @@ async function compileStoragePathClassifier(facts: StorageProtectionFacts) {
     if (!absolute) throw Object.assign(new Error('Storage path must be absolute'), { code: 'invalid_storage_path' });
     return absolute.path;
   };
-  const physicalRules = (await timeWebLatencyPhase('storage.classification.rules', () => mapBounded(storageProtectionRules(facts), STORAGE_FS_WALK_CONCURRENCY, async (rule): Promise<Rule[]> => {
+  const physicalRules = (await timeWebLatencyPhase('storage.classification.rules', () => mapBounded(rules, STORAGE_FS_WALK_CONCURRENCY, async (rule): Promise<Rule[]> => {
     const path = expand(rule.path);
     let leaf: string;
     let target: string;
