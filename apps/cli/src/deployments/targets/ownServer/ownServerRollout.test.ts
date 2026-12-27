@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DeploymentOwnServerContentV1Schema, OwnServerEnvironmentConfigurationV1Schema, OwnServerDeploymentInputBasisV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { projectDeploymentReceiptFactsV1 } from '@happier-dev/deployments';
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createDeploymentSecretVariableBindingV1, createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { configuration } from '@/configuration';
@@ -2063,6 +2064,55 @@ it('consumes authoritative writeTransition results directly and keeps reconcilia
         expect(outcome).toMatchObject({ ok: true, state: 'failed' });
         expect(receipt.content.failure?.failureCause?.phase).toBe('deployment.activate');
     }
+});
+
+it('records unhealthy activation before dispatching a restoration whose answer is lost', async () => {
+    const { environment, link, receipt, request } = buildScenario();
+    environment.content.ownServer = OwnServerEnvironmentConfigurationV1Schema.parse({
+        ...environment.content.ownServer, autoRestorePreviousRelease: true,
+    });
+    link.activeDeploymentId = 'serving';
+    const serving = structuredClone(receipt);
+    serving.deployment = { ...serving.deployment, id: 'serving', state: 'succeeded' };
+    const answer = () => ({ ok: true as const, environmentId: environment.environment.id, revision: environment.environment.revision,
+        deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state });
+    let failureAtRestore: typeof receipt.content.failure;
+    const host: OwnServerDeploymentTargetHostInput = {
+        credentials: { token: 'rollout-token', encryption: null }, machineId: 'machine-a', serverId: 'home',
+        serverHttpBaseUrl: 'https://home.test',
+        async readEnvironment() { return structuredClone(environment); },
+        async readReceipt({ deploymentId }) { return structuredClone(deploymentId === 'serving' ? serving : receipt); },
+        async writeTransition(input) {
+            if (input.expectedRevision !== receipt.deployment.revision) {
+                return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
+            }
+            receipt.deployment = { ...receipt.deployment, state: input.state, revision: receipt.deployment.revision + 1 };
+            receipt.content = DeploymentOwnServerContentV1Schema.parse(structuredClone(input.content));
+            return answer();
+        },
+        async dispatchMember({ phase }) {
+            if (phase === 'restore') {
+                failureAtRestore = receipt.content.failure;
+                return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
+            }
+            if (phase === 'activate') {
+                receipt.deployment.revision++;
+                receipt.content.machineResults = [{ machineId: 'machine-a', installationId: 'installation-a',
+                    actionOperationId: receipt.deployment.actionOperationId, steps: [], activation: 'succeeded',
+                    health: 'unhealthy', currentDeploymentId: receipt.deployment.id }];
+            }
+            return answer();
+        },
+        runtime: { async acquire() { throw new Error('runtime unused'); } },
+    };
+    await expect(executeOwnServerRollout(host, request, {
+        environment, link, receipt: structuredClone(receipt), servingReceipt: serving, retainedSourceIntent: null,
+        signal: new AbortController().signal,
+    })).resolves.toMatchObject({ ok: true, state: 'failed' });
+    expect(failureAtRestore).toMatchObject({ code: 'deployment_health_failed', phase: 'activate' });
+    expect(receipt.content.failure).toMatchObject({ code: 'deployment_health_failed', phase: 'activate' });
+    expect(receipt.content.machineResults[0].restoration).toBe('outcome_unknown');
+    expect(projectDeploymentReceiptFactsV1(receipt).restoration).toEqual({ kind: 'outcome_unknown' });
 });
 
 it.each(['succeeds', 'is unhealthy', 'was superseded'] as const)('takes its deploy up again when Home lost sight of this computer meanwhile (%s)', async scenario => {

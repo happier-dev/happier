@@ -314,7 +314,7 @@ export function projectDeploymentReceiptFactsV1(receipt: DeploymentReceiptDetail
 function projectRestoration(content: DeploymentReceiptDetailV1['content']): DeploymentReceiptFactsV1['restoration'] {
     const restored = content.machineResults.filter(member => member.restoration !== undefined);
     if (content.failure?.phase === 'restore' || restored.some(member => member.restoration === 'failed'
-        || member.restoration === 'unreachable' || member.health === 'unhealthy')) return { kind: 'failed' };
+        || member.restoration === 'unreachable' || member.restoration === 'succeeded' && member.health === 'unhealthy')) return { kind: 'failed' };
     if (!restored.length) return { kind: 'not_attempted' };
     const restoredMachines = new Set(restored.map(member => member.machineId));
     if (restored.some(member => member.restoration !== 'succeeded' || member.health === 'unknown')

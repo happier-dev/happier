@@ -465,6 +465,12 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             const row = member(target.machineId);
             if (!executed.ok && executed.errorCode === 'outcome_unknown' || row?.activation === 'outcome_unknown') return await write('outcome_unknown');
             if (!executed.ok || row?.activation !== 'succeeded' || row.health === 'unhealthy' || row.health === 'unknown') {
+                if (executed.ok && !receipt.content.failure) {
+                    const nextContent = { ...receipt.content, failure: projectFailure('activate', 'deployment_health_failed') };
+                    const recorded = await applyRunningWrite(await write('running', nextContent), nextContent);
+                    if (!recorded.ok) return recorded;
+                    if (!current()) return finishChild(recorded);
+                }
                 const details = !executed.ok ? executed.details : undefined;
                 const nativeCleanup = details && typeof details === 'object' && 'cleanupFailure' in details
                     ? DeploymentExecutionFailureDetailsV1Schema.shape.cleanupFailure.safeParse(details.cleanupFailure).data
