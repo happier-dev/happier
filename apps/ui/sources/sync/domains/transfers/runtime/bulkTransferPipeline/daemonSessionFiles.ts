@@ -248,27 +248,20 @@ async function downloadDaemonSessionFile(
                 asZip: params.request.asZip,
                 recipientPublicKeyBase64,
             } as const;
-            const init = await transfer.call<SessionFileDownloadInitResponse, typeof request>({
+            return await transfer.call<SessionFileDownloadInitResponse, typeof request>({
                 request,
                 machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT,
                 sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT,
                 toMachineRequest: rebaseTransferRequestPathToMachineTarget,
                 sessionRpcTransferSizeBytes: sizeBytes,
             });
-            if (!init.success) return init;
-            sizeBytes = init.sizeBytes;
-            let accepted = false;
-            try {
-                if (inlineMaxBytes !== undefined && sizeBytes > inlineMaxBytes) {
-                    return { success: false, error: INLINE_FILE_READ_SIZE_LIMIT_ERROR, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
-                }
-                const sideEffect = await params.onInit?.({ name: init.name, sizeBytes });
-                if (sideEffect?.success === false) return sideEffect;
-                accepted = true;
-                return init;
-            } finally {
-                if (!accepted) await abort({ downloadId: init.downloadId }).catch(() => undefined);
+        },
+        onInit: async ({ name, sizeBytes: admittedSizeBytes }) => {
+            sizeBytes = admittedSizeBytes;
+            if (inlineMaxBytes !== undefined && sizeBytes > inlineMaxBytes) {
+                return { success: false, error: INLINE_FILE_READ_SIZE_LIMIT_ERROR, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
             }
+            return await params.onInit?.({ name, sizeBytes });
         },
         readChunk: async (request) => await transfer.call<SessionFileDownloadChunkResponse, typeof request>({
             request,

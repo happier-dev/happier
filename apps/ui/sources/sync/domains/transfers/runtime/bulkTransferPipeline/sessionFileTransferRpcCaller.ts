@@ -13,6 +13,7 @@ import {
 import {
     createSessionMachineRpcFallbackCaller,
     isBulkTransferAbortMethod,
+    isBulkTransferInitMethod,
     type SessionMachineRpcRouteState,
     type SessionMachineRpcFailure,
     type SessionMachineRpcTarget as SessionFileTransferMachineTarget,
@@ -21,6 +22,7 @@ import {
     INACTIVE_SESSION_RPC_UNAVAILABLE_ERROR,
     resolveSessionFileTransferRouteAvailability,
     resolveSessionRelayTransferAvailability,
+    SERVER_TRANSFER_POLICY_UNAVAILABLE_ERROR,
     SERVER_ROUTED_FILE_TRANSFER_TOO_LARGE_ERROR,
 } from '@/sync/domains/transfers/runtime/resolveTransferAvailability';
 
@@ -66,6 +68,13 @@ export function createSessionFileTransferRpcCaller(params: Readonly<{
             const serverId = pinned ? pinned.serverId : resolvePreferredServerIdForSessionId(params.sessionId);
             const isPinnedCleanup = pinned !== null && isBulkTransferAbortMethod(callParams.machineMethod);
             const serverFeatures = isPinnedCleanup ? null : await getReadyServerFeatures({ serverId });
+            if (!serverFeatures && isBulkTransferInitMethod(callParams.machineMethod)) {
+                return {
+                    success: false,
+                    error: SERVER_TRANSFER_POLICY_UNAVAILABLE_ERROR,
+                    errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+                } as TResponse;
+            }
             const sessionRpcAvailable = canUseSessionRpc(params.sessionId);
             const sessionRpcTransferSizeBytes = callParams.sessionRpcTransferSizeBytes === undefined
                 ? params.sessionRpcTransferSizeBytes : callParams.sessionRpcTransferSizeBytes;

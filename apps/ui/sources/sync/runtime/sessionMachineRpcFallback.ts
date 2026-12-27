@@ -1,6 +1,7 @@
 import { log } from '@/log';
 import { getReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFeatures';
 import { apiSocket } from '@/sync/api/session/apiSocket';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { assertRpcResponseWithSuccess } from '@/sync/runtime/assertRpcResponseWithSuccess';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
@@ -55,7 +56,11 @@ type SessionMachineRpcSessionRoute = Readonly<{
 }>;
 
 type SessionMachineRpcEndpoint = Readonly<{ serverId: string | undefined }> & (
-    | Readonly<{ kind: 'machine_rpc_direct' | 'machine_rpc_scoped'; machineTarget: SessionMachineRpcTarget }>
+    | Readonly<{
+        kind: 'machine_rpc_direct' | 'machine_rpc_scoped';
+        machineTarget: SessionMachineRpcTarget;
+        accountId?: string;
+    }>
     | Readonly<{ kind: 'session_rpc' }>
 );
 
@@ -86,7 +91,7 @@ function isBulkTransferMethod(method: string): boolean {
     return GUARDED_MACHINE_RPC_METHOD_PREFIXES.some((prefix) => method.startsWith(prefix));
 }
 
-function isBulkTransferInitMethod(method: string): boolean {
+export function isBulkTransferInitMethod(method: string): boolean {
     return method === RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT
         || method === RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT;
 }
@@ -169,6 +174,11 @@ function machineTargetUnavailable(): RpcError {
     return new RpcError(SESSION_MACHINE_TARGET_UNAVAILABLE_ERROR, SESSION_MACHINE_TARGET_UNAVAILABLE_ERROR_CODE);
 }
 
+function isActiveMachineEndpoint(endpoint: Readonly<{ serverId: string | undefined; accountId?: string }>): boolean {
+    return endpoint.serverId === getActiveServerSnapshot().serverId
+        && (!endpoint.accountId || endpoint.accountId === getActiveServerAccountScope()?.accountId);
+}
+
 async function callRpcEndpoint<TResponse extends Readonly<{ success: boolean }>, TRequest>(
     sessionId: string,
     endpoint: SessionMachineRpcEndpoint,
@@ -191,14 +201,14 @@ async function callRpcEndpoint<TResponse extends Readonly<{ success: boolean }>,
         ? callParams.toMachineRequest({ request: callParams.request, machineTarget: endpoint.machineTarget })
         : callParams.request;
     if (endpoint.kind === 'machine_rpc_direct') {
-        const assertActiveHome = () => {
-            if (endpoint.serverId !== getActiveServerSnapshot().serverId) throw machineTargetUnavailable();
+        const assertActiveEndpoint = () => {
+            if (!isActiveMachineEndpoint(endpoint)) throw machineTargetUnavailable();
         };
-        assertActiveHome();
+        assertActiveEndpoint();
         const options = {
             ...(callParams.timeoutMs ? { timeoutMs: callParams.timeoutMs } : {}),
             ...(onIssued ? { onIssued: () => {
-                assertActiveHome();
+                assertActiveEndpoint();
                 onIssued();
             } } : {}),
         };
@@ -214,6 +224,7 @@ async function callRpcEndpoint<TResponse extends Readonly<{ success: boolean }>,
     const response = await machineRpcWithServerScope<TResponse, TRequest>({
         machineId: endpoint.machineTarget.machineId,
         serverId: endpoint.serverId,
+        ...(endpoint.accountId ? { accountId: endpoint.accountId } : {}),
         method: callParams.machineMethod,
         payload: machineRequest,
         preferScoped: true,
@@ -292,7 +303,19 @@ export function createSessionMachineRpcFallbackCaller<TFailure extends SessionMa
                     const isCleanup = isBulkTransferAbortMethod(method);
                     if (pinned.kind !== 'machine_rpc_direct' || !guardDirect || isCleanup
                         || await resolveTransferPolicyAllowsMachineRpcDirect(params.sessionId, pinned.serverId)) {
-                        return await invoke(pinned);
+                        try {
+                            return await invoke(pinned);
+                        } catch (error) {
+                            if (!isBulk || issued || pinned.kind !== 'machine_rpc_direct'
+                                || !pinned.accountId || isActiveMachineEndpoint(pinned)) throw error;
+                            if (!isCleanup) {
+                                const relay = await params.resolveFallbackRoute();
+                                if (relay.kind === 'unavailable' && relay.response.error !== INACTIVE_SESSION_RPC_UNAVAILABLE_ERROR) {
+                                    return relay.response as unknown as TResponse;
+                                }
+                            }
+                            return await invoke({ ...pinned, kind: 'machine_rpc_scoped' });
+                        }
                     }
                     // Changing routing policy must not send a process-local transfer to another endpoint.
                     if (isBulk) {
@@ -304,13 +327,17 @@ export function createSessionMachineRpcFallbackCaller<TFailure extends SessionMa
                 }
 
                 const machineTarget = readMachineControlTargetForSession(params.sessionId);
+                const activeServerId = getActiveServerSnapshot().serverId;
+                const accountId = isInit ? getActiveServerAccountScope()?.accountId : undefined;
+                const transferServerId = isBulk || params.routeState ? activeServerId : undefined;
                 if (machineTarget && (params.shouldAttemptDirectRoute?.(machineTarget) ?? true)
-                    && (!guardDirect || await resolveTransferPolicyAllowsMachineRpcDirect(params.sessionId))) {
+                    && (!guardDirect || await resolveTransferPolicyAllowsMachineRpcDirect(params.sessionId, transferServerId))) {
                     try {
                         return await invoke({
                             kind: 'machine_rpc_direct',
                             machineTarget,
-                            serverId: getActiveServerSnapshot().serverId,
+                            serverId: activeServerId,
+                            accountId,
                         });
                     } catch (error) {
                         if (!canFallback(error)) throw error;

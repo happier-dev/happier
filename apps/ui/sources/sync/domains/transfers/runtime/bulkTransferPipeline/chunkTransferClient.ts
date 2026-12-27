@@ -148,6 +148,7 @@ export async function downloadInChunks<
     abort?: ((request: Readonly<{ downloadId: string }>) => Promise<unknown>) | null;
     recipientSecretKeySeed?: Uint8Array | null;
     writeBytes: (bytes: Uint8Array) => Promise<void>;
+    onInit?: (init: Readonly<{ sizeBytes: number }>) => Promise<void | string>;
     onProgress?: ((progress: ChunkDownloadProgress) => void) | null;
     signal?: AbortSignal | null;
 }>): Promise<{ ok: true; sizeBytes: number } | { ok: false; error: string }> {
@@ -160,16 +161,18 @@ export async function downloadInChunks<
             return { ok: false, error };
         }
 
-        const initDownloadId = (init as any)?.downloadId;
-        const totalBytes = (init as any)?.sizeBytes;
+        const initDownloadId = init.downloadId;
+        const totalBytes = init.sizeBytes;
         if (typeof initDownloadId !== 'string' || !initDownloadId.trim()) {
             return { ok: false, error: 'Download init returned no downloadId' };
         }
+        downloadId = initDownloadId;
         if (typeof totalBytes !== 'number' || !Number.isFinite(totalBytes) || totalBytes < 0) {
             return { ok: false, error: 'Download init returned invalid sizeBytes' };
         }
 
-        downloadId = initDownloadId;
+        const initError = await params.onInit?.({ sizeBytes: totalBytes });
+        if (typeof initError === 'string') return { ok: false, error: initError };
         const emitProgress = (downloadedBytes: number) => {
             if (!params.onProgress) return;
             try {

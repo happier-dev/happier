@@ -4,8 +4,10 @@ import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerSnapshot, setActiveServer } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
-import { SERVER_ROUTED_FILE_TRANSFER_TOO_LARGE_ERROR } from '@/sync/domains/transfers/runtime/resolveTransferAvailability';
+import { SERVER_ROUTED_FILE_TRANSFER_TOO_LARGE_ERROR, SERVER_TRANSFER_POLICY_UNAVAILABLE_ERROR } from '@/sync/domains/transfers/runtime/resolveTransferAvailability';
 
 const {
     machineRPCMock,
@@ -322,6 +324,93 @@ describe('daemonSessionFiles session fallback (boundary-only)', () => {
         });
 
         expect(result).toMatchObject({ ok: false, error: 'Server-routed transfer is disabled on the selected server' });
+        expect(sessionRpcWithServerScopeMock.mock.calls.map(([call]) => call.method)).toEqual([
+            RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT, RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT,
+        ]);
+    });
+
+    it('does not dispatch direct init after the active Home changes during policy evaluation', async () => {
+        const sessionId = 'session-home-switch-at-policy';
+        const original = getActiveServerSnapshot().serverId;
+        const other = upsertServerProfile({ serverUrl: 'https://other-home-transfer.example', name: 'Other' });
+        seedSessionAndMachine({ sessionId, machineId: 'machine-policy-home', machineActive: true });
+        getReadyServerFeaturesMock.mockResolvedValueOnce(createServerFeatures()).mockImplementationOnce(async () => {
+            setActiveServer({ serverId: other.id });
+            return createServerFeatures();
+        });
+        try {
+            const result = await downloadDaemonSessionFileToDestination({
+                sessionId,
+                request: { path: '/repo', asZip: true },
+                destination: { writeBytes: async () => {}, close: async () => {}, cleanup: async () => {} },
+            });
+            expect(result).toMatchObject({ ok: false });
+            expect(machineRPCMock).not.toHaveBeenCalled();
+        } finally {
+            setActiveServer({ serverId: original });
+        }
+    });
+
+    it('uses the initialized Machine and Account through scoped RPC when the active Home changes', async () => {
+        const sessionId = 'session-home-switch-after-init';
+        const machineId = 'machine-initialized-before-switch';
+        const accountId = 'download-initiating-account';
+        const original = getActiveServerSnapshot().serverId;
+        const other = upsertServerProfile({ serverUrl: 'https://switched-home-transfer.example', name: 'Switched' });
+        seedSessionAndMachine({ sessionId, machineId, machineActive: true });
+        storage.setState({ profileScope: { serverId: original, accountId } });
+        machineRPCMock.mockResolvedValueOnce({ success: true, downloadId: 'zip', sizeBytes: 1, chunkSizeBytes: 1, name: 'repo.zip' });
+        machineRpcWithServerScopeMock
+            .mockResolvedValueOnce({ success: true, contentBase64: 'YQ==', isLast: true })
+            .mockResolvedValueOnce({ success: true });
+        try {
+            const result = await downloadDaemonSessionFileToDestination({
+                sessionId,
+                request: { path: '/repo', asZip: true },
+                destination: { writeBytes: async () => {}, close: async () => {}, cleanup: async () => {} },
+                onInit: async () => { setActiveServer({ serverId: other.id }); },
+            });
+            expect(result).toMatchObject({ ok: true, sizeBytes: 1 });
+            expect(machineRpcWithServerScopeMock.mock.calls.map(([call]) => [call.serverId, call.accountId, call.machineId, call.method])).toEqual([
+                [original, accountId, machineId, RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_CHUNK],
+                [original, accountId, machineId, RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_FINALIZE],
+            ]);
+            expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
+        } finally {
+            setActiveServer({ serverId: original });
+        }
+    });
+
+    it('does not prepare an unknown-size download without a ready transfer policy', async () => {
+        const sessionId = 'session-transfer-policy-pending';
+        seedSessionAndMachine({ sessionId, machineId: 'machine-offline-policy', machineActive: false });
+        getReadyServerFeaturesMock.mockResolvedValue(null);
+        const result = await downloadDaemonSessionFileToDestination({
+            sessionId,
+            request: { path: '/repo', asZip: true },
+            destination: { writeBytes: async () => {}, close: async () => {}, cleanup: async () => {} },
+        });
+
+        expect(result).toEqual({ ok: false, error: SERVER_TRANSFER_POLICY_UNAVAILABLE_ERROR });
+        expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+
+    it('aborts a download with an invalid init size before invoking the destination callback', async () => {
+        const sessionId = 'session-invalid-download-size';
+        seedSessionAndMachine({ sessionId, machineId: 'machine-offline-size', machineActive: false });
+        sessionRpcWithServerScopeMock
+            .mockResolvedValueOnce({ success: true, downloadId: 'zip', sizeBytes: -1, chunkSizeBytes: 4, name: 'repo.zip' })
+            .mockResolvedValueOnce({ success: true });
+        const onInit = vi.fn().mockResolvedValue(undefined);
+        const result = await downloadDaemonSessionFileToDestination({
+            sessionId,
+            request: { path: '/repo', asZip: true },
+            destination: { writeBytes: async () => {}, close: async () => {}, cleanup: async () => {} },
+            onInit,
+        });
+
+        expect(result).toEqual({ ok: false, error: 'Download init returned invalid sizeBytes' });
+        expect(onInit).not.toHaveBeenCalled();
         expect(sessionRpcWithServerScopeMock.mock.calls.map(([call]) => call.method)).toEqual([
             RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT, RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT,
         ]);
