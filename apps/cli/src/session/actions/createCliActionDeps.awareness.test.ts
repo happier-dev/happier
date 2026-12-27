@@ -436,7 +436,8 @@ describe('CLI activity compatibility awareness', () => {
       if (path.endsWith('/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: row } };
       if (path === `/v1/sessions/${sessionId}/turns`) {
-        const ids: readonly string[] | undefined = config?.params?.turnIds;
+        const params: Readonly<{ turnIds?: readonly string[] }> = config?.params ?? {};
+        const ids = params.turnIds;
         turnQueries.push(ids);
         const tracked = { turnId, startedAt: now, updatedAt: now, ...(completed ? { terminalAt: now } : {}),
           status: completed ? 'completed' : 'in_progress' };

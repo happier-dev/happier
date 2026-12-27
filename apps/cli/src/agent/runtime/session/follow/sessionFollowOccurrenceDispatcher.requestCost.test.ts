@@ -54,7 +54,7 @@ it.each([
     serverId: 'home', serverHttpBaseUrl: 'http://follow-failed.test', machineId: 'source-machine',
     installationId: 'installation', signal: new AbortController().signal, isCurrent: async () => true,
     subscribeInvalidation: () => () => {}, resolveSourceKeyContext: async () => null,
-    isPersonalCurrent: () => true, dispatchPersonal: async (dispatch) => { personal.push(dispatch.sourceSessionId); } });
+    isPersonalCurrent: () => true, dispatchPersonal: async (dispatch) => { personal.push(dispatch.sourceSessionId ?? 'no source Session'); } });
   try {
     await dispatcher.dispatch(SessionFollowRuleSourceOccurrenceV1Schema.parse({ sourceSessionId,
       sourcePublisher: { machineId: 'source-machine', publisherGeneration: '1', committedFenceMs: 1 },
@@ -109,7 +109,7 @@ it.each([['no-rules', false], ['personal-rule', false], ['no-rules', true], ['pe
   const dispatcher = createSessionFollowOccurrenceDispatcher({ accountId: 'account-1', credentials, serverId: 'home', serverHttpBaseUrl: home,
     machineId: 'source-machine', installationId: 'installation', signal: new AbortController().signal,
     isCurrent: async () => true, subscribeInvalidation: () => () => {}, resolveSourceKeyContext: async () => null,
-    isPersonalCurrent: () => true, dispatchPersonal: async dispatch => { personal.push(dispatch.sourceSessionId); } });
+    isPersonalCurrent: () => true, dispatchPersonal: async dispatch => { personal.push(dispatch.sourceSessionId ?? 'no source Session'); } });
   const dispatchTerminal = (seq: number) => dispatcher.dispatch(SessionFollowRuleSourceOccurrenceV1Schema.parse({ sourceSessionId,
     sourcePublisher: { machineId: 'source-machine', publisherGeneration: '1', committedFenceMs: 1 },
     sourceMessage: { localId: `native-terminal-${seq}`, seq },

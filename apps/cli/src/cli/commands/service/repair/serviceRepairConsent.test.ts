@@ -92,8 +92,9 @@ it('keeps Cloud service changes out of a Staging diagnosis', async () => {
     const cloud = unit('cloud', 'pinned');
     const defaultUnit = unit('default', 'default-following');
     const before = readFileSync(defaultUnit, 'utf8');
-    const json = captureConsoleJsonOutput<{ actions: unknown[]; report: { authProfiles: { serverName: string }[] } }>();
-    let preflight: ReturnType<typeof json.json>;
+    type Preflight = { actions: unknown[]; report: { authProfiles: { serverName: string }[] } };
+    const json = captureConsoleJsonOutput<Preflight>();
+    let preflight: Preflight;
     try {
       await repair(['--server', 'Staging', '--json']);
       preflight = json.json();
