@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { join } from 'node:path';
 
 import type { DaemonRunningInspection } from '@/daemon/controlClient';
+import type { RestartDaemonAndWaitFailure } from '@/daemon/restartDaemonAndWait';
 import type { DaemonLocallyPersistedState } from '@/persistence';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { writeTextFile } from '@/testkit/fs/fileHelpers';
@@ -13,12 +14,13 @@ import { captureConsoleText, captureStdoutJsonOutput } from '@/testkit/logger/ca
 import { waitForDaemonRunningWithinBudget } from '@/daemon/waitForDaemonRunningWithinBudget';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import { configuration, reloadConfiguration } from '@/configuration';
+import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { handleDaemonCliCommand } from './daemon';
 
 const { inspectDaemonRunningStateMock, getLatestDaemonLogMock, restartDaemonAndWaitMock } = vi.hoisted(() => ({
   inspectDaemonRunningStateMock: vi.fn<() => Promise<DaemonRunningInspection>>(async () => ({ status: 'not-running' })),
   getLatestDaemonLogMock: vi.fn(async () => null as null | { path: string }),
-  restartDaemonAndWaitMock: vi.fn(async () => true),
+  restartDaemonAndWaitMock: vi.fn<() => Promise<boolean | RestartDaemonAndWaitFailure>>(async () => true),
 }));
 
 async function runDaemonStartAndCapture(expectedExitCode: number): Promise<string> {
@@ -428,6 +430,63 @@ describe('happier daemon start output', () => {
       }
     } finally {
       envScope.restore();
+      await removeTempDir(tmp);
+    }
+  }, 60_000);
+
+  it.each([
+    ['stop', 'running', 'status', 'saved'],
+    ['start', 'starting', 'status', 'saved'],
+    ['start', 'not-running', 'start', 'saved'],
+    ['start', 'not-running', 'start', 'url'],
+  ] as const)('points terminal and JSON recovery at the selected Home after %s (%s, %s, %s)', async (failedPhase, daemonStatusAfterFailure, command, selection) => {
+    const tmp = await createTempDir('happier-daemon-restart-home-');
+    const env = createEnvKeyScope([
+      'HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_WEBAPP_URL',
+      'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_DAEMON_STARTUP_SOURCE', 'HAPPIER_CLI_INVOKER_NAME',
+      'HAPPIER_PUBLIC_SERVER_URL',
+    ]);
+    const defaultHome = {
+      HAPPIER_HOME_DIR: tmp,
+      HAPPIER_SERVER_URL: 'https://default-home.example',
+      HAPPIER_LOCAL_SERVER_URL: undefined,
+      HAPPIER_PUBLIC_SERVER_URL: undefined,
+      HAPPIER_WEBAPP_URL: 'https://default-home.example',
+      HAPPIER_ACTIVE_SERVER_ID: 'default-home',
+      HAPPIER_DAEMON_STARTUP_SOURCE: 'background-service',
+      HAPPIER_CLI_INVOKER_NAME: 'happier',
+    };
+    const serverUrl = 'https://selected-home.example';
+    const localServerUrl = 'http://localhost:20435';
+    const webappUrl = 'https://selected-app.example';
+    try {
+      env.patch(defaultHome);
+      reloadConfiguration();
+      await seedTestServerProfile({ id: 'selected-home', homeId: 'srv_selected', serverUrl, localServerUrl, webappUrl });
+      const { dispatchCli } = await import('@/cli/dispatch');
+      const selector = selection === 'saved' ? ['--server', 'selected-home']
+        : ['--server-url', serverUrl, '--local-server-url', localServerUrl, '--webapp-url', webappUrl];
+      const recoveryCommand = ['happier', ...selector, 'daemon', command].join(' ');
+      restartDaemonAndWaitMock.mockResolvedValue({ ok: false, failedPhase, daemonStatusAfterFailure });
+      for (const json of [false, true]) {
+        env.patch(defaultHome);
+        reloadConfiguration();
+        const consoleOutput = captureConsoleText();
+        const output = json ? captureStdoutJsonOutput<unknown>() : null;
+        const exit = vi.spyOn(process, 'exit').mockImplementation(code => { throw new Error(`exit:${code}`); });
+        const args = [...selector, 'daemon', 'restart', ...(json ? ['--json'] : [])];
+        try {
+          await expect(dispatchCli({ args, rawArgv: args, terminalRuntime: null })).rejects.toThrow('exit:1');
+          if (output) expect(output.json()).toMatchObject({ ok: false, relay: serverUrl, recoveryCommand });
+          else expect(consoleOutput.text()).toContain(recoveryCommand);
+        } finally {
+          exit.mockRestore();
+          output?.restore();
+          consoleOutput.restore();
+        }
+      }
+    } finally {
+      env.restore();
       await removeTempDir(tmp);
     }
   }, 60_000);

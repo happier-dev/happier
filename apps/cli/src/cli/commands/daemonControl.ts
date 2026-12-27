@@ -804,7 +804,9 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       typeof restartResult === 'object' && restartResult.ok === false && 'failedPhase' in restartResult
         ? restartResult
         : null;
-    const failureDetail = restartFailure ? describeDaemonRestartFailure(restartFailure) : null;
+    const failureDetail = restartFailure
+      ? describeDaemonRestartFailure(restartFailure, context.explicitServerSelection)
+      : null;
     const homeWait = restartFailure?.homeRoute
       ? await (await import('@/daemon/homeRouteStatus')).formatPublishedDaemonHomeRoute(restartFailure.homeRoute) : undefined;
     if (jsonRequested) {
