@@ -650,8 +650,10 @@ serve() { # checkout-id folder wait size places needs command...
   rm -rf "$list"
   temporary=$(mktemp -d /tmp/hs.XXXXXX); export TMPDIR="$temporary" HSTACK_RUNNING=worker
   # Translating the sources takes most of the time of a test run. What Vitest keeps names the files by their full path, so
-  # each place has a cache of its own: the runs in it have the same folder.
-  export VITEST_FS_MODULE_CACHE_PATH="$base/cache/$place"; mkdir -p "$VITEST_FS_MODULE_CACHE_PATH/_metadata.json"
+  # each place has a cache of its own: the runs in it have the same folder. Vitest's key does not name the versions of
+  # installed packages, so each set of them has its own too.
+  VITEST_FS_MODULE_CACHE_PATH="$base/cache/$place/$(cksum 2>/dev/null <"$installed/node_modules/.pnpm/lock.yaml" | tr ' ' -)"
+  export VITEST_FS_MODULE_CACHE_PATH; mkdir -p "$VITEST_FS_MODULE_CACHE_PATH/_metadata.json"
   cd "$run/$folder" || exit 1
   exec 3<&0
   ( while read -r _ <&3; do :; done; kill -TERM $$ ) 5>&- 7>&- >/dev/null 2>&1 &

@@ -1083,18 +1083,26 @@ test('a worker keeps disk free for the runs that have just started there', { ski
 test('what Vitest translated stays on a worker for the next run in the same place, and a run has few threads', { skip }, t => {
   const { base, run, worker } = checkout(t);
   const command = ['sh', '-c', 'cd "$VITEST_FS_MODULE_CACHE_PATH" && ls && echo made >module && echo "$PWD ${VITEST_FS_MODULE_CACHE-on} $RAYON_NUM_THREADS $TOKIO_WORKER_THREADS $MIMALLOC_ALLOW_THP"'];
-  const [first, second] = [run('--worker', '--', ...command), run('--worker', '--', ...command)].map(({ stdout, stderr }) => { assert.ok(stdout, stderr); return stdout.trim().split('\n'); });
+  const lines = ({ stdout, stderr }) => { assert.ok(stdout, stderr); return stdout.trim().split('\n'); };
+  const [first, second] = [run('--worker', '--', ...command), run('--worker', '--', ...command)].map(lines);
   // The folder in place of _metadata.json stops Vitest from emptying the cache when a test runs a Vitest of its own.
   assert.deepEqual(first.slice(0, -1), ['_metadata.json']);
   assert.deepEqual(second.slice(0, -1), ['_metadata.json', 'module']);
   assert.equal(first.at(-1), second.at(-1));
-  assert.match(first.at(-1), /cache\/large-1 on 8 4 0$/);
+  assert.match(first.at(-1), /cache\/large-1\/\S* on 8 4 0$/);
   // It goes when the disk gets short, unless it is new.
-  const cached = join(worker, '.happier-stack/run/cache/large-1/module');
+  const cached = join(first.at(-1).split(' ')[0], 'module');
   writeFileSync(join(base, 'worker-bin/find'), '#!/bin/bash\nexec /usr/bin/find "${@/#+240/-1}"\n', { mode: 0o755 });
   writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 29000000 0% /\n', { mode: 0o755 });
   assert.equal(run('--worker', '--', 'echo', 'ran').stdout, 'ran\n');
   assert.equal(existsSync(cached), false);
+  // Vitest's own key names neither the versions of installed packages nor our patches to them.
+  writeFileSync(cached, 'made');
+  const mirrors = join(worker, '.happier-stack/run/mirrors');
+  const lock = readdirSync(mirrors, { recursive: true }).find(path => /^[^/]+\/installed-[^/]+\/node_modules$/.test(path));
+  mkdirSync(join(mirrors, lock, '.pnpm'), { recursive: true });
+  writeFileSync(join(mirrors, lock, '.pnpm/lock.yaml'), 'other versions');
+  assert.deepEqual(lines(run('--worker', '--', ...command)).slice(0, -1), ['_metadata.json']);
 });
 
 test('a worker keeps memory free for the runs that have just started there', { skip, timeout: 60_000 }, async t => {
