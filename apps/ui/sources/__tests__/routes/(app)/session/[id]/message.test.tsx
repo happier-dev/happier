@@ -313,10 +313,13 @@ describe('Session message route hydration', () => {
     const screen = await renderScreen(render(94));
     for (const height of [94, 121, 0]) {
       await screen.update(render(height));
-      // Native text/list measurement is outside this test; Yoga exercises the screen's real frame.
-      const route = screen.findAllByType('View').find((node) => node.props.style?.flex === 1 && node.props.style?.minHeight === 0);
-      expect(route).toBeTruthy();
-      expect(measureScreenContentBottom(route!.props.style, 700)).toBe(700 - height);
+      // Native text/list measurement is outside this test; Yoga exercises the screen's real frames:
+      // whichever one clears the bar, they clear it once between them.
+      let bottom = 700;
+      for (let node = screen.findByTestId('agent-content-keyboard-host')!.parent; node; node = node.parent) {
+        if ((node.type as unknown) === 'View') bottom = measureScreenContentBottom(node.props.style ?? {}, bottom);
+      }
+      expect(bottom).toBe(700 - height);
     }
   });
 
@@ -543,12 +546,6 @@ describe('Session message route hydration', () => {
     const styles = createSessionMessageRouteStyles(theme);
 
     expect(styles.routeContent).toEqual(
-      expect.objectContaining({
-        flex: 1,
-        minHeight: 0,
-      }),
-    );
-    expect(styles.toolCallFullViewContainer).toEqual(
       expect.objectContaining({
         flex: 1,
         minHeight: 0,

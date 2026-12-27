@@ -41,6 +41,7 @@ export const SessionSubagentTranscriptBody = React.memo((props: SessionSubagentT
                 session={props.session}
                 message={props.message}
                 showComposer={false}
+                bottomCleared
             />
         );
     }

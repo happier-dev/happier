@@ -68,6 +68,8 @@ import {
     isSidechainHydrationPendingStatus,
     useEnsureSidechainsLoaded,
 } from '@/hooks/session/useEnsureSidechainsLoaded';
+import { ConversationDetailsFrame } from '@/components/sessions/transcript/details/ConversationDetailsFrame';
+import { isRuntimeIssueMessageMeta } from '@/components/sessions/transcript/events/runtimeIssueMessage';
 import { ChainTranscriptList } from '@/components/sessions/transcript/ChainTranscriptList';
 import { resolveTranscriptMessageDisplayText } from '@/components/sessions/transcript/messageDisplayText';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
@@ -1111,9 +1113,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         ? resolveExecutionRunBackendLabel(state.run.backendTarget, acpCatalogSnapshot) : null);
     const usageLimitRecovery = state.status === 'loaded' ? state.run.usageLimitRecovery : undefined;
     const lastMessage = runTranscriptMessages.at(-1);
-    // The conversation below ends in a row that says the same sentence.
-    const conversationStatesFailure = failedTurn !== null && lastMessage?.kind === 'agent-text'
-        && resolveTranscriptMessageDisplayText(lastMessage).text === turnFailure?.message;
+    // The conversation below ends in a row that says the same sentence; a failure row may name the Agent before it.
+    const lastMessageText = lastMessage?.kind === 'agent-text' ? resolveTranscriptMessageDisplayText(lastMessage).text : null;
+    const conversationStatesFailure = turnFailure !== null && lastMessageText !== null && (lastMessageText === turnFailure.message
+        || isRuntimeIssueMessageMeta(lastMessage?.meta) && lastMessageText.includes(turnFailure.message));
     // The failure text a Run also returned as its latest result is that failure, already said above.
     const latestResultIsFailure = unfinishedAnswer === null && state.status === 'loaded' && (
         runError?.code === 'execution_run_host_lost' && state.run.status === 'failed' && state.run.error?.code === runError.code
@@ -1150,6 +1153,66 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const followSource: RunWorkNotificationSource | null = props.sessionId !== null
         ? { kind: 'execution_run', runId: props.runId, sessionId: props.sessionId }
         : props.workspace ? { kind: 'execution_run', runId: props.runId, machineId: props.workspace.machineId } : null;
+    const conversationFoot = state.status !== 'loaded' ? null : (
+        <View style={{ paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s12, gap: theme.space.s10 }}>
+            {composerShown ? (
+                <SessionParticipantComposer
+                    key={JSON.stringify([
+                        props.serverId ?? session?.serverId ?? '',
+                        pendingOutboxScope?.accountId,
+                        props.sessionId,
+                        executionRunRecipient.runId,
+                        props.retryInputLocalId ?? '',
+                    ])}
+                    sessionId={props.sessionId}
+                    workspace={props.workspace}
+                    serverId={props.serverId ?? session?.serverId}
+                    canSendMessages={canSendRunMessages}
+                    isSendDisabled={!canSend || keptDraftClosed}
+                    submitAccessibilityLabel={props.sessionId === null
+                        ? busyRun ? resolveExecutionRunRequestedActionLabel(requestedRunAction) : t('common.send')
+                        : undefined}
+                    recipient={props.sessionId === null ? null : executionRunRecipientState.recipient}
+                    requestsOfRunId={props.runId}
+                    submitPreparedMessage={props.sessionId === null || executionRunRecipientState.recipient?.kind === 'execution_run'
+                        && executionRunRecipientState.recipient.runId === props.runId ? submitRunMessage : undefined}
+                    expressionAttachmentDelivery={expressionAttachmentDelivery}
+                    initialText={props.initialText}
+                    executionRunRequestedAction={executionRunRecipientState.executionRunRequestedAction}
+                    onExecutionRunRequestedActionSent={executionRunRecipientState.clearSentExecutionRunRequestedAction}
+                    onExecutionRunRequestedActionRestored={executionRunRecipientState.restoreSentExecutionRunRequestedAction}
+                    onDraftRetentionChange={props.sessionId === null ? onDetachedDraftRetentionChange : undefined}
+                    extraActionChips={executionRunRoutingControls.extraActionChips}
+                    initialLocalId={props.retryInputLocalId}
+                    browserContextState={browserContextRuntime?.composerContext.state ?? null}
+                    {...(replyPlaceholder ? { placeholder: replyPlaceholder } : {})}
+                    fixedEngine={walkthroughEngine}
+                />
+            ) : null}
+            {showMachineNotShared ? (
+                <Text testID="session-run-details-machine-not-shared" style={{ color: theme.colors.text.secondary, fontSize: 12 }}>
+                    {t('runPage.machineNotShared')}
+                </Text>
+            ) : canShowSendComposer && keptDraftRunFinished ? (
+                <Text style={{ color: theme.colors.text.secondary, fontSize: 12 }}>
+                    {t('sessionWork.notify.runFinished')}
+                </Text>
+            ) : null}
+            {canShowSendComposer && !keptDraftClosed && !structuredCard && !renderMarker && leadTitle ? (
+                <Text testID="session-run-details-replies-foot" numberOfLines={2} style={{ color: theme.colors.text.secondary, fontSize: 12 }}>
+                    {t('agentStart.pane.repliesGoTo', { session: leadTitle })}
+                </Text>
+            ) : null}
+            {props.sessionId === null ? (
+                <DetachedRunPendingPrompts key={runAddressKey} serverId={pendingOutboxScope?.serverId}
+                    executionRun={detachedPromptTarget} attention={state.run.attention}
+                    permissionOffers={state.permissionOffers} questionOffers={state.questionOffers} />
+            ) : null}
+            {props.sessionId !== null && pendingScopeServerId && !composerShown ? (
+                <RunPendingPrompts sessionId={props.sessionId} serverId={pendingScopeServerId} runId={props.runId} />
+            ) : null}
+        </View>
+    );
     const content = state.status === 'loading' || state.status === 'loaded' && loadedRunAddressRef.current !== runAddressKey ? (
         // A named wait (agents lab ST "opening"): what is opening and where it is read from. The
         // sized loading card narrates "Still waiting · N s" by itself once the wait runs long.
@@ -1188,7 +1251,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             action={{ label: t('surfaceState.tryAgain'), onPress: () => load() }}
         />
     ) : (
-        <View style={{ flex: 1, minHeight: 0 }}>
+        <ConversationDetailsFrame composer={conversationFoot}>
                 {props.showInfoCard === false ? null : (
                     <SessionExecutionRunInfoCard
                         run={state.run}
@@ -1439,122 +1502,55 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 </View>
             ) : null}
 
-            {/* Exactly one composer on this surface. The canonical message details host
-                owns the run's sidechain, its exact-target pending rows and the standard
-                Agent composer; this view decides only whether the run's own interaction
-                projection permits one. The plain `TextInput` that used to sit here was a
-                second composer with its own send state and its own direct runtime call. */}
+            {/* Exactly one composer on this surface: the page's own, at its foot, before and after the
+                Run's tool marker arrives. The message details host owns the Run's sidechain and its
+                exact-target pending rows; this view decides only whether the Run's own interaction
+                projection permits a composer. */}
             {props.sessionId !== null && session && !structuredCard && renderMarker ? (
                 <SessionMessageDetailsView
                     sessionId={props.sessionId}
                     session={session}
                     message={transcriptMessage}
-                    showComposer={canShowSendComposer && !keptDraftClosed}
+                    showComposer={composerShown && !keptDraftClosed ? 'host' : false}
+                    bottomCleared
                     recipientOverride={executionRunParticipantTargets[0]!.recipient}
-                    composerInitialLocalId={props.retryInputLocalId}
-                    browserContextState={browserContextRuntime?.composerContext.state ?? null}
-                    composerPlaceholder={replyPlaceholder}
-                    {...(walkthroughConversation ? { walkthroughEngine: walkthroughEngine ?? null } : {})}
-                    submitPreparedMessage={submitRunMessage}
-                    expressionAttachmentDelivery={expressionAttachmentDelivery}
                 />
             ) : null}
-            {(session || props.sessionId === null) && (keptDraftClosed || showMachineNotShared || (structuredCard ? hasTargetPending || composingResumeInput : !renderMarker)) ? (
-                <View style={{ gap: theme.space.s10 }}>
-                    {showsConversation && props.sessionId !== null && session ? (
-                        // Same container the marker branch gives its transcript
-                        // (`SessionMessageDetailsView`'s `toolCallFullViewContainer`), so the
-                        // shared list is measured identically on both paths.
-                        <View style={{ flex: 1, minHeight: 0 }}>
-                            <ChainTranscriptList
-                                key={runTranscriptDatasetKey}
-                                sessionId={props.sessionId}
-                                serverId={pendingScopeServerId ?? null}
-                                datasetKey={runTranscriptDatasetKey}
-                                messages={runTranscriptMessages}
-                                metadata={session.metadata ?? null}
-                                interaction={interaction}
-                                isInitialLoadInFlight={isRunSidechainHydrating}
-                                loadOlder={loadOlderRunSidechain}
-                                pendingMessages={targetPending.messages}
-                                discardedMessages={targetPending.discarded}
-                                pendingRecipient={executionRunRecipient}
-                                messageWrapperTestIdPrefix="session-run-details-transcript-message"
-                            />
-                        </View>
-                    ) : props.sessionId !== null && hasTargetPending && (structuredCard || !renderMarker) ? (
-                        // Before the Run resolves (no sidechain id yet), and beside a finished result: the
-                        // rows still belong on screen. The transcript owns them wherever one is shown.
-                        <PendingMessagesTranscriptBlock
-                            sessionId={props.sessionId}
-                            serverId={pendingScopeServerId ?? null}
-                            recipient={executionRunRecipient}
-                            pendingMessages={targetPending.messages}
-                            discardedMessages={targetPending.discarded}
-                            canOpenFiles={interaction.canOpenFiles === true}
-                            canPreviewMedia={interaction.canPreviewMedia === true}
-                        />
-                    ) : null}
-                    {composerShown ? (
-                        <SessionParticipantComposer
-                            key={JSON.stringify([
-                                props.serverId ?? session?.serverId ?? '',
-                                pendingOutboxScope?.accountId,
-                                props.sessionId,
-                                executionRunRecipient.runId,
-                                props.retryInputLocalId ?? '',
-                            ])}
-                            sessionId={props.sessionId}
-                            workspace={props.workspace}
-                            serverId={props.serverId ?? session?.serverId}
-                            canSendMessages={canSendRunMessages}
-                            isSendDisabled={!canSend || keptDraftClosed}
-                            submitAccessibilityLabel={props.sessionId === null
-                                ? busyRun ? resolveExecutionRunRequestedActionLabel(requestedRunAction) : t('common.send')
-                                : undefined}
-                            recipient={props.sessionId === null ? null : executionRunRecipientState.recipient}
-                            requestsOfRunId={props.runId}
-                            submitPreparedMessage={props.sessionId === null || executionRunRecipientState.recipient?.kind === 'execution_run'
-                                && executionRunRecipientState.recipient.runId === props.runId ? submitRunMessage : undefined}
-                            expressionAttachmentDelivery={expressionAttachmentDelivery}
-                            initialText={props.initialText}
-                            executionRunRequestedAction={executionRunRecipientState.executionRunRequestedAction}
-                            onExecutionRunRequestedActionSent={executionRunRecipientState.clearSentExecutionRunRequestedAction}
-                            onExecutionRunRequestedActionRestored={executionRunRecipientState.restoreSentExecutionRunRequestedAction}
-                            onDraftRetentionChange={props.sessionId === null ? onDetachedDraftRetentionChange : undefined}
-                            extraActionChips={executionRunRoutingControls.extraActionChips}
-                            initialLocalId={props.retryInputLocalId}
-                            browserContextState={browserContextRuntime?.composerContext.state ?? null}
-                            {...(replyPlaceholder ? { placeholder: replyPlaceholder } : {})}
-                            fixedEngine={walkthroughEngine}
-                        />
-                    ) : null}
-                    {showMachineNotShared ? (
-                        <Text testID="session-run-details-machine-not-shared" style={{ color: theme.colors.text.secondary, fontSize: 12 }}>
-                            {t('runPage.machineNotShared')}
-                        </Text>
-                    ) : canShowSendComposer && keptDraftRunFinished ? (
-                        <Text style={{ color: theme.colors.text.secondary, fontSize: 12 }}>
-                            {t('sessionWork.notify.runFinished')}
-                        </Text>
-                    ) : null}
-                    {canShowSendComposer && !keptDraftClosed && !structuredCard && leadTitle ? (
-                        <Text testID="session-run-details-replies-foot" numberOfLines={2} style={{ color: theme.colors.text.secondary, fontSize: 12 }}>
-                            {t('agentStart.pane.repliesGoTo', { session: leadTitle })}
-                        </Text>
-                    ) : null}
+            {showsConversation && props.sessionId !== null && session ? (
+                // Bounded like the marker branch's transcript, so the shared list is measured
+                // identically on both paths.
+                <View style={{ flex: 1, minHeight: 0 }}>
+                    <ChainTranscriptList
+                        key={runTranscriptDatasetKey}
+                        sessionId={props.sessionId}
+                        serverId={pendingScopeServerId ?? null}
+                        datasetKey={runTranscriptDatasetKey}
+                        messages={runTranscriptMessages}
+                        metadata={session.metadata ?? null}
+                        interaction={interaction}
+                        isInitialLoadInFlight={isRunSidechainHydrating}
+                        loadOlder={loadOlderRunSidechain}
+                        pendingMessages={targetPending.messages}
+                        discardedMessages={targetPending.discarded}
+                        pendingRecipient={executionRunRecipient}
+                        messageWrapperTestIdPrefix="session-run-details-transcript-message"
+                    />
                 </View>
-            ) : null}
-            {props.sessionId === null ? (
-                <DetachedRunPendingPrompts key={runAddressKey} serverId={pendingOutboxScope?.serverId}
-                    executionRun={detachedPromptTarget} attention={state.run.attention}
-                    permissionOffers={state.permissionOffers} questionOffers={state.questionOffers} />
-            ) : null}
-            {props.sessionId !== null && pendingScopeServerId && !composerShown ? (
-                <RunPendingPrompts sessionId={props.sessionId} serverId={pendingScopeServerId} runId={props.runId} />
+            ) : props.sessionId !== null && hasTargetPending && (structuredCard || !renderMarker) ? (
+                // Before the Run resolves (no sidechain id yet), and beside a finished result: the
+                // rows still belong on screen. The transcript owns them wherever one is shown.
+                <PendingMessagesTranscriptBlock
+                    sessionId={props.sessionId}
+                    serverId={pendingScopeServerId ?? null}
+                    recipient={executionRunRecipient}
+                    pendingMessages={targetPending.messages}
+                    discardedMessages={targetPending.discarded}
+                    canOpenFiles={interaction.canOpenFiles === true}
+                    canPreviewMedia={interaction.canPreviewMedia === true}
+                />
             ) : null}
             </View>
-        </View>
+        </ConversationDetailsFrame>
     );
 
     const catalogWarning = modelRun?.connectedServicesDefaultWarning;

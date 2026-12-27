@@ -87,9 +87,12 @@ export function SessionRunDetailsScreen() {
         headerRight,
     }), [headerLeft, headerRight]);
 
+    const runShown = hydrateReady && !hydrateMissing && Boolean(sessionId) && Boolean(runId);
+
     // The Run reads on the page paper like its Session; the canvas is the navigation plane.
+    // The Run's page keeps its own composer clear of the bottom bar.
     return (
-        <View style={{ flex: 1, paddingBottom: bottomChromeHeight }}>
+        <View style={{ flex: 1, paddingBottom: runShown ? 0 : bottomChromeHeight }}>
             <Stack.Screen options={screenOptions} />
             {!hydrateReady && !hydrateMissing ? (
                 <ActivitySpinner size="small" color={theme.colors.text.secondary} />

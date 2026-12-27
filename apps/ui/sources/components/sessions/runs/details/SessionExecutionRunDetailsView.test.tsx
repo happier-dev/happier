@@ -76,6 +76,7 @@ import { SessionBrowserContextRuntimeProvider, useSessionBrowserContextRuntime,
     type SessionBrowserContextRuntime } from '@/components/sessions/browser/sessionBrowserContextRuntime';
 import { Modal, ModalProvider } from '@/modal';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { SessionCockpitChromeRegistryProvider, useSessionCockpitBottomChromeHeightSetter } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import type { SessionTranscriptSource } from '@/components/sessions/transcript/source/types';
@@ -1463,6 +1464,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.findByTestId('session-run-details-accessibility-status')?.props.children.props.children).toContain(label);
     });
     it('renders the actual info and tool transcript under the app Session source, carrying mounted browser context', async () => {
+        runState = liveRun();
         publishMarker();
         await mount({}, true); await loaded();
         const details = screen.findByType(SessionMessageDetailsView);
@@ -1472,7 +1474,8 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
                 payload: { runId: 'run_1', includeStructured: true } })]),
         );
         expect(details.props).toMatchObject({ sessionId: 's1', recipientOverride: { kind: 'execution_run', runId: 'run_1' } });
-        expect(details.props.browserContextState).toBe(browserRuntime?.composerContext.state);
+        await vi.waitFor(() => expect(composer()).toHaveLength(1));
+        expect(composer()[0]!.props.browserContextState).toBe(browserRuntime?.composerContext.state);
         expect(details.props).not.toHaveProperty('presentation');
     });
     it.each([false, 0])('shows a defined latest result %j, and hides it when absent', async (result) => {
@@ -1755,16 +1758,17 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.findByTestId('session-run-details-turn-failure')).not.toBeNull();
         expect(screen.getTextContent()).toContain('runs.runDetails.toolRefusedNamed');
     });
-    it.each(['a refused tool', 'the reason of the Agent'] as const)('says %s once when the conversation has its failure too', async kind => {
+    it.each(['a refused tool', 'the reason of the Agent', 'the reason the conversation states'] as const)('says %s once when the conversation has its failure too', async kind => {
         recyclerBoundary.measured = true;
         const refusedTool = kind === 'a refused tool' ? { name: 'Write', readOnly: true } : undefined;
         const code = refusedTool ? 'execution_run_tool_refused' : 'provider_error';
         const said = refusedTool ? 'runs.runDetails.toolRefusedNamed' : 'The model is not available.';
         const issue = { v: 1, scope: 'primary_session', status: 'failed', code, source: 'agent_session_error', occurredAt: 7,
             sanitizedPreview: 'Provider session failed' } as const;
+        const issueWithReason = { ...issue, failureCause: { code, phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorMessage: said } } as const;
+        const rowIssue = kind === 'the reason the conversation states' ? issueWithReason : issue;
         runState = liveRun({ intent: 'agent', inputTurns: { occurrenceId: 'occurrence-1', last: { turnId: 'turn-1', inputIds: ['input-1'], state: 'failed',
-            error: { code, message: 'raw', ...(refusedTool ? { refusedTool } : { runtimeIssueV1: { ...issue,
-                failureCause: { code, phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorMessage: said } } }) } } } });
+            error: { code, message: 'raw', ...(refusedTool ? { refusedTool } : { runtimeIssueV1: issueWithReason }) } } } });
         const row = (id: string, seq: number, role: 'user' | 'agent', text: string, meta?: Record<string, unknown>) => ({
             id, seq, createdAt: seq, sidechainId: runState.sidechainId, messageRole: role,
             content: { t: 'plain', v: { role, isSidechain: true, sidechainId: runState.sidechainId,
@@ -1772,14 +1776,40 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
                     data: { type: 'message', message: text, sidechainId: runState.sidechainId } }, ...(meta ? { meta } : {}) } } });
         sidechainHistory = SessionMessagesPageV1Schema.parse({ hasMore: false, nextBeforeSeq: null, messages: [
             row('question', 6, 'user', 'Write the file'),
-            row('failure', 7, 'agent', `Droid turn failed: ${said}`, { source: 'runtime', runtimeIssueCode: code, runtimeIssueV1: issue,
+            row('failure', 7, 'agent', `Droid turn failed: ${said}`, { source: 'runtime', runtimeIssueCode: code, runtimeIssueV1: rowIssue,
+                ...(kind === 'the reason the conversation states' ? { runtimeIssueHasNativeReason: true } : {}),
                 ...(refusedTool ? { runtimeRefusedToolV1: refusedTool } : {}) }),
         ] });
         await mount(); await loaded();
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Write the file'));
         expect(screen.getTextContent().split(said)).toHaveLength(2);
         expect(screen.getTextContent()).not.toContain('Provider session failed');
-        expect(screen.findByTestId('session-run-details-turn-failure') === null).toBe(refusedTool !== undefined);
+        expect(screen.findByTestId('session-run-details-turn-failure') === null).toBe(kind !== 'the reason of the Agent');
+    });
+    it.each(['before its tool marker', 'under its tool marker'] as const)('keeps the composer above the phone\'s bottom bar %s', async placement => {
+        runState = liveRun();
+        if (placement === 'under its tool marker') publishMarker();
+        function PhoneBar({ height }: Readonly<{ height: number }>) {
+            const setHeight = useSessionCockpitBottomChromeHeightSetter();
+            React.useLayoutEffect(() => setHeight(height), [height, setHeight]);
+            return null;
+        }
+        screen = await renderScreen(<SessionCockpitChromeRegistryProvider>
+            <PhoneBar height={94} />
+            <SessionExecutionRunDetailsView sessionId="s1" serverId={serverId} runId="run_1" presentation="panel" />
+        </SessionCockpitChromeRegistryProvider>);
+        await loaded();
+        await vi.waitFor(() => expect(composer()).toHaveLength(1));
+        // It stands in the composer band a Session's own composer uses, and one frame clears the bar: never twice.
+        const cleared: number[] = [];
+        const around: unknown[] = [];
+        for (let node = composer()[0]!.parent; node; node = node.parent) {
+            if (typeof node.type !== 'string') continue;
+            around.push(node.props.testID);
+            cleared.push(Number(flattenTestStyle(node.props.style).paddingBottom ?? 0));
+        }
+        expect(around).toContain('agent-content-input-footer');
+        expect(cleared.filter(padding => padding >= 94)).toEqual([94]);
     });
     it('mounts the exact retained Run composer before any tool marker, with canonical queue/steer controls', async () => {
         runState = liveRun();

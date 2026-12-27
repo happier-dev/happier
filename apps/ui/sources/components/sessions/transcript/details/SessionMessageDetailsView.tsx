@@ -8,8 +8,7 @@ import type { TextStyle, ViewStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { useSessionAgentInputRoutingControls } from '@/components/sessions/agentInput/routing/useSessionAgentInputRoutingControls';
-import type { RunAnsweringEngine } from '@/components/sessions/runs/resolveExecutionRunSelectionLabel';
-import { SessionParticipantComposer, type ParticipantComposerPreparedSubmission } from '@/components/sessions/participants/composer/SessionParticipantComposer';
+import { SessionParticipantComposer } from '@/components/sessions/participants/composer/SessionParticipantComposer';
 import { Deferred } from '@/components/ui/forms/Deferred';
 import { Text } from '@/components/ui/text/Text';
 import { useSessionExternalSessionRuntime } from '@/components/sessions/model/useSessionExternalSessionRuntime';
@@ -40,9 +39,9 @@ import { ToolFullView } from '@/components/tools/shell/views/ToolFullView';
 import type { DeclinedApprovalDisposition } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { useSessionRecipientState } from '@/components/sessions/agentInput/routing/useSessionRecipientState';
 import { participantRecipientsMatch } from '@/sync/domains/input/participants/resolveParticipantRoutedSend';
-import type { BrowserContextState } from '@/sync/domains/browser/context';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { ConversationDetailsFrame } from '@/components/sessions/transcript/details/ConversationDetailsFrame';
 import { readSessionRestart } from '@/components/sessions/work/readSessionWorkflowStepRunId';
 
 type SessionMessageDetailsTheme = Readonly<{
@@ -57,7 +56,6 @@ type SessionMessageDetailsTheme = Readonly<{
 type SessionMessageDetailsStyles = Readonly<{
     routeContent: ViewStyle;
     fullViewContainer: ViewStyle;
-    toolCallFullViewContainer: ViewStyle;
     messageText: TextStyle;
 }>;
 
@@ -70,10 +68,6 @@ export function createSessionMessageDetailsStyles(theme: SessionMessageDetailsTh
         fullViewContainer: {
             flex: 1,
             padding: theme.space.s16,
-        },
-        toolCallFullViewContainer: {
-            flex: 1,
-            minHeight: 0,
         },
         messageText: {
             color: theme.colors.text.primary,
@@ -145,20 +139,12 @@ function ToolCallDetailsView(props: Readonly<{
     sessionId: string;
     session: Session;
     jumpChildId: string | null;
-    showComposer: boolean;
+    showComposer: boolean | 'host';
+    bottomCleared: boolean;
     recipientOverride?: ParticipantRecipientV1;
-    composerInitialLocalId?: string;
-    browserContextState?: BrowserContextState | null;
     header?: React.ReactNode;
     declinedApproval?: DeclinedApprovalDisposition | null;
-    composerPlaceholder?: string;
-    /** A walkthrough's Run conversation: who answers (its model, `null` when unknown), named and not chosen. */
-    walkthroughEngine?: RunAnsweringEngine | null;
-    submitPreparedMessage?: (submission: ParticipantComposerPreparedSubmission) => Promise<void>;
-    expressionAttachmentDelivery?: React.ComponentProps<typeof SessionParticipantComposer>['expressionAttachmentDelivery'];
 }>) {
-    const { theme } = useUnistyles();
-    const styles = React.useMemo(() => createSessionMessageDetailsStyles(theme), [theme]);
     const ownerMetadata = readSessionOwnerMetadataView(props.session);
     const accountScopeResolution = useServerCredentialAccountScopeResolution(props.session.serverId);
     const accountScope = props.session.serverId === undefined ? undefined
@@ -253,13 +239,12 @@ function ToolCallDetailsView(props: Readonly<{
         isReadOnly: !canShowComposer,
         participantTargets,
         recipientState,
-        walkthroughConversation: props.walkthroughEngine !== undefined,
     });
 
     const extraActionChips = routingControls.extraActionChips;
 
-    const shouldShowComposer = props.showComposer && canShowComposer && autoRecipient !== null;
-    const forcePermissionFooterInTranscript = !shouldShowComposer;
+    const shouldShowComposer = props.showComposer === true && canShowComposer && autoRecipient !== null;
+    const forcePermissionFooterInTranscript = !shouldShowComposer && props.showComposer !== 'host';
 
     // Exact-target pending rows for this Run only. Main, Run A and Run B queues stay
     // isolated because the canonical pending owner filters by this recipient.
@@ -271,10 +256,23 @@ function ToolCallDetailsView(props: Readonly<{
     );
     const targetPending = useSessionPendingMessages(props.sessionId, executionRunRecipient);
 
+    const composer = shouldShowComposer ? (
+        <SessionParticipantComposer
+            sessionId={props.sessionId}
+            serverId={props.session.serverId}
+            canSendMessages={interaction.canSendMessages}
+            recipient={recipientState.recipient}
+            requestsOfRunId={executionRunRecipient?.runId}
+            executionRunRequestedAction={recipientState.executionRunRequestedAction}
+            onExecutionRunRequestedActionSent={recipientState.clearSentExecutionRunRequestedAction}
+            extraActionChips={extraActionChips}
+        />
+    ) : null;
+
     return (
         <SessionTranscriptAgentAttributionProvider value={agentAttributionIndex}>
         <TranscriptRowSeqProvider value={props.message.seq ?? null}>
-        <View style={styles.toolCallFullViewContainer}>
+        <ConversationDetailsFrame composer={composer} cleared={props.bottomCleared}>
             <ToolFullView
                 tool={props.message.tool}
                 owningMessageId={props.message.id}
@@ -291,27 +289,7 @@ function ToolCallDetailsView(props: Readonly<{
                 header={props.header}
                 declinedApproval={props.declinedApproval}
             />
-
-            {shouldShowComposer ? (
-                <SessionParticipantComposer
-                    sessionId={props.sessionId}
-                    serverId={props.session.serverId}
-                    canSendMessages={interaction.canSendMessages}
-                    recipient={recipientState.recipient}
-                    requestsOfRunId={executionRunRecipient?.runId}
-                    executionRunRequestedAction={recipientState.executionRunRequestedAction}
-                    onExecutionRunRequestedActionSent={recipientState.clearSentExecutionRunRequestedAction}
-                    initialLocalId={props.composerInitialLocalId}
-                    browserContextState={props.browserContextState}
-                    extraActionChips={extraActionChips}
-                    submitPreparedMessage={autoRecipient && recipientState.recipient
-                        && participantRecipientsMatch(autoRecipient, recipientState.recipient) ? props.submitPreparedMessage : undefined}
-                    expressionAttachmentDelivery={props.expressionAttachmentDelivery}
-                    {...(props.composerPlaceholder ? { placeholder: props.composerPlaceholder } : {})}
-                    fixedEngine={props.walkthroughEngine}
-                />
-            ) : null}
-        </View>
+        </ConversationDetailsFrame>
         </TranscriptRowSeqProvider>
         </SessionTranscriptAgentAttributionProvider>
     );
@@ -322,19 +300,14 @@ export const SessionMessageDetailsView = React.memo((props: Readonly<{
     session: Session;
     message: Message;
     jumpChildId?: string | null;
-    showComposer?: boolean;
+    /** `host`: the page around this one holds the conversation's composer, which carries its requests too. */
+    showComposer?: boolean | 'host';
+    /** The page around this one already keeps the bottom clear. */
+    bottomCleared?: boolean;
     recipientOverride?: ParticipantRecipientV1;
-    composerInitialLocalId?: string;
-    browserContextState?: BrowserContextState | null;
     /** The tool-details page's own header; hosts that draw their own (a Run's page) omit it. */
     header?: React.ReactNode;
     declinedApproval?: DeclinedApprovalDisposition | null;
-    /** What the composer invites, when the host knows who it talks to ("Reply to Walkthrough…"). */
-    composerPlaceholder?: string;
-    /** A walkthrough's Run conversation: who answers (its model, `null` when unknown), named and not chosen. */
-    walkthroughEngine?: RunAnsweringEngine | null;
-    submitPreparedMessage?: (submission: ParticipantComposerPreparedSubmission) => Promise<void>;
-    expressionAttachmentDelivery?: React.ComponentProps<typeof SessionParticipantComposer>['expressionAttachmentDelivery'];
 }>) => {
     const { theme } = useUnistyles();
     const styles = React.useMemo(() => createSessionMessageDetailsStyles(theme), [theme]);
@@ -356,18 +329,15 @@ export const SessionMessageDetailsView = React.memo((props: Readonly<{
                         session={props.session}
                         jumpChildId={props.jumpChildId ?? null}
                         showComposer={props.showComposer ?? true}
+                        bottomCleared={props.bottomCleared === true}
                         recipientOverride={props.recipientOverride}
-                        composerInitialLocalId={props.composerInitialLocalId}
-                        submitPreparedMessage={props.submitPreparedMessage}
-                        expressionAttachmentDelivery={props.expressionAttachmentDelivery}
-                        browserContextState={props.browserContextState}
                         header={props.header}
                         declinedApproval={props.declinedApproval}
-                        composerPlaceholder={props.composerPlaceholder}
-                        walkthroughEngine={props.walkthroughEngine}
                     />
                 ) : props.message.kind === 'agent-text' || props.message.kind === 'user-text' ? (
-                    <TextFullView text={prepareTranscriptMessageBody(props.message, { sessionRestart: readSessionRestart(props.session) }).text ?? ''} />
+                    <ConversationDetailsFrame cleared={props.bottomCleared === true}>
+                        <TextFullView text={prepareTranscriptMessageBody(props.message, { sessionRestart: readSessionRestart(props.session) }).text ?? ''} />
+                    </ConversationDetailsFrame>
                 ) : null}
             </Deferred>
         </View>

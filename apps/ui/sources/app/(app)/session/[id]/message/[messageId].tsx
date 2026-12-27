@@ -36,7 +36,6 @@ import {
     SessionMessageDetailsView,
 } from '@/components/sessions/transcript/details/SessionMessageDetailsView';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
-import { useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 
@@ -98,7 +97,6 @@ export const WorkspaceRouteBody = React.memo(function SessionMessageRoute() {
 
 function SessionMessageRouteLoaded(props: { sessionId: string; messageId: string; jumpChildId: string | null; routeScope: ReturnType<typeof createSessionRouteServerScope> }) {
     const router = useRouter();
-    const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
     const session = useSession(props.sessionId);
     const messagesLoaded = useSessionTranscriptLoaded(props.sessionId);
     const resolvedMessageId = useResolvedSessionMessageRouteId(props.sessionId, props.messageId);
@@ -258,7 +256,7 @@ function SessionMessageRouteLoaded(props: { sessionId: string; messageId: string
     
     return (
         <>
-            <View style={{ ...styles.routeContent, paddingBottom: bottomChromeHeight }}>
+            <View style={styles.routeContent}>
                 <NavigationBackChromeProvider control={hosted ? pageBack : inheritedBack}>
                     <DetailsStartSheetHost><Deferred>
                         <SessionMessageDetailsView
