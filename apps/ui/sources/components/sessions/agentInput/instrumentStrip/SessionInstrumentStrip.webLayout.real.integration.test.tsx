@@ -796,7 +796,7 @@ describe('a long side question beside the Session status (QA-1 pass 2, 2026-11-2
             connectionStatus={{ text: STATUS, color: '#888', dotColor: '#888' }}
             statusRegions={[{
               emphasis: 'prominent',
-              node: <SurfaceStateCard key="failed" testID="failed" kind="failed" title={FAILURE} summaryTitle={FAILURE} />,
+              node: <SurfaceStateCard key="failed" testID="failed" kind="error" title={FAILURE} summaryTitle={FAILURE} />,
             }]}
           />
         </View>,
