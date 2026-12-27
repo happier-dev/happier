@@ -15,6 +15,7 @@ import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { createUsageEventRetentionRule } from '@/app/retention/rules/usageEventRetentionRule';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { eventRouter } from '@/app/events/eventRouter';
+import { readRunnerUsageThreads } from './readNativeUsageBatchRows';
 import { registerNativeUsageSumTests } from './nativeUsageSums.testkit';
 import { deleteNativeUsageHistory, recordNativeUsageEventBatch } from './usageWriteService';
 
@@ -38,6 +39,35 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
 
     registerNativeUsageCoverageRouteTests();
     registerNativeUsageSumTests();
+
+    it('reads only exact Runner thread keys, including case and trailing spaces', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const observedAt = new Date(500);
+        const exact = 'abcdef';
+        const uppercase = exact.toUpperCase();
+        const padded = exact + ' ';
+        try {
+            await db.usageEvent.createMany({ data: [exact, uppercase, padded, 'unrelated'].map(nativeSessionKey => ({
+                accountId: account.id, observedAt, agentId: 'codex', source: 'runtime', scope: 'turn_delta',
+                metadata: { usageAccounting: { path: 'runtime', nativeSessionKey } },
+            })) });
+            const returnedRows: number[] = [];
+            const stop = observePrismaRequests(db, { after({ rawSql }, result) {
+                if (rawSql?.includes('nativeSessionKey') && Array.isArray(result)) returnedRows.push(result.length);
+            } });
+            try {
+                for (const requested of [[exact], [padded], [uppercase], [exact, padded, uppercase]]) {
+                    const threads = await db.$transaction(tx =>
+                        readRunnerUsageThreads(tx, account.id, new Set(requested), observedAt.getTime(), observedAt.getTime()));
+                    expect(threads).toEqual(new Set(requested));
+                }
+                expect(returnedRows).toEqual([1, 1, 1, 3]);
+            } finally { stop(); }
+        } finally {
+            await db.usageEvent.deleteMany({ where: { accountId: account.id } });
+            await db.account.delete({ where: { id: account.id } });
+        }
+    });
 
     it('updates native retention boundaries in one statement per Account while preserving earlier coverage loss', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });

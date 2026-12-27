@@ -3,7 +3,7 @@ import type { AccessKey, Session, UsageEvent } from '@prisma/client';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { prismaRuntime, type DbProvider } from '@/storage/prisma';
-import { storageSql } from '@/storage/storageSql';
+import { sqlTextSetSubquery, storageSql } from '@/storage/storageSql';
 
 type SessionRow = Pick<Session, 'id' | 'externalIdentityTag'>;
 type BindingRow = Pick<AccessKey, 'machineId' | 'sessionId'>;
@@ -21,12 +21,19 @@ export async function readRunnerUsageThreads(tx: Tx, accountId: string, threads:
     const accounting = (field: 'path' | 'nativeSessionKey') => dialect === 'postgres' ? sql.sql`${metadata} -> 'usageAccounting' ->> ${sql.raw(`'${field}'`)}`
         : dialect === 'mysql' ? sql.sql`JSON_UNQUOTE(JSON_EXTRACT(${metadata}, ${sql.raw(`'$.usageAccounting.${field}'`)}))`
             : sql.sql`json_extract(${metadata}, ${sql.raw(`'$.usageAccounting.${field}'`)})`;
+    const thread = accounting('nativeSessionKey');
+    // MySQL text collations can ignore trailing spaces, even with utf8mb4_bin.
+    const match = dialect === 'mysql' ? sql.sql`CAST(${thread} AS BINARY)` : thread;
+    const selection = dialect === 'mysql' ? sql.sql`MIN(${thread})` : sql.sql`DISTINCT ${thread}`;
+    const group = dialect === 'mysql' ? sql.sql`GROUP BY ${match}` : sql.empty;
     const rows = await tx.$queryRaw<{ thread: string }[]>(sql.sql`
-        SELECT DISTINCT ${accounting('nativeSessionKey')} AS ${identifier('thread')} FROM ${identifier('UsageEvent')}
+        SELECT ${selection} AS ${identifier('thread')} FROM ${identifier('UsageEvent')}
         WHERE ${identifier('accountId')} = ${accountId}
           AND ${identifier('observedAt')} >= ${new Date(fromMs)} AND ${identifier('observedAt')} <= ${new Date(toMs)}
-          AND ${accounting('path')} = 'runtime'`);
-    return new Set(rows.map(row => row.thread).filter(thread => threads.has(thread)));
+          AND ${accounting('path')} = 'runtime'
+          AND ${match} IN (${sqlTextSetSubquery(dialect, [...threads], 'binary')})
+        ${group}`);
+    return new Set(rows.map(row => row.thread));
 }
 
 /** Read the facts a native batch uses until its outer transaction commits. */

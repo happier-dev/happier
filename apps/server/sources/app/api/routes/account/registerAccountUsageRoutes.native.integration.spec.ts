@@ -292,6 +292,43 @@ describe('native usage HTTP admission', () => {
         };
     }
 
+    it('only reads requested Runner witnesses and keeps the witnessed conversation out of native sums', async () => {
+        const account = await db.account.create({ data: { publicKey: 'native-runner-witness', encryptionMode: 'plain' } });
+        const machine = await db.machine.create({ data: { id: 'native-runner-witness-machine', accountId: account.id, metadata: '{}' } });
+        const native = { ...nativeEvent(machine.id, 'native-turn'), observedAt: Date.UTC(2026, 11, 27),
+            accounting: { status: 'available', inferenceKey: 'native-reply', nativeSessionKey: 'a'.repeat(64) } };
+        const { agent } = native.subject;
+        const thread = createHash('sha256').update(JSON.stringify([
+            account.id, machine.id, agent.pluginId, agent.localId, native.accounting.nativeSessionKey,
+        ])).digest('hex');
+        await db.usageEvent.createMany({ data: [thread, thread.toUpperCase(), thread + ' ', 'unrelated'].map(nativeSessionKey => ({
+            accountId: account.id, observedAt: new Date(native.observedAt), agentId: 'codex',
+            source: 'runtime', scope: 'turn_delta', totalTokens: 1,
+            metadata: { usageAccounting: { path: 'runtime', nativeSessionKey } },
+        })) });
+        const returnedThreads: unknown[] = [];
+        const stop = observeSqliteRequests({ after({ rawSql }, result) {
+            if (rawSql?.includes('SELECT DISTINCT') && rawSql.includes('nativeSessionKey') && Array.isArray(result)) {
+                returnedThreads.push(...result);
+            }
+        } });
+        try {
+            await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+                const response = await app.inject({
+                    method: 'POST', url: '/v2/usage-events/batch', headers: { 'x-test-user-id': account.id },
+                    payload: { events: [native] },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(UsageNativeEventIngestBatchResponseSchema.parse(response.json()).acknowledgedCount).toBe(1);
+            });
+        } finally {
+            stop();
+        }
+        expect(returnedThreads).toEqual([{ thread }]);
+        expect(await db.usageEvent.findMany({ where: { accountId: account.id, source: native.source }, select: { externalKey: true } }))
+            .toEqual([{ externalKey: native.externalKey }]);
+    });
+
     it('refuses a late observation when Session teardown removes its Runner before the batch write', async () => {
         const account = await db.account.create({ data: { publicKey: 'runner-owner', encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: account.id, tag: 'runner', metadata: '{}', encryptionMode: 'plain' } });
