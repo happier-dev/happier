@@ -72,7 +72,6 @@ import { createAccountSettingsScopeKey } from './accountSettingsScopeKey';
 import { ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS } from './accountSettingsRequestTimeout';
 import {
   isAccountSettingsEncryptionMaterialUnavailableError,
-  readCurrentAccountSettingsContentFingerprint,
   requireAccountSettingsEncryptionCredentials,
 } from './accountSettingsEncryptionMaterial';
 
@@ -304,10 +303,7 @@ export async function applyAccountSettingsV2Update(params: Readonly<{
   const scopeKey = createAccountSettingsScopeKey({ cachePath, token: params.credentials.token });
   const activeAtStart = getActiveAccountSettingsSnapshot();
   const activeLifetimeTokenAtStart = getActiveAccountSettingsSnapshotLifetimeToken();
-  const custody = {
-    ...readAccountSettingsSecretReadCustody(params.credentials),
-    settingsCurrentContentFingerprint: readCurrentAccountSettingsContentFingerprint(params.credentials),
-  };
+  const custody = readAccountSettingsSecretReadCustody(params.credentials);
   const reusableAtStart = params.publication === 'invocation' ? null : resolveLiveApplyDisposition({
     active: activeAtStart,
     activeAtStart,
@@ -613,10 +609,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
   const refresh = params.refresh ?? 'auto';
   const mode = params.mode ?? 'blocking';
   const minSettingsVersion = normalizeAccountSettingsVersionHint(params.minSettingsVersion);
-  const custody = {
-    ...readAccountSettingsSecretReadCustody(params.credentials),
-    settingsCurrentContentFingerprint: readCurrentAccountSettingsContentFingerprint(params.credentials),
-  };
+  const custody = readAccountSettingsSecretReadCustody(params.credentials);
 
   // File-only phase facts deliberately exclude Account content, paths and errors.
   const bootstrapId = randomUUID();

@@ -15,8 +15,9 @@ import {
 import type {
     AccountSettingsMutationResult,
     AccountSettingsUpdateV2Deps,
+    SettledAccountSettings,
 } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
-import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
+import { readAccountSettingsSecretReadCustody } from '@/settings/secrets/settingsSecretsKey';
 
 export function readActivePluginAccountSettings(): AccountSettings | null {
     return getActiveAccountSettingsSnapshot()?.settings ?? null;
@@ -73,17 +74,9 @@ function activeSnapshotPublicationIncumbentIsCurrent(params: Readonly<{
     return !current?.scopeKey || current.scopeKey === params.scopeKey;
 }
 
-function isSettledSuccess(
-    result: AccountSettingsMutationResult,
-): result is Extract<AccountSettingsMutationResult, { status: 'applied' | 'satisfied' | 'unchanged' }> {
-    return result.status === 'applied'
-        || result.status === 'satisfied'
-        || result.status === 'unchanged';
-}
-
 function publishSettledActiveSnapshot(params: Readonly<{
     credentials: Awaited<ReturnType<typeof readStoredCredentials>>;
-    result: Extract<AccountSettingsMutationResult, { status: 'applied' | 'satisfied' | 'unchanged' }>;
+    settled: SettledAccountSettings;
     publicationIncumbent: ActiveSnapshotPublicationIncumbent;
     nowMs?: () => number;
 }>): void {
@@ -99,10 +92,11 @@ function publishSettledActiveSnapshot(params: Readonly<{
     })) return;
     commitActiveAccountSettingsSnapshot({
         source: 'network',
-        settings: params.result.settings,
-        settingsVersion: params.result.version,
+        settings: params.settled.settings,
+        rawSettings: params.settled.rawSettings,
+        settingsVersion: params.settled.version,
         loadedAtMs: params.nowMs?.() ?? Date.now(),
-        settingsSecretsReadKeys: deriveSettingsSecretsReadKeysForCredentials(params.credentials),
+        ...readAccountSettingsSecretReadCustody(params.credentials),
         scopeKey,
     });
 }
@@ -146,24 +140,16 @@ export async function updateActivePluginAccountSettingsOnce(params: Readonly<{
         deps.assertCurrent?.();
         return isPublicationCurrent();
     };
-    const result = await updateAccountSettingsV2Once({
+    return await updateAccountSettingsV2Once({
         credentials,
         expectedVersion: params.expectedVersion,
         mutate: params.mutate,
         deps: deps.accountSettingsUpdateDeps,
         shouldSubmit,
         shouldCommit: isPublicationCurrent,
+        publishSettledSettings: settled => publishSettledActiveSnapshot({ credentials, settled, publicationIncumbent, nowMs: deps.nowMs }),
         ...(deps.signal ? { signal: deps.signal } : {}),
     });
-    if (isSettledSuccess(result)) {
-        publishSettledActiveSnapshot({
-            credentials,
-            result,
-            publicationIncumbent,
-            nowMs: deps.nowMs,
-        });
-    }
-    return result;
 }
 
 export async function updateActivePluginAccountSettings(
@@ -200,18 +186,11 @@ export async function updateActivePluginAccountSettings(
         deps: deps.accountSettingsUpdateDeps,
         shouldSubmit,
         shouldCommit: isPublicationCurrent,
+        publishSettledSettings: (settled: SettledAccountSettings) =>
+            publishSettledActiveSnapshot({ credentials, settled, publicationIncumbent, nowMs: deps.nowMs }),
         ...(deps.signal ? { signal: deps.signal } : {}),
     };
-    const result = typeof mutation === 'function'
+    return typeof mutation === 'function'
         ? await updateAccountSettingsV2OnceAgainstLatest({ ...common, mutate: mutation })
         : await updateAccountSettingsV2WithRetry({ ...common, mutation });
-    if (isSettledSuccess(result)) {
-        publishSettledActiveSnapshot({
-            credentials,
-            result,
-            publicationIncumbent,
-            nowMs: deps.nowMs,
-        });
-    }
-    return result;
 }

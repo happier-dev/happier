@@ -45,7 +45,7 @@ import { listCurrentAccountMachines, readCurrentAccountMachinePreparationCleanup
 import { createAccountServerMachineFinitePolicyClient } from '@/api/machine/accountServerMachineFinitePolicyClient';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, sameAccountSettingsReadCustody } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { fingerprintAccountSettingsContentRoot, readCurrentAccountSettingsContentFingerprint } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
+import { fingerprintAccountSettingsContentRoot } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { readAccountSettingsSecretReadCustody } from '@/settings/secrets/settingsSecretsKey';
 import { ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_PATH_V1, ACCOUNT_PASSWORD_REMOVE_PATH_V1, ACCOUNT_SECURITY_PATH_V1, AccountEmailChangeRequestResponseV1Schema, AccountEmailChangeRequestV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordMutationResponseV1Schema, AccountPasswordRemoveRequestV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1, AccountSessionsSignOutEverywhereActionInputV1Schema, AccountSessionsSignOutEverywhereServerOutputV1Schema } from '@happier-dev/protocol/auth/accountSessions';
@@ -791,7 +791,7 @@ export function createAccountServerActionDeps(input: Readonly<{
   };
   const standaloneQuotaRead = createQuotaReader();
   let historyPort = input.usageHistoryPort;
-  const openPrivateLabel = createCliPrivateLabelActionOpener(credentials.encryption);
+  const openPrivateLabel = createCliPrivateLabelActionOpener(credentials);
   const resolveAccountArtifactCustody = async (context: ActionExecutorContext) => {
     const authorization = context.externalActionExecutionAuthorization;
     if (!authorization) return { ok: true as const, credentials, accountId: readAccountIdFromToken(credentials.token),
@@ -1049,10 +1049,8 @@ export function createAccountServerActionDeps(input: Readonly<{
             ? getActiveAccountSettingsSnapshot() : null;
           const reusableSettings = activeSettings?.source === 'network' && activeSettings.rawSettings
             && activeSettings.scopeKey === resolveAccountSettingsScopeKey(credentials)
-            && sameAccountSettingsReadCustody(activeSettings, {
-              ...readAccountSettingsSecretReadCustody(credentials),
-              settingsCurrentContentFingerprint: readCurrentAccountSettingsContentFingerprint(credentials),
-            }) ? { raw: activeSettings.rawSettings, version: activeSettings.settingsVersion } : undefined;
+            && sameAccountSettingsReadCustody(activeSettings, readAccountSettingsSecretReadCustody(credentials))
+            ? { raw: activeSettings.rawSettings, version: activeSettings.settingsVersion } : undefined;
           const fetchSettings = () => read('/v2/account/settings').then(AccountSettingsV2GetResponseSchema.parse);
           const rawSettingsRead = storageRead && !reusableSettings ? settleRead(fetchSettings()) : undefined;
           const settingsRead = storageRead ? settleRead(storageRead.then(async result => {

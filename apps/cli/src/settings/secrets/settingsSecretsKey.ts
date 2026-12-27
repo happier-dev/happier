@@ -9,6 +9,7 @@ import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol';
 import type { Credentials, StoredCredentials } from '@/persistence';
 import {
   AccountSettingsEncryptionMaterialUnavailableError,
+  fingerprintAccountSettingsContentRoot,
   readCurrentAccountSettingsContentFingerprint,
   withAccountSettingsEncryptionMaterial,
 } from '../accountSettings/accountSettingsEncryptionMaterial';
@@ -35,6 +36,7 @@ export function deriveSettingsSecretsReadKeysForCredentials(credentials: StoredC
 
 export type AccountSettingsSecretReadCustody = Readonly<{
   settingsSecretsReadKeys: readonly Uint8Array[];
+  settingsCurrentContentFingerprint?: string;
   settingsCurrentSecretReader?: ReturnType<typeof createCurrentAccountSettingsSecretReader>;
 }>;
 
@@ -49,10 +51,11 @@ export function readAccountSettingsSecretReadCustody(credentials: StoredCredenti
   const encryption = credentials.encryption;
   const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(credentials);
   if (!encryption || (encryption.type === 'dataKey' && !encryption.contentRoot)) return { settingsSecretsReadKeys };
-  return {
+  return withAccountSettingsEncryptionMaterial({ ...credentials, encryption }, material => ({
     settingsSecretsReadKeys,
-    settingsCurrentSecretReader: withAccountSettingsEncryptionMaterial({ ...credentials, encryption }, createCurrentAccountSettingsSecretReader),
-  };
+    settingsCurrentContentFingerprint: fingerprintAccountSettingsContentRoot(material),
+    settingsCurrentSecretReader: createCurrentAccountSettingsSecretReader(material),
+  }));
 }
 
 export function readAccountSettingsSecretValue(input: SecretStringV1 | null | undefined, custody: AccountSettingsSecretReadCustody): string | null {

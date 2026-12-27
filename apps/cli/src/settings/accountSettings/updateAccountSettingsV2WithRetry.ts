@@ -321,6 +321,14 @@ export type AccountSettingsUpdateV2Deps = Readonly<{
   ) => Promise<void>;
 }>;
 
+export type SettledAccountSettings = Readonly<{
+  settings: AccountSettings;
+  rawSettings: AccountSettingsPersistedObject;
+  version: number;
+}>;
+
+type PublishSettledSettings = (settled: SettledAccountSettings) => void;
+
 type UpdateAccountSettingsV2WithRetryCommonParams = Readonly<{
   credentials: StoredCredentials;
   deps?: AccountSettingsUpdateV2Deps;
@@ -335,6 +343,8 @@ type UpdateAccountSettingsV2WithRetryCommonParams = Readonly<{
   shouldSubmit?: () => boolean;
   /** Whether this caller may publish the settled version to the local settings cache. */
   shouldCommit?: () => boolean;
+  /** Publish the admitted Settings locally without exposing raw Settings in the mutation result. */
+  publishSettledSettings?: PublishSettledSettings;
 }>;
 
 type AccountSettingsMutationCallback = (
@@ -866,12 +876,28 @@ const profileTransferMismatchResult = Object.freeze({
   status: 'unavailable', retryable: false, reason: 'profile-transfer-mismatch',
 } satisfies AccountSettingsMutationResult);
 
+function settledSettingsResult(
+  publish: PublishSettledSettings | undefined,
+  status: AccountSettingsMutationSuccess['status'],
+  version: number,
+  settings: AccountSettings,
+  rawSettings: AccountSettingsPersistedObject,
+): AccountSettingsMutationSuccess {
+  try {
+    publish?.({ settings, rawSettings, version });
+  } catch {
+    logger.debug('[accountSettings] local publication failed after Settings settlement');
+  }
+  return Object.freeze({ status, version, settings });
+}
+
 async function settleSubmittedImmutableWrite(params: Readonly<{
   credentials: StoredCredentials;
   deps: ResolvedAccountSettingsV2UpdateDeps;
   mutation: AccountSettingMutationV1;
   lastKnownVersion: number;
   shouldCommit?: () => boolean;
+  publishSettledSettings?: PublishSettledSettings;
 }>): Promise<AccountSettingsMutationResult> {
   try {
     const reread = await params.deps.rereadSettings();
@@ -896,11 +922,8 @@ async function settleSubmittedImmutableWrite(params: Readonly<{
     }
     const isSatisfied = applyAccountSettingMutationV1(parsed.raw, params.mutation).status === 'unchanged';
     if (isSatisfied) {
-      return Object.freeze({
-        status: 'satisfied' as const,
-        version: reread.version,
-        settings: accountSettingsParse(parsed.raw),
-      });
+      return settledSettingsResult(params.publishSettledSettings, 'satisfied', reread.version,
+        accountSettingsParse(parsed.raw), parsed.raw);
     }
     return Object.freeze({ status: 'outcomeUnknown' as const, lastKnownVersion: reread.version });
   } catch {
@@ -961,7 +984,7 @@ async function updateAccountSettingsV2Retry(
       if (params.shouldCommit?.() !== false) {
         await deps.writeCacheSnapshot(content, version);
       }
-      return Object.freeze({ status: 'unchanged' as const, version, settings: prepared.settings });
+      return settledSettingsResult(params.publishSettledSettings, 'unchanged', version, prepared.settings, prepared.raw);
     }
 
     const updateRequest = prepareAccountSettingsV2UpdateRequest(
@@ -989,13 +1012,14 @@ async function updateAccountSettingsV2Retry(
         mutation: prepared.mutation!,
         lastKnownVersion: version,
         ...(params.shouldCommit ? { shouldCommit: params.shouldCommit } : {}),
+        ...(params.publishSettledSettings ? { publishSettledSettings: params.publishSettledSettings } : {}),
       });
     }
     if (response.success === true) {
       if (params.shouldCommit?.() !== false) {
         await deps.writeCacheSnapshot(prepared.content, response.version);
       }
-      return Object.freeze({ status: 'applied' as const, version: response.version, settings: prepared.settings });
+      return settledSettingsResult(params.publishSettledSettings, 'applied', response.version, prepared.settings, prepared.raw);
     }
     if (response.error === 'invalid') {
       return Object.freeze({ status: 'invalid' as const, reason: response.reason });
@@ -1068,7 +1092,7 @@ async function updateAccountSettingsV2OnceAdmitted(
     if (params.shouldCommit?.() !== false) {
       await deps.writeCacheSnapshot(fetched.content, fetched.version);
     }
-    return Object.freeze({ status: 'unchanged', version: fetched.version, settings: prepared.settings });
+    return settledSettingsResult(params.publishSettledSettings, 'unchanged', fetched.version, prepared.settings, prepared.raw);
   }
 
   const updateRequest = prepareAccountSettingsV2UpdateRequest(
@@ -1094,7 +1118,7 @@ async function updateAccountSettingsV2OnceAdmitted(
   if (params.shouldCommit?.() !== false) {
     await deps.writeCacheSnapshot(prepared.content, response.version);
   }
-  return Object.freeze({ status: 'applied', version: response.version, settings: prepared.settings });
+  return settledSettingsResult(params.publishSettledSettings, 'applied', response.version, prepared.settings, prepared.raw);
 }
 
 export async function updateAccountSettingsV2OnceAgainstLatest(

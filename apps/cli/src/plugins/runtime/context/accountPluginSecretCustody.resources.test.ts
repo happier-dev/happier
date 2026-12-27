@@ -29,7 +29,10 @@ import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machine
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
+import { readAccountSettingsSecretReadCustody, readAccountSettingsSecretValue } from '@/settings/secrets/settingsSecretsKey';
+import { readCurrentAccountSettingsContentFingerprint } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { encryptSecretStringForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { readSavedSecretCatalogForOperation } from '@/settings/secrets/savedSecretCatalogRead';
 import { createSharedSavedSecretForOperation } from '@/settings/secrets/createSharedSavedSecretForOperation';
 import type { StoredCredentials } from '@/persistence';
@@ -54,16 +57,31 @@ afterEach(() => { resetActiveAccountSettingsSnapshotForTests(); vi.resetAllMocks
 const KvMutateRequestSchema = z.strictObject({ mutations: z.array(z.strictObject({ key: z.string(), value: z.string(), version: z.number() })) });
 
 describe('plugin resource custody through real Account and resource wiring', () => {
-    it.each(['plain', 'e2ee'] as const)('sets, opens, replaces and unbinds after source migration: %s', async mode => {
+    it.each(['plain', 'e2ee', 'rotatedContent'] as const)('sets, opens, replaces and unbinds after source migration: %s', async credentialKind => {
+        const mode = credentialKind === 'plain' ? 'plain' : 'e2ee';
+        const rotated = credentialKind === 'rotatedContent';
         const token = `e30.${Buffer.from(JSON.stringify({ sub: 'plugin-owner' })).toString('base64url')}.signature`;
         const homeId = 'srv_fixture_home';
         const owner = mode === 'e2ee' ? await createEnrolledAccountFixture({ homeId, accountId: 'plugin-owner' }) : null;
         const member = mode === 'e2ee' ? await createEnrolledAccountFixture({ homeId, accountId: 'team-data-member' }) : null;
-        const credentials: StoredCredentials = { token, encryption: owner?.encryption ?? null };
+        const recoveryLocator = new Uint8Array(32).fill(17);
+        const credentials: StoredCredentials = { token, encryption: rotated && owner
+            ? { type: 'rotatedContent', contentRoot: owner.encryption.contentRoot, recoveryLocator }
+            : owner?.encryption ?? null };
         persistence.read.mockResolvedValue(credentials);
         const material = resolveCliAccountScopedCryptoMaterial(credentials);
-        if (material?.type === 'contentRoot') throw new Error('Expected predecessor encryption material');
-        const { data: currentness } = await createAccountEncryptionCurrentnessRequestFixture(credentials)();
+        const { data: enrollment } = await createAccountEncryptionCurrentnessRequestFixture({ token, encryption: owner?.encryption ?? null })();
+        const currentness = rotated && owner ? {
+            ...enrollment, accountScopedWriteV2At: 1,
+            signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recoveryLocator),
+            rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(owner.xWingPublicKey),
+        } : enrollment;
+        const randomBytes = (length: number) => new Uint8Array(length).fill(8);
+        const settingsWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: rotated ? 1 : null });
+        const retainedSecret = rotated && material ? {
+            _isSecretValue: true as const,
+            encryptedValue: encryptSecretStringForAccount('retained-current-value', { material, writePolicy: settingsWritePolicy, randomBytes }),
+        } : null;
         const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
         let raw: Record<string, unknown> = { preferredLanguage: 'fr' };
         let version = 4;
@@ -78,8 +96,8 @@ describe('plugin resource custody through real Account and resource wiring', () 
         const resourcesWithTeamGrant = new Set<string>();
         const sharedByOwner = new Set<string>();
         const kvRows = new Map<string, { key: string; value: string; version: number }>();
-        const stored = () => material ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material,
-            payload: raw, randomBytes: length => new Uint8Array(length).fill(8) }) } : { t: 'plain' as const, v: raw };
+        const stored = () => material ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: settingsWritePolicy, kind: 'account_settings', material,
+            payload: raw, randomBytes }) } : { t: 'plain' as const, v: raw };
         vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_fixture_home' } } })));
         vi.mocked(axios.get).mockImplementation(async url => {
             const path = new URL(String(url)).pathname;
@@ -168,7 +186,8 @@ describe('plugin resource custody through real Account and resource wiring', () 
             ? axios.get(String(config.url), config)
             : axios.post(String(config.url), config.data, config));
         setActiveAccountSettingsSnapshot({ source: 'network', scopeKey, settings: accountSettingsParse(raw), rawSettings: raw,
-            settingsVersion: version, loadedAtMs: 1, settingsSecretsReadKeys: deriveSettingsSecretsReadKeysForCredentials(credentials),
+            settingsVersion: version, loadedAtMs: 1, ...readAccountSettingsSecretReadCustody(credentials),
+            settingsCurrentContentFingerprint: readCurrentAccountSettingsContentFingerprint(credentials),
             savedSecretResources: [], savedSecretCatalogState: 'ready' });
         await runWithServerHttpBaseUrl('https://plugin-resource-fixture.test', async () => {
             const otherToken = `e30.${Buffer.from(JSON.stringify({ sub: 'other-owner' })).toString('base64url')}.signature`;
@@ -277,6 +296,20 @@ describe('plugin resource custody through real Account and resource wiring', () 
             creates = 0;
             const custody = router.resolve({ pluginId: 'acme.example', declaration: { id: 'token', custody: 'account' } });
             if (!custody) throw new Error('Fixture custody unavailable');
+            const expectRetainedSettings = () => {
+                if (!retainedSecret) return;
+                const current = getActiveAccountSettingsSnapshot();
+                if (!current) throw new Error('Fixture Account unavailable');
+                expect.soft(readAccountSettingsSecretValue(retainedSecret, current)).toBe('retained-current-value');
+                expect.soft(current.rawSettings?.preferredLanguage).toBe('fr');
+            };
+            expectRetainedSettings();
+            const expectExistingReader = async (ref: string, value: string) => {
+                if (!rotated) return;
+                await expect.soft(readCustody.withSecrets({ references: [{ ref }], signal: signal.signal },
+                    material => material.read(ref))).resolves.toBe(value);
+                expectRetainedSettings();
+            };
             const initialWrite = await custody.set({ secretId: 'token', value: 'fixture-material' });
             expect((await custody.status('token')).revision === initialWrite.revision).toBe(true);
             expect(creates).toBe(1);
@@ -284,6 +317,7 @@ describe('plugin resource custody through real Account and resource wiring', () 
             const created = [...resources.values()][0]!;
             if (!('resourceId' in created)) throw new Error('Fixture resource unavailable');
             expect((await custody.get('token'))?.value === 'fixture-material').toBe(true);
+            await expectExistingReader(created.entry.ref, 'fixture-material');
             if (mode === 'plain') {
                 const directory = await mkdtemp(join(tmpdir(), 'plugin-secret-vault-'));
                 const field = join(directory, 'field');
@@ -332,7 +366,9 @@ describe('plugin resource custody through real Account and resource wiring', () 
             expect(resources.size).toBe(1);
             expect((await custody.get('token'))?.value === 'replacement-fixture-material').toBe(true);
             const detachedRef = resolveAccountSettingsPluginSecretBinding(raw, { pluginId: 'acme.example', localId: 'token' })!.savedSecretId;
+            await expectExistingReader(detachedRef, 'replacement-fixture-material');
             await router.unbind({ pluginId: 'acme.example', secretId: 'token' });
+            await expectExistingReader(detachedRef, 'replacement-fixture-material');
             expect(resolveAccountSettingsPluginSecretBinding(raw, { pluginId: 'acme.example', localId: 'token' }) === null).toBe(true);
             expect(await custody.get('token')).toBeNull();
             // Removing the secret from the plugin keeps it as a Saved Secret, also when a later value is deleted.
