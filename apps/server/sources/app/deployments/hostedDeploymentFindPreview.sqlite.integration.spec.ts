@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -11,6 +11,8 @@ import { DeploymentEnvironmentListWithArtifactsInputV1Schema } from '@happier-de
 import { buildDeploymentPreviewEnvironmentQueryV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
+import { updateSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -139,8 +141,73 @@ describe('Home-hosted PF-02 nativePreviewAvailable opt-in & typed findPreview re
         const linked = linkedRes.json<{ ok: true; targetLinkId: string }>();
         expect(linked.ok).toBe(true);
 
-        return { owner, ownerToken, source: source.source, environment: { id: createdEnv.environmentId }, targetLink: { id: linked.targetLinkId }, linkContent };
+        return { owner, ownerToken, source: source.source, environment: { id: createdEnv.environmentId }, targetLink: { id: linked.targetLinkId }, linkContent, secret };
     }
+
+    it('reports a rotated hosted credential through both preview list consumers', async () => {
+        await withAuthenticatedTestApp(app => {
+            app.addHook('onRequest', async (request, reply) => { reply.header('x-test-request-id', request.id); });
+            registerDeploymentRoutes(app);
+            registerSavedSecretResourceRoutes(app);
+            registerExternalActionRoutes(app);
+        }, async app => {
+            const linked = await setupHostedVercelEnvironment(app);
+            const foreign = await setupHostedVercelEnvironment(app);
+            const provider = vi.fn(async () => new Response(JSON.stringify({
+                deployments: [], pagination: { count: 0, next: null, prev: null },
+            }), { status: 200 }));
+            vi.stubGlobal('fetch', provider);
+            try {
+                const actionId = DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1;
+                const input = {
+                    ...buildDeploymentPreviewEnvironmentQueryV1(serverId, previewRepository, ['42']),
+                    projection: 'findPreview' as const,
+                    findPreview: { pullRequestNumber: 42, headBranch: 'feat/pf02', headSha },
+                };
+                const spec = getActionSpec(actionId);
+                if (!spec.serverTransport) throw new Error('Missing Home transport');
+                const bound = bindHomeDomainHttpRequestV1({
+                    transport: spec.serverTransport, inputSchema: spec.inputSchema, input,
+                });
+                const headers = { authorization: `Bearer ${linked.ownerToken}` };
+                const readBoth = async () => {
+                    const list = await app.inject({ method: 'GET', url: bound.path, headers });
+                    const action = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers,
+                        payload: { v: 1, requestId: randomUUID(), input } });
+                    expect(list.statusCode, list.body).toBe(200);
+                    expect(action.statusCode, action.body).toBe(200);
+                    expect(action.json().execution, action.body).toMatchObject({ ok: true });
+                    return [
+                        { result: list.json(), requestId: list.headers['x-test-request-id'] },
+                        { result: action.json().execution.result, requestId: action.headers['x-test-request-id'] },
+                    ];
+                };
+                const ref = { environmentId: linked.environment.id, targetLinkId: linked.targetLink.id };
+                for (const { result } of await readBoth()) {
+                    expect(result).toMatchObject({ ok: true, nativePreviews: [{ ...ref, result: { kind: 'unmatched' } }] });
+                }
+                expect(provider).toHaveBeenCalledTimes(2);
+                provider.mockClear();
+                expect(await inTx(tx => updateSavedSecretResourceInTx(tx, {
+                    accountId: linked.owner.id, resourceId: linked.secret.resourceId, expectedRevision: linked.secret.revision,
+                    displayName: 'Vercel token', kind: 'token', storedContent: { t: 'plain', v: {
+                        v: 1, name: 'Vercel token', kind: 'token', value: 'rotated-test-secret',
+                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }],
+                    } },
+                }))).toMatchObject({ ok: true, value: { revision: linked.secret.revision + 1 } });
+                const failed = await readBoth();
+                expect(provider).not.toHaveBeenCalled();
+                for (const { result, requestId } of failed) {
+                    expect(result.nativePreviews).not.toContainEqual(expect.objectContaining({ targetLinkId: foreign.targetLink.id }));
+                    expect(result).toMatchObject({ ok: true, nativePreviews: [{ ...ref,
+                        failure: { ok: false, errorCode: 'resource_changed', error: 'resource_changed', requestId },
+                    }] });
+                }
+            } finally {
+                vi.unstubAllGlobals();
+            }
+        }, { authentication: 'real' });
+    });
 
     it('omits nativePreviewAvailable on ordinary PR-filtered list and includes it only when includeNativePreviewAvailability is true', async () => {
         await withAuthenticatedTestApp(app => {

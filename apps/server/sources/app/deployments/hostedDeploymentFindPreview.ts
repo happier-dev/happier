@@ -234,7 +234,14 @@ export async function readHostedNativePreviewsForRepository(input: Readonly<{
                     secret = await readHostedWorkerSavedSecretInTx(tx, admitted.use);
                     openedSecretsByKey.set(secretKey, secret);
                 }
-                if (!secret.ok) continue;
+                if (!secret.ok) {
+                    immediate.push({
+                        environmentId: env.id,
+                        targetLinkId: link.id,
+                        failure: { ok: false, errorCode: secret.error, error: secret.error, requestId: input.requestId },
+                    });
+                    continue;
+                }
 
                 prepared.push({
                     environmentId: env.id,
