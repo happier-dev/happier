@@ -173,6 +173,11 @@ describe('native source Machine RPC with real capture custody', () => {
       const action = createUsageSourceActionPort({ serverId: target.serverId, assertCurrent() {},
         rpc: request => call(request.actionId, request.input, { ...context, signal: deleteCaller.signal }) });
       const deletion = { ...selected, dateRange: { startMs: observedAt, endMs: observedAt } };
+      // The Home takes whole milliseconds only. A bound it would refuse must not clear anything here first.
+      const fractional = { ...selected, dateRange: { startMs: observedAt - 0.5 } };
+      expect(await call('usage.sources.history.delete', fractional)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+      expect(UsageSourcesListV1Schema.parse(await call('usage.sources.get', selected)).sources[0]?.pendingCount).toBe(1);
+      expect(deleteCustody).toEqual([]);
       const unacknowledged = await action({ actionId: 'usage.sources.history.delete', input: deletion }, { surface: 'cli' });
       expect(deleteCustody).toMatchObject([{ consented: false, pending: [] }]);
       expect(unacknowledged).toMatchObject({ ok: false, errorCode: 'usage_source_mutation_outcome_unknown' });

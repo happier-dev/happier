@@ -4,6 +4,7 @@ export { USAGE_SOURCE_ACTION_IDS, USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
+import { UsageNativeHistoryDeleteRequestSchema } from './usageAnalyticsContracts.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { ExternalSessionsSourceSchema } from '../sessions/external/sourceCatalog.js';
 export type UsageSourceActionId = typeof USAGE_SOURCE_ACTION_IDS[number];
@@ -157,7 +158,7 @@ export const USAGE_SOURCE_ACTION_INPUT_SCHEMAS = {
   [USAGE_SOURCE_CONSENT_SET_ACTION_ID]: lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(sourceTarget, { enabled: z.boolean() }))),
   [USAGE_SOURCE_STOP_ACTION_ID]: sourceTarget,
   [USAGE_SOURCE_ROOT_SET_ACTION_ID]: lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(sourceTarget, { root: z.nullable(id) }))),
-  [USAGE_SOURCE_HISTORY_DELETE_ACTION_ID]: lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(sourceTarget, { dateRange: z.optional(UsageSourceDateRangeV1Schema) }))),
+  [USAGE_SOURCE_HISTORY_DELETE_ACTION_ID]: lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(sourceTarget, { dateRange: UsageNativeHistoryDeleteRequestSchema.shape.dateRange }))),
 } as const;
 const nativeSourceOutputSchemas = {
   [USAGE_SOURCE_DISCOVER_ACTION_ID]: UsageSourcesListV1Schema,
