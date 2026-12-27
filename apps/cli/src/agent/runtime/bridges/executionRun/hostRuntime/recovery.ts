@@ -97,6 +97,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
     let admittedSource: AgentSessionRuntime | null = null;
     let activeInput: AgentSessionSendRequest | null = null;
     let nativeTurnId: string | null = null;
+    let outwardAgentTurnId: string | undefined;
     let nativeInputIds: readonly string[] = [];
     let continuing = false;
     let recovery: NativeRuntimeRecoveryAttempt | null = null;
@@ -115,7 +116,12 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
     };
     const project = (event: AgentSessionRuntimeEvent): AgentSessionRuntimeEvent => {
         if (activeInput && 'turnId' in event && event.turnId === nativeTurnId) {
-            return { ...event, turnId: activeInput.delivery.turnId };
+            const projected = { ...event, turnId: activeInput.delivery.turnId };
+            if ('agentTurnId' in projected && typeof projected.agentTurnId === 'string') {
+                outwardAgentTurnId ??= projected.agentTurnId;
+                if (continuing) projected.agentTurnId = outwardAgentTurnId;
+            }
+            return projected;
         }
         if (activeInput && event.kind === 'input-accepted' && event.delivery.turnId === nativeTurnId) {
             return { ...event, delivery: { ...event.delivery, turnId: activeInput.delivery.turnId } };
@@ -311,6 +317,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
                 return await session.send(turnId ? { ...input, delivery: { ...input.delivery, turnId } } : input, options);
             }
             activeInput = input;
+            outwardAgentTurnId = undefined;
             nativeTurnId = input.delivery.turnId;
             nativeInputIds = input.inputIds;
             continuing = false;

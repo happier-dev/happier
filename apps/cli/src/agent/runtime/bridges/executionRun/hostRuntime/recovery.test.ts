@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createAgentSessionTurnInvariant } from '@happier-dev/agent-session-host/agentSessionTurnInvariant';
 import type { AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { createRecoveringAgentSessionRuntime } from './recovery';
@@ -65,6 +66,43 @@ describe('Run recovery turn identity', () => {
             expect(resumed.send).not.toHaveBeenCalled();
         } finally {
             releasePreparation.resolve();
+            await runtime.dispose();
+        }
+    });
+
+    it('settles the admitted host turn when the continuation has a different native turn ID', async () => {
+        const first = providerBoundary();
+        const resumed = providerBoundary();
+        const runtime = createRecoveringAgentSessionRuntime({
+            session: first.session,
+            openSession: async () => resumed.session,
+            request: { kind: 'create', sessionId: 'run', cwd: '/repo' },
+            recover: async () => ({ status: 'continue', input: 'Continue', prepareResume: async () => undefined }),
+            signal: new AbortController().signal,
+        });
+        const host = createAgentSessionTurnInvariant({ sessionId: 'run' });
+        const accepted: AgentSessionRuntimeEvent[] = [];
+        runtime.watch(event => {
+            const observation = host.observe(event);
+            if (observation.status === 'accepted') accepted.push(observation.event);
+        });
+        try {
+            const delivery = { kind: 'newTurn', turnId: 'outer' } as const;
+            await runtime.send({ input: { text: 'Start' }, inputIds: ['initial'], delivery });
+            first.emit({ kind: 'input-accepted', inputIds: ['initial'], delivery });
+            first.emit({ kind: 'turn-start', turnId: 'outer', startedBy: 'host', agentTurnId: 'native-first' });
+            expect(host.read().activeTurnId).toBe('outer');
+            first.emit({ kind: 'turn-failed', turnId: 'outer', diagnostic: { code: 'usage_limit', severity: 'error' } });
+            await vi.waitFor(() => expect(resumed.send).toHaveBeenCalledOnce());
+            const { turnId } = resumed.send.mock.calls[0]![0].delivery;
+            resumed.emit({ kind: 'turn-start', turnId, startedBy: 'host', agentTurnId: 'native-next' });
+            resumed.emit({ kind: 'turn-agent-id-observed', turnId, agentTurnId: 'native-next' });
+            resumed.emit({ kind: 'turn-complete', turnId, agentTurnId: 'native-next' });
+            await vi.waitFor(() => expect(accepted.filter(event => event.kind === 'turn-complete')).toEqual([
+                expect.objectContaining({ turnId: 'outer', agentTurnId: 'native-first' }),
+            ]));
+            expect(host.read().activeTurnId).toBeNull();
+        } finally {
             await runtime.dispose();
         }
     });

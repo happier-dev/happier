@@ -25,6 +25,7 @@ describe('native Session Run recovery before terminalization', () => {
     }>) => Promise<RecoveryResult>, behavior: Readonly<{
         resumeFailure?: Error;
         holdContinuation?: boolean;
+        observeNativeTurnIds?: boolean;
         failureCount?: number;
         connectedServiceRuntimeTurnCompleted?: () => Promise<void>;
         unknownCustodyOnSend?: number;
@@ -62,7 +63,9 @@ describe('native Session Run recovery before terminalization', () => {
                         return { status: 'admitted' as const };
                     }
                     emit({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
-                    emit({ kind: 'turn-start', turnId, startedBy: 'host' });
+                    const agentTurnId = behavior.observeNativeTurnIds ? `native-${sends.length}` : undefined;
+                    emit({ kind: 'turn-start', turnId, startedBy: 'host', ...(agentTurnId ? { agentTurnId } : {}) });
+                    if (agentTurnId) emit({ kind: 'turn-agent-id-observed', turnId, agentTurnId });
                     if (sends.length <= failureCount) {
                         if (behavior.rekeyBeforeFailure) emit({ kind: 'provider-session-id', providerSessionId: behavior.rekeyBeforeFailure });
                         emit({ kind: 'message-delta', turnId, channel: 'assistant', text: 'Partial work. ' });
@@ -76,7 +79,7 @@ describe('native Session Run recovery before terminalization', () => {
                         } });
                     } else {
                         emit({ kind: 'message-delta', turnId, channel: 'assistant', text: 'Continued work.' });
-                        if (!holdContinuation) emit({ kind: 'turn-complete', turnId });
+                        if (!holdContinuation) emit({ kind: 'turn-complete', turnId, ...(agentTurnId ? { agentTurnId } : {}) });
                     }
                     return { status: 'admitted' as const };
                 },
@@ -116,7 +119,7 @@ describe('native Session Run recovery before terminalization', () => {
         let resolve!: (result: RecoveryResult) => void;
         const response = new Promise<RecoveryResult>(r => { resolve = r; });
         const recovery = vi.fn(async () => await response);
-        const f = fixture(recovery);
+        const f = fixture(recovery, { observeNativeTurnIds: true });
         try {
             await f.host.provisionRuntime({ initialPrompt: 'Perform effect once' });
             await vi.waitFor(() => expect(recovery).toHaveBeenCalledOnce());
