@@ -286,7 +286,7 @@ function createWorkspaceSyncActionSpecs() {
       fields: [
         { path: 'controllerMachineId', title: 'Controller machine id', widget: 'text', required: true },
         { path: 'relationshipId', title: 'Linked folders id', widget: 'text', required: true },
-        { path: 'limit', title: 'Limit', widget: 'text' },
+        { path: 'limit', title: 'Limit', widget: 'integer', required: true },
       ],
     },
     outputSchema: StrictJsonValueSchema,

@@ -14,7 +14,10 @@ import { REVIEW_START_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, WORKFLOW_METRIC
 import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
+import { WorkflowDefinitionArtifactBodyV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { resolveWorkflowActionFieldBinding } from '../../../../../cli/src/daemon/workflows/input';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -218,6 +221,47 @@ describe('workflow editor declared bindings', () => {
         expect(changed.mock.lastCall?.[0].input).toEqual({ ...initial.input,
             delivery: { kind: 'literal', value: { kind: 'session_commands', variable: 'API_TOKEN' } } });
         expect(screen.findByTestId('editor-action-secret-field-value')).toBeNull();
+    });
+    it('runs a reopened conflict-list step with a numeric limit and no cursor', async () => {
+        const initial: WorkflowActionLeafV1 = { kind: 'action', id: 'conflicts', actionId: 'workspace.sync.conflicts.list',
+            input: {
+                controllerMachineId: { kind: 'literal', value: 'machine-a' },
+                relationshipId: { kind: 'literal', value: 'linked-folders' },
+            } };
+        let saved = initial;
+        function Editor({ block: initialBlock }: { block: WorkflowActionLeafV1 }) {
+            const [block, setBlock] = React.useState(initialBlock);
+            const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'conflicts', name: 'List conflicts',
+                definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+            return <harness.WorkflowActionBlockEditor block={block} draft={draft} selected ordinal={1} total={1}
+                actions={[]} onSelect={() => {}} onChangeBlock={next => { saved = next; setBlock(next); }} testIDPrefix="editor" />;
+        }
+        const field = 'editor-action-conflicts-field-limit';
+        const first = await renderScreen(<Editor block={initial} />);
+        if (!first.findByTestId(`${field}-set`)) {
+            await first.pressByTestIdAsync('editor-action-conflicts-more-settings');
+        }
+        await first.pressByTestIdAsync(`${field}-set`);
+        const inputTestId = first.findByTestId(`${field}-literal`) ? `${field}-literal` : `${field}-text`;
+        await act(async () => first.changeTextByTestId(inputTestId, '25'));
+        await first.unmount();
+
+        const stored = JSON.stringify({ kind: 'workflow-definition.v1', definition: createWorkflowDefinitionFixture({ blocks: [saved] }) });
+        const reopened = WorkflowDefinitionArtifactBodyV1Schema.parse(JSON.parse(stored)).definition.blocks[0];
+        if (reopened?.kind !== 'action') throw new Error('Expected the saved Action block');
+        const screen = await renderScreen(<Editor block={reopened} />);
+        expect((screen.findByTestId(`${field}-literal`) ?? screen.findByTestId(`${field}-text`))?.props.value).toBe('25');
+
+        const unexpectedReference = async () => { throw new Error('This step uses literal inputs'); };
+        const spec = getActionSpec('workspace.sync.conflicts.list');
+        const entries = await Promise.all(Object.entries(reopened.input).map(async ([name, binding]) => [
+            name, await resolveWorkflowActionFieldBinding(binding, {
+                inputs: {}, resolveResult: unexpectedReference, resolveWorkspace: unexpectedReference,
+            }),
+        ] as const));
+        expect(spec.inputSchema.parse(Object.fromEntries(entries))).toEqual({
+            controllerMachineId: 'machine-a', relationshipId: 'linked-folders', limit: 25,
+        });
     });
     it('reads input-bound fields as their own rows, with no summary line repeating them', async () => {
         const block = { kind: 'action' as const, id: 'verify', actionId: 'machines.command.run', input: {
