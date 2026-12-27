@@ -689,13 +689,13 @@ fi
     const sessionId = `opencode-${provider}`;
     const expiresAt = Date.now() + 3_600_000;
     const account = { service: selectedService, accountId: sessionId };
-    const content = sealQualifiedConnectedAccountContentEnvelope({
+    const sealCredential = (accessToken: string) => sealQualifiedConnectedAccountContentEnvelope({
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind: 'credential', accountMode: 'e2ee', material: credentials.encryption,
-      payload: { v: 1, values: { accessToken: 'fixture-access', refreshToken: 'fixture-refresh', idToken: 'fixture-id', providerAccountId: 'fixture-account', expiresAtMs: String(Date.now() + 3_600_000) } },
+      payload: { v: 1, values: { accessToken, refreshToken: 'fixture-refresh', idToken: 'fixture-id', providerAccountId: 'fixture-account', expiresAtMs: String(expiresAt) } },
       randomBytes: (length) => new Uint8Array(length).fill(3),
     });
-    let snapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: account, authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision: revision, configurationRevision: null, content, metadata: { scopes: [] } });
+    let snapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: account, authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision: revision, configurationRevision: null, content: sealCredential('fixture-access'), metadata: { scopes: [] } });
     const purposeOwner = createDaemonConnectedAccountPurposeBindingRuntime({
       establishedRuntimeOwner: established, reloadController: pluginReloadController,
       resolveQualifiedConnectedAccountV4Support: () => 'advertised',
@@ -815,11 +815,12 @@ fi
       purposeOwner.invalidate({ services: [selectedService] });
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(prepared.isInvalidated()).toBe(false);
-      const requestAuth = await connectedAccounts.materialize(purpose, {
+      const readRequestAuth = () => connectedAccounts.materialize(purpose, {
         kind: 'httpHeaders',
         origin: provider === 'anthropic' ? 'https://api.anthropic.com' : 'https://chatgpt.com',
         headerNames: provider === 'anthropic' ? ['authorization'] : ['authorization', 'chatgpt-account-id'],
       }, { expectedAccount: account });
+      const requestAuth = await readRequestAuth();
       expect(requestAuth.kind).toBe('httpHeaders');
       if (requestAuth.kind !== 'httpHeaders') throw new Error('Expected request-scoped credential headers');
       expect(new Headers(requestAuth.headers).get('authorization')).toBe('Bearer fixture-access');
@@ -1001,12 +1002,16 @@ fi
         if (descriptor) await registry.retire(descriptor);
         await app.close();
       }
-      // The same Account with a different credential is a real invalidation;
-      // suppressing all projection wakes would incorrectly keep it usable.
-      snapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...snapshot, credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa' });
+      // Renewal keeps the admitted account and the next request uses its new credential.
+      snapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+        ...snapshot, credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', content: sealCredential('renewed-access'),
+      });
       for (const invalidate of purposeInvalidations) invalidate();
-      purposeOwner.invalidate();
-      await vi.waitFor(() => expect(prepared?.isInvalidated()).toBe(true));
+      purposeOwner.invalidate({ services: [selectedService] });
+      const renewedAuth = await readRequestAuth();
+      if (renewedAuth.kind !== 'httpHeaders') throw new Error('Expected renewed request-scoped credential headers');
+      expect(new Headers(renewedAuth.headers).get('authorization')).toBe('Bearer renewed-access');
+      expect(prepared.isInvalidated()).toBe(false);
       await prepared.dispose();
       await expect(access(configHome)).rejects.toMatchObject({ code: 'ENOENT' });
       await expect(prepareOpenCodeQualifiedConnectedAccounts({
