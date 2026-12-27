@@ -233,6 +233,43 @@ it('renders recorded Software and watches in Installed and shares the Software p
     expect(rpc.state.requests.filter(request => request.method !== 'capabilities.detect')).toHaveLength(0);
 });
 
+it('shows one Provider attention cause on the Machine row and in Installed’s Needs you', async () => {
+    const { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } =
+        await import('@happier-dev/protocol/providers/connections/connectionRowsV1');
+    const { countManagedInventoryToolsAttention } = await import('./inventoryAttention');
+    const serverIdentityId = 'srv_installed_provider_attention';
+    const machine = createMachineFixture({ id: 'provider-machine', metadata: { ...createMachineFixture().metadata!,
+        agentInventory: { checkedAt: 1, installedAgentIds: [] } } });
+    const displayName = 'Unreachable provider';
+    const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+        connections: [{ v: 1, id: 'pc_attention', source: { kind: 'contribution', contributionKey: 'example.provider/unavailable-source' },
+            role: 'named', displayName, displayNameMode: 'custom', deployment: { kind: 'external' }, revision: 1, createdAt: 1, updatedAt: 1 }],
+        machineGrants: [{ v: 1, connectionId: 'pc_attention', machineId: machine.id, endpointSetFingerprint: 'retained-endpoints',
+            connectionSecurityFingerprint: 'retained-security', confirmedAt: 1 }],
+    });
+    await account.restore({ serverIdentityId, catalog, machines: [machine] });
+    const scope = storage.getState().settingsScope!;
+    const inventory = await renderHook(() => useManagedInventory({
+        scope, machine: { serverIdentityId, machineId: machine.id }, projectKey: null, presented: true, kinds: ['provider'],
+    }), { wrapper: Boundary });
+    await waitForHomeGovernance(() => expect(countManagedInventoryToolsAttention(inventory.getCurrent().attention)).toBe(1));
+
+    const machinePage = await renderScreen(<PluginSurfaceFocusEligibilityProvider active>
+        <MachineInventoryBlock serverId={scope.serverId} machineId={machine.id} scope={scope} sections={['installed']} />
+    </PluginSurfaceFocusEligibilityProvider>);
+    const reason = t('settingsProviders.status.sourceUnavailable');
+    await waitForHomeGovernance(() => expect(machinePage.getTextContent()).toContain(displayName));
+    expect(machinePage.getTextContent().split(reason)).toHaveLength(2);
+    expect(machinePage.findByTestId('machine.inventory.needs')).toBeNull();
+    await machinePage.unmount();
+
+    const installed = await renderScreen(<PluginSurfaceFocusEligibilityProvider active><InstalledPage /></PluginSurfaceFocusEligibilityProvider>);
+    await waitForHomeGovernance(() => {
+        expect(installed.findByTestId('store.installed.needs')).not.toBeNull();
+        expect(installed.getTextContent().split(reason)).toHaveLength(2);
+    });
+});
+
 it.each([0, 4, 5])('keeps Open in Installed available with %i Machine rows', async count => {
     const machine = createMachineFixture({ id: 'preview-machine', metadata: {
         ...createMachineFixture().metadata!,

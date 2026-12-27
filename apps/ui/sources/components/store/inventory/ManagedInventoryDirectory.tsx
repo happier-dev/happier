@@ -238,6 +238,14 @@ function ManagedInventoryDirectoryContent(
     );
   }, [added, groupBy, included, kindSections, names.byKey, needle, state.families, state.groups, state.presentations, state.projectNames]);
   const lines = React.useMemo(() => groupManagedInventoryAttention(state.attention), [state.attention]);
+  // The Machine section carries the same Provider reason on the row in place of a separate Needs you group.
+  const providerReasons = React.useMemo(() => {
+    if (!kindSections) return undefined;
+    return new Map(state.attention.flatMap(entry =>
+      entry.kind === 'capability' && entry.row && entry.native.kind === 'provider'
+        ? [[entry.row.key, t(PROVIDER_CONNECTION_STATUS_KEY[entry.native.status])] as const]
+        : []));
+  }, [kindSections, state.attention]);
   const mixed = groupBy !== 'kind' || kindSections !== undefined;
   const pluginFolded =
     groupBy === 'kind' &&
@@ -292,6 +300,7 @@ function ManagedInventoryDirectoryContent(
           names={names}
           go={go}
           mixed={mixed}
+          providerReasons={providerReasons}
           nested={props.nested === true}
           columns={props.columns}
           preview={props.preview}
@@ -455,6 +464,7 @@ function InventorySection(
     names: MachineNames;
     go: (href: Href) => void;
     mixed: boolean;
+    providerReasons?: ReadonlyMap<string, string> | undefined;
     nested: boolean;
     columns: 1 | 2;
     preview: number | null;
@@ -506,10 +516,12 @@ function InventorySection(
   if (section.rows.length === 0 && !canContinue && !section.action) return null;
   // A section of names alone (Agents) is a genuinely title-only collection: compact rows, not the described floor
   // its columns would otherwise stand at; one described row keeps its peers on the catalog floor (S10 §5.2).
-  const titleOnly = shown.every((row) => !state.presentations.get(row.key)?.facts.context);
+  const titleOnly = shown.every((row) => !state.presentations.get(row.key)?.facts.context && !props.providerReasons?.has(row.key));
   const renderRow = (row: InstalledRow) => {
     const presentation = state.presentations.get(row.key);
     const title = presentation?.facts.title ?? row.key;
+    const context = presentation?.facts.context;
+    const reason = props.providerReasons?.get(row.key);
     const machineId = (presentation && inventoryRowGroupMachine(presentation, section.machineGroupKey)?.machineId)
       ?? props.input.machine?.machineId;
     const recipeInstallation = row.kind === 'software' && row.subject === 'recipe'
@@ -522,7 +534,7 @@ function InventorySection(
         testID={`${props.testID}.row.${row.key}`}
         title={title}
         qualifier={props.mixed ? inventoryKindWord(row.kind) : undefined}
-        description={presentation?.facts.context ?? null}
+        description={reason && context ? `${reason} · ${context}` : reason ?? context ?? null}
         lead={recipeInstallation ? machineSetupRecipeStatusWord(recipeInstallation.observation?.status ?? null) : undefined}
         whereSummary={inventoryWhereWords(presentation, props.input, props.names)}
         mark={<RowMark row={row} title={title} input={props.input} />}
