@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { WorkflowBlock, WorkflowDefinitionV1, WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { WorkflowProjectTargetV1Schema, WorkflowAcceptedWorkspaceTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import {  WorkflowRuntimeInterruption, workflowInvocationKey } from './coordinator';
@@ -976,6 +977,54 @@ describe('resolveWorkflowWorkspace', () => {
       await mkdir(created.workspace.directory, { recursive: true });
       await execFileAsync('git', ['init', '--initial-branch=main'], { cwd: created.workspace.checkoutRootPath });
       expect(await rejoin({ ...params, invocation: recorded })).toEqual({ ok: false, code: 'workspace_conflict' });
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it('uses the parent admission commit for a saved child that opens an original worktree', async () => {
+    const fixture = await createTemporaryGitProject();
+    const scm = createGitWorkflowWorkspaceTestDependencies();
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const machineId = 'machine-1';
+    const childRef = '00000000-0000-4000-8000-000000000001';
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {},
+      blocks: [{ kind: 'workflow', id: 'child', workflowRef: childRef, input: {} }] };
+    const child: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
+      workspace: { kind: 'new_worktree', source: { kind: 'original' } },
+    }, blocks: [{ kind: 'step', id: 'work', document: { text: 'Work', references: [], attachments: [] },
+      input: [], result: { kind: 'text' } }] };
+    try {
+      const prepared = await prepareWorkflowAcceptedWorkspaceTarget({ definition,
+        projectTarget: { machineId, directory: fixture.projectDirectory }, inspectLocation: scm.inspectLocation });
+      if (!prepared.ok) throw new Error(prepared.code);
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
+        context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+          workspaceTarget: prepared.workspaceTarget, origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+        admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
+          readWorkflowDefinition: async () => ({ sourceKey: childRef, definition: child }) } });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+
+      await execFileAsync('git', ['-c', 'user.name=Workflow Test', '-c', 'user.email=workflow-test@example.invalid',
+        'commit', '-m', 'test: advance source HEAD'], { cwd: fixture.root });
+      expect(await scm.inspectCommittedRevision(fixture.root)).not.toBe(fixture.revision);
+
+      const { snapshot } = accepted;
+      let worktree: string | undefined;
+      const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: createCoordinatorWorkspaceResolver({
+        store, projectWorkspace: snapshot.workspaceTarget.project,
+        originalCommittedRevision: snapshot.workspaceTarget.originalCommittedRevision, scm,
+      }), executeStep: async (params) => {
+        worktree = params.workspace.checkoutRootPath;
+        await params.beforeInputAdmission();
+        await params.onInputAccepted({ kind: 'session', sessionId: 'child-session', localInputId: 'child-input' });
+        return { kind: 'completed', result: 'done' };
+      } });
+      await expect(coordinator.run({ ...snapshot, runId: 'run-child-original' })).resolves.toEqual({ state: 'succeeded' });
+      expect(worktree).toBeDefined();
+      expect(worktree).not.toBe(fixture.root);
+      expect(await scm.inspectCommittedRevision(worktree!)).toBe(fixture.revision);
     } finally {
       await rm(fixture.root, { recursive: true, force: true });
     }

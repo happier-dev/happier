@@ -425,9 +425,10 @@ export async function admitWorkflowProjectWorkspace(input: Readonly<{
     };
     const workspaceTarget = { project, ...(sessionPlacement ? { sessionPlacement } : {}),
       ...(projectFilesForChild ? { projectFiles: projectFilesForChild } : {}) };
-    const originalCommittedRevision = workflowUsesOriginalCommittedRevision(definition)
-      ? inspected?.inspection.committedRevision ?? null : undefined;
-    if (originalCommittedRevision === null) return { ok: false, code: 'committed_revision_unavailable' };
+    const originalCommittedRevision = inspected?.inspection.committedRevision;
+    if (!originalCommittedRevision && workflowUsesOriginalCommittedRevision(definition)) {
+      return { ok: false, code: 'committed_revision_unavailable' };
+    }
     return { ok: true,
       workspaceTarget: { ...workspaceTarget, ...(originalCommittedRevision ? { originalCommittedRevision } : {}) },
       ...(workspaceSource ? { workspaceSource } : {}),
