@@ -6,7 +6,7 @@ import { WORKFLOW_RUN_UPDATE_NOTIFICATIONS_V1, WorkflowRunUpdateNotificationV1Sc
 import type { AttentionPreviewBehavior } from '@happier-dev/protocol';
 import { GuardStopWarningNotificationV1Schema, GuardAttentionNotificationV1Schema, buildGuardStopWarningPushDataV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { MachineGuardActivityNotificationV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
-import { MachineVitalsNotificationV1Schema, MachineVitalsPushRoutingDataV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
+import { MachineVitalsNotificationV1Schema, MachineVitalsPushRoutingDataV1Schema, machineVitalsNotificationIdV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { resolveMachineVitalsNextStepsV1 } from '@happier-dev/protocol/machines/vitals/resolveMachineVitalsNextStepsV1';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation/formatBytes';
 import { ServiceHealthNoticeNotificationV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
@@ -182,7 +182,7 @@ export function buildActivityNotificationContent(
       body: includePreview ? `${observation}${working} Nothing was stopped by this alert.` : '',
       data: MachineVitalsPushRoutingDataV1Schema.parse({ topic: notice.topic, kind: notice.kind, phase: notice.phase,
         machineId: notice.machineId,
-        notificationId: `machine-vitals:${JSON.stringify([notice.machineId, notice.kind, 'volumeId' in notice ? notice.volumeId : null])}`,
+        notificationId: machineVitalsNotificationIdV1(notice),
         nextSteps: resolveMachineVitalsNextStepsV1(notice, { guardEnabled: notice.guardEnabled }),
         ...(includePreview ? { machineVitals: notice } : {}),
       }),

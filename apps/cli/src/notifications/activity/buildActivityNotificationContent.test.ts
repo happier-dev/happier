@@ -4,6 +4,17 @@ import { AccountNoticePushDataV1Schema } from '@happier-dev/protocol/activity/us
 import type { ActivityNotificationEvent } from './activityNotificationEvent';
 import { buildActivityNotificationContent } from './buildActivityNotificationContent';
 
+it('keeps the affected volume routable without including its label or measurements', () => {
+  const content = buildActivityNotificationContent({
+    topic: 'resource_limit', kind: 'disk_nearly_full', phase: 'started', machineId: 'machine/a', machineName: 'Private computer',
+    at: 60_000, since: 0, guardEnabled: false, volumeId: 'volume/b', volumeLabel: 'Private disk',
+    evidence: { freeBytes: 27, totalBytes: 1000, threshold: { freeFraction: 0.1 } },
+  }, { readyIncludeMessageText: false, previewBehavior: 'status_only' });
+  expect(content).toMatchObject({ body: '', data: { notificationId: 'machine-vitals:["machine/a","disk_nearly_full","volume/b"]' } });
+  expect(content.data).not.toHaveProperty('machineVitals');
+  expect(JSON.stringify(content)).not.toMatch(/Private computer|Private disk/);
+});
+
 describe('connected account notification presentation', () => {
   it.each<ActivityNotificationEvent>([
     { topic: 'connected_service_account_switch', sessionId: 'session', serviceId: 'service-internal',

@@ -1,7 +1,7 @@
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import type { PluginNotificationPushContextV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
-import { GuardStopWarningPushDataV1Schema, readGuardStopWarningPushActionV1, MachineVitalsPushRoutingDataV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
+import { GuardStopWarningPushDataV1Schema, readGuardStopWarningPushActionV1, MachineVitalsPushRoutingDataV1Schema, readMachineVitalsPushVolumeIdV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import type { GuardStopWarningPushDataV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { machinePageHref, machineResourceAlertTab } from '@/components/machines/page/machinePageHref';
 import { beginMachinePageTabIntent } from '@/components/machines/page/machinePageIntent';
@@ -402,7 +402,7 @@ export function resolveActivityInteractionCommand(params: Readonly<{
         if (actionIdentifier !== params.defaultActionIdentifier) return { kind: 'ignore', reason: 'unknown_action' };
         const data = parsed.data;
         if (!data.serverId && !data.serverUrl) return { kind: 'ignore', reason: 'missing_identity' };
-        const tab = machineResourceAlertTab(data.kind, data.machineVitals?.kind === 'disk_nearly_full' ? data.machineVitals.volumeId : null);
+        const tab = machineResourceAlertTab(data.kind, readMachineVitalsPushVolumeIdV1(data));
         return { kind: 'openMachine', machineId: data.machineId, serverId: data.serverId ?? null, serverUrl: data.serverUrl ?? null, tab,
             route: machinePageHref({ door: 'rail', target: { machineId: data.machineId, serverId: data.serverId }, tab }) };
     }

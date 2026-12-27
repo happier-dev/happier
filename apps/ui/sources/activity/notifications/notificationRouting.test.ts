@@ -305,6 +305,21 @@ describe('notification server URL safety', () => {
 });
 
 describe('machine vitals notification taps', () => {
+    it('opens the selected volume for a status-only disk alert', () => {
+        const command = parseNotificationTap({
+            response: tapResponse({
+                topic: 'resource_limit', machineId: 'machine/a', kind: 'disk_nearly_full', phase: 'started',
+                notificationId: 'machine-vitals:["machine/a","disk_nearly_full","volume/b"]',
+                nextSteps: ['free_up_space'], serverId: 'home-a', serverUrl: 'https://home-a.test',
+            }),
+            defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER,
+        })?.command;
+        expect(command).toMatchObject({
+            kind: 'openMachine', machineId: 'machine/a', serverId: 'home-a',
+            tab: { id: 'storage', prepare: 'lowDisk', volumeId: 'volume/b' },
+        });
+    });
+
     it.each([{ kind: 'memory_pressure', tab: 'processes', sort: 'memory' }, { kind: 'cpu_busy', tab: 'processes', sort: 'cpu' },
         { kind: 'disk_nearly_full', tab: 'storage', sort: undefined }] as const)('opens $kind on its exact Home without a Session', ({ kind, tab, sort }) => {
         const command = parseNotificationTap({ response: tapResponse({ topic: 'resource_limit', machineId: 'machine/a', kind, phase: 'started',

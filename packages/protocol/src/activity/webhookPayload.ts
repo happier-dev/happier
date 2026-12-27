@@ -58,6 +58,29 @@ export const MachineVitalsPushRoutingDataV1Schema = lazyZodSchema(() => z.strict
 })));
 export type MachineVitalsPushRoutingDataV1 = z.infer<typeof MachineVitalsPushRoutingDataV1Schema>;
 
+const MACHINE_VITALS_NOTIFICATION_ID_PREFIX = 'machine-vitals:';
+
+export function machineVitalsNotificationIdV1(notice: MachineVitalsNotificationV1): string {
+  return MACHINE_VITALS_NOTIFICATION_ID_PREFIX + JSON.stringify([
+    notice.machineId, notice.kind, notice.kind === 'disk_nearly_full' ? notice.volumeId : null,
+  ]);
+}
+
+export function readMachineVitalsPushVolumeIdV1(data: MachineVitalsPushRoutingDataV1): string | null {
+  if (data.kind !== 'disk_nearly_full') return null;
+  if (data.machineVitals?.kind === 'disk_nearly_full') return data.machineVitals.volumeId;
+  if (!data.notificationId.startsWith(MACHINE_VITALS_NOTIFICATION_ID_PREFIX)) return null;
+
+  let parts: unknown;
+  try {
+    parts = JSON.parse(data.notificationId.slice(MACHINE_VITALS_NOTIFICATION_ID_PREFIX.length));
+  } catch {
+    return null;
+  }
+  return Array.isArray(parts) && parts.length === 3 && parts[0] === data.machineId && parts[1] === data.kind
+    && typeof parts[2] === 'string' && parts[2].length > 0 ? parts[2] : null;
+}
+
 const guardWarningCommon = {
   topic: z.literal('guard_stop_warning'), machineId: z.string().check(z.minLength(1)),
   stopAt: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
