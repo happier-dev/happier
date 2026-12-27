@@ -231,7 +231,7 @@ async function inspect(input: ContainerInput, options: NativeOptions, name: stri
     // A manual start resets Docker's policy RestartCount, so after our start any
     // count means cloudflared exited and the unless-stopped policy relaunched it.
     return { status: 'observed', containerId: ids[0], running: state.Running,
-        restarts: typeof state.RestartCount === 'number' ? state.RestartCount : 0 };
+        restarts: typeof row.RestartCount === 'number' ? row.RestartCount : 0 };
 }
 type Connecting = Readonly<{ status: 'connecting' }>;
 async function observeContainer(
