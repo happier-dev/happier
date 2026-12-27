@@ -329,11 +329,14 @@ function bindAccountCustodyScope(params: AccountPluginSecretCustodyOptions): Bou
         const isCredentialCurrent = () => { assertCurrent(); return true; };
         const home = createAccountServerActionDeps({ token: credentials.token, credentials, isCredentialCurrent }).homeDomainAction;
         if (!home) throw custodyError('plugin_secret_custody_unavailable', 'Account resource custody is unavailable');
-        const execute = createCliPersonalSavedSecretActionExecute({ credentials, home, isCredentialCurrent });
+        const execute = createCliPersonalSavedSecretActionExecute({ credentials, home, isCredentialCurrent,
+            // Every deletion here follows a changed binding, so a value shared meanwhile stays for the others.
+            onlyIfUnshared: true });
         const result = await execute({ actionId, input, context: { surface: 'cli' } });
         const failure = ActionExecuteFailureSchema.safeParse(result);
         if (failure.success) {
-            if (failure.data.errorCode === 'in_use' || failure.data.errorCode === 'not_found') return result;
+            // 'in_use' comes from the own reference check, 'resource_in_use' from the Home: both keep the secret.
+            if (['in_use', 'resource_in_use', 'not_found'].includes(failure.data.errorCode)) return result;
             throw custodyError(failure.data.errorCode === 'outcome_unknown' ? 'plugin_secret_outcome_unknown' : 'plugin_secret_custody_unavailable',
                 'Account resource mutation did not complete');
         }

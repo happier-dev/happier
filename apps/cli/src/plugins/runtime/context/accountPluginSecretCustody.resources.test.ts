@@ -76,6 +76,7 @@ describe('plugin resource custody through real Account and resource wiring', () 
         let currentnessUnavailable = false;
         const repairedEnvelopes: ReturnType<typeof SavedSecretResourceEnvelopeRepairInputV1Schema.parse>[] = [];
         const resourcesWithTeamGrant = new Set<string>();
+        const sharedByOwner = new Set<string>();
         const kvRows = new Map<string, { key: string; value: string; version: number }>();
         const stored = () => material ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material,
             payload: raw, randomBytes: length => new Uint8Array(length).fill(8) }) } : { t: 'plain' as const, v: raw };
@@ -140,6 +141,8 @@ describe('plugin resource custody through real Account and resource wiring', () 
             if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.delete']) {
                 const input = SharedSavedSecretDeleteInputV1Schema.parse(body);
                 expect(input.expectedSettingsVersion).toBe(version);
+                // The Home keeps a shared resource when the caller asked for that condition, and deletes it otherwise.
+                if (input.onlyIfUnshared && sharedByOwner.has(input.resourceId)) return { status: 409, data: { error: 'resource_in_use' } };
                 resources.delete(input.resourceId);
                 return { status: 200, data: { resourceId: input.resourceId } };
             }
@@ -341,6 +344,20 @@ describe('plugin resource custody through real Account and resource wiring', () 
             expect(resources.size).toBe(1);
             await expect(shared.readSavedSecret(detachedRef)).resolves.toBe('replacement-fixture-material');
             expect(await custody.get('token')).toBeNull();
+            // A value the owner has shared since stays for the others when the plugin gets a new value or another Saved Secret.
+            const boundRef = () => resolveAccountSettingsPluginSecretBinding(raw, { pluginId: 'acme.example', localId: 'token' })!.savedSecretId;
+            const shareBound = () => sharedByOwner.add(boundRef().slice('happier:shared-secret:v1:'.length));
+            await custody.set({ secretId: 'token', value: 'shared-before-replacement' });
+            const replacedRef = boundRef();
+            shareBound();
+            await custody.set({ secretId: 'token', value: 'shared-before-choice' });
+            const chosenOverRef = boundRef();
+            shareBound();
+            await router.bindExisting({ pluginId: 'acme.example', secretId: 'token', savedSecretId: detachedRef });
+            expect(boundRef()).toBe(detachedRef);
+            expect(resources.size).toBe(3);
+            await expect(shared.readSavedSecret(replacedRef)).resolves.toBe('shared-before-replacement');
+            await expect(shared.readSavedSecret(chosenOverRef)).resolves.toBe('shared-before-choice');
             resources.clear();
             redacted.length = 0;
             // Another owner grants the same schema-valid material to this Account.

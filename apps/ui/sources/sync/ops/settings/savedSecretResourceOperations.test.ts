@@ -1918,6 +1918,7 @@ describe('Saved Secret operations through their real Account and Action owners',
 
     it.each(['plain', 'e2ee'] as const)('stores plugin material only in resources on an already migrated Account: %s', async mode => {
         const account = await openAccount(mode, { raw: { preferredLanguage: 'fr' } });
+        const sharedByOwner = new Set<string>();
         account.setEffect(async (path, body) => {
             if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create']) {
                 const input = SharedSavedSecretCreateInputV1Schema.parse(body);
@@ -1930,6 +1931,8 @@ describe('Saved Secret operations through their real Account and Action owners',
             }
             if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.delete']) {
                 const input = SharedSavedSecretDeleteInputV1Schema.parse(body);
+                // The Home keeps a shared resource when the caller asked for that condition, and deletes it otherwise.
+                if (input.onlyIfUnshared && sharedByOwner.has(input.resourceId)) return Response.json({ error: 'resource_in_use' }, { status: 409 });
                 account.resources.delete(input.resourceId);
                 return Response.json({ resourceId: input.resourceId });
             }
@@ -1952,6 +1955,17 @@ describe('Saved Secret operations through their real Account and Action owners',
         expect(next?.savedSecretId !== first?.savedSecretId).toBe(true);
         expect(await eraseCurrentAccountPluginSecretBindings({ pluginId: input.pluginId, target })).toEqual({ status: 'completed', changed: true });
         expect(account.resources.size).toBe(0);
+        // A value the owner has shared since stays for the others after a new value and after erasing the plugin's data.
+        const shareBound = () => sharedByOwner.add(resolveAccountSettingsPluginSecretBinding(account.raw,
+            { pluginId: input.pluginId, localId: input.fieldId })!.savedSecretId.slice('happier:shared-secret:v1:'.length));
+        expect((await set()).status).toBe('ready');
+        shareBound();
+        expect((await set()).status).toBe('ready');
+        expect(account.resources.size).toBe(2);
+        shareBound();
+        expect(await eraseCurrentAccountPluginSecretBindings({ pluginId: input.pluginId, target })).toEqual({ status: 'completed', changed: true });
+        expect(resolveAccountSettingsPluginSecretBinding(account.raw, { pluginId: input.pluginId, localId: input.fieldId })).toBeNull();
+        expect([...account.resources.keys()].sort()).toEqual([...sharedByOwner].sort());
     });
     it.each([{}, { secrets: [] }])('reads only current material on a refresh, never Settings history (%j)', async raw => {
         const account = await openAccount('plain', { raw, historySnapshot: { preferredLanguage: 'de' } });

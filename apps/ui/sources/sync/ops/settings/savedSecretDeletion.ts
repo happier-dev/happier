@@ -67,6 +67,8 @@ export async function deleteSavedSecretResource(params: Readonly<{
     /** Owner's current Account Settings version; the reference census reads at it. */
     expectedSettingsVersion?: number;
     revokedConnectionContext?: ProfileAccountContext;
+    /** Automatic clean-up: the Home keeps the secret when it is shared with anybody (`in_use`). */
+    onlyIfUnshared?: true;
     confirmedByPresentUser?: true;
     confirmedUnreadableReferences?: boolean;
     executeAdmittedMutation?: SavedSecretAdmittedMutationExecute;
@@ -117,7 +119,7 @@ export async function deleteSavedSecretResource(params: Readonly<{
                     input: { resourceId: params.resourceId, expectedRevision,
                         expectedSettingsVersion: baseline.source.version,
                         referenceCensus: { ...referenceCensus, opaquePresetReferences: opaquePresetReferences.opaquePresetReferences },
-                        ...(params.revokedConnectionContext ? { onlyIfUnshared: true } : {}),
+                        ...(params.revokedConnectionContext || params.onlyIfUnshared ? { onlyIfUnshared: true } : {}),
                         ...(params.managedResourceDispositions ? { managedResourceDispositions: params.managedResourceDispositions } : {}),
                     },
                     parse: value => SharedSavedSecretDeleteOutputV1Schema.parse(value),

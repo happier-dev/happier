@@ -748,7 +748,7 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
   const input = { pluginId, scope: { kind: 'account' }, target: { kind: 'account' }, localId: 'enabled' };
   const actionCaller = { kind: 'session' as const, sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 };
   function admittedContext(actionId: 'plugins.settings.get' | 'plugins.settings.set'
-    | 'plugins.settings.secret.status' | 'plugins.settings.secret.unbind', accountId: string, sessionCustodianId?: string) {
+    | 'plugins.settings.secret.status' | 'plugins.settings.secret.unbind' | 'plugins.settings.secret.delete', accountId: string, sessionCustodianId?: string) {
     const requestId = `settings-${actionId}`;
     const sessionActionOrigin = sessionCustodianId === undefined ? undefined : {
       v: 1 as const, caller: actionCaller, sourceTurnId: 'requester-turn', requestId, callerPermissionMode: 'yolo' as const,
@@ -845,6 +845,15 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
   expect(sockets).toHaveLength(socketCount);
   expect(value).toBe(true);
   expect(secretSettingsVersion).toBe(3);
+  // Naming one computer never reaches the Account's own secret.
+  for (const daemonTarget of [{ secretDaemonTarget: target }, { scope: { kind: 'daemon' }, target }]) {
+    const misdirected = await executor.execute('plugins.settings.secret.delete', { ...secretInput, ...daemonTarget }, {
+      ...admittedContext('plugins.settings.secret.delete', 'custodian'), bypassApprovals: true,
+    });
+    expect(misdirected, JSON.stringify(misdirected)).toMatchObject({ ok: false, errorCode: 'invalid_arguments' });
+  }
+  expect(secretSettingsVersion).toBe(3);
+  expect(resolveAccountSettingsPluginSecretBinding(custodianSettings, secretInput)?.savedSecretId).toBe(savedSecret.id);
   const unbound = await executor.execute('plugins.settings.secret.unbind', secretInput, {
     ...admittedContext('plugins.settings.secret.unbind', 'custodian'), bypassApprovals: true,
   });
@@ -854,6 +863,9 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
   expect(resolveAccountSettingsPluginSecretBinding(custodianSettings, secretInput)).toBeNull();
   expect(custodianSettings.secrets).toEqual([expect.objectContaining({ id: savedSecret.id })]);
   expect(secretSettingsVersion).toBe(4);
+  await expect(executor.execute('plugins.settings.secret.delete', { ...secretInput, scope: { kind: 'account' }, target: { kind: 'account' } }, {
+    ...admittedContext('plugins.settings.secret.delete', 'custodian'), bypassApprovals: true,
+  })).resolves.toMatchObject({ ok: true });
 });
 
 it('reads a required Account setting from a committed plugin with no executable entrypoint', async () => {

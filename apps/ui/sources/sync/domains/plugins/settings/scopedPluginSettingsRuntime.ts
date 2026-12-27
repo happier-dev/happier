@@ -290,7 +290,7 @@ async function deletePluginCreatedResource(scope: ServerAccountScope, reference:
             const source = await readProfileTransferSourceInContext(account);
             assertCurrent();
             const result = await deleteSavedSecretResource({ scope, resourceId: ref.resourceId, expectedRevision: resource.entry.revision,
-                expectedSettingsVersion: source.source.version,
+                expectedSettingsVersion: source.source.version, onlyIfUnshared: true,
                 executeAdmittedMutation: async mutation => { assertCurrent(); return runTeamAction(mutation); } });
             if (!result.ok && result.reason !== 'in_use') throw new Error('plugin_secret_resource_cleanup_unavailable');
         });

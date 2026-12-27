@@ -1021,6 +1021,10 @@ async function executeSecretAction(params: Readonly<{
     if (params.input.canonicalOrigin !== undefined) {
       administrationError('invalid_arguments', 'Native origin routing does not apply to Account secret custody.');
     }
+    if (params.actionId !== 'plugins.settings.secret.status'
+      && (params.input.secretDaemonTarget || params.input.target?.kind === 'daemon')) {
+      administrationError('invalid_arguments', 'This secret belongs to the Account, not to one computer. Leave the computer out to change it for the Account.');
+    }
     const resolved = await accountSecretCustody({
       account: params.account,
       pluginId: params.input.pluginId,
