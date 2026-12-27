@@ -1473,35 +1473,50 @@ describe('createLocalServicesDaemonRuntime', () => {
         ]);
     });
 
-    it('preserves last-known listening entries when a listener scan failure is non-authoritative', async () => {
+    it.each(['throw', 'diagnostic'] as const)('restores a forgotten listener after a %s scan failure, but not after disappearance', async failure => {
+        let scanState: 'listening' | 'failed' | 'empty' = 'listening';
+        const diagnostic = failure === 'throw'
+            ? { code: 'local_services_inventory_scan_failed', severity: 'error' as const }
+            : { code: 'darwin_lsof_scan_failed', severity: 'warning' as const };
         const runtime = createLocalServicesDaemonRuntime({
             machineId: 'machine-a',
             inventoryEnabled: () => true,
-            scan: async () => ({
-                listeners: [],
-                processes: new Map(),
-                workspaces: [],
-                diagnostics: [{
-                    code: 'darwin_lsof_scan_failed',
-                    severity: 'warning' as const,
-                    message: 'Darwin local-service listener scan failed.',
-                }],
-            }),
+            scan: async () => {
+                if (scanState === 'failed' && failure === 'throw') throw new Error('Scan unavailable');
+                return {
+                    listeners: scanState === 'listening' ? [{ address: '127.0.0.1', port: 5173, protocol: 'tcp' }] : [],
+                    processes: new Map(),
+                    workspaces: [],
+                    diagnostics: scanState === 'failed' ? [diagnostic] : [],
+                };
+            },
             now: () => 2_000,
             startLoop: false,
         });
-        runtime.inventoryRegistry.replaceSnapshot(buildSnapshot());
+        try {
+            const initial = await runtime.inventoryRoutes.refreshSnapshot();
+            expect(initial.entries).toHaveLength(1);
+            const id = initial.entries[0]!.id;
+            const forgotten = runtime.inventoryRegistry.forgetEntry({ inventoryId: id, updatedAt: 2_000 });
+            if (!forgotten.ok) throw new Error(forgotten.reason);
+            scanState = 'failed';
+            expect(await runtime.inventoryRoutes.refreshSnapshot()).toMatchObject({
+                entries: [], refreshState: 'error', diagnostics: [diagnostic],
+            });
+            expect(runtime.inventoryRegistry.undoForget(forgotten.undoKey).ok).toBe(true);
+            expect(runtime.inventoryRegistry.getSnapshot().entries).toEqual([
+                expect.objectContaining({ id, state: 'listening' }),
+            ]);
 
-        const snapshot = await runtime.refreshInventoryNow();
-
-        expect(snapshot.refreshState).toBe('error');
-        expect(snapshot.entries).toHaveLength(1);
-        expect(snapshot.entries[0]?.state).toBe('listening');
-        expect(snapshot.diagnostics).toEqual([{
-            code: 'darwin_lsof_scan_failed',
-            severity: 'warning',
-            message: 'Darwin local-service listener scan failed.',
-        }]);
+            const forgottenAgain = runtime.inventoryRegistry.forgetEntry({ inventoryId: id, updatedAt: 2_000 });
+            if (!forgottenAgain.ok) throw new Error(forgottenAgain.reason);
+            scanState = 'empty';
+            expect(await runtime.inventoryRoutes.refreshSnapshot()).toMatchObject({
+                entries: [], refreshState: 'idle', diagnostics: [],
+            });
+            expect(runtime.inventoryRegistry.undoForget(forgottenAgain.undoKey).ok).toBe(true);
+            expect(runtime.inventoryRegistry.getSnapshot().entries).toEqual([]);
+        } finally { await runtime.stop(); }
     });
 
     it('keeps launcher targets openable after a non-authoritative inventory scan failure', async () => {

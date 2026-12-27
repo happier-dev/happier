@@ -175,7 +175,7 @@ function hasAuthoritativeListenerFacts(input: Readonly<{
 }
 
 function nonAuthoritativeInventorySnapshot(input: Readonly<{
-    previous: NormalizedLocalServiceInventorySnapshot;
+    previous: Omit<NormalizedLocalServiceInventorySnapshot, 'entries'>;
     machineId: string;
     now: number;
     diagnostics: readonly LocalServiceInventoryDiagnostic[];
@@ -381,6 +381,12 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         onNative: (snapshot: NormalizedLocalServiceInventorySnapshot) => void,
     ): Promise<NormalizedLocalServiceInventorySnapshot> => {
         const previous = inventoryRegistry.getSnapshot();
+        const publishNonAuthoritativeInventory = async (diagnostics: readonly LocalServiceInventoryDiagnostic[], generatedAt: number) => {
+            const { entries, ...previous } = inventoryRegistry.getSnapshot();
+            const snapshot = nonAuthoritativeInventorySnapshot({ previous, machineId: params.machineId, now: generatedAt, diagnostics });
+            onNative({ ...snapshot, entries });
+            return await publishInventorySnapshot(snapshot);
+        };
         // Refresh the server-features snapshot before resolving the gate so a server that toggled
         // the bit takes effect on the next tick (the refresh loop keeps it current).
         await refreshServerFeaturesSnapshot();
@@ -395,19 +401,15 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             // boundary used to produce: a surface that confidently reports no services while they
             // are running. A decided gate (the server turned the product off) IS an answer and stays
             // authoritative.
-            const snapshot = decision.state === 'unknown' && !params.inventoryEnabled
-                ? nonAuthoritativeInventorySnapshot({
-                    previous,
-                    machineId: params.machineId,
-                    now: generatedAt,
-                    diagnostics: [diagnostic],
-                })
-                : disabledInventorySnapshot({
-                    previous,
-                    machineId: params.machineId,
-                    now: generatedAt,
-                    diagnostic,
-                });
+            if (decision.state === 'unknown' && !params.inventoryEnabled) {
+                return await publishNonAuthoritativeInventory([diagnostic], generatedAt);
+            }
+            const snapshot = disabledInventorySnapshot({
+                previous,
+                machineId: params.machineId,
+                now: generatedAt,
+                diagnostic,
+            });
             onNative(snapshot);
             return await publishInventorySnapshot(snapshot);
         }
@@ -443,25 +445,15 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         }
         generatedAt = now();
         if (!hasAuthoritativeListenerFacts(result)) {
-            const snapshot = nonAuthoritativeInventorySnapshot({
-                previous,
-                machineId: params.machineId,
-                now: generatedAt,
-                diagnostics: [...result.diagnostics, ...workspaceDiagnostics],
-            });
-            onNative(snapshot);
-            return await publishInventorySnapshot(snapshot);
+            return await publishNonAuthoritativeInventory([...result.diagnostics, ...workspaceDiagnostics], generatedAt);
         }
         const ownership = params.processOwnershipRuntime
             ? await params.processOwnershipRuntime.resolveSnapshot(localServiceFactsSnapshot(result.processes, generatedAt), result.listeners)
             : undefined;
         if (ownership?.status === 'unavailable') {
-            const snapshot = nonAuthoritativeInventorySnapshot({ previous, machineId: params.machineId, now: generatedAt,
-                diagnostics: [...result.diagnostics, ...workspaceDiagnostics, {
-                    code: 'local_services_process_ownership_unavailable', severity: 'warning', message: ownership.reason,
-                }] });
-            onNative(snapshot);
-            return await publishInventorySnapshot(snapshot);
+            return await publishNonAuthoritativeInventory([...result.diagnostics, ...workspaceDiagnostics, {
+                code: 'local_services_process_ownership_unavailable', severity: 'warning', message: ownership.reason,
+            }], generatedAt);
         }
         const ownedProcesses = ownership?.rows ?? resolveLocalServiceOwnership({
             processes: result.processes, now: generatedAt, terminalRegistry, listeners: result.listeners,
@@ -575,8 +567,9 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
                     rejectNative(error);
                 }
                 if (includeWorkspaceDetails) lastInventoryObservationAt = now();
+                const { entries: _visibleEntries, ...previous } = inventoryRegistry.getSnapshot();
                 inventoryRegistry.replaceSnapshot(nonAuthoritativeInventorySnapshot({
-                    previous: inventoryRegistry.getSnapshot(),
+                    previous,
                     machineId: params.machineId,
                     now: now(),
                     diagnostics: [{ code: 'local_services_inventory_scan_failed', severity: 'error' }],
@@ -724,7 +717,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
     });
     let publishedLauncherTargets: Awaited<ReturnType<typeof scannedLauncherFeed.getSnapshot>>['targets'] = [];
     let declarationObservationFailure: LocalServiceInventoryDiagnostic | undefined;
-    const publishInventorySnapshot = async (snapshot?: NormalizedLocalServiceInventorySnapshot, previewRegistrationChanged = false): Promise<NormalizedLocalServiceInventorySnapshot> => {
+    const publishInventorySnapshot = async (snapshot?: Parameters<typeof inventoryRegistry.replaceSnapshot>[0], previewRegistrationChanged = false): Promise<NormalizedLocalServiceInventorySnapshot> => {
         // Scan ticks project admitted declarations and endpoint-free managed occurrences. Reuse
         // the real launcher projection so suppressing observation metadata cannot hide those
         // changes, or give a second implementation authority over its material fields.
@@ -756,14 +749,14 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             await scannedLauncherFeed.refreshRunTargets(roots, signal, options);
             if (signal.aborted) return;
             declarationObservationFailure = undefined;
-            const snapshot = inventoryRegistry.getSnapshot();
+            const { entries: _visibleEntries, ...snapshot } = inventoryRegistry.getSnapshot();
             const diagnostics = snapshot.diagnostics.filter(item => item.code !== 'local_services_declaration_observation_unavailable');
             await publishInventorySnapshot(diagnostics.length !== snapshot.diagnostics.length ? { ...snapshot, diagnostics } : undefined);
         },
         onError(error, diagnostic) {
             params.onError?.(error);
             declarationObservationFailure = diagnostic;
-            const snapshot = inventoryRegistry.getSnapshot();
+            const { entries: _visibleEntries, ...snapshot } = inventoryRegistry.getSnapshot();
             if (!isDeepStrictEqual(snapshot.diagnostics.find(item => item.code === diagnostic.code), diagnostic)) {
                 inventoryRegistry.replaceSnapshot({ ...snapshot,
                     diagnostics: [...snapshot.diagnostics.filter(item => item.code !== diagnostic.code), diagnostic] });

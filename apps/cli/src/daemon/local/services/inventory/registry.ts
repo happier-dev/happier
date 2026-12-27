@@ -38,13 +38,17 @@ import type { SessionHeldAgentProcesses } from '../sessionHeldAgents';
 
 export type LocalServiceInventorySubscriber = (event: LocalServiceInventoryRegistryEvent) => void;
 
+/** Omit entries for metadata updates that do not observe listeners. */
+export type LocalServiceInventoryPublication = Omit<NormalizedLocalServiceInventorySnapshot, 'entries'> &
+    Partial<Pick<NormalizedLocalServiceInventorySnapshot, 'entries'>>;
+
 export type LocalServiceInventoryRegistry = Readonly<{
     getSnapshot(): NormalizedLocalServiceInventorySnapshot;
     /** Native projection input, including hidden entries; never a visible inventory response. */
     readScannedEntries(): readonly NormalizedLocalServiceInventoryEntry[];
     /** Wake derived projections without replacing listener or forgotten-entry facts. */
     invalidate(reason?: 'preview'): void;
-    replaceSnapshot(snapshot: NormalizedLocalServiceInventorySnapshot, options?: Readonly<{
+    replaceSnapshot(snapshot: LocalServiceInventoryPublication, options?: Readonly<{
         /** A material launcher change shares this Machine's existing inventory watch. */
         invalidate?: boolean;
     }>): void;
@@ -243,8 +247,9 @@ export function createLocalServiceInventoryRegistry(
             publish(createLocalServiceInventorySnapshotEvent(snapshot));
         },
         replaceSnapshot(nextSnapshot, replaceOptions) {
-            scannedEntries = nextSnapshot.entries;
-            const visibleEntries = nextSnapshot.entries.filter((entry) => {
+            const { entries: observedEntries = scannedEntries, recordedProgramFailures, ...nextFacts } = nextSnapshot;
+            scannedEntries = observedEntries;
+            const visibleEntries = observedEntries.filter((entry) => {
                 const fallbackKey = inventoryFallbackKey(entry);
                 const fallbackSuppression = forgottenFallbackKeys.get(fallbackKey);
                 if (!fallbackSuppression) {
@@ -288,7 +293,6 @@ export function createLocalServiceInventoryRegistry(
                 });
             }
             const previousFailures = snapshot.recordedProgramFailures ?? [];
-            const { recordedProgramFailures, ...nextFacts } = nextSnapshot;
             const nextFailures = recordedProgramFailures ?? [];
             const failuresChanged = !isDeepStrictEqual(previousFailures, nextFailures);
             const changed = replaceOptions?.invalidate === true || entriesChanged || bgChanged || failuresChanged
