@@ -1,31 +1,23 @@
-// Round 11 · Bots v9 (copy: r11/copy/bots.md, the locked Copy Sheet, used verbatim; accuracy: r11/briefs/
-// bots-complete-inventory.md §1 fixes + §3). Centred hero over the Work tab → a 48px dotted wall (agents, five Channels, MCP
-// tools, two balanced rows) → an 18-row feature index (`gets`, every row a jump link) → R10's living diagram (corrected copy
-// and frames) → "Wake on schedules…" (`custom`, a trigger picker over a four-row admission timeline) → three alternating
-// spotlights with real 2x frames (wakes, memory, workers) → "Steer and approve…" (`custom`, a neutral chat thread per
-// Channel) → a five-tab showcase (`tabs`, one large frame each) → the empty-seat E2EE line-up (`seat`) → fifteen linked
-// "everything else" tiles → a four-row technical ledger → ten FAQ → dusk. Custom section styles are scoped in /features/bots.
+// Bots: a colleague made of software. A live scene opens each chapter (../scenes/bots); the working demos, real screenshots and facts follow it.
 //
-// Truth rules (inventory §3 Principles): only GA / DEV / EXP / PREVIEW capabilities are sold. PLAN and PROP items stay off
-// the page: the inline memory diff card, a Slack custom bot identity, a first-party template set, labelled self-wakes,
-// just-in-time Connect cards, @mentions, group rooms. Pause, one Send and pass-up are labelled 0.3 preview (composed checks
-// still failing). Antigravity is the Google agent named on this page (owner ruling, same as the Agents page).
-// Copy sources for the interactive blocks: one-time schedule copy from apps/ui/.../workflowTriggersTranslations.shared.ts
-// ("Once at …", "Missed on …"); PR watch modes from packages/plugins/channels/src/sessionPullRequestWatchPolicy.ts (Off,
-// Notify, Analyse, Address, Auto-fix; fix attempts default 3); chat commands from packages/plugins/channels/src/commands.ts
-// (`/allow <id> [request|session]`, `/deny`, `/answer`, `/stop`, `/new`, `/resume`); binding support from apps/docs/.../
-// extending/channels.mdx § Binding support and § Receipt and working feedback (Slack only); template fields from
-// packages/protocol/src/bots/templates/botTemplateV1.ts; `pausedAt` (epoch ms, Bots only) from sessions/identity/sessionBotV1.ts.
-// Frames: r11/media/bots (2x exports: session-orchestration-1126 work/auto frames; bot-templates r2 What's new and Make my own,
-// coordination-v3 K2 Memory and T2 Participants, re-rendered with neutral names), r11/assets/lab, r11/media/agents/notch.
-// Crops exclude unshipped UI: auto-A1-rc ends below the lab's per-Bot Pause switch, make-A ends above the "asks you to
-// connect when it first needs it" line, living-A shows only its Habits pane (no memory diff card).
+// Copy sources for the demos below: one-time schedule copy from apps/ui/.../workflowTriggersTranslations.shared.ts ("Once at …", "Missed on …");
+// PR watch modes from packages/plugins/channels/src/sessionPullRequestWatchPolicy.ts (Off, Notify, Analyse, Address, Auto-fix; fix attempts
+// default 3); chat commands from packages/plugins/channels/src/commands.ts; what a link supports from apps/docs/.../extending/channels.mdx
+// § Binding support and § Receipt and working feedback (Slack only); template fields from packages/protocol/src/bots/templates/botTemplateV1.ts;
+// `pausedAt` (epoch ms) from sessions/identity/sessionBotV1.ts. Not on the page because it doesn't exist: a custom bot identity in Slack,
+// @mentions, group rooms.
 import R10_BOTS from '../engines/diagram/bots.data.js';
 import { theme, onTheme } from '../engines/runtime.ts';
 import { paintMarks } from '../engines/marks-r11.js';
 import { head as auiHead, you as auiYou, say as auiSay, tools as auiTools, composer as auiComposer, icon as auiIcon } from '../engines/aui.js';
 import { PARTICIPANTS_POLICY, POLICY_POPOVER } from '../shared/discussionCaptures.js';
 import { reserveHTML } from '../engines/reserve.js';
+import * as crew from '../scenes/bots/crew.js';
+import * as day from '../scenes/bots/day.js';
+import * as gate from '../scenes/bots/gate.js';
+import * as line from '../scenes/bots/line.js';
+import * as once from '../scenes/bots/once.js';
+import * as wall from '../scenes/bots/wall.js';
 
 const DESK = [2880, 1840];
 const LAB = [2880, 1880];
@@ -124,7 +116,7 @@ const WAKES = {
   },
   message: {
     label: 'Team message', hint: 'Slack or Discord', icon: 'chat', pos: [72, 86], title: 'Message in #releases', sub: 'A linked Slack or Discord thread starts a Workflow run',
-    fire: ['Mara in #releases: “cut rc.3”', 'A Slack thread linked to Scout'],
+    fire: ['Maya in #releases: “cut rc.3”', 'A Slack thread linked to Scout'],
     admit: ['Admitted', 'Bot active · sender on the allowlist'],
     work: ['Runs the Release readiness workflow', 'Same rules, same memory'], hold: false,
     land: ['Result posted back to #releases', 'In the same thread'],
@@ -139,7 +131,7 @@ const WAKES = {
     say: 'A step in your CI calls the Action API with a token scoped to this job, and Scout picks up from there.',
   },
   alert: {
-    label: 'Error alert', hint: 'Sentry email', icon: 'mail', pos: [14, 40], title: 'Alert in alerts@northstar.dev', sub: 'An alert email lands in a mailbox linked to Scout',
+    label: 'Error alert', hint: 'Sentry email', icon: 'mail', pos: [14, 40], title: 'Alert in alerts@rye.example.com', sub: 'An alert email lands in a mailbox linked to Scout',
     fire: ['Sentry: TypeError spike in checkout', 'Alert email in a linked mailbox'],
     admit: ['Admitted', 'Bot active · sender allowed'],
     work: ['Investigates read-only', 'Matches the stack trace to today’s deploy'], hold: false,
@@ -197,7 +189,7 @@ const wakeHTML = () => `<div class="bwk" data-wk data-trig="schedule" data-mode=
         </section>
       </div>
     </div>
-    <div class="tm__foot bwk__foot" data-quiet><p class="tm__status ed-reserve" tabindex="-1"><span aria-live="polite" data-wk-status></span>${reserveHTML(wkSays())}</p><p class="tm__note">Pausing a Bot is in preview.</p></div>
+    <div class="tm__foot bwk__foot" data-quiet><p class="tm__status ed-reserve" tabindex="-1"><span aria-live="polite" data-wk-status></span>${reserveHTML(wkSays())}</p><p class="tm__note">A run that was skipped is never repeated on its own.</p></div>
   </div>`;
 
 const WK_SKIP_SAY = 'Skipped while Scout is paused. Work already running finishes, and this run is never replayed when you resume.';
@@ -286,15 +278,15 @@ function mountWake(sec) {
    Happier), then the reply lands. Beside it, what each link supports, from channels.mdx § Binding support. There is no
    custom bot identity: replies come from your Channel bot. Styles live in /features/bots (.bcc). */
 const CC = {
-  slack: { name: 'Slack', where: '#releases', kind: 'Channel thread', who: 'Mara', status: true, chat: true,
+  slack: { name: 'Slack', where: '#releases', kind: 'Channel thread', who: 'Maya', status: true, chat: true,
     caps: { files: true, perThread: true, start: false, status: true } },
-  discord: { name: 'Discord', where: '#release-0-3', kind: 'Channel', who: 'Mara', status: false, chat: true,
+  discord: { name: 'Discord', where: '#release-0-3', kind: 'Channel', who: 'Maya', status: false, chat: true,
     caps: { files: true, perThread: true, start: true, status: false } },
-  telegram: { name: 'Telegram', where: 'Ops on-call', kind: 'Forum topic', who: 'Mara', status: false, chat: true,
+  telegram: { name: 'Telegram', where: 'Ops on-call', kind: 'Forum topic', who: 'Maya', status: false, chat: true,
     caps: { files: true, perThread: true, start: true, status: false } },
-  email: { name: 'Email', where: 'releases@northstar.dev', kind: 'Mailbox', who: 'Mara', status: false, chat: false,
+  email: { name: 'Email', where: 'releases@rye.example.com', kind: 'Mailbox', who: 'Maya', status: false, chat: false,
     caps: { files: true, perThread: true, start: true, status: false } },
-  github: { name: 'GitHub', where: 'northstar/app · PR #212', kind: 'Pull request', who: 'Mara', status: false, chat: false, poll: true,
+  github: { name: 'GitHub', where: 'rye/shop · PR #212', kind: 'Pull request', who: 'Maya', status: false, chat: false, poll: true,
     caps: { files: false, perThread: false, start: false, status: false } },
 };
 const CC_CAPS = [
@@ -325,7 +317,7 @@ const ccSteps = (id) => {
 };
 const ccDone = (id) => (id === 'github' ? 'Pushed the fix. CI is green on #212.' : 'Sent. rc.2 is on TestFlight for 38 testers.');
 const ccItem = (s) => {
-  if (s.k === 'you') return `<div class="bcc__msg"><span class="bcc__av" aria-hidden="true">M</span><p><b>Mara</b><span>${esc(s.text)}</span></p></div>`;
+  if (s.k === 'you') return `<div class="bcc__msg"><span class="bcc__av" aria-hidden="true">M</span><p><b>Maya</b><span>${esc(s.text)}</span></p></div>`;
   if (s.k === 'status') return `<p class="bcc__status" data-cc-status><i></i><span>${s.steps[0]}</span><small>no message content is shown</small></p>`;
   if (s.k === 'bot') return `<div class="bcc__msg bcc__msg--bot"><span class="bcc__av" aria-hidden="true"><canvas data-dot-icon="bot" data-size="18"></canvas></span><p><b>Scout <em>Bot</em></b><span>${esc(s.text)}</span></p></div>`;
   if (s.k === 'ask') return `<div class="bcc__ask" data-cc-ask><p class="bcc__askh"><i></i>Needs approval · ${esc(s.text)}</p><p class="bcc__askc">Reply <code>/allow 3f2a</code> or <code>/deny 3f2a</code></p></div><button type="button" class="bcc__you" data-cc-allow><span class="bcc__av" aria-hidden="true">Y</span><code>${esc(s.cmd)}</code><small>Send</small></button>`;
@@ -682,14 +674,14 @@ function mountIdentity(root) {
   let body = 'scout';
   const small = () => matchMedia('(max-width: 760px)').matches;
   const paint = (t) => import('../engines/cast.js').then(({ paintBot }) => {
-    paintBot(big, body, { size: small() ? 76 : 96, theme: t });
-    tiles.forEach(([id, c]) => paintBot(c, id, { size: small() ? 30 : 36, theme: t }));
+    paintBot(big, body, { size: small() ? 150 : 260, theme: t });
+    tiles.forEach(([id, c]) => paintBot(c, id, { size: small() ? 40 : 54, theme: t }));
   });
   const radios = [...bid.querySelectorAll('[data-bid-body]')];
   const pick = (id, focus) => {
     body = id;
     radios.forEach((r) => { const on = r.dataset.bidBody === id; r.setAttribute('aria-checked', String(on)); r.tabIndex = on ? 0 : -1; if (on && focus) r.focus(); });
-    import('../engines/cast.js').then(({ paintBot }) => paintBot(big, body, { size: small() ? 76 : 96, theme: theme() }));
+    import('../engines/cast.js').then(({ paintBot }) => paintBot(big, body, { size: small() ? 150 : 260, theme: theme() }));
     if (bid.dataset.motion !== 'still' && !reduced()) { bid.classList.remove('is-hop'); void bid.offsetWidth; bid.classList.add('is-hop'); }
   };
   radios.forEach((r) => r.addEventListener('click', () => pick(r.dataset.bidBody)));
@@ -706,105 +698,43 @@ function mountIdentity(root) {
 
 /* ── Page ────────────────────────────────────────────────────────────────────────────────────────────────────────────── */
 export default {
+  // The look around live scenes, and its styles.
+  look: 'scenes',
+  styles: ['scenes'],
 
   hero: {
     layout: 'center',
-    title: 'Proactive AI teammates that work on their&nbsp;own.',
-    lede: 'Give a Bot a standing job, your team’s rules, and a machine to run on. It wakes on schedules, pull requests, and chat messages, remembers what you decide, and asks before anything risky.',
-    desk: { r11: 'bots/work-W1-top', size: DESK, crop: [700, 64, 2100, 1776], alt: 'Release captain, a Happier Bot, running a scheduled release check across four worker sessions and pausing for your TestFlight decision.' },
-    narrow: { r11: 'bots/work-W1-390', size: [780, 1688], crop: [0, 100, 780, 652], alt: 'Release captain’s Work tab on a phone: the release goal, three of five steps done.' },
-    cap: 'A Bot running a scheduled check, coordinating parallel workers, and holding only the real decisions for your tap.',
-    disc: '0.42,0.1,1.15',
+    title: 'Bots that know their job.<br>You have the&nbsp;last&nbsp;word.',
+    lede: 'A Bot is an AI teammate with a name, a face, a memory and a computer of its own. It wakes on schedules, pull requests and messages, finishes routine work, and asks before anything risky.',
+    scene: crew.html,
+    mount: crew.mount,
   },
 
   sections: [
     {
-      type: 'ecosystem',
-      style: 'wall',
-      id: 'bots-wall',
-      label: 'Any coding agent · five Channels · your MCP servers · any machine',
-      items: [
-        { mark: 'claude', label: 'Claude Code' },
-        { mark: 'codex', label: 'Codex' },
-        { mark: 'antigravity', label: 'Antigravity' },
-        { mark: 'opencode', label: 'OpenCode' },
-        { mark: 'cursor', label: 'Cursor' },
-        { mark: 'copilot', label: 'GitHub Copilot' },
-        { mark: 'slack', label: 'Slack', note: 'Channels' },
-        { mark: 'discord', label: 'Discord', note: 'Channels' },
-        { mark: 'telegram', label: 'Telegram', note: 'Channels' },
-        { mark: 'email', label: 'Email', note: 'Channels' },
-        { mark: 'github', label: 'GitHub', note: 'Channels' },
-        { mark: 'linear', label: 'Linear', note: 'via MCP' },
-        { mark: 'sentry', label: 'Sentry', note: 'via MCP' },
-        { icon: 'cube', label: 'MCP servers' },
-        { icon: 'pointer', label: 'Computer use' },
-        { icon: 'machines', label: 'Any machine' },
-      ],
-    },
-
-    {
-      type: 'gets',
-      id: 'gets',
-      eyebrow: 'WHAT YOU CAN DO',
-      title: 'Everything a Bot takes off your&nbsp;plate.',
-      items: [
-        // Delegate
-        { icon: 'agent', href: '#how-it-works', title: 'Give a Bot a standing job', text: 'Any session becomes a Bot with its own instructions, memory, skills, Machine and agent.' },
-        { icon: 'palette', href: '#identity', title: 'A name and a face you recognise', text: 'Pick a body, let it draw its own, and choose how lively it is.' },
-        { icon: 'subagents', href: '#workers', title: 'Lead parallel workers', text: 'One Bot splits a goal across worker sessions and Machines.' },
-        { icon: 'sessions', href: '#workers', title: 'Put any session under a Bot', text: '“Report to…” hands ongoing work to a Bot’s Work tab.' },
-        // Wake
-        { icon: 'clock', href: '#wake-sim', title: 'Wake on schedules and one-time follow-ups', text: 'Cron, intervals or “Once at 14:00”; missed runs never pile up.' },
-        { icon: 'review', href: '#wake-sim', title: 'Watch a pull request until it’s green', text: 'Notify, analyse, address or auto-fix CI failures.' },
-        { icon: 'gauge', href: '#wake-sim', title: 'Pause one Bot or all of them', text: 'Running work finishes; skipped runs are never replayed.' },
-        // Teach
-        { icon: 'bookmark', href: '#memory-receipts', title: 'Memory you can read and correct', text: 'Save an answer as a decision, settle duplicates, and Undo a forget.' },
-        { icon: 'file', href: '#memory', title: 'Instructions it proposes, you approve', text: 'Standing rules from your Prompt Library, private to you.' },
-        { icon: 'check', href: '#memory', title: 'Skills it writes for itself', text: 'New skills stay on for that Bot until you widen them.' },
-        // Reach
-        { icon: 'channels', href: '#chat-control', title: 'Slack, Discord, Telegram, email and GitHub', text: 'Link a thread to a Bot; replies come back to it.' },
-        { icon: 'lock', href: '#chat-control', title: 'Approve and answer from the chat', text: '<code>/allow</code>, <code>/answer</code> and <code>/stop</code>, under a per-room permission ceiling.' },
-        { icon: 'chat', href: '#chat-control', title: 'Daily briefs into a thread', text: 'A schedule posts the summary where your team reads it.' },
-        { icon: 'team', href: '#more-t-discussions', title: 'Discussions with reply policies', text: 'Answers when addressed, reads only, drafts for approval, or watches.' },
-        // Share
-        { icon: 'bot', href: '#templates', title: 'Ready-made Bots and shareable templates', text: 'Start from a ready-made Bot or the Store, or give a teammate a copy of yours. Everyone connects their own accounts and Machine.' },
-        { icon: 'review', href: '#templates-t-updates', title: 'Updates you review line by line', text: 'Keep mine, take theirs or both; learned memory stays.' },
-        // Where it runs
-        { icon: 'cloud', href: '/features/machines', title: 'Local machines, local sandboxes, or the cloud', text: 'Run Bots on your laptop, inside local Docker/Lima sandboxes, on a VPS, or in on-demand cloud sandboxes.' },
-        { icon: 'folder', href: '/features/remote-workspaces', title: 'Synced workspaces & worker pools', text: 'Keep repos synced across machines and offload heavy tests, typechecks, and builds to a pool of worker machines.' },
-        // Control
-        { icon: 'lock', href: '#e2ee', title: 'Ask first on any action', text: 'Deploys, tags and outside messages wait for your tap.' },
-        { icon: 'key', href: '#e2ee', title: 'Encrypted to your devices', text: 'Transcripts, instructions and memory; your Home only relays encrypted data.' },
-        { icon: 'pointer', href: '#more-t-computer', title: 'Computer use, browser and MCP', text: 'Watch it drive real apps and take over from your phone.' },
-      ],
-    },
-
-    {
-      type: 'diagram',
-      id: 'how-it-works',
-      eyebrow: 'HOW A BOT WORKS',
-      title: 'From a standing job to a shareable team&nbsp;playbook.',
-      lede: 'Step through how a Bot runs on your machine or sandbox, wakes on triggers, remembers decisions, and turns into a reusable template your whole team can copy.',
-      model,
-    },
-
-    {
       type: 'custom',
       id: 'identity',
-      eyebrow: 'A FACE YOU RECOGNISE',
-      title: 'Give each Bot a name, a face and its own&nbsp;job.',
-      lede: 'A Bot is a Session with a personality: its own name, instructions and face, so you can tell Release captain from CI fixer at a glance. Pick a body, ask the Bot to draw its own, and choose how lively it is.',
+      title: 'Give it a name, a face and a&nbsp;job.',
+      lede: 'A Bot is a Session with a personality and its own instructions, so you can tell Release captain from CI fixer at a glance. Pick a body or ask the Bot to draw its own.',
       html: identityHTML(),
       mount: mountIdentity,
     },
 
     {
       type: 'custom',
+      id: 'day',
+      title: 'It wakes itself up.',
+      lede: 'On a schedule, for a pull request or because somebody wrote to it. Then it does its job and goes back to sleep.',
+      html: day.html,
+      mount: day.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'wake-sim',
-      eyebrow: 'PROACTIVE TRIGGERS',
-      title: 'Wake on schedules, pull requests, or team&nbsp;messages.',
-      lede: 'Schedules, pull requests, chat threads, CI webhooks and alerts all flow into one Bot. Pick a trigger to see it admitted, run, pause at a risky step, or skip cleanly when paused or offline.',
+      title: 'Five ways to wake a&nbsp;Bot.',
+      lede: 'Schedules, pull requests, team messages, CI webhooks and error alerts. Pick one and watch it run, stop at a risky step, or skip cleanly when the Bot is paused or its machine is offline.',
       html: wakeHTML(),
       mount: mountWake,
     },
@@ -812,76 +742,157 @@ export default {
     {
       type: 'spotlights',
       id: 'spotlights',
-      label: 'Schedules, memory and parallel workers',
+      label: 'On your calendar and your pull requests',
       items: [
         {
           id: 'proactive',
-          eyebrow: 'SCHEDULES & PR WATCH',
-          title: 'Wakes on your calendar and your repo.',
-          text: 'Attach cron schedules, intervals, one-time follow-ups, or pull-request CI watches with auto-fix. Pause one Bot or all of them anytime, and skipped runs never pile up.',
+          title: 'On your calendar. On your pull requests.',
+          text: 'Give a Bot a cron schedule, an interval or a one-time follow-up, or let it watch a pull request and fix what fails in CI. Pause one Bot or all of them; skipped runs never pile up.',
           points: [
             'Attach cron schedules, intervals, or one-time follow-ups like “Once at 14:00”',
             'Watch pull requests in Notify, Analyse, Address, or Auto-fix mode (up to 3 fix attempts by default)',
             'Pause one Bot or all of them anytime: running work finishes and skipped or offline runs never pile up',
           ],
           pic: { r11: 'bots/auto-A1-rc', size: DESK, crop: [1908, 583, 864, 780], alt: 'Release captain’s Automations: a one-time App Store check at 14:00, Fridays 16:00 release readiness, a release-branch trigger, a nightly smoke test that failed while the Pixel 8 was offline, and a suggested changelog tidy that is off.' },
-          cap: 'Recurring schedules and event triggers attached directly to a Bot.',
-        },
-        {
-          id: 'memory',
-          eyebrow: 'READABLE MEMORY',
-          title: 'Memory you can read, edit, and roll back.',
-          text: 'Every rule and decision lives in a readable document with its reason, source, and approver, never in opaque vectors. Approve the instructions and Skills a Bot proposes, and take back a forgotten fact with Undo.',
-          points: [
-            'Inspect every fact and decision with its reason, source, approver, scope, and expiry',
-            'Review and approve standing instruction updates or new Skills a Bot writes for itself',
-            'Replaced and forgotten facts move to history, searchable but never loaded',
-          ],
-          pic: { r11: 'bots/memory-K2', size: LAB, crop: [1530, 300, 1336, 1240], alt: 'A decision in a Memory document: its reason, where it was decided, who approved it, what it applies to, when it expires, what agents see, and its history.' },
-          cap: 'Readable memory and decisions you can inspect, edit, or undo anytime.',
-        },
-        {
-          id: 'workers',
-          eyebrow: 'PARALLEL WORKERS',
-          title: 'One goal, many workers, only real decisions.',
-          text: 'Split a goal across worker sessions using agents and machines the Bot can run on. Attach ongoing sessions with Report to… and see which decisions need you.',
-          points: [
-            'Split one goal across parallel worker sessions on any installed agent or connected machine',
-            'Attach existing sessions to a Bot’s Work tab with “Report to…”',
-            'Answer batched permissions and questions in Needs you with Allow once or Deny',
-          ],
-          pic: { r11: 'bots/work-W1-top', size: DESK, crop: [1904, 572, 872, 1003], alt: 'Needs you in Release captain’s Work tab: the Smoke test on Pixel 8 worker asks one permission and one question, answerable in place with Allow once or Deny.' },
-          cap: 'Parallel workers reporting progress and surfacing only real decisions in Needs you.',
         },
       ],
     },
 
     {
       type: 'custom',
+      id: 'once',
+      title: 'Answer it once.<br>It stays answered.',
+      lede: 'A Bot asks when it doesn’t know. Say “from now on”, and it never has to ask you that again.',
+      html: once.html,
+      mount: once.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'memory-receipts',
-      eyebrow: 'MEMORY YOU CAN READ',
-      title: 'Answer a question once, and it stays&nbsp;answered.',
-      lede: 'Save any answer as a decision with its reason and source. Settle look-alikes in one tap, and take back anything with Undo.',
+      title: 'From your answer to its&nbsp;memory.',
+      lede: 'Answer a question once and save it as a decision, with its reason and source. Settle look-alikes in one tap, and take back anything with Undo.',
       html: memoryHTML(),
       mount: mountMemory,
     },
 
     {
       type: 'custom',
+      id: 'remembers',
+      title: 'Everything it knows is on the&nbsp;wall.',
+      lede: 'Read what your Bot remembers, change a line, or take it back. What you take back, it unlearns.',
+      html: wall.html,
+      mount: wall.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'memory-more',
+      label: 'A memory you can read',
+      items: [
+        {
+          id: 'memory',
+          flip: true,
+          title: 'A memory you can read.',
+          text: 'Read it, edit it and roll it back. Every rule and decision lives in a readable document with its reason, source, and approver, never in opaque vectors. Approve the instructions and Skills a Bot proposes, and take back a forgotten fact with Undo.',
+          points: [
+            'Inspect every fact and decision with its reason, source, approver, scope, and expiry',
+            'Review and approve standing instruction updates or new Skills a Bot writes for itself',
+            'Replaced and forgotten facts move to history, searchable but never loaded',
+          ],
+          pic: { r11: 'bots/memory-K2', size: LAB, crop: [1530, 300, 1336, 1240], alt: 'A decision in a Memory document: its reason, where it was decided, who approved it, what it applies to, when it expires, what agents see, and its history.' },
+        },
+      ],
+    },
+
+    {
+      type: 'spotlights',
+      id: 'workers-more',
+      label: 'One goal, many workers',
+      items: [
+        {
+          id: 'workers',
+          wide: true,
+          title: 'One goal, many workers. Only real decisions reach you.',
+          text: 'Split a goal across worker sessions using agents and machines the Bot can run on. Attach ongoing sessions with Report to… and see which decisions need you.',
+          points: [
+            'Split one goal across parallel worker sessions on any installed agent or connected machine',
+            'Attach existing sessions to a Bot’s Work tab with “Report to…”',
+            'Answer batched permissions and questions in Needs you with Allow once or Deny',
+          ],
+          pic: { r11: 'bots/work-W1-top', size: DESK, crop: [700, 64, 2100, 1776], mcrop: [1904, 572, 872, 1003], alt: 'Release captain, a Happier Bot, running a scheduled release check across four worker sessions and pausing for your TestFlight decision. Needs you: the Smoke test on Pixel 8 worker asks one permission and one question, answerable in place with Allow once or Deny.' },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'reach',
+      title: 'One Bot. Wherever you&nbsp;are.',
+      lede: 'Talk to the same Bot in Slack, in a discussion, on your phone or from the notch of your laptop. It has the same rules and the same memory everywhere.',
+      html: line.html,
+      mount: line.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'chat-control',
-      eyebrow: 'REACHABLE EVERYWHERE',
-      title: 'Steer and approve your Bot right from&nbsp;chat.',
-      lede: 'Link a Slack, Discord, Telegram, Email, or GitHub thread to a Bot. Send instructions, reply with <code>/allow</code> or <code>/answer</code>, and set per-room sender and permission ceilings.',
+      title: 'Say yes from the&nbsp;chat.',
+      lede: 'Link a Slack, Discord, Telegram, Email, or GitHub thread to a Bot. Steer it from the chat: send instructions, approve with <code>/allow</code> or <code>/answer</code>, and set per-room sender and permission ceilings.',
       html: chatHTML(),
       mount: mountChat,
     },
 
     {
       type: 'tabs',
+      id: 'more',
+      railLabel: 'Teamwork and reach',
+      title: 'In the room, in your apps, one tap&nbsp;away.',
+      lede: 'Let a Bot join a team Discussion with your teammates, let it work in real apps and browsers, and answer it from your desktop notch or your phone.',
+      items: [
+        { id: 'discussions', label: 'Discussions', icon: 'team', title: 'Join multi-person Discussions with clear reply policies.', text: 'Choose whether a Bot replies when addressed, reads quietly, or queues drafts for your approval before teammates see them.',
+          points: [
+            'Pick per-Discussion reply policies: Answers when addressed, Reads only, Drafts for approval, or Watches and speaks up',
+            'Keep drafts private to you until you press Post or Decline',
+            'Bring teammates and multiple Bots into one room backed by shared rules and memory',
+          ],
+          pic: { ...PARTICIPANTS_POLICY, crop: POLICY_POPOVER, alt: 'A Discussion’s Participants with the answer menu open: Answers when addressed, Reads only, Drafts for approval and Watches and speaks up.' } },
+        { id: 'computer', label: 'Computer use & MCP', icon: 'pointer', title: 'Drive real apps, browsers, and MCP servers.', text: 'Give a Bot access to your MCP servers, browser preview, or a managed Linux desktop, and take over control live from your phone anytime.',
+          points: [
+            'Connect your MCP servers, browser preview, or a managed Linux desktop to any Bot',
+            'Watch each desktop step live beside the app window as the Bot works',
+            'Take over control directly from your desk or phone anytime',
+          ],
+          pic: { lab: 'computer-use/take-control', size: LAB, crop: [1040, 80, 1800, 1760], alt: 'Claude signing in to a web app in Safari on a MacBook Pro, its steps listed beside the window, while you take control.' } },
+        { id: 'reach', label: 'Notch & mobile bar', icon: 'devices', title: 'Keep every active Bot one tap away.', text: 'Pin favorite Bots to the sidebar rail, approve prompts from your macOS desktop notch, or check in from your phone’s quick bar.',
+          points: [
+            'Pin favorite Bots to the sidebar rail for instant access',
+            'Approve tool prompts with Allow once, Always allow, or Deny right from your macOS desktop notch',
+            'Reply inline or check active progress from your phone’s quick bar',
+          ],
+          pic: { r11: 'agents/notch', size: [1328, 1040], alt: 'The desktop notch open over a code editor: a session needs you to allow a file edit, with Always allow, Deny, Allow once and a reply field.' } },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'handover',
+      title: 'Teach one.<br>The whole team gets&nbsp;one.',
+      lede: 'Turn a Bot you taught into a template. Copies walk off to your teammates with its skills and rules, and without your keys or private memories.',
+      html: gate.html,
+      mount: gate.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'tabs',
       id: 'templates',
-      eyebrow: 'TEMPLATES & STORE',
-      title: 'Start from a ready-made Bot, or hand yours to the&nbsp;team.',
-      lede: 'Happier ships ready-made Bots for reviews, CI, releases, support and standups, the Store carries more, and any Bot you have taught becomes a template in a few taps. Every copy runs on its own owner’s Machine, with its owner’s accounts.',
+      railLabel: 'Templates and Store',
+      title: 'Start from a ready-made&nbsp;Bot.',
+      lede: 'Happier comes with Bots for reviews, CI, releases, support and standups, and the Store has more. Or hand yours to the team: any Bot you have taught becomes a template in a few taps. Every copy runs on its own owner’s Machine, with its owner’s accounts.',
       items: [
         { id: 'ready', label: 'Ready-made Bots', icon: 'bot', title: 'Pick a ready-made Bot and make it yours.',
           text: 'PR reviewer, CI fixer, Release captain, Support desk, Standup writer and more come with Happier. Read what each one does first and a sample of how it talks before you press Make my own.',
@@ -927,41 +938,17 @@ export default {
     },
 
     {
-      type: 'tabs',
-      id: 'more',
-      eyebrow: 'TEAMWORK & REACH',
-      title: 'Join team rooms, drive real apps, and stay one tap&nbsp;away.',
-      lede: 'Bring a Bot into a Discussion with your teammates, let it work in real apps and browsers, and answer it from your desktop notch or your phone.',
-      items: [
-        { id: 'discussions', label: 'Discussions', icon: 'team', title: 'Join multi-person Discussions with clear reply policies.', text: 'Choose whether a Bot replies when addressed, reads quietly, or queues drafts for your approval before teammates see them.',
-          points: [
-            'Pick per-Discussion reply policies: Answers when addressed, Reads only, Drafts for approval, or Watches and speaks up',
-            'Keep drafts private to you until you press Post or Decline',
-            'Bring teammates and multiple Bots into one room backed by shared rules and memory',
-          ],
-          pic: { ...PARTICIPANTS_POLICY, crop: POLICY_POPOVER, alt: 'A Discussion’s Participants with the answer menu open: Answers when addressed, Reads only, Drafts for approval and Watches and speaks up.' } },
-        { id: 'computer', label: 'Computer use & MCP', icon: 'pointer', title: 'Drive real apps, browsers, and MCP servers.', text: 'Give a Bot access to your MCP servers, browser preview, or a managed Linux desktop, and take over control live from your phone anytime.',
-          points: [
-            'Connect your MCP servers, browser preview, or a managed Linux desktop to any Bot',
-            'Watch each desktop step live beside the app window as the Bot works',
-            'Take over control directly from your desk or phone anytime',
-          ],
-          pic: { lab: 'computer-use/take-control', size: LAB, crop: [1040, 80, 1800, 1760], alt: 'Claude signing in to a web app in Safari on a MacBook Pro, its steps listed beside the window, while you take control.' } },
-        { id: 'reach', label: 'Notch & mobile bar', icon: 'devices', title: 'Keep every active Bot one tap away.', text: 'Pin favorite Bots to the sidebar rail, approve prompts from your macOS desktop notch, or check in from your phone’s quick bar.',
-          points: [
-            'Pin favorite Bots to the sidebar rail for instant access',
-            'Approve tool prompts with Allow once, Always allow, or Deny right from your macOS desktop notch',
-            'Reply inline or check active progress from your phone’s quick bar',
-          ],
-          pic: { r11: 'agents/notch', size: [1328, 1040], alt: 'The desktop notch open over a code editor: a session needs you to allow a file edit, with Always allow, Deny, Allow once and a reply field.' } },
-      ],
+      type: 'diagram',
+      id: 'how-it-works',
+      title: 'The life of a Bot, step by&nbsp;step.',
+      lede: 'From a standing job to a playbook your team shares: how a Bot runs on your machine or sandbox, wakes on triggers, remembers decisions and becomes a template others can copy.',
+      model,
     },
 
     {
       type: 'seat',
       id: 'e2ee',
-      eyebrow: 'END-TO-END ENCRYPTED',
-      title: 'Your Bot’s memory and transcripts stay on your&nbsp;devices.',
+      title: 'What it knows stays with&nbsp;you.',
       people: [
         { kind: 'person', id: 'you@happier', label: 'You' },
         { kind: 'person', id: 'jules@northstar', label: 'Jules', sub: 'Can copy your template' },
@@ -977,10 +964,72 @@ export default {
     },
 
     {
+      type: 'ecosystem',
+      style: 'wall',
+      id: 'bots-wall',
+      title: 'Works with what you&nbsp;use.',
+      lede: 'Any coding agent, five Channels, your MCP servers and any machine.',
+      items: [
+        { mark: 'claude', label: 'Claude Code' },
+        { mark: 'codex', label: 'Codex' },
+        { mark: 'antigravity', label: 'Antigravity' },
+        { mark: 'opencode', label: 'OpenCode' },
+        { mark: 'cursor', label: 'Cursor' },
+        { mark: 'copilot', label: 'GitHub Copilot' },
+        { mark: 'slack', label: 'Slack', note: 'Channels' },
+        { mark: 'discord', label: 'Discord', note: 'Channels' },
+        { mark: 'telegram', label: 'Telegram', note: 'Channels' },
+        { mark: 'email', label: 'Email', note: 'Channels' },
+        { mark: 'github', label: 'GitHub', note: 'Channels' },
+        { mark: 'linear', label: 'Linear', note: 'via MCP' },
+        { mark: 'sentry', label: 'Sentry', note: 'via MCP' },
+        { icon: 'cube', label: 'MCP servers' },
+        { icon: 'pointer', label: 'Computer use' },
+        { icon: 'machines', label: 'Any machine' },
+      ],
+    },
+
+    {
+      type: 'gets',
+      id: 'gets',
+      title: 'Everything a Bot takes off your&nbsp;plate.',
+      lede: 'Pick one to jump to how it works.',
+      items: [
+        // Delegate
+        { icon: 'agent', href: '#how-it-works', title: 'Give a Bot a standing job', text: 'Any session becomes a Bot with its own instructions, memory, skills, Machine and agent.' },
+        { icon: 'palette', href: '#identity', title: 'A name and a face you recognise', text: 'Pick a body, let it draw its own, and choose how lively it is.' },
+        { icon: 'subagents', href: '#workers', title: 'Lead parallel workers', text: 'One Bot splits a goal across worker sessions and Machines.' },
+        { icon: 'sessions', href: '#workers', title: 'Put any session under a Bot', text: '“Report to…” hands ongoing work to a Bot’s Work tab.' },
+        // Wake
+        { icon: 'clock', href: '#wake-sim', title: 'Wake on schedules and one-time follow-ups', text: 'Cron, intervals or “Once at 14:00”; missed runs never pile up.' },
+        { icon: 'review', href: '#wake-sim', title: 'Watch a pull request until it’s green', text: 'Notify, analyse, address or auto-fix CI failures.' },
+        { icon: 'gauge', href: '#wake-sim', title: 'Pause one Bot or all of them', text: 'Running work finishes; skipped runs are never replayed.' },
+        // Teach
+        { icon: 'bookmark', href: '#memory-receipts', title: 'Memory you can read and correct', text: 'Save an answer as a decision, settle duplicates, and Undo a forget.' },
+        { icon: 'file', href: '#memory', title: 'Instructions it proposes, you approve', text: 'Standing rules from your Prompt Library, private to you.' },
+        { icon: 'check', href: '#memory', title: 'Skills it writes for itself', text: 'New skills stay on for that Bot until you widen them.' },
+        // Reach
+        { icon: 'channels', href: '#chat-control', title: 'Slack, Discord, Telegram, email and GitHub', text: 'Link a thread to a Bot; replies come back to it.' },
+        { icon: 'lock', href: '#chat-control', title: 'Approve and answer from the chat', text: '<code>/allow</code>, <code>/answer</code> and <code>/stop</code>, under a per-room permission ceiling.' },
+        { icon: 'chat', href: '#chat-control', title: 'Daily briefs into a thread', text: 'A schedule posts the summary where your team reads it.' },
+        { icon: 'team', href: '#more-t-discussions', title: 'Discussions with reply policies', text: 'Answers when addressed, reads only, drafts for approval, or watches.' },
+        // Share
+        { icon: 'bot', href: '#templates', title: 'Ready-made Bots and shareable templates', text: 'Start from a ready-made Bot or the Store, or give a teammate a copy of yours. Everyone connects their own accounts and Machine.' },
+        { icon: 'review', href: '#templates-t-updates', title: 'Updates you review line by line', text: 'Keep mine, take theirs or both; learned memory stays.' },
+        // Where it runs
+        { icon: 'cloud', href: '/features/machines', title: 'Local machines, local sandboxes, or the cloud', text: 'Run Bots on your laptop, inside local Docker/Lima sandboxes, on a VPS, or in on-demand cloud sandboxes.' },
+        { icon: 'folder', href: '/features/remote-workspaces', title: 'Synced workspaces & worker pools', text: 'Keep repos synced across machines and offload heavy tests, typechecks, and builds to a pool of worker machines.' },
+        // Control
+        { icon: 'lock', href: '#e2ee', title: 'Ask first on any action', text: 'Deploys, tags and outside messages wait for your tap.' },
+        { icon: 'key', href: '#e2ee', title: 'Encrypted to your devices', text: 'Transcripts, instructions and memory; your Home only relays encrypted data.' },
+        { icon: 'pointer', href: '#more-t-computer', title: 'Computer use, browser and MCP', text: 'Watch it drive real apps and take over from your phone.' },
+      ],
+    },
+
+    {
       type: 'extras',
       id: 'everything-else',
-      eyebrow: 'EVEN MORE BUILT IN',
-      title: 'Everything else connected to your&nbsp;Bots.',
+      title: 'Small things that make a good&nbsp;colleague.',
       items: [
         { icon: 'devices', href: '/features/agents#steer', title: 'Bots in your sidebar, desktop notch, and phone bar', text: 'Pin Bots beside your sessions, reply from the notch, or check in from your phone’s quick bar.' },
         { icon: 'cloud', href: '/features/machines', title: 'Run Bots in local or cloud sandboxes', text: 'Isolate unattended Bots in local Docker/Lima sandboxes or spin them up on cloud machines.' },
@@ -1005,8 +1054,7 @@ export default {
     {
       type: 'ledger',
       id: 'inside',
-      eyebrow: 'UNDER THE HOOD',
-      title: 'Open templates. Clear boundaries. Full CLI&nbsp;control.',
+      title: 'For the people who read the manual&nbsp;first.',
       rows: [
         {
           title: 'Shareable Bot templates & line-by-line updates',
@@ -1135,7 +1183,7 @@ export default {
   close: {
     guide: 'https://docs.happier.dev/organize/session-organization',
     title: 'Put your recurring work on a&nbsp;Bot.',
-    text: 'Join the 0.3 alpha list for early access to Bots, templates and Channels, plus an invite to #0-3-alpha on Discord.',
+    text: 'Join the 0.3 alpha to give a Bot its first job, share it as a template and reach it from your Channels. You get an invite to #0-3-alpha on Discord too.',
     gaTitle: 'Put your recurring work on a&nbsp;Bot.',
     gaText: 'Open-source app, running Claude Code, Codex, Antigravity and every agent you use on machines you control.',
   },
