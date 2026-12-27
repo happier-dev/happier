@@ -81,6 +81,7 @@ import { PluginAvailabilityIntentReadActionOutputV1Schema } from '@happier-dev/p
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { callExactMachineRpc, readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { installationKeysAnswerFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
@@ -4264,7 +4265,7 @@ describe('installed deployment storage and target composition', () => {
             }
         } finally { await requesterPreparation?.dispose(); await runtime.dispose(); }
     });
-    it.each(['native', 'managed'] as const)('returns %s backup choices through the public defaults preview', async (kind) => {
+    it.each(['native', 'managed', 'builder folder'] as const)('returns %s backup choices through the public defaults preview', async (kind) => {
         const mounted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
         const serverHttpBaseUrl = 'https://backup-first-configure.test';
@@ -4290,22 +4291,41 @@ describe('installed deployment storage and target composition', () => {
                 contribution: { pluginId: 'happier.deployment.neon', localId: 'database' } }, machines: [], members: [],
             contentArtifactId: 'database-link-content' };
         detail.environment.runtimeTargetLinkId = undefined;
-        detail.environment.buildMachineId = undefined;
+        detail.environment.buildMachineId = kind === 'builder folder' ? 'machine-b' : undefined;
         detail.targetLinks = [];
         const document = 'services:\n  web:\n    image: app\n    volumes:\n      - content:/srv/content\n      - content:/srv/mirror:ro\nvolumes:\n  content:\n    name: physical-content\n';
         detail.content.definition = kind === 'managed' ? { kind: 'repository', ref: 'main' }
             : { kind: 'stored', contentRevision: 1, document,
                 composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: [] };
         const root = await mkdtemp(join(tmpdir(), 'happier-backup-default-preview-'));
+        const folder = kind === 'builder folder';
+        const checkout = join(root, 'builder-checkout');
+        const row = createPlainProjectAccountRefRow({ id: 'checkout', serverId: 'home', machineId: 'machine-b',
+            rootPath: checkout, createdAtMs: 0 });
+        if (folder) {
+            await mkdir(checkout);
+            await writeFile(join(checkout, 'compose.yaml'), document);
+            detail.content.definition = { kind: 'folder', workspaceId: 'checkout',
+                compose: { path: 'compose.yaml', services: [], profiles: [] } };
+        }
+        let onBuilder = false;
         const docker = await createOwnServerDockerBoundary(join(root, 'bin'));
         vi.stubEnv('PATH', `${join(root, 'bin')}${delimiter}${process.env.PATH ?? ''}`);
         const keys = tweetnacl.sign.keyPair();
+        const builderKeys = tweetnacl.sign.keyPair();
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
-        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-            installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
-            privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(() => {
+            const localKeys = onBuilder ? builderKeys : keys;
+            return { version: 1, installationId: onBuilder ? 'installation-b' : 'installation-a', createdAt: 1,
+                publicKey: Buffer.from(localKeys.publicKey).toString('base64url'),
+                privateKey: Buffer.from(localKeys.secretKey).toString('base64url') };
+        });
         vi.spyOn(axios, 'request').mockImplementation(async request => {
             const path = new URL(String(request.url)).pathname;
+            if (path === '/v1/account/project-rows/read') {
+                expect(onBuilder).toBe(true);
+                return projectAccountRowsReadHttpResponse([row], path, request.data);
+            }
             expect(request.method).toBe('GET');
             if (path === `/v1/deployments/environments/${detail.environment.id}`) return { status: 200,
                 data: { ok: true, environment: detail.environment, secretScope: detail.secretScope,
@@ -4318,6 +4338,16 @@ describe('installed deployment storage and target composition', () => {
             throw new Error(`Unexpected backup preview transport ${path}`);
         });
         vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'owner' } };
+            if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+            if (url.endsWith('/v1/machines/machine-b')) return { status: 200, data: { machine: {
+                id: 'machine-b', active: true, kind: 'persistent', installationId: 'installation-b',
+                revokedAt: null, replacedByMachineId: null, ...installationKeysAnswerFixture(builderKeys, 'installation-b'),
+                installationPublicKey: Buffer.from(builderKeys.publicKey).toString('base64'),
+                storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                access: { custodian: { accountId: 'owner', displayName: '' }, role: 'manage', resourceMode: 'plain',
+                    accessState: 'ready' },
+            } } };
             if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
             if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
             if (kind === 'managed' && new URL(url).pathname === `/v1/artifacts/${managedLink.contentArtifactId}`) return { status: 200,
@@ -4335,26 +4365,111 @@ describe('installed deployment storage and target composition', () => {
                 headerVersion: detail.environment.contentHeaderVersion, bodyVersion: detail.environment.contentBodyVersion,
                 seq: 1, createdAt: 1, updatedAt: 1 } };
         });
-        const runtime = createOwnServerDeploymentRuntimeForHost({ credentials, serverId: 'home', serverHttpBaseUrl,
-            machineId: 'machine-a', resolveRequesterIdentity: resolveOwnerRequesterIdentity,
-            async acquirePluginRuntimeRegistryLease() { throw new Error('Backup definition review must not acquire the runtime registry'); },
-            async readEnvironmentSecretLaunchAdmission() { throw new Error('Backup definition review must not acquire launch secrets'); } });
-        const deps = createDaemonDeploymentActionDeps({ credentials, serverId: 'home', serverHttpBaseUrl,
-            machineId: 'machine-a', resolveRequesterIdentity: resolveOwnerRequesterIdentity,
-            savedSecretOperationContext: operation, runtime });
+        vi.spyOn(axios, 'post').mockImplementation(async (url, input) => {
+            const path = new URL(String(url)).pathname;
+            if (path.endsWith('/execution-authorization/verify')) return { status: 200, data: { ok: true } };
+            expect(onBuilder).toBe(true);
+            return projectAccountRowsReadHttpResponse([row], path, input);
+        });
+        const createDaemon = (machineId: string) => {
+            const identity = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'home',
+                resolveHostIdentity: async () => ({ machineId, installationId: 'installation-b', custodianAccountId: 'owner' }) });
+            const resolveRequesterIdentity = machineId === 'machine-a' ? resolveOwnerRequesterIdentity
+                : async (context: ActionExecutorContext) => {
+                    const requester = await identity.resolveActionRequester!(context);
+                    try { return requester.identity; } finally { await requester.dispose(); }
+                };
+            const runtime = createOwnServerDeploymentRuntimeForHost({ credentials, serverId: 'home', serverHttpBaseUrl,
+                machineId, resolveRequesterIdentity,
+                async acquirePluginRuntimeRegistryLease() { throw new Error('Backup definition review must not acquire the runtime registry'); },
+                async readEnvironmentSecretLaunchAdmission() { throw new Error('Backup definition review must not acquire launch secrets'); } });
+            return createDaemonDeploymentActionDeps({ credentials, serverId: 'home', serverHttpBaseUrl,
+                machineId, resolveRequesterIdentity, savedSecretOperationContext: operation, runtime });
+        };
+        const deps = createDaemon('machine-a');
+        const actionId = 'deployments.environments.update';
+        const input = { serverId: 'home', environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
+            contentArtifactId: detail.environment.contentArtifactId, contentHeaderVersion: detail.environment.contentHeaderVersion,
+            contentBodyVersion: detail.environment.contentBodyVersion, mode: 'preview' as const, defaultsFor: 'backups' as const };
+        let requester: Awaited<ReturnType<typeof prepareRequesterAccountActionContext>> = null;
+        let transportError: unknown;
+        const warnings = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
         try {
-            const result = await deps.deploymentAction('deployments.environments.update', { serverId: 'home',
-                environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
-                contentArtifactId: detail.environment.contentArtifactId, contentHeaderVersion: detail.environment.contentHeaderVersion,
-                contentBodyVersion: detail.environment.contentBodyVersion, mode: 'preview', defaultsFor: 'backups' }, ownerContext);
-            expect(result).toMatchObject({ ok: true, backupSourceChoices: [kind === 'managed'
+            let context = ownerContext;
+            if (folder) {
+                const controllerCredentials: StoredCredentials = {
+                    token: `header.${Buffer.from(JSON.stringify({ sub: 'controller-custodian' })).toString('base64url')}.signature`,
+                    encryption: null,
+                };
+                const target = { kind: 'machine' as const, machineId: 'machine-a' };
+                const envelope = { v: 1 as const, requestId: 'preview-folder', target, input };
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'preview-folder-root', binding: {
+                    serverIdentityId: 'home', accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+                    admittedMachineRole: 'manage', custodianAccountId: 'controller-custodian', machineId: 'machine-a', installationId: 'installation-a',
+                    actionId, environmentId: input.environmentId, requestId: envelope.requestId, accountEncryptionMode: 'plain', target,
+                    deploymentChildRoot: true, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    deploymentNativeAdmission: projectDeploymentNativeAdmissionV1(actionId, input),
+                } });
+                const sealed = sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
+                    credentials: { token }, ...installationRecipientFixture(keys),
+                    randomBytes: length => new Uint8Array(randomBytes(length)),
+                });
+                requester = await prepareRequesterAccountActionContext({ authorization: sealed, purpose: { kind: 'external_action' },
+                    machineId: 'machine-a', installationId: 'installation-a', installationPrivateKey: keys.secretKey,
+                    serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl, ownCredentials: controllerCredentials,
+                    isCurrent: async () => true, createExecutor: () => createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps }) });
+                if (!requester) throw new Error('Expected requester custody');
+                context = { ...context, externalActionExecutionAuthorization: requester.authorization,
+                    originalActionEnvelope: envelope, externalActionTarget: target };
+                const builder = createDaemon('machine-b');
+                vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request => {
+                    expect(request.machineId).toBe('machine-b');
+                    expect(request.credentials).toMatchObject({ token });
+                    const job = DeploymentChildRpcV1Schema.parse(request.request);
+                    const recipient = { machineId: job.machineId, installationId: job.installationId };
+                    const purpose = { kind: 'machine_rpc' as const, method: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, params: job, recipient };
+                    const childAuthorization = sealExternalActionRequesterAccountContextV1({ authorization, purpose,
+                        credentials: { token }, ...installationRecipientFixture(builderKeys, 'installation-b'), randomBytes: tweetnacl.randomBytes,
+                    });
+                    const machineAdmission = { ...ownerContext.machineAdmission!, ...recipient };
+                    onBuilder = true;
+                    try {
+                        const receiving = await prepareRequesterAccountActionContext({ authorization: childAuthorization, purpose,
+                            ...recipient, installationPrivateKey: builderKeys.secretKey, receivingAdmission: machineAdmission,
+                            serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl, ownCredentials: credentials,
+                            isCurrent: async () => true,
+                            createExecutor: () => createActionExecutor({ ...createUnavailableActionTransportDeps(), ...builder }),
+                            deploymentChildExecution: { method: `${job.machineId}:${purpose.method}`, requestId: 'received-backup-preview',
+                                params: job, originalActionEnvelope: envelope,
+                                externalActionExecution: { v: 1, authorization: childAuthorization, effectActionId: job.actionId,
+                                    target, installationId: 'installation-a', machineSignature: 'a'.repeat(86),
+                                    deploymentChildRouting: projectDeploymentChildRoutingV1(job) } },
+                        });
+                        if (!receiving) throw new Error('Expected requester custody on the builder');
+                        try {
+                            const childContext: RpcActionExecutorContext = { ...context, machineAdmission,
+                                externalActionExecutionAuthorization: receiving.authorization };
+                            return await builder.deploymentChild(job, childContext, job);
+                        } finally { await receiving.dispose(); }
+                    } catch (error) {
+                        transportError = error;
+                        throw error;
+                    } finally { onBuilder = false; }
+                });
+            }
+            const result = await deps.deploymentAction(actionId, input, context);
+            if (transportError) throw transportError;
+            expect(result, JSON.stringify({ result, warnings: warnings.mock.calls })).toMatchObject({ ok: true, backupSourceChoices: [kind === 'managed'
                 ? { kind: 'dump', sourceId: expect.any(String), service: managedLink.id, consistency: 'logical' }
                 : { kind: 'volume', sourceId: expect.any(String), service: 'web', volume: 'content', consistency: 'stopDuringCopy' },
                 ] });
             const invocations = await docker.readInvocations();
             if (kind === 'managed') expect(invocations).toEqual([]);
             else expect(invocations.some(call => call.args.includes('config'))).toBe(true);
-        } finally { try { await rm(root, { recursive: true, force: true }); } finally { await mounted.dispose(); } }
+        } finally {
+            await requester?.dispose();
+            try { await rm(root, { recursive: true, force: true }); } finally { await mounted.dispose(); }
+        }
     });
 
     it('returns a typed refusal when a Home read inside a defaults preview is refused, not an unknown outcome', async () => {

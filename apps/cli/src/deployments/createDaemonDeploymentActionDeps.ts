@@ -71,6 +71,7 @@ import { DeploymentDeployInputV1Schema } from '@happier-dev/protocol/deployments
 import { DeploymentTeardownInputV1Schema, DeploymentTeardownPreparedInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
 import { DeploymentEnvironmentCreateInputV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
 import { DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentTemplateInstantiateInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
+import { DeploymentBackupSourceV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DeploymentChildRpcV1Schema } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { isDeploymentDomainChildActionIdV1, deploymentOperationForRootActionV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { ActionExecutorContext, ActionExecutorDeps, DeploymentDomainHeaderV1, DeploymentTargetLinkHeaderV1, DeploymentDeployInputV1, DeploymentEnvironmentCreateIntentInputV1, DeploymentTransitionInputV1, DeploymentTeardownInputV1, DeploymentChildRpcV1 } from '@happier-dev/protocol';
@@ -1868,7 +1869,21 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     const domainNative = createOwnServerDomainNative({ ...host,
         readMachine: (machineId, options) => readOwnMachine(machineId, options?.signal),
         open, readEnvironment: targetHostReaders.readEnvironment, readReceipt: targetHostReaders.readReceipt });
+    const prepareBackupSourceChoices = async (environment: Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>,
+        context: ActionExecutorContext) => {
+        if (!host.runtime.prepareBackupSourceChoices) throw new PluginError({ code: 'unsupported_action',
+            message: 'Backup source preparation is unavailable on this host' });
+        const headers = environment.targetLinks.filter(isCurrentManagedDataLinkV1);
+        const targetLinks = await readTargetLinks(headers, context, environment.environment);
+        return host.runtime.prepareBackupSourceChoices({ environment: { ...environment, targetLinks }, context });
+    };
     const deploymentChild = createDaemonDeploymentChildExecutor(targetHost, { target, open, storage, assertCurrent, domainNative,
+        async prepareBackupSourceChoices(environmentId, context) {
+            const environment = await readDeploymentEnvironmentForHost({ environmentId, context }, {
+                readMetadata: readEnvironmentMetadata, open, assertCurrent,
+            });
+            return prepareBackupSourceChoices(environment, context);
+        },
         async prepareEnvironmentRead(request) {
             const metadata = await readEnvironmentMetadata(request);
             return () => targetHostReaders.readEnvironment(request, metadata);
@@ -3372,14 +3387,28 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         input: request, environment: detail, context,
                     }, defaultsHost));
                     const backupSourceChoices = request.defaultsFor === 'backups' ? await atHome(async () => {
-                        if (!host.runtime.prepareBackupSourceChoices) throw new PluginError({ code: 'unsupported_action',
-                            message: 'Backup source preparation is unavailable on this host' });
                         const environment = await readDeploymentEnvironmentForHost({ environmentId: request.environmentId, context }, {
                             readMetadata: async () => detail, open, assertCurrent,
                         });
-                        const targetLinks = await readTargetLinks(environment.targetLinks.filter(isCurrentManagedDataLinkV1), context,
-                            environment.environment);
-                        return host.runtime.prepareBackupSourceChoices({ environment: { ...environment, targetLinks }, context });
+                        const definition = environment.content.definition;
+                        if (definition.kind !== 'stored' && definition.compose) {
+                            const builder = requireOwnServerDeploymentBuildMachine(environment.environment.buildMachineId);
+                            if (builder !== host.machineId) {
+                                const { serverId, environmentId, expectedRevision, contentArtifactId, contentHeaderVersion, contentBodyVersion } = request;
+                                const response = await sendChild(DeploymentChildRpcV1Schema.parse({
+                                    v: 1, kind: 'prepare', actionId: 'deployments.environments.update', machineId: builder,
+                                    installationId: await readInstallation(builder, context),
+                                    input: { serverId, environmentId, expectedRevision, contentArtifactId, contentHeaderVersion,
+                                        contentBodyVersion, mode: 'preview', defaultsFor: 'backups' },
+                                }), context);
+                                if (response && typeof response === 'object' && 'errorCode' in response
+                                    && typeof response.errorCode === 'string') {
+                                    throw createActionExecuteFailureError(failure(response.errorCode, response));
+                                }
+                                return z.array(DeploymentBackupSourceV1Schema).parse(response);
+                            }
+                        }
+                        return prepareBackupSourceChoices(environment, context);
                     }) : undefined;
                     return { ...preview,
                         ...(backupSourceChoices ? { backupSourceChoices } : {}) };

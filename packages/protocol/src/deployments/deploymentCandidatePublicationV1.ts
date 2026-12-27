@@ -170,8 +170,9 @@ export function projectDeploymentNativeAdmissionV1(actionId: string, input: unkn
     return DeploymentNativeAdmissionV1Schema.parse({ environmentId: value.environmentId,
       ...(value.mode === 'preview' ? { mode: 'preview' } : {}),
       ...(value.defaultsFor === undefined ? {} : { defaultsFor: DeploymentConfigurationDefaultsForV1Schema.parse(value.defaultsFor) }),
-      ...(builds ? { expectedRevision: revision.parse(value.expectedRevision),
-        workerBuilds: { targetLinkId: builds.targetLinkId, expectedTargetLinkRevision: builds.expectedTargetLinkRevision } } : {}),
+      ...(builds || value.mode === 'preview' && value.defaultsFor === 'backups'
+        ? { expectedRevision: revision.parse(value.expectedRevision) } : {}),
+      ...(builds ? { workerBuilds: { targetLinkId: builds.targetLinkId, expectedTargetLinkRevision: builds.expectedTargetLinkRevision } } : {}),
       ...(previewTemplate.runtimeTargetLinkId === undefined && patch.buildMachineId === undefined ? {} : {
         previewPlacement: {
           ...(previewTemplate.runtimeTargetLinkId === undefined ? {} : { runtimeTargetLinkId: previewTemplate.runtimeTargetLinkId }),

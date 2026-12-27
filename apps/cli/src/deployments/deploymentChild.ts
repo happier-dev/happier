@@ -55,6 +55,8 @@ export function createDaemonDeploymentChildExecutor(host: OwnServerDeploymentTar
     assertCurrent(context: ActionExecutorContext): Promise<void>;
     prepareCandidate(request: DaemonDeploymentCandidateRequest,
         observedEnvironment?: Awaited<ReturnType<OwnServerDeploymentTargetHostInput['readEnvironment']>>): Promise<DaemonDeploymentCandidateResult>;
+    prepareBackupSourceChoices?(environmentId: string,
+        context: ActionExecutorContext): Promise<unknown>;
     dataRole?(job: Extract<DeploymentChildRpcV1, { kind: 'dataRole' }>, context: ActionExecutorContext): Promise<unknown>;
     snapshot?(job: Extract<DeploymentChildRpcV1, { kind: 'snapshot' }>, context: ActionExecutorContext): Promise<unknown>;
 }>) {
@@ -101,6 +103,11 @@ export function createDaemonDeploymentChildExecutor(host: OwnServerDeploymentTar
             if (job.kind === 'teardown' || job.kind === 'prepare' && job.actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1) {
                 if (readInstallationIdentityIfExistsSync()?.installationId !== job.installationId) return failure('target_mismatch');
                 return await ports.teardown(job, context);
+            }
+            if (job.kind === 'prepare' && job.actionId === 'deployments.environments.update') {
+                if (!homeVerifiedChild) return deploymentAuthorizationFailure('child_root_derivation_refused');
+                if (readInstallationIdentityIfExistsSync()?.installationId !== job.installationId) return failure('target_mismatch');
+                return ports.prepareBackupSourceChoices ? await ports.prepareBackupSourceChoices(job.input.environmentId, context) : failure('unsupported_action');
             }
             const authorization = context.externalActionExecutionAuthorization;
             const templateRoot = authorization?.binding.actionId === 'deployments.templates.instantiate';

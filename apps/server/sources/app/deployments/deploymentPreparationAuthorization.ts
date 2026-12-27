@@ -1609,7 +1609,7 @@ async function readConfigurationDefaultsEnvironmentInTx(tx: Tx, binding: Externa
     const admission = readDeploymentConfigurationDefaultsAdmission(binding);
     if (!admission) return null;
     const environment = await tx.deploymentEnvironment.findUnique({ where: { id: admission.environmentId },
-        select: { id: true, projectSourceId: true, controllerMachineId: true, contentArtifactId: true, deletedAt: true } });
+        select: { id: true, projectSourceId: true, controllerMachineId: true, buildMachineId: true, contentArtifactId: true, deletedAt: true } });
     return environment && !environment.deletedAt && environment.controllerMachineId === binding.machineId ? environment : null;
 }
 
@@ -1723,6 +1723,8 @@ export async function readDeploymentEnvironmentContentPreparationHttpPurpose(tx:
         if (proof.path === `/v1/projects/${encodeURIComponent(environment.projectSourceId)}/deployment-defaults?serverId=${encodeURIComponent(binding.serverIdentityId)}`)
             return matches({ serverId: binding.serverIdentityId, id: environment.projectSourceId });
         if (defaultsAdmission.defaultsFor === 'backups') {
+            const builder = environment.buildMachineId;
+            if (builder && proof.path === `/v1/machines/${encodeURIComponent(builder)}`) return matches({ id: builder });
             const artifact = readDeploymentPreparationArtifactRoute(proof.path);
             if (artifact && artifact.step === undefined && matches({ id: artifact.artifactId })
                 && (artifact.artifactId === environment.contentArtifactId

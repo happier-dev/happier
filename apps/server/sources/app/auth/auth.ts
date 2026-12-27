@@ -1298,7 +1298,9 @@ class AuthModule {
         }
         // A caller cannot grant itself child dispatch, even on an otherwise valid root.
         if (input.deploymentChildRoot !== undefined) throw refuse('deployment_child_root_supplied');
-        const deploymentChildRoot = isDeploymentChildRootActionIdV1(input.actionId, input.deploymentPreparationAdmission);
+        const deploymentChildRoot = isDeploymentChildRootActionIdV1(input.actionId, input.deploymentPreparationAdmission)
+            || input.actionId === 'deployments.environments.update' && isDeploymentEnvironmentUpdateNativeAdmissionV1(nativeAdmission)
+                && nativeAdmission.mode === 'preview' && nativeAdmission.defaultsFor === 'backups';
         // Home alone chooses the reviewed children this root is approved with, once, here.
         if (input.deploymentReviewedChildPlan !== undefined) throw refuse('deployment_reviewed_child_plan_supplied');
         const deploymentReviewedChildPlan = selectDeploymentReviewedChildPlanV1({ ...input, deploymentNativeAdmission: nativeAdmission });

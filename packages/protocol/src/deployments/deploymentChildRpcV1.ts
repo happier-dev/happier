@@ -30,12 +30,17 @@ import { DeploymentPromoteInputV1Schema, DeploymentPromoteIntentInputV1Schema } 
 import { DeploymentBackupRestoreConfirmInputV1Schema, DeploymentNativeSnapshotOfferV1Schema } from './deploymentBackupRestoreV1.js';
 import { DeploymentTeardownInputV1Schema, DeploymentTeardownActionInputV1Schema, DeploymentTeardownStepV1Schema } from './deploymentTeardownRequestV1.js';
 import { matchesDeploymentDomainPreparedInputV1, DeploymentDomainNativeAdmissionV1Schema, computeDeploymentDomainAuthoredMetadataDigestV1,
-    isDeploymentDomainNativeAdmissionV1, projectDeploymentNativeAdmissionV1 } from './deploymentCandidatePublicationV1.js';
+    isDeploymentDomainNativeAdmissionV1, isDeploymentEnvironmentUpdateNativeAdmissionV1, projectDeploymentNativeAdmissionV1 } from './deploymentCandidatePublicationV1.js';
 export { isDeploymentChildRootActionIdV1, isDeploymentChildEffectActionIdV1, deploymentOperationForRootActionV1, deploymentChildEffectActionIdForRootV1,
     isDeploymentDomainChildActionIdV1, isDeploymentDomainAddActionIdV1, isDeploymentDomainRemoveActionIdV1,
     type DeploymentRootOperationV1, type DeploymentDomainChildActionIdV1 } from './deploymentActionIdsV1.js';
 
 const placement = { v: z.literal(1), machineId: id, installationId: id };
+export const DeploymentBackupSourcePrepareChildV1Schema = lazyZodSchema(() => z.strictObject({
+    ...placement, kind: z.literal('prepare'), actionId: z.literal('deployments.environments.update'),
+    input: z.strictObject({ serverId: id, environmentId: id, expectedRevision: revision,
+        ...DeploymentArtifactContentReferenceV1Schema.shape, mode: z.literal('preview'), defaultsFor: z.literal('backups') }),
+}));
 /** The restore root retains the private reviewed offer; routing projects only admission references. */
 export const DeploymentSnapshotChildRpcV1Schema = lazyZodSchema(() => z.strictObject({
     ...placement, kind: z.literal('snapshot'), actionId: z.literal('deployments.backups.restore'),
@@ -168,6 +173,7 @@ const root = lazyZodSchema(() => z.discriminatedUnion('actionId', [
 
 /** Private finite child work. Content, authority and acceptance remain with their canonical owners. */
 export const DeploymentChildRpcV1Schema = lazyZodSchema(() => z.union([
+    DeploymentBackupSourcePrepareChildV1Schema,
     DeploymentSnapshotChildRpcV1Schema,
     DeploymentDataRoleChildRpcV1Schema,
     DeploymentTeardownReviewChildRpcV1Schema,
@@ -197,6 +203,16 @@ export function matchesDeploymentCreateChildRequestKeyV1(root: Readonly<{ reques
     return expected !== undefined && requestKey === expected;
 }
 
+export function matchesDeploymentBackupSourcePrepareRootV1(
+    binding: ExternalActionExecutionAuthorizationBindingV1 | undefined,
+    child: z.infer<typeof DeploymentBackupSourcePrepareChildV1Schema>,
+): boolean {
+    const native = binding?.deploymentNativeAdmission;
+    return binding?.actionId === child.actionId && binding.serverIdentityId === child.input.serverId
+        && isDeploymentEnvironmentUpdateNativeAdmissionV1(native) && native.mode === 'preview' && native.defaultsFor === 'backups'
+        && native.environmentId === child.input.environmentId && native.expectedRevision === child.input.expectedRevision;
+}
+
 /** Input derivation is separate from admission: Home and the receiver must still
  * prove the current parent receipt, operation, candidate and installed role. */
 export function doesDeploymentChildInputMatchRootV1(input: Readonly<{
@@ -207,6 +223,9 @@ export function doesDeploymentChildInputMatchRootV1(input: Readonly<{
     rootReviewedChildPlan?: ExternalActionExecutionAuthorizationBindingV1['deploymentReviewedChildPlan'];
 }>): boolean {
     const child = input.child;
+    if (child.kind === 'prepare' && child.actionId === 'deployments.environments.update') {
+        return matchesDeploymentBackupSourcePrepareRootV1(input.rootBinding, child);
+    }
     if (child.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && input.rootActionId !== child.actionId) {
         return input.rootBinding !== undefined && child.input.serverId === input.rootBinding.serverIdentityId
             && readDeploymentRolloutRecoveryChildV1(input.rootBinding, input.reviewedChild) === child.input.environmentId

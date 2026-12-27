@@ -7011,7 +7011,7 @@ export async function verifyExternalActionDomainExecutionRequest(
             } else {
                 if (archiveOrigin) return refuse('deployment_child_archive_purpose');
                 const purpose = await readDeploymentChildHttpPurposeInTx(db, routing, { ...proof,
-                    nativeIncumbentSource: proof.deploymentChildExecution?.nativeIncumbentSource }, verified.deploymentChildAdmission)
+                    effectActionId: verified.effectActionId, nativeIncumbentSource: proof.deploymentChildExecution?.nativeIncumbentSource }, verified.deploymentChildAdmission)
                     // Preparation probes and reopens its issued candidate before
                     // receipt admission. Publication owns that exact identity.
                     || routing.kind === 'prepare' && proof.method.toUpperCase() === 'GET'

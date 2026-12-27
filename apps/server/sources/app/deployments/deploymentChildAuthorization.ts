@@ -7,7 +7,7 @@ import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { DeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import { isDeploymentDomainRemoveActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { matchesDeploymentCreateChildRequestKeyV1, matchesDeploymentDomainReviewRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
+import { matchesDeploymentBackupSourcePrepareRootV1, matchesDeploymentCreateChildRequestKeyV1, matchesDeploymentDomainReviewRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { DeploymentStateV1Schema, getDeploymentTargetLinkLineageV1, isDeploymentRollbackSourceEligibleV1 } from '@happier-dev/deployments/contracts/v1';
 import { type EnvironmentDomainSecretLaunchAdmissionV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { isDeploymentDomainDnsNativeAdmissionV1, isDeploymentDomainNativeAdmissionV1, type ExternalActionExecutionAuthorizationBindingV1,
@@ -497,6 +497,18 @@ async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
             ...(selectedCollector ? [{ machineId: selectedCollector, role: 'telemetry' as const }] : []),
         ]);
         return placements.ok;
+    }
+    if (routing.kind === 'prepare' && routing.actionId === 'deployments.environments.update') {
+        if (!matchesDeploymentBackupSourcePrepareRootV1(binding, routing)) return false;
+        const loaded = await loadDeploymentEnvironmentCustodyInTx(tx, routing.input);
+        if (!loaded.ok || loaded.row.deletedAt || loaded.row.controllerMachineId !== binding.machineId
+            || loaded.row.buildMachineId !== routing.machineId || loaded.row.revision !== routing.input.expectedRevision
+            || loaded.row.contentArtifactId !== routing.input.contentArtifactId
+            || loaded.row.contentHeaderVersion !== routing.input.contentHeaderVersion
+            || loaded.row.contentBodyVersion !== routing.input.contentBodyVersion) return false;
+        return (await admitDeploymentMachinesInTx(tx, loaded.owner, [
+            { machineId: routing.machineId, installationId: routing.installationId, role: 'build' },
+        ])).ok;
     }
     if (routing.kind !== 'prepare' && routing.kind !== 'review')
         return readAcceptedDeploymentChildInTx(tx, binding, routing, recoveryContentArtifactId);

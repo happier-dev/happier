@@ -6,7 +6,7 @@ import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revis
 import { DeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
 import type { DeploymentChildRpcV1 } from './deploymentChildRpcV1.js';
 import { DeploymentDomainChildRoutingV1Schema, DeploymentDomainTemporaryChildRoutingV1Schema,
-    DeploymentDomainDiscoverChildRoutingV1Schema, DeploymentDomainReviewChildRoutingV1Schema } from './deploymentChildRpcV1.js';
+    DeploymentDomainDiscoverChildRoutingV1Schema, DeploymentDomainReviewChildRoutingV1Schema, DeploymentBackupSourcePrepareChildV1Schema } from './deploymentChildRpcV1.js';
 import { isDeploymentDomainNativeAdmissionV1, projectDeploymentNativeAdmissionV1 } from './deploymentCandidatePublicationV1.js';
 import { DeploymentTeardownStepV1Schema } from './deploymentTeardownRequestV1.js';
 
@@ -37,9 +37,9 @@ export const DeploymentChildRoutingV1Schema = lazyZodSchema(() => {
     z.strictObject({ v: z.literal(1), kind: z.literal('teardown'), actionId: z.literal('deployments.teardown'),
         machineId: id, installationId: id, input: common.input, deploymentId: id, actionOperationId: id,
         step: DeploymentTeardownStepV1Schema, mode: z.enum(['observe', 'execute']) }),
-    z.strictObject({ v: z.literal(1), kind: z.literal('prepare'), actionId: z.enum(['deployments.deploy', 'deployments.teardown']),
+    z.discriminatedUnion('actionId', [DeploymentBackupSourcePrepareChildV1Schema, z.strictObject({ v: z.literal(1), kind: z.literal('prepare'), actionId: z.enum(['deployments.deploy', 'deployments.teardown']),
         machineId: id, installationId: id, input: z.strictObject({ serverId: id, environmentId: id, targetLinkId: id }),
-        expectedRevision: revision, expectedTargetLinkRevision: revision }),
+        expectedRevision: revision, expectedTargetLinkRevision: revision })]),
     z.strictObject({ ...common, kind: z.literal('review') }),
     z.strictObject({ ...common, kind: z.literal('build'), deploymentId: id, actionOperationId: id }),
     z.strictObject({ ...common, kind: z.literal('retention'), deploymentId: id, actionOperationId: id,
@@ -90,6 +90,7 @@ export function projectDeploymentChildRoutingV1(job: DeploymentChildRpcV1): Depl
             input, inputDigest: admitted.inputDigest,
             ...(job.telemetryMachineId ? { telemetryMachineId: job.telemetryMachineId } : {}) };
     }
+    if (job.kind === 'prepare' && job.actionId === 'deployments.environments.update') return job;
     if (job.kind === 'prepare') return { v: job.v, kind: job.kind, actionId: job.actionId,
         machineId: job.machineId, installationId: job.installationId, input: {
             serverId: job.input.serverId, environmentId: job.input.environmentId, targetLinkId: job.input.targetLinkId },

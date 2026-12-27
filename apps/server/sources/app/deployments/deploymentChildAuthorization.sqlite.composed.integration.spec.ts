@@ -14636,6 +14636,58 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await db.artifact.findUnique({ where: { id: otherCandidate.contentArtifactId } })).toBeNull();
     });
 
+    it('admits only Manage backup source Preview on the Environment builder', async () => {
+        const f = await fixture('team', 'account', { separateBuilderCustodian: true, readableEnvironment: true });
+        const actionId = 'deployments.environments.update';
+        const reference = { serverId, environmentId: f.environment.id, expectedRevision: f.environmentRevision,
+            contentArtifactId: f.environment.contentArtifactId!, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        const input = { ...reference, mode: 'preview' as const, defaultsFor: 'backups' as const };
+        const mint = async (operand: unknown, account = f.account) => {
+            const envelope = { ...f.originalActionEnvelope, requestId: crypto.randomUUID(), input: operand };
+            const authorization = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
+                accountId: account.id, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
+                actionId, machineId: f.controller.id, target: envelope.target, requestId: envelope.requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input: operand });
+            return { authorization, envelope };
+        };
+        expect(f.builder.id).not.toBe(f.controller.id);
+        expect(f.builder.accountId).not.toBe(f.account.id);
+        const nonManager = await db.account.findUniqueOrThrow({ where: { id: f.builder.accountId } });
+        await expect(mint(input, nonManager)).rejects.toMatchObject({ code: 'credential_scope_denied' });
+        const root = await mint(input);
+        const readInstallation = async (machineId: string) => {
+            const path = `/v1/machines/${machineId}`;
+            return verifyExternalActionDomainExecutionRequest({
+                authorizationToken: root.authorization.token, effectActionId: actionId,
+                encodedTarget: encodeExternalActionResolvedTargetV1(root.envelope.target),
+                method: 'GET', path, body: undefined, routeInput: { id: machineId },
+                machineSignature: signExternalActionMachineRequestV1({ authorizationToken: root.authorization.token,
+                    effectActionId: actionId, target: root.envelope.target, installationId: f.controller.installationId,
+                    requestId: root.authorization.binding.requestId, method: 'GET', path, body: undefined,
+                    privateKey: f.controller.keys.secretKey }),
+            });
+        };
+        expect(await readInstallation(f.builder.id)).not.toBeNull();
+        expect(await readInstallation(f.member.id)).toBeNull();
+        const verify = async (root: Awaited<ReturnType<typeof mint>>, builder = f.builder) => {
+            const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'prepare', actionId, input,
+                machineId: builder.id, installationId: builder.installationId });
+            const method = `${builder.id}:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`;
+            const requestId = crypto.randomUUID();
+            const deploymentChildRouting = projectDeploymentChildRoutingV1(job);
+            return verifyExternalActionMachineRpcExecution({ v: 1, authorization: root.authorization,
+                target: root.envelope.target, effectActionId: actionId, installationId: f.controller.installationId,
+                deploymentChildRouting,
+                machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: root.authorization.token,
+                    effectActionId: actionId, target: root.envelope.target, installationId: f.controller.installationId,
+                    method, requestId, params: job, deploymentChildRouting, event: SOCKET_RPC_EVENTS.CALL,
+                    privateKey: f.controller.keys.secretKey }) },
+                { method, requestId, params: job, originalActionEnvelope: root.envelope });
+        };
+        expect(await verify(root)).toMatchObject({ effectActionId: actionId });
+        expect(await verify(root, f.member)).toBeNull();
+    });
+
     it.each([
         { contentMode: 'plain', actionId: 'deployments.deploy' },
         { contentMode: 'e2ee', actionId: 'deployments.deploy' },

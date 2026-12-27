@@ -17,7 +17,7 @@ import { DirectRouteGrantRequestV2Schema } from '@happier-dev/protocol/machines/
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { isDeploymentCandidatePublicationHttpPurposeInTx, isDeploymentWorkspaceListHttpPurpose } from '@/app/deployments/deploymentPreparationAuthorization';
+import { isDeploymentCandidatePublicationHttpPurposeInTx, isDeploymentWorkspaceListHttpPurpose, readDeploymentEnvironmentContentPreparationHttpPurpose } from '@/app/deployments/deploymentPreparationAuthorization';
 import { managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { isAccountEncryptionCurrentnessHttpRead } from './accountEncryptionCurrentnessHttpRead';
@@ -48,6 +48,7 @@ export function readDeploymentChildPeerGrantTarget(proof: Readonly<{
 /** A retained controller packet authorizes only this child's exact reads and single-stage publication. */
 export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: DeploymentChildRoutingV1,
     proof: Readonly<{ method: string; path: string; body: unknown; routeInput?: unknown;
+        effectActionId?: string;
         nativeIncumbentSource?: DeploymentChildExecutionProofV1['nativeIncumbentSource'] }>,
     admittedChild?: DeploymentChildAdmission,
 ): Promise<boolean | Readonly<{ artifactContentReference: DeploymentArtifactContentReferenceV1 }>
@@ -145,6 +146,21 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
             contentArtifactId: artifactId }, select: { id: true } }) !== null;
     }
     const input = routing.input;
+    if (routing.kind === 'prepare' && routing.actionId === 'deployments.environments.update') {
+        if (!admittedChild || !proof.effectActionId || proof.nativeIncumbentSource) return false;
+        const read = DeploymentEnvironmentGetInputV1Schema.safeParse(proof.routeInput);
+        if (method === 'GET' && proof.body === undefined && read.success
+            && read.data.serverId === input.serverId && read.data.environmentId === input.environmentId
+            && matchesDeclaredRead(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, read.data)) {
+            return { metadataRead: { environmentId: input.environmentId, contentCustody: true } };
+        }
+        if (method === 'GET' && proof.body === undefined && readArtifactId(proof.path) === routing.input.contentArtifactId
+            && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, { id: routing.input.contentArtifactId }))) {
+            const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = routing.input;
+            return { artifactContentReference: { contentArtifactId, contentHeaderVersion, contentBodyVersion } };
+        }
+        return await readDeploymentEnvironmentContentPreparationHttpPurpose(tx, admittedChild.binding, proof.effectActionId, proof) === true;
+    }
     // Native teardown children report observations to their captured controller;
     // they never publish aggregate transitions or acquire fresh secret custody.
     if ((routing.kind === 'teardown' || routing.kind === 'prepare' && readScope?.childReadOnly) && method !== 'GET') return false;

@@ -251,7 +251,8 @@ export function isDeploymentMembershipActionIdV1(value: string, admission?: Depl
 /** Map native child effects without changing the root's receipt operation. */
 export function deploymentChildEffectActionIdForRootV1(value: string, admission?: DeploymentPreparationAdmissionV1,
   requestedEffectActionId?: string):
-  DeploymentDomainChildActionIdV1 | 'deployments.deploy' | 'deployments.rollback' | 'deployments.promote' | 'deployments.teardown' | 'deployments.bindings.set' | 'deployments.backups.restore' | undefined {
+  DeploymentDomainChildActionIdV1 | 'deployments.deploy' | 'deployments.rollback' | 'deployments.promote' | 'deployments.teardown' | 'deployments.bindings.set' | 'deployments.backups.restore' | 'deployments.environments.update' | undefined {
+  if (value === 'deployments.environments.update' && requestedEffectActionId === value) return value;
   if (value === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) return value;
   if (value === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1) return value;
   if (isDeploymentDomainChildActionIdV1(value)) return value;
