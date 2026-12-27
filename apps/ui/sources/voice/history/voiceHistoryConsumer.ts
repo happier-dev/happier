@@ -38,6 +38,15 @@ export const VOICE_HISTORY_LOADING_CODE = 'voice_history_loading';
 export const VOICE_HISTORY_LOAD_FAILED_CODE = 'voice_history_load_failed';
 export const VOICE_HISTORY_SESSION_READ_CONCURRENCY = 4;
 
+export class VoiceHistoryLoadError extends Error {
+  readonly code = VOICE_HISTORY_LOAD_FAILED_CODE;
+}
+
+export function isVoiceHistoryLoadFailedError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error
+    && error.code === VOICE_HISTORY_LOAD_FAILED_CODE;
+}
+
 /** The read owner still supplies the pending/failed state through its subscription. */
 export function isVoiceHistoryReadStateError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error
@@ -128,6 +137,7 @@ export type VoiceHistoryConsumerDeps<
 
 export type VoiceHistoryDiscoveryPage = Readonly<{
   sessionIds: readonly string[];
+  coverageComplete: boolean;
   next: (() => Promise<VoiceHistoryDiscoveryPage>) | null;
 }>;
 
@@ -271,7 +281,7 @@ export function createVoiceHistoryConsumer<
   let operationEpoch = 0;
   let readState: VoiceHistoryReadState = 'idle';
   let pendingOpen: Promise<VoiceHistorySnapshot> | null = null;
-  let deferredExportProjectionEpoch: number | null = null;
+  let deferredProjectionEpoch: number | null = null;
   let projectedSessionId: string | null = null;
   let projectedMessagesRevision: string | number | null = null;
   let projectedRevision: string | number | null = null;
@@ -348,8 +358,8 @@ export function createVoiceHistoryConsumer<
   const beginOperation = (): number => {
     operationEpoch += 1;
     // A newer operation owns its own current projection. It must not inherit
-    // an interrupted export's read suppression.
-    deferredExportProjectionEpoch = null;
+    // an interrupted full-history read's suppression.
+    deferredProjectionEpoch = null;
     return operationEpoch;
   };
 
@@ -381,10 +391,10 @@ export function createVoiceHistoryConsumer<
     if (!isScopeCurrent() || (!sessionId && !nextDiscoveryPage)) return empty();
     const messagesRevision = JSON.stringify(sessionIds.map(id => deps.readMessagesRevision(id)));
     const revision = deps.readProjectionRevision?.() ?? 0;
-    const projectionIsDeferredForExport = deferredExportProjectionEpoch !== null;
+    const projectionIsDeferred = deferredProjectionEpoch !== null;
     if (
       projectedSessionId !== sessionId
-      || (!projectionIsDeferredForExport && (
+      || (!projectionIsDeferred && (
         projectedMessagesRevision !== messagesRevision
         || projectedRevision !== revision
       ))
@@ -405,27 +415,36 @@ export function createVoiceHistoryConsumer<
     };
   };
 
-  const discover = async (epoch: number, all = false): Promise<string | null> => {
+  const discover = async (epoch: number, all = false) => {
     const nextScope = await deps.captureScope();
     if (!nextScope) {
       assertOperationCurrent(epoch);
       resetBinding();
-      return null;
+      return { sessionId: null, discoveredSessionIds: [], coverageComplete: true };
     }
     let retained = false;
     try {
       const discovered = await deps.discoverHistorySession(nextScope);
       let next: VoiceHistoryDiscoveryPage['next'] = null;
+      let coverageComplete = true;
       const discoveredIds: string[] = [];
       if (isVoiceHistoryDiscoveryPage(discovered)) {
         discoveredIds.push(...discovered.sessionIds);
+        coverageComplete = discovered.coverageComplete;
         next = discovered.next;
         while (all && next) {
           assertOperationCurrent(epoch);
           if (deps.readScopeKey() !== nextScope.key) throw new VoiceHistoryOperationSupersededError();
-          const page = await next();
-          discoveredIds.push(...page.sessionIds);
-          next = page.next;
+          try {
+            const page = await next();
+            discoveredIds.push(...page.sessionIds);
+            coverageComplete &&= page.coverageComplete;
+            next = page.next;
+          } catch (error) {
+            if (isVoiceHistoryOperationSupersededError(error)) throw error;
+            coverageComplete = false;
+            break;
+          }
         }
       } else {
         discoveredIds.push(...(typeof discovered === 'string' ? [discovered] : discovered ?? []));
@@ -436,12 +455,18 @@ export function createVoiceHistoryConsumer<
         resetBinding();
         throw new VoiceHistoryOperationSupersededError();
       }
-      if (scopeKey !== nextScope.key) pagesBySession.clear();
+      const sameScope = scopeKey === nextScope.key;
+      // Sync may have evicted a transcript and its cursor since our last read.
+      if (!sameScope || (all && coverageComplete)) pagesBySession.clear();
+      // A failed full read can still display turns this Home already loaded.
+      // Full-history effects only proceed with complete, freshly discovered membership.
+      sessionIds = all && !coverageComplete && sameScope
+        ? [...new Set([...discoveredSessionIds, ...sessionIds])]
+        : discoveredSessionIds;
       capturedScope?.release?.();
       scopeKey = nextScope.key;
       capturedScope = nextScope;
       retained = true;
-      sessionIds = discoveredSessionIds;
       nextDiscoveryPage = next;
       sessionId = sessionIds[0] ?? null;
       const membership = new Set(sessionIds);
@@ -454,7 +479,7 @@ export function createVoiceHistoryConsumer<
       hasMore = next ? true : [...pagesBySession.values()].some(value => value !== false) ? null : false;
       updateSourceDemand();
       emit();
-      return sessionId;
+      return { sessionId, discoveredSessionIds, coverageComplete };
     } finally {
       if (!retained) nextScope.release?.();
     }
@@ -509,10 +534,47 @@ export function createVoiceHistoryConsumer<
     assertOperationCurrent(epoch);
   };
 
+  const prepareCompleteHistory = async (epoch: number): Promise<void> => {
+    let expectedSessionId: string | null = null;
+    let releaseRetention: readonly (() => void)[] = [];
+    // Publish the accumulated readable turns once, even if a later page fails.
+    deferredProjectionEpoch = epoch;
+    try {
+      const discovery = await discover(epoch, true);
+      expectedSessionId = discovery.sessionId;
+      // A bulk Action can run without a mounted screen while Sync sweeps idle transcripts.
+      if (listeners.size === 0) {
+        releaseRetention = sessionIds.map(id => registerSessionTranscriptRetentionConsumer(id));
+      }
+      await refreshMessages(epoch, discovery.discoveredSessionIds);
+      if (!discovery.coverageComplete) throw new VoiceHistoryLoadError('Voice History failed to load');
+      if (!expectedSessionId) return;
+      while (true) {
+        const page = await pageOnce(epoch, expectedSessionId, false);
+        if (!page) throw new VoiceHistoryOperationSupersededError();
+        if (page.status === 'not_ready' || page.status === 'in_flight') {
+          throw new VoiceHistoryLoadError(`Voice History pagination is ${page.status}`);
+        }
+        if (page.status === 'no_more') break;
+      }
+    } catch (error) {
+      assertOperationCurrent(epoch);
+      if (isVoiceHistoryOperationSupersededError(error) || isVoiceHistoryLoadFailedError(error)) throw error;
+      throw new VoiceHistoryLoadError(error instanceof Error ? error.message : 'Voice History failed to load');
+    } finally {
+      for (const release of releaseRetention) release();
+      if (deferredProjectionEpoch === epoch) deferredProjectionEpoch = null;
+      if (expectedSessionId && operationEpoch === epoch && sessionId === expectedSessionId && isScopeCurrent()) {
+        readState = 'ready';
+        publishProjection();
+      }
+    }
+  };
+
   const load = async (query: string): Promise<VoiceHistorySnapshot> => {
     const epoch = beginOperation();
     pagesBySession.clear();
-    const discoveredSessionId = await discover(epoch);
+    const { sessionId: discoveredSessionId } = await discover(epoch);
     if (!capturedScope) return empty();
     await refreshMessages(epoch);
     assertOperationCurrent(epoch);
@@ -620,69 +682,7 @@ export function createVoiceHistoryConsumer<
         assertOperationCurrent(readEpoch);
       }
       const epoch = beginOperation();
-      // Admit the complete current membership once; warm search only filters
-      // the previously loaded slice and is not an all-history admission.
-      if (input.range === 'all') {
-        await discover(epoch, true);
-        await refreshMessages(epoch);
-      }
-      const expectedSessionId = sessionId;
-      if (input.range === 'all' && expectedSessionId && isScopeCurrent()) {
-        // "All" means all of it. There is no page, row or byte ceiling: a
-        // ceiling turned a large history into no artifact at all, while the
-        // only export action the screen offers asks for the whole range.
-        let hasDeferredPagePublication = false;
-        deferredExportProjectionEpoch = epoch;
-        try {
-          while (true) {
-            // A mounted external-store reader otherwise projects the growing
-            // prefix after every page. Export owns these pages, so it publishes
-            // once after the final accumulated history is ready.
-            const page = await pageOnce(epoch, expectedSessionId, false);
-            if (!page) break;
-            hasDeferredPagePublication = true;
-            assertOperationCurrent(epoch);
-            if (page.status === 'no_more' || page.hasMore === false) break;
-            if (page.status === 'not_ready' || page.status === 'in_flight') {
-              throw new Error(`Voice History pagination is ${page.status}`);
-            }
-            // `loaded` is the canonical count of rows the pager applied, so it
-            // reports cursor progress without projecting the growing slice.
-            if (page.loaded === 0) {
-              throw new Error('Voice History pagination made no progress');
-            }
-          }
-        } catch (error) {
-          // A completed earlier page still belongs to the current History
-          // binding. Publish it before surfacing a later pager failure, while
-          // never reviving a superseded operation or scope.
-          const shouldPublishDeferredProjection = (
-            hasDeferredPagePublication
-            && operationEpoch === epoch
-            && sessionId === expectedSessionId
-            && isScopeCurrent()
-          );
-          if (deferredExportProjectionEpoch === epoch) {
-            deferredExportProjectionEpoch = null;
-          }
-          if (shouldPublishDeferredProjection) {
-            publishProjection();
-          }
-          throw error;
-        }
-        const shouldPublishDeferredProjection = (
-          hasDeferredPagePublication
-          && operationEpoch === epoch
-          && sessionId === expectedSessionId
-          && isScopeCurrent()
-        );
-        if (deferredExportProjectionEpoch === epoch) {
-          deferredExportProjectionEpoch = null;
-        }
-        if (shouldPublishDeferredProjection) {
-          publishProjection();
-        }
-      }
+      if (input.range === 'all') await prepareCompleteHistory(epoch);
       assertOperationCurrent(epoch);
       // Exactly one projection, after the last page. Reading per page re-sorted
       // and re-labelled the whole accumulated history for every page fetched.
@@ -706,7 +706,7 @@ export function createVoiceHistoryConsumer<
       readState = 'ready';
       emit();
       const result = await deps.runCarrierOperation(async () => {
-        await discover(epoch, true);
+        await prepareCompleteHistory(epoch);
         assertOperationCurrent(epoch);
         if (!sessionId || !capturedScope || !isScopeCurrent()) return { cleared: false };
         const deletingScope = capturedScope;

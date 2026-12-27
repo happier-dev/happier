@@ -16358,6 +16358,8 @@ settingsSession: {
       clearConfirmAction: '履歴を消去',
       clearSucceeded: '音声履歴を消去しました。',
       clearFailed: '音声履歴を消去できませんでした。',
+      exportIncomplete: '現在、一部の会話を読み込めません。何もエクスポートされませんでした。',
+      clearIncomplete: '現在、一部の会話を読み込めません。何も削除されませんでした。',
       errorTitle: '音声履歴を利用できません',
       errorBody: 'このアカウントの暗号化された履歴を読み込めませんでした。接続を確認して再試行してください。',
       upgradeRequiredTitle: '音声履歴を読み込むには更新が必要です',

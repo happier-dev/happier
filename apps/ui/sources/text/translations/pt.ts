@@ -16171,6 +16171,8 @@ settingsSession: {
       clearConfirmAction: 'Limpar histórico',
       clearSucceeded: 'O histórico de voz foi limpo.',
       clearFailed: 'Não foi possível limpar o histórico de voz.',
+      exportIncomplete: 'Algumas conversas não podem ser lidas neste momento. Nada foi exportado.',
+      clearIncomplete: 'Algumas conversas não podem ser lidas neste momento. Nada foi eliminado.',
       errorTitle: 'O histórico de voz não está disponível',
       errorBody: 'O Happier não conseguiu carregar o histórico encriptado desta conta. Verifique a ligação e tente novamente.',
       upgradeRequiredTitle: 'É necessária uma atualização para carregar o histórico de voz',

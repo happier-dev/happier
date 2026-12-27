@@ -16048,6 +16048,8 @@ settingsSession: {
             clearConfirmAction: 'Verlauf löschen',
             clearSucceeded: 'Der Voice-Verlauf wurde gelöscht.',
             clearFailed: 'Der Voice-Verlauf ließ sich nicht löschen.',
+            exportIncomplete: 'Einige Unterhaltungen können gerade nicht gelesen werden. Es wurde nichts exportiert.',
+            clearIncomplete: 'Einige Unterhaltungen können gerade nicht gelesen werden. Es wurde nichts gelöscht.',
             errorTitle: 'Der Voice-Verlauf ist nicht verfügbar',
             errorBody: 'Happier konnte den verschlüsselten Verlauf dieses Kontos nicht laden. Prüfe deine Verbindung und versuche es noch einmal.',
             upgradeRequiredTitle: 'Für den Voice-Verlauf ist ein Update nötig',

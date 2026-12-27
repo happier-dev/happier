@@ -15893,6 +15893,8 @@ settingsSession: {
       clearConfirmAction: 'Wyczyść historię',
       clearSucceeded: 'Historia głosu została wyczyszczona.',
       clearFailed: 'Nie udało się wyczyścić historii głosu.',
+      exportIncomplete: 'Nie można teraz odczytać niektórych rozmów. Nic nie wyeksportowano.',
+      clearIncomplete: 'Nie można teraz odczytać niektórych rozmów. Nic nie usunięto.',
       errorTitle: 'Historia głosu jest niedostępna',
       errorBody: 'Happier nie mógł wczytać zaszyfrowanej historii tego konta. Sprawdź połączenie i spróbuj ponownie.',
       upgradeRequiredTitle: 'Do wczytania historii głosu wymagane jest uaktualnienie',

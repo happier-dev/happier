@@ -195,7 +195,10 @@ describe('projectVoiceHistoryRows', () => {
     const refreshed = createDeferred<void>();
     const started = createDeferred<void>();
     const consumer = createConsumer(createDeps({
-      refreshSessionMessages: async () => { started.resolve(); await refreshed.promise; },
+      refreshSessionMessages: vi.fn(async () => {}).mockImplementationOnce(async () => {
+        started.resolve();
+        await refreshed.promise;
+      }),
       deleteSession: async () => { throw new Error('Unavailable'); },
     }));
     const opening = consumer.open();

@@ -16285,6 +16285,8 @@ settingsSession: {
       clearConfirmAction: 'Cancella cronologia',
       clearSucceeded: 'La cronologia vocale è stata cancellata.',
       clearFailed: 'Impossibile cancellare la cronologia vocale.',
+      exportIncomplete: 'Alcune conversazioni non possono essere lette al momento. Non è stato esportato nulla.',
+      clearIncomplete: 'Alcune conversazioni non possono essere lette al momento. Non è stato eliminato nulla.',
       errorTitle: 'Cronologia vocale non disponibile',
       errorBody: 'Happier non ha potuto caricare la cronologia cifrata per questo account. Controlla la connessione e riprova.',
       upgradeRequiredTitle: 'È necessario un aggiornamento per caricare la cronologia vocale',

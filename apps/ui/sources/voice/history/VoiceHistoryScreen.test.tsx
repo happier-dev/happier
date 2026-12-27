@@ -860,6 +860,109 @@ describe('VoiceHistoryScreen', () => {
     expect(deleteSession).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['unreadable-session', 'clear'], ['unreadable-session', 'export'],
+    ['older-page', 'clear'], ['older-page', 'export'],
+  ] as const)('keeps readable history after a %s failure and retries %s', async (failure, operation) => {
+    const { VoiceHistoryScreen } = await import('./VoiceHistoryScreen');
+    const { createVoiceHistoryListRowFixture } = await import('./voiceConversationHistory.testkit');
+    const { createPlainSessionByIdResponseFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { createSessionReadBatchFetchBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+    const { buildVoiceTranscriptHistorySessionMetadata } = await import('@/voice/persistence/voiceTranscriptHistorySession');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { sync } = await import('@/sync/sync');
+    await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
+    await sync.refreshSessions();
+    const ids = ['readable-history', 'second-history', 'deleted-history', 'ordinary-session', 'new-history'];
+    const { machineId: _machineId, ...metadata } = createSessionFixture().metadata!;
+    const sessions = ids.map(id => createSessionFixture({ id, serverId: account.scope.serverId, active: false,
+      seq: id === 'second-history' ? 2 : 1,
+      metadata: { ...metadata,
+        ...(id === 'ordinary-session' ? {} : buildVoiceTranscriptHistorySessionMetadata()) } }));
+    const rows = await Promise.all(sessions.map(session => createVoiceHistoryListRowFixture(session, {
+      credentials: account.credentials,
+    })));
+    let recovered = false;
+    const failedReads: string[] = [];
+    const deleted: string[] = [];
+    const request = account.request.getMockImplementation()!;
+    account.request.mockImplementation(createSessionReadBatchFetchBoundary(async (input, init) => {
+      const { pathname, searchParams } = new URL(input instanceof Request ? input.url : String(input));
+      if (pathname === '/v2/sessions') return Response.json({
+        sessions: rows.filter((_, index) => {
+          const id = ids[index]!;
+          return !deleted.includes(id) && (id !== 'new-history' || (operation === 'clear' && recovered));
+        }), hasNext: false, nextCursor: null,
+      });
+      if (pathname === '/v2/sessions/archived') return Response.json({ sessions: [], hasNext: false, nextCursor: null });
+      const session = sessions.find(({ id }) => pathname === `/v2/sessions/${id}`
+        || pathname.endsWith(`/sessions/${id}/messages`) || pathname === `/v1/sessions/${id}`);
+      if (!session) return request(input, init);
+      if (init?.method === 'DELETE') {
+        deleted.push(session.id);
+        return Response.json({ success: true });
+      }
+      if (pathname.endsWith('/messages')) {
+        const older = searchParams.has('beforeSeq');
+        if (older && session.id === 'second-history' && failure === 'older-page' && !recovered) {
+          failedReads.push('older-page');
+          return Response.json({ error: 'unavailable' }, { status: 503 });
+        }
+        const hasMore = session.id === 'second-history' && !older;
+        const seq = hasMore ? 2 : 1;
+        return Response.json({
+          messages: [{ id: `${session.id}-${seq}`, seq, localId: null, sidechainId: null,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `${session.id} turn ${seq}` } } },
+            createdAt: seq, updatedAt: seq, messageRole: 'user' }],
+          hasMore, nextBeforeSeq: hasMore ? seq : null, nextAfterSeq: null,
+        });
+      }
+      if (session.id === 'deleted-history') return Response.json({ error: 'Session not found' }, { status: 404 });
+      if (session.id === 'second-history' && failure === 'unreadable-session' && !recovered) {
+        failedReads.push('unreadable-session');
+        return Response.json({ error: 'unavailable' }, { status: 503 });
+      }
+      const detail = createPlainSessionByIdResponseFixture(session);
+      return Response.json({ ...detail, session: { ...detail.session,
+        displayProjectionV1: rows[ids.indexOf(session.id)]!.displayProjectionV1 } });
+    }));
+
+    const saveExportArtifact = vi.fn<NonNullable<React.ComponentProps<typeof VoiceHistoryScreen>['saveExportArtifact']>>();
+    const screen = await renderScreen(<VoiceHistoryScreen saveExportArtifact={saveExportArtifact} />);
+    if (operation === 'clear') await answerClearDialog(screen);
+    else await screen.pressByTestIdAsync('voice-history-export');
+    await vi.waitFor(() => expect(screen.findByTestId('voice-history-error')
+      ?? screen.findByTestId('voice-history-action-message')).not.toBeNull());
+    expect(failedReads).toContain(failure);
+    expect.soft(deleted).toEqual([]);
+    expect.soft(saveExportArtifact).not.toHaveBeenCalled();
+    expect.soft(screen.findByTestId('voice-history-error'), screen.getTextContent()).not.toBeNull();
+    expect.soft(screen.findByTestId('voice-history-transcript'), screen.getTextContent()).not.toBeNull();
+    expect.soft(screen.getTextContent()).toContain(t(operation === 'clear'
+      ? 'settingsVoice.history.clearIncomplete' : 'settingsVoice.history.exportIncomplete'));
+    expect.soft(screen.getTextContent()).not.toContain(t('settingsVoice.history.errorBody'));
+    expect(screen.findByTestId('voice-history-error-action')).not.toBeNull();
+    recovered = true;
+    await screen.pressByTestIdAsync('voice-history-error-action');
+    if (operation === 'clear') {
+      expect(screen.findHostByTestId('web-modal-confirm')).not.toBeNull();
+      expect(deleted).toEqual([]);
+      await screen.pressByTestIdAsync('web-modal-cancel');
+      expect(deleted).toEqual([]);
+      await screen.pressByTestIdAsync('voice-history-error-action');
+      expect(screen.findHostByTestId('web-modal-confirm')).not.toBeNull();
+      await screen.pressByTestIdAsync('web-modal-confirm');
+      await vi.waitFor(() => expect(deleted.toSorted(), screen.getTextContent()).toEqual(['new-history', 'readable-history', 'second-history']));
+      await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-confirm')).toBeNull());
+    } else {
+      await vi.waitFor(() => expect(saveExportArtifact, screen.getTextContent()).toHaveBeenCalledTimes(1));
+      const artifact = saveExportArtifact.mock.calls[0]![0];
+      expect(JSON.parse([...artifact.chunks()].join('')).entries.map((row: { text: string }) => row.text).sort())
+        .toEqual(['readable-history turn 1', 'second-history turn 1', 'second-history turn 2']);
+    }
+  });
+
   it('exports the bounded canonical artifact and clears the whole carrier only after destructive confirmation', async () => {
     const messages: Message[] = [
       voiceMessage({

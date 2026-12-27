@@ -16059,6 +16059,8 @@ settingsSession: {
       clearConfirmAction: 'Borrar historial',
       clearSucceeded: 'Se borró el historial de voz.',
       clearFailed: 'No se pudo borrar el historial de voz.',
+      exportIncomplete: 'Ahora mismo no se pueden leer algunas conversaciones. No se exportó nada.',
+      clearIncomplete: 'Ahora mismo no se pueden leer algunas conversaciones. No se eliminó nada.',
       errorTitle: 'El historial de voz no está disponible',
       errorBody: 'Happier no pudo cargar el historial cifrado de esta cuenta. Comprueba la conexión e inténtalo de nuevo.',
       upgradeRequiredTitle: 'Se requiere una actualización para cargar el historial de voz',

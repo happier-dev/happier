@@ -15660,6 +15660,8 @@ settingsSession: {
       clearConfirmAction: '清除历史',
       clearSucceeded: '语音历史已清除。',
       clearFailed: '无法清除语音历史。',
+      exportIncomplete: '目前无法读取部分对话。未导出任何内容。',
+      clearIncomplete: '目前无法读取部分对话。未删除任何内容。',
       errorTitle: '语音历史不可用',
       errorBody: 'Happier 无法加载此账户的加密历史。请检查连接并重试。',
       upgradeRequiredTitle: '需要更新才能加载语音历史',

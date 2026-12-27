@@ -26,6 +26,7 @@ import { useVoiceHistoryRecoveryAddress } from './useVoiceHistoryRecoveryAddress
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { VoiceConversationActionOutputSchemas } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import {
+  isVoiceHistoryLoadFailedError,
   isVoiceHistoryReadStateError,
   type VoiceHistoryExportArtifact,
   type VoiceHistoryRow,
@@ -147,7 +148,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
   // Explicit global transcript Actions may publish loaded turns under a folded row.
   const [transcriptFolded, setTranscriptFolded] = React.useState(true);
   const [appliedQuery, setAppliedQuery] = React.useState('');
-  const [loadFailure, setLoadFailure] = React.useState<VoiceHistoryInitialLoadFailureState | null>(null);
+  const [loadFailure, setLoadFailure] = React.useState<VoiceHistoryInitialLoadFailureState | 'export' | 'clear' | null>(null);
   const activeOperationRef = React.useRef<VoiceHistoryScreenOperation | null>(null);
   const [activeOperation, setActiveOperation] = React.useState<VoiceHistoryScreenOperation | null>(
     null,
@@ -176,17 +177,26 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
     readConsumerRevision,
   );
   const ownerReadState = consumer.getReadState();
-  const loadState: InitialLoadState = loadFailure ?? ownerReadState;
+  const retryWholeHistory = loadFailure === 'export' || loadFailure === 'clear' ? loadFailure : null;
+  const loadState: InitialLoadState = retryWholeHistory ? 'error'
+    : loadFailure === 'error' || loadFailure === 'superseded' ? loadFailure : ownerReadState;
+  const loadErrorBody = t(retryWholeHistory === 'clear' ? 'settingsVoice.history.clearIncomplete'
+    : retryWholeHistory === 'export' ? 'settingsVoice.history.exportIncomplete' : 'settingsVoice.history.errorBody');
   const snapshot: VoiceHistorySnapshot = React.useMemo(
     () => (loadState === 'loading' ? EMPTY_SNAPSHOT : consumer.read(appliedQuery)),
     [consumer, loadState, appliedQuery, revision],
   );
 
-  const showOperationError = React.useCallback((error: unknown, fallback: string) => {
+  const showOperationError = React.useCallback((error: unknown, fallback: string, operation?: 'export' | 'clear') => {
     if (isVoiceHistoryOperationSupersededError(error)) {
       setLoadFailure('superseded');
       return;
     }
+    if (operation && isVoiceHistoryLoadFailedError(error)) {
+      setLoadFailure(operation);
+      return;
+    }
+    if (operation) setLoadFailure(null);
     setActionMessage(fallback);
   }, []);
 
@@ -264,9 +274,10 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
     setActionMessage(null);
     try {
       await executeAction('ui.voice_global.history.export', { range: 'all' });
+      setLoadFailure(null);
       setActionMessage(t('settingsVoice.history.exportSucceeded'));
     } catch (error) {
-      showOperationError(error, t('settingsVoice.history.exportFailed'));
+      showOperationError(error, t('settingsVoice.history.exportFailed'), 'export');
     } finally {
       finishOperation('export');
     }
@@ -292,14 +303,14 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
           confirmed: true,
         }),
       );
+      setLoadFailure(null);
       if (!result.cleared) return;
       requestEpochRef.current += 1;
       setQuery('');
       setAppliedQuery('');
-      setLoadFailure(null);
       setActionMessage(t('settingsVoice.history.clearSucceeded'));
     } catch (error) {
-      showOperationError(error, t('settingsVoice.history.clearFailed'));
+      showOperationError(error, t('settingsVoice.history.clearFailed'), 'clear');
     } finally {
       finishOperation('clear');
     }
@@ -331,7 +342,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
       case 'loading':
         return t('settingsVoice.history.loading');
       case 'error':
-        return `${t('settingsVoice.history.errorTitle')}. ${t('settingsVoice.history.errorBody')}`;
+        return `${t('settingsVoice.history.errorTitle')}. ${loadErrorBody}`;
       case 'superseded':
         return `${t('settingsVoice.history.supersededTitle')}. `
           + t('settingsVoice.history.supersededBody');
@@ -379,9 +390,10 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
         </ItemGroup>
       ),
     }];
+    const failureRows: TranscriptPageRow[] = [];
     if (loadState === 'error' || loadState === 'superseded') {
       const superseded = loadState === 'superseded';
-      return [{
+      failureRows.push({
         key: `transcripts:${loadState}`, type: 'transcripts-state',
         render: () => (
           <ItemGroup title={transcriptsTitle}>
@@ -390,12 +402,17 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
               kind={superseded ? 'warning' : 'error'}
               size="line"
               title={t(superseded ? 'settingsVoice.history.supersededTitle' : 'settingsVoice.history.errorTitle')}
-              reason={t(superseded ? 'settingsVoice.history.supersededBody' : 'settingsVoice.history.errorBody')}
-              action={{ label: t('settingsVoice.history.retry'), onPress: () => { void open(); } }}
+              reason={superseded ? t('settingsVoice.history.supersededBody') : loadErrorBody}
+              action={{ label: t('settingsVoice.history.retry'), disabled: operationInFlight, onPress: () => {
+                if (retryWholeHistory === 'export') void exportAll();
+                else if (retryWholeHistory === 'clear') void clear();
+                else void open();
+              } }}
             />
           </ItemGroup>
         ),
-      }, ...messageRow];
+      });
+      if (!retryWholeHistory) return [...failureRows, ...messageRow];
     }
     const loadOlderRow = snapshot.hasMore !== false ? (
       <Item
@@ -414,10 +431,10 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
       render: () => <ItemGroup virtualizedSegment={{ first: false, last: true }}>{loadOlderRow}</ItemGroup>,
     }] : [];
     // Empty discovery pages can still have an older conversation page.
-    if (snapshot.loadedRowCount === 0) return snapshot.hasMore === true ? [...messageRow, ...older] : messageRow;
+    if (snapshot.loadedRowCount === 0) return [...failureRows, ...messageRow, ...(snapshot.hasMore === true ? older : [])];
     // Loaded turns that a search filtered out entirely.
     if (snapshot.rows.length === 0) {
-      return [...messageRow, {
+      return [...failureRows, ...messageRow, {
         key: 'transcripts:empty', type: 'transcripts-state',
         render: () => (
           <ItemGroup title={transcriptsTitle}>
@@ -457,7 +474,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
         </ItemGroup>
       ),
     };
-    if (!openTurns) return [header, ...messageRow];
+    if (!openTurns) return [...failureRows, header, ...messageRow];
     const turns: TranscriptPageRow[] = snapshot.rows.map((row, index) => ({
       key: `transcripts:row:${row.id}`, type: 'transcript',
       render: () => (
@@ -466,8 +483,8 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
         </ItemGroup>
       ),
     }));
-    return [header, ...turns, ...older, ...messageRow];
-  }, [actionMessage, appliedQuery, language, loadOlder, loadingOlder, loadState, open, operationInFlight,
+    return [...failureRows, header, ...turns, ...older, ...messageRow];
+  }, [actionMessage, appliedQuery, clear, exportAll, language, loadErrorBody, loadOlder, loadingOlder, loadState, open, operationInFlight, retryWholeHistory,
     snapshot, theme.colors.text.secondary, transcriptFolded, transcriptsTitle]);
   // Export and Clear act on the whole history, so they close the page; Clear is the last row.
   const actionRows = React.useMemo((): readonly TranscriptPageRow[] => [{

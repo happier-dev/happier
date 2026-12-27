@@ -15265,6 +15265,8 @@ settingsSession: {
             clearConfirmAction: 'Esborra l’historial',
             clearSucceeded: 'S’ha esborrat l’historial de veu.',
             clearFailed: 'No s’ha pogut esborrar l’historial de veu.',
+            exportIncomplete: 'Ara mateix no es poden llegir algunes converses. No s’ha exportat res.',
+            clearIncomplete: 'Ara mateix no es poden llegir algunes converses. No s’ha suprimit res.',
             errorTitle: 'L’historial de veu no està disponible',
             errorBody: 'Happier no ha pogut carregar l’historial xifrat d’aquest compte. Comprova la connexió i torna-ho a provar.',
             upgradeRequiredTitle: 'Cal una actualització per carregar l’historial de veu',

@@ -62,6 +62,9 @@ afterEach(async () => {
 describe('canonical History Account boundary', () => {
   it('loads one discovery page at a time and reuses warm metadata on explicit refresh', async () => {
     const { storage } = await import('@/sync/domains/state/storage');
+    const { sync } = await import('@/sync/sync');
+    const { planSessionTranscriptEviction } = await import('@/sync/engine/sessions/sessionTranscriptRetention');
+    const { readMountedSessionTranscriptConsumerSessionIdsForRetention } = await import('@/sync/runtime/sessionRealtimeTranscriptConsumers');
     const { switchConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
     const homeId = await historyHttp.addHome({ name: 'Warm History Home', serverUrl: 'https://warm-history.test',
       accountId: 'warm-history-account', currentAccount: true });
@@ -71,15 +74,42 @@ describe('canonical History Account boundary', () => {
         metadata: { ...fixtureMetadata, ...buildVoiceConversationMetadata() } })];
     }));
     const records = Object.values(sessions).map(session => createPlainSessionByIdResponseFixture(session).session);
-    historyHttp.answer(homeId, '/v2/sessions', { select: () => ({ body: historyHttp.requests.at(-1)?.path.includes('cursor=older')
-      ? { sessions: records.slice(50), hasNext: false, nextCursor: null }
-      : { sessions: records.slice(0, 50), hasNext: true, nextCursor: 'older' } }) });
+    let olderDiscoveryUnavailable = false;
+    let sweepDuringOlderRead = false;
+    let swept = false;
+    historyHttp.answer(homeId, '/v2/sessions', { select: () => {
+      if (historyHttp.requests.at(-1)?.path.includes('cursor=older')) {
+        return olderDiscoveryUnavailable ? { status: 503 }
+          : { body: { sessions: records.slice(50), hasNext: false, nextCursor: null } };
+      }
+      return { body: { sessions: records.slice(0, 50), hasNext: true, nextCursor: 'older' } };
+    } });
     historyHttp.answer(homeId, '/v2/sessions/archived', { body: { sessions: [], hasNext: false, nextCursor: null } });
     for (const id of Object.keys(sessions)) {
       historyHttp.answer(homeId, `/v2/sessions/${id}`, { body: createPlainSessionByIdResponseFixture(sessions[id]!) });
-      historyHttp.answer(homeId, `/v1/sessions/${id}/messages`, { body: SessionMessagesPageV1Schema.parse({
-        messages: [], hasMore: false, nextBeforeSeq: null,
-      }) });
+      historyHttp.answer(homeId, `/v1/sessions/${id}/messages`, { select: (_input, { url }) => {
+        const older = new URL(url).searchParams.has('beforeSeq');
+        if (sweepDuringOlderRead && id === 'warm-history-50' && older) {
+          const firstId = 'warm-history-0';
+          const plan = planSessionTranscriptEviction({
+            hydratedSessionIds: [firstId],
+            protectedSessionIds: new Set(readMountedSessionTranscriptConsumerSessionIdsForRetention()),
+            lastViewedAtBySessionId: {}, idleSinceAtBySessionId: new Map([[firstId, 0]]),
+            nowMs: 1, recentKeepCount: 0, graceMs: 0,
+          });
+          for (const candidate of plan.evictSessionIds) sync['evictSessionTranscript'](candidate);
+          swept = true;
+        }
+        const seq = older ? 10 : 20;
+        const messageId = older ? `${id}-older` : id;
+        const hasMore = sweepDuringOlderRead && id === 'warm-history-50' && !older;
+        return { body: SessionMessagesPageV1Schema.parse({
+          messages: id === 'warm-history-0' || id === 'warm-history-50' ? [{ id: messageId, localId: null, seq,
+            createdAt: seq, messageRole: 'agent', content: { t: 'plain',
+              v: buildRealtimeConversationRawRecord({ id: messageId, role: 'assistant', text: messageId }) } }] : [],
+          hasMore, nextBeforeSeq: hasMore ? seq : null,
+        }) };
+      } });
     }
     setRuntimeFetch(createSessionReadBatchFetchBoundary(historyHttp.request));
     const metadataRequests = () => historyHttp.requests.filter(request =>
@@ -111,13 +141,31 @@ describe('canonical History Account boundary', () => {
       await consumer.open();
       expect(storage.getState().sessions['warm-history-0']).toBeDefined();
       expect(metadataReads() - missingReads).toBeLessThanOrEqual(1);
+      await consumer.loadOlder();
+      expect(consumer.read().rows.map(row => row.text).sort()).toEqual(['warm-history-0', 'warm-history-50']);
+      olderDiscoveryUnavailable = true;
+      await expect(consumer.exportHistory({ range: 'all' })).rejects.toMatchObject({ code: 'voice_history_load_failed' });
+      expect(consumer.read().rows.map(row => row.text).sort()).toEqual(['warm-history-0', 'warm-history-50']);
+      const deleteSession = vi.fn(async () => {});
+      await expect(consumer.clear(deleteSession)).rejects.toMatchObject({ code: 'voice_history_load_failed' });
+      expect(deleteSession).not.toHaveBeenCalled();
+      olderDiscoveryUnavailable = false;
+      await expect(consumer.exportHistory({ range: 'all' })).resolves.toMatchObject({ range: 'all', rowCount: 2 });
+      sync['evictSessionTranscript']('warm-history-50');
+      sweepDuringOlderRead = true;
+      const artifact = await consumer.exportHistory({ range: 'all' });
+      expect(swept).toBe(true);
+      expect(JSON.parse([...artifact.chunks()].join('')).entries.map((row: { text: string }) => row.text).sort())
+        .toEqual(['warm-history-0', 'warm-history-50', 'warm-history-50-older']);
+      expect(readMountedSessionTranscriptConsumerSessionIdsForRetention()).toEqual([]);
     } finally {
       await disconnectActiveServerConnection();
     }
   });
 
-  it('exports all saved pages and clears only the selected Account when both histories can be reopened', async () => {
+  it.each([false, true])('exports all saved pages and clears only the selected Account (legacy artifact: %s)', async (legacyArtifact) => {
     const { storage } = await import('@/sync/domains/state/storage');
+    const { sync } = await import('@/sync/sync');
     const { switchConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
     const accountA = 'history-account-a';
@@ -127,9 +175,11 @@ describe('canonical History Account boundary', () => {
     setRuntimeFetch(createSessionReadBatchFetchBoundary(historyHttp.request));
     historyHttp.answer(homeId, '/v1/auth/ping', { body: {} });
     historyHttp.answer(homeId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
-    historyHttp.answer(homeId, '/v2/sessions/archived', { body: { sessions: [], hasNext: false, nextCursor: null } });
+    // A Session somebody else shared and hasn't upgraded is never this person's Voice history.
+    historyHttp.answer(homeId, '/v2/sessions/archived', { body: { sessions: [], hasNext: false, nextCursor: null, metadataUpgradeRequiredCount: 1 } });
     const bearer = (init?: RequestInit) => new Headers(init?.headers).get('authorization');
     const carriers = new Map<string, SessionCurrentProjectionRecordV1>();
+    let olderCursorStalled = false;
     const seedCarrier = (accountId: string, label: string, seqs: readonly [number, ...number[]]) => {
       const token = createAccountTokenForTests(accountId, { currentAccount: true });
       const authorization = `Bearer ${token}`;
@@ -150,19 +200,23 @@ describe('canonical History Account boundary', () => {
       historyHttp.answer(homeId, `/v1/sessions/${id}/messages`, { select: (_input, { url, init }) => {
         if (!ownsCarrier(init)) return { status: 404 };
         const before = new URL(url).searchParams.get('beforeSeq');
+        if (olderCursorStalled && before !== null) {
+          return { body: SessionMessagesPageV1Schema.parse({ messages: [], hasMore: true, nextBeforeSeq: Number(before) }) };
+        }
         const index = before === null ? 0 : seqs.findIndex(seq => seq < Number(before));
         const seq = seqs[index];
         if (seq === undefined) return { body: { messages: [], hasMore: false, nextBeforeSeq: null } };
         const hasMore = index < seqs.length - 1;
         const messageId = `${label}-${seq}`;
         return { body: SessionMessagesPageV1Schema.parse({ messages: [{
-          id: messageId, localId: null, seq, createdAt: seq, messageRole: 'agent', content: { t: 'plain',
+          id: messageId, localId: legacyArtifact && seq === 15 ? 'memory:synopsis:legacy' : null,
+          seq, createdAt: seq, messageRole: 'agent', content: { t: 'plain',
             v: buildRealtimeConversationRawRecord({ id: messageId, role: 'assistant', text: `Voice ${label} ${seq}` }) },
         }], hasMore, nextBeforeSeq: hasMore ? seq : null }) };
       } });
       return { id, token };
     };
-    const a = seedCarrier(accountA, 'a', [20, 10, 5]);
+    const a = seedCarrier(accountA, 'a', legacyArtifact ? [20, 15, 10, 5] : [20, 10, 5]);
     const b = seedCarrier(accountB, 'b', [30]);
     historyHttp.answer(homeId, '/v2/sessions', { select: (_input, { init }) => {
       const carrier = carriers.get(bearer(init) ?? '');
@@ -184,12 +238,24 @@ describe('canonical History Account boundary', () => {
       const executor = openHistory();
       expect(await executor.execute('ui.voice_global.history.search', { refresh: true }, aContext))
         .toMatchObject({ ok: true, result: { rows: [{ text: 'Voice a 20' }] } });
-      expect(await executor.execute('ui.voice_global.history.load_older', {}, aContext))
-        .toMatchObject({ ok: true, result: { rows: [{ text: 'Voice a 10' }, { text: 'Voice a 20' }], hasMore: true } });
+      if (!legacyArtifact) {
+        expect(await executor.execute('ui.voice_global.history.load_older', {}, aContext))
+          .toMatchObject({ ok: true, result: { rows: [{ text: 'Voice a 10' }, { text: 'Voice a 20' }], hasMore: true } });
+      }
       expect(await executor.execute('ui.voice_global.history.export', { range: 'all' }, aContext))
         .toMatchObject({ ok: true, result: { rowCount: 3 } });
       expect(JSON.parse([...exports[0]!.chunks()].join('')).entries.map((row: { text: string }) => row.text))
         .toEqual(['Voice a 5', 'Voice a 10', 'Voice a 20']);
+      sync['evictSessionTranscript'](a.id);
+      olderCursorStalled = true;
+      const clearContext = { ...aContext, surface: 'ui', authority: 'present_user',
+        presentUserConfirmation: { actionId: 'ui.voice_global.history.clear' } } as const;
+      expect(await executor.execute('ui.voice_global.history.clear', {}, clearContext))
+        .toMatchObject({ ok: false, errorCode: 'voice_history_load_failed' });
+      expect(historyHttp.requests.slice(start).some(request => request.method === 'DELETE')).toBe(false);
+      olderCursorStalled = false;
+      expect(await executor.execute('ui.voice_global.history.export', { range: 'all' }, aContext))
+        .toMatchObject({ ok: true, result: { rowCount: 3 } });
 
       stopObservingSettings();
       stopObservingSettings = undefined;
@@ -199,8 +265,7 @@ describe('canonical History Account boundary', () => {
       const reopened = openHistory();
       expect(await reopened.execute('ui.voice_global.history.search', { refresh: true }, aContext))
         .toMatchObject({ ok: true, result: { rows: [{ text: 'Voice a 20' }] } });
-      expect(await reopened.execute('ui.voice_global.history.clear', {}, { ...aContext, surface: 'ui', authority: 'present_user',
-        presentUserConfirmation: { actionId: 'ui.voice_global.history.clear' } }))
+      expect(await reopened.execute('ui.voice_global.history.clear', {}, clearContext))
         .toMatchObject({ ok: true, result: { cleared: true } });
       const aRequests = historyHttp.requests.slice(start);
       const aPages = aRequests.filter(request => request.path.startsWith(`/v1/sessions/${a.id}/messages`));
@@ -278,7 +343,7 @@ describe('createDefaultVoiceHistoryConsumerFromRuntime', () => {
     const candidates = Array.from({ length: 9 }, (_, index) => ({ id: `conversation-${index}` }));
     const hydrateSession = vi.fn(async (sessionId: string) => {
       await hydrationGate.promise;
-      return { kind: 'available', sessionId };
+      return { kind: 'available' as const, sessionId };
     });
     const refreshedIds: string[] = [];
     let activeRefreshes = 0;
@@ -286,7 +351,7 @@ describe('createDefaultVoiceHistoryConsumerFromRuntime', () => {
     const consumer = createDefaultVoiceHistoryConsumerFromRuntime({
       readActiveScope: () => authority.scope,
       captureAuthority: async () => authority,
-      listConversations: async () => ({ items: candidates, nextCursor: null }),
+      listConversations: async () => ({ items: candidates, nextCursor: null, coverageComplete: true }),
       hydrateSession,
       refreshSessionMessages: async sessionId => {
         refreshedIds.push(sessionId);
@@ -325,7 +390,7 @@ describe('createDefaultVoiceHistoryConsumerFromRuntime', () => {
     ): DefaultVoiceHistoryRuntime => ({
       readActiveScope: () => scope,
       captureAuthority: async () => authority,
-      listConversations: async () => ({ items: [{ id: 'voice-history' }], nextCursor: null }),
+      listConversations: async () => ({ items: [{ id: 'voice-history' }], nextCursor: null, coverageComplete: true }),
       hydrateSession: async (sessionId) => ({ kind: 'available', sessionId }),
       refreshSessionMessages: async () => undefined,
       loadOlderMessages: async () => ({
@@ -435,7 +500,7 @@ describe('createDefaultVoiceHistoryConsumerFromRuntime', () => {
     const captureGate = new Promise<void>((resolve) => {
       releaseCapture = resolve;
     });
-    const listConversations = vi.fn(async () => ({ items: [], nextCursor: null }));
+    const listConversations = vi.fn(async () => ({ items: [], nextCursor: null, coverageComplete: true }));
     const runtime: DefaultVoiceHistoryRuntime = {
       readActiveScope: () => activeScope,
       captureAuthority: async (requestedScope) => {
@@ -446,7 +511,7 @@ describe('createDefaultVoiceHistoryConsumerFromRuntime', () => {
         throw new Error('unreachable');
       },
       listConversations,
-      hydrateSession: async () => ({ kind: 'missing' }),
+      hydrateSession: async (sessionId) => ({ kind: 'missing', sessionId, cause: 'not_found' }),
       refreshSessionMessages: async () => undefined,
       loadOlderMessages: async () => ({
         loaded: 0,
@@ -488,7 +553,7 @@ describe('createDefaultVoiceHistoryConsumerFromRuntime', () => {
       captureAuthority: async () => authorityA,
       listConversations: async (authority) => {
         seenAuthorities.push(authority);
-        return { items: await lookup, nextCursor: null };
+        return { items: await lookup, nextCursor: null, coverageComplete: true };
       },
       hydrateSession: async (sessionId, authority) => {
         seenAuthorities.push(authority);

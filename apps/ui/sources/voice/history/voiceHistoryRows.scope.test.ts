@@ -18,6 +18,7 @@ describe('Voice conversation transcript projection', () => {
       ['archived', [{ id: 'archived', localId: null, kind: 'agent-text', text: 'older answer', createdAt: 2 }]],
     ]);
     const pages: string[] = [];
+    const exhausted = new Set<string>();
     const deleted: string[] = [];
     const consumer = createVoiceHistoryConsumer({
       readScopeKey: () => 'home/account', captureScope: async () => ({ key: 'home/account' }),
@@ -26,6 +27,8 @@ describe('Voice conversation transcript projection', () => {
       readMessagesRevision: id => messages.get(id)?.length ?? 0,
       subscribeHistorySources: () => () => {}, resolveProviderLabel: () => 'Voice',
       loadOlderMessages: async id => {
+        // Sync answers from its cursor state without fetching an exhausted transcript.
+        if (exhausted.has(id)) return { loaded: 0, status: 'no_more', hasMore: false };
         pages.push(id);
         if (id === 'recent' && pages.filter(value => value === id).length === 1) {
           messages.get(id)!.push({ id: 'middle', localId: null, kind: 'user-text', text: 'middle question', createdAt: 2.5 });
@@ -33,6 +36,7 @@ describe('Voice conversation transcript projection', () => {
         }
         if (id === 'archived') messages.get(id)!.push({ id: 'oldest', localId: null,
           kind: 'user-text', text: 'oldest question', createdAt: 1 });
+        exhausted.add(id);
         return { loaded: id === 'archived' ? 1 : 0, status: 'no_more', hasMore: false };
       },
       retireLocalSession: id => { messages.delete(id); },
@@ -44,7 +48,7 @@ describe('Voice conversation transcript projection', () => {
     expect(JSON.parse([...artifact.chunks()].join('')).entries.map((row: { id: string }) => row.id))
       .toEqual(['oldest', 'archived', 'middle', 'recent']);
     expect(pages).toEqual(['recent', 'archived', 'recent']);
-    await consumer.exportHistory({ range: 'all' });
+    expect((await consumer.exportHistory({ range: 'all' })).rowCount).toBe(4);
     expect(pages).toEqual(['recent', 'archived', 'recent']);
     await consumer.clear(async id => { deleted.push(id); });
     expect(deleted).toEqual(['recent', 'archived']);

@@ -13626,6 +13626,8 @@ settingsSession: {
             clearConfirmAction: '清除歷史',
             clearSucceeded: '語音歷史已清除。',
             clearFailed: '無法清除語音歷史。',
+            exportIncomplete: '目前無法讀取部分對話。未匯出任何內容。',
+            clearIncomplete: '目前無法讀取部分對話。未刪除任何內容。',
             errorTitle: '語音歷史無法使用',
             errorBody: 'Happier 無法載入此帳戶的加密歷史。請檢查連線並重試。',
             upgradeRequiredTitle: '需要更新才能載入語音歷史',

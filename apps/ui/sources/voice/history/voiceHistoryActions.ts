@@ -1,6 +1,6 @@
 import type { VoiceHistoryActionId } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import type { PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
-import { isVoiceHistoryOperationSupersededError, VoiceHistoryOperationSupersededError, VOICE_HISTORY_LOADING_CODE, VOICE_HISTORY_LOAD_FAILED_CODE, type VoiceHistoryConsumer, type VoiceHistoryExportArtifact } from './voiceHistoryConsumer';
+import { isVoiceHistoryLoadFailedError, isVoiceHistoryOperationSupersededError, VoiceHistoryOperationSupersededError, VOICE_HISTORY_LOADING_CODE, VOICE_HISTORY_LOAD_FAILED_CODE, type VoiceHistoryConsumer, type VoiceHistoryExportArtifact } from './voiceHistoryConsumer';
 import { VoiceConversationActionInputSchemas } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
@@ -58,8 +58,8 @@ export async function executeVoiceConversationHistoryListAction(input: unknown, 
       ...(archived?.sessionIds ?? []).filter(id => archived?.isSessionCurrent?.(id) !== false),
     ]) : undefined;
     return { ...readVoiceConversationHistory(storage.getState(), { serverId, sessionIds: pageIds,
-      coverageComplete: nextCursor === null && !active?.metadataUpgradeRequiredCount && !archived?.metadataUpgradeRequiredCount
-        && !active?.selectionUnavailable && !archived?.selectionUnavailable
+      // Rows the Home withholds for a metadata upgrade belong to other people; Voice history holds only the person's own.
+      coverageComplete: (invocation?.pageOnly || nextCursor === null) && !active?.selectionUnavailable && !archived?.selectionUnavailable
         && !active?.membershipUnavailableReason && !archived?.membershipUnavailableReason }), nextCursor };
   } finally {
     abort.abort();
@@ -128,6 +128,11 @@ export async function executeVoiceHistoryAction(request: VoiceHistoryActionReque
       ok: false as const,
       errorCode: 'voice_history_operation_superseded',
       error: 'voice_history_operation_superseded',
+    };
+    if (isVoiceHistoryLoadFailedError(error)) return {
+      ok: false as const,
+      errorCode: VOICE_HISTORY_LOAD_FAILED_CODE,
+      error: VOICE_HISTORY_LOAD_FAILED_CODE,
     };
     throw error;
   }

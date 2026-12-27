@@ -17703,6 +17703,8 @@ const enSettingsVoice = {
     clearConfirmAction: 'Clear history',
     clearSucceeded: 'Voice history was cleared.',
     clearFailed: 'Voice history could not be cleared.',
+    exportIncomplete: 'Some conversations can’t be read right now. Nothing was exported.',
+    clearIncomplete: 'Some conversations can’t be read right now. Nothing was deleted.',
     errorTitle: 'Voice history is unavailable',
     errorBody:
       'Happier could not load the encrypted history for this account. Check your connection and try again.',

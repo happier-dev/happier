@@ -4,6 +4,7 @@ import { readStoredSessionMessages } from "@happier-dev/session-core/messages";
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/sessionRouteHydrationState';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storage';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
@@ -19,7 +20,7 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 
 import {
   createVoiceHistoryConsumer,
-  VOICE_HISTORY_LOAD_FAILED_CODE,
+  VoiceHistoryLoadError,
   VOICE_HISTORY_SESSION_READ_CONCURRENCY,
   type VoiceHistoryCapturedScope,
   type VoiceHistoryDiscoveryPage,
@@ -35,9 +36,7 @@ type VoiceHistoryLoadStage =
   | 'hydrate'
   | 'refresh';
 
-class VoiceHistoryLoadError extends Error {
-  readonly code = VOICE_HISTORY_LOAD_FAILED_CODE;
-
+class VoiceHistoryLoadStageError extends VoiceHistoryLoadError {
   constructor(
     readonly stage: VoiceHistoryLoadStage,
     status?: number,
@@ -82,7 +81,7 @@ function rethrowVoiceHistoryLoadFailure(
   ) {
     throw error;
   }
-  throw new VoiceHistoryLoadError(
+  throw new VoiceHistoryLoadStageError(
     stage,
     stage === 'lookup' ? readBoundedVoiceHistoryHttpStatus(error) : undefined,
   );
@@ -144,6 +143,7 @@ type ConversationListResult = Awaited<ReturnType<typeof executeVoiceConversation
 type ConversationCursor = NonNullable<Extract<ConversationListResult, { nextCursor: unknown }>['nextCursor']>;
 type ConversationPage = Readonly<{
   items: readonly Readonly<{ id: string }>[];
+  coverageComplete: boolean;
   nextCursor: ConversationCursor | null;
 }>;
 
@@ -157,7 +157,7 @@ export type DefaultVoiceHistoryRuntime = Readonly<{
   hydrateSession(
     sessionId: string,
     authority: ServerAccountRequestAuthority,
-  ): Promise<Readonly<{ kind: string; sessionId?: string }>>;
+  ): Promise<EnsureSessionVisibleForRouteResult>;
   refreshSessionMessages(
     sessionId: string,
     authority: ServerAccountRequestAuthority,
@@ -201,12 +201,13 @@ export function createDefaultVoiceHistoryConsumerFromRuntime(
           () => runtime.listConversations(scope.authority, cursor),
         );
         const sessions = await mapWithConcurrency(page.items, VOICE_HISTORY_SESSION_READ_CONCURRENCY, async ({ id }) => {
-          const hydration = await runVoiceHistoryLoadStage('hydrate',
-            () => runtime.hydrateSession(id, scope.authority));
-          return hydration.kind === 'available' && hydration.sessionId === id ? id : null;
+          const hydration = await runVoiceHistoryLoadStage('hydrate', () => runtime.hydrateSession(id, scope.authority));
+          if (hydration.kind === 'available' && hydration.sessionId === id) return { id };
+          return { missing: hydration.kind === 'missing' && hydration.cause === 'not_found' };
         });
         const { nextCursor } = page;
-        return { sessionIds: sessions.filter(id => id !== null),
+        return { sessionIds: sessions.flatMap(session => session.id ? [session.id] : []),
+          coverageComplete: page.coverageComplete && sessions.every(session => session.id || session.missing),
           next: nextCursor ? () => readPage(nextCursor) : null };
       };
       return readPage();
@@ -256,6 +257,7 @@ export function createDefaultVoiceHistoryConsumer() {
         { scope: authority.scope, pageOnly: true });
       if ('ok' in page) throw new VoiceHistoryOperationSupersededError();
       return { items: page.conversations.map(row => ({ id: row.address.sessionId })),
+        coverageComplete: page.coverageComplete,
         nextCursor: 'nextCursor' in page ? page.nextCursor ?? null : null };
     },
     hydrateSession: (sessionId, authority) =>

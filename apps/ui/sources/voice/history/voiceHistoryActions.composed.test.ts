@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Message } from '@happier-dev/session-core/messages';
 import { createDeferred, standardCleanup } from '@/dev/testkit';
-import { createVoiceHistoryConsumer, VoiceHistoryOperationSupersededError, type VoiceHistoryExportArtifact } from './voiceHistoryConsumer';
+import { createVoiceHistoryConsumer, VOICE_HISTORY_LOAD_FAILED_CODE, VoiceHistoryOperationSupersededError, type VoiceHistoryExportArtifact } from './voiceHistoryConsumer';
 import { buildRealtimeConversationTurnMeta } from '@/voice/transcript/VoiceTranscriptProjector';
 import { VoiceConversationActionOutputSchemas } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/control/contract';
@@ -239,6 +239,7 @@ describe('History through the default Action composition', () => {
     const page = V2SessionListResponseSchema.parse({ sessions: [row], nextCursor: null, hasNext: false });
     const request = account.request.getMockImplementation()!;
     let transcriptReads = 0;
+    let deleteRequests = 0;
     // An unreadable sidecar may use the canonical metadata-only batch fallback.
     // Keep its missing detail as a component outcome, not an unsupported route.
     account.request.mockImplementation(createSessionReadBatchFetchBoundary(async (input, init) => {
@@ -247,13 +248,25 @@ describe('History through the default Action composition', () => {
       if (path === '/v2/sessions/archived') return Response.json({ sessions: [], nextCursor: null, hasNext: false });
       if (path === '/v2/sessions/unreadable-voice') return Response.json({ error: 'not_found' }, { status: 404 });
       if (path.endsWith('/messages')) transcriptReads += 1;
+      if (init?.method === 'DELETE') deleteRequests += 1;
       return request(input, init);
     }));
-    const result = await createDefaultActionExecutor().execute('ui.voice_global.conversations.list', {}, {
+    const { createDefaultVoiceHistoryConsumer } = await import('./defaultVoiceHistoryConsumer');
+    const saveExportArtifact = vi.fn(async () => {});
+    const executor = createDefaultActionExecutor({ voiceHistory: { consumer: createDefaultVoiceHistoryConsumer(), saveExportArtifact } });
+    const context = {
       surface: 'agent', authority: 'account_automation', serverId: account.scope.serverId,
       expectedAccountId: account.scope.accountId,
-    });
+    } as const;
+    const result = await executor.execute('ui.voice_global.conversations.list', {}, context);
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { coverageComplete: false, nextCursor: null, conversations: [] } });
+    expect(await executor.execute('ui.voice_global.history.export', { range: 'all' }, context))
+      .toMatchObject({ ok: false, errorCode: VOICE_HISTORY_LOAD_FAILED_CODE });
+    expect(await executor.execute('ui.voice_global.history.clear', {}, { ...context, surface: 'ui', authority: 'present_user',
+      presentUserConfirmation: { actionId: 'ui.voice_global.history.clear' } }))
+      .toMatchObject({ ok: false, errorCode: VOICE_HISTORY_LOAD_FAILED_CODE });
+    expect(saveExportArtifact).not.toHaveBeenCalled();
+    expect(deleteRequests).toBe(0);
     expect(transcriptReads).toBe(0);
   });
   it('cancels a requested Session page when its Action caller leaves', async () => {

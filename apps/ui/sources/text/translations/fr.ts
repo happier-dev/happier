@@ -15933,6 +15933,8 @@ settingsSession: {
       clearConfirmAction: 'Effacer l’historique',
       clearSucceeded: 'L’historique vocal a été effacé.',
       clearFailed: 'Impossible d’effacer l’historique vocal.',
+      exportIncomplete: 'Certaines conversations sont illisibles pour le moment. Rien n’a été exporté.',
+      clearIncomplete: 'Certaines conversations sont illisibles pour le moment. Rien n’a été supprimé.',
       errorTitle: 'Historique vocal indisponible',
       errorBody: 'Happier n’a pas pu charger l’historique chiffré de ce compte. Vérifie ta connexion et réessaie.',
       upgradeRequiredTitle: 'Mise à jour requise pour charger l’historique vocal',

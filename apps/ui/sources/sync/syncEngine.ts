@@ -14386,6 +14386,11 @@ class Sync {
               }
               const hasMore = this.sessionMessagesHasMoreOlderByKey.get(pagingKey)
                   ?? result.page.hasMore === true;
+              // A page can advance the cursor without applying any transcript rows.
+              const nextBeforeSeq = this.sessionMessagesBeforeSeqByKey.get(pagingKey) ?? beforeSeq;
+              if (hasMore && nextBeforeSeq >= beforeSeq) {
+                  return { loaded: result.applied, hasMore, status: 'retryable_error' };
+              }
               return {
                   loaded: result.applied,
                   hasMore,
