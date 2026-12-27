@@ -53,7 +53,8 @@ function durableIds(controller: HappierSessionController) {
 }
 
 async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCredential = false,
-  initial?: Readonly<{ metadata?: unknown; agentState?: AgentState; mountPath?: string; messageTexts?: readonly string[] }>, pq: 'reissued' | 'predecessor' | null = null,
+  initial?: Readonly<{ metadata?: unknown; agentState?: AgentState; mountPath?: string; messageTexts?: readonly string[]; stoppedMachineOnly?: boolean }>,
+  pq: 'reissued' | 'predecessor' | null = null,
   protectedSuite: 'self' | 'other' = 'self') {
   const mountPath = initial?.mountPath ?? '';
   let rows = initial?.messageTexts?.map((message, index) => row(index + 1, message)) ?? [row(1, 'first')];
@@ -67,7 +68,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
   let requireScopedTransport = false;
   let requireScopedPolling = false;
   let scopedSocketPorts = new Set<number>();
-  let active = true;
+  let active = initial?.stoppedMachineOnly !== true;
   let archivedAt: number | null = null;
   let questionTurnCancelled = false;
   let inactiveEmptyReads = 0;
@@ -147,6 +148,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
         response.statusCode = 426; response.end(JSON.stringify({ error: 'client-update-required' })); return;
       }
       response.end(JSON.stringify({ session: { id: 'session-1', encryptionMode: reportedMode, active, archivedAt,
+        ...(initial?.stoppedMachineOnly ? { currentStorageState: 'machine_only' } : {}),
         latestTurnId: 'other-turn', latestTurnStatus: 'in_progress',
         seq: rows.at(-1)?.seq ?? 0, createdAt: 1, updatedAt: 1, activeAt: 1,
         dataEncryptionKey: encryptionMode === 'e2ee' ? dataEncryptionKey : null,
@@ -375,6 +377,12 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
 }
 
 describe('SDK live Session over real HTTP and Socket.IO', () => {
+  it.each(['auto', 'action'] as const)('reports unavailable history for a stopped Direct Session over %s', async transport => {
+    const server = await fixture('plain', false, { stoppedMachineOnly: true, messageTexts: [] });
+    await expect(server.client.sessions.get('session-1').live({ transport }))
+      .rejects.toMatchObject({ code: 'session_transcript_stored_content_unavailable' });
+  });
+
   it.each([false, true])('uses the supplied HTTP and socket transport through a reconnect (explicit polling: %s)', async (explicitPolling) => {
     const mountPath = '/home';
     const server = await fixture('plain', false, { mountPath });

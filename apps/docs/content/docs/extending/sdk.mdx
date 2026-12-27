@@ -133,6 +133,9 @@ reconciled Agent state or shared Action-confirmation metadata clears them, not
 immediately after a response. The Action transport carries the recipient-safe shared metadata
 and public completion facts, never Account-private owner metadata.
 Closing the root client also closes its controllers.
+Opening `live()` for a stopped Session whose transcript is kept on its computer
+rejects with a `HappierTransportError` with code
+`session_transcript_stored_content_unavailable`.
 
 For Session discovery, `client.sessions.list({ folderIds, tagIds })` matches
 any supplied folder and any supplied tag, combining the two selectors with AND.

@@ -236,6 +236,10 @@ Home Session notifications and returns rows and revision hints. It opens no SDK
 viewer socket and makes no idle interval reads. Socket reconnect uses the changes
 feed; Action observation reconnect reloads authoritative history.
 
+Opening `live()` for a stopped Session whose transcript is kept on its computer
+rejects with a `HappierTransportError` with code
+`session_transcript_stored_content_unavailable`.
+
 `respondToPermission()`, `answerUserAction()`, `abort()`, `loadOlder()` and `send()`
 accept per-call cancellation. In 0.3 development, the Action adapter cancels the current
 turn through `session.turn.cancel`, without stopping the Session process. Rich permission

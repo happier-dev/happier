@@ -538,6 +538,10 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     sessionByIdResponseSchema = V2SessionByIdResponseSchema;
     const initial = readSnapshot(sessionByIdResponseSchema, rawInitial, params.sessionId);
     assertCurrent();
+    if (initial.active === false && initial.currentStorageState === 'machine_only') {
+      throw new HappierTransportError('This conversation is kept on its computer and is unavailable through the live Session reader.',
+        { code: 'session_transcript_stored_content_unavailable' });
+    }
     selected = params.options?.transport === undefined || params.options.transport === 'auto'
       ? initial.encryptionMode === 'plain' || params.hasContentCredential ? 'socket' : 'action'
       : params.options.transport;
