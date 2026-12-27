@@ -3786,6 +3786,10 @@ running totals of that quarter that are older than what is left in it, nor the
 tokens that only those totals told. After deleting whole quarters, or everything,
 all that the files still hold comes back.
 
+Native import coverage uses the first and last observation times inside each
+sum and the time it was last updated. For records stored one by one, coverage
+uses their observation and receipt times.
+
 Rows stored one by one before this change stay as they are and give the same
 answers. An earlier 0.3 development Home on the same database starts, but it
 counts each sum as one record and doesn't find its records in it: a history that

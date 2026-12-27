@@ -4,6 +4,7 @@ import {
     UsageAnalyticsQueryResponseSchema,
     UsageNativeEventIngestBatchResponseSchema,
 } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageNativeImportCoverageResultSchema } from '@happier-dev/protocol/usage/usageNativeImportCoverage';
 import { inTx } from '@/storage/inTx';
 import { revokeMachineInTx } from '@/app/machines/machineMutations';
 import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
@@ -25,6 +26,8 @@ export function registerNativeUsageCoverageRouteTests() {
 
     async function withSource(run: (fixture: {
         send(events: readonly ReturnType<typeof event>[], coverage?: Fact, eventRoot?: string): Promise<ReturnType<typeof UsageNativeEventIngestBatchResponseSchema.parse>>;
+        readImportCoverage(): Promise<ReturnType<typeof UsageNativeImportCoverageResultSchema.parse>>;
+        machineId: string;
         revoke(): Promise<void>;
         accountId: string;
         read(sessionIds?: string[]): Promise<ReturnType<typeof UsageAnalyticsQueryResponseSchema.parse>>;
@@ -44,6 +47,12 @@ export function registerNativeUsageCoverageRouteTests() {
                     headers: { 'x-test-user-id': account.id }, payload });
                 await run({
                     accountId: account.id,
+                    machineId,
+                    async readImportCoverage() {
+                        const reply = await post('/v2/usage/sources/import-coverage', { machines: [machineId] });
+                        expect(reply.statusCode, reply.body).toBe(200);
+                        return UsageNativeImportCoverageResultSchema.parse(reply.json());
+                    },
                     async send(events, coverage, eventRoot = sourceRootKey) {
                         const reply = await post('/v2/usage-events/batch', { events: events.map(row => ({
                             ...row, subject: { kind: 'native', machineId, agent, sourceRootKey: eventRoot,
@@ -84,6 +93,44 @@ export function registerNativeUsageCoverageRouteTests() {
             accounting: { status: historyComplete ? 'available' : 'partial', historyComplete, asOfMs },
         };
     }
+
+    it('reports the original times of summed observations and the most recent receipt across batches', async () => {
+        await withSource(async ({ accountId, machineId, send, readImportCoverage }) => {
+            const oldest = day + 60_001;
+            const newest = day + 120_002;
+            const reply = (key: string, at: number, count = 10) => {
+                const observation = event(key, at, at, false, count);
+                return { ...observation, accounting: { ...observation.accounting, nativeSessionKey: 'a'.repeat(64), inferenceKey: randomUUID() } };
+            };
+            const total = { ...reply('running-total', newest, 40), scope: 'session_cumulative', isCumulative: true };
+            const raw = { ...event('single', day + 90_003, day + 90_003, false), turnId: 'native-single' };
+            expect(await send([reply('early', oldest), reply('next', oldest + 1), total, reply('same-time', newest), raw]))
+                .toEqual({ acknowledgedCount: 5 });
+            const rows = await db.usageEvent.findMany({ where: { accountId } });
+            expect(rows).toHaveLength(4);
+            const shifted = rows.find(row => row.observedAt.getTime() === newest + 1);
+            expect(shifted).toBeDefined();
+            // Move fixture receipts apart without waiting for the clock. A later update to a raw row isn't an import receipt.
+            await db.usageEvent.updateMany({ where: { accountId }, data: { createdAt: new Date(day + 100), updatedAt: new Date(day + 100) } });
+            await db.usageEvent.updateMany({ where: { accountId, externalKey: raw.externalKey },
+                data: { createdAt: new Date(day + 200), updatedAt: new Date('2099-01-01T00:00:00Z') } });
+            expect.soft(await readImportCoverage()).toEqual({ imports: [{
+                machineId, agentId: 'codex', recordCount: 5, firstObservedAtMs: oldest, lastObservedAtMs: newest, lastReceivedAtMs: day + 200,
+            }] });
+
+            const later = reply('later-batch', newest);
+            expect(await send([later])).toEqual({ acknowledgedCount: 1 });
+            const updated = await db.usageEvent.findUniqueOrThrow({ where: { id: shifted!.id } });
+            expect(updated.updatedAt.getTime()).toBeGreaterThan(day + 200);
+            const expected = { imports: [{
+                machineId, agentId: 'codex', recordCount: 6, firstObservedAtMs: oldest, lastObservedAtMs: newest,
+                lastReceivedAtMs: updated.updatedAt.getTime(),
+            }] };
+            expect.soft(await readImportCoverage()).toEqual(expected);
+            expect(await send([later])).toEqual({ acknowledgedCount: 1 });
+            expect(await readImportCoverage()).toEqual(expected);
+        });
+    });
 
     it('combines only the newest durable native source fact with history across date windows', async () => {
         await withSource(async ({ send, read, removeRange, revoke }) => {
