@@ -14,14 +14,16 @@ export type SessionRouteQualification = Readonly<{
     sessionId: string;
     explicitServerId: string | null;
     resolvedServerId: string | null;
-    candidateServerIds: readonly string[];
+    /** What to ask the person when no sole Home is known: which of several candidates, or any saved Home. */
+    homeQuestion: Readonly<{ sessionId: string; candidateServerIds: readonly string[] }>
+        | Readonly<{ sessionId: string; homeChoice: 'unknown' }> | null;
     /** The Home-qualified href for this route, while it is current and a sole Home is known. */
     qualifiedHref: ReturnType<typeof buildScopedSessionRouteHref> | null;
 }>;
 
 /**
  * The one decision for a Session route's Home: an explicit `serverId`, else the sole Home known to hold
- * the Session. Focus never breaks a tie. `query` is the route's remaining query (path params excluded).
+ * the Session, else the person's choice (`homeQuestion`). Focus never breaks a tie. `query` is the route's remaining query (path params excluded).
  */
 export function useSessionRouteQualification(input: Readonly<{
     params: SessionRouteParams;
@@ -57,5 +59,7 @@ export function useSessionRouteQualification(input: Readonly<{
             suffix: input.pathname.slice(`/session/${encodeURIComponent(sessionId)}`.length),
             query: input.query,
         }) : null;
-    return { sessionId, explicitServerId, resolvedServerId, candidateServerIds, qualifiedHref };
+    const homeQuestion = resolvedServerId !== null ? null
+        : candidateServerIds.length > 1 ? { sessionId, candidateServerIds } : { sessionId, homeChoice: 'unknown' as const };
+    return { sessionId, explicitServerId, resolvedServerId, homeQuestion, qualifiedHref };
 }

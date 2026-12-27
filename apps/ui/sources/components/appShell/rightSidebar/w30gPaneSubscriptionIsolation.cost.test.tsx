@@ -36,6 +36,8 @@ vi.mock('expo-image', () => ({ Image: 'Image' }));
 
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
+// The host loads the Session scope lazily; without it the first commit is still empty.
+await import('@/components/sessions/viewer/SessionViewerDestinationScope');
 
 const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
 

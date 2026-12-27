@@ -295,6 +295,10 @@ describe('bare Session Details address', () => {
             await withSessionFixture(async serverId => {
                 // Sign-in saved credentials. The next document starts at Details with an
                 // empty ordinary list; the exact route read supplies the first Session.
+                // The build's preconfigured Home goes: only a sole saved Home answers a bare address.
+                const { listServerProfiles, removeServerProfile } = await import('@/sync/domains/server/serverProfiles');
+                for (const home of listServerProfiles()) if (home.id !== serverId) await removeServerProfile(home.id);
+                expect(listServerProfiles().map(home => home.id)).toEqual([serverId]);
                 storage.setState({ isDataReady: false });
                 const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
                     <AppPaneProvider><WorkspaceAppShellProvider>

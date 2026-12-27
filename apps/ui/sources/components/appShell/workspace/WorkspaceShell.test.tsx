@@ -17,6 +17,7 @@ import { registerWorkspaceRouteContext } from './workspaceRouteContext';
 import { WorkspaceKeyboardShortcuts } from './useWorkspaceKeyboardShortcuts';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { openWorkspaceHrefOrElse } from './workspaceActionRuntime';
 
 const route = vi.hoisted(() => ({ pathname: '/', fixturePluginBody: false }));
@@ -204,7 +205,7 @@ function ShellColumnProbe() {
 function Harness(props: Readonly<{ catalog: readonly CompactAppDestination[]; horizontalArea?: HorizontalSafeArea; sidebar?: boolean; presentation?: 'destination' }>) {
     const [{ WorkspaceProvider }, { WorkspaceShell }, , , , { KeyboardShortcutProvider }] = production;
     const { SettingsSidebar } = production[10];
-    return <KeyboardShortcutProvider handlers={{}}><WorkspaceProvider enabled catalog={props.catalog}>{navigation => <>
+    return <InjectedAuthProvider credentials={null}><KeyboardShortcutProvider handlers={{}}><WorkspaceProvider enabled catalog={props.catalog}>{navigation => <>
         <WorkspaceKeyboardShortcuts />
         {React.createElement('WorkspaceStateProbe', { state: navigation.state, navigation })}
         <ShellColumnProbe />
@@ -212,7 +213,7 @@ function Harness(props: Readonly<{ catalog: readonly CompactAppDestination[]; ho
         <HorizontalSafeAreaProvider value={props.horizontalArea ?? { left: 0, right: 0, padded: false }}>
             <WorkspaceShell catalog={props.catalog} presentation={props.presentation} />
         </HorizontalSafeAreaProvider>
-    </>}</WorkspaceProvider></KeyboardShortcutProvider>;
+    </>}</WorkspaceProvider></KeyboardShortcutProvider></InjectedAuthProvider>;
 }
 
 function initialState() {
@@ -402,7 +403,7 @@ describe('WorkspaceShell retained member layer', () => {
     // hidden Session layers stay within the transcript retention keep count (3 by default); older ones unmount
     // and a revisit remounts from the persisted draft and viewport.
     it('keeps only the most recently presented hidden Session layers mounted', async () => {
-        const sessionTab = (id: string) => ({ id, target: { kind: 'session', params: { id } }, pinned: true, preview: false });
+        const sessionTab = (id: string) => ({ id, target: { kind: 'session', params: { id, serverId: 'home' } }, pinned: true, preview: false });
         let initial = createWorkspaceState(restoredTab('list'));
         for (let index = 0; index < 6; index++) {
             initial = reduceWorkspaceState(initial, { type: 'openTab', groupId: 'group:1', tab: sessionTab(`s${index}`) });

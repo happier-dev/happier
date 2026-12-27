@@ -1064,6 +1064,59 @@ it('a Session switch inside one workspace tab mounts the new Session view once, 
     }
 });
 
+async function saveOtherHome() {
+    const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+    return upsertServerProfile({ serverUrl: 'https://other-session-home.test', name: 'Second Home', source: 'manual' });
+}
+
+function listSessionOnHomes(id: string, serverIds: readonly string[]) {
+    storage.setState(state => ({ ordinarySessionListMembershipByServerId: {
+        ...state.ordinarySessionListMembershipByServerId,
+        ...Object.fromEntries(serverIds.map(serverId => [serverId, [...state.ordinarySessionListMembershipByServerId[serverId] ?? [], id]])),
+    } }));
+}
+
+it.each([
+    { route: 'main', known: 'two Homes' },
+    { route: 'main', known: 'no Home' },
+    { route: 'details', known: 'two Homes' },
+    { route: 'details', known: 'no Home' },
+] as const)('asks which Home on the $route route of a bare address $known may hold, and reads nothing before the choice', async ({ route, known }) => {
+    installShippedNativeFrameScheduler();
+    const { SessionDetailsDestinationBody } = await import('./SessionDetailsDestinationBody');
+    const other = await saveOtherHome();
+    const id = `unclear-home-${route}-${known === 'no Home' ? 'none' : 'two'}`;
+    coldOpenId = id;
+    coldOpenRequests.length = 0;
+    coldOpenRead = createDeferred<void>();
+    coldOpenRead.resolve();
+    serveColdTranscriptInBatch = true;
+    if (known === 'two Homes') listSessionOnHomes(id, [runtime.serverId, other.id]);
+    const sessionReads = () => [...coldOpenRequests, ...httpRequests.filter(request => new URL(request).pathname.includes(id))];
+    const navigation = { push: () => {}, replace: vi.fn(), back: () => {} };
+    const body = route === 'main' ? <SessionDestinationBody /> : <SessionDetailsDestinationBody />;
+    const tab = (serverId?: string) => <DestinationInstanceHost tabId={`${id}-tab`}
+        ref={{ kind: route === 'main' ? 'session' : 'sessionDetails', params: { id, ...(serverId ? { serverId } : {}) } }}
+        pathname={route === 'main' ? `/session/${id}` : `/session/${id}/details`} focused visible navigation={navigation}>
+        {body}
+    </DestinationInstanceHost>;
+    const screen = await renderScreen(tab(), { wrapper: runtime.Wrapper });
+    try {
+        const chooser = () => screen.findByTestId('session-home-chooser');
+        await act(async () => { await waitForHomeGovernance(() => expect(chooser() !== null || sessionReads().length > 0).toBe(true)); });
+        await flushHookEffects({ cycles: 5, turns: 5 });
+        expect.soft(chooser()).not.toBeNull();
+        expect(sessionReads()).toEqual([]);
+        expect(navigation.replace).not.toHaveBeenCalled();
+        // The choice names the Home in the tab's address; only then is the Session read.
+        await screen.update(tab(runtime.serverId));
+        await act(async () => { await waitForHomeGovernance(() => expect(sessionReads()).not.toEqual([])); });
+        expect(chooser()).toBeNull();
+    } finally {
+        await screen.unmount();
+    }
+});
+
 it('keeps the drawn Session page when the Home of its bare address becomes known', async () => {
     installShippedNativeFrameScheduler();
     const id = 'late-home';
@@ -1071,8 +1124,10 @@ it('keeps the drawn Session page when the Home of its bare address becomes known
     coldOpenRead = createDeferred<void>();
     coldOpenRead.resolve();
     serveColdTranscriptInBatch = true;
-    // Several Homes are saved, so only a Session list says which one holds a bare address.
-    expect(createSessionRouteServerScope({ id }, storage.getState(), { homeServerIds: listSessionRouteHomeServerIds() }).serverId).toBeNull();
+    // Several Homes are saved, and a Session list says which one holds the bare address.
+    await saveOtherHome();
+    listSessionOnHomes(id, [runtime.serverId]);
+    expect(createSessionRouteServerScope({ id }, storage.getState(), { homeServerIds: listSessionRouteHomeServerIds() }).serverId).toBe(runtime.serverId);
     const counts = createCommittedFiberRenderCounter();
     let readRoot: (() => ReturnType<ReturnType<typeof readTestRendererRoot>>) | null = null;
     const navigation = { push: () => {}, replace: () => {}, back: () => {} };
@@ -1085,6 +1140,7 @@ it('keeps the drawn Session page when the Home of its bare address becomes known
     </React.Profiler>;
     const screen = await renderScreen(tab(), { wrapper: runtime.Wrapper });
     try {
+        expect(screen.findByTestId('session-home-chooser')).toBeNull();
         await act(async () => { await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Turn 1')); });
         await flushHookEffects({ cycles: 3, turns: 3 });
         readRoot = readTestRendererRoot(screen.tree.root);

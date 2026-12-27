@@ -140,21 +140,27 @@ export function DestinationInstanceHost(props: Readonly<{
         ...(props.navigation ? { navigation: props.navigation } : {}),
         ...(props.stackOwned ? { stackOwned: true as const } : {}),
     }), [focused, isFocused, props.navigation, props.pathname, props.ref, props.stackOwned, props.tabId, props.visible]);
-    const qualify = sessionRoute && !props.ref.params.serverId && props.navigation ? props.navigation.replace : null;
+    const qualify = props.navigation?.replace;
     // A tab switch moves only focus and visibility: they reach readers through the contexts above, so the
     // chrome, the Session scope and the body below keep their elements and do not render.
     const body = React.useMemo(() => {
-        const scoped = sessionId !== null ? (
+        const scope = sessionId !== null ? (
             <React.Suspense fallback={null}>
                 <LazySessionViewerDestinationScope sessionId={sessionId} serverId={sessionServerId}>
                     {props.children}
                 </LazySessionViewerDestinationScope>
             </React.Suspense>
         ) : props.children;
+        // Outside the scope, so an unclear Home starts neither the page nor its Board. It stays once the Home is
+        // known, so the page below it does too.
+        const scoped = sessionId !== null && qualify ? (
+            <HostedSessionRouteQualification params={props.ref.params} pathname={props.pathname} replace={qualify}>
+                {scope}
+            </HostedSessionRouteQualification>
+        ) : scope;
         const content = props.stackOwned ? scoped : (
             <DestinationNavigationChrome scopeKey={`destination:${props.tabId}`} phone={props.phone === true} navigation={props.navigation} baseOptions={baseOptions}
                 identityKey={props.pathname}>
-                {qualify ? <HostedSessionRouteQualification params={props.ref.params} pathname={props.pathname} replace={qualify} /> : null}
                 {scoped}
             </DestinationNavigationChrome>
         );

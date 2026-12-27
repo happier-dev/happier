@@ -260,6 +260,20 @@ describe('ordinary session route layout', () => {
         expect(replace).toHaveBeenCalledWith('/session/session-1?serverId=home-b&right=files');
     });
 
+    it('uncovers the Which Home question at launch, since the page behind a cold hosted link never mounts', async () => {
+        const { useLaunchDestinationBodyMounted } = await import('@/boot/launchCurtain');
+        seedHomes(['home-a', 'home-b']);
+        const LaunchProbe = () => React.createElement('LaunchProbe', { mounted: useLaunchDestinationBodyMounted('/session/session-1') });
+        const Page = () => React.createElement('HostedPage');
+        const screen = await renderScreen(layoutTree(() => <><DestinationInstanceHost tabId="cold-unclear" ref={{ kind: 'session', params: { id: 'session-1' } }}
+            pathname="/session/session-1" focused visible navigation={{ push: vi.fn(), replace: vi.fn(), back: vi.fn() }}>
+            <Page />
+        </DestinationInstanceHost><LaunchProbe /></>));
+        await vi.waitFor(() => expect(screen.findAllByType(SessionInvalidLinkFallback)).toHaveLength(1));
+        expect(screen.findAllByType('HostedPage')).toHaveLength(0);
+        expect(screen.findAllByType('LaunchProbe')[0]?.props.mounted).toBe(true);
+    });
+
     it('preserves the direct file subroute and its target when qualifying a sole Home', async () => {
         seedHomes(['home-b']);
         routeRuntime.pathname = '/session/session-1/file';

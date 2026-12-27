@@ -8,6 +8,7 @@ import { projectLegacySessionAccessCapabilitiesV1} from '@happier-dev/protocol/s
 import { type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { storage } from '@/sync/domains/state/storageStore';
 import { encodeBase64 } from '@/encryption/base64';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 
@@ -131,6 +132,8 @@ describe('WorkerUpdateCard deliverable readers', () => {
             });
             return json({ error: 'unexpected' }, 404);
         });
+        // Two Homes are saved; the Session list names the one that holds the lead.
+        storage.setState({ ordinarySessionListMembershipByServerId: { [home.id]: ['lead'] } });
         const push = vi.fn();
         const update: WorkerUpdateV1 = {
             v: 1, workerKind: 'session', workerId: 'worker', ownerState: 'published', wake: 'published',
