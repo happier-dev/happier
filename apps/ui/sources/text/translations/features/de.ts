@@ -872,6 +872,8 @@ const deploymentCopyTranslations = {
     restoreSkipped: ({ names }) => `Wiederherstellung für ${names} übersprungen.`,
     restoreSourceChanged: "Die Quellumgebung wurde geändert. Öffne sie, um die Duplizierung erneut zu prüfen.",
     restoreStarted: "Die Kopie ist angelegt. Lass diese Seite offen, bis ihre Daten wiederhergestellt sind; die App startet, wenn du sie bereitstellst.",
+    restoreNotStarted: "Die Daten der Kopie wurden nicht wiederhergestellt.",
+    restoreInterrupted: "Die Wiederherstellung der Daten wurde unterbrochen.",
     restoreStarting: ({ names }) => `${names} wird gestartet`,
     restoreFrom: ({ name, time }) => `${name} · Sicherung von ${time}`,
     restoreDone: "Daten wiederhergestellt. Sonst läuft noch nichts: Öffne die Umgebung und stelle sie bereit.",

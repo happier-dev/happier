@@ -874,6 +874,8 @@ const deploymentCopyTranslations = {
     restoreSkipped: ({ names }) => `Ripristino di ${names} saltato.`,
     restoreSourceChanged: "L’ambiente di origine è cambiato. Aprilo per riesaminare la duplicazione.",
     restoreStarted: "La copia è stata creata. Tieni aperta questa pagina mentre i dati vengono ripristinati; l’app si avvia quando la distribuisci.",
+    restoreNotStarted: "I dati della copia non sono stati ripristinati.",
+    restoreInterrupted: "Il ripristino dei dati è stato interrotto.",
     restoreStarting: ({ names }) => `Avvio di ${names}`,
     restoreFrom: ({ name, time }) => `${name} · backup di ${time}`,
     restoreDone: "Dati ripristinati. Nient’altro è ancora in esecuzione: apri l’ambiente e distribuiscilo.",

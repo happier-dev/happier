@@ -823,8 +823,9 @@ stops when it can't first save the data it is about to replace.
 To rehearse a restore, open **Restore drill** in the Environment's backup
 settings or in the menu beside **Backups** on the database's page. It opens a
 copy of the Environment with its latest backup already chosen. Create the copy,
-follow its steps to restore the backup, then check the data there. The copy
-stays until you delete it. This works for a PostgreSQL database from the Store
+follow its steps to restore the backup, then check the data there. If you reload
+before it finishes, the copy warns that its data wasn’t restored or that the
+restore was interrupted. The copy stays until you delete it. This works for a PostgreSQL database from the Store
 on your own Machine. It isn't offered for other databases, or for data that is
 backed up as a volume.
 

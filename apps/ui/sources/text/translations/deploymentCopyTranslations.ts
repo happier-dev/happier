@@ -20,6 +20,8 @@ export type DeploymentCopyTranslations = Readonly<{
   restoreSourceChanged: string;
   /** The copy exists; each step below says what happens to its data. */
   restoreStarted: string;
+  restoreNotStarted: string;
+  restoreInterrupted: string;
   restoreStarting: (params: { names: string }) => string;
   restoreFrom: (params: { name: string; time: string }) => string;
   restoreDone: string;
@@ -77,6 +79,8 @@ export const deploymentCopyTranslations = {
     restoreSkipped: ({ names }) => `Restore skipped for ${names}.`,
     restoreSourceChanged: "The source environment changed. Open it to start a new Duplicate review.",
     restoreStarted: "The copy is created. Keep this page open while its data is restored; the app starts when you deploy it.",
+    restoreNotStarted: "The copy’s data wasn’t restored.",
+    restoreInterrupted: "The data restore was interrupted.",
     restoreStarting: ({ names }) => `Starting ${names}`,
     restoreFrom: ({ name, time }) => `${name} · backup from ${time}`,
     restoreDone: "Data restored. Nothing else runs yet: open the environment and deploy it.",

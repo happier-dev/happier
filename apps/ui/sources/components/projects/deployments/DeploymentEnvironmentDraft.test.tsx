@@ -713,6 +713,7 @@ describe('Environment draft Machine Home', () => {
     let copies = 0;
     let deploys = 0;
     const onSaved = vi.fn();
+    const onCopyRestoreStatus = vi.fn();
     try {
       homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: {
         id: 'source-app', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
@@ -796,7 +797,7 @@ describe('Environment draft Machine Home', () => {
           : { error: 'deployment_conflict', errorCode: 'deployment_conflict' } });
       const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app"
         phone={false} actions={createDeploymentActions(account.accountLifetime, 'source-app')} copyFrom={detail} copyLatestBackup={latest ? 'latest' : exact ? { service: 'reporting', snapshotId: requestedSnapshot } : undefined}
-        onApprovalRequested={() => {}} onSaved={onSaved} onDiscard={() => {}} />);
+        onApprovalRequested={() => {}} onSaved={onSaved} onCopyRestoreStatus={onCopyRestoreStatus} onDiscard={() => {}} />);
       try {
         const id = `project-deployments.draft.copy.native:${exact ? 'reporting' : 'db'}`;
         const create = () => screen.findAllByType(PageHeader)[0]!.props.primaryAction;
@@ -871,6 +872,7 @@ describe('Environment draft Machine Home', () => {
         await act(async () => screen.findAllByType(PageHeader)[0]!.props.primaryAction.onPress());
         const restore = 'project-deployments.draft.copy.restore';
         if (latest) {
+          expect(onCopyRestoreStatus).toHaveBeenCalledExactlyOnceWith('copied-environment', 'pending');
           // Create copy already said yes: its database starts by itself, and only a failure waits for the person.
           await waitForHomeGovernance(() => expect(screen.findByTestId(`${restore}.retry`), screen.getTextContent()).not.toBeNull());
           await screen.pressByTestIdAsync(`${restore}.failed-details-toggle`);

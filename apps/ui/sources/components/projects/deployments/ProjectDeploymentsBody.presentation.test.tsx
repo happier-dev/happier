@@ -47,6 +47,36 @@ function stateWord(screen: { findAllByType: (type: unknown) => Array<{ props: Re
 }
 
 describe('Environment detail in a split pane', () => {
+    it.each(['pending', 'restoring', undefined] as const)('opens the copied Environment after reload with restore status %s', async (status) => {
+        const detail = createDeploymentEnvironmentDetailV1();
+        const scope = { serverId: 'home', accountId: 'account-owner', projectSourceId: 'source-app' };
+        const controller = createDeploymentReadControllerV1({ scope, transport: {
+            listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+            readEnvironment: async () => ({ ok: true, value: detail }),
+            readReceipt: async () => ({ ok: true, value: createDeploymentReceiptDetailV1() }),
+            listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+        } });
+        const navigation = { push: () => {}, replace: () => {}, back: () => {} };
+        const screen = await renderScreen(<AccountNoticeInvestigationBoundary>
+            <DestinationInstanceContext.Provider value={{ tabId: 'pane-a',
+                ref: { kind: 'route', params: { deploymentEnvironment: detail.environment.id, newDefinition: 'local',
+                    deploymentCopyRestore: status } } as never,
+                pathname: '/deployments/source-app', focused: true, visible: true, isFocused: () => true, navigation }}>
+                <Page controller={controller} />
+            </DestinationInstanceContext.Provider>
+        </AccountNoticeInvestigationBoundary>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('project-deployments.environment.header')).not.toBeNull());
+            if (status === 'pending') expect(screen.getTextContent()).toContain('The copy’s data wasn’t restored.');
+            else if (status === 'restoring') expect(screen.getTextContent()).toContain('The data restore was interrupted.');
+            else expect(screen.findByTestId('project-deployments.environment.copyRestore')).toBeNull();
+            expect(screen.findByTestId('project-deployments.draft.copy.restore')).toBeNull();
+        } finally {
+            await screen.unmount();
+            controller.retire();
+        }
+    });
+
     it('shows the Project Environments when its Services route replaces an open Environment', async () => {
         const detail = createDeploymentEnvironmentDetailV1();
         const receipt = createDeploymentReceiptDetailV1();

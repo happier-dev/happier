@@ -452,6 +452,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       /** Optional pre-started platform target declarations shared by the caller (e.g. overlapped with catalog resolution). */
       platforms?: ReturnType<typeof useDeploymentPlatformTargets>;
       onDiscard: () => void;
+      onCopyRestoreStatus?: (environmentId: string, status: 'pending' | 'restoring' | undefined) => void;
       /** The Machine the door already chose (Deploy an app here); the person's own choice still wins. */
       initialMachineId?: string | null;
       /** Pre-selected folder checkout when Publish opens from a Project without a saved Source. */
@@ -1264,6 +1265,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           if (createdEnvironment.projectSourceId) {
             setCopyRestore({ environmentId: createdEnvironment.environmentId, projectSourceId: createdEnvironment.projectSourceId,
               restores: copyRestores });
+            props.onCopyRestoreStatus?.(createdEnvironment.environmentId, 'pending');
           } else {
             openSavedEnvironment(createdEnvironment.environmentId, createdEnvironment.projectSourceId);
           }
@@ -1916,6 +1918,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       const source = props.copyFrom;
       return <DeploymentCopyRestoreContinuation {...copyRestore} name={name.trim() || t('projects.deployments.newEnvironment')} lifetime={props.lifetime} source={source}
         onApprovalRequested={props.onApprovalRequested}
+        onRestoreStatus={status => props.onCopyRestoreStatus?.(copyRestore.environmentId, status)}
         onOpenSource={() => openSavedEnvironment(source.environment.id, source.environment.projectSourceId)}
         onOpen={() => openSavedEnvironment(copyRestore.environmentId, copyRestore.projectSourceId)} />;
     }

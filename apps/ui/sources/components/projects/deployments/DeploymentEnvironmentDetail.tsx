@@ -264,6 +264,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     props: Readonly<{
       controller: DeploymentReadControllerV1;
       environmentId: string;
+      copyRestoreStatus?: 'pending' | 'restoring';
       demand: DeploymentReadDemandV1;
       accountId: string;
       serverId: string;
@@ -1679,6 +1680,11 @@ export const DeploymentEnvironmentDetail = React.memo(
           <ItemGroup surface="none" header="none">
             <EnvironmentPageNavigation navigation={navigation} phone={props.phone} onSelect={selectPage} />
           </ItemGroup>
+          {props.copyRestoreStatus ? (
+            <AttentionBanner testID="project-deployments.environment.copyRestore" tone="warning"
+              title={t(props.copyRestoreStatus === 'pending'
+                ? 'projects.deployments.copy.restoreNotStarted' : 'projects.deployments.copy.restoreInterrupted')} />
+          ) : null}
           {/* One attention slot under the tabs (R3): only the highest-precedence notice; lower ones stay in their rows. */}
           {attentionNotice}
           {maintenanceChange.outcome ? <DeployOutcomeBanner controller={maintenanceChange.banner} machine={machineLabel} copy="setting" /> : null}

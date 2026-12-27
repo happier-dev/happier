@@ -44,6 +44,7 @@ export function DeploymentCopyRestoreContinuation(props: Readonly<{
   onApprovalRequested(id: string): void;
   onOpen(): void;
   onOpenSource(): void;
+  onRestoreStatus?(status: 'restoring' | undefined): void;
 }>) {
   const { lifetime, source, environmentId, projectSourceId } = props;
   const controller = useDeploymentAccountController(lifetime, true, DEMAND);
@@ -147,12 +148,15 @@ export function DeploymentCopyRestoreContinuation(props: Readonly<{
     if (!preparation) { refuse('restore_prepare_required'); return; }
     if (!lifetime.isCurrent()) return;
     // The new copy holds nothing yet, so a snapshot of the whole Machine first protects nothing.
+    props.onRestoreStatus?.('restoring');
     const outcome = await actions.restore({ ...operands, mode: 'confirm', prepareOperationId: preparation.prepareOperationId,
       ...(preparation.snapshot ? { snapshot: false, snapshotReview: preparation.snapshot } : {}),
       ...(preparation.earlierCopies ? { earlierCopies: preparation.earlierCopies } : {}) });
     if (!lifetime.isCurrent()) return;
-    if (outcome.kind === 'restored') setRestored(current => [...current, service]);
-    else refuse(outcome.kind);
+    if (outcome.kind === 'restored') {
+      setRestored(current => [...current, service]);
+      if (restored.length + 1 === props.restores.length) props.onRestoreStatus?.(undefined);
+    } else refuse(outcome.kind);
   }
 
   const serving = deploymentId !== null && link?.activeDeploymentId === deploymentId;

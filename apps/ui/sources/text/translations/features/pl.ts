@@ -873,6 +873,8 @@ const deploymentCopyTranslations = {
     restoreSkipped: ({ names }) => `Pominięto przywracanie ${names}.`,
     restoreSourceChanged: "Środowisko źródłowe się zmieniło. Otwórz je, aby ponownie sprawdzić ustawienia duplikowania.",
     restoreStarted: "Kopia została utworzona. Nie zamykaj tej strony podczas przywracania danych; aplikacja ruszy, gdy ją wdrożysz.",
+    restoreNotStarted: "Dane kopii nie zostały przywrócone.",
+    restoreInterrupted: "Przywracanie danych zostało przerwane.",
     restoreStarting: ({ names }) => `Uruchamianie: ${names}`,
     restoreFrom: ({ name, time }) => `${name} · kopia zapasowa z ${time}`,
     restoreDone: "Dane przywrócone. Nic więcej jeszcze nie działa: otwórz środowisko i wdróż je.",
