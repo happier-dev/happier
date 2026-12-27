@@ -273,7 +273,7 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
         expect(presentation?.banner.mode).toBe('enable');
     });
 
-    it('projects short-throttle retry timing and controls without quota actions, including while awaiting the provider', () => {
+    it('offers Stop only during the short-throttle countdown and keeps in-flight status visible', () => {
         const recoveryState = readSessionUsageLimitRecoveryFromMetadata({ sessionUsageLimitRecoveryV1: {
             v: 1, status: 'waiting', issueFingerprint: 'temporary-throttle:s1:1', armedAtMs: temporaryThrottleIssue.occurredAt,
             nextCheckAtMs: temporaryThrottleIssue.occurredAt + 12_000, attemptCount: 2, maxAttempts: 5,
@@ -291,11 +291,14 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
         expect(scheduled?.banner.mode).toBe('cancel');
         expect(scheduled?.banner.secondaryActions.map((action) => action.kind)).toEqual(['retry_temporary_throttle']);
         expect(scheduled?.banner.temporaryThrottle).toEqual({ kind: 'rate_limit', nextCheckAtMs: temporaryThrottleIssue.occurredAt + 12_000, attemptCount: 2 });
-        const awaiting = buildSessionUsageLimitRecoveryPresentation({ ...input, latestTurnStatus: 'in_progress',
-            recoveryState: recoveryState ? { ...recoveryState, status: 'waiting', nextCheckAtMs: null } : null });
-        expect(awaiting?.banner.temporaryThrottle?.nextCheckAtMs).toBeNull();
-        expect(awaiting?.banner.secondaryActions).toEqual([]);
-        expect(awaiting?.banner.mode).toBe('cancel');
+        for (const status of ['checking', 'waiting'] as const) {
+            const inFlight = buildSessionUsageLimitRecoveryPresentation({ ...input, latestTurnStatus: 'in_progress',
+                recoveryState: recoveryState ? { ...recoveryState, status, nextCheckAtMs: null } : null });
+            expect(inFlight).toMatchObject({
+                waiting: true,
+                banner: { mode: null, secondaryActions: [], temporaryThrottle: { nextCheckAtMs: null } },
+            });
+        }
         expect(buildSessionUsageLimitRecoveryPresentation({ ...input, hasActivityAfterRuntimeIssue: true,
             recoveryState: recoveryState ? { ...recoveryState, status: 'cancelled', nextCheckAtMs: null } : null,
         })?.banner.mode).toBe('retry_temporary_throttle');

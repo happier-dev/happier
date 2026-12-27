@@ -356,6 +356,7 @@ function buildDaemonRetryPresentation(params: Readonly<{
     const dispatching = recovery?.status === 'checking';
     const nextCheckAtMs = !offline && !dispatching && active ? recovery?.nextCheckAtMs ?? null : null;
     const mode = active ? 'cancel' : 'retry_temporary_throttle';
+    const canStop = recovery?.status === 'waiting' && recovery.nextCheckAtMs !== null;
     const actionLabel = translate(active ? 'session.usageLimitRecovery.stopRetrying' : 'session.usageLimitRecovery.actions.retryTemporaryThrottle');
     const retryLabel = translate('session.usageLimitRecovery.actions.retryTemporaryThrottle');
     const throttleKind = isSessionProviderCapacityFailure(params.issue) ? 'overload' : 'rate_limit';
@@ -379,7 +380,7 @@ function buildDaemonRetryPresentation(params: Readonly<{
         banner: {
             testID: 'session-usageLimit-recovery', actionTestID: actionTestIdForMode(mode),
             title, body,
-            ...(mayViewerAct(guest, mode) ? { mode, actionLabel, actionAccessibilityLabel: actionLabel } : { mode: null }),
+            ...((!active || canStop) && mayViewerAct(guest, mode) ? { mode, actionLabel, actionAccessibilityLabel: actionLabel } : { mode: null }),
             actionsDisabled: offline || (!active && params.checkNowSupported !== true),
             ...(params.usageLimit ? { quotaRetryAtMs: nextCheckAtMs, resetAtMs: readUsageLimitResetAtMs(params.issue, null) }
                 : { temporaryThrottle: { kind: throttleKind, nextCheckAtMs, attemptCount: recovery?.attemptCount ?? 0 } }),
