@@ -11,7 +11,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DeploymentBackupConfigurationV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
+import { createDeploymentManagedPostgresqlBackupSourceV1, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -131,7 +131,8 @@ it('reads local path capacity on the runtime Machine before Test, on path change
       if (request.payload.path === '/pending') return new Promise(resolve => { settlePreviousPath = resolve; });
       return request.payload.path === '/unavailable' ? { status: 'unknown', path: '/unavailable', reason: 'path_not_found' }
         : { status: 'known', path: request.payload.path, freeBytes: request.payload.path === '/full' ? 0
-          : request.machineId === replacementMachineId ? 8192 : 4096,
+          : request.machineId === detail.environment.controllerMachineId ? 12288
+            : request.machineId === replacementMachineId ? 8192 : 4096,
           observedAt: 1794300000000, volume: { volumeId: 'archive', mountPath: '/archive-disk', label: 'Archive' } };
     }
     throw new Error(`Capacity review must not run a repository effect: ${request.method}`);
@@ -183,6 +184,19 @@ it('reads local path capacity on the runtime Machine before Test, on path change
     expect(screen.getTextContent()).not.toContain(formatMachineBytes(4096, 'storage'));
     expect(screen.getTextContent()).not.toContain(formatMachineBytes(8192, 'storage'));
     expect(reads).toHaveLength(6);
+
+    const managedSources = [createDeploymentManagedPostgresqlBackupSourceV1('managed-link')];
+    const managedConfiguration = { ...configuration, sources: managedSources };
+    const controllerCapacity = formatMachineBytes(12288, 'storage');
+    await act(async () => screen.update(<DeploymentBackupSetupSheet {...common}
+      sourceChoices={managedSources} current={managedConfiguration} />));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(controllerCapacity));
+    expect(reads.at(-1)).toEqual({ machineId: detail.environment.controllerMachineId, path: '/backups' });
+    await act(async () => screen.update(<DeploymentBackupDestinationRow detail={detail} configuration={managedConfiguration}
+      lifetime={account.accountLifetime} actions={null} testID="capacity-saved" />));
+    await vi.waitFor(() => expect(reads).toHaveLength(8));
+    expect(reads.at(-1)).toEqual({ machineId: detail.environment.controllerMachineId, path: '/backups' });
+    expect(screen.getTextContent()).toContain(controllerCapacity);
   } finally { await screen.unmount(); storage.setState({ endpointStatus }); account.dispose(); }
 });
 

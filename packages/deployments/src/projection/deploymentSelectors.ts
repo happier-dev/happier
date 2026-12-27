@@ -71,6 +71,18 @@ export function selectDeploymentSingleDataMachineV1(runtimeTargetLink: Deploymen
         ? runtimeTargetLink.members[0]! : null;
 }
 
+/** A local repository lives on the Machine that runs the selected backup. */
+export function selectDeploymentLocalBackupMachineV1(detail: Readonly<{
+    environment: Pick<DeploymentEnvironmentDetailV1['environment'], 'controllerMachineId'>;
+    runtimeTargetLink: DeploymentTargetLinkHeaderV1 | null;
+}>, sources: DeploymentBackupConfigurationV1['sources']): Readonly<{ machineId: string; installationId: string | null }> | null {
+    if (!readDeploymentBackupManagedTargetLinkIdV1(sources)) {
+        return selectDeploymentSingleDataMachineV1(detail.runtimeTargetLink);
+    }
+    const machineId = detail.environment.controllerMachineId;
+    return machineId ? { machineId, installationId: null } : null;
+}
+
 /** Stateful data operations require one unambiguous runtime data owner. */
 export function deploymentDataTargetOperands(detail: Readonly<{
     environment: Pick<DeploymentEnvironmentDetailV1['environment'], 'id' | 'revision'>;

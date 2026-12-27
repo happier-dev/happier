@@ -20,7 +20,7 @@ import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { createDeploymentActions } from './deploymentActions';
 import { backupSourceTitle } from './databasePresentation';
-import { deploymentBackupTargetOperands, deploymentDataTargetOperands, prepareDeploymentBackupConfigurationV1 } from '@happier-dev/deployments';
+import { deploymentBackupTargetOperands, prepareDeploymentBackupConfigurationV1, selectDeploymentLocalBackupMachineV1 } from '@happier-dev/deployments';
 import type { DeploymentPreviewDataSelectionV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import { readDeploymentActionError, useDeploymentChangePress, type DeploymentBackupPress } from './deploymentActionOutcome';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -342,7 +342,8 @@ export function DeploymentBackupDestinationRow(props: Readonly<{
   const destination = projection.pluginUiProjection?.backupDestinationsById[
     buildQualifiedPluginContributionKey(props.configuration.destinationRef)];
   const pathCapacity = useBackupPathCapacity(props.detail.environment.serverId,
-    destination?.definition.locality === 'local' ? deploymentDataTargetOperands(props.detail)?.machineId : undefined,
+    destination?.definition.locality === 'local'
+      ? selectDeploymentLocalBackupMachineV1(props.detail, props.configuration.sources)?.machineId : undefined,
     props.configuration.config.path, props.lifetime, true);
   const inputHints = React.useMemo(() => destination
     ? readDestinationInputHints(destination, localize) : null, [destination, localize]);
@@ -753,8 +754,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
   const managedSourceId = readDeploymentBackupManagedTargetLinkIdV1(sources);
   const pathCapacity = useBackupPathCapacity(props.detail.environment.serverId,
     anotherMachine ? destinationSetup?.machineId
-      : destination.definition.locality === 'local' ? managedSourceId ? props.detail.environment.controllerMachineId ?? undefined
-        : deploymentDataTargetOperands(props.detail)?.machineId : undefined,
+      : destination.definition.locality === 'local' ? selectDeploymentLocalBackupMachineV1(props.detail, sources)?.machineId : undefined,
     anotherMachine ? destinationSetup?.receiverInputs.repositoryPath : fields.path, props.lifetime, !intent);
   const [keep, setKeep] = React.useState(() => draftFrom(saved?.retention ?? props.defaults?.values.backupRetention ?? { kind: 'keepEverything' }));
   const [bindings, setBindings] = React.useState<PreviewDestinationIntent['bindings']>(() => intent?.initialIntent?.bindings ?? []);
@@ -987,7 +987,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
     {/* What Test found is the footer's; only the free space it read stays under the folder it is for. */}
     <DeploymentBackupConfigurationResult result={result?.kind === 'tested' ? null : result} testID={id}
       machine={pathCapacity.machineName || props.machine}
-      capacity={result?.review?.capacity ? pathCapacity.capacity ?? result.review.capacity : undefined} />
+      capacity={result?.review?.capacity} />
     {sourceChoices.length ? <ItemGroup title={t('projects.deployments.backupSources')}>
       {sourceChoices.map(choice => {
         const managedLinkId = readDeploymentBackupManagedTargetLinkIdV1([choice]);

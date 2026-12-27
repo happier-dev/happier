@@ -9,7 +9,8 @@ import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { environmentSecretBindingIdentityV1, type DeploymentBackupConfigurationV1, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupRunInputV1, DeploymentRestoreDatabaseDestinationV1, DeploymentRestoreDestinationV1 } from '@happier-dev/deployments';
-import { createDeploymentDumpBackupSourceV1, createDeploymentVolumeBackupSourceIdV1, readSQLiteRuntimeAvailabilityV1 } from '@happier-dev/deployments';
+import { createDeploymentDumpBackupSourceV1, createDeploymentVolumeBackupSourceIdV1, readSQLiteRuntimeAvailabilityV1,
+    selectDeploymentLocalBackupMachineV1, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import { readStoragePathCapacity } from '@/storage/pathCapacity';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createDeploymentBackupEnvironmentForHost, prepareDeploymentBackupEnvironmentForHost } from '@/deployments/secrets/deploymentExecEnvPort';
@@ -275,21 +276,21 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
                 preparation: { environmentId: input.environment.environment.id, machineId: host.machineId,
                     installationId: identity.installationId, installationXWingSeed: privateSeed,
                     bindings: input.environment.content.bindings, grants: [], assertCurrent } });
-            // Configure executes on the controller; local repository capacity
-            // belongs to the linked runtime Machine's Storage owner.
             const authorization = input.context.externalActionExecutionAuthorization;
             let capacity: StoragePathCapacityV1 | undefined;
             if (captured.opened.local) {
-                const { selectDeploymentRuntimeTargetLinkV1, selectDeploymentSingleDataMachineV1 } = await import('@happier-dev/deployments');
-                const runtimeMachine = selectDeploymentSingleDataMachineV1(selectDeploymentRuntimeTargetLinkV1({
-                    environment: input.environment.environment,
-                    targetLinks: input.environment.targetLinks.map(targetLink => ({ targetLink })),
-                }));
-                if (!runtimeMachine) {
+                const { environment, targetLinks } = input.environment;
+                const repositoryMachine = selectDeploymentLocalBackupMachineV1({
+                    environment,
+                    runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1({
+                        environment, targetLinks: targetLinks.map(targetLink => ({ targetLink })),
+                    }),
+                }, captured.configuration.sources);
+                if (!repositoryMachine) {
                     capacity = { status: 'unknown', path: captured.opened.local.path,
-                        reason: input.environment.environment.runtimeTargetLinkId ? 'runtime_capacity_unavailable' : 'runtime_machine_not_linked' };
-                } else if (runtimeMachine.machineId === host.machineId) {
-                    capacity = runtimeMachine.installationId === identity.installationId
+                        reason: environment.runtimeTargetLinkId ? 'runtime_capacity_unavailable' : 'runtime_machine_not_linked' };
+                } else if (repositoryMachine.machineId === host.machineId) {
+                    capacity = repositoryMachine.installationId === null || repositoryMachine.installationId === identity.installationId
                         ? await readStoragePathCapacity(captured.opened.local.path, { readVolumes: () => [], allowMissingPath: true })
                         : { status: 'unknown', path: captured.opened.local.path, reason: 'runtime_capacity_unavailable' };
                 } else {
@@ -318,10 +319,10 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
                                 actionId: 'machines.storage.path.capacity.get',
                                 input: {
                                     serverId: targetServerId,
-                                    machineId: runtimeMachine.machineId,
+                                    machineId: repositoryMachine.machineId,
                                     path: captured.opened.local.path,
                                 },
-                                target: { kind: 'machine', machineId: runtimeMachine.machineId },
+                                target: { kind: 'machine', machineId: repositoryMachine.machineId },
                                 requestId: randomUUID(),
                                 credentials: requester?.credentials ?? credentials,
                                 serverHttpBaseUrl: requester?.serverHttpBaseUrl ?? host.serverHttpBaseUrl,

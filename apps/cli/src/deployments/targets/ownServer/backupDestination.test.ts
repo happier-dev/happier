@@ -3,6 +3,7 @@ import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecre
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { readFile, realpath } from 'node:fs/promises';
+import * as filesystem from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import nacl from 'tweetnacl';
 import type { EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
@@ -13,7 +14,7 @@ import { definePlugin, BackupDestinationOpenV1ProtocolSchema } from '@happier-de
 import { defineProtocolArray, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { DeploymentBackupDestinationCredentialRoleV1ProtocolSchema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { DeploymentBackupConfigurationV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { buildResticRequestV1 } from '@happier-dev/deployments';
+import { buildResticRequestV1, createDeploymentManagedPostgresqlBackupSourceV1 } from '@happier-dev/deployments';
 import { plugin } from '../../../../../../packages/plugins/backup-destinations/src/manifest';
 import { createTargetActionInvocationRegistry } from '@/plugins/runtime/invocation/targetActionRegistry';
 import { createUnavailablePluginServicesFactory } from '@/plugins/runtime/invocation/services/factory';
@@ -400,8 +401,12 @@ it.each(['first-party', 'external'] as const)('prepares selected sources through
     } finally { await runtime.dispose(); }
 });
 
-it.each([false, true] as const)(
-    'routes distinct-controller local backup capacity reads through the linked runtime Machine Storage owner (requester %s)', async requester => {
+it.each([
+    { source: 'native', requester: false },
+    { source: 'native', requester: true },
+    { source: 'managed', requester: false },
+] as const)(
+    'reads local backup capacity for a $source source with a distinct runtime Machine (requester $requester)', async ({ source, requester }) => {
     const runtime = await createAuthoredAdmittedPluginRuntimeFixture({
         plugins: [{ manifest: plugin.manifest,
             files: { [requireDaemonEntrypoint(plugin.manifest)]: 'export function activate() {}', 'package.json': '{"type":"module"}' },
@@ -445,13 +450,16 @@ it.each([false, true] as const)(
             snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
                 loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
             async isCurrent() { return true; } });
+        const path = source === 'managed' ? tmpdir() : '/srv/backups';
         const configuration = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
             destinationRef: { pluginId: plugin.manifest.id, localId: 'local' }, occurrenceId: 'candidate',
-            config: { path: '/srv/backups' },
+            config: { path },
             credentialBindings: [{ purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword' }],
             ownership: { environmentId: detail.environment.id, prefix: '' }, retention: { kind: 'keepEverything' },
-            sources: [{ kind: 'dump', sourceId: 'database', service: 'postgres', consistency: 'logical' }] });
+            sources: source === 'managed' ? [createDeploymentManagedPostgresqlBackupSourceV1('managed-link')]
+                : [{ kind: 'dump', sourceId: 'database', service: 'postgres', consistency: 'logical' }] });
         const bindings = configuration.credentialBindings.map(binding => ({ ...binding,
+            ...(source === 'managed' ? { managedTargetLinkId: 'managed-link' } : {}),
             source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1('credential'), resourceRevision: 1 } }));
         const runtimeLink = { ...detail.targetLinks[0]!.targetLink,
             members: [{ machineId: 'remote-runtime', installationId: 'remote-installation', state: 'active' as const }] };
@@ -484,7 +492,7 @@ it.each([false, true] as const)(
             context = { externalActionExecutionAuthorization: authorization };
         }
         const dispatchSpy = vi.spyOn(externalActionAuthorization, 'dispatchOriginalAccountAction')
-            .mockResolvedValueOnce({ ok: true, result: { status: 'known', path: '/srv/backups', freeBytes: 42_000_000, observedAt: 1700000000000 } })
+            .mockResolvedValueOnce({ ok: true, result: { status: 'known', path, freeBytes: 42_000_000, observedAt: 1700000000000 } })
             .mockResolvedValueOnce({ ok: false, errorCode: 'machine_offline', error: 'Machine offline' })
             .mockResolvedValueOnce({ ok: true, result: { kind: 'approval_request_created', artifactId: 'approval-capacity-1', actionId: 'machines.storage.path.capacity.get' } });
         const prepareDestination = createPrepareDeploymentBackupConfigurationDestinationForHost({
@@ -495,6 +503,15 @@ it.each([false, true] as const)(
             async acquirePluginRuntimeRegistryLease() { return { registry: runtime.registry, async release() {} }; },
         });
         const request = { environment, configuration, intent: 'test' as const, context, signal: new AbortController().signal };
+        if (source === 'managed') {
+            const stat = await filesystem.statfs(path, { bigint: true });
+            vi.spyOn(filesystem, 'statfs').mockResolvedValue({ ...stat, bavail: 3n, bsize: 4096n });
+            const managed = await prepareDestination(request);
+            try {
+                expect(managed.capacity).toMatchObject({ status: 'known', path: await realpath(path), freeBytes: 12288 });
+            } finally { await managed.release?.(); }
+            return;
+        }
         const known = await prepareDestination(request);
         try {
             expect(known.capacity).toEqual({ status: 'known', path: '/srv/backups', freeBytes: 42_000_000, observedAt: 1700000000000 });
