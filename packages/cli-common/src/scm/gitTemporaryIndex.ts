@@ -137,7 +137,14 @@ export async function createGitTemporaryIndex(input: Readonly<{
             }
         }
     };
-    let retained = false;
+    const failInitialization = async (error: string, commandResult?: GitTemporaryIndexCommandResult): Promise<GitTemporaryIndexFailure> => {
+        try {
+            await cleanup();
+        } catch (cleanupError) {
+            error += `\nTemporary Git index cleanup failed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`;
+        }
+        return { success: false, error, ...(commandResult ? { commandResult } : {}) };
+    };
     try {
         let initializeEmpty = input.seed.kind === 'empty';
         if (input.seed.kind === 'current-index') {
@@ -154,7 +161,7 @@ export async function createGitTemporaryIndex(input: Readonly<{
                 // A snapshot must not depend on a shared-index file Git can retire.
                 const result = await input.runGit({ cwd: input.cwd, args: ['update-index', '--no-split-index'], env });
                 if (!result.success) {
-                    return { success: false, error: result.stderr || 'Failed to snapshot repository index', commandResult: result };
+                    return failInitialization(result.stderr || 'Failed to snapshot repository index', result);
                 }
                 // Git uses the index timestamp to detect racy-clean entries.
                 // Copying and expanding it must not make same-stat edits look clean.
@@ -168,14 +175,11 @@ export async function createGitTemporaryIndex(input: Readonly<{
                 env,
             });
             if (!result.success) {
-                return { success: false, error: result.stderr || 'Failed to initialize temporary Git index', commandResult: result };
+                return failInitialization(result.stderr || 'Failed to initialize temporary Git index', result);
             }
         }
-        retained = true;
         return { success: true, tempIndex: { indexPath, env, cleanup } };
     } catch (error) {
-        return { success: false, error: error instanceof Error ? error.message : String(error) };
-    } finally {
-        if (!retained) await cleanup();
+        return failInitialization(error instanceof Error ? error.message : String(error));
     }
 }

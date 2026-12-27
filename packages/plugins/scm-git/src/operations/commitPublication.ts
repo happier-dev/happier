@@ -6,7 +6,7 @@ import { SCM_OPERATION_ERROR_CODES, type ScmCommitCreateRequest, type ScmCommitC
 import { getScmCommandIndeterminateErrorCode, readScmEnvironment, type ScmExecResult } from '../runtime.js';
 import { mapGitErrorCode } from '../remote.js';
 import type { ScmBackendContext } from '../types.js';
-import { createGitTemporaryIndex, runGitCommand, type GitTemporaryIndex } from './commitExecutionRuntime.js';
+import { appendCommitCleanupDiagnostic, createGitTemporaryIndex, runGitCommand, type GitTemporaryIndex } from './commitExecutionRuntime.js';
 import { readGitStateFile, resolveGitStatePath } from './branchOperationState.js';
 import { readGitExecutionFeatures, type GitExecutionFeatures } from '../repository.js';
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
@@ -417,10 +417,7 @@ export async function publishGitCommit(input: { context: ScmBackendContext; requ
             try { await cleanup(); } catch (error) { cleanupErrors.push(error instanceof Error ? error.message : String(error)); }
         }
         if (cleanupErrors.length && responseForCleanup) {
-            responseForCleanup.success = false;
-            responseForCleanup.errorCode = SCM_OPERATION_ERROR_CODES.COMMAND_FAILED;
-            responseForCleanup.error = [responseForCleanup.error, `Commit resource cleanup failed: ${cleanupErrors.join('; ')}`].filter(Boolean).join('\n');
-            if (state === 'published' && candidateOid) responseForCleanup.outcome = { v: 1, kind: 'effect_applied_with_warning', errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, effect: { kind: 'commit', commitSha: candidateOid }, nextActions: [{ kind: 'refresh' }] };
+            appendCommitCleanupDiagnostic(responseForCleanup, `Commit resource cleanup failed: ${cleanupErrors.join('; ')}`);
         }
     }
 }

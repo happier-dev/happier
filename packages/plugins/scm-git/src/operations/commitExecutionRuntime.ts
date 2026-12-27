@@ -54,6 +54,15 @@ export async function createGitTemporaryIndex(input: {
     return result.success ? result : { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: result.error };
 }
 
+/** Cleanup diagnostics accompany the result without changing its effect or recovery. */
+export function appendCommitCleanupDiagnostic(response: ScmCommitCreateResponse, diagnostic: string): void {
+    const primaryError = response.error;
+    response.error = [primaryError, diagnostic].filter(Boolean).join('\n');
+    if (response.outcome) {
+        response.outcome.message = [response.outcome.message ?? primaryError, diagnostic].filter(Boolean).join('\n');
+    }
+}
+
 export async function applyPatchToIndex(input: {
     cwd: string;
     patch: string;

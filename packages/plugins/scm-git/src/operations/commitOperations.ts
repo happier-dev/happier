@@ -19,6 +19,7 @@ import { getScmCommandIndeterminateErrorCode, normalizeCommitRef, runScmCommand,
 import { mapGitErrorCode } from '../remote.js';
 import { toLiteralPathspec } from '../literalPathspec.js';
 import {
+    appendCommitCleanupDiagnostic,
     applyPatchToIndex,
     createGitTemporaryIndex,
     type GitTemporaryIndex,
@@ -337,14 +338,10 @@ export async function gitCommitCreate(input: {
         return commitResponse;
     } finally {
         try { await temporaryIndex.cleanup(); } catch (error) {
-            const cleanupError = error instanceof Error ? error.message : String(error);
             if (commitResponse) {
-                commitResponse.success = false;
-                commitResponse.errorCode = SCM_OPERATION_ERROR_CODES.COMMAND_FAILED;
-                commitResponse.error = [commitResponse.error, `Temporary commit index cleanup failed: ${cleanupError}`].filter(Boolean).join('\n');
-                if (commitResponse.commitSha) commitResponse.outcome = { v: 1, kind: 'effect_applied_with_warning', errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, effect: { kind: 'commit', commitSha: commitResponse.commitSha }, nextActions: [{ kind: 'refresh' }] };
-            } else return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: cleanupError,
-                publication: { state: 'not_published', expectedHeadOid: target.headOid, expectedRef: target.ref, indexReconciliation: 'not_required' } };
+                const cleanupError = error instanceof Error ? error.message : String(error);
+                appendCommitCleanupDiagnostic(commitResponse, `Temporary commit index cleanup failed: ${cleanupError}`);
+            }
         }
     }
 }

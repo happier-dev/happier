@@ -1,8 +1,9 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { normalizeScmOperationOutcome } from '@happier-dev/plugin-sdk/scm';
 import { describe, expect, it } from 'vitest';
 
 import { createRealGitScmBackendRuntimeServices, runWithGitScmCommandRunner, runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
@@ -977,6 +978,94 @@ describe('Git mutation safety', { timeout: 40_000 }, () => {
             expect(existsSync(join(cwd, '.git', 'index.lock'))).toBe(false);
         } finally { rmSync(cwd, { recursive: true, force: true }); }
     });
+
+    it('retains the index initialization failure when its temporary lock cannot be cleaned up', async () => {
+        const { cwd, context } = createWorkspace();
+        try {
+            const originalHead = git(cwd, ['rev-parse', 'HEAD']);
+            const runtime = createRealGitScmBackendRuntimeServices();
+            let initializationError: string | undefined;
+            const response = await runWithGitScmCommandRunner(async input => {
+                if (input.args[0] !== 'read-tree' || !input.env?.GIT_INDEX_FILE) return runtime.runCommand(input);
+                mkdirSync(`${input.env.GIT_INDEX_FILE}.lock`);
+                const result = await runtime.runCommand(input);
+                expect(result.success).toBe(false);
+                initializationError = result.stderr.trim();
+                return result;
+            }, () => gitCommitCreate({
+                context, request: { message: 'selected', scope: { kind: 'paths', include: ['a.txt'] } },
+            }));
+            expect(initializationError).toBeTruthy();
+            expect(response).toMatchObject({ success: false, errorCode: 'COMMAND_FAILED', publication: { state: 'not_published' } });
+            expect(response.error).toContain(initializationError);
+            expect(response.error).toContain('Temporary Git index cleanup failed');
+            expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(originalHead);
+        } finally { rmSync(cwd, { recursive: true, force: true }); }
+    });
+
+    it.each(['published', 'refused', 'reconciliation failed'] as const)(
+        'reports real temporary index cleanup errors beside a commit result (%s)', async expected => {
+            const { cwd, context } = createWorkspace();
+            try {
+                const gitDir = join(cwd, '.git');
+                const originalHead = git(cwd, ['rev-parse', 'HEAD']);
+                if (expected !== 'refused') writeFileSync(join(cwd, 'a.txt'), 'selected\n');
+                const runtime = createRealGitScmBackendRuntimeServices();
+                const obstructedIndexes: string[] = [];
+                const response = await runWithGitScmCommandRunner(async input => {
+                    const result = await runtime.runCommand(input);
+                    const refused = expected === 'refused' && input.args[0] === 'diff'
+                        && input.args.includes('--cached') && input.args.includes('--quiet') && result.exitCode === 0;
+                    const published = input.args[0] === 'update-ref' && input.stdinInteraction && result.success;
+                    if (refused || published) {
+                        for (const entry of readdirSync(gitDir).filter(name => /^happier-index-[\da-f-]+$/.test(name))) {
+                            const index = join(gitDir, entry);
+                            unlinkSync(index);
+                            mkdirSync(index);
+                            obstructedIndexes.push(index);
+                        }
+                        if (published && expected === 'reconciliation failed') {
+                            unlinkSync(join(gitDir, 'index'));
+                            mkdirSync(join(gitDir, 'index'));
+                        }
+                    }
+                    return result;
+                }, () => gitCommitCreate({
+                    context, request: { message: 'selected', scope: { kind: 'paths', include: ['a.txt'] } },
+                }));
+                expect(obstructedIndexes).toHaveLength(expected === 'refused' ? 1 : 2);
+                expect(response.error).toContain('Temporary commit index cleanup failed');
+                if (expected === 'refused') {
+                    expect(response).toMatchObject({ success: false, errorCode: 'COMMIT_REQUIRED',
+                        publication: { state: 'not_published' } });
+                    expect(response.error).toContain('No included changes to commit');
+                    expect(normalizeScmOperationOutcome(response)).toMatchObject({ kind: 'needs_input',
+                        message: expect.stringContaining('Temporary commit index cleanup failed') });
+                    expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(originalHead);
+                    return;
+                }
+                const actualHead = git(cwd, ['rev-parse', 'HEAD']);
+                expect(actualHead).not.toBe(originalHead);
+                expect(git(cwd, ['show', 'HEAD:a.txt'])).toBe('selected');
+                expect(response.error).toContain('Commit resource cleanup failed');
+                expect(response).toMatchObject({ commitSha: actualHead, publication: { state: 'published', candidateOid: actualHead } });
+                const outcome = normalizeScmOperationOutcome(response);
+                expect(outcome).toMatchObject({
+                    kind: expected === 'published' ? 'succeeded' : 'effect_applied_with_warning',
+                    message: expect.stringContaining('Commit resource cleanup failed'),
+                });
+                expect(outcome.message).toContain('Temporary commit index cleanup failed');
+                if (expected === 'published') {
+                    expect(response).toMatchObject({ success: true, publication: { indexReconciliation: 'reconciled' } });
+                    expect(response.errorCode).toBeUndefined();
+                } else {
+                    expect(response).toMatchObject({ success: false, publication: { indexReconciliation: 'failed' },
+                        outcome: { kind: 'effect_applied_with_warning', effect: { kind: 'commit', commitSha: actualHead },
+                            nextActions: [{ kind: 'reconcile_index' }] } });
+                }
+            } finally { rmSync(cwd, { recursive: true, force: true }); }
+        },
+    );
 
     it('matches native non-editor commit message cleanup and signoff', async () => {
         const native = createWorkspace();
