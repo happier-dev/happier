@@ -856,10 +856,11 @@ client to add an **On a schedule** trigger, choose **Happier Cloud**, and select
 the saved View. **Send an alert** can check a threshold, a percentage change,
 or a change outside the recent normal range. **Backtest last 30 days** shows
 what would have matched in the available history. **Check now** evaluates the
-latest complete period without sending a message. An anomaly check compares that
-period with up to 35 earlier complete periods that match the selected seasonality,
-looking back at most 30 days plus six comparison intervals. **Send a digest** includes
-only fields displayed in the saved View.
+latest complete period without sending a message. If a newer finished period is
+missing, Check now reports that the result is unavailable. An anomaly check
+compares that period with up to 35 earlier complete periods that match the
+selected seasonality, looking back at most 30 days plus six comparison intervals.
+**Send a digest** includes only fields displayed in the saved View.
 
 For hosted Telegram delivery, choose the destination and an approved delivery
 credential. Consent lasts until you withdraw it or the connection, destination,

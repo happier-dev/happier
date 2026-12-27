@@ -5,6 +5,7 @@ import { resolveExternalActionTargetFromInputV1 } from '@happier-dev/protocol/ac
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { WorkflowAnomalyBacktestResultV1Schema, type WorkflowAnomalyBacktestInputV1 } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 
 import { Text } from '@/components/ui/text/Text';
@@ -75,7 +76,7 @@ export function WorkflowBacktestPreview(props: Readonly<{
                 if (evaluation.kind === 'anomaly') anomalies++;
                 if (evaluation.kind === 'anomaly' || evaluation.kind === 'normal') evaluated++;
             }
-            const last = result.points.at(-1)?.evaluation.kind;
+            const last = mode === 'check' ? evaluateWorkflowMetricSeries(result.source, actionInput).evaluation.kind : undefined;
             const latest = last === 'anomaly' || last === 'normal' ? last : 'unavailable';
             setState({ kind: 'ready', summary: { anomalies, evaluated, skipped: result.points.length - evaluated, latest } });
         } catch (error) {

@@ -8,6 +8,8 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionInputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
+import { decideWorkflowMetricAlertObservation, evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import type { WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { WorkflowCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -54,7 +56,7 @@ it.each([
         period: { from: today - (36 - index) * day, to: today - (35 - index) * day },
         value: index === 35 ? 100 : 10,
     }));
-    const series = { periods, missingPeriods: [], provenance: { queryRef: { rowId: 'query-1' }, completeness: { complete: true } } };
+    const series: WorkflowMetricSeriesV1 = { periods, missingPeriods: [], provenance: { queryRef: { rowId: 'query-1' }, completeness: { complete: true } } };
     const projectedAction = PluginProjectedActionV2Schema.parse({
         id: action.localId, pluginId: action.pluginId, occurrenceId, title: 'Read series',
         scopes: ['global'], surfaces: ['ui', 'plugin'], execution: { target: 'daemon' }, dangerLevel: 'safe', available: true,
@@ -119,4 +121,35 @@ it.each([
     expect(executeSeries).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action,
         input: { viewRef, range: { from: expect.any(Number), to: expect.any(Number) } },
     }), expect.objectContaining({ target: { kind: 'machine', machineId } }));
+
+    const checkScreen = await renderScreen(<WorkflowBacktestPreview testID="hosted-alert" conditionKind={policy.kind} accountLifetime={lifetime}
+        resolveInput={async () => {
+            const changePolicy = { minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none' } as const;
+            return { viewRef, machineId, granularity: 'day', ...changePolicy, ...(policy.kind === 'percent_change'
+                ? policy : { robustScoreThreshold: policy.robustScoreThreshold }) };
+        }} />);
+    const scenarios = [
+        {
+            source: { ...series, incompleteCurrentPeriod: { from: today, to: today + day } },
+            delivery: 'deliver',
+            message: 'workflows.bi.scheduledCheckMatch' as const,
+        },
+        {
+            source: { ...series,
+                periods: periods.map(({ period, value }) => ({ period: { from: period.from - day, to: period.to - day }, value })),
+                missingPeriods: [{ from: today - day, to: today }],
+            },
+            delivery: 'skip',
+            message: 'workflows.bi.hostedResultUnavailable' as const,
+        },
+    ];
+    for (const { source, delivery, message } of scenarios) {
+        expect(decideWorkflowMetricAlertObservation({
+            ...evaluateWorkflowMetricSeries(source, condition), condition, prior: null, now: Date.now(),
+        }).kind).toBe(delivery);
+
+        executeSeries.mockReturnValue(source);
+        await checkScreen.pressByTestIdAsync('hosted-alert-check-now');
+        await vi.waitFor(() => expect(checkScreen.getTextContent()).toContain(t(message)));
+    }
 });
