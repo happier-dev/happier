@@ -3,7 +3,7 @@ import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCre
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 
-/** UI Open completes when its committed Workspace is usable through the one pushed row owner. */
+/** Wait for the committed Workspace's row before UI Open hands it to Focus. */
 export async function completeUiProjectOpenResult(account: LazyActionAccountContext | undefined, response: unknown,
     options: Readonly<{ signal?: AbortSignal; requestId?: string }>): Promise<OpenProjectResultV1 | ActionApprovalRequestCreatedResult | ActionExecuteFailure> {
     const approval = ActionApprovalRequestCreatedResultSchema.safeParse(response);
@@ -13,9 +13,8 @@ export async function completeUiProjectOpenResult(account: LazyActionAccountCont
         try {
             await withActionAccountRequestSignal(account, options.signal,
                 ownedSignal => createUiProjectAccountRowsClient(account).waitForWorkspaceRef(result.workspace, ownedSignal));
-        } catch (error) {
-            // The Home already opened it. A withdrawn press or a left Account ends only the wait for its row.
-            if (!options.signal?.aborted && account.accountLifetime.isCurrent()) throw error;
+        } catch {
+            // Preserve the committed Open. Focus can recover its row through the existing accepted address.
         }
     }
     // Leave the native review operand to the Action's existing confirmation path.
