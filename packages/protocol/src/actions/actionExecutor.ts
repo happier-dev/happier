@@ -1103,9 +1103,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       pending = admitted;
     } else if (checks.phase === 'override') {
       if (answer.triggerConsent) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+      const narrowedInput = answer.narrowedInput ?? checks.humanDecision?.narrowedInput;
       pending = { ...pending, status: 'approved', updatedAtMs: now,
         decision: { kind: 'approve', decidedAtMs: now,
-          ...personDecision },
+          ...personDecision,
+          ...(narrowedInput !== undefined ? { narrowedInput } : {}) },
         automaticChecks: { ...checks, phase: 'passed' } };
       const failure = await automaticApproval.write(artifactId, pending, ctx);
       if (failure) return failure;

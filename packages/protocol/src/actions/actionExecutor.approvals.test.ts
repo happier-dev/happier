@@ -2364,6 +2364,46 @@ describe('createActionExecutor (approvals)', () => {
     } });
   });
 
+  it.each([
+    { name: 'the first choice', resubmitted: undefined, access: 'see' },
+    { name: 'a changed choice', resubmitted: 'use', access: 'use' },
+  ] as const)('keeps $name when a person approves anyway after a failed check', async ({ resubmitted, access }) => {
+    const target = { kind: 'window', displayId: ':73', pid: 42, windowId: 123 } as const;
+    const actionArgs = { machineId: 'machine', requestedTarget: 'Editor', access: 'use' };
+    let request = createApprovalRequest('open', {
+      actionId: 'computer.target.select', actionArgs, approval: { flow: 'blocking', result: 'required' },
+      automaticChecks: createApprovalAutomaticChecksV1({ status: 'ready', subjects: [], after: [], before: [{
+        automationId: 'review', triggerId: 'before', triggerRevision: 1, workflowId: 'workflow', workflowRevision: 1,
+        ownerAccountId: 'actor', actionIds: ['computer.target.select'], phase: 'before', mode: 'wait', onFailure: 'ask',
+      }] }, true),
+    });
+    const port = createActionAutomationPortV1({ accountId: 'actor', seed: async () => ({ v: 1, rows: [] }),
+      start: async () => ({ runs: [{ automationId: 'review', triggerId: 'before', runId: 'check' }], notices: [] }),
+      settle: async () => {} });
+    const executor = createExecutor({
+      // The Workflow runner, Artifact storage and native window list are the boundaries.
+      actionAutomations: { ...port, wait: async () => ({ state: 'failed', errorCode: 'command_failed' }) },
+      approvalsGet: async () => request,
+      approvalsUpdate: async ({ request: value, expectedStatus }) => {
+        const transition = decideApprovalRequestTransition(request, value, { expectedStatus });
+        if (!transition.ok) return transition;
+        request = value;
+        return { ok: true };
+      },
+      runtimeActionExecute: async () => ({ targets: [{ target }], grants: { capture: 'granted', input: 'granted' } }),
+      approvalsResolveBlockingDecision: async () => ({ resolved: true }),
+    });
+    const choose = (chosen: 'see' | 'use') => ({ machineId: 'machine', requestedTarget: 'Editor', target, access: chosen });
+    try {
+      await executor.execute('approval.request.decide', { artifactId: 'computer-approval', decision: 'approve', narrowedInput: choose('see') });
+      expect(request).toMatchObject({ status: 'open', automaticChecks: { phase: 'override' } });
+      expect(await executor.execute('approval.request.decide', { artifactId: 'computer-approval', decision: 'approve',
+        ...(resubmitted ? { narrowedInput: choose(resubmitted) } : {}) })).toMatchObject({ ok: true });
+      expect(request).toMatchObject({ status: 'approved', actionArgs, decision: { authority: 'present_user' } });
+      expect(resolveApprovalRequestExecutionInput(request)).toEqual({ ok: true, input: choose(access) });
+    } finally { port.dispose(); }
+  });
+
   it('accepts a computer access choice only while approving an open computer selection', async () => {
     for (const [actionId, status, decision] of [
       ['computer.target.select', 'open', 'reject'],
