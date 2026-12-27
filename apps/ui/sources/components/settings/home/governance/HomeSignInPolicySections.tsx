@@ -268,7 +268,11 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
     const homeAddress = homeProfile ? resolveHomeDisplayAddress(homeProfile) : context.homeName;
     const committed = draftFromProjection(context);
     const committedKey = committed ? JSON.stringify(committed) : '';
-    const [draft, setDraft] = React.useState<SignInPolicyDraft | null>(null);
+    const [pendingPolicy, setPendingPolicy] = React.useState<Readonly<{
+        draft: SignInPolicyDraft;
+        expectedRevision: number;
+    }> | null>(null);
+    const draft = pendingPolicy?.draft ?? null;
     const [saving, setSaving] = React.useState(false);
     const [admissionOpen, setAdmissionOpen] = React.useState(false);
     const [askingWidening, setAskingWidening] = React.useState(false);
@@ -290,7 +294,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
 
     React.useEffect(() => {
         operationInFlightRef.current = null;
-        setDraft(null);
+        setPendingPolicy(null);
         setRefusal(null);
         setSaving(false);
         // A question asked for another Home or Account, or a page that goes away, is a "no".
@@ -298,12 +302,12 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
     }, [answerWidening, context.scope.serverId, context.scope.accountId]);
 
     React.useEffect(() => {
-        setDraft((current) => (current && JSON.stringify(current) === committedKey ? null : current));
+        setPendingPolicy((current) => (current && JSON.stringify(current.draft) === committedKey ? null : current));
     }, [committedKey]);
 
     const navigation = useNavigation();
     const dirty = committed !== null && draft !== null && !sameDraft(draft, committed);
-    const discard = React.useCallback(() => setDraft(null), []);
+    const discard = React.useCallback(() => setPendingPolicy(null), []);
     useUnsavedDraftNavigationGuard({ navigation, isDirty: dirty, onDiscard: discard, tag: 'SignInPolicyEditor.beforeRemove' });
 
     if (!committed || !selected) {
@@ -328,7 +332,11 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
 
     const patch = (values: Partial<SignInPolicyDraft>) => {
         setRefusal(null);
-        setDraft({ ...selected, ...values });
+        const next: SignInPolicyDraft = { ...selected, ...values };
+        setPendingPolicy(sameDraft(next, committed) ? null : {
+            draft: next,
+            expectedRevision: pendingPolicy?.expectedRevision ?? context.projection.policy.revision,
+        });
     };
     const toggleMethod = (method: AuthenticationMethod) => {
         const on = onIds.includes(method.id);
@@ -337,15 +345,15 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
     };
 
     const save = async () => {
-        if (operationInFlightRef.current !== null || !draft || !valid) return;
+        if (operationInFlightRef.current !== null || !pendingPolicy || !valid) return;
         const operationIdentity = Symbol('sign-in-policy');
         operationInFlightRef.current = operationIdentity;
         setSaving(true);
         try {
             const outcome = await setHomeAuthenticationPolicies({
                 scope: context.scope,
-                expectedRevision: context.projection.policy.revision,
-                authenticationPolicy: documentFromDraft(draft),
+                expectedRevision: pendingPolicy.expectedRevision,
+                authenticationPolicy: documentFromDraft(pendingPolicy.draft),
                 // The Home asks before anyone may create an account: inline, under that choice.
                 confirmWidening: () => new Promise<boolean>((resolve) => {
                     wideningRef.current = resolve;
@@ -355,7 +363,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
             if (operationInFlightRef.current !== operationIdentity) return;
             if (outcome.kind === 'succeeded') {
                 // The Home was re-read before the answer came back; its document is the truth now.
-                setDraft(null);
+                setPendingPolicy(null);
                 return;
             }
             if (outcome.kind === 'approval_pending') {
@@ -371,6 +379,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
             }
             // Turning a method off was refused for a reason that belongs to it (a Team needs it, an Account would
             // be left without a way in): say so at its row and show it on again, as the Home still has it.
+            const draft = pendingPolicy.draft;
             const withdrawn = committedOnIds.filter((id) => !onMethodIds(methodRows, draft, offered).includes(id));
             if (outcome.failure.code !== null && METHOD_WITHDRAWAL_REFUSALS.has(outcome.failure.code) && withdrawn.length > 0) {
                 const restored: SignInPolicyDraft = {
@@ -379,7 +388,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                         ? [...draft.enabledMethodIds, ...withdrawn.filter((id) => !draft.enabledMethodIds?.includes(id))]
                         : null,
                 };
-                setDraft(sameDraft(restored, committed) ? null : restored);
+                setPendingPolicy(sameDraft(restored, committed) ? null : { ...pendingPolicy, draft: restored });
                 const methodId = withdrawn[0]!;
                 setRefusal({
                     methodId,

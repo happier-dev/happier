@@ -110,7 +110,7 @@ async function renderEditor(input: Readonly<{
             return typeof testID === 'string' && testID.endsWith('.host') ? { scrollIntoView: () => { revealed.push(testID); } } : null;
         },
     });
-    return { screen, serverId, projection, revealed };
+    return { screen, serverId, projection, revealed, context };
 }
 
 beforeEach(async () => {
@@ -515,6 +515,31 @@ describe('SignInPolicyEditor', () => {
         await waitForHomeGovernance(() => expect(refresh).toHaveBeenCalled());
         expect(renderedTabIsSelected(screen.findByTestId('home-policy-auth-admission:closed'))).toBe(true);
         expect(renderedControlIsDisabled(screen.findByTestId('home-policy-auth-save'))).toBe(false);
+    });
+
+    it('keeps the original write revision through refresh and uses the new basis after Discard', async () => {
+        const { screen, serverId, projection, context } = await renderEditor();
+        harness.answer(serverId, POLICY_PATH, { status: 409, body: { error: 'home_policy_revision_conflict' } });
+
+        await screen.pressByTestIdAsync('home-policy-auth-admission:closed');
+        const refreshedPolicy = HomeGovernancePolicyProjectionV1Schema.parse({
+            ...projection.policy, revision: 7,
+            authentication: { ...NARROWED, enabledMethodIds: ['key_challenge', 'github'] },
+        });
+        await screen.update(<SignInPolicyEditor context={{ ...context, projection: { ...projection, policy: refreshedPolicy } }} />);
+        await screen.pressByTestIdAsync('home-policy-auth-save');
+        await waitForHomeGovernance(() => expect(context.refresh).toHaveBeenCalled());
+        expect(harness.requestsFor(POLICY_PATH)[0]?.input).toMatchObject({ expectedRevision: 6 });
+
+        await screen.pressByTestIdAsync('home-policy-auth-cancel');
+        await screen.pressByTestIdAsync('home-policy-auth-admission:closed');
+        harness.answer(serverId, POLICY_PATH, { body: { ...refreshedPolicy, revision: 8 } });
+        await screen.pressByTestIdAsync('home-policy-auth-save');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(POLICY_PATH)).toHaveLength(2));
+        expect(harness.requestsFor(POLICY_PATH)[1]?.input).toMatchObject({
+            expectedRevision: 7,
+            authenticationPolicy: { admission: 'closed', enabledMethodIds: ['key_challenge', 'github'] },
+        });
     });
 
     it('writes an inherited document without authoring deployment values', async () => {
