@@ -2,6 +2,7 @@ import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voic
 import { afterAll } from 'vitest';
 import { warmLocalVoiceEngineHarnessGraph } from './localVoiceEngine.testHarness';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/dev/testkit';
 
 import {
     emitSpeechRecEvent,
@@ -241,6 +242,41 @@ describe('local voice engine real-producer barge-in', () => {
         expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(2);
         expect(spoken()).toEqual([REPLY_TEXT, REPLY_TEXT, 'The first Run finished.', 'The second Run finished.']);
         await waitForLocalVoiceState(state => state.status === 'recording');
+    }, 180_000);
+
+    it('speaks fresh announcements once after Stop and Start while the old send is still pending', async () => {
+        await registerControlSessionBinding();
+        const handle = await driveReplyToSpeaking(false, true);
+        handle.finishSpeak();
+        await handle.turnPromise;
+        const oldSend = createDeferred<void>();
+        const entered = createDeferred<void>();
+        localVoicePendingEnqueue.mockImplementationOnce(async request => {
+            entered.resolve();
+            await oldSend.promise;
+            return acknowledgeLocalVoicePendingEnqueue(request);
+        });
+        const { engine } = handle;
+        emitFinal('What about tomorrow?');
+        const sending = engine.commitLocalVoiceInput('s1');
+        const same = 'The first Run finished.';
+        const another = 'The second Run finished.';
+        const spoken = () => expoSpeechSpeak.mock.calls.map(([text]) => text);
+        try {
+            await entered.promise;
+            engine.announceLocalVoiceAgentAssistantText('s1', same);
+            await flushMicrotasks(10);
+            expect(spoken()).toEqual([REPLY_TEXT]);
+            await engine.stopLocalVoiceSession();
+            await engine.toggleLocalVoiceTurn('s1');
+            engine.announceLocalVoiceAgentAssistantText('s1', same, () => true);
+            engine.announceLocalVoiceAgentAssistantText('s1', another);
+            await vi.waitFor(() => expect(spoken()).toEqual([REPLY_TEXT, same, another]));
+        } finally {
+            oldSend.resolve();
+            await sending;
+        }
+        expect(spoken()).toEqual([REPLY_TEXT, same, another]);
     }, 180_000);
 
     it.each([false, true])('preserves correction across playback completion with hands-free %s', async (handsFree) => {

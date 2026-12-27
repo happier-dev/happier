@@ -255,6 +255,9 @@ function releaseCaptureAdmission(controlSessionId?: string): void {
   admission.accountLifetimeRetirementRegistration?.dispose();
   admission.accountLifetimeRetirementRegistration = undefined;
   captureAdmission = null;
+  currentVoiceTurn = null;
+  waitingAnnouncements.clear();
+  announcementTail = Promise.resolve();
   admission.captureAbortController.abort();
   admission.lease.release();
 }
@@ -1666,6 +1669,7 @@ export function announceLocalVoiceAgentAssistantText(sessionId: string, text: st
   // Announcements keep their order and never talk over the person or a reply.
   const announcement = announcementTail.then(async () => {
     const waited = await waitForQuietMoment(admission);
+    if (!isCaptureAdmissionCurrent(admission)) return;
     const shouldSpeak = waitingAnnouncements.get(key);
     waitingAnnouncements.delete(key);
     if (shouldSpeak?.() === false || exact?.signal.aborted) return;
