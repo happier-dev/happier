@@ -4,7 +4,7 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { lazyDefinition, lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readdir, readFile, rename } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { z } from 'zod/mini';
@@ -738,19 +738,20 @@ function normalizePredecessorV2RecoveryActions(value: unknown): unknown {
       : {}),
   };
 }
+const waitingForWrites = new Map<string, Set<(record: SessionHandoffPrepareTargetJobRecord) => void>>();
+
 export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
   activeServerDir: string;
 }>): SessionHandoffPrepareTargetJobStore {
   const jobsDirectory = join(input.activeServerDir, 'session-handoff', 'prepare-target-jobs');
-  const waitingForWrites = new Map<string, Set<(record: SessionHandoffPrepareTargetJobRecord) => void>>();
 
   const publishRecord = async (jobPath: string, record: SessionHandoffPrepareTargetJobRecord): Promise<void> => {
     await writeJsonAtomic(jobPath, record);
-    for (const notify of waitingForWrites.get(record.jobId) ?? []) notify(record);
+    for (const notify of waitingForWrites.get(jobPath) ?? []) notify(record);
   };
 
   function resolveJobPath(jobId: string): string {
-    return resolvePrepareTargetJobPath(input.activeServerDir, jobId);
+    return resolve(resolvePrepareTargetJobPath(input.activeServerDir, jobId));
   }
 
   async function waitForRecord(
@@ -761,13 +762,13 @@ export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
     signal.throwIfAborted();
     const jobPath = resolveJobPath(jobId);
     return await new Promise<void>((resolve, reject) => {
-      const waiters = waitingForWrites.get(jobId) ?? new Set<(record: SessionHandoffPrepareTargetJobRecord) => void>();
+      const waiters = waitingForWrites.get(jobPath) ?? new Set<(record: SessionHandoffPrepareTargetJobRecord) => void>();
       let settled = false;
       const finish = (error?: unknown) => {
         if (settled) return;
         settled = true;
         waiters.delete(onWrite);
-        if (waiters.size === 0) waitingForWrites.delete(jobId);
+        if (waiters.size === 0) waitingForWrites.delete(jobPath);
         signal.removeEventListener('abort', onAbort);
         if (error === undefined) resolve();
         else reject(error);
@@ -777,7 +778,7 @@ export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
       };
       const onAbort = () => finish(signal.reason);
       waiters.add(onWrite);
-      waitingForWrites.set(jobId, waiters);
+      waitingForWrites.set(jobPath, waiters);
       signal.addEventListener('abort', onAbort, { once: true });
       // Subscribe before this observational read: an atomic write between the
       // caller's snapshot and subscription must settle the same wait.
