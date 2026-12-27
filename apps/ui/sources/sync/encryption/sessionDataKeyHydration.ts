@@ -1,4 +1,4 @@
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { isRotatedContentAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 
@@ -30,7 +30,7 @@ export type SessionDataKeyHydrationState =
 export type SessionDataKeyViewerRole = 'owner' | 'recipient';
 
 /** Local opening material this device actually holds. */
-export type SessionDataKeyCredentialKind = 'keyless' | 'legacy_secret' | 'data_key';
+export type SessionDataKeyCredentialKind = 'keyless' | 'legacy_secret' | 'data_key' | 'rotated_content';
 
 type SessionDataKeyRow = Readonly<{
     id: string;
@@ -104,6 +104,7 @@ export function readSessionDataKeyCredentialKind(
     }
     const secret = (credentials as { secret?: unknown }).secret;
     if (typeof secret === 'string' && secret.length > 0) return 'legacy_secret';
+    if (isRotatedContentAuthCredentials(credentials)) return 'rotated_content';
     return 'keyless';
 }
 

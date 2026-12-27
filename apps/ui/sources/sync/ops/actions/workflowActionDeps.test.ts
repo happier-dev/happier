@@ -453,7 +453,7 @@ const claudeAgent: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginI
 const otherComputer = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
 const otherComputerXWingSeed = installationXWingSeedFixture(otherComputer.publicKey);
 
-async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly<{ workflowResult?: boolean; renewal?: Readonly<{ initial: string; renewed: string }>; malformed?: boolean; locked?: boolean; identity?: boolean; historicalSecret?: Uint8Array; replacedSecret?: Uint8Array; withoutOriginalKey?: boolean; credentialKind?: 'account' | 'account_directory' | 'ephemeral_session_runner'; automations?: readonly AutomationDefinitionListItem[]; cleanupFailure?: boolean; beforeAutomationDeleteResponse?: () => Promise<void>; beforeAutomationListResponse?: () => Promise<void>; featureReadFailure?: boolean; featureReadStatus?: number; automationsEnabled?: boolean; sharedMachine?: boolean; scopedStart?: boolean; namesAnotherXWingKey?: boolean; custodyAccessClass?: 'full' | 'restricted' | 'unknown'; missingMachine?: boolean; automationCreateRefusal?: string; readDefaultAgent?: () => AgentExecutionTargetV1 | undefined }> = {}) {
+async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly<{ workflowResult?: boolean; renewal?: Readonly<{ initial: string; renewed: string }>; malformed?: boolean; locked?: boolean; identity?: boolean; historicalSecret?: Uint8Array; replacedSecret?: Uint8Array; withoutOriginalKey?: boolean; pairedContent?: boolean; credentialKind?: 'account' | 'account_directory' | 'ephemeral_session_runner'; automations?: readonly AutomationDefinitionListItem[]; cleanupFailure?: boolean; beforeAutomationDeleteResponse?: () => Promise<void>; beforeAutomationListResponse?: () => Promise<void>; featureReadFailure?: boolean; featureReadStatus?: number; automationsEnabled?: boolean; sharedMachine?: boolean; scopedStart?: boolean; namesAnotherXWingKey?: boolean; custodyAccessClass?: 'full' | 'restricted' | 'unknown'; missingMachine?: boolean; automationCreateRefusal?: string; readDefaultAgent?: () => AgentExecutionTargetV1 | undefined }> = {}) {
     const home = await upsertAndActivateServer({ serverUrl: `https://workflow-${mode}-${crypto.randomUUID()}.test`, scope: 'tab' });
     const homeId = options.identity || options.replacedSecret || mode === 'e2ee' ? `srv_workflow-${crypto.randomUUID()}` : null;
     if (homeId) await setServerProfileIdentityForUrl(home.serverUrl, homeId);
@@ -465,7 +465,12 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
     const secret = new Uint8Array(32).fill(24);
     const replaced = options.replacedSecret && options.historicalSecret && homeId ? await createRotatedRecoveryAccountFixture({
         homeId, accountId, previousSecret: options.replacedSecret, currentSecret: options.historicalSecret }) : null;
-    const credentials: AuthCredentials = options.historicalSecret
+    const credentials: AuthCredentials = replaced && options.pairedContent && options.historicalSecret
+        ? { token, custody: 'historical', rotatedContent: {
+            contentRoot: encodeBase64(deriveAccountContentRootV2(options.historicalSecret)),
+            recoveryLocator: encodeBase64(replaced.locator),
+        } }
+        : options.historicalSecret
         ? { ...(replaced ? { recoveryLocator: replaced.recoveryLocator,
             ...(options.withoutOriginalKey ? {} : { legacyContentKey: replaced.legacyContentKey }) } : {}), token, secret: encodeBase64(options.historicalSecret, 'base64url'), custody: 'historical' }
         : mode === 'plain' || options.locked ? { token } : { token, secret: encodeBase64(secret, 'base64url') };
@@ -1757,13 +1762,13 @@ describe('UI Workflow Action front door', () => {
             expect(h.transport).not.toHaveBeenCalled();
         } finally { await connection?.dispose(); h.account.dispose(); }
     });
-    it.each(['held', 'replaced', 'replaced-root-only', 'forgotten', 'wrong-envelope'] as const)('lists retained E2EE Session templates with %s custody and allows locked deletion', async (custody) => {
+    it.each(['held', 'replaced', 'replaced-root-only', 'paired-after-replacement', 'forgotten', 'wrong-envelope'] as const)('lists retained E2EE Session templates with %s custody and allows locked deletion', async (custody) => {
         const previousState = storage.getState();
-        const replaced = custody === 'replaced' || custody === 'replaced-root-only';
+        const replaced = custody === 'replaced' || custody === 'replaced-root-only' || custody === 'paired-after-replacement';
         const opens = custody === 'held' || replaced;
         // 'replaced': the recovery key was replaced after the Session and its Automation were saved.
         const h = await createHarness('plain', custody === 'forgotten' ? {} : replaced
-            ? { credentialKind: 'account', withoutOriginalKey: custody === 'replaced-root-only', replacedSecret: new Uint8Array(32).fill(7), historicalSecret: new Uint8Array(32).fill(70) }
+            ? { credentialKind: 'account', withoutOriginalKey: custody === 'replaced-root-only', pairedContent: custody === 'paired-after-replacement', replacedSecret: new Uint8Array(32).fill(7), historicalSecret: new Uint8Array(32).fill(70) }
             : { historicalSecret: new Uint8Array(32).fill(7) });
         let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
         try {
