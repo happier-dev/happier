@@ -55,6 +55,11 @@ export function createSettledTranscriptHistoryFollow(onHomeConnectionChange?: (c
             if (change.kind === 'revision') revised.add(change.messageId);
             if (change.kind === 'reset' || change.kind === 'session') refreshPending = true;
         },
+        seedCheckpoint(items: readonly HistoryFollowItem[]): void {
+            for (const row of items) {
+                if (row.deferredHistoryId) pending.add(row.deferredHistoryId);
+            }
+        },
         async selectItems(
             items: readonly HistoryFollowItem[],
             readRow: (id: string) => Promise<HistoryFollowItem | null>,
@@ -283,6 +288,9 @@ export function createServerBackedSessionTranscriptStore(
                     ...(signal ? { signal } : {}),
                 });
                 tailCursor = cursorForSequence(page.messages[0]?.seq) ?? '0';
+                if (!openedProjection && params.settledHistoryFollow) {
+                    params.settledHistoryFollow.seedCheckpoint(rowsToTranscriptItems(page.messages, true));
+                }
                 return {
                     items: [],
                     nextCursor: tailCursor,
