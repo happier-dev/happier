@@ -30,7 +30,13 @@ export function createStorageProtectedFolders(deps: StorageProtectedFoldersDeps)
     };
     const path = await normalize(request.path);
     const identity = (value: string) => storagePhysicalPathComparisonKey(value, platform);
-    if (mode === 'remove') {
+    const snapshot = resourcesPolicy.read();
+    if (snapshot.status !== 'ready') return { status: 'unavailable', reason: snapshot.status };
+    const previous = snapshot.policy.storage.protectedFolders;
+    const normalized = await Promise.all(previous.map(entry => normalize(entry.path)));
+    const matching = normalized.map(value => identity(value) === identity(path));
+    const saved = matching.some(Boolean);
+    if (mode === 'remove' && !saved) {
       // Consume the classifier's actual rules, never a second built-in folder list.
       const builtIns = storageProtectionRules({ ...facts, userProtectedFolders: [], inUsePaths: [], inUseCwds: [], mainCheckouts: [] })
         .filter(rule => rule.tier === 'forbidden' || rule.tier === 'keep');
@@ -47,12 +53,7 @@ export function createStorageProtectedFolders(deps: StorageProtectedFoldersDeps)
         }
       }
     }
-    const snapshot = resourcesPolicy.read();
-    if (snapshot.status !== 'ready') return { status: 'unavailable', reason: snapshot.status };
-    const previous = snapshot.policy.storage.protectedFolders;
-    const normalized = await Promise.all(previous.map(entry => normalize(entry.path)));
-    const matching = normalized.map(value => identity(value) === identity(path));
-    const protectedFolders = mode === 'add' ? matching.some(Boolean) ? previous : [...previous, { path, addedAt: Date.now() }]
+    const protectedFolders = mode === 'add' ? saved ? previous : [...previous, { path, addedAt: Date.now() }]
       : previous.filter((_value, index) => !matching[index]);
     await actor.assertCurrent();
     const answer = await resourcesPolicy.set({ expectedRevision: snapshot.revision, patch: { storage: { protectedFolders } } }, {
