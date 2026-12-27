@@ -777,6 +777,9 @@ Example:
 inputs. To preserve mixed-version execution-run contracts, Auto is returned and
 stored using the established `workspace_write` wire value.
 
+Set `waitForCompletion` to `true` to wait for the run result. With that option enabled,
+`waitTimeoutSeconds` limits how long the call waits. The run can continue after that deadline.
+
 The target selects which Agent runs the execution run. It is not a capacity
 slot. If you choose multiple targets through an Action that supports that
 shape, Happier starts one managed run per selected Agent.
