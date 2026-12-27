@@ -169,7 +169,7 @@ describe('LocalModelsSettingsView', () => {
             .toEqual(['machine-b:daemon.inference.models.install']);
     });
 
-    it('reviews a licence-blocked pack on the selected Machine before accepting and downloading it', async () => {
+    it.each(['not_installed', 'installed'] as const)('reviews a licence-blocked %s pack on the selected Machine before accepting and downloading it', async installState => {
         const { serverId } = await restore();
         await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
         const pluginId = 'example.model-packs';
@@ -184,7 +184,7 @@ describe('LocalModelsSettingsView', () => {
         };
         const blocked = status(BIREFNET_LITE_MODEL_PACK_ID, {
             packId, model: 'Studio Cutout', pluginIdentity: { pluginId, packId: localPackId },
-            runtimeSupported: false, licenseReview: { ...review, accepted: false },
+            runtimeSupported: false, installState, licenseReview: { ...review, accepted: false },
         });
         const installed = DaemonVoiceInferenceModelStatusSchema.parse({
             ...blocked, runtimeSupported: true, installState: 'installed', licenseReview: { ...review, accepted: true },
@@ -215,11 +215,19 @@ describe('LocalModelsSettingsView', () => {
         };
         const screen = await renderScreen(<LocalModelsSettingsView />, { wrapper: ModalProvider });
         await settle();
-        const download = `local-model-${packId}-download`;
+        const more = `local-model-${packId}-more`;
+        const openReview = async () => {
+            if (installState === 'installed') {
+                await screen.pressByTestIdAsync(more);
+                expect(screen.findHostByTestId('remove')).not.toBeNull();
+                await screen.pressByTestIdAsync('review-license');
+            } else {
+                await screen.pressByTestIdAsync(`local-model-${packId}-download`);
+            }
+        };
         expect(screen.findHostByTestId(`local-model-${unsupported.packId}`)).toBeNull();
         expect(screen.findHostByTestId(`local-model-${unsupported.packId}-download`)).toBeNull();
-        expect(screen.findHostByTestId(download)).not.toBeNull();
-        await screen.pressByTestIdAsync(download);
+        await openReview();
         await vi.waitFor(() => {
             expect(dialogText(screen.tree)).toContain('Rendering Studio');
             expect(dialogText(screen.tree)).toContain(review.licenseText);
@@ -231,10 +239,16 @@ describe('LocalModelsSettingsView', () => {
         await settle();
         expect(writes).toEqual([]);
 
-        await screen.pressByTestIdAsync(download);
+        if (installState === 'installed') expect(screen.findHostByTestId(more)).not.toBeNull();
+
+        await openReview();
         await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-confirm')).not.toBeNull());
         await screen.pressByTestIdAsync('web-modal-confirm');
         await vi.waitFor(() => expect(writes).toEqual(['accept', 'install']));
+        await settle();
+        await screen.pressByTestIdAsync(more);
+        expect(screen.findHostByTestId('remove')).not.toBeNull();
+        expect(screen.findHostByTestId('review-license')).toBeNull();
         expect(catalogReads().map(request => request.method)).toEqual(['machine-b:daemon.inference.models.status']);
     });
 
@@ -556,6 +570,61 @@ describe('LocalModelsSettingsView', () => {
             .toEqual(['machine-b:daemon.inference.models.install']);
         expect(byTestId(tree, `local-model-${packId}-more`).length).toBeGreaterThan(0);
         await act(async () => { tree.unmount(); });
+    });
+
+    it('shows pushed progress and the inverse controls after failed actions on the same Machine', async () => {
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const packId = BIREFNET_LITE_MODEL_PACK_ID;
+        const available = status(packId);
+        const installed = status(packId, { installState: 'installed', updatedAtMs: 2 });
+        const otherPack = status(BIREFNET_GENERAL_MODEL_PACK_ID);
+        let push: ((value: unknown) => Promise<void>) | undefined;
+        respond = async (request, context) => {
+            if (request.method.endsWith('.models.status') && context.continueRpc) {
+                push = context.continueRpc;
+                await push({ kind: 'snapshot', models: [available, otherPack] });
+                await new Promise<void>(resolve => context.signal.addEventListener('abort', () => resolve(), { once: true }));
+                return { ok: false, errorCode: 'cancelled' };
+            }
+            if (/\.models\.(install|remove)$/.test(request.method)) throw new Error('Model action failed');
+            throw new Error(`Unexpected model RPC: ${request.method}`);
+        };
+        const screen = await renderScreen(<LocalModelsSettingsView />, { wrapper: ModalProvider });
+        await settle();
+        const download = `local-model-${packId}-download`;
+        const more = `local-model-${packId}-more`;
+        const showInventory = async (...models: DaemonVoiceInferenceModelStatus[]) => {
+            await act(async () => { await push!({ kind: 'change', models }); });
+            await settle();
+        };
+        const retryIsVisible = () => byTestId(screen.tree, download)
+            .some(node => node.props.accessibilityLabel?.includes(t('common.retry')));
+
+        await screen.pressByTestIdAsync(download);
+        await vi.waitFor(() => expect(retryIsVisible()).toBe(true));
+        await showInventory({ ...otherPack, installState: 'installed', updatedAtMs: 1 });
+        expect(retryIsVisible()).toBe(true);
+
+        await showInventory(status(packId, { installState: 'installing', updatedAtMs: 1,
+            progress: { phase: 'downloading', progress: 0.35, bytesDownloaded: 35, totalBytes: 100, message: null } }));
+        expect(screen.findHostByTestId(`local-model-${packId}-progress`)).not.toBeNull();
+        expect(screen.findHostByTestId(download)).toBeNull();
+        await showInventory(installed);
+        expect(screen.findHostByTestId(more)).not.toBeNull();
+
+        await screen.pressByTestIdAsync(more);
+        await screen.pressByTestIdAsync('remove');
+        await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-confirm')).not.toBeNull());
+        await screen.pressByTestIdAsync('web-modal-confirm');
+        await settle();
+        await showInventory({ ...available, updatedAtMs: 3 });
+        expect(screen.findHostByTestId(download)).not.toBeNull();
+        expect(retryIsVisible()).toBe(false);
+        expect(requests.filter(request => /\.models\.(install|remove)$/.test(request.method)).map(request => request.method))
+            .toEqual(['machine-b:daemon.inference.models.install', 'machine-b:daemon.inference.models.remove']);
+        expect(catalogReads()).toHaveLength(1);
+        await screen.unmount();
     });
 
     it('shows a completed download from the Machine response without rereading the catalog', async () => {

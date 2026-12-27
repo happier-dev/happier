@@ -13,6 +13,7 @@ import { createMemNativeDownload } from '@/dev/testkit/mocks/modelPackFileSystem
 import { resolveModelPackManifestUrl } from '@/voice/modelPacks/manifests';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import { t } from '@/text';
+import { ModalProvider } from '@/modal';
 import * as backgroundTasks from '@/utils/system/fireAndForget';
 
 // The test renderer supplies no native viewport for the windowed Machine roster.
@@ -104,6 +105,48 @@ describe('LocalModelsSettingsView (native This device & speech filter)', () => {
             packId: devicePacks[0]!.packId, operation: 'install', errorCode: 'action_disabled',
         });
         expect(requests).toEqual([]);
+    });
+
+    it('recovers the This device shelf after a failed removal when the installer later removes that pack', async () => {
+        const [pack, other] = devicePacks;
+        if (!pack || !other) throw new Error('Expected two published device packs');
+        for (const entry of [pack, other]) {
+            filesystem.files.set(`${filesystem.root}/${entry.packId}/pack.json`, new TextEncoder().encode(JSON.stringify({
+                packId: entry.packId, kind: entry.kind, model: entry.model, version: 'v1',
+                files: [{ path: 'model.onnx', url: 'https://models.example.test/model.onnx', sizeBytes: 1,
+                    sha256: '4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a' }],
+            })));
+        }
+        await account.restore({ settings: { experiments: true } });
+        const screen = await renderScreen(<LocalModelsSettingsView />, { wrapper: ModalProvider });
+        await settle();
+        await screen.pressByTestIdAsync('local-models-target-device');
+        await settle();
+
+        const row = `local-model-${pack.packId}`;
+        const refusal = 'Device refused to remove files';
+        const actionErrorIsVisible = () => screen.findAllByTestId(row)
+            .some(node => typeof node.props.subtitle === 'string' && node.props.subtitle.includes(refusal));
+        const deletion = vi.spyOn(filesystem.fs.Directory.prototype, 'delete').mockImplementationOnce(() => {
+            throw new Error(refusal);
+        });
+        await screen.pressByTestIdAsync(`${row}-more`);
+        await screen.pressByTestIdAsync('remove');
+        await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-confirm')).not.toBeNull());
+        await screen.pressByTestIdAsync('web-modal-confirm');
+        await vi.waitFor(() => expect(actionErrorIsVisible()).toBe(true));
+        deletion.mockRestore();
+
+        const { removeModelPack } = await import('@/voice/modelPacks/installer.native');
+        await act(async () => { await removeModelPack({ packId: other.packId }); });
+        expect(screen.findHostByTestId(`local-model-${other.packId}-download`)).not.toBeNull();
+        expect(actionErrorIsVisible()).toBe(true);
+
+        await act(async () => { await removeModelPack({ packId: pack.packId }); });
+        expect(screen.findHostByTestId(`${row}-download`)).not.toBeNull();
+        expect(actionErrorIsVisible()).toBe(false);
+        expect(requests).toEqual([]);
+        await screen.unmount();
     });
 
     it('manages native This device models even when no Machine is online, with zero model RPCs', async () => {

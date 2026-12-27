@@ -455,6 +455,7 @@ function LocalModelItem(props: Readonly<{
         </View>
     ) : undefined;
 
+    const install = () => fireAndForget(props.onInstall(props.model), { tag: 'LocalModelItem.install' });
     const control = props.actionInFlight ? (
         <RoundButton
             testID={`${testID}-cancel`}
@@ -472,7 +473,7 @@ function LocalModelItem(props: Readonly<{
             title={installLabel}
             accessibilityLabel={`${accessibleInstallLabel}: ${row.displayName}`}
             disabled={props.actionsDisabled}
-            onPress={() => fireAndForget(props.onInstall(props.model), { tag: 'LocalModelItem.install' })}
+            onPress={install}
         />
     ) : row.canRemove ? (
         <ItemRowActions
@@ -481,6 +482,13 @@ function LocalModelItem(props: Readonly<{
             overflowOnly
             overflowTriggerTestID={`${testID}-more`}
             actions={[
+                ...(row.canInstall && row.licenseReview?.accepted === false ? [{
+                    id: 'review-license',
+                    title: t('common.update'),
+                    icon: 'file-text' as const,
+                    disabled: props.actionsDisabled,
+                    onPress: install,
+                }] : []),
                 ...(licenseLabel && licenseUrl ? [{
                     id: 'view-license',
                     title: licenseLabel,
