@@ -376,6 +376,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     if (isPluginError(failure) && failure.code === 'project_requester_home_unavailable' && failure.retryable === true) {
       return { ok: false, ...normalizeActionExecutorThrownError(failure) };
     }
+    return undefined;
   };
 
   const resolveOwnSessionCustody = async (sessionId: string, cwdInput: string | undefined, context: RpcHandlerContext,

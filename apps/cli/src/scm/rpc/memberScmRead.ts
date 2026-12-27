@@ -198,7 +198,7 @@ export async function executeMemberScmRead(
     const readsHostingRepository = effect.method === RPC_METHODS.SCM_HOSTING_REPOSITORY_GET
       || effect.method === RPC_METHODS.SCM_HOSTING_REPOSITORY_RESOLVE_ADDRESS;
     const hostingProviderRegistry = readsHostingRepository
-      ? await registry.hostingProviderServices.resolveScmHostingProviderRegistry!({ signal }) : undefined;
+      ? await registry.hostingProviderServices.resolveScmHostingProviderRegistry({ signal }) : undefined;
     const { registerScmHandlers } = await import('@/rpc/handlers/scm');
     const handlers = new Map<string, RpcHandler>();
     registerScmHandlers(

@@ -338,7 +338,9 @@ function createHostScmHostingProviderOperationRegistry(
 
 export function createHostScmHostingProviderRuntimeServices(
     input: ScmHostingProviderRuntimeRegistryInput,
-): ScmHostingProviderRuntimeServices {
+): Omit<ScmHostingProviderRuntimeServices, 'resolveScmHostingProviderRegistry'> & Readonly<{
+    resolveScmHostingProviderRegistry(options?: Readonly<{ signal?: AbortSignal }>): Promise<ResolvedScmHostingProviderRegistry>;
+}> {
     const resolveScmHostingProviderRegistry = async (
         options?: Readonly<{ signal?: AbortSignal }>,
     ): Promise<ResolvedScmHostingProviderRegistry> => {
@@ -411,7 +413,7 @@ export function createHostScmHostingProviderRuntimeServices(
         // validates origin, and expectedAccount pins its exact selected identity.
         return { kind: 'account' as const, account: binding.account };
     }
-    const services: ScmHostingProviderRuntimeServices = {
+    const services = {
         async resolveScmHostingTokenMaterialization(
             request: ScmHostingProviderRuntimeTokenMaterializationRequest,
             options,
@@ -627,6 +629,6 @@ export function createHostScmHostingProviderRuntimeServices(
                 });
         },
         resolveScmHostingProviderRegistry,
-    };
+    } satisfies ScmHostingProviderRuntimeServices;
     return Object.freeze(services);
 }

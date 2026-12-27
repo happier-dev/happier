@@ -37,7 +37,7 @@ async function appendSavedCredentials(
   const parent = host.operationContext;
   const snapshot = parent ? parent.readSnapshot() : getActiveAccountSettingsSnapshot();
   const identity = { connectionId: request.connectionId };
-  if (!snapshot) throw createProviderErrorV1('provider_secret_unavailable', identity);
+  if (!snapshot?.scopeKey) throw createProviderErrorV1('provider_secret_unavailable', identity);
   const scope = createInvocationSavedSecretOperationContextV1({
     snapshot, credentials: parent?.credentials ?? host.credentials,
     serverHttpBaseUrl: parent?.serverHttpBaseUrl ?? host.serverHttpBaseUrl,

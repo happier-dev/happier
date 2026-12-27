@@ -2958,7 +2958,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 capabilities: {
                     ...(livePermissionHandler ? { permissionHandler: livePermissionHandler } : {}),
                     readPermissionMode: hostRuntimeParams.getPermissionMode,
-                    readTurnStartingInputId: (turnId) => operations?.readTurnStartingInputId(turnId) ?? null,
+                    readTurnStartingInputId: (turnId) => operations?.readTurnStartingInputId?.(turnId) ?? null,
                     applyPermissionModeIntent,
                     ...(mediaAdapter ? {
                         createMediaService: (authorizeSourceRoot) => (

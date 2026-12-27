@@ -272,7 +272,7 @@ export async function readWorkspaceSyncFileAtRoot(
       return { status: 'binary', digest: outcome.digest, size: outcome.size };
     }
   }
-  return await withConfinedWorkspaceSyncParent({
+  return await withConfinedWorkspaceSyncParent<ReadWorkspaceSyncFileResultV1>({
     rootPath: input.rootPath,
     relativePath: input.relativePath,
     ...(input.assertCurrentAuthority ? { assertCurrentAuthority: input.assertCurrentAuthority } : {}),

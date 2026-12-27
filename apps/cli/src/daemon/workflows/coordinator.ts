@@ -647,7 +647,7 @@ async function resolveInvocationLeaf(
     : native?.kind === 'session' || native?.kind === 'session_ready' ? 'session' : undefined;
   return {
     leaf: prepared.select(target, prepared.inheritedEngineBinding ? loopFrame?.item?.value : undefined),
-    producerBinding: resolved ? { resolve: ref => ref.blockId === previous.blockId && ref.scope.kind === 'previous_iteration'
+    producerBinding: resolved ? { resolve: (ref: Parameters<WorkflowProducerBinding['resolve']>[0]) => ref.blockId === previous.blockId && ref.scope.kind === 'previous_iteration'
       && ref.scope.loopBlockId === previous.scope.loopBlockId ? resolved : binding.resolve(ref) } : binding,
   };
 }

@@ -3169,7 +3169,7 @@ export class ApiMachineClient {
                 executionRunApprovalDeps,
                 executionRunAccountSettings: {
                     get serverUrl() { return readMachineRuntimeServerHttpBaseUrl(); },
-                    resolveAccountSettings: async (_actionId, demand) => (await resolveExecutionRunAccountSettingsSnapshot(demand)).settings,
+                    resolveAccountSettings: async (_actionId, demand) => (await resolveExecutionRunAccountSettingsSnapshot(demand))?.settings ?? null,
                     resolveAccountSettingsSnapshot: resolveExecutionRunAccountSettingsSnapshot,
                     readModelProjection: createAccountScopedProviderModelProjectionReader({
                         get serverUrl() { return readMachineRuntimeServerHttpBaseUrl(); },

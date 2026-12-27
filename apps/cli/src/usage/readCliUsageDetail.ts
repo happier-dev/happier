@@ -242,7 +242,7 @@ export async function readCliUsageDetail(input: Readonly<{
                         return { detail: { session, evidence: projectSessionUsageWorkEvidence(session), messagesComplete: true,
                             remedySession: { id: identity.id, serverId: input.serverId, active: identity.active,
                                 access: identity.access, ownerMetadata: ownerMetadata ?? null, agentTarget: agentTarget ?? null },
-                            workTarget: resolveUsageWorkSessionTarget(ownerMetadata),
+                            workTarget: resolveUsageWorkSessionTarget(ownerMetadata ?? null),
                             canReadWork: identity.viewerRole === 'owner' || identity.access.capabilities.submitAgentInput === true } };
                     },
                     openDetail: async row => ({ raw: row }),
