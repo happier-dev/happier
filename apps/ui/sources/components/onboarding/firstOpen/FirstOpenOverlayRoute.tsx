@@ -22,6 +22,9 @@ export function FirstOpenOverlayRoute() {
     }> | null>(null);
     const [preparing, setPreparing] = useState(false);
     const [start, setStart] = useState<Start | null>(null);
+    const [minLimb, setMinLimb] = useState<number | undefined>(undefined);
+    // The scene's planet falls to one place: the first the replica's column leaves for it.
+    const landAt = useCallback((next: number | undefined) => setMinLimb(current => current ?? next), []);
     const [sceneReady, setSceneReady] = useState<GlyphSurfaceReadiness | null>(null);
     const [buildReady, setBuildReady] = useState(false);
     const [settling, setSettling] = useState(false);
@@ -120,9 +123,9 @@ export function FirstOpenOverlayRoute() {
         <Animated.View style={[StyleSheet.absoluteFill, { opacity }]}>
             {start ? (
                 <FirstOpenOverlayReplica welcome={start.welcome} epoch={start.epoch} windowRect={start.windowRect}
-                    onSettled={buildSettled} />
+                    onMinLimb={landAt} onSettled={buildSettled} />
             ) : null}
-            <FirstOpenScene epoch={start?.epoch ?? null} holding={settling} placement={prepared.placement}
+            <FirstOpenScene epoch={start?.epoch ?? null} holding={settling} placement={prepared.placement} minLimb={minLimb}
                 warmup={prepared.warmup} onReady={setSceneReady} />
         </Animated.View>
     );

@@ -8,8 +8,11 @@ import type { GlyphSurfaceReadiness } from '@/components/atmosphere/glyph/glyphS
 
 import type { WelcomeEntryViewModel } from '@/components/onboarding/preAuth/WelcomeEntryView';
 
-/** The first layout of the destination workflow, whose child has already committed its model. */
-export const FirstOpenContentLayout = createContext<((event: LayoutChangeEvent, destinationPose?: WelcomePlanetState) => void) | null>(null);
+/**
+ * The first layout of the destination workflow, whose child has already committed its model, with the pose its planet
+ * takes there and the highest place for that planet's upper edge.
+ */
+export const FirstOpenContentLayout = createContext<((event: LayoutChangeEvent, destinationPose?: WelcomePlanetState, minLimb?: number) => void) | null>(null);
 
 export function useFirstOpenContentLayout() {
     return useContext(FirstOpenContentLayout);
@@ -31,7 +34,7 @@ export type FirstOpenWelcomePaint = Readonly<{
     /** A planet that will report its paint is on screen; returns its release. The opening waits for no other destination. */
     mountPlanet?: () => () => void;
     planet?: Readonly<{
-        create: (frame: Readonly<{ width: number; height: number }>, destinationPose: WelcomePlanetState) => (seconds: number) => GlyphLayer | null;
+        create: (frame: Readonly<{ width: number; height: number; minLimb?: number }>, destinationPose: WelcomePlanetState) => (seconds: number) => GlyphLayer | null;
         durationS: number;
     }>;
 }>;

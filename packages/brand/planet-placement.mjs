@@ -37,14 +37,17 @@ export function projectPlanetGeometry(pane, { phone = false } = {}) {
   };
 }
 
-export function welcomePlanetPose(state, pane, { phone = false } = {}) {
+export function welcomePlanetPose(state, pane, { phone = false, minLimb = 0 } = {}) {
   const [phoneLimb, desktopLimb, spin] = WELCOME_POSES[state];
   const R = phone ? 0.95 * pane.width : Math.min(0.42 * pane.width, 0.7 * pane.height);
   // The tall desktop step's fixed-height content needs the deeper limb at first launch (765 px)
   // and as the window shrinks. The normal deep pose takes over when the window has room.
-  const limb = state === 'deep' && !phone
+  const share = state === 'deep' && !phone
     ? Math.max(pane.height * desktopLimb, 765 * WELCOME_POSES.deeper[1])
     : pane.height * (phone ? phoneLimb : desktopLimb);
+  // A low window's column reaches past that share: the body then starts below the measured column, out of the window
+  // when no height is left.
+  const limb = Math.max(share, minLimb);
   return {
     R, cx: pane.width / 2, cy: limb + R, rotate: -1.5, halo: WELCOME_HALO, limb, spin: 1.65 + spin,
     ...(state === 'welcomeDim' && { dim: 0.45, reveal: 0.55 }),

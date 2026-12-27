@@ -91,7 +91,10 @@ export type WorkflowPanelProps = Readonly<{
     transitionKey: string;
     warmStepMotion?: boolean;
     presentation?: WorkflowPanelPresentation;
-    onColumnLayout?: (event: LayoutChangeEvent) => void;
+    /** `minLimb`, on a computer's Welcome: where the planet's upper edge may start, clear of the column. */
+    onColumnLayout?: (event: LayoutChangeEvent, minLimb?: number) => void;
+    /** The same place when the column has moved without a new layout of its own. */
+    onWelcomeMinLimb?: (minLimb: number) => void;
     webAtmosphere?: () => HTMLElement | undefined;
     /**
      * One trailing control at the pane's bottom right (the signed-out Updates entry): the end of
@@ -235,16 +238,32 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
         const { width, height } = event.nativeEvent.layout;
         setPaneSize(current => current?.width === width && current.height === height ? current : { width, height });
     }, []);
-    const { onColumnLayout } = props;
+    const { onColumnLayout, onWelcomeMinLimb } = props;
     const onOpeningLayout = useFirstOpenContentLayout();
-    const onStepLayout = React.useCallback((event: LayoutChangeEvent) => {
-        onColumnLayout?.(event);
-        onOpeningLayout?.(event, props.planetState);
+    const reportColumn = React.useCallback((event: LayoutChangeEvent, minLimb?: number) => {
+        onColumnLayout?.(event, minLimb);
+        onOpeningLayout?.(event, props.planetState, minLimb);
     }, [onColumnLayout, onOpeningLayout, props.planetState]);
+    const onStepLayout = React.useCallback((event: LayoutChangeEvent) => reportColumn(event), [reportColumn]);
+    const planetGap = theme.space.s40;
+    const welcomeColumnHeight = React.useRef<number | null>(null);
+    const placeWelcomeColumn = React.useCallback((y: number, height: number) => {
+        setHeaderClearance(Math.max(0, Math.floor(y - headerBottom)));
+        return isMobile ? undefined : y + height + planetGap;
+    }, [headerBottom, isMobile, planetGap]);
     const onWelcomeColumnLayout = React.useCallback((event: LayoutChangeEvent) => {
-        setHeaderClearance(Math.max(0, Math.floor(event.nativeEvent.layout.y - headerBottom)));
-        onStepLayout(event);
-    }, [headerBottom, onStepLayout]);
+        const { y, height } = event.nativeEvent.layout;
+        welcomeColumnHeight.current = height;
+        reportColumn(event, placeWelcomeColumn(y, height));
+    }, [placeWelcomeColumn, reportColumn]);
+    // On the web a View reports only a new size. A window made lower or taller moves the column without resizing it; the
+    // space above it, which ends where the column starts, does change size.
+    const onWelcomeLeadLayout = React.useCallback((event: LayoutChangeEvent) => {
+        if (welcomeColumnHeight.current === null) return;
+        const { y, height } = event.nativeEvent.layout;
+        const minLimb = placeWelcomeColumn(y + height, welcomeColumnHeight.current);
+        if (minLimb !== undefined) onWelcomeMinLimb?.(minLimb);
+    }, [onWelcomeMinLimb, placeWelcomeColumn]);
 
     // The disclosure stands on the Welcome's glass, as its doors and corner pill do: the planet reads through it, and
     // its words take the stronger ink the material gives text over the atmosphere.
@@ -371,7 +390,7 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
                     ) : (
                         <>
                             {/* The welcome's doors stand above the planet: two parts of the free height above, three below. */}
-                            <View style={[styles.welcomeLead, styles.welcomeLeadDesktop]} />
+                            <View testID="unauth-shell-welcome-lead" style={[styles.welcomeLead, styles.welcomeLeadDesktop]} onLayout={onWelcomeLeadLayout} />
                             <StepMotionLayer
                                 layerKey={FIRST_RUN_WORKFLOW_LAYER}
                                 webChrome={readWebChrome}

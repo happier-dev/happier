@@ -209,6 +209,23 @@ describe('first-open scene timing', () => {
         expect(last.every((glyph, index) => glyph === first[index])).toBe(true);
     });
 
+    it.each([
+        ['in the App', undefined],
+        ['in a desktop window', { x: 70, y: 60, width: 1280, height: 577 }],
+    ] as const)('lands below the measured Welcome column of a low window %s', (_where, windowRect) => {
+        const low = { width: 1280, height: 577 };
+        const frame = windowRect ? { width: 1440, height: 900, windowRect, minLimb: 460 } : { ...low, minLimb: 460 };
+        const rest = welcomePlanetPose('welcome', low, { minLimb: 460 });
+        const scenePlanet = createOpeningTimeline({ ...frame, theme: 'dark' })(openingSceneSeconds)
+            .find((layer): layer is PlanetGlyphLayer => layer.kind === 'planet' && layer.mark !== 1);
+        for (const planet of [createOpeningPlanet(frame)(openingSceneSeconds), scenePlanet]) {
+            if (planet?.kind !== 'planet') throw new Error('The opening has no planet at handoff');
+            expect(planet.geometry.cy - planet.geometry.R).toBeCloseTo(460 + (windowRect?.y ?? 0), 6);
+            expect(planet.geometry.cx).toBeCloseTo(rest.cx + (windowRect?.x ?? 0), 6);
+            expect(planet.geometry.R).toBeCloseTo(rest.R, 6);
+        }
+    });
+
     it.each([[1440, 900], [390, 844]])('lands the link shell opening in its resting pose at %ipx', (width, height) => {
         const pane = { width, height };
         const rest = welcomePlanetPose('deep', pane, { phone: width === 390 });

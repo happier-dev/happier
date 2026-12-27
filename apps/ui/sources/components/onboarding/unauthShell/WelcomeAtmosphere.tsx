@@ -50,6 +50,8 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
     host: React.RefObject<View | null>;
     nativeTap: React.RefObject<((x: number, y: number) => void) | null>;
     quietColumn: Readonly<{ x: number; width: number }> | null;
+    /** The highest place for the planet's upper edge; null while the column that decides it has no layout yet. */
+    minLimb?: number | null;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -73,12 +75,18 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
         : { width, height },
     );
   }, []);
+  // The opening lands where its first layout put the planet; a column that changes meanwhile moves it afterwards.
+  const [landing, setLanding] = React.useState({ epoch: arrivalEpoch, minLimb: props.minLimb });
+  if (landing.epoch !== arrivalEpoch || (landing.minLimb === null && props.minLimb !== null)) {
+    setLanding({ epoch: arrivalEpoch, minLimb: props.minLimb });
+  }
+  const minLimb = arrivalEpoch !== null ? landing.minLimb : props.minLimb;
   const geometry = React.useMemo(
     () =>
-      pane
-        ? welcomePlanetPose(props.state, pane, { phone: props.phone })
+      pane && minLimb !== null
+        ? welcomePlanetPose(props.state, pane, { phone: props.phone, minLimb })
         : null,
-    [pane, props.phone, props.state],
+    [minLimb, pane, props.phone, props.state],
   );
   const quiet = React.useMemo(() => pane && props.quietColumn ? [{
     ...props.quietColumn,
@@ -114,7 +122,8 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
     if (!samePane || mode !== 'animated' || arrivalEpoch !== null) poseMove.current = null;
     if (!geometry || !previous?.geometry || mode !== 'animated' || arrivalEpoch !== null) return;
 
-    const poseChanged = previous.state !== props.state;
+    // A column that grows or shrinks in the same window (a notice that comes or goes) moves the planet as a step does.
+    const poseChanged = previous.state !== props.state || previous.geometry.limb !== geometry.limb;
     if (previous.stepId === props.stepId && !poseChanged) return;
     const startS = stir();
     if (startS === null || !poseChanged || !samePane) return;
@@ -150,8 +159,8 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
   }, [openingPaint, paintReadiness]);
   // In-app, the opening's planet falls here, beneath the Welcome's text, while the scene above draws its digits.
   const openingPlanet = React.useMemo(
-    () => (pane && openingPaint?.planet ? openingPaint.planet.create(pane, props.state) : null),
-    [openingPaint, pane, props.state],
+    () => (pane && minLimb !== null && openingPaint?.planet ? openingPaint.planet.create({ ...pane, minLimb }, props.state) : null),
+    [minLimb, openingPaint, pane, props.state],
   );
   const scene = React.useMemo(() => {
     if (openingPlanet) {
