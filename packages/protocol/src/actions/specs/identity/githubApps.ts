@@ -130,7 +130,7 @@ export const MANAGED_GITHUB_APP_ACTION_SPECS: PreNormalizedActionSpec[] = lazyAc
       // was produced — the same projection the sibling provider-test and Admin
       // Portal handoffs use.
       ...(id === 'identity.githubApps.manifestSetup.start' || id === 'identity.githubApps.verifyInstallation'
-        ? { projectObservationOutput: () => ({ redacted: true }) }
+        ? { approvalResultCustody: 'live_only' as const, projectObservationOutput: () => ({ redacted: true }) }
         : {}),
       serverTransport: { method: 'POST', path: MANAGED_GITHUB_APP_ACTION_PATHS_V1[id] },
     };

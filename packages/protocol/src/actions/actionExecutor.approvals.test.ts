@@ -6715,6 +6715,47 @@ describe('createActionExecutor (approvals)', () => {
     expect(sessionSendMessage).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {
+      actionId: 'identity.githubApps.manifestSetup.start',
+      actionArgs: { owner: { kind: 'home' }, appName: 'Fixture App', githubOwner: { kind: 'account' } },
+      rawResult: { authorizeUrl: 'https://github.example/fixture-manifest' },
+    },
+    {
+      actionId: 'identity.githubApps.verifyInstallation',
+      actionArgs: { owner: { kind: 'home' }, registrationId: 'registration-1',
+        expectedRegistrationRevision: 1, expectedInstallationRevision: 0,
+        githubInstallationId: '123', githubOrganizationId: '456' },
+      rawResult: { authorizeUrl: 'https://github.example/fixture-verification', attemptId: 'attempt-1' },
+    },
+  ] as const)('refuses $actionId when its blocking live caller is gone', async ({ actionId, actionArgs, rawResult }) => {
+    const request = createApprovalRequest('open', {
+      actionId, actionArgs, createdBy: { surface: 'system' }, requestedSurface: 'ui',
+      approval: { flow: 'blocking', result: 'required' },
+    });
+    if (request.v !== 2) throw new Error('expected V2 approval fixture');
+    const { sessionId: _sessionId, target: _target, ...origin } = request.executionOriginV1;
+    let storedRequest: ApprovalRequestV2 = {
+      ...request, executionOriginV1: { ...origin, authority: 'present_user', surface: 'ui' },
+    };
+    const executor = createExecutor({
+      approvalsGet: async () => storedRequest,
+      approvalsUpdate: async ({ request: next }) => {
+        if (next.v !== 2) throw new Error('expected V2 approval update');
+        storedRequest = next;
+        return { ok: true };
+      },
+      homeDomainAction: async () => rawResult,
+    });
+
+    await expect(executor.execute('approval.request.decide', {
+      artifactId: 'a1', decision: 'approve',
+    })).resolves.toMatchObject({ ok: false, effectAttempted: false, errorCode: 'approval_origin_unavailable',
+      details: { reason: 'live_invocation_unavailable' } });
+    expect(storedRequest.status).toBe('approved');
+    expect(storedRequest.execution).toBeUndefined();
+  });
+
   it('refuses to mint an invitation when its blocking live caller is gone', async () => {
     const invitation = {
       id: 'invitation-1',
