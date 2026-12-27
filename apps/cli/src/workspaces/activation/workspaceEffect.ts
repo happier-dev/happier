@@ -9,6 +9,7 @@ import type { AdmittedBackgroundServicePlugin } from '@/plugins/runtime/lifecycl
 import { createRuntimeBundledActivationSourceResolver } from '@/plugins/runtime/bundledActivationSource';
 import { createDaemonPluginDevelopmentRootsOwner } from '@/plugins/daemon/developmentRoots';
 import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
+import { createHostScmHostingProviderRuntimeServices } from '@/scm/hostingProviders/runtimeServices';
 import { createPluginScmBackendRegistryFromRuntimeRegistry } from '@/scm/pluginBackends/runtimeRegistry';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { activateScmRuntimeContributionsOnDemand } from '@/scm/scmBackendCatalog';
@@ -123,11 +124,13 @@ export async function createWorkspaceEffectScmRegistry(input: AdmittedScmEffect,
     .catch(async error => { await developmentRoots?.stop(); throw error; });
   const dispose = async () => { try { await loaded.dispose(); } finally { await developmentRoots?.stop(); } };
   try {
-    const projected = createPluginScmBackendRegistryFromRuntimeRegistry({ contributes,
-      scmBackendsById: loaded.scmBackendsById, scmBackendRegistrations: loaded.scmBackendRegistrations,
+    const hosting = { contributes,
       scmHostingProvidersById: loaded.scmHostingProvidersById, envAllowedNamesByPluginId: loaded.envAllowedNamesByPluginId,
-      resolveConnectedAccountPurposeBindingOwner: () => context.connectedAccounts ?? null });
-    return { registry: createScmBackendRegistry(projected.backends), dispose };
+      resolveConnectedAccountPurposeBindingOwner: () => context.connectedAccounts ?? null };
+    const projected = createPluginScmBackendRegistryFromRuntimeRegistry({ ...hosting,
+      scmBackendsById: loaded.scmBackendsById, scmBackendRegistrations: loaded.scmBackendRegistrations });
+    return { registry: createScmBackendRegistry(projected.backends),
+      hostingProviderServices: createHostScmHostingProviderRuntimeServices(hosting), dispose };
   } catch (error) { await dispose(); throw error; }
 }
 
