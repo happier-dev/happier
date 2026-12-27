@@ -78,7 +78,7 @@ export async function resolveComposerMediaStageDownloadSource(input: Readonly<{
   const request = readRequest(input.request);
   if (!request) return { success: false, error: 'Invalid Composer media inspection request' };
 
-  const inspected = await input.deps.store.inspectForFinalization({
+  const inspected = await input.deps.store.inspectForDownload({
     handle: request.handle,
     executionTarget: request.handle.executionTarget,
     owner: request.handle.owner,

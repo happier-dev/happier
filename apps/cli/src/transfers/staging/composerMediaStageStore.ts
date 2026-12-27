@@ -115,6 +115,11 @@ export type ComposerMediaStageStore = Readonly<{
     mimeType: ComposerContentMimeTypeV1;
     name: string;
   }>) => Promise<ComposerMediaStageFinalizeResult>;
+  inspectForDownload: (input: Readonly<{
+    handle: ComposerContentHandleV1;
+    executionTarget: SessionExecutionTargetV1;
+    owner: PluginContributionIdentityV1;
+  }>) => Promise<ComposerMediaStageInspection>;
   inspectForFinalization: (input: Readonly<{
     handle: ComposerContentHandleV1;
     executionTarget: SessionExecutionTargetV1;
@@ -263,15 +268,17 @@ function matchesSniffedMime(prefix: Buffer, handle: ComposerContentHandleV1): bo
   return handle.mediaKind === 'video' && hasSessionMediaVideoHeader(prefix, mimeType);
 }
 
+async function isRegularContentFile(path: string, sizeBytes: number): Promise<boolean> {
+  const stat = await lstat(path).catch(() => null);
+  return stat !== null && stat.isFile() && stat.size === sizeBytes;
+}
+
 /** Verifies staged bytes against their declared handle in one streaming pass (hash + MIME prefix). */
 async function verifyContentFile(input: Readonly<{
   path: string;
   handle: ComposerContentHandleV1;
 }>): Promise<boolean> {
-  const fileStat = await lstat(input.path).catch(() => null);
-  if (!fileStat || !fileStat.isFile() || fileStat.isSymbolicLink() || fileStat.size !== input.handle.sizeBytes) {
-    return false;
-  }
+  if (!await isRegularContentFile(input.path, input.handle.sizeBytes)) return false;
   const hash = createHash('sha256');
   const prefixCapacity = Math.min(MIME_SNIFF_BYTES, Math.max(1, input.handle.sizeBytes));
   const prefixBuffer = Buffer.allocUnsafe(prefixCapacity);
@@ -611,7 +618,7 @@ export function createComposerMediaStageStore(input: Readonly<{
     executionTarget: SessionExecutionTargetV1;
     owner: PluginContributionIdentityV1;
     claimant?: ComposerMediaStageClaimant;
-    verifyContent?: boolean;
+    contentCheck?: 'size' | 'deferred';
   }>): Promise<ComposerMediaStageInspection> => {
     const handle = ComposerContentHandleV1Schema.safeParse(request.handle);
     if (!handle.success) return unavailable('corrupt');
@@ -654,7 +661,10 @@ export function createComposerMediaStageStore(input: Readonly<{
     if (JSON.stringify(manifest.handle) !== JSON.stringify(handle.data)) return unavailable('corrupt');
 
     const filePath = join(directory, CONTENT_FILE_NAME);
-    if (request.verifyContent !== false && !await verifyContentFile({ path: filePath, handle: manifest.handle })) {
+    const validContent = request.contentCheck === 'size'
+      ? await isRegularContentFile(filePath, manifest.handle.sizeBytes)
+      : request.contentCheck === 'deferred' || await verifyContentFile({ path: filePath, handle: manifest.handle });
+    if (!validContent) {
       await removeStage(handle.data.id);
       return unavailable('corrupt');
     }
@@ -677,7 +687,7 @@ export function createComposerMediaStageStore(input: Readonly<{
     executionTarget: SessionExecutionTargetV1;
     owner: PluginContributionIdentityV1;
     claimant: ComposerMediaStageClaimant;
-    verifyContent?: boolean;
+    contentCheck?: 'deferred';
   }>): Promise<
     | Readonly<{ status: 'claimed'; newlyAcquired: boolean; inspected: ReadyInspection }>
     | Extract<ComposerMediaStageInspection, { status: 'unavailable' }>
@@ -801,12 +811,12 @@ export function createComposerMediaStageStore(input: Readonly<{
         executionTarget: request.executionTarget,
         owner: request.owner,
         claimant: sourceClaimant,
-        verifyContent: false,
+        contentCheck: 'deferred',
       });
       if (claimed.status !== 'claimed') return claimed;
       sourceInspection = claimed.inspected;
     } else {
-      sourceInspection = await inspectStage({ ...request, claimant: sourceClaimant, verifyContent: false });
+      sourceInspection = await inspectStage({ ...request, claimant: sourceClaimant, contentCheck: 'deferred' });
     }
     if (sourceInspection.status !== 'ready') return sourceInspection;
     const sourceClaim = await readStageClaim(stageDirectory(input.rootDirectory, sourceInspection.handle.id));
@@ -942,6 +952,7 @@ export function createComposerMediaStageStore(input: Readonly<{
       }
     },
     claim,
+    inspectForDownload: request => inspectStage({ ...request, contentCheck: 'size' }),
     inspectForFinalization,
     forkClaimForSubmission,
     release: async (request) => {
