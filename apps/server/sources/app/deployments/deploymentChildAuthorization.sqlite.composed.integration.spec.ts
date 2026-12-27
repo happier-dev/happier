@@ -10203,10 +10203,26 @@ describe('deployment children retain their controller Action authority', () => {
         }, { authentication: 'real' });
     });
 
-    it.each(['plain', 'e2ee'] as const)('admits backup configure on the exact %s Environment controller and reviewed revision', async mode => {
-        const f = await fixture('account', 'account', { contentMode: mode, readableEnvironment: true });
+    it.each([
+        { mode: 'plain', location: 'controller' },
+        { mode: 'e2ee', location: 'controller' },
+        { mode: 'plain', location: 'runtime' },
+    ] as const)('admits backup configure on the exact $mode $location installation', async ({ mode, location }) => {
+        const onRuntime = location === 'runtime';
+        const f = await fixture(onRuntime ? 'team' : 'account', 'account', {
+            contentMode: mode, readableEnvironment: true, separateMemberCustodian: onRuntime,
+        });
+        const executionMachine = onRuntime ? f.member : f.controller;
+        if (onRuntime) await db.machineGrant.create({ data: {
+            ...teamResourceGrantFixture({ teamId: f.team!.id, accessLevel: 'view', createdByAccountId: f.account.id }),
+            machineId: f.outsider.id,
+        } });
+        if (onRuntime) {
+            expect(executionMachine.id).not.toBe(f.controller.id);
+            expect(executionMachine.accountId).not.toBe(f.account.id);
+        }
         const foreign = await fixture();
-        await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { runtimeTargetLinkId: null } });
+        if (!onRuntime) await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { runtimeTargetLinkId: null } });
         const actionId = 'deployments.backups.configure';
         const original = { serverId, environmentId: f.environment.id, expectedRevision: f.environmentRevision,
             intent: 'save' as const, destinationSetup: { kind: 'anotherMachine' as const, machineId: f.outsider.id,
@@ -10216,7 +10232,7 @@ describe('deployment children retain their controller Action authority', () => {
                 sources: [{ kind: 'dump' as const, sourceId: 'database', service: 'postgres', consistency: 'logical' as const }],
                 ownership: { environmentId: f.environment.id, prefix: 'private-owner-prefix' }, retention: { kind: 'keepEverything' as const } } };
         const envelopes = new Map<string, ExternalActionRequestEnvelope>();
-        const mint = async (input: DeploymentBackupConfigureInputV1 = original, machine = f.controller, account = f.account,
+        const mint = async (input: DeploymentBackupConfigureInputV1 = original, machine = executionMachine, account = f.account,
             admittedMachineRole?: 'manage') => {
             const target = { kind: 'machine' as const, machineId: machine.id };
             const requestId = crypto.randomUUID();
@@ -10240,9 +10256,14 @@ describe('deployment children retain their controller Action authority', () => {
         expect(authorization.binding.deploymentCandidatePublication).toBeUndefined();
         await expect(mint({ ...original, expectedRevision: original.expectedRevision + 1 }))
             .rejects.toMatchObject({ code: 'credential_scope_denied' });
-        await expect(mint(original, f.member)).rejects.toMatchObject({ code: 'credential_scope_denied' });
+        await expect(mint(original, onRuntime ? f.controller : f.member)).rejects.toMatchObject({ code: 'credential_scope_denied' });
         await expect(mint(original, foreign.controller, foreign.account)).rejects.toMatchObject({ code: 'credential_scope_denied' });
-        const target = { kind: 'machine' as const, machineId: f.controller.id };
+        if (onRuntime) {
+            // The installed Account may address its own daemon but cannot Manage this Environment.
+            const custodian = await db.account.findUniqueOrThrow({ where: { id: executionMachine.accountId } });
+            await expect(mint(original, executionMachine, custodian)).rejects.toMatchObject({ code: 'credential_scope_denied' });
+        }
+        const target = { kind: 'machine' as const, machineId: executionMachine.id };
         const artifactId = createDeploymentEnvironmentContentArtifactIdV1({ ...authorization.binding, environmentId: f.environment.id });
         const storage = { serverId, environmentId: f.environment.id, expectedRevision: f.environmentRevision,
             contentArtifactId: artifactId, contentHeaderVersion: 1, contentBodyVersion: 1 };
@@ -10253,16 +10274,16 @@ describe('deployment children retain their controller Action authority', () => {
             encodedTarget: encodeExternalActionResolvedTargetV1(target), method, path, body, routeInput,
             ...(reviewedChild ? { reviewedChild } : {}),
             machineSignature: signExternalActionMachineRequestV1({ authorizationToken: active.token,
-                effectActionId, target, installationId: f.controller.installationId,
+                effectActionId, target, installationId: executionMachine.installationId,
                 requestId: active.binding.requestId, method, path, body,
-                ...(reviewedChild ? { reviewedChild } : {}), privateKey: f.controller.keys.secretKey }),
+                ...(reviewedChild ? { reviewedChild } : {}), privateKey: executionMachine.keys.secretKey }),
         });
         expect(await verify('GET', `/v1/machines/${f.outsider.id}`, undefined, { id: f.outsider.id })).not.toBeNull();
         expect(await verify('GET', `/v1/machines/${foreign.outsider.id}`, undefined, { id: foreign.outsider.id })).toBeNull();
         // The reviewed receiver Setup Plan reads only the receiver this root's review names.
         const receiverPlan = { actionId: 'machines.setup.plan' as const, role: 'backup.receiver.plan',
             inputDigest: computeActionInputApprovalDigestV1('machines.setup.plan', { homeId: serverId, machineId: f.outsider.id }) };
-        const managed = await mint(original, f.controller, f.account, 'manage');
+        const managed = await mint(original, executionMachine, f.account, 'manage');
         expect(await verify('GET', `/v1/machines/${f.outsider.id}`, undefined, { id: f.outsider.id },
             'machines.setup.plan', managed, receiverPlan)).toMatchObject({ effectActionId: 'machines.setup.plan',
             deploymentChildMachineRead: { machineId: f.outsider.id, installationId: f.outsider.installationId } });
@@ -10272,10 +10293,10 @@ describe('deployment children retain their controller Action authority', () => {
         const receiverRpc = (machineId: string, params: unknown, reviewedChild: ReviewedActionChildHttpProofV1 = receiverPlan) => {
             const method = `${machineId}:${RPC_METHODS.MACHINE_SETUP_PLAN}`;
             const execution = { v: 1 as const, authorization: managed, effectActionId: 'machines.setup.plan', target,
-                installationId: f.controller.installationId, reviewedChild,
+                installationId: executionMachine.installationId, reviewedChild,
                 machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: managed.token, effectActionId: 'machines.setup.plan',
-                    target, installationId: f.controller.installationId, reviewedChild, method, requestId: 'receiver-plan', params,
-                    privateKey: f.controller.keys.secretKey }) };
+                    target, installationId: executionMachine.installationId, reviewedChild, method, requestId: 'receiver-plan', params,
+                    privateKey: executionMachine.keys.secretKey }) };
             return verifyExternalActionMachineRpcExecution(execution, { method, requestId: 'receiver-plan', params,
                 originalActionEnvelope: envelopes.get(managed.binding.requestId) });
         };
@@ -10291,10 +10312,10 @@ describe('deployment children retain their controller Action authority', () => {
             const source = { method, requestId: 'receiver-plan', params: receiverRead,
                 originalActionEnvelope: envelopes.get(managed.binding.requestId),
                 externalActionExecution: { v: 1 as const, authorization: managed, effectActionId: 'machines.setup.plan', target,
-                    installationId: f.controller.installationId, reviewedChild: receiverPlan,
+                    installationId: executionMachine.installationId, reviewedChild: receiverPlan,
                     machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: managed.token, effectActionId: 'machines.setup.plan',
-                        target, installationId: f.controller.installationId, reviewedChild: receiverPlan, method, requestId: 'receiver-plan',
-                        params: receiverRead, privateKey: f.controller.keys.secretKey }) } };
+                        target, installationId: executionMachine.installationId, reviewedChild: receiverPlan, method, requestId: 'receiver-plan',
+                        params: receiverRead, privateKey: executionMachine.keys.secretKey }) } };
             const admit = (role: 'manage' | 'use') => {
                 const context = { actorAccountId: f.account.id, machineId: f.outsider.id, installationId: f.outsider.installationId,
                     custodianAccountId: f.outsider.accountId, role, encryptionMode: mode };
@@ -10352,7 +10373,8 @@ describe('deployment children retain their controller Action authority', () => {
             : privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, dataKey)));
         const candidate = ArtifactJsonCreateHttpInputV1Schema.parse({ id: artifactId, kind: 'v1:other:deployment-environment.v1',
             header: await seal({ kind: 'deployment-environment.v1', title: 'Configured' }),
-            body: await seal({ body: '{}' }), dataEncryptionKey: mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
+            body: await seal({ body: JSON.stringify({ ...createDeploymentEnvironmentDetailV1().content, backup: original.configuration }) }),
+            dataEncryptionKey: mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
                 : privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
                     recipientPublicKey: f.accountKeys.publicKey, randomBytes: nacl.randomBytes })) });
         expect(await verify('POST', '/v1/artifacts', candidate, candidate)).not.toBeNull();
@@ -10404,6 +10426,32 @@ describe('deployment children retain their controller Action authority', () => {
         const bindingCandidate = { ...candidate, id: bindingArtifactId };
         expect(await verify('POST', '/v1/artifacts', bindingCandidate, bindingCandidate, bindingAction, authorization, reviewedChild)).not.toBeNull();
         expect(await verify('POST', '/v1/artifacts', candidate, candidate, bindingAction, authorization, reviewedChild)).toBeNull();
+        if (onRuntime) {
+            await withAuthenticatedTestApp(app => { artifactsRoutes(app); registerDeploymentRoutes(app); }, async app => {
+                const grant = { artifactId, principal: { kind: 'team' as const, teamId: f.team!.id }, accessLevel: 'admin' };
+                const send = (method: 'POST' | 'PUT', url: string, payload: typeof candidate | typeof storage | typeof grant) => app.inject({
+                    method, url, payload, headers: {
+                        ...currentAccountStoredContentCompatibilityHeaders,
+                        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                            authorizationToken: authorization.token, effectActionId: actionId, target,
+                            installationId: executionMachine.installationId, requestId: authorization.binding.requestId,
+                            method, path: url, body: payload, privateKey: executionMachine.keys.secretKey }),
+                    },
+                });
+                const published = await send('POST', '/v1/artifacts', candidate);
+                expect(published.statusCode, published.body).toBe(200);
+                const shared = await send('PUT', `/v1/artifacts/${artifactId}/access/grants`, grant);
+                expect(shared.statusCode, shared.body).toBe(200);
+                const saved = await send('POST', path, storage);
+                expect(saved.statusCode, saved.body).toBe(200);
+                expect(saved.json()).toMatchObject({ ok: true, revision: storage.expectedRevision + 1 });
+                expect(await db.deploymentEnvironment.findUnique({ where: { id: f.environment.id } }))
+                    .toMatchObject({ contentArtifactId: artifactId, revision: storage.expectedRevision + 1 });
+            }, { authentication: 'real' });
+        }
     });
 
     it('refuses backup configure outside the Environment owner domain and after the receiver grant is revoked', async () => {

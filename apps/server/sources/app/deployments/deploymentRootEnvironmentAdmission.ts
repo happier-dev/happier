@@ -1,3 +1,5 @@
+import { selectDeploymentBackupConfigureMachineV1 } from '@happier-dev/deployments';
+import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ExternalActionBindingAuthorityV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -42,7 +44,7 @@ import {
   projectDeploymentControllerPlacementFailure,
   projectDeploymentRuntimeInstallationReplacedFailure,
 } from './deploymentAdmission';
-import { readDeploymentRuntimeReinstallMembersInTx, readDeploymentTargetRuntimeInstallations } from './deploymentTargetLinkService';
+import { readDeploymentRuntimeReinstallMembersInTx, readDeploymentTargetRuntimeInstallations, projectDeploymentTargetHeader } from './deploymentTargetLinkService';
 import {
   readDeploymentReadAuthorizationInTx,
   readDeploymentTargetAuthorizationInTx,
@@ -191,7 +193,7 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
     )
       return capabilityRefusal;
     if (
-      !nativeMemberRoot &&
+      !nativeMemberRoot && !configureRoot &&
       !isHostedDeploymentByOwner(environment.row, environment.admission.owner, root.accountId, root.actionId) &&
       environment.row.controllerMachineId !== root.machineId
     ) {
@@ -239,6 +241,26 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
   if (configureRoot) {
     if (!isDeploymentBackupConfigureNativeAdmissionV1(nativeAdmission) ||
       environment.row.revision !== nativeAdmission.expectedRevision) return { ok: false, phase: 'configure_revision' };
+    const link = environment.row.runtimeTargetLinkId ? await tx.deploymentTargetLink.findFirst({
+      where: { id: environment.row.runtimeTargetLinkId, environmentId: environment.row.id,
+        role: 'runtime', detachedAt: null, deletedAt: null },
+      include: { machines: true },
+    }) : null;
+    const savedManagedTargetLinkId = nativeAdmission.intent === 'rekeyAndSave'
+      ? readDeploymentBindingSavedSecretRevisionsV1(environment.row.referencedSavedSecretRevisions)
+        ?.flatMap(capture => capture.requiredBindings ?? [])
+        .find(binding => binding.purpose === 'backupDestination' && binding.managedTargetLinkId)
+      : undefined;
+    const selected = selectDeploymentBackupConfigureMachineV1({
+      environment: environment.row, runtimeTargetLink: link ? projectDeploymentTargetHeader(link) : null,
+    }, { intent: nativeAdmission.intent, managedTargetLinkId: nativeAdmission.managedTargetLinkId
+      ?? (savedManagedTargetLinkId?.purpose === 'backupDestination' ? savedManagedTargetLinkId.managedTargetLinkId : undefined) });
+    if (!selected || selected.machineId !== root.machineId) return { ok: false, phase: 'configure_placement' };
+    if (selected.installationId !== null && selected.installationId !== root.installationId) {
+      return { ok: false, phase: 'runtime_installation_replaced', placement: projectDeploymentRuntimeInstallationReplacedFailure({
+        machineId: selected.machineId, retiredInstallationId: selected.installationId,
+      }) };
+    }
     if (nativeAdmission.receiverMachineId !== undefined) {
       const receivers = await resolveMachineAdmissionsInTx(tx, {
         actorAccountId: root.accountId, machineIds: [nativeAdmission.receiverMachineId],

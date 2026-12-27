@@ -8,7 +8,7 @@ import { DeploymentEnvironmentListWithArtifactsInputV1Schema,
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentTargetLinksListResultV1Schema, readDeploymentActionOperationRequestIdV1, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionPlacementV1, resolveDeploymentPreviewExecutionMachineIdV1, isDeploymentCatalogCreateApplyV1, isDeploymentPreviewActionOperationBypassV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, DeploymentCancelTransitionInputV1Schema, DeploymentHostedDeployAdmissionInputV1Schema, DeploymentHostedRollbackAdmissionInputV1Schema, canRecordDeploymentStopWithoutControllerV1, DeploymentEnvironmentCreatePreviewV1Schema, DeploymentTargetLinkStorageInputV1Schema, type DeploymentActionInputV1, type DeploymentActionOutputV1, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, isDeploymentActionIdV1, isDeploymentReadActionIdV1, isDeploymentTargetLinkActionIdV1, type DeploymentTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, isDeploymentActionIdV1, isDeploymentReadActionIdV1, isDeploymentTargetLinkActionIdV1, type DeploymentTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { DeploymentEnvironmentUpdateStorageInputV1Schema, type DeploymentEnvironmentUpdateStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -31,7 +31,7 @@ import { homeDomainActionFailureFromDomainFailure, homeDomainFailureCode } from 
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import { readDeploymentEnvironmentArtifactV1, withDeploymentEnvironmentRecipientDeliveryV1 } from '@happier-dev/deployments';
+import { readDeploymentEnvironmentArtifactV1, resolveDeploymentBackupConfigurePlacementV1, withDeploymentEnvironmentRecipientDeliveryV1 } from '@happier-dev/deployments';
 import { createUiDeploymentContentRecipientPorts } from './deploymentContentRecipients';
 import type * as z from 'zod/mini';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -397,11 +397,15 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             ...(response.failure.details === undefined ? {} : { details: response.failure.details }) };
         return response.value;
     }
-    const readEnvironmentController = async ({ serverId, environmentId }: Readonly<{ serverId: string; environmentId: string }>, context: ActionExecutorContext) => {
+    const readEnvironmentController = async ({ serverId, environmentId }: Readonly<{ serverId: string; environmentId: string }>, context: ActionExecutorContext,
+        configure?: import('@happier-dev/protocol/deployments/deploymentBackupConfigureV1').DeploymentBackupConfigureInputV1) => {
         const read = await storage('deployments.environments.get', { serverId, environmentId }, context);
         if (isDeploymentActionFailure(read)) return read;
         const current = DeploymentEnvironmentGetResultV1Schema.parse(read);
-        return current.ok ? { ok: true as const, machineId: current.environment.controllerMachineId } : failure(current.error);
+        if (!current.ok) return failure(current.error);
+        if (configure) return resolveDeploymentBackupConfigurePlacementV1(configure, current,
+            id => account.readArtifactContent(id, { signal: context.signal }));
+        return { ok: true as const, machineId: current.environment.controllerMachineId };
     };
     async function saveHostedTelemetry(input: Readonly<{ serverId: string; environmentId: string; expectedRevision: number; hostedEvents: boolean }>,
         context: ActionExecutorContext) {
@@ -705,7 +709,8 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
                 }
             }
             const selected = await resolveDeploymentEnvironmentExecutionPlacementV1(actionId, effectInput, {
-                readEnvironmentController: address => readEnvironmentController(address, context),
+                readEnvironmentController: address => readEnvironmentController(address, context,
+                    actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 ? DeploymentActionInputSchemasV1[actionId].parse(effectInput) : undefined),
                 knownControllerMachineId: controller ?? authoredDataSizeMachineId,
             });
             if (!selected.ok) return selected;

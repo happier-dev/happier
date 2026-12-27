@@ -1,13 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { delimiter, dirname, join } from 'node:path';
-import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { accountSettingsParse, type ActionExecutorContext } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentBackupConfigurationV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { resolveDeploymentCreationDefaultsV1, RESTIC_RUNTIME_V1 } from '@happier-dev/deployments';
@@ -17,31 +15,24 @@ import { sessionRoutes } from '../../../../../server/sources/app/api/routes/sess
 import { auth } from '../../../../../server/sources/app/auth/auth';
 import { db } from '../../../../../server/sources/storage/db';
 import { plugin } from '../../../../../../packages/plugins/backup-destinations/src/manifest';
-import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import * as externalActionAuthorization from '@/api/externalActionExecutionAuthorization';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
-import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
-import type { RpcHandlerMap } from '@/api/rpc/types';
 import { configuration as cliConfiguration } from '@/configuration';
-import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
 import * as installationStore from '@/daemon/identity/store';
 import { nativeRestic0191 } from '@/daemon/local/services/launch/nativeResticRegistry.testkit';
 import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createDeploymentBackupConfigureActionForHost } from '@/deployments/actions/backupConfigure';
-import { createS0DeploymentDaemonIngress, installationBoundary, readS0Installation } from '@/deployments/deploymentDaemonIngress.composed.testkit';
-import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { installationBoundary, readS0Installation } from '@/deployments/deploymentDaemonIngress.composed.testkit';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createAuthoredAdmittedPluginRuntimeFixture, requireDaemonEntrypoint } from '@/plugins/testkit/admittedRuntime';
-import { createDaemonStorageRoutes, registerDaemonStorageRpcHandlers } from '@/rpc/handlers/storage';
 import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
+import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
-import { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { createStoragePolicyFixture } from '@/storage/storagePolicy.testkit';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import type { StoredCredentials } from '@/persistence';
 import { executeDeploymentBackupConfigurationNativeForHost } from './backupConfigurationNative';
@@ -54,15 +45,9 @@ afterEach(() => vi.restoreAllMocks());
 // The fixtures share the server process's canonical Home identity cache.
 const serverId = `srv_${randomUUID().replaceAll('-', '')}`;
 
-async function runAgentSessionConfigureScenario(options: Readonly<{
-    grantRuntimeMachineAccess: boolean;
-    requireStorageCapacityAsk: boolean;
-    /** When true, parent admission captures an allowing snapshot before Home updates to Ask. */
-    enableAskAfterParentAdmission?: boolean;
-    intent: 'test' | 'save';
-}>) {
-    return await withConfiguredDaemonTestHome({
-        prefix: 'happier-backup-capacity-single-owner-',
+it('opens and saves a repository on the native Machine with the named agent Session requester', async () => {
+    await withConfiguredDaemonTestHome({
+        prefix: 'happier-backup-configure-runtime-',
     }, async () => {
         let agentSessionOrigin: { accountId: string; sessionId: string; machineId: string } | undefined;
         const home = await createDeploymentSocketHome({
@@ -74,7 +59,6 @@ async function runAgentSessionConfigureScenario(options: Readonly<{
                     && request.sessionId === agentSessionOrigin?.sessionId ? agentSessionOrigin.machineId : null;
             },
         });
-        let daemon: Awaited<ReturnType<typeof createS0DeploymentDaemonIngress>> | undefined;
         const runtime = await createAuthoredAdmittedPluginRuntimeFixture({
             plugins: [{
                 manifest: plugin.manifest,
@@ -88,26 +72,6 @@ async function runAgentSessionConfigureScenario(options: Readonly<{
             },
         });
         const nativeEnvironment = createEnvKeyScope(['PATH']);
-        const daemonWorkLifetime = new AbortController();
-        const storageIdentity = {
-            serverId: home.serverId,
-            machineId: home.machineId,
-            installationId: home.installationId,
-            custodianAccountId: home.accountId,
-        };
-        const storageRoutes = createDaemonStorageRoutes({
-            target: () => storageIdentity,
-            readOwnSessionIds: () => new Set(),
-            deps: async () => ({
-                resourcesPolicy: await createStoragePolicyFixture(),
-                catalog: { happyHomeDir: home.baseDir, activeServerDir: home.baseDir },
-                readVolumes: () => [],
-                nowMs: () => 1700000000000,
-                readFilesystemCapacity: async () => ({ bavail: 1024, bsize: 4096 }),
-            }),
-        });
-        const storageHandlers: RpcHandlerMap = new Map();
-        registerDaemonStorageRpcHandlers({ registerHandler(method, handler) { storageHandlers.set(method, handler); } }, storageRoutes);
         try {
             await adoptServerProfileHomeConnectionDescriptor({
                 observation: 'exact',
@@ -121,74 +85,9 @@ async function runAgentSessionConfigureScenario(options: Readonly<{
                     endpoints: [{ kind: 'https', url: home.baseUrl }],
                 },
             });
-            const controllerSeed = new Uint8Array(32).fill(71);
-            const controllerKeys = nacl.sign.keyPair.fromSeed(controllerSeed);
-            const controllerInstallation = {
-                version: 1 as const,
-                installationId: 'controller-installation',
-                publicKey: Buffer.from(controllerKeys.publicKey).toString('base64url'),
-                privateKey: Buffer.from(controllerKeys.secretKey).toString('base64url'),
-                createdAt: 1,
-            };
             vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
                 () => installationBoundary.getStore() ?? readS0Installation(home));
-
-            const resolveCurrentMachineExecutionOriginContext = createCurrentMachineExecutionOriginContextResolver({
-                serverUrl: home.baseUrl,
-                resolveCurrentMachineId: () => home.machineId,
-                resolveCurrentServerIdentityId: () => home.serverId,
-            });
-            daemon = await createS0DeploymentDaemonIngress({
-                home,
-                createExternalActionExecutor: ({ credentials: scopedCredentials, requester, ingress }) =>
-                    createCliActionExecutorFromCredentials({
-                        credentials: scopedCredentials,
-                        readCredentials: async () => scopedCredentials,
-                        machineId: home.machineId,
-                        serverId: home.serverId,
-                        serverIdentityId: home.serverId,
-                        serverApiUrl: home.baseUrl,
-                        externalActionMachineInstallationId: home.installationId,
-                        externalActionMachineRequestPrivateKey: home.keys.secretKey,
-                        prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
-                            machineId: home.machineId,
-                            serverId: home.serverId,
-                            serverBaseUrl: home.baseUrl,
-                            resolveCurrentMachineExecutionOriginContext,
-                            requesterAccountContext: requester,
-                            prepareRequesterAccountContext: ingress.prepareRequesterAccountContext,
-                            daemonWorkSignal: daemonWorkLifetime.signal,
-                        }),
-                        machineActionDirectTargetTransport: {
-                            machineId: home.machineId,
-                            invoke: async (method, request, invokeOptions) => {
-                                const handler = storageHandlers.get(method);
-                                if (!handler) throw new Error(`Unexpected direct RPC method: ${method}`);
-                                return await handler(request, {
-                                    signal: invokeOptions?.signal ?? new AbortController().signal,
-                                    callerAuthority: 'account_automation',
-                                    machineAdmission: {
-                                        ...storageIdentity,
-                                        actorAccountId: requester?.authorization.binding.accountId ?? home.accountId,
-                                        role: 'manage',
-                                        encryptionMode: 'plain',
-                                    },
-                                });
-                            },
-                        },
-                        ...(requester ? {
-                            actionsSettingsProvider: createSnapshotActionSettingsProvider(
-                                () => {
-                                    const snapshot = requester.savedSecretOperationContext.readSnapshot();
-                                    if (!snapshot) throw new Error('requester_account_context_retired');
-                                    return snapshot;
-                                },
-                                requester.savedSecretOperationContext,
-                            ),
-                        } : {}),
-                    }),
-            });
 
             // Distinct requester Account with a named agent Session (different from installed Account `home.accountId`).
             const requesterAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -198,17 +97,15 @@ async function runAgentSessionConfigureScenario(options: Readonly<{
                 signIn: { none: 'readiness' },
                 authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
             });
-            if (options.grantRuntimeMachineAccess) {
-                await db.machineGrant.create({
-                    data: {
-                        machineId: home.machineId,
-                        principalKind: 'account',
-                        accountId: requesterAccount.id,
-                        accessLevel: 'admin',
-                        createdByAccountId: home.accountId,
-                    },
-                });
-            }
+            await db.machineGrant.create({
+                data: {
+                    machineId: home.machineId,
+                    principalKind: 'account',
+                    accountId: requesterAccount.id,
+                    accessLevel: 'admin',
+                    createdByAccountId: home.accountId,
+                },
+            });
             const agentSession = await db.session.create({
                 data: { accountId: requesterAccount.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' },
             });
@@ -216,32 +113,6 @@ async function runAgentSessionConfigureScenario(options: Readonly<{
             await db.accessKey.create({
                 data: { accountId: requesterAccount.id, machineId: home.machineId, sessionId: agentSession.id, data: 'source' },
             });
-            const requesterSettingsHeaders = {
-                Authorization: `Bearer ${requesterToken}`,
-                'Content-Type': 'application/json',
-                ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-            };
-            const writeRequesterActionsSettings = async (actions: Readonly<Record<string, { approvalRequiredSurfaces: ('agent')[] }>>) => {
-                const currentSettings = AccountSettingsV2GetResponseSchema.parse(await (await fetch(
-                    `${home.baseUrl}/v2/account/settings`, { headers: requesterSettingsHeaders })).json());
-                const preferences = { actionsSettingsV1: { v: 1 as const, actions } };
-                const settingsWrite = await fetch(`${home.baseUrl}/v2/account/settings`, {
-                    method: 'POST',
-                    headers: requesterSettingsHeaders,
-                    body: JSON.stringify({
-                        expectedVersion: currentSettings.version,
-                        content: { t: 'plain', v: preferences },
-                    }),
-                });
-                expect(AccountSettingsV2UpdateResponseSchema.parse(await settingsWrite.json())).toMatchObject({ success: true });
-                return preferences;
-            };
-            const initialPreferences = await writeRequesterActionsSettings(
-                options.requireStorageCapacityAsk && !options.enableAskAfterParentAdmission
-                    ? { 'machines.storage.path.capacity.get': { approvalRequiredSurfaces: ['agent'] } }
-                    : {},
-            );
-
             const requesterCredentials: StoredCredentials = { token: requesterToken, encryption: null };
             const daemonCredentials: StoredCredentials = { token: home.token, encryption: null };
 
@@ -252,7 +123,7 @@ async function runAgentSessionConfigureScenario(options: Readonly<{
                 credentials: requesterCredentials,
                 readCredentials: async () => requesterCredentials,
                 externalActionClient: true,
-                actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse(initialPreferences) }),
+                actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
                 serverId, serverIdentityId: serverId, serverApiUrl: home.baseUrl,
             });
             const savedSecret = await runWithServerHttpBaseUrl(home.baseUrl, () => requesterExecutor.execute('secrets.shared.create', {
@@ -312,7 +183,7 @@ async function runAgentSessionConfigureScenario(options: Readonly<{
                 serverId,
                 environmentId: detail.environment.id,
                 expectedRevision: detail.environment.revision,
-                intent: options.intent,
+                intent: 'save' as const,
                 configuration,
             };
             const agentCaller = { kind: 'session' as const, sessionId: agentSession.id, starterDepth: 0, turnDepth: 0 };
@@ -335,48 +206,28 @@ async function runAgentSessionConfigureScenario(options: Readonly<{
                         custodianAccountId: home.accountId,
                         accountEncryptionMode: 'plain',
                         serverIdentityId: serverId,
-                        machineId: 'controller',
-                        installationId: controllerInstallation.installationId,
+                        machineId: home.machineId,
+                        installationId: home.installationId,
                         actionId: 'deployments.backups.configure',
                         environmentId: detail.environment.id,
                         requestId: 'agent-requester-configure-req',
                         requestEnvelopeDigest: 'a'.repeat(43),
                         deploymentNativeAdmission: projectDeploymentNativeAdmissionV1('deployments.backups.configure', configureInput),
-                        target: { kind: 'machine', machineId: 'controller' },
+                        target: { kind: 'machine', machineId: home.machineId },
                         authentication: { kind: 'terminal', tokenEpoch: 1 },
                     },
                 }),
             });
             if (!admitted) throw new Error('Expected admitted agent requester custody');
             try {
-                // Flip Home's persisted requester policy to Ask AFTER parent admission (without invalidating the
-                // parent's live socket) so the parent snapshot still allows the read while the canonical child
-                // Action admission owner on the runtime daemon loads current policy and evaluates Ask.
-                if (options.requireStorageCapacityAsk && options.enableAskAfterParentAdmission) {
-                    await db.account.update({
-                        where: { id: requesterAccount.id },
-                        data: {
-                            settings: JSON.stringify({
-                                actionsSettingsV1: {
-                                    v: 1,
-                                    actions: {
-                                        'machines.storage.path.capacity.get': { approvalRequiredSurfaces: ['agent'] },
-                                    },
-                                },
-                            }),
-                            settingsVersion: { increment: 1 },
-                        },
-                    });
-                }
-
                 const authorization = await projectExternalActionRequesterHttpAuthorization({
                     authorization: admitted.authorization,
                     serverId,
                     serverIdentityId: serverId,
                     serverHttpBaseUrl: home.baseUrl,
                     target: admitted.authorization.binding.target,
-                    installationId: controllerInstallation.installationId,
-                    privateKey: controllerKeys.secretKey,
+                    installationId: home.installationId,
+                    privateKey: home.keys.secretKey,
                     rootAdmitted: true,
                 });
                 if (!authorization) throw new Error('Expected admitted agent requester HTTP projection');
@@ -412,7 +263,7 @@ async function runAgentSessionConfigureScenario(options: Readonly<{
                             credentials: daemonCredentials,
                             serverId,
                             serverHttpBaseUrl: home.baseUrl,
-                            machineId: 'controller',
+                            machineId: home.machineId,
                             authorCustody,
                             async acquirePluginRuntimeRegistryLease() { return { registry, async release() {} }; },
                         });
@@ -438,122 +289,26 @@ async function runAgentSessionConfigureScenario(options: Readonly<{
                 const artifactsBefore = await db.artifact.count({
                     where: { accountId: { in: [requesterAccount.id, home.accountId] } },
                 });
-                const dispatchSpy = vi.spyOn(externalActionAuthorization, 'dispatchOriginalAccountAction');
-                const rawResult = await installationBoundary.run(controllerInstallation, () =>
+                const rawResult = await installationBoundary.run(readS0Installation(home), () =>
                     runWithServerHttpBaseUrl(home.baseUrl, () => configure(configureInput, actionContext)),
                 );
                 const artifactsAfter = await db.artifact.count({
                     where: { accountId: { in: [requesterAccount.id, home.accountId] } },
                 });
-                const dispatchedOutcome = dispatchSpy.mock.results[0]?.value
-                    ? await dispatchSpy.mock.results[0].value
-                    : undefined;
-                return {
-                    rawResult,
-                    repositoryPath,
-                    saveBackupCalls,
-                    dispatchCalls: dispatchSpy.mock.calls.length,
-                    dispatchedOutcome,
-                    createdArtifactCount: artifactsAfter - artifactsBefore,
-                };
+                expect(DeploymentActionOutputSchemasV1['deployments.backups.configure'].parse(rawResult)).toMatchObject({
+                    kind: 'configured',
+                    review: { capacity: { status: 'known', path: repositoryPath, freeBytes: expect.any(Number) } },
+                });
+                expect(saveBackupCalls).toBe(1);
+                expect(artifactsAfter - artifactsBefore).toBe(0);
             } finally {
                 admitted.dispose();
             }
         } finally {
-            daemonWorkLifetime.abort();
-            storageRoutes.dispose();
-            await daemon?.close();
             await runtime.dispose();
             nativeEnvironment.restore();
             await home.close();
         }
     });
-}
-
-it('returns real remote Storage capacity and saves once when admitted for a named agent Session requester', async () => {
-    const outcome = await runAgentSessionConfigureScenario({
-        grantRuntimeMachineAccess: true,
-        requireStorageCapacityAsk: false,
-        intent: 'save',
-    });
-
-    expect(outcome.dispatchCalls).toBe(1);
-    expect(outcome.dispatchedOutcome).toMatchObject({
-        ok: true,
-        result: {
-            status: 'known',
-            path: outcome.repositoryPath,
-            freeBytes: 4_194_304,
-            observedAt: 1700000000000,
-        },
-    });
-    const parsed = DeploymentActionOutputSchemasV1['deployments.backups.configure'].parse(outcome.rawResult);
-    expect(parsed).toMatchObject({
-        kind: 'configured',
-        review: {
-            capacity: {
-                status: 'known',
-                path: outcome.repositoryPath,
-                freeBytes: 4_194_304,
-                observedAt: 1700000000000,
-            },
-        },
-    });
-    expect(outcome.saveBackupCalls).toBe(1);
-    expect(outcome.createdArtifactCount).toBe(0);
 }, 60_000);
 
-it('settles terminal Configure via the canonical child Ask owner with zero unused artifacts even when parent snapshot allows', async () => {
-    const outcome = await runAgentSessionConfigureScenario({
-        grantRuntimeMachineAccess: true,
-        requireStorageCapacityAsk: true,
-        enableAskAfterParentAdmission: true,
-        intent: 'save',
-    });
-
-    // Real handoff ran to the canonical Action admission owner on the runtime daemon (no local early skip).
-    expect(outcome.dispatchCalls).toBe(1);
-    expect(outcome.dispatchedOutcome, JSON.stringify(outcome.dispatchedOutcome)).toMatchObject({
-        ok: false,
-        errorCode: 'approval_required',
-        effectAttempted: false,
-    });
-    const parsed = DeploymentActionOutputSchemasV1['deployments.backups.configure'].parse(outcome.rawResult);
-    expect(parsed).toMatchObject({
-        kind: 'configured',
-        review: {
-            capacity: {
-                status: 'unknown',
-                path: outcome.repositoryPath,
-                reason: 'approval_required',
-            },
-        },
-    });
-    expect(outcome.saveBackupCalls).toBe(1);
-    expect(outcome.createdArtifactCount).toBe(0);
-}, 60_000);
-
-it('preserves the cross-person Home refusal as typed capacity reason without falling back to the installed Account', async () => {
-    const outcome = await runAgentSessionConfigureScenario({
-        grantRuntimeMachineAccess: false,
-        requireStorageCapacityAsk: false,
-        intent: 'test',
-    });
-
-    expect(outcome.dispatchCalls).toBe(1);
-    expect(outcome.dispatchedOutcome).toMatchObject({ ok: false, errorCode: 'access_denied' });
-    const parsed = DeploymentActionOutputSchemasV1['deployments.backups.configure'].parse(outcome.rawResult);
-    expect(parsed).toMatchObject({
-        kind: 'tested',
-        test: { kind: 'reachable' },
-        review: {
-            capacity: {
-                status: 'unknown',
-                path: outcome.repositoryPath,
-                reason: 'access_denied',
-            },
-        },
-    });
-    expect(outcome.saveBackupCalls).toBe(0);
-    expect(outcome.createdArtifactCount).toBe(0);
-}, 60_000);

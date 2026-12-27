@@ -138,7 +138,7 @@ import type { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import type { readCliMemoryInheritedContext, readCliMemoryScopeContext } from './readCliMemoryInheritedContext';
 import axios from '@/api/client/credentialAxios';
-import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema, DeploymentTargetLinksListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createCliProjectSourceActionDeps } from './projectSourceActionDeps';
 import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
@@ -2104,9 +2104,13 @@ export function createCliActionDeps(params: CliActionDepsParams,
           const loaded = await deploymentStorage('deployments.environments.get', request, context);
           if (isActionExecuteFailure(loaded)) return loaded;
           opened = DeploymentEnvironmentGetResultV1Schema.parse(loaded);
-          return opened.ok
-            ? { ok: true, machineId: opened.environment.controllerMachineId }
-            : executionRunActionFailure(opened.error);
+          if (!opened.ok) return executionRunActionFailure(opened.error);
+          if (actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1) {
+            const { resolveDeploymentBackupConfigurePlacementV1 } = await import('@happier-dev/deployments');
+            return resolveDeploymentBackupConfigurePlacementV1(DeploymentActionInputSchemasV1[actionId].parse(input), opened,
+              id => openDeploymentArtifact(id, context));
+          }
+          return { ok: true, machineId: opened.environment.controllerMachineId };
         },
       });
       if (!selected.ok) return selected;
