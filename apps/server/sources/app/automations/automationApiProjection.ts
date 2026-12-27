@@ -153,6 +153,7 @@ function triggerProjection(
         sourceCatalogStatus: status?.sourceCatalogStatus ?? null,
         ...(status?.webhookRenewalWarning ? { webhookRenewalWarning: status.webhookRenewalWarning } : {}),
         ...(status?.webhookDeliveryAttention ? { webhookDeliveryAttention: status.webhookDeliveryAttention } : {}),
+        ...(status?.webhookTerminationReason ? { webhookTerminationReason: status.webhookTerminationReason } : {}),
         ...(status?.webhookSubscriptionExpiresAt !== undefined ? { webhookSubscriptionExpiresAt: status.webhookSubscriptionExpiresAt } : {}),
         ...(includeDefinition ? { payloadSchema: status?.payloadSchema ?? null } : {}),
         ...(definitionEnvelope !== undefined ? { triggerDefinitionEnvelope: definitionEnvelope } : {}),

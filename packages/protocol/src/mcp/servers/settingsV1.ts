@@ -123,10 +123,9 @@ export function readMcpServerConnectionV1({ transport, remote, env, configOverri
 /** The server a saved trigger's Event belongs to, and whether the trigger's Machine can still watch that Event. */
 export function readMcpEventTriggerSourceV1(catalog: Readonly<{ servers: readonly McpServerCatalogEntryV1[]; bindings: readonly McpServerRuleV1[] }>,
   eventLocalId: string, machineId: string): Readonly<{ serverId: string; offered: boolean }> | null {
-  const serverSegment = (localId: string) => localId.split('/')[1];
-  const server = catalog.servers.find(({ id }) => serverSegment(buildMcpEventContributionLocalId(id, '')) === serverSegment(eventLocalId));
-  return server ? { serverId: server.id, offered: readMachineMcpServerEventsObservationV1(server, catalog.bindings, machineId)
-    ?.descriptors.some(({ name }) => buildMcpEventContributionLocalId(server.id, name) === eventLocalId) === true } : null;
+  const server = catalog.servers.find(({ id, toolsSnapshot }) => toolsSnapshot?.events?.descriptors
+    .some(({ name }) => buildMcpEventContributionLocalId(id, name) === eventLocalId));
+  return server ? { serverId: server.id, offered: readMachineMcpServerEventsObservationV1(server, catalog.bindings, machineId) !== undefined } : null;
 }
 export const McpServerPluginSettingsV1Schema = lazyZodSchema(() => z.strictObject({
   tools: z.optional(McpServerToolPolicyV1Schema), toolsSnapshot: z.optional(McpServerToolsSnapshotV1Schema),

@@ -335,7 +335,7 @@ const AccountTriggerRowView = React.memo(function AccountTriggerRowView(props: R
                 enabled={!row.off}
                 multiline={!!row.legacy}
                 attention={props.reviewRequired ? t('workflows.triggers.legacy.reviewReason')
-                    : row.turnOffPending ? t('workflows.triggers.custody.turnOffPending.title') : row.sourceRemovalLabel}
+                    : row.turnOffPending ? t('workflows.triggers.custody.turnOffPending.title') : row.sourceWarning}
                 toggleDisabled={props.pending || props.reviewRequired || props.row.sourceGone === true}
                 onToggle={handleToggle}
                 onPress={handlePress}

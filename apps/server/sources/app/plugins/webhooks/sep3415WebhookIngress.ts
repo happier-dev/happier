@@ -18,7 +18,7 @@ import {
     type McpUntrustedExternalEventEnvelopeV1,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
 
-import { AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1 } from "@happier-dev/protocol/automations/automationTriggerProjectionV1";
+import { AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1, type AutomationWebhookTerminationReasonV1 } from "@happier-dev/protocol/automations/automationTriggerProjectionV1";
 
 import { emitAutomationScheduleWake } from "@/app/automations/automationScheduleWake";
 import { publishAutomationSourceStatusChangeTx } from "@/app/automations/automationChangePublisher";
@@ -110,6 +110,13 @@ export function wrapSep3415UntrustedExternalEventV1(params: Readonly<{
     };
 }
 
+// The SEP-3415 terminal errors with a recovery message shared by poll, stream and webhook.
+const terminationReasons: Readonly<Partial<Record<number, AutomationWebhookTerminationReasonV1>>> = {
+    [-32024]: "access_denied",
+    [-32023]: "definitionStale",
+    [-32026]: "sourceContractIncompatible",
+};
+
 function parseSep3415WebhookPayload(rawBody: Uint8Array):
     | Readonly<{ kind: "challenge"; challenge: string }>
     | Readonly<{ kind: "event"; event: McpEventEnvelopeV1 }>
@@ -137,8 +144,9 @@ function parseSep3415WebhookPayload(rawBody: Uint8Array):
     }
     if (record.type === "terminated") {
         const error = record.error;
-        return error && typeof error === "object" && "code" in error && Number.isInteger(error.code)
-            && "message" in error && typeof error.message === "string" ? { kind: "terminated" } : null;
+        if (!error || typeof error !== "object" || !("code" in error) || typeof error.code !== "number"
+            || !Number.isInteger(error.code) || !("message" in error) || typeof error.message !== "string") return null;
+        return { kind: "terminated", reason: terminationReasons[error.code] };
     }
     const parsedEvent = McpEventEnvelopeV1Schema.safeParse(decodedJson);
     return parsedEvent.success ? { kind: "event", event: parsedEvent.data } : null;

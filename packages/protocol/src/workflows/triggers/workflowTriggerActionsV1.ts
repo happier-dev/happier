@@ -32,7 +32,7 @@ import { AutomationManualIdempotencyKeyV1Schema } from '../../automations/automa
 import { AutomationTriggerDetailSchema, AutomationScheduleTriggerProjectionSchema,
   AutomationPluginEventTriggerProjectionSchema, AutomationSessionLifecycleTriggerProjectionSchema,
   AutomationActionTriggerProjectionSchema, AutomationEventSourceCatalogStatusSchema, AutomationPullRequestWatchProjectionV1Schema,
-  AutomationCheckpointedPullObservationSchema } from '../../automations/automationTriggerProjectionV1.js';
+  AutomationCheckpointedPullObservationSchema, AutomationWebhookTerminationReasonV1Schema } from '../../automations/automationTriggerProjectionV1.js';
 import { AutomationRunLifecycleTriggerSchema } from '../../automations/automationRunLifecycle.js';
 import { asProtocolZod, type ProtocolZodSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { AutomationDeploymentTriggerFilterV1Schema, AutomationManagedTargetV1Schema, AutomationObservationOnlyDefinitionV1Schema, AutomationObservationOnlyDraftV1Schema, AutomationStoredWorkflowDefinitionV2Schema, AutomationWorkflowTriggerContextV1Schema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
@@ -101,6 +101,7 @@ export const WorkflowAttachedTriggerV1Schema = lazyZodSchema(() => z.strictObjec
   revision: AutomationTriggerRevisionSchema,
   summary: WorkflowTriggerSummaryInputV1Schema,
   sourceStatus: z.optional(z.nullable(AutomationEventSourceStatusV1Schema)),
+  webhookTerminationReason: z.optional(AutomationWebhookTerminationReasonV1Schema),
   sourceCatalogStatus: z.optional(z.nullable(AutomationEventSourceCatalogStatusSchema)),
   lastRun: z.optional(z.nullable(WorkflowRunLastStartedSummaryV1Schema)),
   setUpBy: WorkflowTriggerSetUpByV1Schema,

@@ -403,7 +403,8 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                     ...(peer && exactEnvironmentSchedule ? { environmentScheduleAttachment: true as const } : {}),
                     ...(workflowAccess.has(trigger.id) ? { workflowAccess: workflowAccess.get(trigger.id)! } : {}),
                     ...(trigger.kind === 'pluginEvent' && !peer ? { sourceStatus: events.get(trigger.id)?.sourceStatus ?? null,
-                        sourceCatalogStatus: events.get(trigger.id)?.sourceCatalogStatus ?? null } : {}),
+                        sourceCatalogStatus: events.get(trigger.id)?.sourceCatalogStatus ?? null,
+                        webhookTerminationReason: events.get(trigger.id)?.webhookTerminationReason } : {}),
                     setUpBy: { accountId: row.accountId, displayName: resolveAccountDisplayLabelV1(row.account) } });
             }
         }

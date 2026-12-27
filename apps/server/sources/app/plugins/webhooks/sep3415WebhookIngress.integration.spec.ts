@@ -37,6 +37,8 @@ import { runRetentionDryRun } from "@/app/retention/runtime/runRetentionDryRun";
 import { runRetentionSweep } from "@/app/retention/runtime/runRetentionSweep";
 import { prepareServerRoleWork } from "@/app/workers/serverRoleWork";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { startTeamCredentialActionSocketPresence } from "@/testkit/teamCredentialActionSocketPresence.testkit";
 import {
@@ -44,6 +46,7 @@ import {
     createPluginWebhookProcessAdmissionV1,
 } from "./admission";
 import { createInitialPluginWebhookCredentialV1 } from "./credentialStore";
+import { stageManagedSep3415WebhookEndpointTx } from "./endpointStore";
 import { readStoredSep3415SubscriptionMetadata } from "./sep3415SubscriptionMetadata";
 import { resolveActivePluginWebhookEndpointV1 } from "./routeStore";
 import {
@@ -96,11 +99,12 @@ function signStandardWebhook(params: Readonly<{
 
 async function seedOfflineAutomationTriggerFixture(
     filter: AutomationEventFilterV1 | null = null,
-    existingAccount?: Readonly<{ id: string }>,
+    existingAccount?: Readonly<{ id: string; encryptionMode?: string }>,
 ) {
     const account = existingAccount ?? await db.account.create({
         data: { publicKey: randomUUID(), encryptionMode: "plain" },
     });
+    const encrypted = account.encryptionMode === "e2ee";
     const machineId = randomUUID();
     // Machine is explicitly offline (`active: false`) to prove devices-off Always-On admission.
     await db.machine.create({
@@ -116,7 +120,7 @@ async function seedOfflineAutomationTriggerFixture(
         v: 2,
         templateVersion: 1,
         triggerEvidence: null,
-        workflow: {
+        workflow: encrypted ? { t: "encrypted", c: "opaque-workflow-recipe" } : {
             t: "plain",
             v: { workspace: { directory: "/repo" }, executionTarget: { kind: "session" } },
         },
@@ -153,7 +157,7 @@ async function seedOfflineAutomationTriggerFixture(
             webhookEndpointId: `wh_ep_${randomUUID()}`,
             observationStartsAt: new Date("2026-12-01T00:00:00.000Z"),
             definitionEnvelope: JSON.stringify(
-                sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                encrypted ? { t: "encrypted", c: "opaque-trigger-definition" } : sealAutomationTriggerDefinitionStoredEnvelopeV1({
                     mode: "plain",
                     binding: {
                         v: 1,
@@ -1327,18 +1331,40 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         expect(asked.filter(id => id === onlineSub.endpointId)).toHaveLength(1);
     });
 
-    it("MCP round two: verified gap and termination update Trigger Health without admitting a Run", async () => {
-        const fixture = await seedOfflineAutomationTriggerFixture();
+    it.each([
+        { encryptionMode: "plain", code: -32024, data: { reason: "provider-private-details" }, attention: "access_denied" },
+        { encryptionMode: "e2ee", code: -32023, data: { kind: "event" }, attention: "definitionStale" },
+        { encryptionMode: "plain", code: -32026, data: { feature: "payloadSchema", reason: "schema_changed" }, attention: "sourceContractIncompatible" },
+        { encryptionMode: "e2ee", code: -32099, data: {}, attention: "terminated" },
+    ] as const)("MCP round two: verified controls report $attention on $encryptionMode without admitting a Run", async ({ encryptionMode, code, data, attention }) => {
+        const account = await db.account.create({ data: {
+            encryptionMode,
+            ...(encryptionMode === "e2ee" ? createSignedAccountContentBinding() : { publicKey: randomUUID() }),
+        } });
+        const fixture = await seedOfflineAutomationTriggerFixture(null, account);
         let signingSecret = "";
         const subscriptionId = "round-two-controls";
         const now = new Date("2024-01-01T10:00:00.000Z");
+        const staged = encryptionMode === "e2ee" ? await inTx(async tx => {
+            const stagedEndpoint = await stageManagedSep3415WebhookEndpointTx(tx, {
+                accountId: account.id, triggerId: fixture.triggerId, triggerRevision: 1, sourceInstanceId: "opaque-source",
+                target: { machineId: fixture.machineId, installationId: "test-installation", materializationId: "test-materialization" },
+            });
+            await tx.automationTrigger.update({
+                where: { id: fixture.triggerId },
+                data: { webhookEndpointId: stagedEndpoint.endpointId },
+                select: { id: true },
+            });
+            return stagedEndpoint;
+        }) : undefined;
         const endpoint = await setupSep3415WebhookSubscriptionV1({
             accountId: fixture.account.id, automationId: fixture.automation.id, triggerId: fixture.triggerId,
-            triggerRevision: 1, serverId: "linear-server", eventName: "issues.opened", publicBaseUrl: "https://home.happier.example",
+            triggerRevision: 1, publicBaseUrl: "https://home.happier.example",
+            ...(staged ? { mode: "e2ee", existingEndpointId: staged.endpointId } : { serverId: "linear-server", eventName: "issues.opened" }),
             subscribe: async (request) => {
                 signingSecret = request.signingSecret;
                 return {
-                    subscription: { id: subscriptionId, refreshBefore: "2024-01-01T10:01:00.000Z", cursor: "old-cursor" },
+                    subscription: { id: subscriptionId, refreshBefore: encryptionMode === "e2ee" ? null : "2024-01-01T10:01:00.000Z", cursor: "old-cursor" },
                     requiresMachineOnlySecret: false,
                 };
             },
@@ -1365,10 +1391,14 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 payload: rawBody,
             });
         };
-        const readTrigger = async (attention: string) => {
+        const readTrigger = async (attention: string, reason?: string) => {
             const response = await app.inject({ method: "GET", url: "/v3/automations", headers: { "x-test-user-id": fixture.account.id } });
-            expect(response.statusCode).toBe(200);
-            expect(response.json()).toMatchObject({ automations: [{ triggers: [{ id: fixture.triggerId, webhookDeliveryAttention: attention }] }] });
+            expect(response.statusCode, response.body).toBe(200);
+            const { automations } = AutomationDefinitionListResponseSchema.parse(response.json());
+            const trigger = automations[0]?.triggers[0];
+            expect(trigger).toMatchObject({ id: fixture.triggerId, webhookDeliveryAttention: attention });
+            if (reason) expect(trigger).toHaveProperty("webhookTerminationReason", reason);
+            else expect(trigger).not.toHaveProperty("webhookTerminationReason");
             expect(response.body).not.toContain("provider-private-details");
         };
         try {
@@ -1391,17 +1421,22 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             await readTrigger("historyGap");
             const renewSubscription = vi.fn(async () => ({ expiresAt: "2024-01-01T10:03:00.000Z", cursor: "after-gap" }));
             const sweep = () => sweepSep3415WebhookSubscriptionRenewalsV1({ batchSize: 10, now, renewSubscription });
-            await expect(sweep()).resolves.toMatchObject({ examined: 1, renewed: 1 });
-            expect((await post(laterGap, "msg_gap_round_two_later")).statusCode).toBe(202);
-            expect((await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpoint.endpointId } })).routingPolicy)
-                .toHaveProperty("sep3415ReplayCursor", "after-gap");
-            const ended = { type: "terminated", error: { code: -32024, message: "provider-private-details" } };
+            if (encryptionMode === "plain") {
+                await expect(sweep()).resolves.toMatchObject({ examined: 1, renewed: 1 });
+                expect((await post(laterGap, "msg_gap_round_two_later")).statusCode).toBe(202);
+            }
+            const ended = { type: "terminated", error: { code, message: "provider-private-details", data } };
             expect((await post(ended, "msg_terminated_round_two")).statusCode).toBe(202);
-            await readTrigger("terminated");
+            const storedPolicy = (await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpoint.endpointId } })).routingPolicy;
+            expect(storedPolicy).toHaveProperty("sep3415ReplayCursor", encryptionMode === "plain" ? "after-gap" : "later-provider-baseline");
+            expect(storedPolicy).toHaveProperty("sep3415DeliveryAttention", "terminated");
+            expect(JSON.stringify(storedPolicy)).not.toContain("provider-private-details");
+            expect((await post(ended, "msg_terminated_round_two")).statusCode).toBe(202);
             renewSubscription.mockClear();
             await expect(sweep()).resolves.toEqual({ examined: 0, renewed: 0, warned: 0 });
             expect(renewSubscription).not.toHaveBeenCalled();
             await expect(db.automationRun.count({ where: { automationId: fixture.automation.id } })).resolves.toBe(0);
+            await readTrigger("terminated", attention === "terminated" ? undefined : attention);
         } finally {
             await app.close();
         }

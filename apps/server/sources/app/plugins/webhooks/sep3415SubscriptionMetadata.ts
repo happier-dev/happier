@@ -1,6 +1,8 @@
 import {
     AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1,
     AutomationWebhookDeliveryAttentionV1Schema,
+    AutomationWebhookTerminationReasonV1Schema,
+    type AutomationWebhookTerminationReasonV1,
 } from "@happier-dev/protocol/automations/automationTriggerProjectionV1";
 import {
     SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
@@ -18,7 +20,7 @@ import { getActivePrismaRuntime } from "@/storage/prisma";
 const SEP3415_RENEWAL_LEAD_MS_V1 = 75 * 60_000;
 /** Only a grant shorter than the hourly pass can cover ever comes this close to its expiry. */
 const SEP3415_SHORT_GRANT_RENEWAL_LEAD_MS_V1 = 60_000;
-type Sep3415PolicyField = "sep3415Subscription" | "sep3415ReplayCursor" | "sep3415DeliveryAttention";
+type Sep3415PolicyField = "sep3415Subscription" | "sep3415ReplayCursor" | "sep3415DeliveryAttention" | "sep3415TerminationReason";
 
 export function sep3415RenewalDeadline(now: Date, leadMs = SEP3415_RENEWAL_LEAD_MS_V1): Date {
     return new Date(now.getTime() + leadMs);
@@ -47,6 +49,12 @@ export function normalizeSep3415SubscriptionGrant(result: McpEventsSubscribeResu
 export function readStoredSep3415DeliveryAttention(policy: unknown) {
     if (!policy || typeof policy !== "object" || !("sep3415DeliveryAttention" in policy)) return undefined;
     const parsed = AutomationWebhookDeliveryAttentionV1Schema.safeParse(policy.sep3415DeliveryAttention);
+    return parsed.success ? parsed.data : undefined;
+}
+
+export function readStoredSep3415TerminationReason(policy: unknown): AutomationWebhookTerminationReasonV1 | undefined {
+    if (!policy || typeof policy !== "object" || !("sep3415TerminationReason" in policy)) return undefined;
+    const parsed = AutomationWebhookTerminationReasonV1Schema.safeParse(policy.sep3415TerminationReason);
     return parsed.success ? parsed.data : undefined;
 }
 
@@ -201,7 +209,7 @@ export async function writeSep3415ReplayCursorTx(tx: Tx, endpointId: string, cur
 
 export type Sep3415WebhookControl =
     | Readonly<{ kind: "gap"; cursor: string }>
-    | Readonly<{ kind: "terminated" }>;
+    | Readonly<{ kind: "terminated"; reason?: AutomationWebhookTerminationReasonV1 }>;
 
 /** Apply an authenticated control to its active grant after the delivery store deduplicates it. */
 export async function writeSep3415WebhookControlTx(tx: Tx, params: Readonly<{
@@ -215,7 +223,7 @@ export async function writeSep3415WebhookControlTx(tx: Tx, params: Readonly<{
     const next = withPolicyField("sep3415DeliveryAttention", attention);
     const policy = control.kind === "gap"
         ? withPolicyField("sep3415ReplayCursor", control.cursor, next)
-        : clearRenewalWarning(next);
+        : clearRenewalWarning(control.reason === undefined ? next : withPolicyField("sep3415TerminationReason", control.reason, next));
     const changed = await tx.$executeRaw(sql`
         UPDATE ${identifier("PluginWebhookEndpoint")}
         SET ${identifier("routingPolicy")} = ${policy}

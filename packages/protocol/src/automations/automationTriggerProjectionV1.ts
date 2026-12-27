@@ -99,6 +99,8 @@ export const AutomationScheduleTriggerProjectionSchema = lazyZodSchema(() => (<T
 
 export const AutomationWebhookDeliveryAttentionV1Schema = z.enum(['historyGap', 'terminated']);
 export type AutomationWebhookDeliveryAttentionV1 = z.infer<typeof AutomationWebhookDeliveryAttentionV1Schema>;
+export const AutomationWebhookTerminationReasonV1Schema = z.enum(['access_denied', 'definitionStale', 'sourceContractIncompatible']);
+export type AutomationWebhookTerminationReasonV1 = z.infer<typeof AutomationWebhookTerminationReasonV1Schema>;
 
 export const AutomationPluginEventTriggerProjectionSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationTriggerProjectionBaseSchema, {
   ...AutomationPluginEventTriggerSchema.shape,
@@ -107,6 +109,7 @@ export const AutomationPluginEventTriggerProjectionSchema = lazyZodSchema(() => 
   webhookRenewalWarning: z.optional(z.literal(AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1)),
   webhookSubscriptionExpiresAt: z.optional(TIMESTAMP_SCHEMA),
   webhookDeliveryAttention: z.optional(AutomationWebhookDeliveryAttentionV1Schema),
+  webhookTerminationReason: z.optional(AutomationWebhookTerminationReasonV1Schema),
   /** Private editor detail only; null when the current Event declaration is unavailable. */
   payloadSchema: z.optional(z.nullable(PluginJsonSchemaV2Schema)),
   /** Optional list carrier for an observation-only Automation's private display. */

@@ -510,7 +510,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
     const isMcpEvent = eventTrigger?.eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
     const mcpCatalog = useMcpServerCatalogForServer(sourceHomeId, isMcpEvent);
     const mcpMachineId = observation?.kind === 'durablePush' ? observation.endpointMaterializationRef?.machineId : observingMachineId;
-    // Undefined until the list of servers has been read; null once the trigger's server isn't in it any more.
+    // Undefined until the catalog has been read; null if no server offers the saved event identity.
     const mcpSource = isMcpEvent && mcpCatalog.status === 'ready' && mcpCatalog.value
         ? readMcpEventTriggerSourceV1(mcpCatalog.value, eventTrigger.eventRef.localId, mcpMachineId ?? '') : undefined;
     const mcpEventUnavailable = mcpSource === null || Boolean(mcpMachineId && mcpSource?.offered === false);

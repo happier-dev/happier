@@ -14,6 +14,7 @@ import type {
 import type {
     AutomationSessionLifecycleTriggerStatus,
     AutomationTriggerListItem,
+    AutomationWebhookTerminationReasonV1,
 } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
 import { hasTranslation, t, tLoose, type TranslationKey } from '@/text';
 import { formatActionTriggerClause, formatTriggerSummary, type TriggerSummaryContext } from '@/components/workflows/triggers/formatTriggerSummary';
@@ -82,7 +83,7 @@ export function formatAutomationTriggerObservationWarning(
 ): string | null {
     if (!automationEnabled || !trigger?.enabled || trigger.kind !== 'pluginEvent') return null;
     const deliveryWarning = trigger.webhookDeliveryAttention === 'terminated'
-        ? t('automations.detail.event.webhookTerminated')
+        ? formatAutomationWebhookTerminationReason(trigger.webhookTerminationReason) ?? t('automations.detail.event.webhookTerminated')
         : trigger.webhookDeliveryAttention === 'historyGap'
             ? t('settingsPlugins.eventAutomationComposer.historyGapRecoveryTitle')
             : null;
@@ -108,9 +109,15 @@ export function formatAutomationSourceRemoval(
 }
 
 /** What a source's status or failure code means to the person, or null when it has no words of its own. */
+const SOURCE_STATUS_CODE_PREFIX = 'settingsPlugins.eventAutomationComposer.sourceStatusCode.';
+
 export function formatAutomationSourceStatusCode(code: string): string | null {
-    const key = `settingsPlugins.eventAutomationComposer.sourceStatusCode.${code}`;
+    const key = `${SOURCE_STATUS_CODE_PREFIX}${code}`;
     return hasTranslation(key) ? tLoose(key) : null;
+}
+
+export function formatAutomationWebhookTerminationReason(reason: AutomationWebhookTerminationReasonV1 | undefined): string | null {
+    return reason === undefined ? null : t(`${SOURCE_STATUS_CODE_PREFIX}${reason}`);
 }
 
 /**

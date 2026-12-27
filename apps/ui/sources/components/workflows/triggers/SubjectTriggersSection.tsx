@@ -36,7 +36,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { areExactTurnAutomationPrefillsEqual, type ExactTurnAutomationPrefill } from '@/components/automations/sessionLifecycle/exactTurnAutomationPrefill';
 import type { SessionWorkflowSentenceOptions } from '@/components/workflows/authoring/workflowSentenceAuthoring';
 
-import { formatAutomationSourceStatusWarning } from '@/components/automations/list/automationListFormatting';
+import { formatAutomationSourceStatusWarning, formatAutomationWebhookTerminationReason } from '@/components/automations/list/automationListFormatting';
 import type { AccountTriggerRow, TriggerSubject } from './accountTriggerRows';
 import { NewAccountTriggerPopover } from './AccountTriggersSection';
 import { DeploymentPushTriggerSetup } from './DeploymentPushTriggerSetup';
@@ -587,7 +587,8 @@ const SubjectTriggerRowView = React.memo(function SubjectTriggerRowView(
   const failedRunId = outcome?.failedRunId;
   // A watcher that cannot observe (its typed source status) is said on its row, where a stuck start is looked for;
   // pressing the row opens the trigger to fix it (DEPLOY-AUDIT-1123).
-  const sourceWarning = row.off ? null : formatAutomationSourceStatusWarning(row.attachment?.sourceStatus);
+  const sourceWarning = row.off ? null : formatAutomationWebhookTerminationReason(row.attachment?.webhookTerminationReason)
+    ?? formatAutomationSourceStatusWarning(row.attachment?.sourceStatus);
   // A failed last Run ends its outcome line with the way to it (lab session-orchestration-1126 A1).
   const { onOpenRun } = props;
   const outcomeAction = React.useMemo(() => failedRunId && onOpenRun ? {

@@ -951,9 +951,10 @@ describe('AutomationHistoryGapRecoveryAction', () => {
     });
 
     it.each([
-        ['historyGap', 'settingsPlugins.eventAutomationComposer.historyGapRecoveryTitle'],
-        ['terminated', 'automations.detail.event.webhookTerminated'],
-    ] as const)('shows Home webhook delivery attention %s in Workflow trigger History', async (attention, reason) => {
+        ['historyGap', 'settingsPlugins.eventAutomationComposer.historyGapRecoveryTitle', undefined],
+        ['terminated', 'automations.detail.event.webhookTerminated', undefined],
+        ['terminated', 'settingsPlugins.eventAutomationComposer.sourceStatusCode.access_denied', 'access_denied'],
+    ] as const)('shows Home webhook delivery attention %s in Workflow trigger History (%s)', async (attention, reason, terminationReason) => {
         const { t } = await import('@/text');
         const { t: translateNotice } = await vi.importActual<typeof import('@/text')>('@/text');
         const { storage } = await import('@/sync/domains/state/storage');
@@ -964,7 +965,9 @@ describe('AutomationHistoryGapRecoveryAction', () => {
         });
         home.answer(SERVER_ID, '/v3/automations', {
             body: AutomationDefinitionListResponseSchema.parse({
-                automations: [automation({ updatedAt: 2, triggers: [trigger] })],
+                automations: [automation({ updatedAt: 2, triggers: [{
+                    ...trigger, ...(terminationReason ? { webhookTerminationReason: terminationReason } : {}),
+                }] })],
                 nextCursor: null,
             }),
         });

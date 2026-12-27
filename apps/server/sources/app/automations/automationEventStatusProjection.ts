@@ -1,5 +1,5 @@
 import { AutomationEventSourceStatusV1Schema, explainAutomationEventSourceStatusV1, type AutomationEventSourceStatusV1 } from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
-import { AutomationEventSourceCatalogStatusSchema, type AutomationEventSourceCatalogStatus, type AutomationWebhookDeliveryAttentionV1 } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
+import { AutomationEventSourceCatalogStatusSchema, type AutomationEventSourceCatalogStatus, type AutomationWebhookDeliveryAttentionV1, type AutomationWebhookTerminationReasonV1 } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
 import { automationEventSourceCatalogScopeKeyV1, type AutomationEventSourceCatalogScopeKeyV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { type PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
@@ -11,7 +11,7 @@ import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/
 import type { AutomationTriggerSummarySource } from "./automationTypes";
 
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
-import { readSep3415SubscriptionExpiryMs, readStoredSep3415DeliveryAttention, readStoredSep3415SubscriptionMetadata, type Sep3415StoredSubscriptionMetadataV1 } from '@/app/plugins/webhooks/sep3415SubscriptionMetadata';
+import { readSep3415SubscriptionExpiryMs, readStoredSep3415DeliveryAttention, readStoredSep3415SubscriptionMetadata, readStoredSep3415TerminationReason, type Sep3415StoredSubscriptionMetadataV1 } from '@/app/plugins/webhooks/sep3415SubscriptionMetadata';
 
 import { loadAutomationEventContributions } from './automationEventPayloadSchemaProjection';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
@@ -22,6 +22,7 @@ export type AutomationEventStatusProjection = Readonly<{
     sourceCatalogStatus: AutomationEventSourceCatalogStatus | null;
     webhookRenewalWarning?: NonNullable<Sep3415StoredSubscriptionMetadataV1['warningCode']>;
     webhookDeliveryAttention?: AutomationWebhookDeliveryAttentionV1;
+    webhookTerminationReason?: AutomationWebhookTerminationReasonV1;
     webhookSubscriptionExpiresAt?: number;
     durablePushEndpointMaterializationRef: PluginMachineMaterializationRefV1 | null;
 }>;
@@ -297,7 +298,7 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
     const catalogLookups = new Map<string, Omit<CatalogStatusLookup, "triggerId">>();
     const catalogLookupKeysByTriggerId = new Map<string, string>();
     const currentReporterByTriggerId = new Map<string, CurrentSourceReporter>();
-    const webhookHealthByTrigger = new Map<string, Pick<AutomationEventStatusProjection, "webhookRenewalWarning" | "webhookDeliveryAttention" | "webhookSubscriptionExpiresAt">>();
+    const webhookHealthByTrigger = new Map<string, Pick<AutomationEventStatusProjection, "webhookRenewalWarning" | "webhookDeliveryAttention" | "webhookTerminationReason" | "webhookSubscriptionExpiresAt">>();
     const durablePushEndpointMaterializationRefByTriggerId = new Map<
         string,
         PluginMachineMaterializationRefV1
@@ -342,6 +343,8 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
                 webhookHealthByTrigger.set(trigger.id, {
                     webhookRenewalWarning,
                     webhookDeliveryAttention,
+                    webhookTerminationReason: webhookDeliveryAttention === "terminated"
+                        ? readStoredSep3415TerminationReason(endpoint.routingPolicy) : undefined,
                     ...(webhookRenewalWarning && expiry !== undefined ? { webhookSubscriptionExpiresAt: expiry } : {}),
                 });
             }

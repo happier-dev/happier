@@ -377,17 +377,18 @@ it('links a paused Folder Watch warning to the observing Machine on its Home', a
   expect(routerPush).toHaveBeenLastCalledWith(machinePageHref({ door: 'rail', target: { machineId: watcher.machineId, serverId } }));
 });
 
-it.each(['turned off there', 'deleted'])('says when the server of an MCP event is %s, and opens the way out', async (state) => {
+it.each(['turned off there', 'removed the event', 'deleted'])('opens the right MCP recovery route when the source is %s', async (state) => {
   const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationListFixture } =
     await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
   const { createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
   const { buildMcpEventContributionLocalId, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } = await import('@happier-dev/protocol/mcp/protocol2026V1');
   const { MCP_COLLECTION_ROUTE, mcpServerRoute } = await import('@/components/settings/mcpServers/collection/mcpServerCollectionModel');
-  const eventRef = { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: buildMcpEventContributionLocalId('shop', 'orders.created') };
+  const mcpServerId = 'account_reports_east';
+  const eventRef = { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: buildMcpEventContributionLocalId(mcpServerId, 'orders.created') };
   const watcher = { machineId: 'shop-machine', pluginId: eventRef.pluginId, materializationId: 'mcp-watcher' };
   const trigger = createWorkflowAutomationTriggerDetailFixture('hourly', { triggerId, trigger: {
     kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: 'orders', sourceContractVersion: 1, displayLabel: 'Orders',
-    sourceConfig: { serverId: 'shop', eventName: 'orders.created' }, filter: null, maximumObservationAgeMs: null,
+    sourceConfig: { serverId: mcpServerId, eventName: 'orders.created' }, filter: null, maximumObservationAgeMs: null,
     observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: watcher },
   } }, 1);
   if (trigger.kind !== 'pluginEvent') throw new Error('Expected the MCP event');
@@ -400,19 +401,30 @@ it.each(['turned off there', 'deleted'])('says when the server of an MCP event i
       nextRetryAt: null, observedCount: 0, admittedCount: 0, skippedCount: 0, revision: 1 }) }] };
   const page = selectWorkflowAutomationListFixture([fixture], {});
   home.answer(serverId, '/v3/automations', { body: page });
-  const rule = (id: string, target: object, enabled: boolean) => ({ id, serverId: 'shop', target, enabled, createdAt: 1, updatedAt: 1 });
+  const entry = (id: string, name: string, offersEvent: boolean) => ({
+    id, name, transport: 'http', remote: { url: 'https://shop.example.test/mcp', headers: {} }, env: {}, createdAt: 1, updatedAt: 1,
+    toolsSnapshot: { checkedAt: 1, machineId: watcher.machineId, tools: [],
+      events: { v: 1, configUpdatedAt: 1, descriptors: offersEvent ? [{ name: 'orders.created', delivery: ['poll'] }] : [] } },
+  });
+  const neighbor = entry('account-reports-east', 'neighbor', true);
+  const selected = entry(mcpServerId, 'selected', state !== 'removed the event');
+  const rule = (id: string, targetServerId: string, target: object, enabled: boolean) =>
+    ({ id, serverId: targetServerId, target, enabled, createdAt: 1, updatedAt: 1 });
   home.answer(serverId, '/v1/account/entity-rows/mcp', { body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1,
-    servers: state === 'deleted' ? [] : [{ id: 'shop', name: 'shop', transport: 'http', remote: { url: 'https://shop.example.test/mcp', headers: {} }, env: {},
-      createdAt: 1, updatedAt: 1, toolsSnapshot: { checkedAt: 1, machineId: watcher.machineId, tools: [],
-        events: { v: 1, configUpdatedAt: 1, descriptors: [{ name: 'orders.created', delivery: ['poll'] }] } } }],
-    bindings: state === 'deleted' ? [] : [rule('everywhere', { t: 'allMachines' }, true), rule('off', { t: 'machine', machineId: watcher.machineId }, false)] } } } });
+    servers: state === 'deleted' ? [neighbor] : [neighbor, selected],
+    bindings: [
+      rule('neighbor-on', neighbor.id, { t: 'allMachines' }, true),
+      ...(state === 'deleted' ? [] : [rule('selected-on', mcpServerId, { t: 'allMachines' }, true)]),
+      ...(state === 'turned off there' ? [rule('selected-off', mcpServerId, { t: 'machine', machineId: watcher.machineId }, false)] : []),
+    ],
+  } } } });
   storage.getState().applyAutomations(page.automations.map(createAutomationDefinitionSummary), null);
   const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
   const warningId = 'session-work-trigger-history:hourly-observation';
   await waitForHomeGovernance(() => expect(screen.findByTestId(warningId)).not.toBeNull());
   expect(screen.getTextContent()).toContain(t('settingsPlugins.eventAutomationComposer.sourceStatusCode.mcp_event_source_unavailable'));
   await screen.pressByTestIdAsync(`${warningId}-action`);
-  expect(routerPush).toHaveBeenLastCalledWith(state === 'deleted' ? MCP_COLLECTION_ROUTE : mcpServerRoute('shop'));
+  expect(routerPush).toHaveBeenLastCalledWith(state === 'turned off there' ? mcpServerRoute(mcpServerId) : MCP_COLLECTION_ROUTE);
 });
 
 it('shows which Machine must return and when its webhook grant expires', async () => {

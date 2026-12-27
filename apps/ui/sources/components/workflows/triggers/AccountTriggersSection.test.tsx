@@ -1352,7 +1352,7 @@ describe('Account Workflow Library and settings', () => {
         }
     });
     // DEPLOY-AUDIT-1123: a watcher that cannot observe was said nowhere on the Environment, so its starts looked stuck.
-    it('says a watcher that cannot observe on its Environment Automations row, from the pushed source status', async () => {
+    it.each(['watcher', 'webhook'] as const)('shows %s attention on its Environment Automations row', async (transport) => {
         const { SubjectTriggersSection } = await import('./SubjectTriggersSection');
         const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
         const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
@@ -1367,7 +1367,8 @@ describe('Account Workflow Library and settings', () => {
         home.answer(serverId, 'POST /v3/automations/query', { body: AutomationDefinitionListResponseSchema.parse({
             automations: [], nextCursor: null, skippedNotSharedCount: 0,
             attached: [{ automationId: 'receipt-watch', triggerId: 't1', workflowDefinitionId: null,
-                relation: 'direct', enabled: true, revision: 1, sourceStatus,
+                relation: 'direct', enabled: true, revision: 1,
+                ...(transport === 'watcher' ? { sourceStatus } : { webhookTerminationReason: 'sourceContractIncompatible' }),
                 summary: { kind: 'schedule', schedule: trigger('t1').schedule },
                 setUpBy: { accountId: 'account-a', displayName: 'Owner' } }],
         }) });
@@ -1378,7 +1379,8 @@ describe('Account Workflow Library and settings', () => {
         try {
             await waitForHomeGovernance(() => expect(screen.findByTestId('subject-triggers:receipt-watch:t1')).not.toBeNull());
             await waitForHomeGovernance(() => expect(screen.getTextContent())
-                .toContain(t('settingsPlugins.eventAutomationComposer.sourceStatusState.attention')));
+                .toContain(t(transport === 'watcher' ? 'settingsPlugins.eventAutomationComposer.sourceStatusState.attention'
+                    : 'settingsPlugins.eventAutomationComposer.sourceStatusCode.sourceContractIncompatible')));
         } finally {
             await screen.unmount();
         }
