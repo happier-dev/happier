@@ -515,7 +515,7 @@ it('settles an unanswered package read when its hosted bridge disconnects', asyn
     expect(retry.hidden).toBe(false);
 });
 
-it.each(['Panel launch', 'Work route'] as const)('starts Keep improving from Session Details with the Session’s own model and connection as reviewer (%s)', async (entry) => {
+it.each(['Panel launch', 'Saved improvement', 'Work route'] as const)('starts Keep improving from Session Details with the Session’s own model and connection as reviewer (%s)', async (entry) => {
     const sessionEngine = { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         modelSelection: { v: 1, updatedAt: 7, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_own-key', modelId: 'glm-5.3-flash' } } };
     const { root, artifact, context, discussions } = studioFixture(1440);
@@ -540,8 +540,9 @@ it.each(['Panel launch', 'Work route'] as const)('starts Keep improving from Ses
     };
     await act(() => mountDesignPageFixture({ ...context,
         surface: { ...context.surface, target: { kind: 'session', sessionId: 'session' } },
-        ...(entry === 'Panel launch' ? {
-            subPath: undefined, launchInput: { artifactId: 'work', revision: artifact.revision, frameId, panelRunId },
+        ...(entry !== 'Work route' ? {
+            subPath: undefined, launchInput: { artifactId: 'work', revision: artifact.revision, frameId, panelRunId,
+                ...(entry === 'Saved improvement' ? { round: { runId: panelRunId, round: 2 } } : {}) },
         } : {}),
         hostApi: { executeAction, readSession },
     }));
@@ -549,7 +550,9 @@ it.each(['Panel launch', 'Work route'] as const)('starts Keep improving from Ses
     // Keep improving is the first item of the foot's "…", never a fourth button beside Implement.
     expect([...root.querySelectorAll('.dce-dfoot > button')].map(button => button.textContent?.trim())).not.toContain('Keep improving');
     await act(async () => root.querySelector<HTMLButtonElement>('.dce-dfoot [aria-label=More]')?.click());
-    const keep = [...root.querySelectorAll('[role=menuitem]')].find(item => item.textContent?.startsWith('Keep improving'));
+    const actions = [...root.querySelectorAll('[role=menuitem]')];
+    expect(actions.some(item => item.textContent?.trim().startsWith('Regenerate'))).toBe(entry === 'Panel launch');
+    const keep = actions.find(item => item.textContent?.startsWith('Keep improving'));
     expect(keep?.textContent).toContain('Judged rounds on any model');
     await act(async () => (keep as HTMLButtonElement | undefined)?.click());
     const sheet = root.querySelector('[role=dialog][aria-modal=true]');
@@ -558,7 +561,8 @@ it.each(['Panel launch', 'Work route'] as const)('starts Keep improving from Ses
     await act(async () => sheet?.querySelector<HTMLButtonElement>('button[type=submit]')?.click());
     expect(starts).toEqual([expect.objectContaining({
         sessionId: 'session', engines: [sessionEngine], judgeEngine: sessionEngine,
-        ...(entry === 'Panel launch' ? { previous: { runId: panelRunId, round: 1 } } : { brief: expect.stringMatching(/^Improve /) }),
+        ...(entry === 'Work route' ? { brief: expect.stringMatching(/^Improve /) }
+            : { previous: { runId: panelRunId, round: entry === 'Saved improvement' ? 2 : 1 } }),
         improve: { ref: { serverId: 'home', artifactId: 'work' }, revision: artifact.revision, frameId, rounds: 3 },
     })]);
 });

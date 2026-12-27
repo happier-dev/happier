@@ -748,7 +748,7 @@ export async function mountDesignPage(context: RenderContext) {
                     ...(!frozen && (signedInLink || basis.artifact.access === 'view') ? {
                         onDuplicate: () => duplicateSavedDesign(opened(), signal),
                     } : {}),
-                    ...(panelRunId && sessionId && !frozen && !signedInLink ? {
+                    ...(panelRunId && sessionId && !input.round && !frozen && !signedInLink ? {
                         onRegenerate: () => { void regenerate(panelRunId, sessionId); },
                     } : {}),
                     ...(target.kind === 'app' && !studioProject && !signedInLink ? { onBack: goHome } : {}),
