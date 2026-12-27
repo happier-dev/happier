@@ -18,6 +18,7 @@ import {
     buildLocalServiceInventoryState,
     changeTextTestInstance,
     createMachineFixture,
+    createSessionFixture,
     flushHookEffects,
     pressTestInstanceAsync,
     renderScreen,
@@ -41,6 +42,9 @@ import {
 } from '@/components/appShell/panes/paneHeaderSlot';
 
 import { ProjectPageBackProvider } from '@/components/projects/detail/projectPageBack';
+import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import type { ItemAction } from '@/components/ui/lists/itemActions';
+import { getStorage } from '@/sync/domains/state/storageStore';
 import { DetectedLocalServicesPane } from './DetectedLocalServicesPane';
 import { ServicesSpecimen } from '@/components/dev/services/ServicesSpecimen';
 import type { UserProfile } from '@happier-dev/protocol/social/friends';
@@ -108,19 +112,28 @@ function inHeaderHost(children: React.ReactNode): React.ReactElement {
 const MACBOOK_ONLINE = { name: 'MacBook Pro', homeDir: null, reachability: 'reachable' as const };
 const MACBOOK_OFFLINE = { name: 'MacBook Pro', homeDir: null, reachability: 'unreachable' as const };
 
-it('offers Stop for a non-listening worker owned by a different Session in Machine Services', async () => {
+it('restarts an unmatched recorded worker in its own Session and only offers Stop for the raw worker', async () => {
     const inventoryState = applyLocalServiceInventorySnapshot(buildLocalServiceInventoryState({ rows: [] }), {
         v: 1, machineId: 'machine-a', generatedAt: 4_000, refreshState: 'idle', entries: [], diagnostics: [],
-        backgroundPrograms: [{ id: 'bg:session-b:3011:start-123', sessionId: 'session-b',
-            workspacePath: '/work', pid: 3011, command: 'node queue.js', label: 'Queue worker', status: 'running', ports: [] }],
+        backgroundPrograms: [
+            { id: 'bg:recorded', sessionId: 'session-b', workspacePath: '/work', pid: 3012,
+                command: 'node queue.js', label: 'Recorded worker', status: 'running', ports: [],
+                terminalId: 'terminal-b', restartTerminalKey: 'queue' },
+            { id: 'bg:session-b:3011:start-123', sessionId: 'session-b', workspacePath: '/work',
+                pid: 3011, command: 'node queue.js', label: 'Queue worker', status: 'running', ports: [] },
+        ],
     });
     const stop = vi.fn(async () => undefined);
+    const restart = vi.fn(async () => undefined);
     const screen = await renderScreen(<DetectedLocalServicesPane
         inventoryState={inventoryState} launcherState={launcherStateWith([])} scope="machine"
         sessionId="session-a" sourceMachineId="machine-a" serverId="home-a" machine={MACBOOK_ONLINE}
-        onTerminateDetectedService={stop} testID="machine-programs" />);
+        onTerminateDetectedService={stop} onRestartBackgroundProgram={restart} testID="machine-programs" />);
     expect(screen.getTextContent()).toContain('Queue worker');
     expect(screen.getTextContent()).toContain('PID 3011');
+    expect(screen.findByTestId('session-program-restart-bg:session-b:3011:start-123')).toBeNull();
+    await screen.pressByTestIdAsync('session-program-restart-bg:recorded');
+    expect(restart).toHaveBeenCalledWith({ terminalId: 'terminal-b', terminalKey: 'queue', sessionId: 'session-b' });
     await act(async () => { screen.pressByTestId('session-program-stop-bg:session-b:3011:start-123'); });
     expect(stop).toHaveBeenCalledWith({ kind: 'background_program', id: 'bg:session-b:3011:start-123', sessionId: 'session-b' });
 });
@@ -208,6 +221,126 @@ const openableTarget = {
         display: { title: 'Openable preview', addressLabel: 'localhost:5173' },
     },
 };
+
+it('names only a worker Session already visible on the Machine’s Home', async () => {
+    const storage = getStorage();
+    const previous = storage.getState();
+    const session = (id: string, serverId: string, name: string) => createSessionFixture({
+        id, serverId, metadata: { ...createSessionFixture().metadata!, name },
+    });
+    const sameHome = session('program-session-b', 'home-a', 'Queue maintenance');
+    const otherHome = session('program-other-session', 'home-b', 'Other Home private name');
+    storage.setState({ sessions: { [sameHome.id]: sameHome, [otherHome.id]: otherHome } });
+    try {
+        const inventoryState = applyLocalServiceInventorySnapshot(buildLocalServiceInventoryState(), {
+            v: 1, machineId: 'machine-a', generatedAt: 4_000, refreshState: 'idle', entries: [], diagnostics: [],
+            backgroundPrograms: [sameHome, otherHome].map(({ id }, index) => ({
+                id: `bg:program-${index}`, sessionId: id, workspacePath: '/work', pid: 3012 + index,
+                command: 'node queue.js', label: 'Queue worker', status: 'running', ports: [],
+            })),
+        });
+        const screen = await renderScreen(<DetectedLocalServicesPane inventoryState={inventoryState}
+            launcherState={launcherStateWith([])} scope="machine" serverId="home-a" machine={MACBOOK_ONLINE}
+            testID="machine-programs" />);
+        expect(collectText(screen.findByTestId('session-program-row-bg:program-0')!)).toContain('Queue maintenance');
+        expect(collectText(screen.findByTestId('session-program-row-bg:program-1')!)).not.toContain('Other Home private name');
+        await screen.unmount();
+    } finally { storage.setState(previous); }
+});
+
+it.each([false, true])('keeps one lifecycle for Session B as its worker picks up two ports (supervised: %s)', async (supervised) => {
+    const restart = vi.fn(async () => undefined);
+    const stop = vi.fn(async () => undefined);
+    const restartManaged = vi.fn(async () => undefined);
+    const stopManaged = vi.fn(async () => undefined);
+    const open = vi.fn(async () => undefined);
+    const refresh = vi.fn();
+    const listener = (id: string, port: number) => ({
+        entry: buildLocalServiceInventoryRow({ id, port }),
+        target: { ...openableTarget, id: `inventory:${id}`, sessionId: 'session-b', actions: ['open' as const, 'register_preview' as const],
+            sourceClass: { kind: 'inventory_entry' as const, inventoryEntryId: id }, title: id,
+            browserTarget: { ...openableTarget.browserTarget, url: `http://127.0.0.1:${port}/` } },
+    });
+    const unrelated = listener('unrelated-listener', 8080);
+    const listeners = [listener('worker-http', 5173), listener('worker-admin', 5678)];
+    const managed = LocalServiceLaunchTargetV1Schema.parse({
+        ...listeners[0].target, id: 'managed:worker', source: 'managed_service', serviceState: 'running',
+        sourceClass: { kind: 'managed_service', managedServiceId: 'worker', inventoryEntryId: listeners[0].entry.id },
+        actions: ['open', 'manage'],
+    });
+    const render = (portCount: number) => {
+        const active = listeners.slice(0, portCount);
+        const inventoryState = applyLocalServiceInventorySnapshot(buildLocalServiceInventoryState(), {
+            v: 1, machineId: 'machine-a', generatedAt: 4_000 + portCount, refreshState: 'idle',
+            entries: [unrelated.entry, ...active.map(({ entry }) => entry)], diagnostics: [],
+            backgroundPrograms: [
+                { id: 'bg:recorded', sessionId: 'session-b', workspacePath: '/work', pid: 3012, command: 'node queue.js',
+                    label: 'Queue worker', status: 'running', startedAt: 3_000, terminalId: 'terminal-b', restartTerminalKey: 'queue',
+                    ports: active.map(({ entry }) => ({
+                        port: entry.port, protocol: entry.protocol, inventoryId: entry.id,
+                        address: entry.address.host, addressLabel: `localhost:${entry.port}`,
+                    })) },
+                { id: 'bg:guest', sessionId: 'session-guest', workspacePath: '/work', pid: 3013, command: 'node queue.js',
+                    label: 'Queue worker', status: 'running', terminalId: 'terminal-other', ports: [] },
+            ],
+        });
+        // The admin port arrives second and the launcher lists it first.
+        const targets = active.map(({ target }, index) => supervised && index === 0 ? managed : target).reverse();
+        return inHeaderHost(<DetectedLocalServicesPane inventoryState={inventoryState}
+            launcherState={launcherStateWith([unrelated.target, ...targets])} scope="machine" sessionId="session-a"
+            sourceMachineId="machine-a" serverId="home-a" machine={MACBOOK_ONLINE}
+            onTerminateDetectedService={stop} onRestartBackgroundProgram={restart} onOpenServiceInBrowser={open}
+            onRestartManagedService={restartManaged} onStopManagedService={stopManaged}
+            publicPreviewState={sharing} publicPreviewActions={{ create: vi.fn(), revoke: vi.fn() } as never}
+            onRefresh={refresh} testID="machine-programs" />);
+    };
+    const sharing = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
+        v: 1, machineId: 'machine-a', generatedAt: 4_000, refreshState: 'idle', exposures: [], diagnostics: [],
+        policy: { enabled: true, allowedModes: ['secret_link'], maxTtlMs: 600_000, maxConcurrentExposures: 1,
+            dnsTlsRequired: true, auditRequired: true, rateLimitProfileIds: ['default'] },
+    });
+    const rowIds = [supervised ? managed.id : listeners[0].target.id, listeners[1].target.id].map(id => `machine-programs-row:${id}`);
+    const controls = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findAllByType(ItemRowActions)
+        .flatMap(menu => menu.props.actions as readonly ItemAction[]);
+    let screen = await renderScreen(render(0));
+    try {
+        expect(screen.findByTestId('session-program-restart-bg:recorded')).toBeTruthy();
+        await screen.update(render(1));
+        expect(controls(screen).filter(action => action.id === 'restart')).toHaveLength(1);
+        await expandRow(screen, rowIds[0]);
+        await screen.update(render(2));
+        expect(screen.findByTestId(`${rowIds[0]}-copy-address`)).toBeTruthy();
+        await screen.pressByTestIdAsync('machine-programs-refresh');
+        expect(refresh).toHaveBeenCalledOnce();
+        await screen.unmount();
+        screen = await renderScreen(render(2));
+        expect(screen.findByTestId('session-program-restart-bg:guest')).toBeNull();
+        expect(screen.findByTestId('machine-programs-row:inventory:unrelated-listener-open')).toBeTruthy();
+        for (const id of ['restart', 'stop']) {
+            const actions = controls(screen).filter(action => action.id === id);
+            expect(actions).toHaveLength(1);
+            await act(async () => { await actions[0].onPress?.(); });
+        }
+        for (const [index, rowId] of rowIds.entries()) {
+            await screen.pressByTestIdAsync(`${rowId}-open`);
+            expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ browserTarget: listeners[index].target.browserTarget }));
+            await expandRow(screen, rowId);
+            expect(screen.findByTestId(`${rowId}-copy-address`)).toBeTruthy();
+            // A supervised address without a preview has no public link to offer.
+            if (!supervised || index > 0) expect(screen.findByTestId(`${rowId}-share`)).toBeTruthy();
+        }
+        if (supervised) {
+            expect(restartManaged).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: managed.id }));
+            expect(stopManaged).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: managed.id }));
+            expect(restart).not.toHaveBeenCalled();
+            expect(stop).not.toHaveBeenCalled();
+        } else {
+            expect(restart).toHaveBeenCalledExactlyOnceWith({ sessionId: 'session-b', terminalId: 'terminal-b', terminalKey: 'queue' });
+            expect(stop).toHaveBeenCalledExactlyOnceWith({ kind: 'background_program', id: 'bg:recorded', sessionId: 'session-b' });
+        }
+        expect(controls(screen).some(action => action.id === 'terminate')).toBe(false);
+    } finally { await screen.unmount(); }
+});
 
 describe('DetectedLocalServicesPane', () => {
     it('keeps an open database connection draft through the picker and a reachability drop during submission', async () => {

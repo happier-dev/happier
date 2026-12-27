@@ -53,6 +53,7 @@ export type SessionRunningProgramItem = Readonly<{
 export type SessionRunningProgramsPillProps = Readonly<{
     programs: readonly SessionRunningProgramItem[];
     summary?: LocalServiceSessionProgramSummaryV1 | null;
+    hasUnlistedPrograms?: boolean;
     /** The Machine these programs run on, as a person names it; null while its details are unknown here. */
     machineName?: string | null;
     /** Connection/reachability state of the Machine hosting these programs. */
@@ -300,6 +301,9 @@ function formatOfflineDetail(lastSeenAt?: number | null): string {
 
 type PopoverBodyProps = Readonly<{
     machineName?: string | null;
+    /** What the pill counts; the panel says it while there is no list to show. */
+    runningCount: number;
+    hasUnlistedPrograms?: boolean;
     /** The room the anchored popover or phone sheet leaves; only the rows scroll inside it. */
     maxHeight: number;
     programs: readonly SessionRunningProgramItem[];
@@ -312,6 +316,7 @@ type PopoverBodyProps = Readonly<{
 }>;
 
 type ProgramRowProps = Pick<PopoverBodyProps, 'disconnected' | 'onOpenPreview' | 'onStop' | 'onRestart' | 'onShowOutput'> & Readonly<{
+    sessionTitle?: string | null;
     program: SessionRunningProgramItem;
     index: number;
     stopOutcome?: 'pending' | LocalServiceActionFailure;
@@ -327,6 +332,7 @@ export function SessionRunningProgramRow(props: ProgramRowProps): React.ReactEle
     const isStopping = program.status === 'stopping';
     const hasHttpPreview = Boolean(program.previewUrl || program.browserOpenTarget);
     const metaParts: string[] = [];
+    if (props.sessionTitle) metaParts.push(props.sessionTitle);
     if (typeof program.pid === 'number' && Number.isInteger(program.pid) && program.pid > 0) {
         metaParts.push(t('localServices.runningPrograms.pid', { pid: program.pid }));
     }
@@ -510,6 +516,11 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
     const subtitle = props.machineName
         ? t('localServices.runningPrograms.subtitleOnMachine', { machine: props.machineName })
         : t('localServices.runningPrograms.subtitle');
+    const unlistedPrograms = props.hasUnlistedPrograms
+        ? <Text testID="session-running-programs-unlisted" style={props.programs.length ? styles.footerHint : styles.emptyDescription}>
+            {t('localServices.runningPrograms.unlistedPrograms')}
+        </Text>
+        : null;
 
     if (props.programs.length === 0) {
         return (
@@ -519,12 +530,20 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
                     <Text style={styles.popoverSubtitle}>{subtitle}</Text>
                 </View>
             )}>
-                <View testID="session-running-programs-empty" style={styles.emptyContainer}>
-                    <Text style={styles.emptyTitle}>{t('localServices.runningPrograms.emptyTitle')}</Text>
-                    <Text style={styles.emptyDescription}>
-                        {t('localServices.runningPrograms.emptyDescription')}
-                    </Text>
-                </View>
+                {unlistedPrograms ? (
+                    <View style={styles.emptyContainer}>{unlistedPrograms}</View>
+                ) : props.runningCount > 0 ? (
+                    <View style={styles.emptyContainer}>
+                        <Text style={styles.emptyTitle}>{t('localServices.pane.running', { count: props.runningCount })}</Text>
+                    </View>
+                ) : (
+                    <View testID="session-running-programs-empty" style={styles.emptyContainer}>
+                        <Text style={styles.emptyTitle}>{t('localServices.runningPrograms.emptyTitle')}</Text>
+                        <Text style={styles.emptyDescription}>
+                            {t('localServices.runningPrograms.emptyDescription')}
+                        </Text>
+                    </View>
+                )}
             </FloatingOverlay>
         );
     }
@@ -551,7 +570,9 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
     );
     const footer = (
         <View style={styles.footer}>
-            <Text style={styles.footerHint}>{t('localServices.runningPrograms.footerHint')}</Text>
+            {unlistedPrograms ?? (props.onStop
+                ? <Text style={styles.footerHint}>{t('localServices.runningPrograms.footerHint')}</Text>
+                : null)}
             {stoppablePrograms.length > 0 && props.onStop ? (
                 <Pressable
                     accessibilityRole="button"
@@ -733,7 +754,9 @@ export function SessionRunningProgramsPill(
                     <SessionRunningProgramsPopoverBody
                         maxHeight={maxHeight}
                         programs={props.programs}
+                        runningCount={runningCount}
                         machineName={props.machineName}
+                        hasUnlistedPrograms={props.hasUnlistedPrograms}
                         disconnected={disconnected}
                         lastSeenAt={props.lastSeenAt}
                         onOpenPreview={props.onOpenPreview}

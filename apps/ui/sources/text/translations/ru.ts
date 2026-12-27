@@ -13625,6 +13625,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       useWithoutGitHubAccount: 'Использовать без аккаунта GitHub',
     },
     runningPrograms: {
+      unlistedPrograms: 'Некоторые программы сейчас работают, и владелец компьютера может их увидеть и остановить.',
       subtitle: 'Запущены в этой сессии',
       subtitleOnMachine: ({ machine }: { machine: string }) => `Запущены в этой сессии на ${machine}`,
       offlineTitle: ({ machine }: { machine: string }) => `${machine} не в сети`,

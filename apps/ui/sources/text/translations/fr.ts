@@ -13608,6 +13608,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       useWithoutGitHubAccount: 'Utiliser sans compte GitHub',
     },
     runningPrograms: {
+      unlistedPrograms: 'Des programmes sont en cours d’exécution et la personne propriétaire de l’ordinateur peut les voir et les arrêter.',
       subtitle: 'Démarrés par cette session',
       subtitleOnMachine: ({ machine }: { machine: string }) => `Démarrés par cette session sur ${machine}`,
       offlineTitle: ({ machine }: { machine: string }) => `${machine} est hors ligne`,

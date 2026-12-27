@@ -27,6 +27,8 @@ describe('Session-attributed background programs & listening TCP ports (U4)', ()
             workspacePath: '/repo/a',
             sessionId: 'session-a',
             pids: [1002],
+            restartTerminalKey: 'owner-command',
+            requesterAccountId: 'owner',
         });
         // Late exit from run-1 must not evict run-2.
         terminalRegistry.unregister({ terminalKey: 'session-a:main', terminalId: 'run-1' });
@@ -37,6 +39,8 @@ describe('Session-attributed background programs & listening TCP ports (U4)', ()
             workspacePath: '/repo/b',
             sessionId: 'session-b',
             pids: [2001],
+            restartTerminalKey: 'guest-command',
+            requesterAccountId: 'guest',
         });
 
         const shellRoot = (pid: number, terminalId: string): LocalServiceProcessFact => ({ pid, ppid: 1, command: '/bin/sh',
@@ -54,6 +58,7 @@ describe('Session-attributed background programs & listening TCP ports (U4)', ()
 
         const linuxBootTimeMs = 1_767_225_600_000;
         const programs = projectSessionBackgroundPrograms({
+            accountId: 'owner',
             processBirthClock: { platform: 'linux', bootTimeMs: linuxBootTimeMs },
             terminalRegistry,
             snapshot: inventoryRegistry.getSnapshot(),
@@ -73,7 +78,12 @@ describe('Session-attributed background programs & listening TCP ports (U4)', ()
             uptimeMs: 10_000,
             status: 'running',
             ports: [],
+            restartTerminalKey: 'owner-command',
         });
         expect(sessionAPrograms[0]?.previewUrl).toBeUndefined();
+        expect(programs.find(program => program.sessionId === 'session-b')).toMatchObject({
+            terminalId: 'run-b1', status: 'running', ports: [],
+        });
+        expect(programs.find(program => program.sessionId === 'session-b')).not.toHaveProperty('restartTerminalKey');
     });
 });

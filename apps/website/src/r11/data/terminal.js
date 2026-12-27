@@ -548,7 +548,7 @@ export default {
         {
           icon: 'browser',
           title: 'Browser Preview handoff',
-          text: 'Check the session header for discovered terminal programs, including workers without a listening port. Stop a worker from its row, stop the Session’s running programs together, or open a supported dev server in Browser Preview.',
+          text: 'From the Session header, the computer’s owner can see and stop terminal programs, including workers without a listening port. Guests in a shared Session can open supported dev servers in Browser Preview.',
           href: '/features/browser',
         },
         { icon: 'folder', href: '/features/remote-workspaces', title: 'Open a project before any agent', text: 'Open Files, Git and Terminal for a local or remote project, start its dev server, and start a session only when you need one.' },

@@ -461,6 +461,10 @@ export function ServiceRowView(props: Readonly<{
     onForgetDetectedService?: ServiceRowForgetHandler;
     onStopManagedService?: ServiceRowManagedControlHandler;
     onRestartManagedService?: ServiceRowManagedControlHandler;
+    backgroundProgramActions?: Readonly<{
+        stop?: (options?: LocalServiceActionInvocationOptions) => void | Promise<unknown>;
+        restart?: () => void | Promise<unknown>;
+    }>;
     onCopyServiceUrl?: ServiceRowCopyUrlHandler;
     /** Attaches the service's retained output as a terminal tab (never starts it). */
     onShowServiceTerminal?: LocalServiceEntryHandlers['onShowServiceTerminal'];
@@ -542,11 +546,12 @@ export function ServiceRowView(props: Readonly<{
     const canOpen = !operationActive && offered.open !== null && !elsewhere;
     const canStart = !operationActive && !runner.failure?.awaitingNativeStart && offered.start !== null;
     const startLabel = t('localServices.actions.startA11y');
-    const canTerminate = !operationActive && offered.terminateDetected;
+    const programActions = props.backgroundProgramActions;
+    const canTerminate = !operationActive && !programActions && offered.terminateDetected;
     const canForget = offered.forget;
     // A Start under way is no reason to hide it: a program that never gets ready ends only here.
-    const canStop = !relocation.relocating && offered.stopManaged;
-    const canRestart = !operationActive && offered.restartManaged;
+    const canStop = !relocation.relocating && (offered.stopManaged || Boolean(programActions?.stop));
+    const canRestart = !operationActive && (offered.restartManaged || Boolean(programActions?.restart));
     const showTerminalTarget = operationActive ? null : offered.showTerminal;
     const showLogOccurrence = operationActive ? null : offered.showLogs;
     const detail = props.presentation === 'detail';
@@ -611,23 +616,24 @@ export function ServiceRowView(props: Readonly<{
     }, [menuPendingId, props, row, runner]);
 
     const handleStop = React.useCallback(() => {
-        void (async () => {
-            if (!props.onStopManagedService) return;
-            await runner.run({
-                id: menuPendingId,
-                failureTitle: t('localServices.actions.failureTitle.stop', { service: row.title }),
-                action: async () => props.onStopManagedService?.(row.target),
-            });
-        })();
-    }, [menuPendingId, props, row.target, row.title, runner]);
+        const terminal = programActions?.stop && row.closingTerminalId && row.port !== undefined
+            ? { id: row.closingTerminalId, name: `${row.title} (:${row.port})`, port: row.port } : undefined;
+        void runner.run({
+            id: menuPendingId,
+            failureTitle: t('localServices.actions.failureTitle.stop', { service: row.title }),
+            action: async () => programActions?.stop
+                ? (terminal ? programActions.stop(serviceTerminalCloseConfirmation(terminal)) : programActions.stop())
+                : props.onStopManagedService?.(row.target),
+        });
+    }, [menuPendingId, programActions, props.onStopManagedService, row, runner]);
 
     const handleRestart = React.useCallback(() => {
         void runner.run({
             id: menuPendingId,
             failureTitle: t('localServices.actions.failureTitle.restart', { service: row.title }),
-            action: async () => props.onRestartManagedService?.(row.target),
+            action: async () => programActions?.restart ? programActions.restart() : props.onRestartManagedService?.(row.target),
         });
-    }, [menuPendingId, props, row.target, row.title, runner]);
+    }, [menuPendingId, programActions, props.onRestartManagedService, row.target, row.title, runner]);
 
     const handleForget = React.useCallback(() => {
         void (async () => {

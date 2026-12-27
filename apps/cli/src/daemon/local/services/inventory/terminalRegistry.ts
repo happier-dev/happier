@@ -33,6 +33,7 @@ export type TerminalSessionRecord = Readonly<{
     sessionId: string;
     pids: readonly number[];
     restartTerminalKey?: string;
+    requesterAccountId?: string;
     foregroundPid?: number;
 }>;
 
@@ -43,6 +44,7 @@ type StoredRecord = {
     sessionId?: string;
     pids: ReadonlySet<number>;
     restartTerminalKey?: string;
+    requesterAccountId?: string;
     foregroundPid?: number;
 };
 
@@ -53,6 +55,7 @@ export type RegisterTerminalProcessesInput = Readonly<{
     terminalId: string;
     sessionId?: string;
     restartTerminalKey?: string;
+    requesterAccountId?: string;
     foregroundPid?: number;
 }>;
 
@@ -121,6 +124,7 @@ export function createTerminalProcessRegistry(): TerminalProcessRegistry {
                 workspacePath: input.workspacePath,
                 ...(input.sessionId ? { sessionId: input.sessionId } : {}),
                 ...(input.restartTerminalKey ? { restartTerminalKey: input.restartTerminalKey } : {}),
+                ...(input.requesterAccountId ? { requesterAccountId: input.requesterAccountId } : {}),
                 pids,
                 ...(input.foregroundPid && !pids.has(input.foregroundPid) ? { foregroundPid: input.foregroundPid } : {}),
             };
@@ -163,6 +167,7 @@ export function createTerminalProcessRegistry(): TerminalProcessRegistry {
                     sessionId: record.sessionId,
                     pids: [...record.pids],
                     ...(record.restartTerminalKey ? { restartTerminalKey: record.restartTerminalKey } : {}),
+                    ...(record.requesterAccountId ? { requesterAccountId: record.requesterAccountId } : {}),
                     ...(record.foregroundPid ? { foregroundPid: record.foregroundPid } : {}),
                 });
             }

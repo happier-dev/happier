@@ -67,6 +67,7 @@ export type LocalServiceInventoryRegistry = Readonly<{
 }>;
 
 export type ProjectSessionBackgroundProgramsInput = Readonly<{
+    accountId: string | undefined;
     terminalRegistry: TerminalProcessRegistry;
     snapshot: NormalizedLocalServiceInventorySnapshot;
     ownership?: readonly ResolvedProcessOwnership[];
@@ -479,7 +480,8 @@ export function projectSessionBackgroundPrograms(
                 : `bg:${owner.sessionId}:${proc.pid}:start-${startedAt ?? 'unknown'}`,
             sessionId: owner.sessionId,
             ...(terminalId ? { terminalId } : {}),
-            ...(terminal?.restartTerminalKey ? { restartTerminalKey: terminal.restartTerminalKey } : {}),
+            ...(terminal?.restartTerminalKey && input.accountId && terminal.requesterAccountId === input.accountId
+                ? { restartTerminalKey: terminal.restartTerminalKey } : {}),
             workspacePath: row.workspacePath,
             pid: proc.pid,
             ...(typeof proc.ppid === 'number' ? { ppid: proc.ppid } : {}),

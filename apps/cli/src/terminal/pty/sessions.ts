@@ -711,6 +711,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
         if (terminalRegistry && legacy.pid && !legacy.ended) terminalRegistry.registerTerminalProcesses({
           terminalKey: storageKey, workspacePath: legacy.cwd, pids: [legacy.pid], terminalId: legacy.terminalId,
           sessionId: legacy.sessionId, foregroundPid: legacy.pty?.ownedProcessGroupId ?? undefined,
+          requesterAccountId,
           ...(legacy.recordedRestart ? { restartTerminalKey: legacy.terminalKey } : {}),
         });
         notifyLiveWorkChanged();
@@ -1092,6 +1093,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
         pids: [pty.pid],
         terminalId,
         foregroundPid: foregroundPid ?? undefined,
+        requesterAccountId,
         ...(recordedRestart ? { restartTerminalKey: input.terminalKey } : {}),
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       });

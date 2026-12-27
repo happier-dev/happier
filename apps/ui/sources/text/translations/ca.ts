@@ -12993,6 +12993,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             useWithoutGitHubAccount: 'Utilitza sense un compte de GitHub',
         },
         runningPrograms: {
+            unlistedPrograms: 'Hi ha programes en execució i la persona propietària de l’ordinador els pot veure i aturar.',
             subtitle: 'Iniciats per aquesta sessió',
             subtitleOnMachine: ({ machine }: { machine: string }) => `Iniciats per aquesta sessió a ${machine}`,
             offlineTitle: ({ machine }: { machine: string }) => `${machine} no té connexió`,

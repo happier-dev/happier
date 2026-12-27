@@ -11431,6 +11431,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             useWithoutGitHubAccount: '無需 GitHub 帳戶即可使用',
         },
         runningPrograms: {
+            unlistedPrograms: '有一些程式正在執行，電腦的擁有者可以查看並停止它們。',
             subtitle: '由此工作階段啟動',
             subtitleOnMachine: ({ machine }: { machine: string }) => `由此工作階段在 ${machine} 上啟動`,
             offlineTitle: ({ machine }: { machine: string }) => `${machine} 已離線`,

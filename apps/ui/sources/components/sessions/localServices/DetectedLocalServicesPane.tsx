@@ -49,6 +49,8 @@ import { useLocalServicePreviewState } from '@/sync/domains/local/services/previ
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
+import { useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
@@ -62,7 +64,7 @@ import type { LocalServiceEntryHandlers } from './localServiceEntryActions';
 import type { LocalServiceEntryActionsWiring } from './useLocalServiceEntryActions';
 import { ServiceStatusDot } from './ServiceStatusDot';
 import { SessionRunningProgramRow } from './SessionRunningProgramsPill';
-import { matchBackgroundProgramsToInventoryRows, toBackgroundProgramItem } from './sessionBackgroundProgramPresentation';
+import { backgroundProgramStopTarget, projectBackgroundProgramOccurrences, readBackgroundProgramRestartTarget, toBackgroundProgramItem } from './sessionBackgroundProgramPresentation';
 import type { LocalServiceCapabilityDisabledReasons } from './useLocalServicePublicPreviewFeature';
 import {
     formatServiceRowDisplayAddress,
@@ -74,6 +76,8 @@ import {
     type ServiceRowStartHandler,
 } from './ServiceRowView';
 import type { LocalServiceOpenApp } from './LocalServiceCaptureView';
+
+const NO_PROGRAM_ACTIONS = {};
 
 /** Each occurrence reads its actual Machine through the existing qualified owners. */
 const TargetServiceRow = React.memo(function TargetServiceRow(props: React.ComponentProps<typeof ServiceRowView> & Readonly<{
@@ -453,6 +457,7 @@ type DetectedLocalServicesPaneProps = Readonly<{
     onStartLauncherTarget?: ServiceRowStartHandler;
     onClearLauncherHistory?: () => Promise<unknown>;
     onTerminateDetectedService?: LocalServiceEntryActionsWiring['handlers']['onTerminateDetectedService'];
+    onRestartBackgroundProgram?: LocalServiceEntryActionsWiring['onRestartBackgroundProgram'];
     onForgetDetectedService?: ServiceRowForgetHandler;
     onStopManagedService?: ServiceRowManagedControlHandler;
     onRestartManagedService?: ServiceRowManagedControlHandler;
@@ -551,13 +556,35 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
         [activeSessionId, launcherTargets, launcherState.rowIdsByTargetId, scope, viewModel.rows, props.describeDeclaration],
     );
 
-    const sections = React.useMemo(() => groupLocalServiceRowsBySection(rows), [rows]);
     const backgroundPrograms = props.inventoryState.backgroundPrograms;
-    const unlistedPrograms = React.useMemo(() => {
-        if (scope !== 'machine' || !backgroundPrograms?.length) return [];
-        const represented = new Set([...matchBackgroundProgramsToInventoryRows(backgroundPrograms, rows).values()]);
-        return backgroundPrograms.filter(program => !represented.has(program));
-    }, [backgroundPrograms, rows, scope]);
+    const occurrences = React.useMemo(
+        () => projectBackgroundProgramOccurrences(scope === 'machine' ? backgroundPrograms ?? [] : [], rows),
+        [backgroundPrograms, rows, scope],
+    );
+    const sections = React.useMemo(() => groupLocalServiceRowsBySection(rows), [rows]);
+    const unlistedPrograms = occurrences.unmatched;
+    const sessionAddresses = React.useMemo(() => {
+        const serverId = props.serverId;
+        if (!serverId) return [];
+        return unlistedPrograms.map(program => ({ sessionId: program.sessionId, serverId }));
+    }, [props.serverId, unlistedPrograms]);
+    const sessionTitles = useSessionDisplayNameProjections(sessionAddresses, readableSessionDisplayTitle);
+    const { onRestartBackgroundProgram, onTerminateDetectedService } = props;
+    const programActionsForRow = React.useCallback((row: ServiceRow): React.ComponentProps<typeof ServiceRowView>['backgroundProgramActions'] => {
+        const matched = occurrences.byRowId.get(row.id);
+        if (!matched) return undefined;
+        // Another port of the same program: its own Open, Copy address and Share, the program's controls stay on one row.
+        if (!matched.lead) return NO_PROGRAM_ACTIONS;
+        if (matched.supervised) return undefined;
+        const restartTarget = readBackgroundProgramRestartTarget(matched.program);
+        const stopTarget = backgroundProgramStopTarget(matched.program);
+        return {
+            stop: onTerminateDetectedService ? options => options
+                ? onTerminateDetectedService(stopTarget, options)
+                : onTerminateDetectedService(stopTarget) : undefined,
+            restart: onRestartBackgroundProgram && restartTarget ? () => onRestartBackgroundProgram(restartTarget) : undefined,
+        };
+    }, [occurrences.byRowId, onRestartBackgroundProgram, onTerminateDetectedService]);
     const hasPrograms = unlistedPrograms.length > 0;
     const hasKnownRows = hasLauncherTargets || hasPrograms;
     // The running server people open to make traffic: the first open action the Servers list offers.
@@ -703,6 +730,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
             onForgetDetectedService={props.onForgetDetectedService}
             onStopManagedService={props.onStopManagedService}
             onRestartManagedService={props.onRestartManagedService}
+            backgroundProgramActions={programActionsForRow(row)}
             onCopyServiceUrl={props.onCopyServiceUrl}
             onShowServiceTerminal={props.onShowServiceTerminal}
             onShowServiceLogs={props.onShowServiceLogs}
@@ -732,6 +760,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
         openRowDetail,
         portsAssignedAtStart,
         preferredLanguage,
+        programActionsForRow,
         props.sourceMachineId,
         props.serverId,
         props.machine,
@@ -794,6 +823,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
             onForgetDetectedService={props.onForgetDetectedService}
             onStopManagedService={props.onStopManagedService}
             onRestartManagedService={props.onRestartManagedService}
+            backgroundProgramActions={programActionsForRow(detailRow)}
             onCopyServiceUrl={props.onCopyServiceUrl}
             onShowServiceTerminal={props.onShowServiceTerminal}
             onShowServiceLogs={props.onShowServiceLogs}
@@ -817,7 +847,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
         props.onForgetDetectedService, props.onStopManagedService, props.onRestartManagedService,
         props.onCopyServiceUrl, props.onShowServiceTerminal, props.onShowServiceLogs, props.sourceMachineId, props.serverId, props.machine,
         props.publicPreviewEnabled, props.publicPreviewStatusClient, props.renderServicePlacement,
-        props.publicPreviewState, props.previewState, props.publicPreviewActions, props.publicPreviewCapabilityDisabledReasons]);
+        props.publicPreviewState, props.previewState, props.publicPreviewActions, props.publicPreviewCapabilityDisabledReasons, programActionsForRow]);
 
     const page = props.presentation === 'page';
     const canShare = props.publicPreviewEnabled === true && props.publicPreviewActions !== undefined;
@@ -999,13 +1029,17 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
                                         first={sections.length === 0}
                                     />
                                     <ItemGroup header="none" surface="none" selectableItemCountOverride={0}>
-                                        {unlistedPrograms.map((program, index) => (
-                                            <SessionRunningProgramRow key={program.id} disconnected={offline} index={index}
-                                                program={toBackgroundProgramItem(program)}
-                                                onStop={props.onTerminateDetectedService ? () => props.onTerminateDetectedService?.({
-                                                    kind: 'background_program', id: program.id, sessionId: program.sessionId,
-                                                }) : undefined} />
-                                        ))}
+                                        {unlistedPrograms.map((program, index) => {
+                                            const restartTarget = readBackgroundProgramRestartTarget(program);
+                                            return (
+                                                <SessionRunningProgramRow key={program.id} disconnected={offline} index={index}
+                                                    program={toBackgroundProgramItem(program)}
+                                                    sessionTitle={sessionTitles[index]}
+                                                    onRestart={restartTarget && props.onRestartBackgroundProgram
+                                                        ? () => props.onRestartBackgroundProgram?.(restartTarget) : undefined}
+                                                    onStop={onTerminateDetectedService ? () => onTerminateDetectedService(backgroundProgramStopTarget(program)) : undefined} />
+                                            );
+                                        })}
                                     </ItemGroup>
                                 </View>
                             ) : null}

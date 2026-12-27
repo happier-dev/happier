@@ -475,6 +475,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             internalEndpointUrls: params.internalEndpointUrls?.(),
         });
         const backgroundPrograms = projectSessionBackgroundPrograms({
+            accountId: params.accountId,
             terminalRegistry, snapshot, processes: result.processes, ownership: ownedProcesses,
             processRoots: ownership?.roots, processBirthClock: ownership?.processBirthClock,
             processRoleCatalog, now: generatedAt,

@@ -283,3 +283,61 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('publis
         }
     });
 });
+
+
+it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('publishes the restart key only for the owner’s real recorded worker', async () => {
+    await withTempDir('session-program-restart-', async cwd => {
+        if (process.platform === 'darwin') {
+            await symlink('/usr/sbin/lsof', join(cwd, 'lsof'));
+            vi.stubEnv('PATH', `${cwd}${delimiter}${process.env.PATH ?? ''}`);
+        }
+        const accountId = 'installed-program-account';
+        const sessionId = 'session-with-recorded-workers';
+        const terminalRegistry = createTerminalProcessRegistry();
+        const ptyProvider = createPythonPtyRelayProvider({ pythonExecutable: '/usr/bin/python3' });
+        if (!ptyProvider) throw new Error('POSIX PTY relay is unavailable');
+        const manager = createTerminalPtySessionManager({
+            config: readDaemonTerminalPtyConfig({}).sessionManager, ptyProvider, terminalRegistry,
+        });
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId: 'machine-with-recorded-workers', accountId, terminalRegistry, inventoryEnabled: () => true, startLoop: false,
+        });
+        const workerPids = new Set<number>();
+        async function launchWorker(terminalKey: string, requesterAccountId: string) {
+            const pidFile = `${terminalKey}.pid`;
+            const terminal = await manager.ensure({ sessionId, terminalKey, cwd, requesterAccountId,
+                launchProcess: { file: process.execPath, recordedShellCommand: true, args: ['-e', `
+                    const worker = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+                    require('node:fs').writeFileSync(process.argv[1], String(worker.pid));
+                    process.stdin.resume();
+                `, pidFile] } });
+            if (!terminal.ok) throw new Error(terminal.errorCode);
+            const pid = await vi.waitFor(async () => {
+                const observed = Number(await readFile(join(cwd, pidFile), 'utf8'));
+                expect(observed).toBeGreaterThan(1);
+                return observed;
+            });
+            workerPids.add(pid);
+            return { pid, terminalId: terminal.terminalId };
+        }
+        try {
+            const owner = await launchWorker('owner-worker', accountId);
+            const guest = await launchWorker('guest-worker', 'other-program-account');
+            const snapshot = await runtime.refreshInventoryNow();
+            const { backgroundPrograms } = LocalServiceInventorySnapshotV1Schema.parse(projectLocalServiceInventorySnapshotV1(snapshot));
+            expect(backgroundPrograms?.find(program => program.pid === owner.pid)).toMatchObject({
+                terminalId: owner.terminalId, restartTerminalKey: 'owner-worker',
+            });
+            const guestProgram = backgroundPrograms?.find(program => program.pid === guest.pid);
+            expect(guestProgram).toMatchObject({ terminalId: guest.terminalId });
+            expect(guestProgram).not.toHaveProperty('restartTerminalKey');
+        } finally {
+            manager.dispose();
+            await runtime.stop();
+            for (const pid of workerPids) {
+                if (isPidAlive(pid)) process.kill(pid, 'SIGKILL');
+            }
+            vi.unstubAllEnvs();
+        }
+    });
+});

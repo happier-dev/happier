@@ -302,6 +302,7 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
             scope={scope}
             onChangeScope={setScope}
             {...entryActions.handlers}
+            onRestartBackgroundProgram={entryActions.onRestartBackgroundProgram}
             onOpenServiceInBrowser={props.onOpenServiceInBrowser}
             publicPreviewCapabilityDisabledReasons={publicPreviewCapabilityDisabledReasons}
             availability={localServicesArm}

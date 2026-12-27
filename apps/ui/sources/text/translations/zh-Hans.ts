@@ -13414,6 +13414,7 @@ export const zhHans: TranslationStructure = {
       useWithoutGitHubAccount: '无需 GitHub 账户即可使用',
     },
     runningPrograms: {
+      unlistedPrograms: '有一些程序正在运行，电脑的所有者可以查看并停止它们。',
       subtitle: '由此会话启动',
       subtitleOnMachine: ({ machine }: { machine: string }) => `由此会话在 ${machine} 上启动`,
       offlineTitle: ({ machine }: { machine: string }) => `${machine} 已离线`,

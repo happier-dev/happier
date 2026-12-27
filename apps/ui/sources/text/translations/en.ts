@@ -14761,6 +14761,7 @@ const enLocalServices = {
     addressOpensHere: 'Opens on this phone through Local services',
   },
   runningPrograms: {
+    unlistedPrograms: 'Some programs are running and the computer’s owner can see and stop them.',
     subtitle: 'Started by this session',
     subtitleOnMachine: ({ machine }: { machine: string }) => `Started by this session on ${machine}`,
     offlineTitle: ({ machine }: { machine: string }) => `${machine} is offline`,

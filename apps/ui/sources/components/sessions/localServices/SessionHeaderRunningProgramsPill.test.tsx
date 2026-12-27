@@ -5,19 +5,22 @@ import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import type { MachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import type { ServiceRow } from '@/sync/domains/local/services/serviceRow';
+import type { LocalServiceInventoryState } from '@/sync/domains/local/services/inventory/store';
 import { t } from '@/text';
 
-const sessionSummaryMock = vi.fn<() => LocalServiceSessionProgramSummaryV1 | null>();
+const sessionSummaryMock = vi.fn<(input: { enabled: boolean }) => LocalServiceSessionProgramSummaryV1 | null>();
 let backgroundPrograms: readonly SessionBackgroundProgramV1[] = [];
 let recordedProgramFailures: LocalServiceInventorySnapshotV1['recordedProgramFailures'];
+let inventoryGeneration: number | null;
+let inventoryRefreshState: LocalServiceInventoryState['refreshState'];
 const onlinePresence: MachinePresenceSummary = { reachability: 'reachable', name: 'devbox', homeDir: null };
 let machinePresence = onlinePresence;
 const useLiveFeedsMock = vi.fn((_: { observe?: boolean }) => ({
     inventoryState: {
         summary: null,
         machineId: 'machine-1',
-        generatedAt: 1,
-        refreshState: 'idle',
+        generatedAt: inventoryGeneration,
+        refreshState: inventoryRefreshState,
         rowIds: ['row-1'],
         rowsById: new Map(),
         diagnostics: [],
@@ -58,7 +61,7 @@ vi.mock('@/components/ui/popover', async (importOriginal) =>
     }),
 );
 vi.mock('@/sync/domains/local/services/inventory/useLocalServiceSessionProgramSummary', () => ({
-    useLocalServiceSessionProgramSummary: () => sessionSummaryMock(),
+    useLocalServiceSessionProgramSummary: (input: { enabled: boolean }) => sessionSummaryMock(input),
 }));
 vi.mock('@/components/sessions/model/useMachinePresenceSummary', () => ({
     useMachinePresenceSummary: () => machinePresence,
@@ -121,6 +124,8 @@ describe('SessionHeaderRunningProgramsPill', () => {
         sessionSummaryMock.mockReset();
         sessionSummaryMock.mockReturnValue(null);
         backgroundPrograms = [];
+        inventoryGeneration = 1;
+        inventoryRefreshState = 'idle';
         useLiveFeedsMock.mockClear();
         buildRowsMock.mockReset();
         buildRowsMock.mockReturnValue([]);
@@ -195,6 +200,122 @@ describe('SessionHeaderRunningProgramsPill', () => {
         expect(useLiveFeedsMock).toHaveBeenLastCalledWith(expect.objectContaining({ observe: true }));
         await screen.pressByTestIdAsync('session-running-programs-pill');
         expect(useLiveFeedsMock).toHaveBeenLastCalledWith(expect.objectContaining({ observe: false }));
+    });
+
+    it.each([false, true])('explains the guest’s hidden worker with a listener present: %s', async (withListener) => {
+        inventoryGeneration = null;
+        inventoryRefreshState = 'unavailable';
+        const target = launchTargetFixture({ id: 'guest-listener', title: 'Guest listener', source: 'inventory_entry',
+            actions: ['open_preview', 'register_preview'] });
+        const listener = {
+            id: target.id, scope: 'thisSession', title: target.title, status: 'running', scheme: 'http',
+            port: 4321, portLabel: ':4321', host: 'localhost', workspaceLabel: '/guest',
+            processLabel: null, reasonCode: null, sourceLabel: 'localServices.source.detected',
+            primaryAction: { kind: 'open', openTarget: target }, target, internal: false,
+        } satisfies ServiceRow;
+        const foreignListener = { ...listener, id: 'owner-listener', title: 'Owner listener', scope: 'workspace' } satisfies ServiceRow;
+        const worker = {
+            ...listener, id: 'guest-worker', title: 'Guest worker', primaryAction: null,
+            scheme: null, port: undefined, portLabel: null, host: null,
+            target: launchTargetFixture({ id: 'guest-worker', title: 'Guest worker', source: 'managed_service', actions: ['manage'] }),
+        } satisfies ServiceRow;
+        sessionSummaryMock.mockImplementation(({ enabled }) => enabled
+            ? withListener ? { runningCount: 2, ports: [4321] } : { runningCount: 1, ports: [] }
+            : null);
+        buildRowsMock.mockReturnValue(withListener ? [worker, listener, foreignListener] : [worker, foreignListener]);
+        const screen = await renderScreen(
+            <ProgramsHeader sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1" />,
+        );
+        await screen.pressByTestIdAsync('session-running-programs-pill');
+        expect(screen.findByTestId('session-running-programs-unlisted')).not.toBeNull();
+        expect(screen.findByTestId('session-program-row-guest-worker')).toBeNull();
+        expect(screen.findByTestId('session-running-programs-empty')).toBeNull();
+        expect(screen.findByTestId('session-program-row-owner-listener')).toBeNull();
+        expect(screen.findByTestId('session-running-programs-stop-all')).toBeNull();
+        expect(screen.findByTestId('session-program-stop-guest-listener')).toBeNull();
+        expect(screen.findByTestId('session-program-restart-guest-listener')).toBeNull();
+        if (withListener) {
+            await screen.pressByTestIdAsync('session-program-open-preview-guest-listener');
+            expect(openInBrowserMock).toHaveBeenCalledWith(target);
+        }
+    });
+
+    it.each(['second address', 'managed preview'] as const)('explains a hidden guest worker alongside a %s', async (extra) => {
+        inventoryGeneration = null;
+        inventoryRefreshState = 'unavailable';
+        const target = launchTargetFixture({ id: 'guest-listener', title: 'Guest listener', source: 'inventory_entry',
+            actions: ['open_preview', 'register_preview'] });
+        const listener = {
+            id: target.id, scope: 'thisSession', title: target.title, status: 'running', scheme: 'http',
+            port: 4321, portLabel: ':4321', host: '127.0.0.1', workspaceLabel: '/guest',
+            processLabel: null, reasonCode: null, sourceLabel: 'localServices.source.detected',
+            primaryAction: { kind: 'open', openTarget: target }, target, internal: false,
+        } satisfies ServiceRow;
+        const extraTarget = extra === 'second address'
+            ? { ...target, id: 'extra', title: 'IPv6 listener' }
+            : launchTargetFixture({ id: 'extra', title: 'Managed preview', source: 'managed_service', actions: ['open_preview'] });
+        const extraListener = {
+            ...listener, id: extraTarget.id, title: extraTarget.title, target: extraTarget,
+            primaryAction: { kind: 'open', openTarget: extraTarget },
+            ...(extra === 'second address' ? { host: '::1' } : { port: 8080, portLabel: ':8080' }),
+        } satisfies ServiceRow;
+        sessionSummaryMock.mockReturnValue({ runningCount: 2, ports: [4321] });
+        buildRowsMock.mockReturnValue([listener, extraListener]);
+        const screen = await renderScreen(
+            <ProgramsHeader sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1" />,
+        );
+        await screen.pressByTestIdAsync('session-running-programs-pill');
+        expect(screen.findByTestId('session-program-row-extra')).not.toBeNull();
+        expect(screen.findByTestId('session-running-programs-unlisted')).not.toBeNull();
+    });
+
+    it.each([
+        ['first load', null, 'refreshing', false],
+        ['first read failure', null, 'error', false],
+        ['offline before the first read', null, 'idle', true],
+        ['watch failure after a read', 1, 'error', false],
+    ] as const)('keeps owner controls and omits the guest notice during %s', async (_label, generation, refreshState, offline) => {
+        inventoryGeneration = generation;
+        inventoryRefreshState = refreshState;
+        if (offline) machinePresence = { ...onlinePresence, reachability: 'unreachable', lastSeenAt: Date.now() };
+        sessionSummaryMock.mockReturnValue({ runningCount: 2, ports: [4321] });
+        const terminalView = { kind: 'terminal_view', machineId: 'machine-1', terminalId: 'term', terminalKey: 'key', cwd: '/repo', sessionId: 'sess-1' } as const;
+        const target = launchTargetFixture({ id: 'managed', title: 'Managed', source: 'managed_service',
+            actions: ['manage'], terminalView });
+        const row = {
+            id: target.id, scope: 'thisSession', title: target.title, status: 'running', scheme: 'http',
+            port: 4321, portLabel: ':4321', host: 'localhost', workspaceLabel: '/repo',
+            processLabel: null, reasonCode: null, sourceLabel: 'localServices.source.managed',
+            primaryAction: null, target, internal: false,
+        } satisfies ServiceRow;
+        buildRowsMock.mockReturnValue([row, { ...row, id: 'failed', status: 'failed' }]);
+        const screen = await renderScreen(
+            <ProgramsHeader sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1" />,
+        );
+        await screen.pressByTestIdAsync('session-running-programs-pill');
+        expect(screen.findByTestId('session-running-programs-unlisted')).toBeNull();
+        expect(screen.findByTestId('session-program-stop-managed')).not.toBeNull();
+        expect(screen.findByTestId('session-program-restart-failed')).not.toBeNull();
+        expect(screen.findByTestId('session-program-show-output-failed')).not.toBeNull();
+    });
+
+    it.each([
+        ['refreshing', 'reachable', 1],
+        ['error', 'reachable', 1],
+        ['idle', 'unreachable', 1],
+        ['error', 'reachable', 0],
+    ] as const)('agrees with the pill while the list is missing (%s, %s, count %i)', async (refreshState, reachability, runningCount) => {
+        inventoryGeneration = null;
+        inventoryRefreshState = refreshState;
+        machinePresence = { ...onlinePresence, reachability };
+        sessionSummaryMock.mockReturnValue({ runningCount, exitedCount: 1, ports: [] });
+        const screen = await renderScreen(
+            <ProgramsHeader sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1" />,
+        );
+        await screen.pressByTestIdAsync('session-running-programs-pill');
+        expect(screen.findByTestId('session-running-programs-empty') === null).toBe(runningCount > 0);
+        expect(screen.getTextContent().includes(t('localServices.pane.running', { count: 1 }))).toBe(runningCount > 0);
+        expect(screen.findByTestId('session-running-programs-unlisted')).toBeNull();
     });
 
     it('keeps last-known Session workers visible when the machine is unreachable and disables Stop', async () => {
@@ -437,7 +558,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
         await screen.pressByTestIdAsync(`session-program-open-preview-${target.id}`);
         expect(openInBrowserMock).toHaveBeenCalledWith(target);
         await screen.pressByTestIdAsync(`session-program-restart-${target.id}`);
-        expect(onRestartBackgroundProgramMock).toHaveBeenCalledExactlyOnceWith({ terminalId: 'term-1', terminalKey: 'web' });
+        expect(onRestartBackgroundProgramMock).toHaveBeenCalledExactlyOnceWith({ terminalId: 'term-1', terminalKey: 'web', sessionId: 'sess-1' });
         expect(screen.findByTestId('session-program-restart-bg:raw')).toBeNull();
         expect(screen.findByTestId('session-program-stop-bg:raw')).not.toBeNull();
         await screen.pressByTestIdAsync(`session-program-stop-${target.id}`);
@@ -515,6 +636,6 @@ describe('SessionHeaderRunningProgramsPill', () => {
             kind: 'terminal_view', machineId: 'machine-1', terminalId: 'failed-terminal', terminalKey: 'recorded-command', cwd: '/repo', sessionId: 'sess-1',
         } });
         await screen.pressByTestIdAsync('session-program-restart-terminal:failed-terminal');
-        expect(onRestartBackgroundProgramMock).toHaveBeenCalledExactlyOnceWith({ terminalId: 'failed-terminal', terminalKey: 'recorded-command' });
+        expect(onRestartBackgroundProgramMock).toHaveBeenCalledExactlyOnceWith({ terminalId: 'failed-terminal', terminalKey: 'recorded-command', sessionId: 'sess-1' });
     });
 });
