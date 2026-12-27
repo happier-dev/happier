@@ -1,8 +1,7 @@
-import { isPublicSessionShareActive } from '@/app/share/publicSessionSharePublication';
 import type { ResourceContextStorageAdapter } from '@/app/session/access/sessionContextInjection';
 import { resolveResourceGrantAccessFromFacts, type ResourceGrantAccessFacts } from '@/app/teams/resourceGrantAccess';
 import { artifactGrantStorageAdapter } from './artifactGrantStorageAdapter';
-import { resolveArtifactAccessBatchInTx, resolveArtifactAccessInTx, resolveArtifactAudiencesInTx } from './artifactAccessService';
+import { projectArtifactPublicAudience, resolveArtifactAccessBatchInTx, resolveArtifactAccessInTx, resolveArtifactAudiencesInTx } from './artifactAccessService';
 
 /**
  * The existing Artifact HTTP/socket or signed Action-effect boundary admits the credential.
@@ -21,8 +20,9 @@ export const artifactContextStorageAdapter: ResourceContextStorageAdapter = {
         return new Map(resourceIds.map(resourceId => [resourceId, access.get(resourceId) ?? null] as const));
     },
     async hasPublicAudienceInTx(tx, artifactId) {
-        const publication = await tx.publicSessionShare.findUnique({ where: { artifactId }, select: { expiresAt: true } });
-        return isPublicSessionShareActive(publication);
+        const links = await tx.artifact.findUnique({ where: { id: artifactId },
+            select: { publicShare: { select: { expiresAt: true } }, signedInLink: { select: { artifactId: true } } } });
+        return links !== null && projectArtifactPublicAudience(links.publicShare, links.signedInLink !== null) === 'retained';
     },
 };
 

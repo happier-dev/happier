@@ -116,6 +116,12 @@ describe('Memory decision source disclosure at the Artifact HTTP boundary', () =
             expect(publicDenied.json()).toEqual({ error: 'memory_decision_disclosure_denied' });
             expect(await db.artifact.findUnique({ where: { id: memory.id }, select: { bodyVersion: true } })).toEqual({ bodyVersion: 1 });
             await db.publicSessionShare.delete({ where: { id: publication.id } });
+            await db.artifactSignedInLink.create({ data: { artifactId: memory.id, tokenHash: randomBytes(32), createdByUserId: owner.id } });
+            const linkDenied = await write();
+            expect(linkDenied.statusCode, linkDenied.body).toBe(403);
+            expect(linkDenied.json()).toEqual({ error: 'memory_decision_disclosure_denied' });
+            expect(await db.artifact.findUnique({ where: { id: memory.id }, select: { bodyVersion: true } })).toEqual({ bodyVersion: 1 });
+            await db.artifactSignedInLink.delete({ where: { artifactId: memory.id } });
             const saved = await write();
             expect(saved.statusCode, saved.body).toBe(200);
             expect(saved.json()).toMatchObject({ success: true, bodyVersion: 2 });
@@ -233,6 +239,52 @@ describe('Memory decision source disclosure at the Artifact HTTP boundary', () =
             expect(revoked.statusCode, revoked.body).toBe(404);
             expect(revoked.json()).toEqual({ error: 'memory_decision_source_unavailable' });
             expect(await db.artifact.findUnique({ where: { id: revokedId } })).toBeNull();
+        });
+    });
+
+    it('saves a Discussion message that quotes a Session only where every memory reader can read the Session', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(owner.id, reader.id);
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const original = await source(owner.id);
+        const readsSession = await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: original.session.id,
+            createdByAccountId: owner.id, accountId: reader.id, accessLevel: 'view' } });
+        const created = await createDiscussion({ actorAccountId: owner.id, authentication, request: {
+            creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'About the answer' } },
+            anchor: { kind: 'session', sessionId: original.session.id, messageId: original.message.id },
+            firstMessage: { localId: randomUUID(), content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Use the approved design' }] } }, mentionedAccountIds: [] },
+        } });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        await db.discussionGrant.create({ data: { principalKind: 'account', discussionId, accountId: reader.id, createdByAccountId: owner.id, accessLevel: 'edit' } }).catch(() => undefined);
+        const post = async (text: string, reply: boolean) => {
+            const posted = await postDiscussionMessage({ actorAccountId: owner.id, discussionId, authentication, request: { localId: randomUUID(),
+                content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text }] } }, mentionedAccountIds: [],
+                ...(reply ? { replyTarget: { kind: 'message' as const, messageId: created.value.firstMessage.id } } : {}) } });
+            if (!posted.ok) throw new Error(posted.error);
+            return posted.value.message.id;
+        };
+        const quoting = [created.value.firstMessage.id, await post('Keep it', true)];
+        const independent = await post('Lunch at noon', false);
+        const memory = await artifact(owner.id);
+        await db.artifactGrant.create({ data: { principalKind: 'account' as const, artifactId: memory.id, accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id } });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const save = (messageId: string, expectedBodyVersion: number) => app.inject({ method: 'POST', url: `/v1/artifacts/${memory.id}/memory-decision`,
+                headers: { ...protocolHeaders, 'x-test-user-id': owner.id }, payload: { body: plain({ body: 'decision' }), expectedBodyVersion,
+                    memoryDecisionSource: { kind: 'discussion', discussion: { serverId: 'test-home', discussionId }, messageId } } });
+            const shared = await save(quoting[0]!, 1);
+            expect(shared.statusCode, shared.body).toBe(200);
+            // Still in the Discussion, but no longer a reader of the Session it quotes.
+            await db.sessionGrant.delete({ where: { principalKind: 'account', id: readsSession.id } });
+            for (const messageId of quoting) {
+                const denied = await save(messageId, 2);
+                expect(denied.statusCode, denied.body).toBe(403);
+                expect(denied.json()).toEqual({ error: 'memory_decision_disclosure_denied' });
+            }
+            expect(await db.artifact.findUnique({ where: { id: memory.id }, select: { bodyVersion: true } })).toEqual({ bodyVersion: 2 });
+            const unquoted = await save(independent, 2);
+            expect(unquoted.statusCode, unquoted.body).toBe(200);
         });
     });
 

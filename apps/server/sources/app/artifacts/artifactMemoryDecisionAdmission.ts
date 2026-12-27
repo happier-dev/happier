@@ -7,7 +7,8 @@ import { mayInjectResourceContextInTx, type ContextDisclosureResource, type Reso
 import { readCommittedSessionMessageInTx } from '@/app/session/messages/readCommittedSessionMessage';
 import { readDiscussionMessageInTx } from '@/app/discussions/queries';
 import { discussionContextStorageAdapter } from '@/app/discussions/access';
-import { admitDiscussionDocSourceInTx, resolveDiscussionDocTargetInTx } from '@/app/discussions/docPassages';
+import { admitDiscussionDocSourceInTx } from '@/app/discussions/docPassages';
+import { resolveDiscussionQuoteSourcesInTx } from '@/app/discussions/quoteReadAdmission';
 
 export type MemoryDecisionAdmissionError = MemoryDecisionSourceErrorCodeV1;
 export interface ArtifactMemoryDecisionWriteContext {
@@ -28,17 +29,23 @@ export async function admitArtifactMemoryDecisionInTx(tx: Tx, input: ArtifactMem
             authentication: input.authentication, discussionId: source.discussion.discussionId, messageId: source.messageId });
         if (!committed.ok) return 'memory_decision_source_unavailable';
         const destination: ContextDisclosureResource = { kind: 'resource', resourceId: input.artifactId, adapter: input.destinationAdapter };
-        // Discussion membership does not grant access to its independently protected Doc.
-        const docSource = await resolveDiscussionDocTargetInTx(tx, { discussionId: source.discussion.discussionId,
-            replyTarget: committed.value.replyTarget });
-        if (!docSource.ok) return 'memory_decision_source_unavailable';
+        // Discussion membership does not grant access to the Doc or Session answer the message quotes.
+        const { discussionId } = source.discussion;
+        const quotes = await resolveDiscussionQuoteSourcesInTx(tx, [{ discussionId,
+            storedTargets: [{ id: source.messageId, replyTargetV1: committed.value.replyTarget }] }]);
+        if (!quotes.ok) return 'memory_decision_source_unavailable';
+        const quoted = quotes.value.get(discussionId)?.get(source.messageId) ?? null;
+        if (quoted?.kind === 'session' && !(await mayInjectResourceContextInTx(tx, { configuringAccountId: input.actorAccountId,
+            authentication: input.authentication, source: { kind: 'session', sessionId: quoted.sessionId }, destination })).ok) {
+            return 'memory_decision_disclosure_denied';
+        }
         const docAdmission = await admitDiscussionDocSourceInTx(tx, { actorAccountId: input.actorAccountId,
-            authentication: input.authentication, source: docSource.value, destination });
+            authentication: input.authentication, source: quoted?.kind === 'doc' ? quoted.doc : null, destination });
         if (!docAdmission.ok) return docAdmission.error === 'discussion_content_unavailable'
             ? 'memory_decision_source_unavailable' : 'memory_decision_disclosure_denied';
         const disclosure = await mayInjectResourceContextInTx(tx, { configuringAccountId: input.actorAccountId,
             authentication: input.authentication,
-            source: { kind: 'resource', resourceId: source.discussion.discussionId, adapter: discussionContextStorageAdapter },
+            source: { kind: 'resource', resourceId: discussionId, adapter: discussionContextStorageAdapter },
             destination });
         return disclosure.ok ? null : 'memory_decision_disclosure_denied';
     }
