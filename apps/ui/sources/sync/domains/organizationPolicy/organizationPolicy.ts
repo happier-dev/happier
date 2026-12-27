@@ -44,25 +44,26 @@ function readPolicyHome(result: OrganizationPolicyLoadResult) {
     return result.status === 'loaded' ? result.policy.home : undefined;
 }
 
-function readLockedHomeCertificate(result: OrganizationPolicyLoadResult) {
+function readHomeCertificateSelection(result: OrganizationPolicyLoadResult) {
     const home = readPolicyHome(result);
     const selector = home && getOrganizationPolicyClientCertificateSelector(result, 'home', home.url);
-    const origin = home && selector?.locked ? resolveHomeClientCertificateOrigin(home.url) : null;
-    return origin && selector ? { origin, reference: selector.reference } : null;
+    const origin = home && selector ? resolveHomeClientCertificateOrigin(home.url) : null;
+    return origin && selector ? { origin, reference: selector.reference, locked: selector.locked } : null;
 }
 
 export function subscribeToMobileHomeCertificateConnectionChange(
     listener: (origin: string, kind: 'binding_policy_changed' | 'binding_available') => void,
 ): () => void {
     function onPolicyChange(previous: OrganizationPolicyLoadResult, next: OrganizationPolicyLoadResult): void {
-        const before = readLockedHomeCertificate(previous);
-        const after = readLockedHomeCertificate(next);
+        const before = readHomeCertificateSelection(previous);
+        const after = readHomeCertificateSelection(next);
         if (before && after && before.origin === after.origin) {
-            if (before.reference !== after.reference) listener(after.origin, 'binding_available');
+            if (before.locked !== after.locked) listener(after.origin, 'binding_policy_changed');
+            else if (before.reference !== after.reference) listener(after.origin, 'binding_available');
             return;
         }
-        if (before) listener(before.origin, 'binding_policy_changed');
-        if (after) listener(after.origin, 'binding_policy_changed');
+        if (before?.locked) listener(before.origin, 'binding_policy_changed');
+        if (after) listener(after.origin, after.locked ? 'binding_policy_changed' : 'binding_available');
     }
     mobileCertificatePolicyListeners.add(onPolicyChange);
     return () => { mobileCertificatePolicyListeners.delete(onPolicyChange); };
