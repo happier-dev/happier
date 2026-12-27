@@ -82,3 +82,8 @@ export function readExplicitServerTlsOrigin(value: string | URL, allowSecureWebS
 export function createServerUrlComparableKey(url: string): string {
   return canonicalizeServerUrlForIdentity(url);
 }
+
+/** One gateway origin can serve several Homes, so a Home's address includes its path. */
+export function createServerAddressComparableKey(url: string): string {
+  return createServerUrlComparableKey(url) + parseServerUrlForIdentity(url).pathname.replace(/\/+$/u, '');
+}

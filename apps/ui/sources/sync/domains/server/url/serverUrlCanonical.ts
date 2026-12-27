@@ -1,4 +1,4 @@
-import { createServerUrlComparableKey as createProtocolServerUrlComparableKey, readExplicitServerTlsOrigin } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { createServerAddressComparableKey, readExplicitServerTlsOrigin } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { sanitizeBugReportUrl } from '@happier-dev/protocol/bugs/reports/sanitize';
 
 import { isLocalishHostname } from './serverUrlClassification';
@@ -117,9 +117,7 @@ export function createServerUrlComparableKey(raw: string): string {
     let next: string;
     try {
         // A gateway can serve independent Homes under one TLS origin.
-        const origin = createProtocolServerUrlComparableKey(canonical);
-        const { pathname } = new URL(canonical);
-        next = writeBoundedCache(comparableServerUrlCache, key, origin + (pathname === '/' ? '' : pathname));
+        next = writeBoundedCache(comparableServerUrlCache, key, createServerAddressComparableKey(canonical));
     } catch {
         next = writeBoundedCache(comparableServerUrlCache, key, '');
     }

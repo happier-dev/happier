@@ -7,7 +7,7 @@ import {
   BuildDefaultProfileHomeFieldSchema,
   BuildDefaultProfilePersonalHomeFieldSchema,
 } from './buildDefaultProfile.js';
-import { createServerUrlComparableKey, readExplicitServerTlsOrigin } from '../server/urls/serverUrlComparableKey.js';
+import { createServerAddressComparableKey, readExplicitServerTlsOrigin } from '../server/urls/serverUrlComparableKey.js';
 import { ManagedSessionDefaultsV1Schema } from '../teams/managedSessionDefaultsV1.js';
 import { AgentIdV1Schema } from '../agents/agentIdV1.js';
 import { assertNonEscalatingPermissionMode } from '../actions/permissionPrivilege.js';
@@ -413,7 +413,7 @@ export function assertOrganizationPolicyEndpointAllowed(result: OrganizationPoli
   if (result.status === 'invalid') throw new OrganizationPolicyActionError('organization_policy_invalid', result.error.path, result.error.code);
   if (result.status !== 'loaded' || !result.policy[field]?.locked) return;
   try {
-    if (createServerUrlComparableKey(endpoint) === createServerUrlComparableKey(result.policy[field].url)) return;
+    if (createServerAddressComparableKey(endpoint) === createServerAddressComparableKey(result.policy[field].url)) return;
   } catch {
     // A malformed candidate cannot satisfy a locked endpoint.
   }
