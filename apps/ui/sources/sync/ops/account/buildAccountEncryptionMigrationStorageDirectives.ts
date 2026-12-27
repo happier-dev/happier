@@ -703,7 +703,7 @@ async function buildSessionDirective(params: Readonly<{
         if (ownerRead.kind === 'owner') {
             owner = ownerRead;
         } else {
-            const modeMismatch = ownerRead.reason === 'account_mode_mismatch';
+            const modeMismatch = ownerRead.kind === 'unavailable' && ownerRead.reason === 'account_mode_mismatch';
             const envelope = SessionOwnerMetadataEnvelopeV1Schema.safeParse(row.ownerMetadata);
             const blocked = () => {
                 const name = readableSessionDisplayTitle(selectSessionDisplayNameSource(
