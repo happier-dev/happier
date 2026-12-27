@@ -1703,6 +1703,26 @@ describe('connected-service configuration Action owner', () => {
             expect((await resolveQualifiedConnectedAccountCredentialValuesV1(payload, read)).values).toEqual({ token: 'sk-ant-rotated' });
         });
 
+        it('keeps two secrets saved together apart by their field titles, however long the chosen name is', async () => {
+            const twoSecrets = PluginConnectedAccountAuthenticationModeV2Schema.parse({ id: 'keys', kind: 'manual', outcomeReconciliation: 'none',
+                accountDirectSave: true, credentialOrigin: 'authentication', fields: [
+                    { id: 'token', title: 'API token', secret: true, schema: { type: 'string', minLength: 1 } },
+                    { id: 'signing', title: 'Signing secret', secret: true, schema: { type: 'string', minLength: 1 } }] });
+            const save = async (savedSecretName: string) => {
+                const promotions: Promotion[] = [];
+                const host = directHost('applied', promotions, []);
+                await executeConnectedServiceConfigurationActionV1({ ...host,
+                    configurationCatalog: { ...host.configurationCatalog!, resolveMode: async () => twoSecrets } },
+                    'connectedServices.accounts.credentials.save', { account: { service: anthropic, accountId: 'two' }, modeId: 'keys',
+                        fields: { token: 'one', signing: 'two' }, savedSecretName });
+                return promotions[0]?.secrets.map(secret => secret.displayName);
+            };
+            expect(await save('Build server')).toEqual(['Build server · API token', 'Build server · Signing secret']);
+            const long = await save('n'.repeat(100));
+            expect(new Set(long).size).toBe(2);
+            expect(long?.every(name => name.length <= 100)).toBe(true);
+        });
+
         it('converts an existing key on edit into one record, fenced by its current credential revision', async () => {
             const promotions: Promotion[] = [];
             const rawWrites: unknown[] = [];

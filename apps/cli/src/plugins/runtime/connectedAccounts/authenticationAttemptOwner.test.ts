@@ -5570,6 +5570,27 @@ describe('ConnectedAccountAuthenticationAttemptOwner', () => {
     });
 
 
+    it('names two secrets entered together by the chosen name and their field', async () => {
+        const descriptor = PluginConnectedAccountAuthenticationModeV2Schema.parse({
+            id: 'manual', kind: 'manual', outcomeReconciliation: 'none',
+            credentialFieldKeys: { token: 'token', signing: 'signingSecret' },
+            fields: [{ id: 'token', title: 'API token', secret: true, schema: { type: 'string' } },
+                { id: 'signing', title: 'Signing secret', secret: true, schema: { type: 'string' } }],
+        });
+        const h = harness({ admittedMode: { ...manualMode(), descriptor }, invoke: async ({ context }) => {
+            await context.attemptCredentials.set('token', 'one');
+            await context.attemptCredentials.set('signingSecret', 'two');
+            return { status: 'connected', displayName: 'Account A', scopes: [] };
+        } });
+        await h.owner.beginConnect({ service, modeId: 'manual' });
+        await expect(h.owner.submitManual({ attemptId: 'attempt-1', fields: { token: 'one', signing: 'two' }, savedSecretName: 'Build server' }))
+            .resolves.toMatchObject({ status: 'connected' });
+        expect(h.settle).toHaveBeenCalledWith(expect.objectContaining({ credentialSecretResources: {
+            token: { resourceId: expect.any(String), displayName: 'Build server · API token' },
+            signingSecret: { resourceId: expect.any(String), displayName: 'Build server · Signing secret' },
+        } }));
+    });
+
     it('preserves typed credential values above the invented 64KiB staging cap', async () => {
         const h = harness({
             invoke: async ({ context }) => {

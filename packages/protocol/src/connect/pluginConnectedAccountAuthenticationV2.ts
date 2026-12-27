@@ -511,6 +511,15 @@ export function listConnectedAccountSecretCredentialKeysV1(
     .map(field => [fieldKeys?.[field.id] ?? field.id, field.id] as const));
 }
 
+/** One typed name can cover several new Saved Secrets; the field title keeps them apart. */
+export function nameNewConnectedAccountSecretV1(input: Readonly<{
+  name: string | undefined; fieldTitle: string; createsSeveral: boolean;
+}>): string {
+  if (input.name === undefined || !input.createsSeveral) return (input.name ?? input.fieldTitle).slice(0, 100);
+  const suffix = ` · ${input.fieldTitle}`.slice(0, 60);
+  return `${input.name.slice(0, 100 - suffix.length)}${suffix}`;
+}
+
 export const PluginConnectedAccountAuthenticationV2Schema = lazyZodSchema(() => z.strictObject({
   /** Optional authentication-only Account artifact; daemon native operations keep their runtime. */
   account: z.optional(PluginClientExecutionReferenceV1Schema),

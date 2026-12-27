@@ -30,7 +30,7 @@ import { ConnectedServiceQuotaGetResultV1Schema, ProviderAccountUsageReadErrorV1
 import type { TeamCredentialQuotaReadResult } from '../providers/brokerRouteGrantV1.js';
 import type { ConnectedServicePoolSelectionGetRequestV1 } from './connectedServicePoolSelection.js';
 import { classifyHomeDomainHttpMutationFailureV1 } from '../actions/homeDomainHttpBinding.js';
-import { resolveConnectedAccountDirectExportContractV1, isAccountDirectConnectedAccountModeV1, isConnectedAccountApiKeyModeV1, listAccountDirectSecretCredentialKeysV1, type PluginConnectedAccountAuthenticationModeV2 } from './pluginConnectedAccountAuthenticationV2.js';
+import { resolveConnectedAccountDirectExportContractV1, isAccountDirectConnectedAccountModeV1, isConnectedAccountApiKeyModeV1, listAccountDirectSecretCredentialKeysV1, nameNewConnectedAccountSecretV1, type PluginConnectedAccountAuthenticationModeV2 } from './pluginConnectedAccountAuthenticationV2.js';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1, type SharedSavedSecretReferenceSelectionV1 } from '../account/settings/savedSecretReferenceV1.js';
 import type { SharedSavedSecretUpdateInputV1 } from '../account/settings/savedSecretResourceUpdateInputV1.js';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '../plugins/actions/jsonSchemaValidation.js';
@@ -282,7 +282,9 @@ export async function executeConnectedServiceConfigurationActionV1(
         heldRefs = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref: args.account, authenticationModeId: mode.id,
           plaintext: await host.openAccountCredential(held.content), metadata: held.metadata }).secretRefs ?? {};
       }
-      const enteredSecrets = entered.filter(([key]) => secretKeys.has(key)).map(([key, value]) => {
+      const enteredSecretFields = entered.filter(([key]) => secretKeys.has(key));
+      const createsSeveral = enteredSecretFields.filter(([key]) => !heldRefs[key]).length > 1;
+      const enteredSecrets = enteredSecretFields.map(([key, value]) => {
         const field = mode.fields.find(candidate => candidate.id === secretKeys.get(key));
         const title = typeof field?.title === 'string' ? field.title : field?.title?.fallback;
         const heldRef = heldRefs[key];
@@ -290,7 +292,7 @@ export async function executeConnectedServiceConfigurationActionV1(
         if (resource && resource.kind !== 'shared_resource') throw new Error('connected_account_credential_secret_unavailable');
         if (!resource && !createResourceId) throw new Error('unsupported_action');
         return { key, held: resource !== null, resourceId: resource?.resourceId ?? createResourceId!(), kind: 'apiKey' as const, value,
-          displayName: (args.savedSecretName ?? args.displayName ?? title ?? key).slice(0, 100) };
+          displayName: nameNewConnectedAccountSecretV1({ name: args.savedSecretName ?? args.displayName, fieldTitle: title ?? key, createsSeveral }) };
       });
       const secrets = enteredSecrets.filter(secret => !secret.held);
       const rotations = enteredSecrets.filter(secret => secret.held);

@@ -15,7 +15,7 @@ import type {
 } from './authenticationTypes.js';
 import { applyConnectedAccountConfigurationFields, type ConnectedAccountConfigurationOwner, type ConnectedAccountConfigurationRecord } from './configurationOwner.js';
 import { resolveConnectedAccountAttemptTransactionExpiry, type ConnectedAccountAttemptTransactionRecord, type PendingConnectedAccountAttemptTransaction } from './attemptTransactionApi.js';
-import { type ConnectedAccountDirectExportContractV1, resolveConnectedAccountDirectExportContractV1, isConnectedAccountApiKeyModeV1, listConnectedAccountSecretCredentialKeysV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { type ConnectedAccountDirectExportContractV1, resolveConnectedAccountDirectExportContractV1, isConnectedAccountApiKeyModeV1, listConnectedAccountSecretCredentialKeysV1, nameNewConnectedAccountSecretV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { QualifiedConnectedAccountIdSchema, sameQualifiedConnectedAccountRef,
     connectedAccountSourceCustodyV1Equal, type ConnectedAccountSourceCustodyV1 } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { isQualifiedConnectedAccountProfileActiveV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
@@ -2107,6 +2107,8 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
         const secretFields = listConnectedAccountSecretCredentialKeysV1(attempt.admission.descriptor);
         const secretResources: Record<string, Readonly<{ resourceId: string; displayName: string }>> = {};
         const secretRefs: Record<string, SharedSavedSecretReferenceSelectionV1> = {};
+        const createsSeveral = [...secretFields].filter(([key, fieldId]) =>
+            Object.hasOwn(stagedCredentials, key) && !attempt.manualSubmission?.selectedSecrets?.[fieldId]).length > 1;
         for (const [key, fieldId] of secretFields) {
             if (!Object.hasOwn(stagedCredentials, key)) continue;
             const selected = attempt.manualSubmission?.selectedSecrets?.[fieldId];
@@ -2121,7 +2123,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
                 ? attempt.admission.descriptor.fields.find(field => field.id === fieldId) : undefined;
             const title = typeof field?.title === 'string' ? field.title : field?.title?.fallback;
             secretResources[key] = { resourceId: params.createSavedSecretResourceId(),
-                displayName: (attempt.manualSubmission?.savedSecretName ?? title ?? key).slice(0, 100) };
+                displayName: nameNewConnectedAccountSecretV1({ name: attempt.manualSubmission?.savedSecretName, fieldTitle: title ?? key, createsSeveral }) };
         }
         attempt.completionObservation = completionObservation;
         const accessMode = result.accessMode
