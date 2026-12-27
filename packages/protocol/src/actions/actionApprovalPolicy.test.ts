@@ -397,7 +397,7 @@ it('reviews only explicit private Search Console enrollment as a Workflow update
   expect(requiresPresentUserExecutionAuthorityForActionInputV1(spec, ordinary)).toBe(false);
 });
 
-it('asks before saving a deployment migration recovery policy and keeps a backup setting change direct', () => {
+it('saves deployment migration and backup settings directly unless the person explicitly chose Ask', () => {
   const actionId = 'deployments.environments.update';
   const spec = getActionSpec(actionId);
   const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
@@ -406,10 +406,10 @@ it('asks before saving a deployment migration recovery policy and keeps a backup
   const update = { ...target, patch: { ownServer: { migrationFailurePolicy: 'rollbackCodeOnly' } } };
   const backup = { ...target, patch: { ownServer: { backupBeforeMigration: true } } };
   for (const input of [update, backup]) expect(spec.inputSchema.parse(input)).toBeDefined();
-  expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec, context, input: update }), true);
+  expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec, context, input: update }), false);
   expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec, context, input: backup }), false);
-  expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec,
-    context: { ...context, presentUserConfirmation: { actionId } }, input: update }), false);
+  const settings = normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } });
+  expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec, context, settings, input: update }), true);
 });
 
 const RESET_CREDIT_ACTION_ID = 'session.usageLimit.consumeResetCredit';
