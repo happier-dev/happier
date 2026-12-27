@@ -165,9 +165,9 @@ export function createExecutionRunProjectSetupProjectionOwner(input: Readonly<{
       return input.stop ? await input.stop(id).then(result => ({ kind: result.ok ? 'requested' as const : 'unsupported' as const }))
         : { kind: 'unsupported' };
     },
-    async refreshSetupReview(scope, id) {
+    async refreshSetupReview(scope, id, fresh) {
       const setup = read(scope, id);
-      if (setup && !('settled' in setup)) await setup.refresh();
+      if (setup && !('settled' in setup)) await setup.refresh(fresh);
     },
     async decideSetupReview(scope, id, workspace, phase, decision) {
       const setup = read(scope, id);

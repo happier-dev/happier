@@ -1915,6 +1915,54 @@ describe('authenticated finite Project Action owner', () => {
         }
     });
 
+    it('resumes the exact held Setup when consent is saved during an older review read', async () => {
+        const h = await harness({ version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } });
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        const inspected = await inspectProjectSetupFromRuntime({ runtime: h.runtime, ingress: h.context, workspace: h.address, context: {} });
+        const expectedEffectDigest = inspected.setupReview!.reviewedEffectDigest;
+        h.waiveSetupApproval();
+        try {
+            const { operation } = ProjectCommandActionOutputV1Schema.parse(await h.invoke('projects.prepare', {
+                workspace: h.address, phase: 'setup', expectedEffectDigest,
+            }));
+            await expect.poll(() => h.operationRuntime.store.get(scope, operation.operationId)?.setupReview?.code)
+                .toBe('project_setup_consent_required');
+            const respond = h.post.getMockImplementation()!;
+            const olderRead = Promise.withResolvers<void>();
+            const releaseRead = Promise.withResolvers<void>();
+            let holdOlderRead = true;
+            h.post.mockImplementation(async (...args) => {
+                const hold = holdOlderRead && String(args[0]).endsWith('/project-trust/read');
+                if (hold) holdOlderRead = false;
+                const response = await respond(...args);
+                if (!hold) return response;
+                olderRead.resolve();
+                await releaseRead.promise;
+                return response;
+            });
+            let refreshed: ReturnType<typeof h.operationRuntime.handlers.getV2>;
+            try {
+                await h.operationRuntime.handlers.getV2({ operationId: operation.operationId });
+                await olderRead.promise;
+                expect(await h.rememberSetup(expectedEffectDigest)).toMatchObject({ status: 'updated' });
+                refreshed = h.operationRuntime.handlers.getV2({ operationId: operation.operationId, refreshSetupReview: true });
+                await turn();
+            } finally {
+                releaseRead.resolve();
+            }
+            const resumed = await refreshed;
+            expect(resumed).toMatchObject({ kind: 'found', operation: { operationId: operation.operationId } });
+            expect(resumed.kind === 'found' && resumed.operation.setupReview).toBeUndefined();
+            await expect.poll(() => h.spawned.length).toBe(1);
+            h.spawned[0]!.pty.exit(0);
+            expect(await h.operationRuntime.runner.waitForTerminal(scope, operation.operationId)).toMatchObject({ state: 'succeeded' });
+            expect(h.post.mock.calls.filter(([url]) => String(url).endsWith('/project-trust/mutate'))).toHaveLength(1);
+        } finally {
+            for (const { pty } of h.spawned) pty.exit(0);
+            await h.operationRuntime.runner.retireProjectFiniteOperations();
+        }
+    });
+
     it.each([false, true])('accepts an admitted held decision without rechecking present-user authority (skip=%s)', async skipForInvocation => {
         const h = await harness({ version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } });
         const scope = { accountId: 'owner', machineId: 'machine' };

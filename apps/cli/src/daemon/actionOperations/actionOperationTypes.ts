@@ -108,7 +108,7 @@ export interface ActionOperationDomainOwner {
   list(scope: ActionOperationQueryScope): Promise<readonly ActionOperationSnapshotV1[]>;
   get(scope: ActionOperationQueryScope, operationId: string): Promise<ActionOperationSnapshotV1 | null>;
   cancel(scope: ActionOperationQueryScope, operationId: string, context?: ActionOperationCancellationContext): Promise<ActionOperationCancelV1Response | null>;
-  refreshSetupReview?(scope: ActionOperationQueryScope, operationId: string): Promise<void>;
+  refreshSetupReview?(scope: ActionOperationQueryScope, operationId: string, fresh?: boolean): Promise<void>;
   decideSetupReview?(scope: ActionOperationQueryScope, operationId: string,
     workspace: import('@happier-dev/protocol/workspaces/workspaceRefV1').WorkspaceAddressV1,
     phase: 'setup' | 'teardown', decision: ActionOperationSetupDecision): Promise<ActionOperationSnapshotV1 | null>;

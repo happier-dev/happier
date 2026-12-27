@@ -171,7 +171,7 @@ export function createActionOperationRpcHandlers(deps: Readonly<{
       const domainOwner = projected && owner && deps.owner?.() === owner ? owner : null;
       const refreshSetupReview = domainOwner?.refreshSetupReview?.bind(domainOwner) ?? deps.runner.refreshSetupReview?.bind(deps.runner);
       if (version === 2 && inspected?.setupReview && refreshSetupReview) {
-        const refresh = refreshSetupReview(scope, request.operationId).then(async () => {
+        const refresh = refreshSetupReview(scope, request.operationId, request.refreshSetupReview).then(async () => {
           if (!domainOwner) return;
           const fresh = await domainOwner.get(scope, request.operationId);
           assertReadActive(context);

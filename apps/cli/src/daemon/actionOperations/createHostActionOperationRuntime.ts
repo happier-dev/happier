@@ -264,7 +264,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
         if (owner !== composite) return null;
         return found?.item.cancel(scope, id, context) ?? null;
       },
-      async refreshSetupReview(scope, id) { await (await find(scope, id))?.item.refreshSetupReview?.(scope, id); },
+      async refreshSetupReview(scope, id, fresh) { await (await find(scope, id))?.item.refreshSetupReview?.(scope, id, fresh); },
       async decideSetupReview(scope, id, workspace, phase, decision) {
         return (await find(scope, id))?.item.decideSetupReview?.(scope, id, workspace, phase, decision) ?? null;
       },

@@ -84,7 +84,7 @@ type ActiveInvocation = Readonly<{
   notifyCancellationRequested: () => void;
   prepareCancellation: (context: ActionOperationCancellationContext) => Promise<void>;
   resumeSetupReview: () => void;
-  refreshSetupReview: () => Promise<void>;
+  refreshSetupReview: (fresh?: boolean) => Promise<void>;
   decideSetupReview: (decision: ActionOperationSetupDecision) => Promise<void>;
   serviceMoveStart?: { claimed: boolean };
 }>;
@@ -973,9 +973,9 @@ export function createActionOperationRunner(deps: Readonly<{
       invocation.serviceMoveStart.claimed = true;
       return { kind: 'claimed' };
     },
-    async refreshSetupReview(scope: ActionOperationQueryScope, operationId: string): Promise<void> {
+    async refreshSetupReview(scope: ActionOperationQueryScope, operationId: string, fresh?: boolean): Promise<void> {
       if (!deps.store.get(scope, operationId)?.setupReview) return;
-      await active.get(operationId)?.refreshSetupReview();
+      await active.get(operationId)?.refreshSetupReview(fresh);
     },
     /** Called only by the admitted human projects.prepare path; retains original execution custody. */
     async decideSetupReview(scope: ActionOperationQueryScope, operationId: string, workspace: WorkspaceAddressV1,

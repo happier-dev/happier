@@ -11,7 +11,7 @@ export function createActionOperationSetupReview(input: Readonly<{
   publish(details: ProjectSetupConsentFailureDetailsV1 | undefined): boolean | void;
 }>) {
   let resume = () => {};
-  let refresh = async () => {};
+  let refresh: (fresh?: boolean) => Promise<void> = async () => {};
   let decide = async (_decision: ActionOperationSetupDecision) => {};
   let retire = () => {};
   const operationReview: ActionOperationReviewContinuation = {
@@ -63,13 +63,17 @@ export function createActionOperationSetupReview(input: Readonly<{
           }).finally(() => { refreshing = undefined; });
           return refreshing;
         };
-        refresh = () => inspect();
+        refresh = async fresh => {
+          // A consent refresh must observe Trust after the caller's write.
+          if (fresh && refreshing) await refreshing;
+          await inspect();
+        };
         decide = decision => inspect(decision);
         input.signal.addEventListener('abort', abort, { once: true });
         if (input.publish(parsed) === false) retire();
       });
     },
   };
-  return Object.freeze({ operationReview, resume: () => resume(), refresh: () => refresh(), retire: () => retire(),
+  return Object.freeze({ operationReview, resume: () => resume(), refresh: (fresh?: boolean) => refresh(fresh), retire: () => retire(),
     decide: (decision: ActionOperationSetupDecision) => decide(decision) });
 }
