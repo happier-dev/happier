@@ -24,6 +24,7 @@ import {
     shutdownDbPglite,
     type SqliteMaintenanceClient,
 } from '@/storage/db';
+import { resolveSqliteStartupDiagnosticsFromEnv } from '@/storage/prisma';
 import { importGeneratedPrismaClientModule } from '@/storage/prismaClientConstruction';
 import type { HomeOwnerClaimRequestV1 } from '@/app/home/governance/claimHomeOwnerCommand';
 import { initializeSessionSystemRecordsProtocolV1Activation } from '@/app/session/systemRecords/sessionSystemRecordProtocolContract';
@@ -259,7 +260,6 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             ({ usesSampleMasterSecret: sqliteMigrationUsesSampleMasterSecret } =
                 await applySqliteMigrationsIfNeeded({ env: process.env, dataDir }));
         }
-        await warnIfSqliteDatabaseFilesExceedThreshold(process.env);
         await initDbSqlite();
     } else {
         throw new Error(`Unsupported HAPPY_DB_PROVIDER/HAPPIER_DB_PROVIDER: ${dbProvider}`);
@@ -286,6 +286,27 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         process.exitCode = printed.exitCode;
         await closeDb();
         return;
+    }
+
+    if (dbProvider === 'sqlite') {
+        const diagnostics = resolveSqliteStartupDiagnosticsFromEnv(process.env);
+        log(
+            { module: 'storage', event: 'sqlite-startup-diagnostics', sqlite: diagnostics },
+            'SQLite startup diagnostics',
+        );
+        if (diagnostics.ignoredDatabaseUrlQueryParameters.length > 0) {
+            log(
+                {
+                    module: 'storage',
+                    level: 'warn',
+                    event: 'sqlite-unsupported-url-query-parameters',
+                    ignoredDatabaseUrlQueryParameters: diagnostics.ignoredDatabaseUrlQueryParameters,
+                    databaseUrlPoolAcquisitionTimeoutStatus: diagnostics.databaseUrlPoolAcquisitionTimeoutStatus,
+                },
+                'SQLite ignores unsupported database URL query parameters; pool acquisition remains unbounded',
+            );
+        }
+        await warnIfSqliteDatabaseFilesExceedThreshold(process.env);
     }
 
     const sqliteWalModule = dbProvider === 'sqlite'

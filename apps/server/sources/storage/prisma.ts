@@ -5,7 +5,6 @@ import { FramedPgliteSocketServer } from "./pgliteFramedSocketServer.mjs";
 import { join } from "node:path";
 import { acquirePgliteDirLock } from "./locks/pgliteLock";
 import { resolveLightSqliteBusyTimeoutMsFromEnv } from "@/flavors/light/sqliteConnectionConfig";
-import { log, warn } from "@/utils/logging/log";
 import { AsyncLock } from "@/utils/runtime/lock";
 import { databaseQueryDurationHistogram, readDatabasePoolLogFields, registerDatabasePoolStatsReader } from "@/app/monitoring/metrics/databaseDriverMetrics";
 import { readMetricsServerConfigFromEnv } from "@/config/monitoring";
@@ -315,22 +314,6 @@ export async function initDbSqlite(options: Pick<PrismaClientConstructionOptions
         onSqliteStatementAttempt: runtimeClientOptions().onSqliteStatementAttempt,
     });
     sqliteReadiness = { factory };
-    const diagnostics = resolveSqliteStartupDiagnosticsFromEnv(process.env);
-    log(
-        { module: "storage", event: "sqlite-startup-diagnostics", sqlite: diagnostics },
-        "SQLite startup diagnostics",
-    );
-    if (diagnostics.ignoredDatabaseUrlQueryParameters.length > 0) {
-        warn(
-            {
-                module: "storage",
-                event: "sqlite-unsupported-url-query-parameters",
-                ignoredDatabaseUrlQueryParameters: diagnostics.ignoredDatabaseUrlQueryParameters,
-                databaseUrlPoolAcquisitionTimeoutStatus: diagnostics.databaseUrlPoolAcquisitionTimeoutStatus,
-            },
-            "SQLite ignores unsupported database URL query parameters; pool acquisition remains unbounded",
-        );
-    }
 }
 
 /**

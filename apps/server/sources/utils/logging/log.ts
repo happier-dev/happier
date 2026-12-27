@@ -239,6 +239,7 @@ const HTTP_REQUEST_LOG_PURPOSES = new Set([
 function createServerLogger(
   env: NodeJS.ProcessEnv,
   transportTargets: pino.TransportTargetOptions[] = [],
+  destination?: pino.DestinationStream,
 ): pino.Logger {
   return pino({
     level: resolveServerLogLevelFromEnv(env),
@@ -268,11 +269,11 @@ function createServerLogger(
       msg: (message: unknown) => typeof message === 'string' ? redactServerLogText(message) : message,
     },
     timestamp: () => `,"time":${Date.now()},"localTime":"${formatLocalTime()}"`,
-  });
+  }, destination);
 }
 
-// Bootstrap output needs no transport workers. Startup config owns the final loggers.
-export let logger = createServerLogger(process.env);
+// Bootstrap diagnostics go to stderr so one-shot commands can return JSON on stdout.
+export let logger = createServerLogger(process.env, [], process.stderr);
 export let fileConsolidatedLogger: pino.Logger | undefined;
 
 /** Called once at the startup composition's post-Home-overlay boundary. */
