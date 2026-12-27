@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
+import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol';
+
+import { mapRuntimeMessageToTerminalLifecycleObservation } from '../../terminal/runtimeMessageObservationAdapter';
+import { createTerminalTurnStateMachine } from '../../terminal/turnStateMachine';
 import {
   resolvePendingQueueHandoff,
   type ResolvePendingQueueHandoffInput,
@@ -16,6 +20,38 @@ const completedTerminalState = {
 } as const;
 
 describe('pendingQueueHandoffOrchestrator', () => {
+  it('lets queued work hand off after the active foreground turn fails', () => {
+    const machine = createTerminalTurnStateMachine();
+    const observe = (message: AgentSessionRuntimeEvent) => {
+      const observation = mapRuntimeMessageToTerminalLifecycleObservation({ agentId: 'claude', message });
+      if (observation) machine.observe(observation);
+    };
+    const event = { sessionId: 'session-1', emittedAtMs: 1 };
+    const diagnostic = { code: 'turn_error', severity: 'error', message: 'Turn failed' } as const;
+    const decide = (terminalTopology: 'exclusive' | 'shared' = 'exclusive') => resolvePendingQueueHandoff({
+      currentMode: 'terminal',
+      remoteTurnInFlight: false,
+      terminalTopology,
+      terminalRemoteWritable: terminalTopology === 'shared',
+      terminalTurnState: machine.getState(),
+      pendingCount: 1,
+      resumeReadiness: { ready: true },
+      intent: 'queue',
+      nowMs: 10,
+    });
+
+    observe({ ...event, sequence: 1, kind: 'turn-start', turnId: 'active', startedBy: 'provider' });
+    expect(decide().action.type).toBe('defer_until_terminal_turn_finishes');
+    observe({ ...event, sequence: 2, kind: 'turn-failed', turnId: 'previous', diagnostic });
+    expect(decide().action.type).toBe('defer_until_terminal_turn_finishes');
+    observe({ ...event, sequence: 3, kind: 'turn-failed', turnId: 'active', diagnostic });
+    expect(decide()).toMatchObject({
+      action: { type: 'request_graceful_remote_handoff' },
+      status: { lastTerminalState: { type: 'failed', turnId: 'active' } },
+    });
+    expect(decide('shared').action.type).toBe('materialize_remote_pending');
+  });
+
   it.each([false, true])('lets Home select the pending action while remoteTurnInFlight=%s', remoteTurnInFlight => {
     expect(
       resolvePendingQueueHandoff({

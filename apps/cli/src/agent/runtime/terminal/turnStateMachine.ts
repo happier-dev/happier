@@ -122,6 +122,9 @@ export function createTerminalTurnStateMachine(
         return state;
 
       case 'turn_failed':
+        if (state.state !== 'idle' && state.turnId && observation.turnId && state.turnId !== observation.turnId) {
+          return state;
+        }
         clearPendingCompletion();
         state = terminalIdle({
           type: 'failed',
