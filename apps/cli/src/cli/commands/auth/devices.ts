@@ -6,7 +6,6 @@ import { AUTH_DEVICES_USAGE } from './devicesHelp';
 
 const failureMessages: Readonly<Record<string, string>> = {
   action_home_signed_out: 'This device is signed out. Run happier auth login to sign in again.',
-  confirmation_declined: 'Sign-out cancelled.',
   not_authenticated: 'Run happier auth login for the selected Home first.',
   present_user_required: 'Open Settings → Account → Devices in the Happier app to manage devices.',
   sign_in_not_found: 'This device is no longer signed in to the selected Home.',
@@ -63,25 +62,6 @@ export async function handleAuthDevices(args: string[], signal?: AbortSignal): P
     const serverId = configuration.activeServerId;
     const serverApiUrl = resolveServerHttpBaseUrl();
     const actionId = signOut ? ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 : ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1;
-    if (revokeInput?.success) {
-      const explicitConsent = argvBeforeOptionTerminator(args).includes('--yes');
-      if (!explicitConsent) {
-        const [{ getActionSpec }, { promptConfirmYesNo }] = await Promise.all([
-          import('@happier-dev/protocol/actions/actionSpecs'),
-          import('@/terminal/prompts/promptConfirmYesNo'),
-        ]);
-        const spec = getActionSpec(ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1);
-        const consequences = spec.approvalPresentation?.summary?.(revokeInput.data) ?? spec.description;
-        const confirmed = !json && await promptConfirmYesNo(
-          `Sign out device ${stripVTControlCharacters(revokeInput.data.signInId)}? ${consequences}`,
-          { default: 'no', signal },
-        );
-        if (!confirmed) {
-          throw Object.assign(new Error(json ? `${consequences} Rerun with --yes to confirm.` : ''),
-            { code: 'confirmation_declined' });
-        }
-      }
-    }
     const [
       { createCliActionExecutorFromCredentials },
       { tryHandleApprovalRequestCreated },
@@ -98,7 +78,6 @@ export async function handleAuthDevices(args: string[], signal?: AbortSignal): P
       surface: 'cli',
       actionCaller: { kind: 'host' },
       serverId,
-      ...(signOut ? { presentUserConfirmation: { actionId } } : {}),
       ...(signal ? { signal } : {}),
     });
     if (!result.ok) {
@@ -126,7 +105,7 @@ export async function handleAuthDevices(args: string[], signal?: AbortSignal): P
     const { projectSafeAuthError } = await import('./errorDiagnostic');
     const { code: domainCode } = projectSafeAuthError(error);
     const code = typeof domainCode === 'string' ? domainCode : signal?.aborted ? 'cancelled' : 'action_failed';
-    const commandMessage = error instanceof Error && (code === 'invalid_arguments' || code === 'confirmation_declined')
+    const commandMessage = error instanceof Error && code === 'invalid_arguments'
       ? error.message : '';
     const message = commandMessage || failureMessages[code] || code;
     if (json) await printJsonEnvelope({ ok: false, kind, error: { code, message } });

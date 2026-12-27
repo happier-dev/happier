@@ -369,7 +369,7 @@ function createMachineConnectionActionSpecs() {
   {
     id: 'machines.remove', approval: {result: 'required'}, titleKey: "machine.actions.removeMachine", title: 'Remove machine',
     irreversible: true,
-    description: 'Revoke the machine from its Home and clean up its Provider state.',
+    description: 'Remove the computer from its Home, sign it out, and clean up its Provider state.',
     safety: 'danger', sideEffectClass: 'danger', changesAccount: true, executionPlacement: 'account', placements: [],
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: false, rpc: false },
     bindings: { mcpToolName: 'machines_remove' },
@@ -379,7 +379,7 @@ function createMachineConnectionActionSpecs() {
     accountAuthorityRetirementStatuses: machineRemovalRetirementStatuses,
     projectAccountAuthorityRetirementStatus: projectMachineRemovalRetirementStatus,
     invocationServerIdForInput: actionInputServerId(MACHINE_PAGE_ACTION_INPUT_SCHEMAS['machines.remove'], input => input.serverId),
-    inputHints: { description: 'Revoke the machine from its Home and clean up its Provider state.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
+    inputHints: { description: 'Remove the computer from its Home, sign it out, and clean up its Provider state.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
   },
   {
     id: MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1, title: 'Update Happier CLI on a Machine',

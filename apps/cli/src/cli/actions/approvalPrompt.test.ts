@@ -15,6 +15,8 @@ vi.mock('node:fs', async (importOriginal) => {
 });
 
 // Load presentation before the tests replace process terminal streams.
+import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
+
 import './approvalPrompt';
 import { createCliActionApprovalPresenter } from './createCliActionApprovalPresenter';
 import { printActionCliSuccessWarning } from './commandPresentation';
@@ -362,7 +364,7 @@ describe('CLI Action approval presenter', () => {
     expect(outcome).toBeUndefined();
   });
 
-  it.each(['machines.access.grant.set', 'machines.access.grant.remove', 'machines.access.leave'])(
+  it.each(['machines.access.grant.set', 'machines.access.grant.remove', 'machines.access.leave', MACHINE_REMOVE_ACTION_ID_V1])(
     'leaves %s pending for the owner when a terminal credential passes --yes', async actionId => {
       const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
       const decide = vi.fn(async () => ({ ok: true as const, result: {} }));

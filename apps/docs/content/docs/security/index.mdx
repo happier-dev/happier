@@ -120,8 +120,9 @@ Another signed-in device can revoke that sign-in. In the unreleased 0.3 CLI,
 of your recovery key. With `--all` it always asks.
 
 A CLI paired to a Machine can sign out its own device with `happier auth logout`.
-If `happier auth devices sign-out` returns `present_user_required`, open
-**Settings → Account → Devices** in the app to sign out the other device.
+To sign out a device from a paired CLI, run `happier auth devices sign-out <id>`
+and approve the request in the Happier app **Inbox**. The `--yes` flag is accepted
+for compatibility and has no effect.
 To end all device sign-ins, open **Settings → Account** in the app. Under
 **Sign-in & security**, expand **More security**, choose **All sign-in & security
 settings**, then select **Sign out everywhere**. You can also choose

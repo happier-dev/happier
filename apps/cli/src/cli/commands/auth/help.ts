@@ -46,7 +46,7 @@ ${chalk.bold('Usage:')}
   happier auth pair-remote --ssh <user@host> [--home <saved>|--home-url <url>|--home-descriptor-file <path|->] [--authorize-unattended-team-access] [--json]       Pair a remote machine to a Home over SSH
   happier auth logout [--all] [--yes]     Log out (selected Home by default). Asks first when this computer may hold the only copy of your recovery key, and always with --all
   happier auth devices list [--json]   List devices signed in to the selected Home
-  happier auth devices sign-out <id> [--yes] [--json]   Sign out one device
+  happier auth devices sign-out <id> [--yes] [--json]   Request a device sign-out in the Happier app Inbox. --yes has no effect
   happier auth api-tokens create --label <label> [--expires-at <ISO date>] [--encryption] [--authorize-unattended-team-access] [--json]
   happier auth api-tokens list [--json]
   happier auth api-tokens revoke <tokenId> [--json]
@@ -83,7 +83,7 @@ ${chalk.bold('Options:')}
   --recover-account-material  Recheck the selected Home mode and recover missing E2EE material (normally used by setup)
   --print-configure-links  Print advanced URL compatibility links for tooling (rare)
   --all      When used with logout, sign out of all Homes and delete the local Happier data; a Home hosted on this computer is kept
-  --yes      Confirm a logout, a device sign-out, an Account security change or revoke-all without an interactive prompt
+  --yes      Confirm a logout, an Account security change or revoke-all without an interactive prompt
   --revision  Expected password credential revision for change/remove (defaults to 1; use "security get" to read the current revision)
   --recover   Replace an E2EE password using the Account recovery key
   --invitation-token  Preserve a bounded Team invitation reference through native login/provision; membership stays with the invitation owner

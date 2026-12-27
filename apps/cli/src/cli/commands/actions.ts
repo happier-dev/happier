@@ -486,7 +486,10 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       credentials, readCredentials, signal, serverApiUrl: fixedServer?.serverApiUrl });
     if (refusal) unwrapOuterActionResult(refusal);
   }
-  const approve = hasInvokeOption(args, INVOKE_YES_FLAG);
+  const irreversible = localInvocation?.spec.irreversible === true;
+  const answersHere = irreversible && credentials
+    && (await import('@/cli/actions/ownTerminalAnswer')).answersOwnTerminalQuestion(localInvocation.spec, credentials.token);
+  const approve = hasInvokeOption(args, INVOKE_YES_FLAG) && (!irreversible || Boolean(answersHere));
   const onApprovalRequested = credentials && !isSecretRequest
     ? (await import('@/cli/actions/createCliActionApprovalPresenter')).createCliActionApprovalPresenter({
         actionId: requested, json, envelopeKind: 'actions_invoke', approve,
@@ -520,13 +523,11 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       });
     }
   }
-  const answersHere = localInvocation?.spec.irreversible === true && !approve && credentials
-    && (await import('@/cli/actions/ownTerminalAnswer')).answersOwnTerminalQuestion(localInvocation.spec, credentials.token);
   const useExternalActionClient = !localInvocation || executionTarget !== undefined
     || !isSessionBoardReadOrUpsertActionIdV1(localInvocation.actionId);
   const executorOptions = credentials ? {
     credentials,
-    ...(answersHere && !(await import('@/terminal/prompts/promptInput')).isInteractiveTerminal() ? { refuseUnansweredAsk: true as const } : {}),
+    ...(answersHere && !approve && !(await import('@/terminal/prompts/promptInput')).isInteractiveTerminal() ? { refuseUnansweredAsk: true as const } : {}),
     ...(serverIdentityId ? { serverIdentityId } : {}),
     readCredentials,
     ...(useExternalActionClient ? { externalActionClient: true as const } : {}),

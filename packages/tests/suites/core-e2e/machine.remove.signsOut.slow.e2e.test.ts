@@ -4,7 +4,14 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 
-import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, AccountSignInsListOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
+import {
+  ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1,
+  ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1,
+  AccountSignInsListOutputSchema,
+} from '@happier-dev/protocol/auth/accountSignIns';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ApprovalQueueListResultV1Schema, ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
+import { isApprovalRequestV2InFlightStatus } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import {
   buildAccountStoredContentCompatibilityHttpHeadersV1,
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
@@ -15,6 +22,9 @@ import {
   ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1,
   ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1,
   ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1,
+  APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
+  APPROVAL_REQUEST_GET_ACTION_ID_V1,
+  APPROVAL_REQUEST_LIST_ACTION_ID_V1,
   MACHINE_LIST_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
@@ -30,7 +40,8 @@ import { startTeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { waitForRegexInFile } from '../../src/testkit/waitForRegexInFile';
-import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
+import { runCliJson, type JsonEnvelope } from '../../src/testkit/uiE2e/cliJson';
+import { waitFor } from '../../src/testkit/timing';
 
 const AccountSignInsListEnvelopeSchema = z.object({ data: AccountSignInsListOutputSchema });
 const run = createRunDirs({ runLabel: 'core' });
@@ -73,12 +84,31 @@ describe('Remove machine signs out a paired computer', () => {
         // The existing auth lookup selects revocation state. An already-bound registration adds no query.
         expect(await countBindingReads() - beforeRegistration).toBe(0);
 
-        const invoke = (cliHomeDir: string, label: string, action: string, input: unknown) => runCliJson({
+        const pairedCli = (cliHomeDir: string, label: string, args: string[]) => runCliJson({
           testDir, cliHomeDir, label, serverUrl: fixture.actionServerApiUrl,
           webappUrl: fixture.server.baseUrl, env: { ...process.env, NODE_OPTIONS: fixture.sourceOptions },
           launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, acceptedExitCodes: [1],
-          args: ['actions', 'invoke', action, '--input-json', JSON.stringify(input), '--yes', '--json'],
+          args,
         });
+        const invoke = (cliHomeDir: string, label: string, action: string, input: unknown) => pairedCli(cliHomeDir, label,
+          ['actions', 'invoke', action, '--input-json', JSON.stringify(input), '--yes', '--json']);
+        async function decideInApp(invocation: JsonEnvelope, actionId: string, decision: 'approve' | 'reject') {
+          expect(invocation).toMatchObject({ ok: true });
+          const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(invocation.data);
+          const queue = await owner.executeAsPerson(APPROVAL_REQUEST_LIST_ACTION_ID_V1, { actionId, status: 'open' });
+          if (!queue.ok) throw new Error(`Could not read the App Inbox (${queue.errorCode})`);
+          expect(ApprovalQueueListResultV1Schema.parse(queue.result).items.map(item => item.artifactId)).toEqual([artifactId]);
+          expect(await owner.executeAsPerson(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId, decision }))
+            .toMatchObject({ ok: true });
+          await waitFor(async () => {
+            const result = await owner.executeAsPerson(APPROVAL_REQUEST_GET_ACTION_ID_V1, { artifactId });
+            if (!result.ok) throw new Error(`Could not read the App decision (${result.errorCode})`);
+            const { request } = ApprovalRequestGetResultV1Schema.parse(result.result);
+            if (isApprovalRequestV2InFlightStatus(request.status)) return false;
+            expect(request).toMatchObject({ status: decision === 'approve' ? 'executed' : 'rejected' });
+            return true;
+          }, { context: `${actionId} ${decision} in the App`, failFast: true });
+        }
         await fixture.assertKnownGoodMachineControl(owner, removed);
         await fixture.assertKnownGoodMachineControl(owner, retained);
         expect(await invoke(removed.homeDir, 'removed-before', MACHINE_LIST_ACTION_ID_V1, { serverId: fixture.serverId }))
@@ -111,10 +141,12 @@ describe('Remove machine signs out a paired computer', () => {
         expect(await outsiderRevoke.json()).toEqual({ error: 'machine_not_found' });
 
         const beforeRemoval = fixture.requestProxy?.entries().length ?? 0;
-        const revoked = await invoke(removed.homeDir, 'remove-self', MACHINE_REMOVE_ACTION_ID_V1, { serverId: fixture.serverId, machineId });
-        expect(fixture.requestProxy?.entries().slice(beforeRemoval).filter(request => request.method === 'POST'
-          && request.path === revokePath)).toMatchObject([{ statusCode: 200 }]);
-        expect(revoked).toMatchObject({ ok: true, data: { status: 'revoked_cleanup_pending' } });
+        const removalRequests = () => fixture.requestProxy?.entries().slice(beforeRemoval)
+          .filter(request => request.method === 'POST' && request.path === revokePath);
+        const pendingRemoval = await pairedCli(removed.homeDir, 'remove-self', ['machines', 'remove', '--machine-id', machineId, '--yes', '--json']);
+        expect(removalRequests()).toHaveLength(0);
+        await decideInApp(pendingRemoval, MACHINE_REMOVE_ACTION_ID_V1, 'approve');
+        expect(removalRequests()).toMatchObject([{ statusCode: 200 }]);
         const daemonLogPath = removed.daemon.state.daemonLogPath;
         if (!daemonLogPath) throw new Error('Removed daemon did not publish its log path');
         await waitForRegexInFile({ path: daemonLogPath, regex: /\[API MACHINE\] Auth failed/,
@@ -165,15 +197,39 @@ describe('Remove machine signs out a paired computer', () => {
         });
         const { data: { signIns } } = AccountSignInsListEnvelopeSchema.parse(beforeSignOut);
         expect(signIns[0]).toMatchObject({ machineId: repaired.machineId, current: true });
-        const signOut = await owner.executeAsPerson(ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, { signInId: signIns[0].id });
-        expect(signOut).toMatchObject({ ok: true, result: { status: 'signed_out' } });
+        const targetSignInId = signIns[0].id;
+        const readRetainedSignIns = async () => AccountSignInsListEnvelopeSchema.parse(
+          await invoke(retained.homeDir, 'retained-device-list', ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, {}),
+        ).data.signIns.map(row => row.id).sort();
+        const beforeSignOutIds = await readRetainedSignIns();
+        const beforeSignOutRequests = fixture.requestProxy?.entries().length ?? 0;
+        const signOutRequests = () => fixture.requestProxy?.entries().slice(beforeSignOutRequests)
+          .filter(request => request.method === 'POST' && request.path === ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1);
+        for (const decision of ['reject', 'approve'] as const) {
+          const pending = await pairedCli(retained.homeDir, `request-device-sign-out-${decision}`,
+            ['auth', 'devices', 'sign-out', targetSignInId, '--yes', '--json']);
+          expect(signOutRequests()).toHaveLength(0);
+          await decideInApp(pending, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, decision);
+          if (decision === 'reject') {
+            expect(signOutRequests()).toHaveLength(0);
+            expect(await readRetainedSignIns()).toEqual(beforeSignOutIds);
+          } else {
+            expect(signOutRequests()).toMatchObject([{ statusCode: 200 }]);
+            expect(await readRetainedSignIns()).toEqual(beforeSignOutIds.filter(id => id !== targetSignInId));
+          }
+        }
         expect(await invoke(repaired.homeDir, 'device-signed-out', MACHINE_LIST_ACTION_ID_V1, { serverId: fixture.serverId }))
           .toMatchObject({ ok: false, error: { code: 'action_home_signed_out' } });
 
-        const revokedAgain = await invoke(retained.homeDir, 'remove-repaired', MACHINE_REMOVE_ACTION_ID_V1, {
+        const beforeSecondRemoval = fixture.requestProxy?.entries().length ?? 0;
+        const secondRemovalRequests = () => fixture.requestProxy?.entries().slice(beforeSecondRemoval)
+          .filter(request => request.method === 'POST' && request.path === `/v1/machines/${repaired.machineId}/revoke`);
+        const pendingSecondRemoval = await invoke(retained.homeDir, 'remove-repaired', MACHINE_REMOVE_ACTION_ID_V1, {
           serverId: fixture.serverId, machineId: repaired.machineId,
         });
-        expect(revokedAgain).toMatchObject({ ok: true, data: { ok: true, machineAlreadyRevoked: false } });
+        expect(secondRemovalRequests()).toHaveLength(0);
+        await decideInApp(pendingSecondRemoval, MACHINE_REMOVE_ACTION_ID_V1, 'approve');
+        expect(secondRemovalRequests()).toMatchObject([{ statusCode: 200 }]);
         expect(await invoke(removed.homeDir, 'repaired-then-removed', MACHINE_LIST_ACTION_ID_V1, { serverId: fixture.serverId }))
           .toMatchObject({ ok: false, error: { code: 'action_home_signed_out' } });
 

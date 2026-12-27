@@ -92,20 +92,19 @@ async function devicesCommand(args: string[]): Promise<unknown> {
 describe('happier auth devices', () => {
   afterEach(() => { process.exitCode = undefined; });
 
-  it('lists devices and preserves the Home present-user refusal after CLI confirmation', async () => {
-    await withDevicesHome(async ({ devices, requestedRevokeIds }) => {
+  it('lists devices on the selected Home', async () => {
+    await withDevicesHome(async ({ devices }) => {
       expect(await devicesCommand(['list'])).toMatchObject({ ok: true, data: { signIns: devices } });
+    });
+  }, 120_000);
 
-      expect(await devicesCommand(['sign-out', 'laptop'])).toMatchObject({
-        ok: false, error: { code: 'confirmation_declined' },
+  it.each([{ flags: [] }, { flags: ['--yes'] }])('leaves sign-out pending in the App Inbox ($flags)', async ({ flags }) => {
+    await withDevicesHome(async ({ requestedRevokeIds, createdArtifactIds }) => {
+      expect(await devicesCommand(['sign-out', 'laptop', ...flags])).toMatchObject({
+        ok: true, data: { kind: 'approval_request_created', artifactId: expect.any(String) },
       });
+      expect(createdArtifactIds).toHaveLength(1);
       expect(requestedRevokeIds).toEqual([]);
-
-      expect(await devicesCommand(['sign-out', 'laptop', '--yes'])).toMatchObject({
-        ok: false, error: { code: 'present_user_required' },
-      });
-      expect(requestedRevokeIds).toEqual(['laptop']);
-      expect(await devicesCommand(['list'])).toMatchObject({ ok: true, data: { signIns: devices } });
     });
   }, 120_000);
 

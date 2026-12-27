@@ -50,7 +50,7 @@ function describeTokenStandingDeploys(value: Readonly<{ deployment?: Readonly<{ 
 }
 
 function createAccountSecurityActionSpecs() {
-  const deviceSignOutSummary = 'The device loses access to the Account. It keeps data already downloaded. Your recovery key stays the same. Sessions, Workflows and wakes the device started on other people’s Machines stop at their next request.';
+  const deviceSignOutSummary = 'The device loses access to the Account. It keeps data already downloaded. Your recovery key stays the same. Work on another person’s computer runs under its own sign-in.';
   const legacySignOutSummary = 'Devices signed in before the update lose access. This device and other recorded sign-ins stay signed in.';
   return Object.freeze([
   {

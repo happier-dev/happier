@@ -1,5 +1,6 @@
 import { canCredentialDecideV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { MachineAccessHttpActionIdSchema } from '@happier-dev/protocol/actions/specs/machine/access';
+import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
 import { ACCOUNT_DELETE_ACTION_ID_V1, HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
@@ -121,11 +122,13 @@ async function describeIrreversiblePrompt(actionId: string, getInput: (() => unk
     .concat("This can't be undone.", '', prompt).join('\n');
 }
 
-/** Machine access permission writes use Home's non-Machine present-user guard. */
-async function needsMachineAccessOwnerApproval({ actionId, credentialToken }: CliActionApprovalPresenterOptions): Promise<boolean> {
-  if (!credentialToken || !MachineAccessHttpActionIdSchema.safeParse(actionId).success) return false;
+/** Machine removal and access permission writes use Home's non-Machine present-user guard. */
+async function needsMachineOwnerApproval({ actionId, credentialToken }: CliActionApprovalPresenterOptions): Promise<boolean> {
+  const removesMachine = actionId === MACHINE_REMOVE_ACTION_ID_V1;
+  if (!credentialToken || (!removesMachine && !MachineAccessHttpActionIdSchema.safeParse(actionId).success)) return false;
   const authority = readAuthTokenProvenance(decodeJwtPayload(credentialToken), { allowLegacyHome: true })?.provenance.authority;
   if (!authority || (authority !== 'session_runtime' && canCredentialDecideV1({ authority, grant: null }))) return false;
+  if (removesMachine) return true;
   const { loadActionSpecAsync } = await import('@happier-dev/protocol/actions/actionSpecsAsync');
   const method = (await loadActionSpecAsync(actionId))?.serverTransport?.method;
   return method === 'PUT' || method === 'DELETE';
@@ -140,7 +143,7 @@ export async function presentCliActionApproval(
     ? await readPreview?.() : null;
   const erasure = AccountErasureReviewV1Schema.safeParse(readRecord(preview).accountErasure);
   const custody = TeamArtifactCustodyReviewV1Schema.safeParse(readRecord(preview).teamArtifactCustody);
-  const decidedInApp = options.appOnly || await needsMachineAccessOwnerApproval(options);
+  const decidedInApp = options.appOnly || await needsMachineOwnerApproval(options);
   const asksHere = !decidedInApp && options.approve !== true && isInteractiveTerminal();
   const pointToApp = () => { if (!options.json) console.error(`Awaiting approval ${artifactId} — approve in the app`); };
   if (options.json) console.error(JSON.stringify({ v: 1, ok: true, kind: options.envelopeKind,
