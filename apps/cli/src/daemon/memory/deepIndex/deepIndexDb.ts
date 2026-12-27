@@ -4,6 +4,7 @@ import {
   protectSqliteDatabaseFilesSync,
   resolveSqliteSupportedValueBatchSize,
   type SqliteDatabaseSync,
+  isSqliteSchemaBehindSync,
 } from '../../persistence/sqliteSync';
 import { tokenizeMemoryText } from '../tokenizeMemoryText';
 import { createMemoryFtsIndex, ensureMemoryFtsIndexSchema, type MemoryFtsSearchFilter } from '../memoryFtsIndex';
@@ -425,6 +426,9 @@ function ensureSchema(db: SqliteDatabaseSync): void {
   rebuildChunkFts(db);
   db.exec(`PRAGMA user_version=${DEEP_INDEX_SCHEMA_VERSION}`);
 }
+
+export const isDeepIndexBehind = (dbPath: string): boolean =>
+  isSqliteSchemaBehindSync(dbPath, DEEP_INDEX_SCHEMA_VERSION);
 
 /** The daemon reads only an index that the child writer has already prepared. */
 export function openDeepIndexReader(args: Readonly<{ dbPath: string }>): DeepIndexReader {

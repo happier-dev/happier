@@ -36,8 +36,8 @@ import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 
 import { resolveMemoryIndexPaths } from './memoryIndexPaths';
-import { openSummaryShardIndexReader, type SummaryShardIndexReader } from './summaryShardIndexDb';
-import { openDeepIndexReader, type DeepIndexReader } from './deepIndex/deepIndexDb';
+import { isSummaryShardIndexBehind, openSummaryShardIndexReader, type SummaryShardIndexReader } from './summaryShardIndexDb';
+import { isDeepIndexBehind, openDeepIndexReader, type DeepIndexReader } from './deepIndex/deepIndexDb';
 import type { MemorySearchIndexReaders } from './searchMemory';
 import { createMemoryExternalTranscriptObservation, type MemoryExternalObservation } from './externalTranscriptObservation';
 import { isExternalMemoryStorageId } from './externalTranscriptIndex';
@@ -168,7 +168,9 @@ export async function prepareMemoryWorker(params: Readonly<{
   const observedSessionIds = new Set<string>();
   // Retained rows predate this worker's volatile admissions. Read their identities
   // once at startup; subsequent writers are represented by the indexer projection.
+  // Files of an earlier version are read only after the writer has brought them up to date.
   const startupRetainedSessionIds = new Set<string>();
+  let retainedRowsRead = false;
   // The existing v1 dirty-Session record carries deferred exact eligibility and unapplied index
   // changes across restart. The Account feed can continue after the IDs are handed off durably.
   // On first use without the record, retained rows still revalidate their transcript revisions.
@@ -588,6 +590,7 @@ export async function prepareMemoryWorker(params: Readonly<{
     const indexer = await getIndexer();
     if (existing || !params.deps?.connectIndexer) await timeWebLatencyPhase('memory.startup.policy',
       () => indexer.applySettings(next, signal ? AbortSignal.any([signal, connectionLifetime.signal]) : connectionLifetime.signal));
+    if (!retainedRowsRead) await readRetainedRows();
     await startLoops();
     settingsApplied = true;
   };
@@ -612,6 +615,18 @@ export async function prepareMemoryWorker(params: Readonly<{
     for (const id of deep?.listIndexedSessionIds() ?? []) if (!externalIds.has(id)) ids.add(id);
     return [...ids];
   };
+  const indexesAreBehind = () => isSummaryShardIndexBehind(paths.tier1DbPath) || isDeepIndexBehind(paths.deepDbPath);
+  const readRetainedRows = async () => {
+    for (const id of withReaders(retainedIds)) startupRetainedSessionIds.add(id);
+    retainedRowsRead = true;
+    const record = await readFile(unappliedRevisionsPath, 'utf8').then(text => JSON.parse(text) as unknown, () => null);
+    const recorded = record && typeof record === 'object' && 'v' in record && record.v === 1 && 'sessionIds' in record
+      && Array.isArray(record.sessionIds) && record.sessionIds.every(id => typeof id === 'string') ? record.sessionIds as string[] : null;
+    for (const id of recorded ?? startupRetainedSessionIds) {
+      if (startupRetainedSessionIds.has(id) || !launchActivity) unappliedRevisionSessionIds.add(id);
+      if (launchActivity && recorded) pendingSessionChanges.set(id, { sessionId: id });
+    }
+  };
   /**
    * The last Session read that admitted each Session, with its eligibility under this settings basis.
    * Only the transcript seq and owner-metadata locality can move an admitted Session's Memory inputs
@@ -628,6 +643,8 @@ export async function prepareMemoryWorker(params: Readonly<{
     || snapshot.worker.activeOperations?.some(operation => operation.sessionIds.includes(sessionId))
     || snapshot.observedSeqBySessionId.some(([id]) => id === sessionId);
   const hasSessionWork = (sessionId: string) => hasAdmittedSessionWork(sessionId)
+    // Only the writer can look into files of an earlier version, so it is asked about every Session.
+    || (!retainedRowsRead && indexesAreBehind())
     || withReaders((tier1, deep) => tier1?.hasSessionIndexData(sessionId) === true || deep?.hasSessionIndexData(sessionId) === true);
   function discardPendingEligibility() {
     pushedAdmissions.clear();
@@ -675,14 +692,7 @@ export async function prepareMemoryWorker(params: Readonly<{
     if (stopped) return;
     const initialSettings = await timeWebLatencyPhase('memory.startup.settingsRead', readMemorySettingsFromDisk);
     if (stopped) return;
-    for (const id of withReaders(retainedIds)) startupRetainedSessionIds.add(id);
-    const record = await readFile(unappliedRevisionsPath, 'utf8').then(text => JSON.parse(text) as unknown, () => null);
-    const recorded = record && typeof record === 'object' && 'v' in record && record.v === 1 && 'sessionIds' in record
-      && Array.isArray(record.sessionIds) && record.sessionIds.every(id => typeof id === 'string') ? record.sessionIds as string[] : null;
-    for (const id of recorded ?? startupRetainedSessionIds) {
-      if (startupRetainedSessionIds.has(id) || !launchActivity) unappliedRevisionSessionIds.add(id);
-      if (launchActivity && recorded) pendingSessionChanges.set(id, { sessionId: id });
-    }
+    if (!indexesAreBehind()) await readRetainedRows();
     snapshot = { ...snapshot, settings: initialSettings,
       embeddings: buildUnavailableMemoryEmbeddingsDiagnostics(initialSettings.embeddings),
       worker: { ...snapshot.worker, state: initialSettings.enabled ? 'indexing' : 'disabled' } };
@@ -1018,8 +1028,10 @@ export async function prepareMemoryWorker(params: Readonly<{
     },
     reconcileRetainedSessionAccess: () => serializeSettings(async () => {
       // Cursor loss also loses revisions: every retained Session revalidates on first sight.
-      for (const id of withReaders(retainedIds)) unappliedRevisionSessionIds.add(id);
-      await persistUnappliedRevisions();
+      if (retainedRowsRead) {
+        for (const id of withReaders(retainedIds)) unappliedRevisionSessionIds.add(id);
+        await persistUnappliedRevisions();
+      }
       // Drain already-admitted work before requalifying after cursor loss.
       snapshot = { ...snapshot, indexesQualified: false };
       discardPendingEligibility();
