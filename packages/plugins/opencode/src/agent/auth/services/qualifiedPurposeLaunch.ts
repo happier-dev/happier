@@ -394,7 +394,7 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
           request,
           authContent: qualifiedAuth.authContent,
           requestAuthEnvironment,
-          nativeEnvironment,
+          nativeEnvironment: { ...nativeEnvironment, ...qualifiedAuth.env },
           nativeConfig: qualifiedAuth.configPart,
         })
       : request;
