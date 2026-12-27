@@ -287,6 +287,36 @@ describe('createSecureAccessTailscaleHandler', () => {
         }));
     });
 
+    it('keeps the path of a Home that is mounted only there', async () => {
+        tailscaleMocks.runTailscaleStatusJson.mockResolvedValue({
+            backendState: 'Running',
+            authUrl: null,
+            dnsName: 'my-machine.tailnet.ts.net',
+            tailnetName: 'tailnet.ts.net',
+            magicDnsEnabled: null,
+            interfaceName: null,
+            sourceRanges: [],
+            tailscaleIps: [],
+            loggedIn: true,
+            running: true,
+            daemonReachable: true,
+        });
+        tailscaleMocks.runTailscaleServeStatus.mockResolvedValueOnce(
+            'https://my-machine.tailnet.ts.net\n|-- / proxy http://127.0.0.1:9999\n|-- /home proxy http://127.0.0.1:3005',
+        );
+
+        const { result } = await collectHandlerRun({
+            handler: createSecureAccessTailscaleHandler(),
+            input: { upstreamUrl: 'http://127.0.0.1:3005', servePath: '/', loginPolicy: 'skip' },
+        });
+
+        expect(result).toEqual(expect.objectContaining({
+            serveEnabled: true,
+            shareableHttpsUrl: 'https://my-machine.tailnet.ts.net/home',
+        }));
+        expect(tailscaleMocks.runTailscaleServeEnable).not.toHaveBeenCalled();
+    });
+
     it('polls for serve approval and completes when the expected https URL becomes available', async () => {
 
         relayAccessMocks.getRelayAccessProvider.mockReturnValue({

@@ -467,7 +467,8 @@ function appendServePathToHttpsUrl(baseUrl: string | null, servePath: string): s
     if (parsed.protocol !== 'https:') {
       return null;
     }
-    parsed.pathname = servePath;
+    // The status already carries the path a Home is mounted at.
+    if (servePath !== '/') parsed.pathname = servePath;
     parsed.search = '';
     parsed.hash = '';
     const rendered = parsed.toString();
