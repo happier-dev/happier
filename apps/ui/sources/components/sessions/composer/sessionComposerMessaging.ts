@@ -118,7 +118,8 @@ export async function submitSessionComposerMessagingAction(input: Omit<Parameter
     // A root refusal/unknown after target preparation still names the concrete
     // attempted leaves. Resolution itself failing has no invented recipients.
     const results = fanout?.success ? fanout.data.results : resolved?.targets.map(target => ({ target, result }));
-    let combined = result;
+    let transcriptResult = result;
+    let singleResult: ActionExecuteResult | undefined;
     if (custody && results?.length) {
         const current = SessionMessageSendActionResultV1Schema.parse({ kind: 'fanout', results });
         if (!('kind' in current)) throw new Error('Expected exact message results');
@@ -133,10 +134,11 @@ export async function submitSessionComposerMessagingAction(input: Omit<Parameter
         // real Action result still belongs in its source presentation entry.
         if (input.isAccountCurrent()) repository.retainSessionMessagingDraftCustody({ ...input, custody });
         await repository.saveSessionDraftsForSend(input);
-        combined = custody.targets.selector ? { ok: true, result: { kind: 'fanout', results: custody.results } } : custody.results[0].result;
+        transcriptResult = { ok: true, result: { kind: 'fanout', results: custody.results } };
+        if (!custody.targets.selector) singleResult = custody.results[0].result;
     }
-    await recordSessionComposerMessageResult({ ...input, intent, result: combined, isCurrent: input.isAccountCurrent });
-    return combined;
+    await recordSessionComposerMessageResult({ ...input, intent, result: transcriptResult, isCurrent: input.isAccountCurrent });
+    return singleResult ?? transcriptResult;
 }
 
 /** Freeze source bytes once before target fanout; the caller releases its captures after all leaves settle. */

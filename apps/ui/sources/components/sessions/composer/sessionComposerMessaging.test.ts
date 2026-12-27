@@ -130,6 +130,57 @@ describe('Session composer messaging handoff', () => {
             expect.objectContaining({ sessionId: 'model-session', localId: attempt.localId, reply: 'return', returnToSessionId: 'source' })]);
     });
 
+    it('reopens a Manager Ask bound to its original recipient while returning a single Action result', async () => {
+        const serverId = await homes.addHome({ name: 'Manager Ask', serverUrl: 'https://manager-ask.test', accountId: 'alice', currentAccount: true });
+        const scope = { serverId, accountId: 'alice' };
+        const intent = { kind: 'ask', target: { selector: 'manager' }, reply: 'return' } as const;
+        const values = new Map<string, string>();
+        const repository = createSessionDraftRepository({ syncEnabled: false,
+            storage: { getString: key => values.get(key), getAllKeys: () => [...values.keys()], set: (key, value) => { values.set(key, value); }, delete: key => { values.delete(key); } },
+            cipher: { seal: async (address, document) => ({ t: 'plain', v: createSessionDraftPrivatePayloadV2(address, document) }),
+                open: async (_address, content) => content.t === 'plain' ? content.v.document : null },
+        });
+        repository.writeExistingSessionDraft({ scope, sessionId: 'source', patch: { text: 'Review this', sessionMessaging: intent } });
+        const attempt = repository.getOrCreateSessionMessagingDraftMutationAttempt({ scope, sessionId: 'source', intent,
+            currentness: repository.captureSessionDraftCurrentness({ scope, address: { kind: 'session', sessionId: 'source' } }) });
+        if (!attempt) throw new Error('Draft attempt required');
+        const entryLocalId = deriveSessionMessageInvocationLocalIdV1(attempt.localId);
+        homes.answer(serverId, '/v2/sessions/source', { body: { session: createPlainSessionCurrentProjectionRecordFixture({ id: 'source' }) } });
+        let stored: unknown;
+        homes.answer(serverId, '/v2/sessions/source/messages', { select: input => {
+            stored = input;
+            return { body: { didWrite: true, message: { id: 'source-entry', localId: entryLocalId, seq: 1, createdAt: 10 } } };
+        } });
+        let manager = 'original-manager';
+        const messages: Array<{ sessionId: string; localId?: string; reply?: string; returnToSessionId?: string }> = [];
+        const execute = createFrontDoorActionExecute(createActionExecutor(createActionExecutorBoundaryFixture({
+            readSessionManager: async () => ({ kind: 'manager', address: { serverId, sessionId: manager } }),
+            sessionSendMessage: async input => {
+                messages.push(input);
+                return { status: 'accepted', localId: input.localId };
+            },
+        })));
+        await expect(messaging.submitSessionComposerMessagingAction({ scope, sessionId: 'source', localId: attempt.localId,
+            text: 'Review this', intent, execute, draftRepository: repository, isCurrent: () => true, isAccountCurrent: () => true,
+            actionInput: { sessionId: intent.target, message: 'Review this', localId: attempt.localId, reply: 'return', returnToSessionId: 'source' },
+            context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'alice', serverId, defaultSessionId: 'source' },
+        })).resolves.toEqual(admitted('accepted', attempt.localId));
+        expect(messages).toEqual([expect.objectContaining({ sessionId: 'original-manager', localId: attempt.localId,
+            reply: 'return', returnToSessionId: 'source' })]);
+
+        manager = 'replacement-manager';
+        if (!stored || typeof stored !== 'object' || !('content' in stored)) throw new Error('Source entry must exist');
+        const content = stored.content;
+        if (!content || typeof content !== 'object' || !('v' in content)) throw new Error('Plain source content required');
+        const reopened = normalizeRawMessage('source-entry', entryLocalId, 10, RawRecordSchema.parse(content.v), { messageRole: 'event', seq: 1 });
+        if (!reopened) throw new Error('Source entry must normalize');
+        const [message] = reducer(createReducer(), [reopened]).messages;
+        expect(readSessionMessageInvocation(message!, { serverId, sessionId: 'source' })?.invocation).toMatchObject({
+            target: intent.target, reply: 'return',
+            targets: [{ target: { serverId, sessionId: 'original-manager' }, localId: attempt.localId, immediate: { status: 'accepted' } }],
+        });
+    });
+
     it('persists one non-executing source entry with the frozen targets and immediate refusals', async () => {
         const serverId = await homes.addHome({ name: 'Ask source', serverUrl: 'https://ask-source.test', accountId: 'alice', currentAccount: true });
         const source = createPlainSessionCurrentProjectionRecordFixture({ id: 'source' });
