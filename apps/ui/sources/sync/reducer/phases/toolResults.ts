@@ -1,7 +1,8 @@
-import type { TracedMessage } from '../reducerTracer';
+import { getProcessedKey, type TracedMessage } from '../reducerTracer';
 import type { ReducerState } from '../reducer';
 import { applyToolResultUpdateToReducerMessage } from '../helpers/applyToolResultUpdateToReducerMessage';
 import { bufferOrphanToolResult } from '../helpers/orphanToolResults';
+import { coerceStreamingToolResultChunk } from '../helpers/streamingToolResult';
 import type { ToolResultUpdate } from '../helpers/toolResultUpdateTypes';
 import { selectToolResultSessionMediaMeta } from '@/sync/domains/sessionMedia/sessionMediaMessageMeta';
 import type { NormalizedMessage } from '@/sync/typesRaw/normalize';
@@ -77,11 +78,12 @@ export function runToolResultsPhase(params: Readonly<{
                             state,
                             toolUseId: c.tool_use_id,
                             result: {
-                                key: `${msg.id}:${contentIndex}`,
+                                key: `${getProcessedKey(msg)}:${contentIndex}`,
                                 createdAt: msg.createdAt,
                                 meta: resultMeta,
                                 toolResult,
                             },
+                            replace: coerceStreamingToolResultChunk(c.content)?.snapshotRevision != null,
                         });
                         continue;
                     }

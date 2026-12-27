@@ -156,7 +156,7 @@ describe('createAcpRuntime (status error surfacing)', () => {
       type: 'turn_failed',
       issue: expect.objectContaining({
         source: 'provider_status_error',
-        sanitizedPreview: 'Provider reported an error',
+        sanitizedPreview: 'The requested model is not available. Choose another model and try again.',
       }),
     }));
     expect(sent.some((msg) => msg.type === 'turn_aborted')).toBe(false);
@@ -165,7 +165,7 @@ describe('createAcpRuntime (status error surfacing)', () => {
         provider: 'pi',
         issue: expect.objectContaining({
           source: 'provider_status_error',
-          sanitizedPreview: 'Provider reported an error',
+          sanitizedPreview: 'The requested model is not available. Choose another model and try again.',
         }),
       }),
     ]);
