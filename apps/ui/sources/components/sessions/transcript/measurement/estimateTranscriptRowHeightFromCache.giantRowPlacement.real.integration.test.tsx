@@ -320,23 +320,29 @@ describe('the installed Legend positions a transcript row from this owner\'s siz
             item: messageItem(`move-${index}`),
             signature: messageSignature({ itemId: `move-${index}`, rowState: 'stable', structuralKey: `move-${index}` }),
         }));
-        let measured: number | undefined;
+        let reported: { itemKey: string | undefined; size: number } | undefined;
         let armed = false;
         function MeasurementBoundary() {
             React.useLayoutEffect(() => {
                 if (!armed) return;
                 armed = false;
                 listRef.current!.setItemSize('move-40', { height: 100, width: 800 });
-                measured = listRef.current!.getState().sizeAtIndex(41);
+                // The arriving rows are not the list's yet: the report lands on the committed place.
+                const state = listRef.current!.getState();
+                reported = { itemKey: state.data[40]?.id, size: state.sizeAtIndex(40) };
             });
             return null;
         }
         await act(async () => { root.render(renderList(base, listRef, <MeasurementBoundary />)); });
         await flushLegendWork();
         armed = true;
-        const next: ProbeRow[] = [{ id: 'inserted', height: 56, item: messageItem('inserted'), signature: messageSignature({ itemId: 'inserted', rowState: 'stable', structuralKey: 'inserted' }) }, ...base];
+        const next: ProbeRow[] = [{ id: 'inserted', height: 56, item: messageItem('inserted'), signature: messageSignature({ itemId: 'inserted', rowState: 'stable', structuralKey: 'inserted' }) }, ...base.map((row) => row.id === 'move-40' ? { ...row, height: 100 } : row)];
         await act(async () => { root.render(renderList(next, listRef, <MeasurementBoundary />)); });
-        expect(measured).toBe(100);
+        expect(reported).toEqual({ itemKey: 'move-40', size: 100 });
+        const state = listRef.current!.getState();
+        expect(state.data[41].id).toBe('move-40');
+        expect(state.sizeAtIndex(41)).toBe(100);
+        expect(state.sizeAtIndex(40)).toBe(56);
     });
 
     function buildRows(replySignature: TranscriptItemHeightValiditySignature): ProbeRow[] {
