@@ -50,6 +50,11 @@ export function presentSharePrincipal(input: Readonly<{
         accessibilityLabel: secondaryLabel ? `${displayName}, ${secondaryLabel}` : displayName };
 }
 
+/** The directory identity on surfaces with only one line for the recipient. */
+export function formatSharePrincipalDisplayLine(principal: SharePrincipalPresentation): string {
+    return principal.secondaryLabel ? `${principal.displayName} · ${principal.secondaryLabel}` : principal.displayName;
+}
+
 /** An explicit grant to the owning Team adds no one to the displayed audience. */
 export function isGrantToOwningTeam(owner: PrincipalRefV1 | undefined, principal: PrincipalRefV1): boolean {
     return owner?.kind === 'team' && principal.kind === 'team' && principal.teamId === owner.teamId;

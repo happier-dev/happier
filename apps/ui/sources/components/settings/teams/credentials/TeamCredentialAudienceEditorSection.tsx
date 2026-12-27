@@ -12,7 +12,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useTeamGroups } from '@/hooks/teams/useTeamGroups';
 import { useTeamGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
-import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { formatSharePrincipalDisplayLine, presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 import { t } from '@/text';
 
 import type { TeamSectionContext } from '../teamSectionContext';
@@ -82,8 +82,13 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
     const nameOf = React.useCallback((key: string) => {
         if (key.startsWith('group:')) return groupDisplayNames.get(key.slice('group:'.length)) ?? pickedNames.get(key);
         const membership = members.rows.find(row => `member:${row.id}` === key);
-        return (membership ? formatAccountDisplayName(membership.account) : null) ?? pickedNames.get(key);
-    }, [groupDisplayNames, members.rows, pickedNames]);
+        if (!membership) return pickedNames.get(key);
+        return formatSharePrincipalDisplayLine(presentSharePrincipal({
+            ref: { kind: 'account', accountId: membership.accountId },
+            profile: membership.account,
+            viewerAccountId: accountId,
+        }));
+    }, [accountId, groupDisplayNames, members.rows, pickedNames]);
     React.useImperativeHandle(props.nameOfRef, () => nameOf, [nameOf]);
     const modes = offeredDeliveryModes({
         deliveryPolicy: draft.deliveryPolicy,
@@ -189,11 +194,8 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
                 <ItemGroup title={t('secrets.catalog.allowTeamAutomations')}>
                     {scopes.map(({ grant, allowed }) => {
                         const key = automationScopeKey(grant);
-                        const group = grant.kind === 'team_group' ? groups.rows.find(row => row.id === grant.teamGroupId) : undefined;
-                        const member = grant.kind === 'team_member' ? members.rows.find(row => row.id === grant.teamMembershipId) : undefined;
                         const name = grant.kind === 'team' ? t('teams.credentials.audience.everyone')
-                            : (group ? groupDisplayNames.get(group.id) : member ? formatAccountDisplayName(member.account) : null)
-                                ?? t('teams.credentials.limits.unknownSubject');
+                            : nameOf(key) ?? t('teams.credentials.limits.unknownSubject');
                         return <Item key={key} title={name} rightElement={
                             <Switch value={allowed} testID={`team-credential-automation-scope-${key}`}
                                 disabled={busy || scopeSaving || props.automationScopesDisabled}

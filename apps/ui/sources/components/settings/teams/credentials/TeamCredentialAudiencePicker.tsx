@@ -3,6 +3,7 @@ import * as React from 'react';
 import type { SessionAccessCandidateRowModel, SessionAccessDirectoryKind, SessionAccessGrantOperationModel } from '@/components/sessions/access/sessionAccessEditorTypes';
 import { useSessionAccessDirectory } from '@/components/sessions/access/useSessionAccessDirectory';
 import { presentShareSheet } from '@/components/sharing/presentShareSheet';
+import { formatSharePrincipalDisplayLine } from '@/components/sharing/sharePrincipalPresentation';
 import { buildDirectorySelectionSection } from '@happier-dev/plugin-ui/components';
 import { Item } from '@/components/ui/lists/Item';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
@@ -34,7 +35,7 @@ function optionFromRow(
             label: row.principal.displayName,
             subtitle: row.principal.secondaryLabel,
             accessibilityLabel: row.principal.accessibilityLabel,
-            onSelect: () => choose({ kind: 'member', id: membership.teamMembershipId, accountId: membership.accountId, name: row.principal.displayName }),
+            onSelect: () => choose({ kind: 'member', id: membership.teamMembershipId, accountId: membership.accountId, name: formatSharePrincipalDisplayLine(row.principal) }),
         };
     }
     if (row.teamGroup) {

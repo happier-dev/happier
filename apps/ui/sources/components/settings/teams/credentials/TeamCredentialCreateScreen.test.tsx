@@ -6,7 +6,7 @@ import { ProviderConnectionIdSchema} from '@happier-dev/protocol/providers/ids';
 import { ProviderConnectionSecurityFingerprintV1Schema } from '@happier-dev/protocol/providers/fingerprints';
 import { PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
-import { collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialDisplayNameFixture, teamCredentialPoolProfileFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamSummaryFixture } from '@/dev/testkit';
+import { accountDisplayProfileFixture, collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialDisplayNameFixture, teamCredentialPoolProfileFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createProviderConnectionViewFixture, createProviderConnectionsDescribeFixture, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -31,7 +31,17 @@ const confirmPolicyInvalidation = vi.hoisted(() => vi.fn(async () => true));
  * the screen published, resolved back to the candidate whose pinned binding is
  * sent to the Home.
  */
-const shownModals = vi.hoisted(() => [] as { chrome?: { testID?: string }; props?: Record<string, unknown> }[]);
+const shownModals = vi.hoisted(() => [] as {
+    chrome?: { testID?: string };
+    component?: React.ComponentType<Record<string, unknown>>;
+    props?: Record<string, unknown>;
+}[]);
+
+// The virtualizer requires measured native rows at this boundary.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
+});
 const providerHarness = createProviderSettingsHarness();
 installProviderSettingsRpcBoundary(providerHarness);
 
@@ -725,6 +735,65 @@ describe('TeamCredentialCreateScreen', () => {
         await vi.waitFor(() => expect(harness.requestsFor(CREATE_PATH)).toHaveLength(1));
         expect(confirmPolicyInvalidation).toHaveBeenCalledTimes(2);
         expect(harness.requestsFor(CREATE_PATH)[0]?.input).toMatchObject({ allMembersAllowedRoutes: ['direct'] });
+    });
+
+    it('carries the picked unnamed recipient identity into the form, review and direct confirmation', async () => {
+        const serverId = await addHome();
+        answerViewer(serverId, true);
+        harness.answer(serverId, SOURCES_PATH, {
+            body: {
+                candidates: [teamCredentialSourceCandidateFixture({ directExportSupport: 'supported' })],
+                supportedKinds: ['connected_pool'],
+                brokerPresentation: emptyBrokerPresentation(),
+            },
+        });
+        const unnamed = accountDisplayProfileFixture('', { name: null, firstName: null });
+        harness.answer(serverId, '/v1/teams/members/list', { body: {
+            items: [
+                teamMembershipFixture({ id: 'membership-river', accountId: 'account-river', account: unnamed }),
+                teamMembershipFixture({ id: 'membership-shore', accountId: 'account-shore', account: unnamed }),
+            ],
+            nextCursor: null,
+        } });
+        harness.answer(serverId, '/v1/teams/groups/list', { body: { items: [], nextCursor: null } });
+
+        const screen = await renderCreate(serverId);
+        await waitForTestId(screen, 'team-credential-create-source');
+        await screen.pressByTestIdAsync('team-credential-create-source');
+        const source = shownModals.at(-1)?.props;
+        const step = source?.rootStep as { sections: { options: { id: string }[] }[] };
+        await act(async () => {
+            await (source?.onSelect as (id: string) => Promise<void>)(step.sections[0]!.options[0]!.id);
+        });
+        await screen.pressByTestIdAsync('team-credential-create-ceiling:direct_allowed');
+        await screen.pressByTestIdAsync('team-credential-create-audience-add');
+        const modal = shownModals.at(-1);
+        if (!modal?.component) throw new Error('audience_picker_not_opened');
+        const picker = await renderScreen(React.createElement(modal.component, { ...modal.props, onClose: () => {} }));
+        const riverHint = 'accountDisplay.shortId(id=river)';
+        const shoreHint = 'accountDisplay.shortId(id=shore)';
+        await vi.waitFor(() => {
+            expect(picker.getTextContent()).toContain(riverHint);
+            expect(picker.getTextContent()).toContain(shoreHint);
+        });
+        await picker.pressByTestIdAsync('team-credential-audience-pick-member:membership-shore');
+        await screen.pressByTestIdAsync('team-credential-audience-mode:member:membership-shore:direct');
+        const formRecipient = screen.findAllByTestId('team-credential-create-audience-member:membership-shore')[0]?.props.title;
+        expect(formRecipient).toContain(shoreHint);
+        const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
+        const review = screen.findAllByType(ItemGroup).find(node => node.props.title === 'teams.credentials.create.reviewLabel');
+        expect(review?.findAllByProps({ title: formRecipient, detail: 'teams.credentials.delivery.direct' }).length).toBeGreaterThan(0);
+        expect(screen.getTextContent()).not.toContain(riverHint);
+
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-submit')?.props.disabled).toBe(false));
+        confirmPolicyInvalidation.mockResolvedValueOnce(false);
+        await screen.pressByTestIdAsync('team-credential-create-submit');
+        expect(confirmPolicyInvalidation).toHaveBeenCalledWith(
+            'teams.credentials.audience.directTitle',
+            expect.stringContaining(formRecipient),
+            expect.objectContaining({ destructive: true }),
+        );
+        expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
     });
 
     // Child 01 §7.1 rule 5: narrowing withdraws only direct disclosure. The

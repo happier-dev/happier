@@ -13,7 +13,7 @@ import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDisco
 import { PrivateLabelStoredV1Schema } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
-import { collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialPoolProfileFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamSummaryFixture } from '@/dev/testkit';
+import { accountDisplayProfileFixture, collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialPoolProfileFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import {
     applyTeamCredentialResource,
@@ -170,6 +170,7 @@ async function renderEditor(params?: Readonly<{
     placement?: 'machine' | 'pool' | 'none';
     /** The focused administration routes render exactly one section. */
     section?: 'access' | 'request_policy' | 'limits';
+    roster?: readonly ReturnType<typeof teamMembershipFixture>[];
     sourceReadFails?: boolean;
     limitsRefusal?: Readonly<{ status: number; error: string }>;
     requestPolicySupportUnavailable?: boolean;
@@ -198,6 +199,9 @@ async function renderEditor(params?: Readonly<{
     ]);
     const team = teamSummaryFixture({ capabilities: teamCapabilitiesFixture({}) });
     harness.answer(serverId, TEAM_GET_PATH, { body: team });
+    if (params?.roster) harness.answer(serverId, '/v1/teams/members/list', {
+        body: { items: params.roster, nextCursor: null },
+    });
     const firstPoolId = '00000000-0000-4000-8000-000000000001';
     const secondPoolId = '00000000-0000-4000-8000-000000000002';
     const pools = [
@@ -1005,6 +1009,26 @@ it('keeps saved request restrictions when support is unavailable', async () => {
 });
 
 describe('TeamCredentialEditScreen disclosure narrowing', () => {
+    it('identifies an unnamed roster member on a saved direct grant', async () => {
+        const { screen } = await renderEditor({
+            section: 'access',
+            roster: [teamMembershipFixture({
+                id: 'membership-shore',
+                accountId: 'account-shore',
+                account: accountDisplayProfileFixture('', { name: null, firstName: null }),
+            })],
+            resourceOverrides: {
+                deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] },
+                directExportSupport: 'supported',
+                memberGrants: [{ teamMembershipId: 'membership-shore', allowedRoutes: ['direct'] }],
+            },
+        });
+        await vi.waitFor(() => {
+            const row = findDeclaredRow(screen, 'team-credential-audience-member:membership-shore');
+            expect(row?.props.title).toContain(t('accountDisplay.unnamed'));
+            expect(row?.props.title).toContain(t('accountDisplay.shortId', { id: 'shore' }));
+        });
+    });
     it('shows the source refusal while keeping brokered sharing available', async () => {
         const message = "This imported Muse login doesn't report when it expires. Reconnect it with Meta sign-in to share it natively.";
         const { screen } = await renderEditor({ resourceOverrides: {
