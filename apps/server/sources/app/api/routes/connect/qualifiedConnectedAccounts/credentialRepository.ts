@@ -320,6 +320,7 @@ export async function clearQualifiedConnectedAccountsForAccountInTx(
     const deletedCredentials = await tx.serviceAccountToken.deleteMany({
         where: { accountId: params.accountId },
     });
+    await withdrawSessionConnectedAccountLoanInTx(tx, { accountId: params.accountId });
     if (deletedCredentials.count > 0) await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: params.accountId });
 
     await tx.connectedServiceAuthGroupMember.deleteMany({

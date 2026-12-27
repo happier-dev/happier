@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { db } from '@/storage/db';
-import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { inTx } from '@/storage/inTx';
+import { observeSqliteRequests, selectsField } from '@/testkit/observeSqliteRequests';
 import { logger } from '@/utils/logging/log';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { getMachineDaemonPresenceInventory } from '@/app/machines/machineDaemonPresence';
@@ -10,6 +11,7 @@ import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access
 import { verifyProviderBrokerActionRouteGrantSignatureV3 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
 import { createTeamDirectActionMaterialFixture } from './directActionMaterial.testkit';
 import { openTeamCredentialActionBroker, admitTeamCredentialActionBrokerRequest } from './actionBrokerAdmission';
+import { updateTeamCredentialResourceInTx } from './resourceUpdate';
 
 describe('finite Team Action single-use Home admission', () => {
     let harness: LightSqliteHarness;
@@ -53,12 +55,16 @@ describe('finite Team Action single-use Home admission', () => {
                 reasonCode: 'broker_unavailable', refusalReason: 'initiator_presence_unavailable' });
         } finally { warn.mockRestore(); }
         let resourceReads = 0;
+        let fullAdmissions = 0;
         const stop = observeSqliteRequests({ before: request => {
-            if (request.model === 'TeamCredentialResource' && request.action === 'findUnique') resourceReads++;
+            if (request.model === 'TeamCredentialResource' && request.action === 'findUnique') {
+                resourceReads++;
+                if (selectsField(request, 'team')) fullAdmissions++;
+            }
         } });
         const opened = await openTeamCredentialActionBroker(openInput).finally(stop);
-        // Preflight selects the Account cohort. Admission reads the resource once after fencing it.
         expect(resourceReads).toBe(2);
+        expect(fullAdmissions).toBe(2);
         expect(opened).toMatchObject({ ok: true });
         if (!opened.ok) throw new Error('Positive admission failed');
         const admitInput = { authenticatedBrokerAccountId: shared.custodian.id,
@@ -75,6 +81,65 @@ describe('finite Team Action single-use Home admission', () => {
         expect(results.find(result => !result.ok)).toEqual({ ok: false, reasonCode: 'operation_not_current' });
         expect(await admitTeamCredentialActionBrokerRequest(admitInput)).toEqual({ ok: false, reasonCode: 'operation_not_current' });
         expect(await openTeamCredentialActionBroker({ ...openInput, grantId: crypto.randomUUID() })).toMatchObject({ ok: false });
+    });
+
+    it('checks requester and purpose before probing and refuses a source disconnected during the probe', async () => {
+        const shared = await createTeamDirectActionMaterialFixture({ deliveryMode: 'brokered' });
+        if (!shared.broker) throw new Error('Missing fixture broker');
+        const broker = shared.broker;
+        const pool = await db.machinePool.create({ data: {
+            id: crypto.randomUUID(), accountId: shared.custodian.id, name: 'Action broker Pool',
+            members: { create: [{ machineId: broker.id, priorityTier: 0, enabled: true }] },
+        } });
+        const updateResource = (patch: Parameters<typeof updateTeamCredentialResourceInTx>[1]['patch']) =>
+            inTx(tx => updateTeamCredentialResourceInTx(tx, { actorAccountId: shared.custodian.id,
+                authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] }, patch }));
+        const placed = await updateResource({ resourceId: shared.resource.id, expectedRevision: shared.resource.revision,
+            brokerPlacement: { kind: 'machine_pool', poolId: pool.id } });
+        if (!placed.ok) throw new Error(`Fixture Pool placement refused: ${placed.error}`);
+
+        const readCurrentPresence = vi.fn(async () => ({
+            initiatorPresence: { state: 'known' as const, machineIds: new Set([shared.machine.id]) },
+            brokerPresence: { state: 'known' as const, machineIds: new Set([broker.id]) },
+        }));
+        const readPoolSourceEligibility = vi.fn(async () => ({
+            eligibleMachineIds: new Set<string>(),
+            reasons: new Map([[broker.id, 'connected_service_credential_reconnect_required']]),
+        }));
+        const openInput = { actorAccountId: shared.recipient.id, rootActionId: shared.consumer.actionId,
+            initiatorInstallation: { accountId: shared.recipient.id, installationId: shared.input.actionAdmission.installationId },
+            authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user', authTokenAuthenticationEvidence: [] }),
+            request: { v: 3 as const, resourceId: shared.resource.id, initiatorMachineId: shared.machine.id,
+                consumer: shared.consumer, inputDigest: computeActionInputApprovalDigestV1(shared.consumer.actionId, {}) },
+            readCurrentPresence, readPoolSourceEligibility, nowMs: Date.now(), grantId: crypto.randomUUID(),
+            signingKey: { keyId: 'test-home', secretKey: nacl.sign.keyPair().secretKey } };
+        expect(await openTeamCredentialActionBroker(openInput))
+            .toEqual({ ok: false, reasonCode: 'connected_service_credential_reconnect_required' });
+        expect(readPoolSourceEligibility).toHaveBeenCalledOnce();
+        readPoolSourceEligibility.mockClear();
+        readCurrentPresence.mockClear();
+
+        const ungranted = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.teamMembership.create({ data: { teamId: shared.team.id, accountId: ungranted.id, role: 'member' } });
+        expect.soft(await openTeamCredentialActionBroker({ ...openInput, actorAccountId: ungranted.id }))
+            .toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        expect.soft(readCurrentPresence).not.toHaveBeenCalled();
+        expect.soft(readPoolSourceEligibility).not.toHaveBeenCalled();
+
+        const undeclaredPurpose = { ...shared.consumer, purpose: { ...shared.consumer.purpose, purpose: 'undeclared-purpose' } };
+        expect.soft(await openTeamCredentialActionBroker({ ...openInput, request: {
+            ...openInput.request, consumer: undeclaredPurpose,
+        } })).toEqual({ ok: false, reasonCode: 'purpose_not_declared' });
+        expect.soft(readCurrentPresence).not.toHaveBeenCalled();
+        expect.soft(readPoolSourceEligibility).not.toHaveBeenCalled();
+
+        const result = await openTeamCredentialActionBroker({ ...openInput,
+            readPoolSourceEligibility: async () => {
+                expect(await shared.disconnectPrimary()).toEqual({ status: 'deleted' });
+                return { eligibleMachineIds: new Set([broker.id]), reasons: new Map() };
+            },
+        });
+        expect(result).toEqual({ ok: false, reasonCode: 'resource_unavailable' });
     });
 
     it('admits brokered Team credential open for an already-admitted active deployment after requester Team withdrawal while refusing new opens and cross-Team resources', async () => {

@@ -401,16 +401,19 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
 
 export async function withdrawSessionConnectedAccountLoanInTx(tx: Tx, input: Readonly<{
     accountId: string;
-    ref: QualifiedConnectedAccountRef;
+    ref?: QualifiedConnectedAccountRef;
 }>): Promise<void> {
+    const { ref } = input;
     await tx.machineSecretGrant.updateMany({
         where: {
             kind: 'session',
             session: { accountId: input.accountId },
             teamCredentialResourceId: null,
-            providerPluginId: input.ref.service.pluginId,
-            providerLocalId: input.ref.service.localId,
-            connectedAccountId: input.ref.accountId,
+            ...(ref ? {
+                providerPluginId: ref.service.pluginId,
+                providerLocalId: ref.service.localId,
+                connectedAccountId: ref.accountId,
+            } : { connectedAccountId: { not: null } }),
         },
         data: { contentEnvelope: '' },
     });

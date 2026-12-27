@@ -43,15 +43,14 @@ function readProjectSystemToolIdentity(rootActionId: string | undefined, consume
     return rootActionId === consumer.actionId && isProjectFiniteActionIdV1(rootActionId) ? consumer.purpose.consumer : null;
 }
 
-/** Reads the consumer's selected declaration body before the caller takes its
- * Account serialization lock; admission rechecks only its identity under it. */
+/** Reads the consumer's selected declaration body. */
 export async function readTeamCredentialActionDeclaration(input: TeamCredentialDeclarationRead & Readonly<{
     directRootActionId?: string;
-}>): Promise<CurrentPluginDeclarationV1 | null> {
+}>, tx: Tx = db): Promise<CurrentPluginDeclarationV1 | null> {
     const identity = readProjectSystemToolIdentity(input.directRootActionId, input.consumer)
         ?? parseQualifiedPluginActionId(input.consumer.actionId);
     if (!identity) return null;
-    return await resolveCurrentPluginDeclarationTx({ tx: db, accountId: input.accountId,
+    return await resolveCurrentPluginDeclarationTx({ tx, accountId: input.accountId,
         pluginId: identity.pluginId, version: input.consumer.pluginVersion,
         machineId: input.machineId, machineInstallationId: input.machineInstallationId });
 }

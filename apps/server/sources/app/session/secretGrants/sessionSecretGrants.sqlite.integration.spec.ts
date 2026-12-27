@@ -20,7 +20,7 @@ import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingD
 import { signMachineInstallationBindingV1 } from "@happier-dev/protocol/machines/identity/machineInstallationBindingV1";
 
 import { createSavedSecretResourceInTx, updateSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
-import { deleteQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredentialHealth, readQualifiedConnectedAccountSourceIdentitiesInTx } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository";
+import { clearQualifiedConnectedAccountsForAccountInTx, deleteQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredentialHealth, readQualifiedConnectedAccountSourceIdentitiesInTx } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository";
 import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -39,6 +39,7 @@ import { eventRouter } from "@/app/events/eventRouter";
 import { transitionSessionArchiveStateInTx } from "@/app/session/archive/transitionSessionArchiveStateInTx";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { createEnrolledE2eeFixtureAccount } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { encodeSessionTeamCredentialSlotKeyV1, type SessionTeamCredentialSlotV1 } from "@happier-dev/protocol/teams";
@@ -57,7 +58,10 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
     let harness: LightSqliteHarness;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-session-secret-grants-", initAuth: true, initEncrypt: true });
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: "happier-session-secret-grants-", initAuth: true, initEncrypt: true,
+            env: { HAPPIER_SQL_TELEMETRY: "1", HAPPIER_SQL_TELEMETRY_FINGERPRINTS: "1" },
+        });
     }, 120_000);
 
     afterAll(async () => {
@@ -78,12 +82,12 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         ]);
     });
 
-    async function fixture(shared = false) {
+    async function fixture(shared = false, machineId = "machine-r", resourceId = "resource-1") {
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" }, select: { id: true } });
         const custodian = shared
             ? await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } }) : account;
         const keys = tweetnacl.sign.keyPair();
-        const machine = await db.machine.create({ data: { id: "machine-r", accountId: custodian.id,
+        const machine = await db.machine.create({ data: { id: machineId, accountId: custodian.id,
             metadata: encodePlainMachineStoredContent({ host: "machine-r", platform: "linux", happyCliVersion: "test",
                 homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
@@ -91,11 +95,11 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             operationProtocolCapabilitiesRevision: 1,
             installationId: "installation-r", installationPublicKey: Buffer.from(keys.publicKey) } });
         const resource = await inTx(tx => createSavedSecretResourceInTx(tx, {
-            accountId: account.id, resourceId: "resource-1", displayName: "Token", kind: "token",
+            accountId: account.id, resourceId, displayName: "Token", kind: "token",
             encryptionMode: "plain",
             storedContent: { t: "plain", v: { v: 1, name: "Token", kind: "token", value: "selected-session-test-value" } },
         }));
-        expect(resource).toEqual({ ok: true, value: { resourceId: "resource-1", revision: 1 } });
+        expect(resource).toEqual({ ok: true, value: { resourceId, revision: 1 } });
         const sessionFor = (tag: string) => db.session.create({
             data: { accountId: account.id, tag, encryptionMode: "plain", metadata: "{}" }, select: { id: true } });
         const [sessionA, sessionB] = [await sessionFor("session-a"), await sessionFor("session-b")];
@@ -105,7 +109,7 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         } });
         await Promise.all([admit(sessionA.id), admit(sessionB.id)]);
         const savedSecretGrant = (sessionId: string): MachineSessionSecretGrantV1 => ({ v: 1, kind: "session",
-            ...target(sessionId), credential: { kind: "savedSecret", resourceId: "resource-1", resourceRevision: 1 },
+            ...target(sessionId), credential: { kind: "savedSecret", resourceId, resourceRevision: 1 },
             sealedContent: `sealed-secret-${sessionId}` });
         const connectedGrant = (sessionId: string, sealedContent = `sealed-oauth-${sessionId}`): MachineSessionSecretGrantV1 => ({
             v: 1, kind: "session", ...target(sessionId), sealedContent,
@@ -117,9 +121,9 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         const access = (request: Parameters<typeof accessSessionSecretGrantsInTx>[2]) =>
             inTx(tx => accessSessionSecretGrantsInTx(tx, { accountId: account.id, presentUserIssuer: false,
                 ...(shared ? { installedReaderAccountId: custodian.id } : {}) }, request));
-        const connectAccount = async () => expect((await mutateQualifiedConnectedServiceCredential({ accountId: account.id,
+        const connectAccount = async (connectedAccountId = "acct-1") => expect((await mutateQualifiedConnectedServiceCredential({ accountId: account.id,
             ref: connectedGrant(sessionA.id).credential.kind === "connectedService"
-                ? { service: { pluginId: "example.oauth", localId: "mail" }, accountId: "acct-1" } : never(),
+                ? { service: { pluginId: "example.oauth", localId: "mail" }, accountId: connectedAccountId } : never(),
             expectedCredentialRevision: null, authenticationModeId: "token", content: { t: "plain", v: { token: "member-token" } },
             metadata: { displayName: "Mail", scopes: [], providerIdentity: { accountId: "provider-member" } } })).status).toBe("written");
         return { account, custodian, machine, sessionA, sessionB, target, savedSecretGrant, connectedGrant, signed, access, connectAccount };
@@ -462,6 +466,47 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         expect(await read()).toEqual({ ok: true, grants: expect.arrayContaining([renewed, secret]) });
     });
 
+    it("withdraws all of the owner's Session loans when clearing Connected Accounts", async () => {
+        const owner = await fixture();
+        const other = await fixture(false, "machine-other", "resource-other");
+        await owner.connectAccount();
+        await owner.connectAccount("acct-2");
+        await other.connectAccount();
+        for (const f of [owner, other]) {
+            await pairInstallation(f);
+            await db.machine.update({ where: { id: f.machine.id }, data: { accessClass: "restricted" } });
+        }
+
+        const first = owner.connectedGrant(owner.sessionA.id);
+        const second = owner.connectedGrant(owner.sessionB.id);
+        if (second.credential.kind !== "connectedService") throw new Error("Missing Connected Account grant");
+        const secondLoan = { ...second, credential: { ...second.credential, accountId: "acct-2" } };
+        const otherLoan = other.connectedGrant(other.sessionA.id);
+        const saved = owner.savedSecretGrant(owner.sessionA.id);
+        const publish = (f: typeof owner, grants: MachineSessionSecretGrantV1[]) =>
+            inTx(tx => accessSessionSecretGrantsInTx(tx, { accountId: f.account.id, presentUserIssuer: true },
+                { operation: "set", ...f.target(grants[0]!.sessionId), grants }));
+        const read = (f: typeof owner, sessionId: string) => f.access(f.signed({ operation: "read", ...f.target(sessionId) }));
+        expect(await publish(owner, [first, saved])).toEqual({ ok: true, grants: [first, saved] });
+        expect(await publish(owner, [secondLoan])).toEqual({ ok: true, grants: [secondLoan] });
+        expect(await publish(other, [otherLoan])).toEqual({ ok: true, grants: [otherLoan] });
+        expect(await read(owner, first.sessionId)).toEqual({ ok: true, grants: expect.arrayContaining([first, saved]) });
+        expect(await read(owner, secondLoan.sessionId)).toEqual({ ok: true, grants: [secondLoan] });
+        expect(await read(other, otherLoan.sessionId)).toEqual({ ok: true, grants: [otherLoan] });
+
+        const { result: cleared, summary } = await captureSqlTelemetry(() =>
+            inTx(tx => clearQualifiedConnectedAccountsForAccountInTx(tx, { accountId: owner.account.id })),
+        );
+        expect(cleared.deletedCredentialCount).toBe(2);
+        const loanUpdates = summary?.sqlFingerprints
+            ?.filter(fp => fp.verb === "UPDATE" && fp.table === "MachineSecretGrant")
+            .reduce((count, fp) => count + fp.count, 0);
+        expect.soft(loanUpdates).toBe(1);
+        expect.soft(await read(owner, first.sessionId)).toEqual({ ok: true, grants: [saved] });
+        expect.soft(await read(owner, secondLoan.sessionId)).toEqual({ ok: true, grants: [] });
+        expect(await read(other, otherLoan.sessionId)).toEqual({ ok: true, grants: [otherLoan] });
+    });
+
     it("takes a sign-in that is being refreshed, and says when it must be made again", async () => {
         const f = await fixture(true);
         await shareMachine(f, "full");
@@ -639,11 +684,12 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         }
         expect(await read()).toEqual({ ok: true, grants: [brought] });
         expect(await lent()).toBeUndefined();
-        // A reinstall there doesn't leave the person's sign-in behind when their access is lowered.
+        // After a reinstall, lowering access keeps the Restricted Session sign-in.
         await db.machine.update({ where: { id: target.machineId }, data: { installationId: "installation-next" } });
         await shareMachine(f, "restricted", true);
         expect(await endSignInWithoutFullMachineAccess({ machineId: target.machineId, subjectAccountId: f.account.id })).toBe(true);
-        expect(await db.accountSignIn.count({ where: { id: currentSignInId } })).toBe(0);
+        expect(await db.accountSignIn.findUnique({ where: { id: currentSignInId }, select: { kind: true } }))
+            .toEqual({ kind: "restricted_session" });
         await db.machine.update({ where: { id: target.machineId }, data: { installationId: target.installationId } });
         expect(await read()).toEqual({ ok: true, grants: [] });
         expect(await db.machineSecretGrant.findUnique({ where: { subjectKey: machineSecretGrantStorageKey(brought) } })).toBeNull();
