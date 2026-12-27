@@ -107,6 +107,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     let writes: Row[][];
     let failInsert: boolean;
     let rejectInsertAfter: number | undefined;
+    let insertExceptionCode: string;
     let quiescenceQueries: number;
     let loseInsertResponse: boolean;
     let queryLogUnavailable: boolean;
@@ -131,6 +132,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         writes = [];
         failInsert = false;
         rejectInsertAfter = undefined;
+        insertExceptionCode = '469';
         quiescenceQueries = 0;
         loseInsertResponse = false;
         queryLogUnavailable = false;
@@ -214,8 +216,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 }
                 if (rejectInsertAfter !== undefined) {
                     // ClickHouse 25.8 may report written_rows even for a rejected block.
-                    return new Response('Code: 469. DB::Exception: (VIOLATED_CONSTRAINT)', { status: 500, headers: {
-                        'X-ClickHouse-Exception-Code': '469', 'X-ClickHouse-Query-Id': lastInsertId,
+                    return new Response(`Code: ${insertExceptionCode}. DB::Exception:`, { status: 500, headers: {
+                        'X-ClickHouse-Exception-Code': insertExceptionCode, 'X-ClickHouse-Query-Id': lastInsertId,
                         'X-ClickHouse-Summary': JSON.stringify({ written_rows: String(submitted.length) }),
                     } });
                 }
@@ -1077,16 +1079,19 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
     });
 
-    it('refunds a confirmed ClickHouse constraint rejection before a replay or another event needs the quota', async () => {
+    it.each(['469', '16'])('refunds a confirmed ClickHouse rejection with exception code %s before replay', async code => {
         await start();
         const f = await fixture();
         expect((await ingest(f, { origin }, [{ name: 'one', actorId }, { name: 'two', actorId }])).statusCode).toBe(200);
         rejectInsertAfter = 0;
+        insertExceptionCode = code;
+        queryLogUnavailable = true;
         const rejected = [{ id: 'check-constraint-rejection', name: 'purchase', actorId }];
         for (let attempt = 0; attempt < 2; attempt++) {
             const response = await ingest(f, { origin }, rejected);
             expect(response.statusCode).toBe(503);
             expect(response.json()).toMatchObject({ code: 'analytics_store_unavailable' });
+            expect(rows.size).toBe(2);
             expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
         }
         expect(quiescenceQueries).toBe(0);

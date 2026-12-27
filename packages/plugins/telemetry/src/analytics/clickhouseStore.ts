@@ -127,8 +127,6 @@ type CatalogWindow = AnalyticsWindow & { limit: number; offset?: number };
 type CatalogNames = { events: { name: string; count: number }[]; hasMore: boolean };
 type CatalogProperties = { propertyKeys: string[]; hasMore: boolean };
 
-const violatedConstraintCode = '469'; // ClickHouse VIOLATED_CONSTRAINT.
-
 type InsertObservation = Readonly<{ queryId: string; writeBefore?: number; failure?: unknown }>;
 
 function httpError(status?: number, clickhouseCode?: string | null) {
@@ -221,8 +219,8 @@ export function createClickHouseAnalyticsStore(options: {
         const code = response.headers.get('X-ClickHouse-Exception-Code');
         if (!response.ok || code) {
             const error = httpError(response.status, code);
-            if (queryId && code === violatedConstraintCode && response.headers.get('X-ClickHouse-Query-Id') === queryId) {
-                // A complete, matching constraint response ends this synchronous insert. Earlier blocks may have landed.
+            if (queryId && code && response.headers.get('X-ClickHouse-Query-Id') === queryId) {
+                // A complete, matching ClickHouse exception ends this synchronous insert. Earlier blocks may have landed.
                 throw Object.assign(error, { finishedInsertQueryId: queryId });
             }
             throw error;
