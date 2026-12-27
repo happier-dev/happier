@@ -9,6 +9,7 @@ apps/stack/bin/hstack-exec -- pnpm --dir apps/cli exec vitest run src/a.test.ts
 ```
 
 - Name the files. Write the test first, see it fail, repair the code, see it pass.
+- More than three named files go to another computer by themselves, with your open edits. `--local` keeps them here.
 - Runs take turns, and one starts when enough memory is free at that moment. One that grows past its own limit is stopped and says so. Start one at a time.
 - If somebody else's unfinished edit breaks your test, tell them and test another part meanwhile.
 - `NOT RUN: <file>` or `NOT RUN: no test has a name that matches -t <text>`: the run is red, because Vitest left out something you named. The line says with which `--config` the file runs, where that is known.
@@ -30,7 +31,7 @@ node scripts/git/commitFromPrivateIndex.mjs --message-file message.txt -- <your 
 
 ## 3. See what broke after landing
 
-Types, generated files and the tests that a change touches are checked on what has landed: mostly within minutes, the types of an app about every two hours.
+Types, generated files and the tests that a change touches are checked on what has landed: mostly within minutes, the types of the CLI about every hour, of the other apps every two hours.
 The result, with the commit that broke something, is in `.project/tmp/P03-ASSESS-1223/LANDED.md` of the `0.3` folder.
 It also names what was not read yet. Land without waiting for an app's types: your own check of an app needs a large place and often waits an hour. For a change in `packages/`, check that package first (4).
 Whoever broke it repairs it first. Don't land generated files yourself: they follow within minutes.

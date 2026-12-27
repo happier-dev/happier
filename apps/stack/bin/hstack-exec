@@ -16,7 +16,8 @@
 # installed with yarn, runs only here.
 # A worker gets the files as they are now, open edits included, in a folder of its own that is deleted afterwards.
 # Settings (git config): happier.directTests=true makes runs here wait for free memory, each with a memory limit,
-# and sends --script runs to a worker unless --local is given; the types of one package are checked here.
+# and sends --script runs, and those that name more than three test files, to a worker unless --local is given; the types
+# of one package are checked here.
 # happier.workerConfig names the JSON file that lists the
 # workers; --workers=FILE names another one. A checkout named with --repo that does not set the first has it from this one.
 
@@ -71,6 +72,10 @@ parse() {
     if [ "$direct$local" = true ]; then where=worker target=${target-}; fi
   fi
   if [ $# = 0 ]; then say 'name a command after --, or --script=NAME'; exit 64; fi
+  if [ "$where$direct$local" = heretrue ] && [ ! -f "$root/yarn.lock" ]; then
+    named=0; for one; do case "$one" in *.test.[cmjt]*|*.spec.[cmjt]*) named=$((named + 1)) ;; esac; done
+    if [ "$named" -gt 3 ]; then say "$named test files run on a worker; up to three run here, more with --local"; where=worker target=''; fi
+  fi
   if [ -n "$base" ] && [ "$where" = here ]; then
     if [ "${HSTACK_RUNNING-}" = worker ]; then say '--base and --patch start a run on a worker, not inside one'; exit 64; fi
     where=worker target=''

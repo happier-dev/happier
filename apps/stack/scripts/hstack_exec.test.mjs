@@ -295,6 +295,22 @@ test('a script goes to a worker from a checkout whose runs wait for memory, and 
   assert.doesNotMatch(here.stderr, /running on/);
 });
 
+test('a run that names more than three test files goes to a worker, and stays here with --local', { skip }, t => {
+  const { run, repo } = checkout(t);
+  const files = ['a.test.ts', 'b.spec.tsx', 'c.test.mjs', 'd.test.ts'];
+  const where = (...options) => {
+    const result = run(...options);
+    assert.equal(result.status, 0, result.stderr);
+    return /running on w/.test(result.stderr) ? 'worker' : 'here';
+  };
+  assert.equal(where('--', 'echo', ...files), 'here', 'a checkout without the setting');
+  execFileSync('git', ['config', 'happier.directTests', 'true'], { cwd: repo });
+  execFileSync('git', ['config', 'happier.directTestFreeMemory', '0'], { cwd: repo });
+  assert.equal(where('--', 'echo', ...files.slice(1), '--maxWorkers=2'), 'here');
+  assert.equal(where('--', 'echo', ...files), 'worker');
+  assert.equal(where('--local', '--', 'echo', ...files), 'here');
+});
+
 test('a checkout without packages of its own runs with those of the main one, and with its own sources', t => {
   const fixture = checkout(t);
   const { run, repo } = fixture;
