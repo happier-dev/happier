@@ -6,6 +6,21 @@ import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { isTransactionStorageError } from "@/storage/transactionErrors";
 
 describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("PostgreSQL driver statement observer", () => {
+    it("disables JIT on the first query of fresh pooled and transaction connections", async () => {
+        const supplied = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
+        if (!supplied || supplied !== process.env.DATABASE_URL) throw new Error("Use the disposable PostgreSQL DB-contract harness");
+        const client = await createDbMaintenanceClient("postgres", supplied);
+        try {
+            const pooled = await client.$queryRaw<Array<{ jit: string }>>`SHOW jit`;
+            await client.$disconnect();
+            const transactional = await client.$transaction(tx => tx.$queryRaw<Array<{ jit: string }>>`SHOW jit`);
+            expect(pooled).toEqual([{ jit: "off" }]);
+            expect(transactional).toEqual([{ jit: "off" }]);
+        } finally {
+            await client.$disconnect();
+        }
+    });
+
     it("projects a native pool acquisition timeout as unavailable and recovers after release", async () => {
         const supplied = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
         if (!supplied || supplied !== process.env.DATABASE_URL) throw new Error("Use the disposable PostgreSQL DB-contract harness");

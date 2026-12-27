@@ -565,6 +565,7 @@ function deferNetworkDriver(
 }
 
 function createPostgresAdapter(
+    provider: "postgres" | "pglite",
     databaseUrl: string,
     { onDriverStatement, postgresApplicationName, postgresTrace }: Pick<PrismaDriverAdapterOptions, "onDriverStatement" | "postgresApplicationName" | "postgresTrace">,
     sqlTelemetry: boolean,
@@ -590,6 +591,17 @@ function createPostgresAdapter(
             connectionTimeoutMillis: Math.round(poolTimeoutSeconds * 1000),
             ...(ssl !== undefined ? { ssl } : {}),
             ...(schema ? { options: `-c search_path=${quotePostgresIdentifier(schema)}` } : {}),
+            ...(provider === "postgres" ? {
+                // pg-pool awaits this once per new connection, before handing it to Prisma.
+                async onConnect(client: pg.ClientBase) {
+                    try {
+                        // Connection setup is outside the request's SQL statement accounting.
+                        await pg.Client.prototype.query.bind(client)("SET jit = off");
+                    } catch {
+                        // The setting is best effort. A rejected SET leaves the server default in effect.
+                    }
+                },
+            } : {}),
             Client: createManagedPostgresClient(pg.Client, pg.Query, onDriverStatement, sqlTelemetry, pg.types as unknown as PgTypesLike),
         }, schema ? { schema } : undefined);
         const transactionCheckoutStorage = new AsyncLocalStorage<PostgresTransactionCheckout>();
@@ -781,7 +793,7 @@ export function createPrismaDriverAdapter(
     options: PrismaDriverAdapterOptions,
 ): PrismaDriverAdapter {
     const sqlTelemetry = isSqlTelemetryEnabled();
-    if (provider === "postgres" || provider === "pglite") return createPostgresAdapter(databaseUrl, options, sqlTelemetry);
+    if (provider === "postgres" || provider === "pglite") return createPostgresAdapter(provider, databaseUrl, options, sqlTelemetry);
     if (options.onDriverStatement) throw new Error(`Driver statement observation is not implemented for ${provider}`);
     if (provider === "mysql") return createMysqlAdapter(databaseUrl, sqlTelemetry);
     const existingObserver = options.onSqliteStatementAttempt;
