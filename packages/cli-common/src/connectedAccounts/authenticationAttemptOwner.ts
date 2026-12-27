@@ -2593,7 +2593,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
                 if (ownershipFailure) return ownershipFailure;
                 const response: AttemptResponse = { status: 'unavailable', attemptId: attempt.id,
                     ...projectConnectedAccountFailure(error, {
-                        code: { outcome: 'connected_account_credential_secret_unavailable' },
+                        code: { fallback: 'connected_account_credential_secret_unavailable' },
                         phase: 'connected_account.attempt.secrets',
                     }) };
                 await destroyAttempt(attempt, response);

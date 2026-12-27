@@ -30,6 +30,7 @@ export function ConnectedAccountConfigurationSecretField(props: Readonly<{
     secretRef: string | null;
     selection?: SharedSavedSecretReferenceSelectionV1 | null;
     accountLifetime?: ActiveServerAccountScopeLifetime;
+    ownedOnly?: boolean;
     disabled: boolean;
     invalid: boolean;
     errorId: string;
@@ -51,6 +52,7 @@ export function ConnectedAccountConfigurationSecretField(props: Readonly<{
         const entry = props.secretRef ? readSavedSecretCatalogEntry(lifetime.scope, props.secretRef) : null;
         const selection = await presentSavedSecretReferencePicker({
             accountLifetime: lifetime,
+            ownedOnly: props.ownedOnly,
             selected: props.selection ?? (entry ? { ref: entry.ref, resourceRevision: entry.revision } : null),
             signal: pickerLifetime.controller.signal,
             isCurrent: lifetime.isCurrent,

@@ -184,6 +184,7 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
         case 'ownership_unproven':
             return t('connectedServices.errors.quotaOwnershipUnproven', {});
         case 'unreachable':
+        case 'home_unreachable':
             return t('errors.connectedAccountsUnavailable');
         case 'account-inconsistent':
         case 'account-mode-mismatch':

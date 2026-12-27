@@ -22,7 +22,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { FIELD_INLINE_ACTION_SIZE_PX, FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { SchemaFieldControl } from '@/components/settings/schemaFields/SchemaFieldControl';
-import { useSavedSecretCatalogEntries } from '@/components/secrets/useSavedSecretCatalog';
+import { useHasOwnedSavedSecretReference } from '@/components/secrets/useSavedSecretCatalog';
 import { buildActionRowAccessibilityLabel } from '@/components/ui/lists/actionRowAccessibility';
 import { Item } from '@/components/ui/lists/Item';
 import { usePageListInsets } from '@/components/ui/lists/listPresentation';
@@ -187,7 +187,7 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
     const [displayName, setDisplayName] = React.useState(() => props.initialDraft?.displayName ?? '');
     const [revealed, setRevealed] = React.useState(false);
     // New key | Saved key: offered only when the Account has a saved secret to pick; one of the two at a time.
-    const savedEntries = useSavedSecretCatalogEntries({ scope: props.accountLifetime?.scope ?? null });
+    const hasOwnedSavedSecret = useHasOwnedSavedSecretReference(props.accountLifetime?.scope ?? null);
     const [secretMode, setSecretMode] = React.useState<'new' | 'saved'>(() => props.initialDraft?.selectedSecrets ? 'saved' : 'new');
 
     const fields = React.useMemo(
@@ -308,7 +308,7 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
     // The primary waits for every field that must be filled; a filled value that misses its shape says so on press.
     const missingRequired = fields.some((field) => !selectedSecrets[field.id] && !(draft[field.id] ?? '')
         && !isValidPluginJsonSchemaValue(validators.get(field.id)!, ''));
-    const offersSaved = Boolean(props.accountLifetime) && savedEntries.length > 0 && fields.some((field) => field.secret === true);
+    const offersSaved = hasOwnedSavedSecret && fields.some((field) => field.secret === true);
     const mode = offersSaved ? secretMode : 'new';
     const chooseSecretMode = (next: 'new' | 'saved') => {
         setSecretMode(next);
@@ -365,6 +365,7 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
                     <ConnectedAccountConfigurationSecretField
                         fieldId={field.id}
                         testIDPrefix="connected-account-manual"
+                        ownedOnly
                         title={title}
                         description={description}
                         secretRef={selection?.ref ?? null}

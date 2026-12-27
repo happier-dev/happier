@@ -205,6 +205,18 @@ export function useSavedSecretCatalogEntries(
   );
 }
 
+/** Candidate rows for pickers that link a resource owned by this Account. */
+export function isOwnedSavedSecretReferenceEntry(entry: SavedSecretCatalogEntryV1): boolean {
+  return entry.source === 'shared_resource' && entry.relationship === 'owner' && entry.name !== null;
+}
+
+export function useHasOwnedSavedSecretReference(scope: AccountSettingsScope | null): boolean {
+  useSavedSecretCatalogSource({ scope, includeMaterial: false });
+  const read = React.useCallback(() =>
+    getSavedSecretCatalogSnapshot(scope)?.data?.some(isOwnedSavedSecretReferenceEntry) ?? false, [scope]);
+  return React.useSyncExternalStore(scope ? subscribeSavedSecretCatalogSnapshots : subscribeNoop, read, read);
+}
+
 /**
  * One Saved Secret's name for display, from the catalog's metadata alone (never material). `resolving` holds
  * while that scope's catalog is still being read; a reference the settled catalog does not list has no name.

@@ -1087,7 +1087,6 @@ const ConnectedAccountServiceController = React.memo(
             return;
         }
         if (response.status === 'connected') {
-            cancelDiscardedAttempt(response.attemptId);
             const displayName = submittedManualDraftRef.current?.displayName?.trim();
             if (displayName) await renameAccount(response.account, displayName);
             if (!isControllerCurrent()) return;

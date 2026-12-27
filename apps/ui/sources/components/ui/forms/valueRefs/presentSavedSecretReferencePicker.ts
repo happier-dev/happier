@@ -18,6 +18,7 @@ export function presentSavedSecretReferencePicker(input: Readonly<{
     isCurrent: () => boolean;
     /** The control that opened it; without one the sheet centres. */
     anchor?: PopoverAnchor;
+    ownedOnly?: boolean;
     /**
      * What the secret is for ("Repository password"): the sheet's title and the name a new secret gets
      * unless the person types another. Without it the sheet says it uses a saved secret.
@@ -50,6 +51,7 @@ export function presentSavedSecretReferencePicker(input: Readonly<{
             props: {
                 scope: input.accountLifetime.scope,
                 secretPurpose: input.title,
+                ownedOnly: input.ownedOnly,
                 referenceSelection: {
                     selected: selected.success ? selected.data : null,
                     onSelect: (selection: SharedSavedSecretReferenceSelectionV1) => {

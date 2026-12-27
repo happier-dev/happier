@@ -383,7 +383,7 @@ describe('ConnectedAccountManualForm', () => {
         expect(onSubmit).toHaveBeenCalledWith({ fields: { source: 'native' } });
     });
 
-    it('offers New key | Saved key only when the Account has a saved secret, never both rows at once', async () => {
+    it('offers Saved key only when the Account owns a saved secret', async () => {
         const { applySavedSecretCatalogPage, resetSavedSecretCatalogSnapshotsForTests } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
         resetSavedSecretCatalogSnapshotsForTests();
         const scope = { serverId: 'home-a', accountId: 'account-a' } as const;
@@ -395,16 +395,21 @@ describe('ConnectedAccountManualForm', () => {
         expect(empty.tree.findAll(node => node.props.testID === 'connected-account-manual:token:choose')).toHaveLength(0);
         await act(async () => empty.tree.unmount());
 
-        await act(async () => applySavedSecretCatalogPage({ scope, observedAt: 1, entries: [{
+        const received = {
             ref: 'happier:shared-secret:v1:resource-a', source: 'shared_resource', relationship: 'recipient', name: 'Team API key',
             kind: 'apiKey', encryptionMode: null, owner: null, accessSources: [], audience: null, ownerAccountId: 'owner-a', revision: 1,
             materialStatus: 'ready', capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false },
-        }] }));
+        } as const;
+        await act(async () => applySavedSecretCatalogPage({ scope, observedAt: 1, entries: [received] }));
         const screen = await renderScreen(<ConnectedAccountManualForm embedded title="API key" submitting={false}
             fields={keyFields} accountLifetime={accountLifetime} onSubmit={vi.fn()} />);
         const has = (testID: string) => screen.tree.findAll(node => node.props.testID === testID).length > 0;
         expect(has('connected-account-manual:token')).toBe(true);
         expect(has('connected-account-manual:token:choose')).toBe(false);
+        expect(has('connected-account-manual:mode:saved')).toBe(false);
+        await act(async () => applySavedSecretCatalogPage({ scope, observedAt: 2, entries: [received, {
+            ...received, ref: 'happier:shared-secret:v1:owned-key', name: 'My API key', relationship: 'owner', ownerAccountId: scope.accountId,
+        }] }));
         await screen.pressByTestIdAsync('connected-account-manual:mode:saved');
         expect(has('connected-account-manual:token:choose')).toBe(true);
         expect(screen.tree.findAll(node => node.type === ('TextInput' as never) && node.props.testID === 'connected-account-manual:token')).toHaveLength(0);

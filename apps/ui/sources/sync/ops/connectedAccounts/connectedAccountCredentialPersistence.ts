@@ -1,3 +1,6 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION } from '@happier-dev/protocol/connect/configurationActionIdsV1';
+import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
 import { createConnectedAccountCredentialSettlement, parseConnectedAccountConfigurationRecordContent } from '@happier-dev/cli-common/connectedAccounts';
 import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema,
     QualifiedConnectedAccountConfigurationPatchV4Schema, QualifiedConnectedAccountCredentialWriteV4Schema,
@@ -74,7 +77,11 @@ export function createUiConnectedAccountCredentialPersistence(account: LazyActio
         async readSelectedSecrets(selections: Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>>, selectedSignal?: AbortSignal) {
             const { readSavedSecretReferencesInContext } = await import('@/sync/api/account/apiSavedSecretCatalog');
             const read = await readSavedSecretReferencesInContext(account, Object.values(selections).map(selection => selection.ref), selectedSignal);
-            if (!read.ok) throw new Error('connected_account_credential_secret_unavailable');
+            if (!read.ok) {
+                if (read.failure) throw createActionExecuteFailureError(homeDomainActionFailureFromDomainFailure(
+                    CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION.submitManual, read.failure));
+                throw new Error('connected_account_credential_secret_unavailable');
+            }
             return Object.fromEntries(Object.entries(selections).map(([fieldId, selection]) => [fieldId, read.values.get(selection.ref)!.value]));
         },
         accounts: { async readExact(ref: QualifiedConnectedAccountRef) {

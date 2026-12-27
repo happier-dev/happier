@@ -946,11 +946,16 @@ it.each(['typed', 'Saved Secret'] as const)('retries a restored manual attempt r
         import('@happier-dev/protocol/account/settings/savedSecretReferenceV1'),
     ]);
     const ref = formatSharedSavedSecretRefV1('missing-attempt-recovery');
+    const receivedRef = formatSharedSavedSecretRefV1('received-recovery-key');
     homes.answer(fixture.serverId, '/v1/account/saved-secrets/resources', { body: { resources: [SavedSecretCatalogEntryV1Schema.parse({
         ref, source: 'shared_resource', relationship: 'owner', name: 'Recovery fixture', kind: 'apiKey',
         encryptionMode: 'plain', ownerAccountId: 'portable-controller', revision: 1, materialStatus: 'ready',
         capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
         audience: { accounts: [], teams: [], groups: [] },
+    }), SavedSecretCatalogEntryV1Schema.parse({
+        ref: receivedRef, source: 'shared_resource', relationship: 'recipient', name: 'Received key', kind: 'apiKey',
+        encryptionMode: 'plain', ownerAccountId: 'other-account', revision: 1, materialStatus: 'ready',
+        capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false },
     })] } });
     const { sync } = await import('@/sync/sync');
     await sync.ensurePluginAccountAvailability();
@@ -979,6 +984,7 @@ it.each(['typed', 'Saved Secret'] as const)('retries a restored manual attempt r
             await screen.pressByTestIdAsync('connected-account-manual:token:choose');
             await vi.waitFor(() => expect(screen.findAllByTestId(`saved-secret-picker:saved:${ref}`)
                 .find(node => typeof node.props.title === 'string')?.props.disabled).toBe(false));
+            expect(screen.findAllByTestId(`saved-secret-picker:saved:${receivedRef}`)).toHaveLength(0);
             await screen.pressByTestIdAsync(`saved-secret-picker:saved:${ref}`);
         } else {
             await act(async () => screen.changeTextByTestId('connected-account-manual:token', 'synthetic-recovery-input'));
@@ -1000,6 +1006,58 @@ it.each(['typed', 'Saved Secret'] as const)('retries a restored manual attempt r
         expect([...fixture.transactions.values()]).toMatchObject([{ kind: 'manual', scope: { phase: 'awaitingManual' } }]);
         expect(fixture.machineReads).toBe(0);
         expect(fixture.machineRpcs).toBe(0);
+    } finally { await screen.unmount(); }
+});
+
+it.each([
+    { kind: 'unreachable', expectedMessage: 'errors.connectedAccountsUnavailable' },
+    { kind: 'withdrawn', expectedMessage: 'connectedServices.errors.accountSavedSecretUnusable' },
+] as const)('reports a $kind Saved Secret read and retries the submitted key', async ({ kind, expectedMessage }) => {
+    await useNativeAccountHttpHost();
+    const fixture = await restorePortableFixture(cloudflare);
+    const [{ ModalProvider }, { SavedSecretCatalogEntryV1Schema }, { formatSharedSavedSecretRefV1 },
+        { captureActiveServerAccountScopeLifetime }, { refreshSavedSecretCatalog }] = await Promise.all([
+        import('@/modal'), import('@happier-dev/protocol/account/settings/savedSecretCatalogV1'),
+        import('@happier-dev/protocol/account/settings/savedSecretReferenceV1'),
+        import('@/sync/domains/scope/activeServerAccountScope'), import('@/sync/engine/settings/savedSecretCatalogEngine'),
+    ]);
+    const resourceId = 'cloudflare-sign-in-key';
+    const ref = formatSharedSavedSecretRefV1(resourceId);
+    const entry = SavedSecretCatalogEntryV1Schema.parse({
+        ref, source: 'shared_resource', relationship: 'owner', name: 'Cloudflare key', kind: 'apiKey',
+        encryptionMode: 'plain', ownerAccountId: fixture.accountId, revision: 1, materialStatus: 'ready',
+        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+        audience: { accounts: [], teams: [], groups: [] },
+    });
+    let readable = false;
+    homes.answer(fixture.serverId, '/v1/account/saved-secrets/resources', { body: { resources: [entry] } });
+    homes.answer(fixture.serverId, '/v1/account/saved-secrets/resources/materials', { select: () => {
+        if (!readable && kind === 'unreachable') throw new Error('Fixture Home transport disconnected');
+        return { body: { resources: readable ? [{
+            resourceId, encryptionMode: 'plain', entry, recipientEnvelope: null,
+            storedContent: { t: 'plain', v: { v: 1, name: entry.name, kind: entry.kind, value: 'portable-cloudflare-token-fixture' } },
+        }] : [] } };
+    } });
+    const screen = await renderScreen(<ModalProvider><PortableSetup credentials={fixture.credentials}
+        service={cloudflare} modeId="token" onCancel={() => {}} /></ModalProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-configuration:accountId')).not.toBeNull());
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected active fixture Account');
+        await act(async () => { await refreshSavedSecretCatalog(lifetime.scope, { includeMaterial: false }); });
+        await act(async () => screen.changeTextByTestId('connected-account-configuration:accountId', 'a'.repeat(32)));
+        await screen.pressByTestIdAsync('connected-account-manual:mode:saved');
+        await screen.pressByTestIdAsync('connected-account-manual:token:choose');
+        await vi.waitFor(() => expect(screen.findAllByTestId(`saved-secret-picker:saved:${ref}`)
+            .find(node => typeof node.props.title === 'string')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync(`saved-secret-picker:saved:${ref}`);
+        await screen.pressByTestIdAsync('connected-account-manual:submit');
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error:retry'), screen.getTextContent()).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t(expectedMessage));
+        expect(fixture.vendorRequests).toEqual([]);
+        readable = true;
+        await screen.pressByTestIdAsync('connected-account:error:retry');
+        await vi.waitFor(() => expect(fixture.vendorCredentialMatches).toEqual([true]));
     } finally { await screen.unmount(); }
 });
 

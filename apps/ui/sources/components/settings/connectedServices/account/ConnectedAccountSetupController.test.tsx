@@ -94,6 +94,7 @@ import {
     ConnectedServiceAuthGroupPolicyV2Schema} from '@happier-dev/protocol/connect/connected-service-schemas';
 import {
     ActionsSettingsV1Schema} from '@happier-dev/protocol/actions/actionSettings';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import {
     type QualifiedConnectedAccountPurposeBindingTargetV1} from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import {
@@ -1725,6 +1726,14 @@ describe('ConnectedAccountSetupController real ownership', () => {
 
     it.each(['oauth', 'device', 'oauthDenial', 'oauthReturn'] as const)('retires the acknowledged %s form when the attempt settles', async settlement => {
         const kind = settlement === 'device' ? 'device' : 'oauth';
+        const daemonActions = await import('@/sync/ops/connectedAccounts/connectedAccountDaemon');
+        const dispatch = vi.spyOn(daemonActions, 'runConnectedAccountAuthenticationAction');
+        onTestFinished(() => { dispatch.mockRestore(); });
+        storage.getState().applySettings({ ...storage.getState().settings,
+            actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+                [CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION.cancel]: { approvalRequiredSurfaces: ['ui'] },
+            } }),
+        }, 2);
         const denial = { error: 'invalid_scope', errorDescription: 'Workspace and project access must be requested at the same level.' };
         const callbackUrl = 'http://127.0.0.1:4000/auth/callback';
         const state = 'attempt-1.setup-state';
@@ -1829,6 +1838,10 @@ describe('ConnectedAccountSetupController real ownership', () => {
             }
             await vi.waitFor(() => expect(onConnected).toHaveBeenCalledWith({ service, accountId: 'new-account' }));
             expect(completions).toEqual([{ dirty: false, formPresent: false }]);
+            expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({
+                command: { operation: 'cancel', attemptId: 'attempt-1' },
+            }));
+            expect(Modal.show).not.toHaveBeenCalled();
             await screen.update(element());
             expect(onConnected).toHaveBeenCalledOnce();
             expect(screen.findHostByTestId(formId)).toBeNull();

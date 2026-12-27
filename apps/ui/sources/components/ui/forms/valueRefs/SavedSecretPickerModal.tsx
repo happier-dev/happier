@@ -9,7 +9,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SavedSecretChoiceList, type SavedSecretChoiceRow } from '@/components/secrets/SavedSecretChoiceList';
 import { SavedSecretCreateEditor } from '@/components/secrets/SavedSecretCreateEditor';
 import { savedSecretEntryKindLabel, savedSecretHoldsValue, sharedSecretStatusLabel } from '@/components/secrets/savedSecretRowCopy';
-import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
+import { isOwnedSavedSecretReferenceEntry, useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
@@ -20,6 +20,7 @@ export type SavedSecretPickerModalProps = CustomModalInjectedProps & Readonly<{
     /** The source editor's captured Home, retained when this modal stays mounted. */
     scope: AccountSettingsScope | null;
     secretPurpose?: string;
+    ownedOnly?: boolean;
     referenceSelection: Readonly<{
         selected: SharedSavedSecretReferenceSelectionV1 | null;
         onSelect: (selection: SharedSavedSecretReferenceSelectionV1) => void;
@@ -42,6 +43,7 @@ export function SavedSecretPickerModal(props: SavedSecretPickerModalProps) {
             <SavedSecretReferenceChoice
                 scope={props.scope}
                 secretPurpose={props.secretPurpose}
+                ownedOnly={props.ownedOnly}
                 selectedRef={props.referenceSelection.selected?.ref ?? null}
                 onSelect={select}
                 onCancel={onClose}
@@ -65,6 +67,7 @@ export function SavedSecretReferenceChoice(props: Readonly<{
     selectedRef: string | null;
     secretPurpose?: string;
     connectionStringLabel?: string;
+    ownedOnly?: boolean;
     onSelect: (selection: SharedSavedSecretReferenceSelectionV1) => void;
     /** Leaves the choice (the picker sheet closes); the create form's Cancel when there is no saved list to go back to. */
     onCancel?: () => void;
@@ -72,8 +75,8 @@ export function SavedSecretReferenceChoice(props: Readonly<{
 }>) {
     const catalog = useSavedSecretCatalog({ scope: props.scope, includeMaterial: false });
     const stale = catalog.status === 'error' || (catalog.status === 'ready' && catalog.stale);
-    // The same entries the Connect sheet's Saved tab lists: every named secret this Account can bind by reference.
     const rows = React.useMemo((): readonly SavedSecretChoiceRow[] => catalog.entries.flatMap((entry) => {
+        if (props.ownedOnly && !isOwnedSavedSecretReferenceEntry(entry)) return [];
         const resolution = catalog.resolveReference(entry.ref);
         if (entry.name === null || resolution.kind !== 'shared_resource') return [];
         const status = resolution.status;
@@ -81,7 +84,7 @@ export function SavedSecretReferenceChoice(props: Readonly<{
         const ready = status === 'ready' && !stale;
         return [{ entry, disabled: !ready, note: resolution.resolving && status === 'temporarily_unavailable' ? t('common.loading')
             : status === 'ready' ? null : resolveActionExecutionErrorMessage(resolution.errorCause, sharedSecretStatusLabel(status), { safeToRetry: true }) }];
-    }), [catalog.entries, catalog.resolveReference, stale]);
+    }), [catalog.entries, catalog.resolveReference, props.ownedOnly, stale]);
     const retry = React.useCallback(() => {
         void catalog.reload().catch(() => {});
     }, [catalog.reload]);
