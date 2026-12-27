@@ -402,9 +402,10 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
       installationSecretKey,
       homeDirectory,
       preparation,
+      refreshProjection,
       signal,
     }) => {
-      const projection = activeConnection?.readBrokerReadinessProjection() ?? null;
+      const projection = await activeConnection?.readBrokerReadinessProjection(refreshProjection ? { signal } : undefined);
       if (!projection) return { status: 'unavailable', reason: 'broker_readiness_projection_unavailable' };
       return await checkProductionRunnerBrokerReadiness({
         binding,

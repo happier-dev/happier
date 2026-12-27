@@ -94,7 +94,8 @@ export function createEphemeralRunnerHttpControlConnection<Manifest = RunnerLaun
     /** Recovery reads fail fast when the Home transport is unavailable. */
     retryTransportErrors?: boolean;
   }>): Promise<EphemeralRunnerMaterializedProjection>;
-  readBrokerReadinessProjection(): RunnerBrokerReadinessProjectionV1 | null;
+  readBrokerReadinessProjection(refresh?: Readonly<{ signal: AbortSignal }>):
+    RunnerBrokerReadinessProjectionV1 | null | Promise<RunnerBrokerReadinessProjectionV1 | null>;
 }> {
   const base = `/v1/ephemeral-runners/activations/${encodeURIComponent(input.activationId)}/endpoint`;
   const pollIntervalMs = input.pollIntervalMs ?? 1_000;
@@ -142,12 +143,12 @@ export function createEphemeralRunnerHttpControlConnection<Manifest = RunnerLaun
 
   const projection = async (commitment: string | null, signal: AbortSignal) => {
     const value = parseProjection(await call('projection', 'POST', input.createProjectionProof(commitment), signal));
-    if (value.status === 'pending') readinessProjection = value.brokerReadiness;
     if (
       input.expectedBinding
       && (value.status === 'pending' || value.status === 'materialized')
       && !isDeepStrictEqual(runnerActivationProjectionBindingV1(value.activation), input.expectedBinding)
     ) throw new Error('runner_projection_binding_mismatch');
+    readinessProjection = value.status === 'pending' ? value.brokerReadiness : null;
     return value;
   };
 
@@ -315,7 +316,10 @@ export function createEphemeralRunnerHttpControlConnection<Manifest = RunnerLaun
       listeners.clear();
       await input.closeTransport?.();
     },
-    readBrokerReadinessProjection: () => readinessProjection,
+    readBrokerReadinessProjection: refresh => refresh && reviewedLaunchManifestCommitment
+      ? projection(reviewedLaunchManifestCommitment, refresh.signal)
+        .then(value => value.status === 'pending' ? value.brokerReadiness : null)
+      : readinessProjection,
     async waitForMaterialization({ launchManifestCommitment, signal, retryTransportErrors = true }) {
       const result = await waitForProjection(
         launchManifestCommitment,

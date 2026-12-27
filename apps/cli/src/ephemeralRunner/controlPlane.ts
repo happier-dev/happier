@@ -204,6 +204,7 @@ export type EphemeralRunnerDependencies<Manifest, Materialized, Preparation> = R
     consent: RunnerConsentV1;
     manifest: Manifest;
     launchManifestCommitment: string;
+    refreshProjection: boolean;
     /** Process-local signing custody; the callee must not retain either key. */
     activationSecretKey: Uint8Array;
     installationSecretKey: Uint8Array;
@@ -877,7 +878,7 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
           await releaseMaterializedOnce();
         };
         let readiness: Awaited<ReturnType<typeof input.dependencies.checkNonInferenceReadiness>>;
-        while (true) {
+        for (let refreshProjection = false; ; refreshProjection = true) {
           try {
             present('checking_ai_access');
             await connection.reportProgress({ phase: 'checking_ai_access', signal: lifetime.signal });
@@ -889,6 +890,7 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
                 consent,
                 manifest: review.manifest,
                 launchManifestCommitment: review.launchManifestCommitment,
+                refreshProjection,
                 activationSecretKey: input.activation.activationSecretKey,
                 installationSecretKey: readinessInstallationKey,
                 homeDirectory: input.localState.homeDirectory,

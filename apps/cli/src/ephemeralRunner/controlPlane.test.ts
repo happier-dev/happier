@@ -944,6 +944,9 @@ describe('ephemeral Runner endpoint control plane', () => {
     expect(h.deps.checkNonInferenceReadiness).toHaveBeenCalledTimes(2);
     const first = vi.mocked(h.deps.checkNonInferenceReadiness).mock.calls[0]![0];
     const retried = vi.mocked(h.deps.checkNonInferenceReadiness).mock.calls[1]![0];
+    expect(first.refreshProjection).toBe(false);
+    expect(retried.refreshProjection).toBe(true);
+    expect(retried.launchManifestCommitment).toBe(first.launchManifestCommitment);
     expect(retried.claim).toBe(first.claim);
     expect(retried.consent).toBe(first.consent);
     expect(retried.preparation).toBe(first.preparation);
