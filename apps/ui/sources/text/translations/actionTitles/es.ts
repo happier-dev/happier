@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 import type { ActionDescriptionTranslation, ActionTitleTranslation } from '../actionPresentationTranslations';
 
 export const es = {
@@ -1880,7 +1881,7 @@ export const esDescriptions = {
     session_pending_next: 'Revisa tu Bandeja de uno en uno.',
     artifact_delete: 'Quita un documento de tu cuenta. Quienes lo recibieron también lo pierden.',
     artifact_folder_set: 'Pon un documento en una carpeta o sácalo de una.',
-    workflow_definition_delete: 'Elimina el flujo de trabajo guardado y sus activadores. Las ejecuciones pasadas se borran más tarde.',
+    workflow_definition_delete: `Elimina el flujo de trabajo guardado y sus activadores. ${workflowRunHistoryRetention['es']}`,
     workflow_run_cancel: 'Detén una ejecución del flujo de trabajo que sigue en curso.',
     providers_batch_submit: 'Envía muchas solicitudes a la vez a este proveedor. Los resultados llegan más tarde.',
     providers_batch_status: 'Mira cuánto ha avanzado un lote.',
@@ -1908,7 +1909,7 @@ export const esDescriptions = {
     session_workspace_return_apply: 'Devuelve al host los cambios de archivos que revisaste. Los archivos en conflicto se conservan salvo que hayas elegido reemplazarlos.',
     billing_plan_change: 'Cambia a otro plan. Es posible que se te cobre la diferencia de inmediato.',
     account_recoveryKey_rotate: 'Reemplaza tu clave de recuperación. Esto cierra la sesión en tus dispositivos y anula tus tokens de API.',
-    workflow_trigger_remove: 'Elimina un activador, o todos si no indicas ninguno. Sus ejecuciones anteriores se borran más adelante, incluso las que se iban a conservar.',
+    workflow_trigger_remove: `Elimina un activador, o todos si no indicas ninguno. ${workflowRunHistoryRetention['es']}`,
     session_usageLimit_consumeResetCredit: 'Pide al propietario de la máquina que gaste uno de sus propios créditos de reinicio de Codex en el límite de esta sesión.',
     account_encryption_historicalKey_forget: 'Elimina la clave de cifrado antigua de este dispositivo. No se puede deshacer, y lo que aún la necesite no podrá leerse aquí.',
     deployments_backups_restore: 'Restaura una copia de seguridad en el lugar que elijas. Esto puede afectar a los datos que ya haya allí.',

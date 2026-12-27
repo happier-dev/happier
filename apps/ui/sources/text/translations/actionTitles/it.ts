@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 import type { ActionDescriptionTranslation, ActionTitleTranslation } from '../actionPresentationTranslations';
 
 export const it = {
@@ -1880,7 +1881,7 @@ export const itDescriptions = {
     session_pending_next: 'Scorri la Posta un elemento alla volta.',
     artifact_delete: 'Rimuovi un documento dal tuo account. Lo perde anche chi lo ha ricevuto in condivisione.',
     artifact_folder_set: 'Metti un documento in una cartella o toglilo.',
-    workflow_definition_delete: 'Elimina il flusso di lavoro salvato e i suoi trigger. Le esecuzioni passate vengono rimosse più tardi.',
+    workflow_definition_delete: `Elimina il flusso di lavoro salvato e i suoi trigger. ${workflowRunHistoryRetention['it']}`,
     workflow_run_cancel: 'Ferma un’esecuzione del flusso di lavoro ancora in corso.',
     providers_batch_submit: 'Invia molte richieste insieme a questo provider. I risultati arrivano più tardi.',
     providers_batch_status: 'Vedi a che punto è un batch.',
@@ -1908,7 +1909,7 @@ export const itDescriptions = {
     session_workspace_return_apply: 'Riporta sull’host le modifiche ai file che hai esaminato. I file in conflitto restano, a meno che tu non abbia scelto di sostituirli.',
     billing_plan_change: 'Passa a un altro piano. La differenza potrebbe esserti addebitata subito.',
     account_recoveryKey_rotate: 'Sostituisci la tua chiave di recupero. I tuoi dispositivi vengono disconnessi e i tuoi token API revocati.',
-    workflow_trigger_remove: 'Rimuovi un trigger, o tutti se non ne indichi uno. Le esecuzioni passate vengono eliminate in seguito, anche quelle da conservare.',
+    workflow_trigger_remove: `Rimuovi un trigger, o tutti se non ne indichi uno. ${workflowRunHistoryRetention['it']}`,
     session_usageLimit_consumeResetCredit: 'Chiedi al proprietario della macchina di usare uno dei suoi crediti di ripristino Codex per il limite di questa sessione.',
     account_encryption_historicalKey_forget: 'Rimuovi la vecchia chiave di crittografia da questo dispositivo. Non si può annullare, e ciò che ne ha ancora bisogno resterà illeggibile qui.',
     deployments_backups_restore: 'Ripristina un backup nel posto che scegli. Può influire sui dati già presenti lì.',

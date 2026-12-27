@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 import type { ActionDescriptionTranslation, ActionTitleTranslation } from '../actionPresentationTranslations';
 
 export const ca = {
@@ -1880,7 +1881,7 @@ export const caDescriptions = {
     session_pending_next: 'Repassa la Safata element per element.',
     artifact_delete: 'Treu un document del teu compte. Les persones amb qui s’ha compartit també el perden.',
     artifact_folder_set: 'Posa un document en una carpeta o treu-lo d’una.',
-    workflow_definition_delete: 'Suprimeix el flux de treball desat i els seus activadors. Les execucions passades s’eliminen més tard.',
+    workflow_definition_delete: `Suprimeix el flux de treball desat i els seus activadors. ${workflowRunHistoryRetention['ca']}`,
     workflow_run_cancel: 'Atura una execució del flux de treball que encara està en curs.',
     providers_batch_submit: 'Envia moltes peticions alhora a aquest proveïdor. Els resultats arriben més tard.',
     providers_batch_status: 'Mira fins on ha arribat un lot.',
@@ -1908,7 +1909,7 @@ export const caDescriptions = {
     session_workspace_return_apply: 'Torna a l’amfitrió els canvis de fitxers que has revisat. Els fitxers en conflicte es conserven si no has triat reemplaçar-los.',
     billing_plan_change: 'Canvia a un altre pla. És possible que se’t cobri la diferència de seguida.',
     account_recoveryKey_rotate: 'Substitueix la teva clau de recuperació. Això tanca la sessió dels teus dispositius i anul·la els teus tokens d’API.',
-    workflow_trigger_remove: 'Elimina un activador, o tots si no n’indiques cap. Les execucions anteriors s’esborren més endavant, fins i tot les que es volien conservar.',
+    workflow_trigger_remove: `Elimina un activador, o tots si no n’indiques cap. ${workflowRunHistoryRetention['ca']}`,
     session_usageLimit_consumeResetCredit: 'Demana al propietari de la màquina que gasti un dels seus crèdits de restabliment de Codex per al límit d’aquesta sessió.',
     account_encryption_historicalKey_forget: 'Elimina la clau de xifratge antiga d’aquest dispositiu. No es pot desfer, i el que encara la necessiti no es podrà llegir aquí.',
     deployments_backups_restore: 'Restaura una còpia de seguretat al lloc que triïs. Això pot afectar les dades que ja hi ha.',

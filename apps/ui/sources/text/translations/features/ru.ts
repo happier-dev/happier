@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import * as Shared_petShareTranslations from '../petShareTranslations';
@@ -23653,7 +23654,7 @@ const ru: WorkflowEditorPageTranslations = {
     settingsSubtitle: 'Каждый шаг использует их, если не меняет.',
     workflowActions: 'Действия рабочего процесса',
     deleteWorkflow: 'Удалить сценарий',
-    deleteBody: 'При удалении этой автоматизации её прошлые запуски также будут удалены во время очистки истории по правилам хранения, включая запуски с бессрочным хранением.',
+    deleteBody: workflowRunHistoryRetention['ru'],
     discardChangesBody: 'Возвращает последнюю сохранённую версию. Отмена вернёт ваши изменения.',
     deleteFailedTitle: 'Не удалось удалить сценарий',
     changedForStep: 'Изменено для этого шага',
@@ -24791,7 +24792,7 @@ const ru: WorkflowTriggersCopy = {
             title: "Ещё не выключено",
             reason: "Этот Home больше не запускает этот процесс. Сервис, который бы его выполнял, ещё не подтвердил выключение. Повторите попытку.",
             unopenableReason: "Это устройство больше не может открыть этот процесс, поэтому не может выключить его в сервисе, который бы его выполнял. Удалите его, чтобы этот Home никогда его не запустил.",
-            deleteBody: "После удаления этот Home не запустит этот процесс. Сообщить об этом сервису, который бы его выполнял, нельзя, потому что это устройство больше не может открыть процесс. Его прошлые запуски тоже удаляются.",
+            deleteBody: `После удаления этот Home не запустит этот процесс. Сообщить об этом сервису, который бы его выполнял, нельзя, потому что это устройство больше не может открыть процесс. ${workflowRunHistoryRetention['ru']}`,
         },
         optIn: {
             sectionTitle: "Пока вас нет",

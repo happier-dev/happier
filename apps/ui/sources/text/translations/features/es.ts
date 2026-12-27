@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import * as Shared_petShareTranslations from '../petShareTranslations';
@@ -23551,7 +23552,7 @@ const es: WorkflowEditorPageTranslations = {
     settingsSubtitle: 'Cada paso los usa salvo que los cambie.',
     workflowActions: 'Acciones del flujo de trabajo',
     deleteWorkflow: 'Eliminar flujo',
-    deleteBody: 'Al eliminar esta automatización, sus ejecuciones anteriores también se eliminarán durante la limpieza del historial según la política de conservación, incluidas las configuradas para conservarse para siempre.',
+    deleteBody: workflowRunHistoryRetention['es'],
     discardChangesBody: 'Vuelve a la última versión guardada. Deshacer recupera tus cambios.',
     deleteFailedTitle: 'No se pudo eliminar el flujo',
     changedForStep: 'Cambiado para este paso',
@@ -24691,7 +24692,7 @@ const es: WorkflowTriggersCopy = {
             title: "Todavía no está desactivado",
             reason: "Este Home ya no inicia este flujo de trabajo. El servicio que lo ejecutaría aún no ha confirmado que está desactivado. Inténtalo de nuevo.",
             unopenableReason: "Este dispositivo ya no puede abrir este flujo de trabajo, así que no puede desactivarlo en el servicio que lo ejecutaría. Elimínalo para que este Home no lo inicie nunca.",
-            deleteBody: "Este Home no iniciará este flujo de trabajo después de que lo elimines. No se puede avisar al servicio que lo ejecutaría, porque este dispositivo ya no puede abrir el flujo de trabajo. Sus ejecuciones anteriores también se eliminan.",
+            deleteBody: `Este Home no iniciará este flujo de trabajo después de que lo elimines. No se puede avisar al servicio que lo ejecutaría, porque este dispositivo ya no puede abrir el flujo de trabajo. ${workflowRunHistoryRetention['es']}`,
         },
         optIn: {
             sectionTitle: "Mientras no estás",

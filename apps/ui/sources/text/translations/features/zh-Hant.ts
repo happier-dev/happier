@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import * as Shared_petShareTranslations from '../petShareTranslations';
@@ -23510,7 +23511,7 @@ const zhHant: WorkflowEditorPageTranslations = {
     settingsSubtitle: '除非步驟自行變更，否則都使用這些設定。',
     workflowActions: '工作流程操作',
     deleteWorkflow: '刪除工作流程',
-    deleteBody: '移除此自動化後，過去的執行紀錄也會在依保留原則進行清理時被刪除，包括設為永久保留的執行紀錄。',
+    deleteBody: workflowRunHistoryRetention['zh-Hant'],
     discardChangesBody: '回到上次儲存的版本。復原可找回你的變更。',
     deleteFailedTitle: '無法刪除工作流程',
     changedForStep: '已為此步驟變更',
@@ -24648,7 +24649,7 @@ const zhHant: WorkflowTriggersCopy = {
             title: "尚未關閉",
             reason: "此 Home 不會再啟動此工作流程。原本會執行它的服務尚未確認它已關閉。請再試一次。",
             unopenableReason: "此裝置已無法開啟此工作流程，因此無法在原本會執行它的服務上將其關閉。請刪除它，這樣此 Home 就不會啟動它。",
-            deleteBody: "刪除後，此 Home 不會啟動此工作流程。由於此裝置已無法開啟該工作流程，因此無法通知原本會執行它的服務。它過去的執行也會被刪除。",
+            deleteBody: `刪除後，此 Home 不會啟動此工作流程。由於此裝置已無法開啟該工作流程，因此無法通知原本會執行它的服務。${workflowRunHistoryRetention['zh-Hant']}`,
         },
         optIn: {
             sectionTitle: "你離開時",

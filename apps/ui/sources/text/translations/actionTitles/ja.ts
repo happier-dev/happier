@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 import type { ActionDescriptionTranslation, ActionTitleTranslation } from '../actionPresentationTranslations';
 
 export const ja = {
@@ -1880,7 +1881,7 @@ export const jaDescriptions = {
     session_pending_next: '受信箱の項目を1件ずつ確認します。',
     artifact_delete: 'ドキュメントをアカウントから削除します。共有相手も見られなくなります。',
     artifact_folder_set: 'ドキュメントをフォルダーに入れる、またはフォルダーから出します。',
-    workflow_definition_delete: '保存したワークフローとそのトリガーを削除します。過去の実行は後で削除されます。',
+    workflow_definition_delete: `保存したワークフローとそのトリガーを削除します。${workflowRunHistoryRetention['ja']}`,
     workflow_run_cancel: '進行中のワークフローの実行を停止します。',
     providers_batch_submit: 'このプロバイダーに多数のリクエストをまとめて送ります。結果は後で届きます。',
     providers_batch_status: 'バッチの進み具合を確認します。',
@@ -1908,7 +1909,7 @@ export const jaDescriptions = {
     session_workspace_return_apply: '確認したファイルの変更をホストに戻します。競合するホストのファイルは、置き換えを選ばない限り残ります。',
     billing_plan_change: '別のプランに切り替えます。差額がすぐに請求される場合があります。',
     account_recoveryKey_rotate: 'リカバリーキーを交換します。お使いのデバイスはサインアウトされ、API トークンは無効になります。',
-    workflow_trigger_remove: 'トリガーを1つ削除します。指定しない場合はすべて削除します。過去の実行は、保持する設定のものも含めて後で削除されます。',
+    workflow_trigger_remove: `トリガーを1つ削除します。指定しない場合はすべて削除します。${workflowRunHistoryRetention['ja']}`,
     session_usageLimit_consumeResetCredit: 'このセッションの上限のために、マシンの所有者に本人の Codex リセットクレジットを1つ使うよう依頼します。',
     account_encryption_historicalKey_forget: '古い暗号化キーをこのデバイスから削除します。元に戻せません。このキーがまだ必要な内容は、ここでは読めなくなります。',
     deployments_backups_restore: 'バックアップを選んだ場所に復元します。そこにある既存のデータに影響する場合があります。',

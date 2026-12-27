@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import * as Shared_petShareTranslations from '../petShareTranslations';
@@ -23550,7 +23551,7 @@ const ja: WorkflowEditorPageTranslations = {
     settingsSubtitle: '各ステップは変更しない限りこれを使います。',
     workflowActions: 'ワークフローの操作',
     deleteWorkflow: 'ワークフローを削除',
-    deleteBody: 'この自動化を削除すると、保持データのクリーンアップが実行される際に、無期限に保持する設定の実行も含めて、過去の実行も削除されます。',
+    deleteBody: workflowRunHistoryRetention['ja'],
     discardChangesBody: '最後に保存したバージョンに戻ります。元に戻すで変更を復元できます。',
     deleteFailedTitle: 'ワークフローを削除できませんでした',
     changedForStep: 'このステップで変更',
@@ -24688,7 +24689,7 @@ const ja: WorkflowTriggersCopy = {
             title: "まだオフになっていません",
             reason: "この Home はこのワークフローをもう開始しません。実行元のサービスは、オフになったことをまだ確認していません。もう一度お試しください。",
             unopenableReason: "このデバイスではこのワークフローをもう開けないため、実行元のサービスでオフにできません。この Home が開始しないようにするには、削除してください。",
-            deleteBody: "削除すると、この Home はこのワークフローを開始しません。このデバイスではワークフローをもう開けないため、実行元のサービスには伝えられません。過去の実行も削除されます。",
+            deleteBody: `削除すると、この Home はこのワークフローを開始しません。このデバイスではワークフローをもう開けないため、実行元のサービスには伝えられません。${workflowRunHistoryRetention['ja']}`,
         },
         optIn: {
             sectionTitle: "不在中の実行",

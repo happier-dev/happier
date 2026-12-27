@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import * as Shared_petShareTranslations from '../petShareTranslations';
@@ -23689,7 +23690,7 @@ const fr: WorkflowEditorPageTranslations = {
     settingsSubtitle: 'Chaque étape les utilise sauf si elle les change.',
     workflowActions: 'Actions du workflow',
     deleteWorkflow: 'Supprimer le workflow',
-    deleteBody: 'La suppression de cette automatisation entraîne aussi celle de ses exécutions passées lors du nettoyage de l’historique selon la politique de conservation, y compris celles configurées pour être conservées indéfiniment.',
+    deleteBody: workflowRunHistoryRetention['fr'],
     discardChangesBody: 'Revient à la dernière version enregistrée. Annuler rétablit tes modifications.',
     deleteFailedTitle: 'Impossible de supprimer le workflow',
     changedForStep: 'Modifié pour cette étape',
@@ -24829,7 +24830,7 @@ const fr: WorkflowTriggersCopy = {
             title: "Pas encore désactivé",
             reason: "Ce Home ne démarre plus ce workflow. Le service qui l’exécuterait n’a pas encore confirmé qu’il est désactivé. Réessayez.",
             unopenableReason: "Cet appareil ne peut plus ouvrir ce workflow et ne peut donc pas le désactiver auprès du service qui l’exécuterait. Supprimez-le pour que ce Home ne le démarre jamais.",
-            deleteBody: "Ce Home ne démarrera pas ce workflow après sa suppression. Le service qui l’exécuterait ne peut pas être prévenu, car cet appareil ne peut plus ouvrir le workflow. Ses exécutions passées sont aussi supprimées.",
+            deleteBody: `Ce Home ne démarrera pas ce workflow après sa suppression. Le service qui l’exécuterait ne peut pas être prévenu, car cet appareil ne peut plus ouvrir le workflow. ${workflowRunHistoryRetention['fr']}`,
         },
         optIn: {
             sectionTitle: "En votre absence",

@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import * as Shared_petShareTranslations from '../petShareTranslations';
@@ -23614,7 +23615,7 @@ const it: WorkflowEditorPageTranslations = {
     settingsSubtitle: 'Ogni passaggio le usa a meno che non le cambi.',
     workflowActions: 'Azioni del workflow',
     deleteWorkflow: 'Elimina workflow',
-    deleteBody: 'Rimuovendo questa automazione, anche le esecuzioni passate verranno eliminate durante la pulizia della cronologia secondo i criteri di conservazione, comprese quelle impostate per essere conservate per sempre.',
+    deleteBody: workflowRunHistoryRetention['it'],
     discardChangesBody: 'Torna all’ultima versione salvata. Annulla ripristina le modifiche.',
     deleteFailedTitle: 'Impossibile eliminare il workflow',
     changedForStep: 'Modificato per questo passaggio',
@@ -24752,7 +24753,7 @@ const it: WorkflowTriggersCopy = {
             title: "Non ancora disattivato",
             reason: "Questo Home non avvia più questo workflow. Il servizio che lo eseguirebbe non ha ancora confermato che è disattivato. Riprova.",
             unopenableReason: "Questo dispositivo non può più aprire questo workflow, quindi non può disattivarlo presso il servizio che lo eseguirebbe. Eliminalo, così questo Home non lo avvierà mai.",
-            deleteBody: "Questo Home non avvierà questo workflow dopo che lo avrai eliminato. Il servizio che lo eseguirebbe non può essere avvisato, perché questo dispositivo non può più aprire il workflow. Vengono eliminate anche le sue esecuzioni passate.",
+            deleteBody: `Questo Home non avvierà questo workflow dopo che lo avrai eliminato. Il servizio che lo eseguirebbe non può essere avvisato, perché questo dispositivo non può più aprire il workflow. ${workflowRunHistoryRetention['it']}`,
         },
         optIn: {
             sectionTitle: "Mentre non ci sei",

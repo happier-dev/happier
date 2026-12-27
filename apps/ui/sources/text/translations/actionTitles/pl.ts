@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 import type { ActionDescriptionTranslation, ActionTitleTranslation } from '../actionPresentationTranslations';
 
 export const pl = {
@@ -1880,7 +1881,7 @@ export const plDescriptions = {
     session_pending_next: 'Przeglądaj Skrzynkę pozycja po pozycji.',
     artifact_delete: 'Usuń dokument ze swojego konta. Stracą go też osoby, którym go udostępniono.',
     artifact_folder_set: 'Umieść dokument w folderze lub go z niego wyjmij.',
-    workflow_definition_delete: 'Usuń zapisany przepływ pracy i jego wyzwalacze. Wcześniejsze wykonania zostaną usunięte później.',
+    workflow_definition_delete: `Usuń zapisany przepływ pracy i jego wyzwalacze. ${workflowRunHistoryRetention['pl']}`,
     workflow_run_cancel: 'Zatrzymaj trwające wykonanie przepływu pracy.',
     providers_batch_submit: 'Wyślij wiele żądań naraz do tego dostawcy. Wyniki przyjdą później.',
     providers_batch_status: 'Sprawdź, jak daleko zaszła partia.',
@@ -1908,7 +1909,7 @@ export const plDescriptions = {
     session_workspace_return_apply: 'Przenieś sprawdzone zmiany plików z powrotem na hosta. Pliki w konflikcie zostają, chyba że wybrano ich zastąpienie.',
     billing_plan_change: 'Przejdź na inny plan. Różnica może zostać pobrana od razu.',
     account_recoveryKey_rotate: 'Zastąp swój klucz odzyskiwania. Spowoduje to wylogowanie urządzeń i unieważnienie tokenów API.',
-    workflow_trigger_remove: 'Usuń jeden wyzwalacz lub wszystkie, jeśli żadnego nie wskażesz. Wcześniejsze uruchomienia zostaną później usunięte, nawet te do zachowania.',
+    workflow_trigger_remove: `Usuń jeden wyzwalacz lub wszystkie, jeśli żadnego nie wskażesz. ${workflowRunHistoryRetention['pl']}`,
     session_usageLimit_consumeResetCredit: 'Poproś właściciela maszyny o zużycie jednego z jego własnych kredytów resetu Codex na limit tej sesji.',
     account_encryption_historicalKey_forget: 'Usuń stary klucz szyfrowania z tego urządzenia. Nie można tego cofnąć, a to, co nadal go wymaga, nie da się tu odczytać.',
     deployments_backups_restore: 'Przywróć kopię zapasową w wybranym miejscu. Może to wpłynąć na dane, które już tam są.',

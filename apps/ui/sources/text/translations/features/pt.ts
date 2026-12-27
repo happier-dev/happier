@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import * as Shared_petShareTranslations from '../petShareTranslations';
@@ -23599,7 +23600,7 @@ const pt: WorkflowEditorPageTranslations = {
     settingsSubtitle: 'Cada passo usa-as, a menos que as altere.',
     workflowActions: 'Ações do fluxo de trabalho',
     deleteWorkflow: 'Eliminar workflow',
-    deleteBody: 'Ao eliminar esta automatização, as execuções anteriores também serão apagadas durante a limpeza do histórico segundo a política de retenção, incluindo as configuradas para serem mantidas para sempre.',
+    deleteBody: workflowRunHistoryRetention['pt'],
     discardChangesBody: 'Volta à última versão guardada. Anular recupera as suas alterações.',
     deleteFailedTitle: 'Não foi possível eliminar o workflow',
     changedForStep: 'Alterado para este passo',
@@ -24737,7 +24738,7 @@ const pt: WorkflowTriggersCopy = {
             title: "Ainda não desativado",
             reason: "Este Home já não inicia este fluxo de trabalho. O serviço que o executaria ainda não confirmou que está desativado. Tente novamente.",
             unopenableReason: "Este dispositivo já não consegue abrir este fluxo de trabalho, por isso não o pode desativar no serviço que o executaria. Elimine-o para que este Home nunca o inicie.",
-            deleteBody: "Este Home não iniciará este fluxo de trabalho depois de o eliminar. Não é possível avisar o serviço que o executaria, porque este dispositivo já não consegue abrir o fluxo de trabalho. As execuções anteriores também são eliminadas.",
+            deleteBody: `Este Home não iniciará este fluxo de trabalho depois de o eliminar. Não é possível avisar o serviço que o executaria, porque este dispositivo já não consegue abrir o fluxo de trabalho. ${workflowRunHistoryRetention['pt']}`,
         },
         optIn: {
             sectionTitle: "Enquanto está ausente",

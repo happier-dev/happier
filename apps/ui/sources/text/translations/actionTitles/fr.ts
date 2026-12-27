@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 import type { ActionDescriptionTranslation, ActionTitleTranslation } from '../actionPresentationTranslations';
 
 export const fr = {
@@ -1880,7 +1881,7 @@ export const frDescriptions = {
     session_pending_next: 'Parcourir la Boîte de réception, un élément à la fois.',
     artifact_delete: 'Retirer un document de ton compte. Les personnes avec qui il est partagé le perdent aussi.',
     artifact_folder_set: 'Mettre un document dans un dossier ou l’en retirer.',
-    workflow_definition_delete: 'Supprimer le workflow enregistré et ses déclencheurs. Ses exécutions passées sont supprimées plus tard.',
+    workflow_definition_delete: `Supprimer le workflow enregistré et ses déclencheurs. ${workflowRunHistoryRetention['fr']}`,
     workflow_run_cancel: 'Arrêter une exécution de workflow encore en cours.',
     providers_batch_submit: 'Envoyer de nombreuses requêtes à ce fournisseur en une fois. Les résultats arrivent plus tard.',
     providers_batch_status: 'Voir où en est un lot.',
@@ -1908,7 +1909,7 @@ export const frDescriptions = {
     session_workspace_return_apply: 'Ramener sur l’hôte les modifications que vous avez vérifiées. Les fichiers en conflit y restent, sauf si vous avez choisi de les remplacer.',
     billing_plan_change: 'Passer à une autre offre. La différence peut être facturée immédiatement.',
     account_recoveryKey_rotate: 'Remplacer votre clé de récupération. Vos appareils sont déconnectés et vos jetons d’API révoqués.',
-    workflow_trigger_remove: 'Supprimer un déclencheur, ou tous si vous n’en précisez aucun. Ses exécutions passées sont supprimées plus tard, même celles à conserver.',
+    workflow_trigger_remove: `Supprimer un déclencheur, ou tous si vous n’en précisez aucun. ${workflowRunHistoryRetention['fr']}`,
     session_usageLimit_consumeResetCredit: 'Demander au propriétaire de la machine d’utiliser l’un de ses crédits de réinitialisation Codex pour la limite de cette session.',
     account_encryption_historicalKey_forget: 'Supprimer l’ancienne clé de chiffrement de cet appareil. C’est irréversible, et ce qui en a encore besoin restera illisible ici.',
     deployments_backups_restore: 'Restaurer une sauvegarde à l’endroit choisi. Cela peut toucher les données qui s’y trouvent déjà.',

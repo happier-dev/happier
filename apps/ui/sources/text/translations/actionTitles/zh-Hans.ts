@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 import type { ActionDescriptionTranslation, ActionTitleTranslation } from '../actionPresentationTranslations';
 
 export const zhHans = {
@@ -1880,7 +1881,7 @@ export const zhHansDescriptions = {
     session_pending_next: '逐项处理收件箱。',
     artifact_delete: '从你的账户中移除文档。共享对象也将无法再访问。',
     artifact_folder_set: '将文档放入文件夹，或从文件夹中移出。',
-    workflow_definition_delete: '删除已保存的工作流及其触发器。过去的运行会在稍后移除。',
+    workflow_definition_delete: `删除已保存的工作流及其触发器。${workflowRunHistoryRetention['zh-Hans']}`,
     workflow_run_cancel: '停止仍在进行的工作流运行。',
     providers_batch_submit: '一次向此提供商发送多个请求。结果稍后返回。',
     providers_batch_status: '查看批次的进度。',
@@ -1908,7 +1909,7 @@ export const zhHansDescriptions = {
     session_workspace_return_apply: '将你审阅过的文件更改带回主机。除非你选择替换，否则主机上有冲突的文件会保留。',
     billing_plan_change: '切换到其他方案。差额可能会立即收取。',
     account_recoveryKey_rotate: '更换你的恢复密钥。这会让你的设备退出登录，并撤销你的 API 令牌。',
-    workflow_trigger_remove: '移除一个触发器；如果未指定，则移除全部。其过往运行稍后会被删除，包括设为保留的运行。',
+    workflow_trigger_remove: `移除一个触发器；如果未指定，则移除全部。${workflowRunHistoryRetention['zh-Hans']}`,
     session_usageLimit_consumeResetCredit: '请机器所有者使用其自己的一个 Codex 重置额度来重置此会话的限额。',
     account_encryption_historicalKey_forget: '从此设备移除旧的加密密钥。此操作无法撤销，仍需要它的内容将无法在此读取。',
     deployments_backups_restore: '将备份恢复到你选择的位置。这可能会影响那里已有的数据。',

@@ -1,3 +1,4 @@
+import { WORKFLOW_MAY_STILL_START_REMOVAL_WARNING } from '@happier-dev/protocol/actions/specs/workflowInputHints';
 
 
 export type Count = { count: number };
@@ -634,7 +635,7 @@ export const en = {
             title: "Not turned off yet",
             reason: "This Home no longer starts this workflow. The service that would run it hasn’t confirmed yet that it’s off. Try again.",
             unopenableReason: "This device can’t open this workflow any more, so it can’t turn it off at the service that would run it. Delete it so that this Home never starts it.",
-            deleteBody: "This Home won’t start this workflow after you delete it. The service that would run it can’t be told, because this device can’t open the workflow any more. Its past runs are deleted too.",
+            deleteBody: WORKFLOW_MAY_STILL_START_REMOVAL_WARNING,
         },
         optIn: {
             sectionTitle: "While you’re away",

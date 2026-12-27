@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import * as Shared_petShareTranslations from '../petShareTranslations';
@@ -23642,7 +23643,7 @@ const pl: WorkflowEditorPageTranslations = {
     settingsSubtitle: 'Każdy krok ich używa, chyba że je zmieni.',
     workflowActions: 'Akcje przepływu pracy',
     deleteWorkflow: 'Usuń przepływ',
-    deleteBody: 'Usunięcie tej automatyzacji spowoduje również usunięcie jej wcześniejszych uruchomień podczas czyszczenia historii zgodnie z zasadami przechowywania, także tych ustawionych na przechowywanie bezterminowe.',
+    deleteBody: workflowRunHistoryRetention['pl'],
     discardChangesBody: 'Przywraca ostatnią zapisaną wersję. Cofnij przywraca zmiany.',
     deleteFailedTitle: 'Nie udało się usunąć przepływu',
     changedForStep: 'Zmienione dla tego kroku',
@@ -24780,7 +24781,7 @@ const pl: WorkflowTriggersCopy = {
             title: "Jeszcze nie wyłączono",
             reason: "Ten Home już nie uruchamia tego przepływu pracy. Usługa, która by go wykonywała, nie potwierdziła jeszcze wyłączenia. Spróbuj ponownie.",
             unopenableReason: "To urządzenie nie może już otworzyć tego przepływu pracy, więc nie może go wyłączyć w usłudze, która by go wykonywała. Usuń go, aby ten Home nigdy go nie uruchomił.",
-            deleteBody: "Po usunięciu ten Home nie uruchomi tego przepływu pracy. Nie można powiadomić usługi, która by go wykonywała, bo to urządzenie nie może już otworzyć przepływu pracy. Jego wcześniejsze uruchomienia też zostaną usunięte.",
+            deleteBody: `Po usunięciu ten Home nie uruchomi tego przepływu pracy. Nie można powiadomić usługi, która by go wykonywała, bo to urządzenie nie może już otworzyć przepływu pracy. ${workflowRunHistoryRetention['pl']}`,
         },
         optIn: {
             sectionTitle: "Podczas twojej nieobecności",

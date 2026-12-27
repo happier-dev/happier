@@ -1,3 +1,4 @@
+import { WORKFLOW_AUTOMATION_REMOVAL_WARNING } from '@happier-dev/protocol/actions/specs/workflowInputHints';
 import { workflowFieldTranslationsEnglish as workflowFieldTranslations } from './workflowFieldTranslations.shared';
 
 
@@ -99,7 +100,7 @@ export const en = {
     settingsSubtitle: 'Every step uses these unless it changes them.',
     workflowActions: 'Workflow actions',
     deleteWorkflow: 'Delete workflow',
-    deleteBody: 'Removing this Automation also deletes its past Runs when retention cleanup runs, including Runs set to keep forever.',
+    deleteBody: WORKFLOW_AUTOMATION_REMOVAL_WARNING,
     discardChangesBody: 'Goes back to the last saved version. Undo brings your edits back.',
     deleteFailedTitle: 'Could not delete workflow',
     changedForStep: 'Changed for this step',

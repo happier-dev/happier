@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import * as Shared_petShareTranslations from '../petShareTranslations';
@@ -23129,7 +23130,7 @@ const de: WorkflowEditorPageTranslations = {
     settingsSubtitle: 'Jeder Schritt nutzt diese, außer er ändert sie.',
     workflowActions: 'Workflow-Aktionen',
     deleteWorkflow: 'Workflow löschen',
-    deleteBody: 'Wenn du diese Automatisierung entfernst, werden bei der Bereinigung des Verlaufs nach den Aufbewahrungsregeln auch ihre bisherigen Läufe gelöscht, einschließlich der zur dauerhaften Aufbewahrung vorgesehenen Läufe.',
+    deleteBody: workflowRunHistoryRetention['de'],
     discardChangesBody: 'Kehrt zur zuletzt gespeicherten Version zurück. Rückgängig holt deine Änderungen zurück.',
     deleteFailedTitle: 'Workflow konnte nicht gelöscht werden',
     changedForStep: 'Für diesen Schritt geändert',
@@ -24267,7 +24268,7 @@ const de: WorkflowTriggersCopy = {
             title: "Noch nicht ausgeschaltet",
             reason: "Dieses Home startet diesen Workflow nicht mehr. Der Dienst, der ihn ausführen würde, hat noch nicht bestätigt, dass er ausgeschaltet ist. Versuche es noch einmal.",
             unopenableReason: "Dieses Gerät kann diesen Workflow nicht mehr öffnen und ihn deshalb bei dem Dienst, der ihn ausführen würde, nicht ausschalten. Lösche ihn, damit dieses Home ihn nie startet.",
-            deleteBody: "Dieses Home startet diesen Workflow nicht mehr, nachdem du ihn gelöscht hast. Der Dienst, der ihn ausführen würde, erfährt davon nichts, weil dieses Gerät den Workflow nicht mehr öffnen kann. Seine früheren Durchläufe werden auch gelöscht.",
+            deleteBody: `Dieses Home startet diesen Workflow nicht mehr, nachdem du ihn gelöscht hast. Der Dienst, der ihn ausführen würde, erfährt davon nichts, weil dieses Gerät den Workflow nicht mehr öffnen kann. ${workflowRunHistoryRetention['de']}`,
         },
         optIn: {
             sectionTitle: "Während du weg bist",

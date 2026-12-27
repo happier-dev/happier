@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import * as Shared_petShareTranslations from '../petShareTranslations';
@@ -23490,7 +23491,7 @@ const zhHans: WorkflowEditorPageTranslations = {
     settingsSubtitle: '除非步骤自行更改，否则都使用这些设置。',
     workflowActions: '工作流操作',
     deleteWorkflow: '删除工作流',
-    deleteBody: '移除此自动化后，历史运行也会在按保留策略进行清理时被删除，包括设置为永久保留的运行。',
+    deleteBody: workflowRunHistoryRetention['zh-Hans'],
     discardChangesBody: '回到上次保存的版本。撤销可恢复你的更改。',
     deleteFailedTitle: '无法删除工作流',
     changedForStep: '已为此步骤更改',
@@ -24628,7 +24629,7 @@ const zhHans: WorkflowTriggersCopy = {
             title: "尚未关闭",
             reason: "此 Home 不会再启动此工作流。本应运行它的服务尚未确认它已关闭。请重试。",
             unopenableReason: "此设备已无法打开此工作流，因此无法在本应运行它的服务上将其关闭。请删除它，这样此 Home 就不会启动它。",
-            deleteBody: "删除后，此 Home 不会启动此工作流。由于此设备已无法打开该工作流，因此无法通知本应运行它的服务。它过去的运行也会被删除。",
+            deleteBody: `删除后，此 Home 不会启动此工作流。由于此设备已无法打开该工作流，因此无法通知本应运行它的服务。${workflowRunHistoryRetention['zh-Hans']}`,
         },
         optIn: {
             sectionTitle: "你离开时",

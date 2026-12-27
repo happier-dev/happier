@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 import type { ActionDescriptionTranslation, ActionTitleTranslation } from '../actionPresentationTranslations';
 
 export const pt = {
@@ -1880,7 +1881,7 @@ export const ptDescriptions = {
     session_pending_next: 'Percorra a Caixa de entrada um item por vez.',
     artifact_delete: 'Remova um documento da sua conta. Quem recebeu o compartilhamento também o perde.',
     artifact_folder_set: 'Coloque um documento em uma pasta ou tire-o dela.',
-    workflow_definition_delete: 'Exclua o fluxo de trabalho salvo e seus gatilhos. As execuções anteriores são removidas depois.',
+    workflow_definition_delete: `Exclua o fluxo de trabalho salvo e seus gatilhos. ${workflowRunHistoryRetention['pt']}`,
     workflow_run_cancel: 'Pare uma execução do fluxo de trabalho em andamento.',
     providers_batch_submit: 'Envie muitas solicitações de uma vez a este provedor. Os resultados chegam depois.',
     providers_batch_status: 'Veja até onde um lote avançou.',
@@ -1908,7 +1909,7 @@ export const ptDescriptions = {
     session_workspace_return_apply: 'Leve de volta ao host as mudanças de arquivos que você revisou. Os arquivos em conflito ficam, a menos que você tenha escolhido substituí-los.',
     billing_plan_change: 'Mude para outro plano. A diferença pode ser cobrada na hora.',
     account_recoveryKey_rotate: 'Substitua sua chave de recuperação. Isso desconecta seus dispositivos e revoga seus tokens de API.',
-    workflow_trigger_remove: 'Remova um gatilho, ou todos se você não indicar nenhum. As execuções anteriores são excluídas depois, mesmo as marcadas para manter.',
+    workflow_trigger_remove: `Remova um gatilho, ou todos se você não indicar nenhum. ${workflowRunHistoryRetention['pt']}`,
     session_usageLimit_consumeResetCredit: 'Peça ao dono da máquina que gaste um dos créditos de redefinição do Codex dele no limite desta sessão.',
     account_encryption_historicalKey_forget: 'Remova a chave de criptografia antiga deste dispositivo. Não dá para desfazer, e o que ainda precisar dela ficará ilegível aqui.',
     deployments_backups_restore: 'Restaure um backup no lugar que você escolher. Isso pode afetar os dados que já estão lá.',

@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 import type { ActionDescriptionTranslation, ActionTitleTranslation } from '../actionPresentationTranslations';
 
 export const ru = {
@@ -1880,7 +1881,7 @@ export const ruDescriptions = {
     session_pending_next: 'Разбирать «Входящие» по одному элементу.',
     artifact_delete: 'Удалить документ из аккаунта. Те, с кем им поделились, тоже его потеряют.',
     artifact_folder_set: 'Поместить документ в папку или убрать его из неё.',
-    workflow_definition_delete: 'Удалить сохранённый рабочий процесс и его триггеры. Прошлые запуски удалятся позже.',
+    workflow_definition_delete: `Удалить сохранённый рабочий процесс и его триггеры. ${workflowRunHistoryRetention['ru']}`,
     workflow_run_cancel: 'Остановить ещё идущий запуск рабочего процесса.',
     providers_batch_submit: 'Отправить этому провайдеру много запросов сразу. Результаты придут позже.',
     providers_batch_status: 'Посмотреть, насколько продвинулся пакет.',
@@ -1908,7 +1909,7 @@ export const ruDescriptions = {
     session_workspace_return_apply: 'Вернуть на хост проверенные изменения файлов. Конфликтующие файлы там останутся, если вы не выбрали их замену.',
     billing_plan_change: 'Перейти на другой тариф. Разница может быть списана сразу.',
     account_recoveryKey_rotate: 'Заменить ключ восстановления. Ваши устройства выйдут из аккаунта, а API-токены будут отозваны.',
-    workflow_trigger_remove: 'Удалить один триггер или все, если ни один не указан. Прошлые запуски позже удаляются, даже те, что нужно было хранить.',
+    workflow_trigger_remove: `Удалить один триггер или все, если ни один не указан. ${workflowRunHistoryRetention['ru']}`,
     session_usageLimit_consumeResetCredit: 'Попросить владельца машины потратить один из его собственных кредитов сброса Codex на лимит этой сессии.',
     account_encryption_historicalKey_forget: 'Удалить старый ключ шифрования с этого устройства. Это нельзя отменить: всё, чему он ещё нужен, здесь прочитать не получится.',
     deployments_backups_restore: 'Восстановить резервную копию в выбранное место. Это может затронуть уже имеющиеся там данные.',

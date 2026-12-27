@@ -1,3 +1,4 @@
+import { WORKFLOW_AUTOMATION_REMOVAL_WARNING } from '@happier-dev/protocol/actions/specs/workflowInputHints';
 import type { SessionVisualCopyApprovalSummaryInput } from '@happier-dev/protocol/actions/specs/definition';
 import { actionFieldLabelsEn } from './actionFieldLabels/en';
 
@@ -1896,7 +1897,7 @@ const en = {
         session_pending_next: 'Work through your Inbox one item at a time.',
         artifact_delete: 'Remove a document from your account. People it was shared with lose it too.',
         artifact_folder_set: 'Put a document in a folder, or take it out of one.',
-        workflow_definition_delete: 'Delete the saved workflow and its triggers. Its past runs are removed later.',
+        workflow_definition_delete: `Delete the saved workflow and its triggers. ${WORKFLOW_AUTOMATION_REMOVAL_WARNING}`,
         workflow_run_cancel: 'Stop a workflow run that is still going.',
         providers_batch_submit: 'Send many requests to this provider at once. Results arrive later.',
         providers_batch_status: 'See how far a batch has got.',
@@ -1924,7 +1925,7 @@ const en = {
         session_workspace_return_apply: 'Bring the file changes you reviewed back to the host. Conflicting files there stay unless you chose to replace them.',
         billing_plan_change: 'Switch to another plan. You may be charged the difference right away.',
         account_recoveryKey_rotate: 'Replace your recovery key. This signs out your devices and cancels your API tokens.',
-        workflow_trigger_remove: 'Remove one trigger, or all of them if you don’t name one. Its past runs are deleted later, even those set to be kept.',
+        workflow_trigger_remove: `Remove one trigger, or all of them if you don’t name one. ${WORKFLOW_AUTOMATION_REMOVAL_WARNING}`,
         session_usageLimit_consumeResetCredit: 'Ask the machine’s owner to spend one of their own Codex reset credits on this session’s limit.',
         account_encryption_historicalKey_forget: 'Remove the old encryption key from this device. This can’t be undone, and anything that still needs it stays unreadable here.',
         deployments_backups_restore: 'Put a backup back in the place you choose. This can affect data that is already there.',

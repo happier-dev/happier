@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 import type { ActionDescriptionTranslation, ActionTitleTranslation } from '../actionPresentationTranslations';
 
 export const de = {
@@ -1880,7 +1881,7 @@ export const deDescriptions = {
     session_pending_next: 'Den Posteingang Eintrag für Eintrag abarbeiten.',
     artifact_delete: 'Ein Dokument aus deinem Konto entfernen. Wer es geteilt bekam, verliert es auch.',
     artifact_folder_set: 'Ein Dokument in einen Ordner legen oder herausnehmen.',
-    workflow_definition_delete: 'Den gespeicherten Workflow und seine Auslöser löschen. Frühere Durchläufe werden später entfernt.',
+    workflow_definition_delete: `Den gespeicherten Workflow und seine Auslöser löschen. ${workflowRunHistoryRetention['de']}`,
     workflow_run_cancel: 'Einen laufenden Workflow-Durchlauf stoppen.',
     providers_batch_submit: 'Viele Anfragen auf einmal an diesen Provider senden. Ergebnisse kommen später.',
     providers_batch_status: 'Sehen, wie weit ein Batch ist.',
@@ -1908,7 +1909,7 @@ export const deDescriptions = {
     session_workspace_return_apply: 'Die geprüften Dateiänderungen auf den Host zurückbringen. Dateien mit Konflikten bleiben dort, außer du hast Ersetzen gewählt.',
     billing_plan_change: 'Zu einem anderen Tarif wechseln. Die Differenz kann sofort berechnet werden.',
     account_recoveryKey_rotate: 'Deinen Wiederherstellungsschlüssel ersetzen. Dabei werden deine Geräte abgemeldet und deine API-Tokens widerrufen.',
-    workflow_trigger_remove: 'Einen Auslöser entfernen, oder alle, wenn du keinen angibst. Frühere Durchläufe werden später gelöscht, auch dauerhaft aufbewahrte.',
+    workflow_trigger_remove: `Einen Auslöser entfernen, oder alle, wenn du keinen angibst. ${workflowRunHistoryRetention['de']}`,
     session_usageLimit_consumeResetCredit: 'Den Besitzer des Rechners bitten, eines seiner eigenen Codex-Reset-Guthaben für das Limit dieser Session einzusetzen.',
     account_encryption_historicalKey_forget: 'Den alten Verschlüsselungsschlüssel von diesem Gerät entfernen. Das lässt sich nicht rückgängig machen; was ihn noch braucht, bleibt hier unlesbar.',
     deployments_backups_restore: 'Eine Sicherung am gewählten Ort wiederherstellen. Das kann dort vorhandene Daten betreffen.',

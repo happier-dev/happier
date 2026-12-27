@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import * as Shared_petShareTranslations from '../petShareTranslations';
@@ -23629,7 +23630,7 @@ const ca: WorkflowEditorPageTranslations = {
     settingsSubtitle: 'Cada pas les fa servir tret que les canviï.',
     workflowActions: 'Accions del flux de treball',
     deleteWorkflow: 'Suprimeix el flux',
-    deleteBody: 'En suprimir aquesta automatització, les execucions anteriors també s’eliminaran durant la neteja de l’historial segons la política de conservació, incloses les configurades per conservar-se per sempre.',
+    deleteBody: workflowRunHistoryRetention['ca'],
     discardChangesBody: 'Torna a la darrera versió desada. Desfés recupera els canvis.',
     deleteFailedTitle: 'No s’ha pogut suprimir el flux',
     changedForStep: 'Canviat per a aquest pas',
@@ -24769,7 +24770,7 @@ const ca: WorkflowTriggersCopy = {
             title: "Encara no està desactivat",
             reason: "Aquest Home ja no inicia aquest flux de treball. El servei que l’executaria encara no ha confirmat que estigui desactivat. Torna-ho a provar.",
             unopenableReason: "Aquest dispositiu ja no pot obrir aquest flux de treball, així que no el pot desactivar al servei que l’executaria. Elimina’l perquè aquest Home no l’iniciï mai.",
-            deleteBody: "Aquest Home no iniciarà aquest flux de treball després que l’eliminis. No es pot avisar el servei que l’executaria, perquè aquest dispositiu ja no pot obrir el flux de treball. Les seves execucions anteriors també s’eliminen.",
+            deleteBody: `Aquest Home no iniciarà aquest flux de treball després que l’eliminis. No es pot avisar el servei que l’executaria, perquè aquest dispositiu ja no pot obrir el flux de treball. ${workflowRunHistoryRetention['ca']}`,
         },
         optIn: {
             sectionTitle: "Mentre no hi ets",

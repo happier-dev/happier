@@ -5,8 +5,8 @@ import { ARTIFACT_OWNER_INPUT_HINT } from './artifactOwnerInputHint.js';
 type WorkflowInputHints = NonNullable<PreNormalizedActionSpec['inputHints']>;
 type Field = WorkflowInputHints['fields'][number];
 
-export const WORKFLOW_AUTOMATION_REMOVAL_WARNING = 'Removing this Automation also deletes its past Runs when retention cleanup runs, including Runs set to keep forever.';
-export const WORKFLOW_MAY_STILL_START_REMOVAL_WARNING = 'This Home won’t start this workflow after you delete it. The service that would run it can’t be told, because this device can’t open the workflow any more. Its past runs are deleted too.';
+export const WORKFLOW_AUTOMATION_REMOVAL_WARNING: string = 'Past runs stay for 30 days or forever according to your history setting, unless your Home has a shorter limit.';
+export const WORKFLOW_MAY_STILL_START_REMOVAL_WARNING = `This Home won’t start this workflow after you delete it. The service that would run it can’t be told, because this device can’t open the workflow any more. ${WORKFLOW_AUTOMATION_REMOVAL_WARNING}`;
 
 const runRevision = {
   path: 'expectedRevision', title: 'Observed Run revision', widget: 'number', required: true,

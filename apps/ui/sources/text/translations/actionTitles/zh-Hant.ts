@@ -1,3 +1,4 @@
+import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 import type { ActionDescriptionTranslation, ActionTitleTranslation } from '../actionPresentationTranslations';
 
 export const zhHant = {
@@ -1880,7 +1881,7 @@ export const zhHantDescriptions = {
     session_pending_next: '逐項處理收件匣。',
     artifact_delete: '從你的帳號移除文件。共享對象也將無法再存取。',
     artifact_folder_set: '將文件放入資料夾，或從資料夾移出。',
-    workflow_definition_delete: '刪除已儲存的工作流程及其觸發器。過去的執行會在稍後移除。',
+    workflow_definition_delete: `刪除已儲存的工作流程及其觸發器。${workflowRunHistoryRetention['zh-Hant']}`,
     workflow_run_cancel: '停止仍在進行的工作流程執行。',
     providers_batch_submit: '一次向此供應商傳送多個要求。結果稍後傳回。',
     providers_batch_status: '查看批次的進度。',
@@ -1908,7 +1909,7 @@ export const zhHantDescriptions = {
     session_workspace_return_apply: '將你審閱過的檔案變更帶回主機。除非你選擇取代，否則主機上有衝突的檔案會保留。',
     billing_plan_change: '切換到其他方案。差額可能會立即收取。',
     account_recoveryKey_rotate: '更換你的復原金鑰。這會將你的裝置登出，並撤銷你的 API 權杖。',
-    workflow_trigger_remove: '移除一個觸發器；如果未指定，則移除全部。其過往執行稍後會被刪除，包括設為保留的執行。',
+    workflow_trigger_remove: `移除一個觸發器；如果未指定，則移除全部。${workflowRunHistoryRetention['zh-Hant']}`,
     session_usageLimit_consumeResetCredit: '請機器擁有者使用其自己的一個 Codex 重設額度來重設此工作階段的限額。',
     account_encryption_historicalKey_forget: '從此裝置移除舊的加密金鑰。此操作無法復原，仍需要它的內容將無法在此讀取。',
     deployments_backups_restore: '將備份還原到你選擇的位置。這可能會影響那裡已有的資料。',
