@@ -137,13 +137,7 @@ export function usePluginPermissionGrants(params: UsePluginPermissionGrantsParam
                 ? { scopeKey: mutationScopeKey, state: applyPluginPermissionGrantApproved(current.state, result) }
                 : current);
         } catch (error) {
-            if (!isCurrent()) return;
-            setScopedState((current) => current.scopeKey === mutationScopeKey
-                ? {
-                      scopeKey: mutationScopeKey,
-                      state: markPluginPermissionGrantRefreshFailed(current.state, errorMessage(error)),
-                  }
-                : current);
+            if (isCurrent()) throw error;
         }
     }, [params.actions, isCurrent, scopeKey]);
 
@@ -157,13 +151,7 @@ export function usePluginPermissionGrants(params: UsePluginPermissionGrantsParam
                 ? { scopeKey: mutationScopeKey, state: applyPluginPermissionGrantRevoked(current.state, result) }
                 : current);
         } catch (error) {
-            if (!isCurrent()) return;
-            setScopedState((current) => current.scopeKey === mutationScopeKey
-                ? {
-                      scopeKey: mutationScopeKey,
-                      state: markPluginPermissionGrantRefreshFailed(current.state, errorMessage(error)),
-                  }
-                : current);
+            if (isCurrent()) throw error;
         }
     }, [params.actions, isCurrent, scopeKey]);
 
@@ -180,13 +168,7 @@ export function usePluginPermissionGrants(params: UsePluginPermissionGrantsParam
                   }
                 : current);
         } catch (error) {
-            if (!isCurrent()) return;
-            setScopedState((current) => current.scopeKey === mutationScopeKey
-                ? {
-                      scopeKey: mutationScopeKey,
-                      state: markPluginPermissionGrantRefreshFailed(current.state, errorMessage(error)),
-                  }
-                : current);
+            if (isCurrent()) throw error;
         }
     }, [params.actions, isCurrent, scopeKey]);
 
