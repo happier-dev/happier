@@ -69,6 +69,12 @@ import {
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createConfiguredPluginExternalSessionsAdapter } from '@/session/external/configuredSourceMaterializer';
+import { createPluginExternalSessionsAdapter } from '@/session/external/pluginExternalSessionsAdapter';
+import { createBoundedAgentExternalSessionsContribution } from '@/session/external/agentExternalSessionsInvocation';
+import { createAgentExternalSessionsExecutionSurface } from '@/agent/runtime/registry/agentExternalSessionsExecutionSurface';
+import { createCodexExternalSessionsContribution } from '../../../../../packages/plugins/codex/src/agent/surfaces/sessions/external/contribution';
+import { createGrokExternalSessionsContribution } from '../../../../../packages/plugins/grok/src/agent/externalSessions/contribution';
+import { createGrokNativeHistoryFixture } from '../../../../../packages/plugins/grok/src/agent/externalSessions/__fixtures__/grokNative.test-support';
 import { createServer, request as requestHttp, type Server } from 'node:http';
 import { createRunnerManagedProviderConsumerAccess } from '@/agent/runtime/session/process/runnerManagedProviderConsumerAccess';
 import { createSessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
@@ -91,7 +97,7 @@ import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/a
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { PluginInvocationServicesSeed } from '@/plugins/runtime/invocation/services/types';
 
@@ -1386,6 +1392,99 @@ describe('runner daemon PluginServices host', () => {
             await host.dispose();
         }
     });
+
+    it.each(['codex', 'grok'] as const)('preserves %s transcript diagnostics through the SDK', async (agentId) =>
+        withTempDir('runner-transcript-diagnostics-', async directory => {
+            const unavailable = createUnavailablePluginServices();
+            const remoteSessionId = '11111111-1111-4111-8111-111111111111';
+            const ref = { agentId, sourceId: 'native-history', remoteSessionId };
+            const source = agentId === 'codex' ? { kind: 'codexHome', home: 'user' } as const : { kind: 'grokHome' } as const;
+            const contribution = agentId === 'codex'
+                ? createCodexExternalSessionsContribution({ env: { CODEX_HOME: directory } })
+                : createGrokExternalSessionsContribution(() => ({ GROK_HOME: join(directory, '.grok') }));
+            const codexDirectory = join(directory, 'sessions', '2026', '07', '23');
+            const codexPath = join(codexDirectory, `rollout-2026-07-23T08-00-00-${remoteSessionId}.jsonl`);
+            const row = (value: unknown) => JSON.stringify(value) + '\n';
+            const message = (text: string) => row({ type: 'response_item', payload: {
+                type: 'message', role: 'user', content: [{ type: 'input_text', text }],
+            } });
+            let historyPath: string;
+            if (agentId === 'codex') {
+                await mkdir(codexDirectory, { recursive: true });
+                await writeFile(codexPath, row({ type: 'session_meta', payload: { id: remoteSessionId, cwd: '/repo' } })
+                    + message('Initial message'));
+                historyPath = codexPath;
+            } else {
+                historyPath = (await createGrokNativeHistoryFixture(directory, remoteSessionId)).historyPath;
+            }
+
+            const host = createRunnerDaemonPluginServicesHost({
+                async createInvocation({ signal }) {
+                    const isCurrent = () => !signal.aborted;
+                    const providerOps = createAgentExternalSessionsExecutionSurface(createBoundedAgentExternalSessionsContribution({
+                        contribution,
+                        identity: {
+                            pluginId: binding.pluginId, agentId, occurrenceId: 'native-history',
+                            contributionQualifiedId: `${binding.pluginId}/agents/${agentId}`,
+                            sourceCustody: binding.sourceCustody,
+                        },
+                        isCurrent, retirementSignal: signal, createInvocationExec: async () => unavailable.exec,
+                    }));
+                    const { validateSource, listCandidates, pageTranscript } = providerOps;
+                    if (!validateSource || !listCandidates || !pageTranscript) {
+                        throw new Error('Expected native history operations');
+                    }
+                    const adapter = createPluginExternalSessionsAdapter({
+                        isCurrent,
+                        retirementSignal: signal,
+                        sources: [{ agentId, sourceId: ref.sourceId, source }],
+                        resolveProviderOps: async () => ({ ...providerOps, validateSource, listCandidates, pageTranscript }),
+                    });
+                    return {
+                        services: unavailable, resourceDescriptors: {},
+                        subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                        dispose: () => {}, authorizeOperation: () => true,
+                        executeCurrentGlobalAction: async () => null, currentGlobalMcp: unavailable.mcp,
+                        currentGlobalExternalSessions: adapter.authorService,
+                    };
+                },
+            });
+            const lifetime = new AbortController();
+            try {
+                const services = await prepareRunnerDaemonPluginServices({
+                    invocationId: 'native-history', signal: lifetime.signal, local: unavailable,
+                    readActiveTurnAdmissionWitness: () => witness,
+                    dispatch: async (operation, options) => {
+                        const response = await host.dispatch({ ...direct,
+                            operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation), ...options });
+                        return decodeRunnerDaemonPluginServiceWireValueV1(response.value);
+                    },
+                });
+                const initial = await services.sessions.external.readTranscript(ref, { mode: 'page' });
+                if (initial.mode !== 'page' || !initial.tailCursor) throw new Error('Expected an intact native tail');
+                const prefix = agentId === 'codex' ? '{"type":"response_item","payload":{"type":"message","role":"user","content":"' : '';
+                const suffix = agentId === 'codex' ? '"}}\n' : '\n';
+                const position = (await readFile(historyPath)).byteLength + Buffer.byteLength(prefix);
+                await appendFile(historyPath, Buffer.concat([Buffer.from(prefix), Buffer.from([0xff]), Buffer.from(suffix)]));
+                const diagnostics = [{ code: 'malformed_source_utf8', severity: 'required', count: 1, positions: [position] }];
+                if (agentId === 'codex') {
+                    const text = 'Readable message after the gap';
+                    await appendFile(historyPath, message(text));
+                    const page = await services.sessions.external.readTranscript(ref, { mode: 'page' });
+                    if (page.mode !== 'page') throw new Error('Expected native history page');
+                    expect(page).toMatchObject({ diagnostics });
+                    expect(JSON.stringify(page.items)).toContain(text);
+                    await expect(services.sessions.external.readTranscript(ref, { mode: 'readAfter', cursor: initial.tailCursor }))
+                        .resolves.toMatchObject({ mode: 'readAfter', outcome: 'advanced', diagnostics });
+                } else {
+                    await expect(services.sessions.external.readTranscript(ref, { mode: 'readAfter', cursor: initial.tailCursor }))
+                        .resolves.toEqual({ mode: 'readAfter', outcome: 'read_failed', diagnostics });
+                }
+            } finally {
+                lifetime.abort();
+                await host.dispose();
+            }
+        }));
 
     it('projects retired runner authority as typed unavailable capability facts while effectful operations still reject', async () => {
         const services = createUnavailablePluginServices();

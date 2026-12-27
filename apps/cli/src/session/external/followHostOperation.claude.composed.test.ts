@@ -75,7 +75,7 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
   let followOpenRequestId: string | undefined;
   const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-runner-claude-follow-')));
   const configDir = join(root, 'claude');
-  const projectId = '-project';
+  const projectId = kind === 'runner_http' ? `-${'project'.repeat(34)}` : '-project';
   const remoteSessionId = replay?.remoteSessionId ?? '33333333-3333-3333-3333-333333333333';
   const nativePath = join(configDir, 'projects', projectId, `${remoteSessionId}.jsonl`);
   // The Pending scenario publishes Activity/turn custody that the transcript-only
@@ -1050,6 +1050,31 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
       }
       expect(result).toMatchObject({ status: 'following', startingCursor: expect.any(String) });
       if (result.status === 'following') subscription = result.subscription;
+      if (kind === 'runner_http' && result.status === 'following') {
+        const startingCursor = result.startingCursor;
+        expect(startingCursor?.length).toBeGreaterThan(512);
+        const beforeAppend = events.length;
+        const native = { sessionId: remoteSessionId, timestamp: new Date().toISOString() };
+        await appendFile(nativePath, JSON.stringify({ type: 'file-history-snapshot', messageId: 'native-user', snapshot: {} }) + '\n');
+        await vi.waitFor(() => expect(events.slice(beforeAppend).some(event =>
+          event.kind === 'data' && event.items.length === 0 && event.fromCursor === startingCursor,
+        ), 'Expected an empty advance for the native snapshot').toBe(true));
+        const skipped = events.slice(beforeAppend).find(event => event.kind === 'data' && event.items.length === 0);
+        if (skipped?.kind !== 'data') throw new Error('Expected the skipped-only cursor advance');
+        expect(skipped.nextCursor).not.toBe(startingCursor);
+
+        const text = 'Reply after the skipped record';
+        await appendFile(nativePath, JSON.stringify({
+          ...native, type: 'assistant', uuid: 'native-next-answer', parentUuid: 'native-answer',
+          message: { content: [{ type: 'text', text }], stop_reason: 'end_turn' },
+        }) + '\n');
+        await vi.waitFor(() => {
+          expect(events.slice(beforeAppend).filter(event => event.kind === 'data' &&
+            event.items.some(item => item.kind === 'agent' && JSON.stringify(item.data).includes(text)))).toEqual([
+            expect.objectContaining({ fromCursor: skipped.nextCursor }),
+          ]);
+        });
+      }
       if (refusalReplay) {
         expect(events.flatMap(event => event.kind === 'data' ? event.items : [])).toContainEqual(expect.objectContaining({
           kind: 'source_observation', data: expect.objectContaining({ uuid: 'native-refusal', isApiErrorMessage: true }),

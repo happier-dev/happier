@@ -12,6 +12,7 @@ import { ConnectedAccountRequestAuthUsesV1Schema } from '@happier-dev/protocol/c
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { ExternalSessionOperationReferenceV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { ExternalSessionRefSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
+import { ExternalSessionProducerReadDiagnosticsSchema } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { ExternalSessionTranscriptFollowEventV1Schema } from '@happier-dev/protocol/sessions/external/publicTranscriptFollowV1';
 import { ExternalSessionTranscriptItemIdV1Schema, ExternalSessionTranscriptSourceTimestampV1Schema } from '@happier-dev/protocol/sessions/external/sourceTranscriptItemV1';
 import { HostEventIdV1Schema, HostEventTargetV1Schema } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
@@ -180,12 +181,6 @@ export const RunnerDaemonExternalSessionsListResultV1Schema = lazyZodSchema(() =
 export const RunnerDaemonExternalSessionsAttachResultV1Schema = lazyZodSchema(() => z.strictObject({
     sessionId: BoundedIdSchema,
 }));
-const RunnerDaemonExternalSessionsReadAfterDiagnosticV1Schema = lazyZodSchema(() => z.strictObject({
-    code: BoundedIdSchema,
-    severity: z.enum(['benign', 'required']),
-    count: z.number().check(z.int(), z.positive(), z.int()),
-    positions: z.array(SafeNonNegativeIntegerSchema).check(z.maxLength(200)),
-}));
 export const RunnerDaemonExternalSessionsTranscriptResultV1Schema = lazyZodSchema(() => z.union([
     z.strictObject({
         mode: z.literal('page'),
@@ -194,6 +189,7 @@ export const RunnerDaemonExternalSessionsTranscriptResultV1Schema = lazyZodSchem
         tailCursor: z.optional(z.nullable(CursorSchema)),
         hasMore: z.optional(z.boolean()),
         truncated: z.optional(z.boolean()),
+        diagnostics: ExternalSessionProducerReadDiagnosticsSchema,
     }),
     z.strictObject({ mode: z.literal('readAfter'), outcome: z.literal('already_current') }),
     z.strictObject({
@@ -203,7 +199,12 @@ export const RunnerDaemonExternalSessionsTranscriptResultV1Schema = lazyZodSchem
         nextCursor: CursorSchema,
         boundary: TextSchema,
         hasMore: z.boolean(),
-        diagnostics: z.optional(z.array(RunnerDaemonExternalSessionsReadAfterDiagnosticV1Schema).check(z.maxLength(32))),
+        diagnostics: ExternalSessionProducerReadDiagnosticsSchema,
+    }),
+    z.strictObject({
+        mode: z.literal('readAfter'),
+        outcome: z.literal('read_failed'),
+        diagnostics: ExternalSessionProducerReadDiagnosticsSchema,
     }),
     z.strictObject({
         mode: z.literal('readAfter'),
@@ -211,7 +212,6 @@ export const RunnerDaemonExternalSessionsTranscriptResultV1Schema = lazyZodSchem
             'gap_or_cursor_expired',
             'source_replaced',
             'source_unavailable',
-            'read_failed',
         ]),
     }),
 ]));

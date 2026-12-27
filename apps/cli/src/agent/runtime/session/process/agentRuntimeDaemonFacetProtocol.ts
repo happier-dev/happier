@@ -9,7 +9,7 @@ import { ExternalSessionToolResultMediaReferenceV1Schema, ExternalSessionTranscr
 import { SidechainIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { ExternalSessionOperationStateV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
 import { ExternalSessionTranscriptRawMessageV1Schema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
-import { ExternalSessionProducerReadDiagnosticsSchema } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
+import { ExternalSessionProducerReadAfterBoundarySchema, ExternalSessionProducerReadDiagnosticsSchema } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
@@ -37,7 +37,7 @@ import {
 } from './agentRuntimeDaemonServiceTurnWitness';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
 
-/** Happier-minted ids on this seam (request/follow/boundary/generation). */
+/** Happier-minted ids on this seam (request/follow/generation). */
 const BoundedIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(512)));
 const HostPluginContributionIdentityV1Schema = lazyZodSchema(() => asHostProtocolZod(
   PluginContributionIdentityV1Schema,
@@ -315,7 +315,7 @@ const ExternalSessionTranscriptReadAfterSchema = lazyZodSchema(() => z.discrimin
       outcome: z.literal('advanced'),
       items: z.array(z.union([ExternalSessionTranscriptRawMessageV1Schema, ExternalSessionTerminalSourceObservationV1Schema])).check(z.maxLength(5_000)),
       nextCursor: RunnerAgentDaemonExternalSessionCursorV1Schema,
-      boundary: BoundedIdSchema,
+      boundary: ExternalSessionProducerReadAfterBoundarySchema,
       hasMore: z.boolean(),
       diagnostics: ExternalSessionProducerReadDiagnosticsSchema,
     }),
