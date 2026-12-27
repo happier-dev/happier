@@ -51,9 +51,10 @@ describe.each([['Session', openSession], ['Run', startRun]] as const)('attached 
         await sending;
         expect(await conversation.outcome()).toEqual(completed);
         if ('readOutcomes' in conversation) expect(conversation.readOutcomes()).toEqual(Array(4).fill(completed));
-        const historyRows = JSON.stringify(conversation.readAppTranscriptSources().rows);
-        expect(historyRows.split(recovery)).toHaveLength(2);
-        expect(historyRows).not.toContain('SESSION INTERNAL COMPACTION');
+        const { rows } = conversation.readAppTranscriptSources();
+        const recoveryRows = rows.filter(row => row.role === 'agent' && row.content.some(part => part.type === 'text' && part.text === recovery));
+        expect(recoveryRows).toHaveLength(1);
+        expect(JSON.stringify(rows)).not.toContain('SESSION INTERNAL COMPACTION');
       } finally {
         history.release();
       }

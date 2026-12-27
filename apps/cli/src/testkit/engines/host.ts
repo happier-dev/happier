@@ -362,7 +362,6 @@ export async function openSession(
   const credentials = homeSession?.credentials ?? { token: `header.${Buffer.from(JSON.stringify({ sub: 'engine-account' })).toString('base64url')}.signature`, encryption: null };
   const rpc = new ServerBoundPermissionRpcHandlerManager('engine-session');
   const written: unknown[] = [];
-  const committedAgentRowIndices = new Map<string, number>();
   const drafts = new Map<string, unknown>();
   let receive: ((message: UserMessage) => void) | undefined;
   let answered = 0;
@@ -373,12 +372,7 @@ export async function openSession(
     provider: unknown, body: { type?: unknown; message?: unknown }, options?: { localId?: string; meta?: { runtimeIssueV1?: { inputRejected?: true } } },
   ) => {
     if (options?.localId) drafts.delete(options.localId);
-    // A streaming snapshot and its completed revision occupy one Home row.
-    const localId = options?.localId;
-    const previousIndex = localId ? committedAgentRowIndices.get(localId) : undefined;
-    const index = previousIndex ?? written.length;
-    written[index] = [provider, body, options];
-    if (localId && previousIndex === undefined) committedAgentRowIndices.set(localId, index);
+    const receipt = await write(provider, body, options);
     if (body.type === 'message') {
       lastMessage = String(body.message);
       if (options?.meta?.runtimeIssueV1?.inputRejected) outcomes.push({ status: 'failed', reason: lastMessage });
