@@ -572,6 +572,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   restartSessionWithConnectedAccount?: ActionExecutorDeps['sessionRuntimeRefresh'];
   hostActionApprovalLifetime?: ActionExecutorDeps['hostActionApprovalLifetime'];
   runActionOperation?: ActionExecutorDeps['runActionOperation'];
+  observeHostActionExecution?: ActionExecutorDeps['observeActionExecution'];
   projectAction?: ActionExecutorDeps['projectAction'];
   deploymentAction?: ActionExecutorDeps['deploymentAction'];
   deploymentTelemetrySet?: ActionExecutorDeps['deploymentTelemetrySet'];
@@ -1022,6 +1023,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(params.restartSessionWithConnectedAccount ? { restartSessionWithConnectedAccount: params.restartSessionWithConnectedAccount } : {}),
       ...((approvalLifetime ?? params.hostActionApprovalLifetime) ? { hostActionApprovalLifetime: approvalLifetime ?? params.hostActionApprovalLifetime } : {}),
       ...(params.runActionOperation ? { runActionOperation: params.runActionOperation } : {}),
+      ...(params.observeHostActionExecution ? { observeHostActionExecution: params.observeHostActionExecution } : {}),
       ...(params.projectAction ? { projectAction: params.projectAction } : {}),
       ...(params.deploymentAction ? { deploymentAction: params.deploymentAction } : {}),
       ...(params.deploymentTelemetrySet ? { deploymentTelemetrySet: params.deploymentTelemetrySet } : {}),

@@ -66,7 +66,7 @@ import { createGuardSessionRestoration } from './guard/sessionRestoration';
 import { createGuardSessionAccess } from './guard/sessionAccess';
 import { isGuardMemoryScarce, type GuardPolicyWorkPlan } from './guard/guardRuntime';
 import { WARM_SESSION_HOST_IDLE_RSS_BYTES } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
-import { createLeftBehindActuator, readLeftBehindRestoration } from './guard/actuators/leftBehind';
+import { createLeftBehindActuator, createLeftBehindApprovalActivityObserver, readLeftBehindRestoration } from './guard/actuators/leftBehind';
 import { createIdleTerminalPolicy } from './guard/idleTerminalPolicy';
 import { createGuardNotifications } from './guard/notifications';
 import { createMachineMaintenance } from './lifecycle/machineMaintenance';
@@ -2987,6 +2987,11 @@ export async function startDaemon(
       processLeftBehindPass: sessionControlLeftBehindPass,
       materializeSessionProcessEnvironment,
     } = await startDaemonSessionControlRuntime({
+      observeGuardApprovalActivity: createLeftBehindApprovalActivityObserver({
+        readActivity: () => daemonGuard?.activityLog ?? null,
+        readTarget: machineResourceTarget,
+        onError: error => logger.warn('[DAEMON RUN] Guard approval Activity append failed', error),
+      }),
       accountKeyReceived,
       readRecordingTransferLifecycle: () => recordingTransferLifecycle,
       onMemoryCommittedRows: async batch => await roleActivations?.get('memory')?.worker?.noteCommittedRows?.(batch) ?? false,

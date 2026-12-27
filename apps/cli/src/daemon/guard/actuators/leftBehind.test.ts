@@ -16,9 +16,10 @@ import { createMachineVitalsSampler } from '../../vitals/createMachineVitalsSamp
 import { createMachineResourceSummary } from '../../resources/machineResourceSummary';
 import { createHostActionOperationRuntime } from '../../actionOperations/createHostActionOperationRuntime';
 import { createGuardLeftBehindActionExecutor } from '../actions';
+import { createActionExecutionHookDeps } from '@/session/actions/createActionExecutionHookDeps';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createDaemonApprovalExecutionOriginCurrentness } from '../../externalActions/daemonExternalActionTargetResolver';
-import { createLeftBehindActuator, planLeftBehind, readLeftBehindRestoration, type LeftBehindRestoration } from './leftBehind';
+import { createLeftBehindActuator, createLeftBehindApprovalActivityObserver, planLeftBehind, readLeftBehindRestoration, type LeftBehindRestoration } from './leftBehind';
 import type { HappierProcessRootSource } from '../../processes/roots/listHappierProcessRoots';
 import { createGuardLeftBehindFixture as fixture, guardLeftBehindOwner as owner,
   guardLeftBehindAttribution as attribution } from './leftBehind.testkit';
@@ -47,6 +48,12 @@ async function actionFixture(requireApproval = false) {
   // The Machine RPC and Account Artifact boundaries are substituted; both real Action and cleanup owners run underneath.
   const deps: Partial<ActionExecutorDeps> = {
     readActionsSettings: () => settings,
+    ...createActionExecutionHookDeps(createLeftBehindApprovalActivityObserver({
+      readActivity: () => activity,
+      readTarget: () => ({ ...attribution, custodianAccountId: attribution.accountId }),
+      nowMs: f.now,
+      onError: error => { throw error; },
+    })),
     machineProcessesAction: async request => {
       if (request.actionId === 'machines.processes.startAgain') return nativeActions.startAgain(
         MachineProcessesStartAgainInputV1Schema.parse(request.input), { accountId: 'owner', isCustodian: true },
@@ -200,11 +207,19 @@ describe('Left-behind Guard policy consumes confirmed native verdicts', () => {
       summary: expect.stringContaining('This cleanup does not provide Start again'),
       actionArgs: { serverId: 'home-identity', machineId: 'machine', refs: [...decision.refs] }, createdBy: { sessionId: owner.sessionId } });
     expect(f.signals).toEqual([]);
+    expect((await f.activity.list({ range: 'today' })).entries).toEqual([]);
     f.rows.set(301, { ...f.rows.get(301)!, start: { startTimeMs: 999, native: 'darwin-proc:301:0:999' } });
     expect(await f.actions.execute('approval.request.decide', { artifactId: 'approval', decision: 'approve' },
       { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home' })).toMatchObject({ ok: true });
     expect(f.signals).toEqual([300]);
     expect(f.rows.has(301)).toBe(true);
+    await vi.waitFor(async () => expect((await f.activity.list({ range: 'today' })).entries).toMatchObject([
+      { kind: 'stopped_left_behind', rule: 'approved_proposal', outcome: 'done',
+        subject: { kind: 'processes', count: 1 }, freedBytes: 3000, attribution },
+    ]));
+    expect(await f.actions.replayApprovedApprovalRequest({ artifactId: 'approval' })).toMatchObject({ ok: true });
+    expect((await f.activity.list({ range: 'today' })).entries).toHaveLength(1);
+    expect(f.signals).toEqual([300]);
   });
 
   it('records the actual approved subset after blocking approval narrows the original confirmed set', async () => {

@@ -103,7 +103,7 @@ function buildAfterPayload(
   };
 }
 
-export function createActionExecutionHookDeps(): Pick<
+export function createActionExecutionHookDeps(observeHostActionExecution?: ActionExecutorDeps['observeActionExecution']): Pick<
   ActionExecutorDeps,
   'interceptActionExecution' | 'observeActionExecution'
 > {
@@ -131,6 +131,7 @@ export function createActionExecutionHookDeps(): Pick<
       }
     },
     observeActionExecution: async (observation) => {
+      await observeHostActionExecution?.(observation);
       let actionMachineId: string | undefined;
       if (observation.actionId === REVIEW_START_ACTION_ID_V1) {
         // The installed plugin runtime resolves sources through the daemon's

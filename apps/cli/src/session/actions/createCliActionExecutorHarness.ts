@@ -99,6 +99,7 @@ export function createCliActionExecutorHarness(
     sessionMemoryEnabled?: boolean;
     /** Host prompt/notification for an actual wait; decisions still use approval.request.decide. */
     onApprovalRequested?: CliApprovalRequestedHandler;
+    observeHostActionExecution?: ActionExecutorDeps['observeActionExecution'];
   }>,
   overrides?: Partial<ActionExecutorDeps>,
 ): Readonly<{
@@ -268,7 +269,7 @@ export function createCliActionExecutorHarness(
       const { createCliBrowserRuntimeActionExecutor } = await import('@/daemon/browser/actions/controlTransport');
       return await createCliBrowserRuntimeActionExecutor({ sessionId: browserSessionId })(args);
     },
-    ...createActionExecutionHookDeps(),
+    ...createActionExecutionHookDeps(params.observeHostActionExecution),
     ...(overrides ?? {}),
   };
   // An installed backup owner serves its own received roots. A Workflow's backup

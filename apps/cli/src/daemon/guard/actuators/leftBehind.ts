@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { MachineGuardPolicyV1 } from '@happier-dev/protocol/machines/guard/guardPolicyV1';
-import { MachineProcessesCleanUpResultV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { MachineProcessesCleanUpInputV1Schema, MachineProcessesCleanUpResultV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import type { LeftBehindItem } from '../../processes/leftBehind/leftBehindTracker';
 import { processOwnerKey, type ProcessOwnerRef } from '../../processes/ownership/types';
 import type { HappierProcessRootSource } from '../../processes/roots/listHappierProcessRoots';
 import { processRef } from '../../processes/view/processRef';
-import type { ActionExecuteResult } from '@happier-dev/protocol';
+import type { ActionExecuteResult, ActionExecutorDeps } from '@happier-dev/protocol';
 import type { MachineGuardActivityEntryV1, MachineGuardActivityWayBackV1 } from '@happier-dev/protocol/machines/guard/activityV1';
 import type { ActivityLog } from '../activityLog';
 
@@ -63,6 +63,42 @@ export function planLeftBehind(input: Readonly<{
     return { mode, owner: group.owner, refs, signature: JSON.stringify([mode, key, refs]) };
   });
   return { due, ...(nextAt === undefined ? {} : { nextAt }) };
+}
+
+/** The detached Ask has no actuator waiting for its approved result. */
+export function createLeftBehindApprovalActivityObserver(input: Readonly<{
+  readActivity(): Pick<ActivityLog, 'append'> | null;
+  readTarget(): Readonly<{ serverId: string; machineId: string; installationId: string; custodianAccountId: string }> | null;
+  nowMs?: () => number;
+  onError(error: unknown): void;
+}>): NonNullable<ActionExecutorDeps['observeActionExecution']> {
+  const now = input.nowMs ?? Date.now;
+  return async observation => {
+    const { actionId, context, result } = observation;
+    const replay = context.approvedActionReplay;
+    if (actionId !== 'machines.processes.leftBehind.cleanUp' || !replay?.artifactId
+      || replay.origin?.surface !== 'rpc' || replay.origin.caller.kind !== 'host'
+      || context.authority !== 'account_automation' || context.operationAcceptance?.actionId === actionId) return;
+    const target = input.readTarget();
+    const operands = MachineProcessesCleanUpInputV1Schema.safeParse(observation.input);
+    if (!target || !operands.success || operands.data.machineId !== target.machineId
+      || context.serverId !== target.serverId || replay.origin.accountId !== target.custodianAccountId) return;
+    const activity = input.readActivity();
+    if (!activity) return;
+    const cleanup = result.ok ? MachineProcessesCleanUpResultV1Schema.safeParse(result.result) : null;
+    const ended = cleanup?.success ? cleanup.data.ended : [];
+    const note = cleanup?.success ? cleanup.data.skipped.map(item => item.reason).join(', ')
+      : result.ok ? 'invalid_action_output' : result.errorCode;
+    try {
+      await activity.append({ v: 1, id: `left-behind-approval-${replay.artifactId}`, at: now(), rule: 'approved_proposal',
+        kind: ended.length ? 'stopped_left_behind' : 'stop_failed', outcome: ended.length ? 'done' : 'failed',
+        subject: { kind: 'processes', count: ended.length }, freedBytes: ended.reduce((sum, item) => sum + item.freedBytes, 0),
+        ...(note ? { note } : {}), attribution: { serverId: target.serverId, accountId: replay.origin.accountId,
+          machineId: target.machineId, installationId: target.installationId } });
+    } catch (error) {
+      input.onError(error);
+    }
+  };
 }
 
 /** The existing Action ingress owns approval and effect; this adapter owns the Guard receipt. */

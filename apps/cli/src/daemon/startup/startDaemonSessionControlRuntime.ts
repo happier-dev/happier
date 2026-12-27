@@ -1226,6 +1226,7 @@ export async function startDaemonSessionControlRuntime(
     observeSessionScopeExit?: (tracked: TrackedSession) => Promise<void>;
     subscribeSessionHostHomeFeatures?: import('@/daemon/sessionHost/daemonSessionHost').SessionHostHomeFeaturesSource['subscribe'];
     readMachineResourcesPolicy?: import('@/processes/toolIdleTimeouts').MachineResourcesPolicyReader;
+    observeGuardApprovalActivity?: Parameters<typeof createDaemonExternalActionExecution>[0]['observeGuardApprovalActivity'];
     readSpawnFailureLimits?: import('@/processes/spawnFailure/classifySpawnFailure').SpawnFailureLimitsReader;
     readDoctorResourceVitals?: Parameters<typeof startDaemonControlServer>[0]['readDoctorResourceVitals'];
     extensionBridge?: ExtensionCdpControlTransport;
@@ -13646,6 +13647,7 @@ export async function startDaemonSessionControlRuntime(
     findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId)?.happySessionMetadataFromLocalWebhook;
   const externalActionExecutionInput: Parameters<typeof createDaemonExternalActionExecution>[0] = {
     readHostedSessionMetadata,
+    ...(params.observeGuardApprovalActivity ? { observeGuardApprovalActivity: params.observeGuardApprovalActivity } : {}),
     prepareInstalledRequester,
     restartSessionWithConnectedAccount,
     consumeConnectedServiceRecoveryCredit: async ({ sessionId, request, context }) => {
