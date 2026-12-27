@@ -25,7 +25,7 @@ export type TerminalAttachPlan =
       type: 'windows_console_host';
       pid: number;
     }
-  | { type: 'zellij'; sessionName: string; paneId?: string }
+  | { type: 'zellij'; sessionName: string; paneId?: string; socketDir?: string }
   | { type: 'herdr'; sessionName: string; socketPath: string; terminalId: string }
   | { type: 'herdr_core'; sessionName: string; socketPath: string; terminalId: string }
   | {
@@ -114,7 +114,8 @@ export function createTerminalAttachPlan(params: {
     const sessionName = params.terminal.zellij?.sessionName?.trim();
     if (!sessionName) return { type: 'not-attachable', reason: 'Session does not include a Zellij session name.' };
     const paneId = params.terminal.zellij?.paneId?.trim();
-    return { type: 'zellij', sessionName, ...(paneId ? { paneId } : {}) };
+    const socketDir = params.terminal.zellij?.socketDirV1?.trim();
+    return { type: 'zellij', sessionName, ...(paneId ? { paneId } : {}), ...(socketDir ? { socketDir } : {}) };
   }
 
   if (params.terminal.mode === 'agent_manager') {

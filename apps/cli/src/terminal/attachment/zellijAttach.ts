@@ -45,8 +45,10 @@ export async function runZellijAttach(
     return 1;
   }
 
-  const socketDir = resolveZellijSocketDir(deps.happyHomeDir ?? configuration.happyHomeDir);
-  await (deps.prepareSocketDirFn ?? prepareZellijSocketDir)(socketDir);
+  const socketDir = plan.socketDir ?? resolveZellijSocketDir(deps.happyHomeDir ?? configuration.happyHomeDir);
+  if (plan.socketDir === undefined) {
+    await (deps.prepareSocketDirFn ?? prepareZellijSocketDir)(socketDir);
+  }
   const actions = deps.actions ?? defaultZellijAttachActions;
   const env = { ZELLIJ_SOCKET_DIR: socketDir };
 
