@@ -122,7 +122,7 @@ export function buildConnectedServiceCredentialSpawnErrorResult(input: Readonly<
     authorityMessage = kind === 'active_profile_missing'
       ? 'The selected Connected Account profile is unavailable in your Account. Select a profile in your own Account and update the launch selection. For a Workflow, edit its Connected Account selection before starting a new Run.'
       : kind === 'group_missing'
-        ? 'The selected Connected Account group is unavailable in your Account.'
+        ? readSessionStartupFailurePreview(authorityCode) ?? undefined
         : 'Happier could not verify the selected Connected Account group.';
   }
   if (authorityCode && authorityMessage) {

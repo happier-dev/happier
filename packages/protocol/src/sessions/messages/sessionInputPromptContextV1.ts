@@ -436,8 +436,9 @@ export function renderWorkerUpdatePromptBlockV1(input: WorkerUpdateV1): string {
   ];
   if (update.engine) lines.push(`engine=${encodeContextIdentifier(update.engine)}`);
   if (update.runtimeIssueV1) lines.push(`runtime_issue=${encodeContextIdentifier(update.runtimeIssueV1)}`);
-  if (update.workerKind === 'execution_run' && update.executionRunOutcome) {
-    lines.push(`execution_run_outcome=${encodeContextIdentifier(update.executionRunOutcome)}`);
+  const executionRunOutcome = update.workerKind === 'execution_run' ? update.executionRunOutcome : undefined;
+  if (executionRunOutcome) {
+    lines.push(`execution_run_outcome=${encodeContextIdentifier(executionRunOutcome)}`);
   }
   if (update.truncated !== undefined) lines.push(`truncated=${update.truncated}`);
   if (update.transcriptPointer) {
@@ -453,7 +454,9 @@ export function renderWorkerUpdatePromptBlockV1(input: WorkerUpdateV1): string {
   if (update.deviations !== undefined) lines.push(`deviations=${encodeContextIdentifier(update.deviations)}`);
   if (update.nextStep !== undefined) lines.push(`next_step=${encodeContextIdentifier(update.nextStep)}`);
   lines.push('', escapePromptData(update.headline));
-  if (update.result !== undefined) lines.push('', escapePromptData(update.result));
+  if (update.result !== undefined && update.result !== executionRunOutcome?.error?.message) {
+    lines.push('', escapePromptData(update.result));
+  }
   lines.push('</worker_update>');
   return lines.join('\n');
 }

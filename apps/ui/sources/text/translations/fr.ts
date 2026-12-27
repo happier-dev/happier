@@ -10030,6 +10030,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
           workspace_create_failed: "Le dossier n’a pas pu être créé. Vérifiez son emplacement et réessayez.",
           workspace_managed_missing: "Le dossier privé de la session est introuvable. Confirmez la création d’un nouveau dossier pour reprendre.",
           workspace_seed_source_missing: "Le dossier de la session source est introuvable. Ses fichiers n’ont pas pu être copiés.",
+        connected_service_auth_group_authority_group_missing: "Le groupe de comptes utilisé par cette session a été supprimé. Choisis un autre compte.",
         agent_startup_rpc_rejected: "L’API native de l’agent a rejeté le démarrage.",
         agent_startup_transport_failed: "Le transport de démarrage de l’agent a échoué.",
         agent_startup_invalid_state: "Le démarrage de l’agent a rencontré un état d’exécution local non valide.",
@@ -18741,6 +18742,7 @@ settingsSession: {
       `Limite d’utilisation atteinte jusqu’à ${time}`,
     connectedServiceAccountSwitch: ({ provider, from, to }: { provider: string; from: string; to: string }) =>
       `Compte ${provider} changé de ${from} vers ${to}`,
+    connectedServiceAccountSwitchTo: ({ provider, to }: { provider: string; to: string }) => `${provider} est passé à ${to}`,
     connectedServiceGroupAccountSwitch: ({ provider, group, from, to }: { provider: string; group: string; from: string; to: string }) =>
       `Pool ${group} ${provider} changé de ${from} à ${to}`,
     connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) => `profil ${profile}`,

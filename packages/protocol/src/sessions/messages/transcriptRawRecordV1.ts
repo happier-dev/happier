@@ -694,6 +694,7 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
       type: z.literal('connected-service-account-switch'),
       serviceId: ConnectedAccountServiceKeyIngressSchema,
       groupId: z.nullable(ConnectedServiceAuthGroupIdSchema),
+      fromGroupId: z.optional(ConnectedServiceAuthGroupIdSchema),
       fromProfileId: z.nullable(ConnectedServiceProfileIdSchema),
       toProfileId: z.nullable(ConnectedServiceProfileIdSchema),
       // Ids only: everyone the Session is shared with reads this event, so each reader names the

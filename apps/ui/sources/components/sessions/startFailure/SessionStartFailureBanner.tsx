@@ -30,8 +30,9 @@ export const SessionStartFailureBanner = React.memo(function SessionStartFailure
 }>) {
     const { notice } = props;
     const retry = notice.retryable ? props.retry : null;
-    const chosenAccount = props.signIn ? props.chosenAccount : null;
+    const chosenAccount = props.signIn || notice.recovery === 'choose_account' ? props.chosenAccount : null;
     const signIn = chosenAccount ? undefined : props.signIn;
+    const chooseAccount = !chosenAccount && (signIn || notice.recovery === 'choose_account') ? props.chooseAccount : undefined;
     return (
         <ComposerAuxiliaryFrame>
             <WarningActionBanner
@@ -43,19 +44,19 @@ export const SessionStartFailureBanner = React.memo(function SessionStartFailure
                 actionsPlacement="title"
                 // The transcript row for this failure defers to the notice, so its raw cause moves here.
                 content={<RuntimeIssueDetails issue={notice.issue} />}
-                {...(signIn && props.chooseAccount
+                {...(chooseAccount
                     ? {
                         actionTestID: 'session-start-failure-choose-account',
                         actionLabel: t('session.pendingActivation.actions.chooseAccount'),
                         actionAccessibilityLabel: t('session.pendingActivation.actions.chooseAccount'),
-                        onActionPress: props.chooseAccount,
-                        secondaryActions: [{
+                        onActionPress: chooseAccount,
+                        ...(signIn ? { secondaryActions: [{
                             key: 'sign-in',
                             testID: 'session-start-failure-sign-in',
                             label: t('machineAgents.actionSignIn'),
                             accessibilityLabel: t('machineAgents.actionSignIn'),
                             onPress: signIn,
-                        }],
+                        }] } : {}),
                     }
                     : signIn
                     ? {

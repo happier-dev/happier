@@ -17,6 +17,7 @@ export type SessionStartFailureNotice = Readonly<{
     continuesWithHistory: boolean;
     title?: string;
     providerRecovery?: ProviderConnectionReviewRecovery;
+    recovery?: 'choose_account';
     /** The stored issue the notice states; its raw cause stays one press away under the notice. */
     issue: SessionRuntimeIssueV1;
 }>;
@@ -75,8 +76,9 @@ export function resolveSessionStartFailureNotice(input: Readonly<{
     if (!issue || issue.scope !== 'primary_session' || issue.status !== 'failed') return null;
     if (issue.failureCause?.phase === 'turn' || hasChangedCauseSince(issue, input)) return null;
     const queuedStepKey = input.queuedInputDeliverable ? QUEUED_INPUT_CAUSE_KEYS[issue.code] : undefined;
+    const startupRecovery = presentSessionStartupFailureRecovery([issue.code]);
     const message = queuedStepKey ? t(queuedStepKey)
-        : presentSessionStartupFailureRecovery([issue.code])?.message
+        : startupRecovery?.message
             ?? describeSessionSharedModelRefusal(issue.code, issue.failureCause, input.session) ?? presentSessionStartupFailureCause(issue.code, issue);
     const providerFailure = input.appliedProviderBinding
         ? presentSessionRuntimeIssue(issue, { appliedProviderBinding: input.appliedProviderBinding }).providerFailure : null;
@@ -84,6 +86,7 @@ export function resolveSessionStartFailureNotice(input: Readonly<{
         code: issue.code,
         message,
         ...(providerFailure ? { title: providerFailure.sourceLabel, providerRecovery: providerFailure.recovery } : {}),
+        ...(startupRecovery?.recovery === 'choose_account' ? { recovery: startupRecovery.recovery } : {}),
         retryable: issue.failureCause?.retryable !== false && !providerFailure
             && issue.code !== 'codex_refresh_free_auth_unsupported' && issue.code !== 'plugin_disabled'
             && issue.failureCause?.failureReason !== 'model_selection_required',

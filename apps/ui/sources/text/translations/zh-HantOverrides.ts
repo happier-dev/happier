@@ -8586,6 +8586,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 workspace_create_failed: "無法建立資料夾。請檢查其位置後重試。",
                 workspace_managed_missing: "工作階段專用資料夾不存在。請確認建立新資料夾以繼續。",
                 workspace_seed_source_missing: "來源工作階段資料夾不存在，無法複製其檔案。",
+              connected_service_auth_group_authority_group_missing: "此工作階段使用的帳號集區已遭刪除。請選擇其他帳號。",
               agent_startup_rpc_rejected: "代理程式的原生 API 拒絕了啟動。",
               agent_startup_transport_failed: "代理程式啟動傳輸失敗。",
               agent_startup_invalid_state: "代理程式啟動時遇到無效的本機執行階段狀態。",
@@ -15796,6 +15797,7 @@ settingsSession: {
         usageLimitUntil: ({ time }: { time: string }) => `使用限制到 ${time}`,
         connectedServiceAccountSwitch: ({ provider, from, to }: { provider: string; from: string; to: string }) =>
             `${provider}帳戶已從 ${from} 切換到 ${to}`,
+        connectedServiceAccountSwitchTo: ({ provider, to }: { provider: string; to: string }) => `${provider} 已切換至 ${to}`,
         connectedServiceGroupAccountSwitch: ({ provider, group, from, to }: { provider: string; group: string; from: string; to: string }) =>
             `${provider} 帳號池 ${group} 已從 ${from} 切換到 ${to}`,
         connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) => `設定檔 ${profile}`,

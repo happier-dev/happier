@@ -10222,6 +10222,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
               workspace_create_failed: "Der Ordner konnte nicht erstellt werden. Prüfe den Speicherort und versuche es erneut.",
               workspace_managed_missing: "Der private Session-Ordner fehlt. Bestätige das Erstellen eines neuen Ordners, um fortzufahren.",
               workspace_seed_source_missing: "Der ursprüngliche Session-Ordner fehlt. Seine Dateien konnten nicht kopiert werden.",
+            connected_service_auth_group_authority_group_missing: "Der Kontopool dieser Sitzung wurde gelöscht. Wähle ein anderes Konto.",
             agent_startup_rpc_rejected: "Die native API des Agents hat den Start abgelehnt.",
             agent_startup_transport_failed: "Der Start-Transport des Agents ist fehlgeschlagen.",
             agent_startup_invalid_state: "Beim Start des Agents wurde ein ungültiger lokaler Laufzeitzustand festgestellt.",
@@ -19017,6 +19018,7 @@ settingsSession: {
         usageLimitUntil: ({ time }: { time: string }) => `Nutzungslimit erreicht bis ${time}`,
         connectedServiceAccountSwitch: ({ provider, from, to }: { provider: string; from: string; to: string }) =>
             `${provider}-Konto von ${from} zu ${to} gewechselt`,
+        connectedServiceAccountSwitchTo: ({ provider, to }: { provider: string; to: string }) => `${provider} wurde auf ${to} umgestellt`,
         connectedServiceGroupAccountSwitch: ({ provider, group, from, to }: { provider: string; group: string; from: string; to: string }) =>
             `${provider}-Pool ${group} von ${from} zu ${to} gewechselt`,
         connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) => `Profil ${profile}`,

@@ -4988,7 +4988,7 @@ export function useSessionComposerController({
     }, [continueFromTranscript]);
 
     // Explicit Resume and accepted input wake failures share the same recovery projection.
-    const presentResumeFailureRecovery = React.useCallback((presentation: ReturnType<typeof resolveResumeFailurePresentation>,
+    const presentResumeFailureRecovery = useEventCallback((presentation: ReturnType<typeof resolveResumeFailurePresentation>,
         silent = false, targetHome = resolvePortableServerIdentityForRoutingId(sessionRouteServerId),
         agentTitle = currentAgentLabel, invocation?: CurrentUiContextCommandInvocation,
         diagnostic?: Pick<Parameters<typeof alertActionFailure>[0], 'failureCause' | 'requestId'>): boolean => {
@@ -5015,6 +5015,8 @@ export function useSessionComposerController({
             context: { phase: 'session.open', targetHome, reasonCode: presentation.reasonCode ?? null },
             ...(presentation.recovery === 'connected_accounts' ? {
                 recovery: { label: t('connectedServices.title'), onPress: () => router.push('/(app)/settings/connected-services') },
+            } : presentation.recovery === 'choose_account' && !isReadOnly && connectedServicesAuthRecoveryChip ? {
+                recovery: { label: t('session.pendingActivation.actions.chooseAccount'), onPress: openSessionAccountChooser },
             } : canContinue ? {
                 recovery: { label: t('common.continue'), onPress: continueWithHistory },
             } : signInTeamId && sessionRouteServerId ? {
@@ -5023,8 +5025,7 @@ export function useSessionComposerController({
             } : {}),
         });
         return true;
-    }, [continueWithHistory, currentAgentLabel, ownerMetadata?.machineId, presentMachineAgentRefusal, reachableMachineTarget?.machineId,
-        router, session.access?.sources, sessionAccountScopeKey, sessionRouteServerId]);
+    });
 
     // A send that could not resume a stopped Session keeps the row queued behind
     // "Stopped by you"; the banner cannot say why, so the true reason is presented here.

@@ -10024,6 +10024,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
           workspace_create_failed: "Nie udało się utworzyć folderu. Sprawdź jego lokalizację i spróbuj ponownie.",
           workspace_managed_missing: "Brakuje prywatnego folderu sesji. Potwierdź utworzenie nowego folderu, aby wznowić sesję.",
           workspace_seed_source_missing: "Brakuje folderu sesji źródłowej. Nie udało się skopiować jego plików.",
+        connected_service_auth_group_authority_group_missing: "Pula kont używana przez tę sesję została usunięta. Wybierz inne konto.",
         agent_startup_rpc_rejected: "Natywne API agenta odrzuciło uruchomienie.",
         agent_startup_transport_failed: "Transport uruchamiania agenta nie powiódł się.",
         agent_startup_invalid_state: "Podczas uruchamiania agent napotkał nieprawidłowy lokalny stan środowiska uruchomieniowego.",
@@ -18684,6 +18685,7 @@ settingsSession: {
       `Osiągnięto limit użycia do ${time}`,
     connectedServiceAccountSwitch: ({ provider, from, to }: { provider: string; from: string; to: string }) =>
       `Konto ${provider} przełączono z ${from} na ${to}`,
+    connectedServiceAccountSwitchTo: ({ provider, to }: { provider: string; to: string }) => `Przełączono ${provider} na ${to}`,
     connectedServiceGroupAccountSwitch: ({ provider, group, from, to }: { provider: string; group: string; from: string; to: string }) =>
       `Pulę ${group} dla ${provider} przełączono z ${from} na ${to}`,
     connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) => `profil ${profile}`,

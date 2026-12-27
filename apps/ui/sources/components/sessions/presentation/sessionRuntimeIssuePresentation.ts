@@ -118,10 +118,14 @@ function isTeamCredentialRefusal(code: string): code is ProviderBrokerAdmissionF
 /** Manual startup repair shared by Run failures, Session creation, and Session wake/open. */
 export function presentSessionStartupFailureRecovery(codes: readonly unknown[]): Readonly<{
     cause: string;
-    repairGuidance: string;
+    repairGuidance: string | null;
     message: string;
-    recovery: 'machine_runtime_reload';
+    recovery: 'machine_runtime_reload' | 'choose_account';
 }> | null {
+    if (codes.includes('connected_service_auth_group_authority_group_missing')) {
+        const cause = t('session.startFailure.cause.connected_service_auth_group_authority_group_missing');
+        return { cause, repairGuidance: null, message: cause, recovery: 'choose_account' };
+    }
     if (!codes.includes('SOURCE_RUNTIME_RELOAD_REQUIRED')) return null;
     const cause = t('session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED');
     const repairGuidance = t('workflows.recovery.reloadSourceRuntime');
@@ -615,6 +619,8 @@ export function presentSessionActivationFailure(
     runtimeIssue?: SessionRuntimeIssueV1,
 ): SessionActivationFailurePresentation {
     const reason = runtimeIssue?.code ?? details?.runtimeReason;
+    const startupRecovery = presentSessionStartupFailureRecovery([reason]);
+    if (startupRecovery?.recovery === 'choose_account') return { message: startupRecovery.message, recovery: startupRecovery.recovery };
     const unreachableConversation = presentUnreachableConversation(reason);
     if (unreachableConversation) return unreachableConversation;
     if (reason === 'no_eligible_member') return {

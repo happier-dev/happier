@@ -549,8 +549,13 @@ function ConnectedServiceAccountSwitchEventRow(props: TranscriptEventRowProps & 
     const switchTargets = React.useMemo((): readonly QualifiedConnectedAccountPresentationTarget[] => {
         const key = resolveQualifiedConnectedAccountServiceKey(props.event.serviceId);
         const service = key ? parseQualifiedPluginContributionKey(key) : null;
-        return service ? [props.event.fromProfileId, props.event.toProfileId].flatMap(accountId => accountId
-            ? [{ key: accountId, target: { kind: 'account' as const, account: { service, accountId } } }] : []) : [];
+        if (!service) return [];
+        const targets: QualifiedConnectedAccountPresentationTarget[] = [props.event.fromProfileId, props.event.toProfileId].flatMap(accountId => accountId
+            ? [{ key: accountId, target: { kind: 'account' as const, account: { service, accountId } } }] : []);
+        if (props.event.fromGroupId) targets.push({
+            key: `group:${props.event.fromGroupId}`, target: { kind: 'group', group: { service, groupId: props.event.fromGroupId } },
+        });
+        return targets;
     }, [props.event]);
     const { accounts, groups, labelsByKey, presentIdentity } = useQualifiedConnectedAccountTargetPresentations({ binding, targets: switchTargets });
     return <TranscriptEventRowContent {...props} connectedServiceSwitchMessage={buildConnectedServiceAccountSwitchMessage({

@@ -10285,6 +10285,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
           workspace_create_failed: "Não foi possível criar a pasta. Verifique o local e tente novamente.",
           workspace_managed_missing: "A pasta privada da sessão não foi encontrada. Confirme a criação de uma nova pasta para retomar.",
           workspace_seed_source_missing: "A pasta da sessão de origem não foi encontrada. Não foi possível copiar seus arquivos.",
+        connected_service_auth_group_authority_group_missing: "O grupo de contas usado por esta sessão foi excluído. Escolha outra conta.",
         agent_startup_rpc_rejected: "A API nativa do agente rejeitou a inicialização.",
         agent_startup_transport_failed: "O transporte de inicialização do agente falhou.",
         agent_startup_invalid_state: "A inicialização do agente encontrou um estado de execução local inválido.",
@@ -18963,6 +18964,7 @@ settingsSession: {
       `Limite de uso atingido até ${time}`,
     connectedServiceAccountSwitch: ({ provider, from, to }: { provider: string; from: string; to: string }) =>
       `Conta de ${provider} trocada de ${from} para ${to}`,
+    connectedServiceAccountSwitchTo: ({ provider, to }: { provider: string; to: string }) => `${provider} mudou para ${to}`,
     connectedServiceGroupAccountSwitch: ({ provider, group, from, to }: { provider: string; group: string; from: string; to: string }) =>
       `Pool ${group} de ${provider} trocado de ${from} para ${to}`,
     connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) => `perfil ${profile}`,

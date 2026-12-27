@@ -10866,6 +10866,7 @@ const enSession = {
         workspace_create_failed: "The folder could not be created. Check its location and retry.",
         workspace_managed_missing: "The private session folder is missing. Confirm creation of a new folder to resume.",
         workspace_seed_source_missing: "The source session folder is missing. Its files could not be copied.",
+      connected_service_auth_group_authority_group_missing: "The pool this Session used was deleted. Choose another account.",
       agent_startup_rpc_rejected: 'Agent startup was rejected by its native API.',
       agent_startup_transport_failed: 'Agent startup transport failed.',
       agent_startup_invalid_state: 'Agent startup encountered invalid local runtime state.',
@@ -21298,6 +21299,7 @@ const enMessage = {
     from: string;
     to: string;
   }) => `Switched ${provider} account from ${from} to ${to}`,
+  connectedServiceAccountSwitchTo: ({ provider, to }: { provider: string; to: string }) => `Switched ${provider} to ${to}`,
   connectedServiceGroupAccountSwitch: ({
     provider,
     group,

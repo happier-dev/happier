@@ -10496,6 +10496,7 @@ localTailscale: {
           workspace_create_failed: "フォルダーを作成できませんでした。場所を確認して再試行してください。",
           workspace_managed_missing: "セッション専用フォルダーが見つかりません。再開するには新しいフォルダーの作成を確認してください。",
           workspace_seed_source_missing: "コピー元のセッションフォルダーが見つかりません。ファイルをコピーできませんでした。",
+        connected_service_auth_group_authority_group_missing: "このセッションで使用していたプールは削除されました。別のアカウントを選んでください。",
         agent_startup_rpc_rejected: "エージェントのネイティブ API が起動を拒否しました。",
         agent_startup_transport_failed: "エージェントの起動トランスポートが失敗しました。",
         agent_startup_invalid_state: "エージェントの起動中に、無効なローカルランタイム状態が見つかりました。",
@@ -19143,6 +19144,7 @@ settingsSession: {
     usageLimitUntil: ({ time }: { time: string }) => `${time}まで使用制限中`,
     connectedServiceAccountSwitch: ({ provider, from, to }: { provider: string; from: string; to: string }) =>
       `${provider}アカウントを ${from} から ${to} に切り替えました`,
+    connectedServiceAccountSwitchTo: ({ provider, to }: { provider: string; to: string }) => `${provider} の利用先を ${to} に切り替えました`,
     connectedServiceGroupAccountSwitch: ({ provider, group, from, to }: { provider: string; group: string; from: string; to: string }) =>
       `${provider}プール ${group} を ${from} から ${to} に切り替えました`,
     connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) => `プロファイル ${profile}`,

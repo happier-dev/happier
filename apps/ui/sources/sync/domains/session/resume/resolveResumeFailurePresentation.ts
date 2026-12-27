@@ -11,7 +11,7 @@ import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports
 import { t } from '@/text';
 
 export type ResumeFailurePresentation = Readonly<
-    | { kind: 'alert'; message: string; errorCode?: string; reasonCode?: string; recovery?: 'connected_accounts' | 'machine_runtime_reload' | 'continue_from_transcript' }
+    | { kind: 'alert'; message: string; errorCode?: string; reasonCode?: string; recovery?: 'connected_accounts' | 'machine_runtime_reload' | 'continue_from_transcript' | 'choose_account' }
     /** A Team requires another sign-in; the Team is named when the refusal names it. */
     | { kind: 'alert'; message: string; errorCode: 'team_authentication_required'; reasonCode?: undefined; recovery: 'team_sign_in'; signInTeamId: string | null }
     | { kind: 'directory_missing'; errorCode: typeof SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING }

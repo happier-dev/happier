@@ -10418,6 +10418,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
           workspace_create_failed: "Impossibile creare la cartella. Controlla la posizione e riprova.",
           workspace_managed_missing: "La cartella privata della sessione non è presente. Conferma la creazione di una nuova cartella per riprendere.",
           workspace_seed_source_missing: "La cartella della sessione di origine non è presente. Non è stato possibile copiarne i file.",
+        connected_service_auth_group_authority_group_missing: "Il gruppo di account usato da questa sessione è stato eliminato. Scegli un altro account.",
         agent_startup_rpc_rejected: "L’API nativa dell’agente ha rifiutato l’avvio.",
         agent_startup_transport_failed: "Il trasporto di avvio dell’agente non è riuscito.",
         agent_startup_invalid_state: "L’avvio dell’agente ha rilevato uno stato di runtime locale non valido.",
@@ -19239,6 +19240,7 @@ settingsSession: {
       `Limite di utilizzo raggiunto fino a ${time}`,
     connectedServiceAccountSwitch: ({ provider, from, to }: { provider: string; from: string; to: string }) =>
       `Account ${provider} cambiato da ${from} a ${to}`,
+    connectedServiceAccountSwitchTo: ({ provider, to }: { provider: string; to: string }) => `${provider} è passato a ${to}`,
     connectedServiceGroupAccountSwitch: ({ provider, group, from, to }: { provider: string; group: string; from: string; to: string }) =>
       `Pool ${group} di ${provider} cambiato da ${from} a ${to}`,
     connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) => `profilo ${profile}`,

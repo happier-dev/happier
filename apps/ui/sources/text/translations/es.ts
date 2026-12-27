@@ -10187,6 +10187,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
           workspace_create_failed: "No se pudo crear la carpeta. Comprueba su ubicación y vuelve a intentarlo.",
           workspace_managed_missing: "Falta la carpeta privada de la sesión. Confirma la creación de una carpeta nueva para continuar.",
           workspace_seed_source_missing: "Falta la carpeta de la sesión de origen. No se pudieron copiar sus archivos.",
+        connected_service_auth_group_authority_group_missing: "Se eliminó el grupo de cuentas que usaba esta sesión. Elige otra cuenta.",
         agent_startup_rpc_rejected: "La API nativa del agente rechazó el inicio.",
         agent_startup_transport_failed: "Falló el transporte de inicio del agente.",
         agent_startup_invalid_state: "El inicio del agente encontró un estado de ejecución local no válido.",
@@ -18859,6 +18860,7 @@ settingsSession: {
       `Límite de uso alcanzado hasta ${time}`,
     connectedServiceAccountSwitch: ({ provider, from, to }: { provider: string; from: string; to: string }) =>
       `Cuenta de ${provider} cambiada de ${from} a ${to}`,
+    connectedServiceAccountSwitchTo: ({ provider, to }: { provider: string; to: string }) => `Se cambió ${provider} a ${to}`,
     connectedServiceGroupAccountSwitch: ({ provider, group, from, to }: { provider: string; group: string; from: string; to: string }) =>
       `Pool ${group} de ${provider} cambiado de ${from} a ${to}`,
     connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) => `perfil ${profile}`,

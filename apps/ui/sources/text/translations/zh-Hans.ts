@@ -9877,6 +9877,7 @@ export const zhHans: TranslationStructure = {
           workspace_create_failed: "无法创建文件夹。请检查其位置后重试。",
           workspace_managed_missing: "会话专用文件夹不存在。请确认创建新文件夹以继续。",
           workspace_seed_source_missing: "源会话文件夹不存在，无法复制其文件。",
+        connected_service_auth_group_authority_group_missing: "此会话使用的账号池已被删除。请选择其他账号。",
         agent_startup_rpc_rejected: "智能体的原生 API 拒绝了启动。",
         agent_startup_transport_failed: "智能体启动传输失败。",
         agent_startup_invalid_state: "智能体启动时遇到无效的本地运行时状态。",
@@ -18518,6 +18519,7 @@ settingsSession: {
     usageLimitUntil: ({ time }: { time: string }) => `使用限制到 ${time}`,
     connectedServiceAccountSwitch: ({ provider, from, to }: { provider: string; from: string; to: string }) =>
       `${provider}账户已从 ${from} 切换到 ${to}`,
+    connectedServiceAccountSwitchTo: ({ provider, to }: { provider: string; to: string }) => `${provider} 已切换到 ${to}`,
     connectedServiceGroupAccountSwitch: ({ provider, group, from, to }: { provider: string; group: string; from: string; to: string }) =>
       `${provider} 账号池 ${group} 已从 ${from} 切换到 ${to}`,
     connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) => `配置 ${profile}`,

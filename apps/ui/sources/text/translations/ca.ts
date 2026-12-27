@@ -9505,6 +9505,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
               workspace_create_failed: "No s’ha pogut crear la carpeta. Comprova’n la ubicació i torna-ho a provar.",
               workspace_managed_missing: "Falta la carpeta privada de la sessió. Confirma la creació d’una carpeta nova per reprendre-la.",
               workspace_seed_source_missing: "Falta la carpeta de la sessió d’origen. No se n’han pogut copiar els fitxers.",
+            connected_service_auth_group_authority_group_missing: "S’ha suprimit el grup de comptes que feia servir aquesta sessió. Tria un altre compte.",
             agent_startup_rpc_rejected: "L’API nativa de l’agent ha rebutjat l’inici.",
             agent_startup_transport_failed: "El transport d’inici de l’agent ha fallat.",
             agent_startup_invalid_state: "L’inici de l’agent ha trobat un estat d’execució local no vàlid.",
@@ -17834,6 +17835,7 @@ settingsSession: {
         usageLimitUntil: ({ time }: { time: string }) => `Límit d'ús assolit fins a ${time}`,
         connectedServiceAccountSwitch: ({ provider, from, to }: { provider: string; from: string; to: string }) =>
             `Compte de ${provider} canviat de ${from} a ${to}`,
+        connectedServiceAccountSwitchTo: ({ provider, to }: { provider: string; to: string }) => `S’ha canviat ${provider} a ${to}`,
         connectedServiceGroupAccountSwitch: ({ provider, group, from, to }: { provider: string; group: string; from: string; to: string }) =>
             `Pool ${group} de ${provider} canviat de ${from} a ${to}`,
         connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) => `perfil ${profile}`,

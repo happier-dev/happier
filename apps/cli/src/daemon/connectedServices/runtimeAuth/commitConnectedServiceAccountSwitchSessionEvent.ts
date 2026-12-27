@@ -9,6 +9,7 @@ type ConnectedServiceRuntimeSwitchSessionEvent = Readonly<{
   type: 'connected_service_account_switch' | 'connected_service_auth_group_switch';
   serviceId: string;
   groupId: string | null;
+  fromGroupId?: string;
   fromProfileId: string | null;
   toProfileId: string | null;
   reason: string;
@@ -105,10 +106,11 @@ function parseRuntimeSwitchEvent(value: unknown): ConnectedServiceRuntimeSwitchS
   ) return null;
   const serviceId = typeof record.serviceId === 'string' ? record.serviceId.trim() : '';
   const rawGroupId = typeof record.groupId === 'string' ? record.groupId.trim() : '';
+  const fromGroupId = typeof record.fromGroupId === 'string' ? record.fromGroupId.trim() : '';
   const rawFromProfileId = typeof record.fromProfileId === 'string' ? record.fromProfileId.trim() : '';
   const rawToProfileId = typeof record.toProfileId === 'string' ? record.toProfileId.trim() : '';
   const reason = typeof record.reason === 'string' ? record.reason.trim() : '';
-  if (!serviceId || (!rawFromProfileId && !rawToProfileId) || !reason) return null;
+  if (!serviceId || (!fromGroupId && !rawFromProfileId && !rawToProfileId) || !reason) return null;
   const rawGeneration = record.type === 'connected_service_auth_group_switch'
     ? record.toGeneration
     : record.generation;
@@ -119,6 +121,7 @@ function parseRuntimeSwitchEvent(value: unknown): ConnectedServiceRuntimeSwitchS
     type: record.type,
     serviceId,
     groupId: rawGroupId || null,
+    ...(fromGroupId ? { fromGroupId } : {}),
     fromProfileId: rawFromProfileId || null,
     toProfileId: rawToProfileId || null,
     reason,
@@ -418,6 +421,7 @@ function buildConnectedServiceAccountSwitchEventId(
     parsed.toProfileId ?? 'none',
     reason,
     parsed.mode,
+    ...(parsed.fromGroupId ? [parsed.fromGroupId] : []),
   ]);
 }
 
@@ -557,6 +561,7 @@ export async function commitConnectedServiceAccountSwitchSessionEvent(params: Re
       type: 'connected-service-account-switch',
       serviceId: parsed.serviceId,
       groupId: parsed.groupId,
+      ...(parsed.fromGroupId ? { fromGroupId: parsed.fromGroupId } : {}),
       fromProfileId: parsed.fromProfileId,
       toProfileId: parsed.toProfileId,
       reason,

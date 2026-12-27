@@ -152,6 +152,18 @@ describe('SessionStartFailureBanner', () => {
         }
         expect(tones).toEqual(['warning', 'warning']);
     });
+    it('opens the account chooser from a stored deleted pool refusal', async () => {
+        const issue = SessionRuntimeIssueV1Schema.parse({ v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
+            code: 'connected_service_auth_group_authority_group_missing', source: 'dependency_failure', agentId: 'codex' });
+        const notice = resolveSessionStartFailureNotice({ issue, sessionActive: false });
+        expect(notice?.message).toContain(t('session.startFailure.cause.connected_service_auth_group_authority_group_missing'));
+        const chooseAccount = vi.fn();
+        const screen = await renderScreen(<SessionStartFailureBanner notice={notice!} retry={null} chooseAccount={chooseAccount} />);
+        await pressTestInstanceAsync(screen.findByTestId('session-start-failure-choose-account'));
+        expect(chooseAccount).toHaveBeenCalledOnce();
+        expect(screen.findByTestId('session-start-failure-sign-in')).toBeNull();
+    });
+
     it('offers the Agent sign-in for a connected-account refusal, the step its cause names', async () => {
         const issue = SessionRuntimeIssueV1Schema.parse({ v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
             code: 'codex_refresh_free_auth_unsupported', source: 'auth_error', agentId: 'codex' });

@@ -193,6 +193,7 @@ export const SESSION_PREPARATION_FAILURE_PREVIEWS = {
   [RESTRICTED_SESSION_TRANSPORT_SCOPE_MISMATCH]: 'This Machine could not connect to the approved Home for this Session. Check the Home and Machine before starting again.',
   ...AGENT_ISOLATION_LAUNCH_MATERIAL_FAILURE_PREVIEWS,
   ACCOUNT_SETTINGS_SCOPE_CHANGED: 'Account Settings changed during startup. Retry starting the session.',
+  connected_service_auth_group_authority_group_missing: 'The pool this Session used was deleted. Choose another account.',
   no_eligible_member: 'No eligible Connected Account is available. Review Connected Accounts, then retry the session.',
   no_eligible_group_member: 'No eligible Connected Account is available. Review Connected Accounts, then retry the session.',
   connected_account_purpose_catalog_unavailable: 'Default Connected Accounts are temporarily unavailable. Retry starting the session.',

@@ -31,7 +31,8 @@ import { projectSessionRunnerLaunchAdmissionFailure, projectSpawnValidationFailu
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 
-import { ConnectedServiceSpawnResumeUnreachableError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
+import { ConnectedServiceSpawnAuthGroupAuthorityError, ConnectedServiceSpawnResumeUnreachableError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
+import { buildConnectedServiceCredentialSpawnErrorResult } from '@/daemon/connectedServices/diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
 import { buildSpawnResumeUnreachableErrorResult } from '@/daemon/connectedServices/buildSpawnResumeUnreachableErrorResult';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { activatePendingInactiveSession, classifyPendingActivationSpawnResult, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from './activatePendingInactiveSession';
@@ -323,6 +324,20 @@ describe('activatePendingInactiveSession', () => {
         errorDetail: { kind: 'provider_error', providerError: createProviderErrorV1(code, { connectionId: 'pc_local' }) } }, 'session-1'))
         .toMatchObject({ status: 'rejected', failureDetails: { runtimeReason: code } });
     });
+
+  it('carries a deleted pool refusal to the Session waiting for activation', () => {
+    const code = 'connected_service_auth_group_authority_group_missing';
+    const result = buildConnectedServiceCredentialSpawnErrorResult({
+      agentId: 'claude',
+      error: new ConnectedServiceSpawnAuthGroupAuthorityError({
+        kind: 'group_missing', serviceId: 'happier.agent.claude/anthropic', groupId: 'deleted',
+      }),
+    });
+    if (!result) throw new Error('Expected the startup refusal');
+    expect(classifyPendingActivationSpawnResult(result, 'session-1'))
+      .toMatchObject({ status: 'rejected', failureDetails: { runtimeReason: code } });
+    expect(result.errorMessage).toMatch(/pool.*deleted/i);
+  });
 
   it('tells the person whose message waits that a saved secret is gone, without its name', () => {
     expect(classifyPendingActivationSpawnResult(projectSpawnValidationFailure('saved_secret_unavailable', 'private'), 'session-1'))

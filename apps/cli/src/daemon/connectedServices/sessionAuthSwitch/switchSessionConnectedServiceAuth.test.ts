@@ -1338,6 +1338,46 @@ describe('switchSessionConnectedServiceAuth', () => {
     expect(restartSession).not.toHaveBeenCalled();
   });
 
+  it('keeps the previous pool in the transcript when a stopped Session switches pools', async () => {
+    const serviceId = 'happier.agent.claude/anthropic';
+    const selection = (groupId: string) => ({
+      v: 2 as const, bindingsByServiceId: { [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId } },
+    });
+    const recorded: unknown[] = [];
+    const mutationCustody: Pick<DaemonSessionMutationCustody, 'stageTranscriptEvent'> = {
+      async stageTranscriptEvent({ eventId, data }) {
+        const row = normalizeRawMessage(eventId, null, 0, {
+          role: 'agent', content: { type: 'event', id: eventId, data },
+        });
+        if (row?.role === 'event' && row.content.type === 'connected-service-account-switch') recorded.push(row.content);
+        return { persisted: true, delivered: false };
+      },
+    };
+
+    await expect(switchSessionConnectedServiceAuth({
+      core: createCore(),
+      postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
+      getChildren: () => [],
+      resolveInactiveSession: async () => ({ agentId: 'claude', connectedServices: selection('deleted') }),
+      api: {
+        listConnectedServiceProfiles: async () => ({ serviceId, profiles: [{ profileId: 'group-active', status: 'connected' }] }),
+        getConnectedServiceAuthGroup: async (_serviceId, groupId) => groupId === 'work' ? group() : null,
+      },
+      qualifiedConnectedAccountApi: qualifiedAuthGroupApiForLegacyGroup(group()),
+      resolveContinuity: async () => ({ mode: 'restart_rematerialize' }),
+      restartSession: async () => { throw new Error('Unexpected restart'); },
+      hotApply: async () => { throw new Error('Unexpected hot apply'); },
+      registerHotApplyTargets: () => {},
+      persistSessionBindings: async () => {},
+      emitSessionEvent: (sessionId, event) => commitConnectedServiceAccountSwitchSessionEvent({ mutationCustody, sessionId, event }),
+      request: { sessionId: 'sess_inactive', agentId: 'claude', bindings: selection('work') },
+    })).resolves.toMatchObject({ ok: true, action: 'metadata_updated' });
+
+    expect(recorded).toEqual([expect.objectContaining({
+      serviceId, groupId: 'work', fromGroupId: 'deleted', fromProfileId: null, toProfileId: 'group-active',
+    })]);
+  });
+
   it('updates inactive session bindings without requesting a restart', async () => {
     const restartSession = vi.fn();
     const persistSessionBindings = vi.fn();

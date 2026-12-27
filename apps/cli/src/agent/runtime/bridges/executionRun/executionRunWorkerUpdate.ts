@@ -68,10 +68,11 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
     : summary ?? (run.latestToolResult !== undefined ? JSON.stringify(run.latestToolResult) ?? ''
       : run.summary ?? '');
   const resultMaxLength = workerDeliverableResultMaxLengthV1(deliverables);
-  const executionRunOutcome = launchedByParentSession && (error || run.resumeHandle) ? {
-      ...(error ? { error } : {}),
-      ...(run.resumeHandle ? { resumeHandle: run.resumeHandle } : {}),
-    } : undefined;
+  const resumeHandle = launchedByParentSession ? run.resumeHandle : undefined;
+  const executionRunOutcome = error || resumeHandle ? {
+    ...(error ? { error } : {}),
+    ...(resumeHandle ? { resumeHandle } : {}),
+  } : undefined;
   const update = composeExecutionRunWorkerUpdateV1({
     runId: run.runId, sessionId: run.sessionId, status: run.status,
     ...(runtimeIssueV1 ? { runtimeIssueV1: projectWorkerRuntimeIssue(runtimeIssueV1) } : {}),

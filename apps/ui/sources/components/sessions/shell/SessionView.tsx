@@ -2686,8 +2686,9 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
           ? createSessionAgentSignInRoute(startFailureNotice.issue, ownerMetadata?.machineId, session.serverId) : null;
       const startFailureBanner = startFailureNotice
           ? <SessionStartFailureBanner notice={startFailureNotice} retry={startFailureRetry}
-              {...(startFailureSignInRoute ? { signIn: () => router.push(startFailureSignInRoute as never),
-                  chooseAccount: chooseSessionAccount, chosenAccount: startFailureChosenAccount } : {})}
+              {...(startFailureSignInRoute ? { signIn: () => router.push(startFailureSignInRoute as never) } : {})}
+              {...(startFailureSignInRoute || startFailureNotice.recovery === 'choose_account'
+                  ? { chooseAccount: chooseSessionAccount, chosenAccount: startFailureChosenAccount } : {})}
               {...(startFailureContinuesWithHistory ? { continueWithHistory } : {})}
               {...(startFailureProviderRecovery ? { reviewConnection: () => {
                   fireAndForget(dispatchProviderRecoveryAction({ router, recovery: {

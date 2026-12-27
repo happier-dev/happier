@@ -10728,6 +10728,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
           workspace_create_failed: "Не удалось создать папку. Проверьте её расположение и повторите попытку.",
           workspace_managed_missing: "Личная папка сессии отсутствует. Подтвердите создание новой папки, чтобы продолжить.",
           workspace_seed_source_missing: "Исходная папка сессии отсутствует. Не удалось скопировать её файлы.",
+        connected_service_auth_group_authority_group_missing: "Пул аккаунтов, который использовал этот сеанс, удалён. Выберите другой аккаунт.",
         agent_startup_rpc_rejected: "Нативный API агента отклонил запуск.",
         agent_startup_transport_failed: "Сбой транспорта при запуске агента.",
         agent_startup_invalid_state: "При запуске агент обнаружил недопустимое локальное состояние среды выполнения.",
@@ -18773,6 +18774,7 @@ settingsSession: {
       `Лимит использования достигнут до ${time}`,
     connectedServiceAccountSwitch: ({ provider, from, to }: { provider: string; from: string; to: string }) =>
       `Аккаунт ${provider} переключен с ${from} на ${to}`,
+    connectedServiceAccountSwitchTo: ({ provider, to }: { provider: string; to: string }) => `${provider} переключён на ${to}`,
     connectedServiceGroupAccountSwitch: ({ provider, group, from, to }: { provider: string; group: string; from: string; to: string }) =>
       `Пул ${group} для ${provider} переключён с ${from} на ${to}`,
     connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) => `профиль ${profile}`,

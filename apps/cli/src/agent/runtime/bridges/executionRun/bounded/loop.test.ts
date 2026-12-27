@@ -13,6 +13,8 @@ import type { ExecutionRunState } from '../executionRunTypes';
 import { finishExecutionRun } from '../finishExecutionRun';
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { executeBoundedBackendRun } from './loop';
+import { composeExecutionRunWorkerUpdate } from '../executionRunWorkerUpdate';
+import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { AgentRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createNativeAgentSessionInteractionHostRuntime } from '../nativeAgentExecutionRun';
 import { createNativeSessionBoundary, createVoiceSessionContextLease } from '../testkit/nativeSessionContext';
@@ -161,7 +163,22 @@ describe('executeBoundedBackendRun', () => {
         } else {
           await Promise.race([run, replyAttempted]);
         }
-        expect(runs.get(state.runId)).toMatchObject({ status: 'failed', finishedAtMs: 9_000, error: { code: 'invalid_output' } });
+        const failed = runs.get(state.runId)!;
+        expect(failed).toMatchObject({ status: 'failed', finishedAtMs: 9_000, error: { code: 'invalid_output' } });
+        if (ending === 'invalid result') {
+          const launchedHere = composeExecutionRunWorkerUpdate({
+            ...failed, launch: { launchOrigin: { kind: 'session', sessionId: failed.sessionId } },
+          }, 'delegate-failed-here');
+          expect(renderWorkerUpdatePromptBlockV1(launchedHere!.update).split('The links work.')).toHaveLength(2);
+          const report = composeExecutionRunWorkerUpdate({
+            ...failed, notifyParentOnCompletion: true,
+            resumeHandle: { kind: 'provider_session.v1', backendTarget: state.backendTarget, providerSessionId: 'private-resume-id' },
+          }, 'delegate-failed');
+          expect(report?.update.executionRunOutcome).toEqual({ error: {
+            code: 'invalid_output', message: expect.stringContaining('The links work.'),
+          } });
+          expect(renderWorkerUpdatePromptBlockV1(report!.update).split('The links work.')).toHaveLength(2);
+        }
       } finally {
         releaseReply();
         await run;

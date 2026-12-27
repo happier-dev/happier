@@ -1664,6 +1664,7 @@ async function emitSwitchEvents(input: Readonly<{
     const previous = input.previousByServiceId.get(serviceId) ?? null;
     if (!effectiveBindingChanged(previous, next)) continue;
     const groupId = next.groupId ?? previous?.groupId ?? null;
+    const fromGroupId = previous?.groupId !== next.groupId ? previous?.groupId : null;
     const generation = previous?.groupId === next.groupId
       ? input.groupMetadataByServiceId.get(serviceId)?.generation
       : undefined;
@@ -1671,6 +1672,7 @@ async function emitSwitchEvents(input: Readonly<{
       type: 'connected_service_account_switch',
       serviceId,
       groupId,
+      ...(fromGroupId ? { fromGroupId } : {}),
       fromProfileId: previous?.profileId ?? null,
       toProfileId: next.profileId,
       reason: input.runtimeAuthApplyReason ?? input.reason,
