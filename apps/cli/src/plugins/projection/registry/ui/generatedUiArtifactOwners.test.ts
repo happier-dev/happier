@@ -183,14 +183,22 @@ describe('findGeneratedReactNativeArtifactEntry', () => {
         }], diagnosticsByPluginId: {},
       },
     }));
-    const owners = collectResolvedGeneratedReactNativeClientContributionArtifactOwners(registry);
-    expect(owners.map(owner => owner.contributionId).sort()).toEqual(
-      [...manifest.contributes.actions.map(action => action.id),
-        ...manifest.contributes.resources.filter(resource => resource.source === 'dynamic' && resource.execution?.target === 'account')
-          .map(resource => `resources/${resource.id}`),
-        ...manifest.contributes.connectedAccountDescriptors.filter(descriptor => descriptor.authentication.account)
-          .map(descriptor => `connectedAccountDescriptors/${descriptor.id}`)].sort(),
-    );
+    let actionVisits = 0;
+    const actions = new Proxy(registry.actions, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/u.test(key)) actionVisits++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const owners = collectResolvedGeneratedReactNativeClientContributionArtifactOwners({ ...registry, actions });
+    expect(owners.map(owner => owner.contributionId)).toEqual([
+      ...registry.actions.map(action => action.definition.id),
+      ...(registry.connectedAccountDescriptors ?? []).filter(descriptor => descriptor.definition.authentication.account)
+        .map(descriptor => `connectedAccountDescriptors/${descriptor.definition.id}`),
+      ...registry.resources.filter(resource => resource.definition.source === 'dynamic' && resource.definition.execution?.target === 'account')
+        .map(resource => `resources/${resource.definition.id}`),
+    ]);
+    expect(actionVisits).toBe(registry.actions.length);
     for (const owner of owners) {
       expect(owner).toMatchObject({ pluginId: manifest.id, artifactId: target.artifactId,
         declaredPlatforms: ['web', 'ios', 'android'], expectedExecutable: { exportName: target.exportName } });

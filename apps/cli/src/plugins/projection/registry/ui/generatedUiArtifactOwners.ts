@@ -133,64 +133,36 @@ export function findResolvedGeneratedReactNativeArtifactOwner(input: Readonly<{
   return matching.length === 1 ? matching[0]! : null;
 }
 
-/**
- * Resolve exactly one current Action declaration to its generated portable
- * Artifact. The action's qualified identity anchors the lookup; its declared
- * execution target supplies every artifact/module/platform fact. No renderer or
- * Voice registration participates in this resolution.
- */
-export function findResolvedGeneratedReactNativeClientContributionArtifactOwner(input: Readonly<{
-  registry: ResolvedContributionRegistry;
-  action: Readonly<{ pluginId: string; localId: string }>;
-}>): ResolvedGeneratedReactNativeClientContributionArtifactOwner | null {
-  const matching = (input.registry.actions ?? []).filter((action) => (
-    action.pluginId === input.action.pluginId
-    && action.identity?.pluginId === input.action.pluginId
-    && action.identity.localId === input.action.localId
-    && action.definition.id === input.action.localId
-    && readPortableActionExecution(action.definition.execution) !== null
-  ));
-  if (matching.length !== 1) return null;
-  const action = matching[0]!;
-  const execution = readPortableActionExecution(action.definition.execution);
-  if (!execution) return null;
-  const artifact = execution.target === 'account' ? execution.account : execution.client;
-  const manifestPath = action.manifestPath?.trim();
-  if (!manifestPath) return null;
-  return Object.freeze({
-    kind: 'clientContribution',
-    pluginId: input.action.pluginId,
-    pluginSource: Object.freeze({ ...action.source }),
-    ...(action.pluginVersion ? { pluginVersion: action.pluginVersion } : {}),
-    contributionId: input.action.localId,
-    contributionIdentity: input.action,
-    artifactId: artifact.artifactId,
-    ...(action.pluginRootPath ? { pluginRootPath: action.pluginRootPath } : {}),
-    manifestPath,
-    ...(action.generatedUiArtifactsManifest
-      ? { generatedUiArtifactsManifest: action.generatedUiArtifactsManifest }
-      : {}),
-    declaredPlatforms: execution.target === 'account'
-      ? Object.freeze(['web', 'ios', 'android'] as const)
-      : Object.freeze([...execution.platforms]),
-    expectedExecutable: Object.freeze({
-      exportName: artifact.exportName,
-    }),
-  });
-}
-
 export function collectResolvedGeneratedReactNativeClientContributionArtifactOwners(
   registry: ResolvedContributionRegistry,
 ): readonly ResolvedGeneratedReactNativeClientContributionArtifactOwner[] {
-  const owners = (registry.actions ?? []).flatMap((action) => {
+  const owners: ResolvedGeneratedReactNativeClientContributionArtifactOwner[] = [];
+  for (const action of registry.actions ?? []) {
     const identity = action.identity;
-    if (!identity || identity.pluginId !== action.pluginId) return [];
-    const owner = findResolvedGeneratedReactNativeClientContributionArtifactOwner({
-      registry,
-      action: identity,
-    });
-    return owner ? [owner] : [];
-  });
+    if (!identity || identity.pluginId !== action.pluginId || identity.localId !== action.definition.id) continue;
+    const execution = readPortableActionExecution(action.definition.execution);
+    const manifestPath = action.manifestPath?.trim();
+    if (!execution || !manifestPath) continue;
+    const artifact = execution.target === 'account' ? execution.account : execution.client;
+    owners.push(Object.freeze({
+      kind: 'clientContribution',
+      pluginId: identity.pluginId,
+      pluginSource: Object.freeze({ ...action.source }),
+      ...(action.pluginVersion ? { pluginVersion: action.pluginVersion } : {}),
+      contributionId: identity.localId,
+      contributionIdentity: identity,
+      artifactId: artifact.artifactId,
+      ...(action.pluginRootPath ? { pluginRootPath: action.pluginRootPath } : {}),
+      manifestPath,
+      ...(action.generatedUiArtifactsManifest
+        ? { generatedUiArtifactsManifest: action.generatedUiArtifactsManifest }
+        : {}),
+      declaredPlatforms: execution.target === 'account'
+        ? Object.freeze(['web', 'ios', 'android'] as const)
+        : Object.freeze([...execution.platforms]),
+      expectedExecutable: Object.freeze({ exportName: artifact.exportName }),
+    }));
+  }
   for (const [family, contributions] of [
     ['dragSources', registry.dragSources ?? []],
     ['workItems', registry.workItems ?? []],
