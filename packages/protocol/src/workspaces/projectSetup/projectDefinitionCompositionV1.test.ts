@@ -54,6 +54,20 @@ describe('effective Project definition', () => {
     expect(() => resolveProjectDefinitionV1({ repositoryManifest, acceptedSharedSetup }))
       .toThrow(expect.objectContaining({ code: 'invalid_manifest' }));
   });
+  it('keeps the current definition and pending identity when only the prospective composition conflicts', () => {
+    const repositoryManifest = ProjectManifestV1Schema.parse({ version: 1, worktreePorts: { enabled: true, slots: 2 },
+      scripts: { test: { source: command('test') } },
+      services: { web: { source: command('web'), runtime: { primary: true } } } });
+    const manifest = ProjectManifestV1Schema.parse({ version: 1,
+      services: { api: { source: command('api'), runtime: { portSlot: 0 } } } });
+    const source = { id: 'source', name: 'Acme dev setup' };
+    const acceptedSharedSetup = { ...sharedBasis, manifest: { version: 1 as const, scripts: { run: { source: command('run') } } } };
+    expect(resolveProjectDefinitionV1({ repositoryManifest, acceptedSharedSetup,
+      pendingSharedSetup: { source, setup: sharedBasis, manifest } })).toEqual({
+      ...resolveProjectDefinitionV1({ repositoryManifest, acceptedSharedSetup }),
+      pendingSharedSetup: { source, setup: sharedBasis, summary: [] },
+    });
+  });
   it('projects an unaccepted Source setup without exposing its authored values', () => {
     const result = resolveProjectDefinitionV1({ repositoryManifest: null,
       pendingSharedSetup: {

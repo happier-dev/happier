@@ -1,6 +1,7 @@
 import * as z from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ProjectSetupSelectionV1Schema, projectSetupSelectionV1, type ProjectAcceptedSharedSetupV1, type ProjectSetupSelectionV1 } from '../../projects/projectSetupV1.js';
+import { readActionErrorCodeV1 } from '../../actions/actionErrorClassV1.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { ProjectManifestV1Schema, type ProjectCommandSourceV1, type ProjectManifestV1 } from './projectManifestV1.js';
 
@@ -129,15 +130,26 @@ export function resolveProjectDefinitionV1(input: Readonly<{
   }
   const current: ProjectEffectiveDefinitionV1 = { effectiveManifest, origins };
   // The review compares these same two compositions: the accepted layers, then the Source's setup taken as the shared layer.
-  const pendingSharedSetup = input.pendingSharedSetup ? {
-    source: { id: input.pendingSharedSetup.source.id, name: input.pendingSharedSetup.source.name },
-    setup: projectSetupSelectionV1(input.pendingSharedSetup.setup),
-    summary: summarizeProjectSetupChangeV1(projectSharedSetupChangeRowsV1(current, resolveProjectDefinitionV1({
-      repositoryManifest: input.repositoryManifest,
-      acceptedSharedSetup: { ...input.pendingSharedSetup.setup, manifest: input.pendingSharedSetup.manifest },
-      ...(input.setupOverrides ? { setupOverrides: input.setupOverrides } : {}),
-    }))),
-  } : undefined;
+  const pending = input.pendingSharedSetup;
+  let pendingSharedSetup: ProjectPendingSharedSetupV1 | undefined;
+  if (pending) {
+    let prospective: ProjectEffectiveDefinitionV1 | undefined;
+    try {
+      prospective = resolveProjectDefinitionV1({
+        repositoryManifest: input.repositoryManifest,
+        acceptedSharedSetup: { ...pending.setup, manifest: pending.manifest },
+        ...(input.setupOverrides ? { setupOverrides: input.setupOverrides } : {}),
+      });
+    } catch (error) {
+      // Keep inspection usable. Explicit review composes the publication and reports the conflict.
+      if (readActionErrorCodeV1(error) !== 'invalid_manifest') throw error;
+    }
+    pendingSharedSetup = {
+      source: { id: pending.source.id, name: pending.source.name },
+      setup: projectSetupSelectionV1(pending.setup),
+      summary: prospective ? summarizeProjectSetupChangeV1(projectSharedSetupChangeRowsV1(current, prospective)) : [],
+    };
+  }
   if (!input.acceptedSharedSetup) return pendingSharedSetup ? { effectiveManifest, origins, pendingSharedSetup } : { effectiveManifest, origins };
   const sharedBasis = projectSetupSelectionV1(input.acceptedSharedSetup);
   return pendingSharedSetup ? { effectiveManifest, origins, sharedBasis, pendingSharedSetup } : { effectiveManifest, origins, sharedBasis };

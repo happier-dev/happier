@@ -102,7 +102,6 @@ import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/mach
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { inspectProjectSetupFromRuntime } from './projectSetupReadiness';
 import { readPublishedProjectSetup } from './projectAcceptedSetup';
-import { reviewProjectSharedSetupChangeV1 } from '@happier-dev/protocol/projects/projectSetupChangeV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { assertActionOutputContract } from '@/testkit/actionOutputContract';
 import { executeWaitActionV1 } from '../../../../../packages/protocol/src/actions/executor/waitAction';
@@ -1729,10 +1728,14 @@ describe('authenticated finite Project Action owner', () => {
         }
     });
 
-    it('projects pending Source setup through the installed inspection Action on demand', async () => {
-        const h = await harness();
+    it.each(['compatible', 'conflicting'] as const)('inspects a %s pending Source setup through the installed Action', async (publication) => {
+        const conflicting = publication === 'conflicting';
+        const scripts = { test: { source: { kind: 'command', command: 'echo repository' } } };
+        const h = await harness(conflicting ? { version: 1, scripts, worktreePorts: { enabled: true, slots: 2 },
+            services: { web: { source: { kind: 'command', command: 'echo web' }, runtime: { primary: true } } } } : undefined);
         h.workspaceRefs[0] = { ...h.workspaceRefs[0]!, source: { sourceId: 'source', revision: 1 } };
-        const manifest = { version: 1 as const, scripts: { shared: { source: { kind: 'command' as const, command: 'echo private-command' } } } };
+        const manifest = { version: 1 as const, scripts: { shared: { source: { kind: 'command' as const, command: 'echo private-command' } } },
+            ...(conflicting ? { services: { api: { source: { kind: 'command', command: 'echo api' }, runtime: { portSlot: 0 } } } } : {}) };
         const artifact = { id: 'setup', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
             header: encodePlainArtifactStoredContent({ kind: 'project_setup.v1' }),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'project_setup.v1', manifest }) }),
@@ -1763,20 +1766,17 @@ describe('authenticated finite Project Action owner', () => {
         const control = await readPublishedProjectSetup({ account: { credentials: h.runtime.credentials },
             serverId: 'home', sourceId: 'source', serverHttpBaseUrl: h.runtime.serverHttpBaseUrl });
         expect(control.publication.manifest).toEqual(manifest);
-        const ownerReview = reviewProjectSharedSetupChangeV1({ repositoryManifest: null,
-            acceptedSetup: { kind: 'ready' }, publication: control.publication });
         sourceHttp.mockClear();
         h.get.mockClear();
         const inspect = () => action({ actionId: 'projects.inspect', input: { workspace: h.address, read: { kind: 'scripts' } }, context: { serverId: 'home' } });
         for (let request = 1; request <= 2; request++) {
             const result = ProjectDefinitionInspectOutputSchema.parse(await inspect());
-            expect(Boolean(result.effectiveDefinition?.pendingSharedSetup)).toBe(ownerReview.kind === 'changed');
-            if (ownerReview.kind === 'changed') expect(result.effectiveDefinition).toMatchObject({ pendingSharedSetup: {
+            expect(result.effectiveDefinition).toMatchObject({ pendingSharedSetup: {
                 source: { id: 'source', name: 'Shared setup' },
                 setup: { sourceId: 'source', contentRevision: { headerVersion: 1, bodyVersion: 2 } },
-                summary: [{ kind: 'scripts', count: 1 }],
+                summary: conflicting ? [] : [{ kind: 'scripts', count: 1 }],
             } });
-            expect(result.effectiveDefinition?.effectiveManifest?.scripts).toBeUndefined();
+            expect(result.effectiveDefinition?.effectiveManifest?.scripts).toEqual(conflicting ? scripts : undefined);
             expect(JSON.stringify(result.effectiveDefinition?.pendingSharedSetup ?? null)).not.toContain('private-command');
             expect(sourceHttp).toHaveBeenCalledTimes(request);
             expect(artifactReads()).toBe(request);
@@ -1784,8 +1784,10 @@ describe('authenticated finite Project Action owner', () => {
         const reviewed = ProjectDefinitionInspectOutputSchema.parse(await action({ actionId: 'projects.inspect',
             input: { workspace: h.address, read: { kind: 'scripts' }, reviewSharedSetup: { sourceId: 'source' } },
             context: { serverId: 'home' } }));
-        expect(reviewed.sharedSetupChange?.kind).toBe(ownerReview.kind);
-        expect(Boolean(reviewed.effectiveDefinition?.pendingSharedSetup)).toBe(ownerReview.kind === 'changed');
+        expect(reviewed.sharedSetupChange).toMatchObject(conflicting
+            ? { kind: 'upstreamUnavailable', code: 'invalid_manifest' }
+            : { kind: 'changed' });
+        expect(reviewed.effectiveDefinition?.pendingSharedSetup?.source.id).toBe('source');
         expect(sourceHttp).toHaveBeenCalledTimes(3);
         expect(artifactReads()).toBe(3);
         expect(h.spawned).toEqual([]);

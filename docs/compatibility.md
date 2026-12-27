@@ -20032,6 +20032,10 @@ identify one literal local HTTP path. Prepare displays unknown when the inspecti
 cannot establish a fact. The Action returns presence and path facts only. It
 does not return example values or execute a health check.
 Explicit `reviewSharedSetup` demands add the typed `sharedSetupChange` comparison.
+When only the pending publication conflicts with the Project's other layers,
+inspection keeps the current definition and pending Source identity with an
+empty summary. Explicit review returns `upstreamUnavailable` with
+`invalid_manifest` for the conflict.
 `projects.setup.set` is the acknowledged organization-CAS writer for shared
 selection and personal overrides. Personal edits and detaching Shared setup can
 succeed with `effectiveDefinition: null` and `compositionUnavailable` carrying
