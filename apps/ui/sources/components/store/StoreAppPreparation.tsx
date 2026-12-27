@@ -27,8 +27,6 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Modal } from '@/modal';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -226,8 +224,7 @@ export function StoreAppPreparationReview(
     if ('environmentId' in outcome) {
       onClose();
       const href = ready.environmentHref(outcome);
-      const result = runGuardedNavigation(() => router.push(href as never));
-      if (result !== true) fireAndForget(result, { tag: 'StoreAppPreparation.created' });
+      router.push(href as never);
       return;
     }
     reviewState.setState({ refusal: { code: outcome.errorCode, step: 'create', failure: outcome } });

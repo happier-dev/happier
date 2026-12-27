@@ -25,8 +25,6 @@ import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { formatLastSeen } from '@/utils/sessions/sessionUtils';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 /**
  * The shared vocabulary of the ten Machine widget bodies (plan 60 EU-6). It reads nothing of its own: the
@@ -132,12 +130,7 @@ export function useOpenMachinePage(
   return React.useCallback(
     (tab?: MachinePageTabParams) => {
       if (!target) return;
-      const result = runGuardedNavigation(() =>
-        router.push(
-          machinePageHref({ door, target, ...(tab ? { tab } : {}) }) as never,
-        ),
-      );
-      if (result !== true) fireAndForget(result, { tag: 'MachineWidget.open' });
+      router.push(machinePageHref({ door, target, ...(tab ? { tab } : {}) }) as never);
     },
     [door, router, target],
   );

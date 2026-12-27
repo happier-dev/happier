@@ -123,8 +123,12 @@ export const MachineAddDraftScreen = React.memo(function MachineAddDraftScreen()
         connectionPathVisible: !separateCreateHome && (!pushesWays || Boolean(routePath)),
         startedFrom: returning ? 'picker' : 'machines' });
     const navigate = React.useCallback((href: unknown, tag: string, replace: boolean) => {
-        const result = runGuardedNavigation(() => (replace ? router.replace(href as never) : router.push(href as never)));
-        if (result !== true) fireAndForget(result, { tag });
+        if (replace) {
+            const result = runGuardedNavigation(() => router.replace(href as never));
+            if (result !== true) fireAndForget(result, { tag });
+        } else {
+            router.push(href as never);
+        }
     }, [router]);
     // A phone pushes the chosen way as its own page; that page's `path` says which (58d §D2 phone push).
     const openWay = React.useCallback((way: MachineAddRoutePath) => navigate(returning

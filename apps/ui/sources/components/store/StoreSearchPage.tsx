@@ -154,18 +154,15 @@ function SearchListing(props: Readonly<{ state: StoreSearchState; presented: boo
   </StoreRegistryIdentityProvider>;
 }
 
-function useGo(
-  tag: string,
-): (
+function useGo(): (
   href: string | Parameters<ReturnType<typeof useRouter>['push']>[0],
 ) => void {
   const router = useRouter();
   return React.useCallback(
     (href) => {
-      const result = runGuardedNavigation(() => router.push(href as never));
-      if (result !== true) fireAndForget(result, { tag });
+      router.push(href as never);
     },
-    [router, tag],
+    [router],
   );
 }
 
@@ -186,7 +183,7 @@ function useStoreSearchSections(props: SearchSectionsInput) {
   const openRegistry = useOpenRegistryItem();
   const addRegistry = useAddRegistryItem();
   const openListing = useOpenStoreListing();
-  const go = useGo('StoreSearchPage.plugin');
+  const go = useGo();
   const { sources, sourceTitle } = state.catalog;
   const pick = <Item,>(items: readonly Item[] | undefined): readonly Item[] =>
     (items ?? []).filter((item) => visible.has(item));

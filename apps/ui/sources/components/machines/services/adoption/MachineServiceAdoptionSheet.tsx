@@ -31,7 +31,6 @@ import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntime
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { environmentSecretBindingIdentityV1, type EnvironmentVariableBindingV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
@@ -145,8 +144,7 @@ function AdoptionBody(props: Props & Partial<Pick<CustomModalInjectedProps, 'set
       {...(openEnvironment ? { primary: { label: t('machineServices.adopt.openEnvironment'), testID: 'machine-service-adopt.open',
         onPress: () => {
           onClose();
-          const result = runGuardedNavigation(() => router.push(openEnvironment as never));
-          if (result !== true) fireAndForget(result, { tag: 'MachineServiceAdoption.open' });
+          router.push(openEnvironment as never);
         } } } : {})}
     />
   ) : (
@@ -302,8 +300,7 @@ function AdoptionBody(props: Props & Partial<Pick<CustomModalInjectedProps, 'set
           onOpenApproval={() => {
             const artifactId = state.approval!.artifactId;
             onClose();
-            const result = runGuardedNavigation(() => router.push(buildApprovalHref(artifactId, props.serverId) as never));
-            if (result !== true) fireAndForget(result, { tag: 'MachineServiceAdoption.approval' });
+            router.push(buildApprovalHref(artifactId, props.serverId) as never);
           }} />
       ) : null}
       {state.kind === 'partial' ? (

@@ -8,7 +8,6 @@ import type { ActionOperationManagedMachineQuery } from '@/sync/domains/actionOp
 import { useManagedMachineActionOperations } from '@/sync/domains/actionOperations/useActionOperations';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 
 import { presentMachineAddSheet } from './presentMachineAddSheet';
 
@@ -49,7 +48,7 @@ export function useMissingMachineRecovery(input: Readonly<{ serverId: string | n
             return {
                 sentence: current.onItsWay
                     ? t('addFlows.cloudMachineBeingSetUp', { machine: current.machine.launch?.name ?? t('common.machine') }) : current.line,
-                action: { label: t('runs.openMachine'), onPress: () => { runGuardedNavigation(() => router.push(href as never)); } },
+                action: { label: t('runs.openMachine'), onPress: () => { router.push(href as never); } },
             };
         }
         return { action: { label: t('settings.addMachine'), onPress: () => {

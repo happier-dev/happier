@@ -7,7 +7,7 @@ import { WORKFLOW_REPOSITORY_DIRECTORY_V1 } from '@happier-dev/protocol/workflow
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useNavigateToProjectOpen } from '@/components/projects/activation/projectOpenPresentation';
 import { seedAndOpenProjectDraft } from '@/components/projects/activation/projectOpenDraftSeed';
-import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
+import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -70,7 +70,7 @@ export function WorkflowRepositoryTarget(props: Readonly<{
     /** A page section states its checkout as a chip row, as page context reads; a sheet's form keeps the labelled field row. */
     presentation?: 'field' | 'chips';
 }>) {
-    const addMachine = useAddMachineAction(useRouter());
+    const router = useRouter();
     const serverId = props.lifetime?.scope.serverId;
     // A Machine on another Home holds no checkout this section can read.
     const machineListSettled = useIsMachineListSettled(serverId);
@@ -87,8 +87,8 @@ export function WorkflowRepositoryTarget(props: Readonly<{
     if (homeHasNoMachine && props.target === null) return <SectionContentRow showDivider={false}>
         <SurfaceStateCard testID={`${props.testID}:needs-machine`} size="line" kind="empty"
             title={t('workflows.destination.repository.needsMachine')}
-            action={{ label: addMachine.label, testID: `${props.testID}:needs-machine:action`,
-                onPress: () => { props.onLeave?.(); addMachine.onPress(); } }} />
+            action={{ label: t('settings.addMachine'), testID: `${props.testID}:needs-machine:action`,
+                onPress: () => { props.onLeave?.(); router.push(MACHINES_ADD_ROUTE); } }} />
     </SectionContentRow>;
     if (props.presentation === 'chips') return <SectionContentRow showDivider={false} testID={props.testID}>
         <View style={styles.checkout}>

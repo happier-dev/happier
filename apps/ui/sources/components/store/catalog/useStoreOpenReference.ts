@@ -106,8 +106,7 @@ export function useStoreOpenReference(): (reference: MarketplaceCatalogReference
   const openNewApp = useOpenNewApp();
   const machine = useStoreMachineScope(false);
   const navigate = React.useCallback((href: string) => {
-    const result = runGuardedNavigation(() => router.push(href as never));
-    if (result !== true) fireAndForget(result, { tag: 'useStoreOpenReference.contribution' });
+    router.push(href as never);
   }, [router]);
   return React.useCallback(reference => {
     const primaryAction = getStoreKindBinding(reference)?.primaryAction ?? openStoreListingPrimaryAction;

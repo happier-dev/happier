@@ -38,9 +38,7 @@ import type { CommunityIndexRepublishReceiptV1, StorePublishedAsV1 } from '@happ
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { requestSaveFile } from '@/sync/runtime/files/requestSaveFile';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { StoreItemMark } from '../catalog/StoreItemMark';
 import { StorePublishedListingActions, usePublishedListingTarget } from '../community/StorePublishedListingActions';
@@ -310,8 +308,7 @@ export function StorePublishSheet(
                   listing: publishedSlug,
                   listingDestination: publishedDestinationId,
                 });
-                const result = runGuardedNavigation(() => router.push(href as Parameters<typeof router.push>[0]));
-                if (result !== true) fireAndForget(result, { tag: 'StorePublishSheet.openMyListings' });
+                router.push(href as Parameters<typeof router.push>[0]);
               }}
             />
           ) : null}

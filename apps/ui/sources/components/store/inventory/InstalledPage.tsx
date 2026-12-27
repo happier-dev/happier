@@ -29,8 +29,6 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import type { StoreInstalledInput } from '../catalog/storeKinds';
@@ -287,10 +285,7 @@ export function InstalledBody(
   }
   const added = unfiltered - included;
   const browse = React.useCallback(() => {
-    const result = runGuardedNavigation(() =>
-      router.push(buildPluginsHomeRoute('app', { view: 'discover', project, machine }) as never),
-    );
-    if (result !== true) fireAndForget(result, { tag: 'InstalledPage.browse' });
+    router.push(buildPluginsHomeRoute('app', { view: 'discover', project, machine }) as never);
   }, [router, project, machine]);
   const clear = React.useCallback(() => {
     draft.setQuery('');

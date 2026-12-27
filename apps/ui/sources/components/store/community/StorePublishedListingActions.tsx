@@ -83,11 +83,13 @@ export function StorePublishedListingActions(props: Readonly<{
             testID={`${testIDPrefix}.openListing`} action={async () => {
                 if (target.kind === 'website') {
                     await openExternalUrl(target.href);
-                } else {
+                } else if (onNavigate) {
                     await runGuardedNavigation(() => {
-                        onNavigate?.();
+                        onNavigate();
                         router.push(target.route);
                     });
+                } else {
+                    router.push(target.route);
                 }
             }} />
         {canCopy ? <RoundButton display={display} title={t(copied ? 'shareSheet.linkCopied' : 'shareSheet.copyLink')}

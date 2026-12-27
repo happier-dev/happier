@@ -19,8 +19,6 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 import { useIsTablet } from '@/utils/platform/responsive';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import type { MachineAddPath } from './machineAddPaths';
 import { useMachineAddPaths } from './useMachineAddPaths';
@@ -132,11 +130,7 @@ export function MachineAddWays(
   const columns = useWidgetPresentation()?.footprint.width === 'full' && wide;
   const open = React.useCallback(
     (path: MachineAddRoutePath) => {
-      const result = runGuardedNavigation(() =>
-        router.push(buildMachineAddHref({ path, serverId }) as never),
-      );
-      if (result !== true)
-        fireAndForget(result, { tag: 'MachineAddWays.open' });
+      router.push(buildMachineAddHref({ path, serverId }) as never);
     },
     [router, serverId],
   );

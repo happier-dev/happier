@@ -89,7 +89,6 @@ import { useMachinesCapabilitySnapshots } from '@/updates/machineCapabilitySnaps
 import { useMachineUpdateRun } from '@/updates/machineUpdateRuns';
 import { buildRemoteMachineUpdateItem, hasRemoteMachineUpdateItems, readGuestCliFacts, remoteCliUpdateItemId } from '@/updates/remoteCliUpdateItems';
 import { useHomeGuestCliFacts } from '@/updates/useHomeGuestCliFacts';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { describeMachineRuntimePresence, projectMachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
@@ -261,12 +260,10 @@ function FleetBody(props: MachineWidgetBodyProps) {
   const door = useMachinesDoor();
   const router = useRouter();
   const openMachine = React.useCallback((target: Readonly<{ serverId: string; machineId: string }>, tab?: MachinePageTabParams | null) => {
-    const result = runGuardedNavigation(() => router.push(machinePageHref({ door, target, ...(tab ? { tab } : {}) }) as never));
-    if (result !== true) fireAndForget(result, { tag: 'MachineFleetWidget.open' });
+    router.push(machinePageHref({ door, target, ...(tab ? { tab } : {}) }) as never);
   }, [door, router]);
   const openIndex = React.useCallback(() => {
-    const result = runGuardedNavigation(() => router.push(machinesIndexHref(door) as never));
-    if (result !== true) fireAndForget(result, { tag: 'MachineFleetWidget.index' });
+    router.push(machinesIndexHref(door) as never);
   }, [door, router]);
 
   return <MachineFleetWidgetView testID={props.testID} input={props.input} model={model}

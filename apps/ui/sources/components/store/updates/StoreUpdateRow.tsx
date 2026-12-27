@@ -6,8 +6,6 @@ import { SKILLS_UPDATES_ROUTE } from '@/components/settings/skills/updates/skill
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { describeRegistrySourceStatus } from '@/registries/describeRegistrySourceStatus';
@@ -51,8 +49,7 @@ export const NO_STORE_UPDATE_ROWS: StoreUpdateRowFacts = Object.freeze({
 export function useStoreUpdateRowHost(facts: StoreUpdateRowFacts): StoreUpdateRowHost {
   const router = useRouter();
   const go = React.useCallback((href: StoreUpdateHref) => {
-    const result = runGuardedNavigation(() => router.push(href as never));
-    if (result !== true) fireAndForget(result, { tag: 'StoreUpdateRow.go' });
+    router.push(href as never);
   }, [router]);
   const { input, execute, getSignal, ready, onApplied } = facts;
   return React.useMemo(() => ({ input, execute, getSignal, ready, onApplied, go }), [execute, getSignal, go, input, onApplied, ready]);

@@ -23,8 +23,6 @@ import {
 import { useMachineField } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 const CHANGE_DEFAULT = '__project-files-change-default';
 const OPTIONS_CATEGORY = 'options';
@@ -155,11 +153,7 @@ export function ProjectFilesOutcomeChoice(
         if (id === CHANGE_DEFAULT) {
           if (!props.preset) return;
           const href = `/settings/machines/presets/${encodeURIComponent(props.preset.id)}?serverId=${encodeURIComponent(props.preset.serverId)}`;
-          const result = runGuardedNavigation(() => router.push(href as never));
-          if (result !== true)
-            fireAndForget(result, {
-              tag: 'ProjectFilesOutcomeChoice.changeDefault',
-            });
+          router.push(href as never);
           return;
         }
         const chosen = id as ProjectFilesOptionId;

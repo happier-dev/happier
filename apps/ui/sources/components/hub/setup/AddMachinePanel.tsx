@@ -18,10 +18,6 @@ export const AddMachinePanel = React.memo(function AddMachinePanel(props: Readon
     close: () => void;
 }>) {
     const router = useRouter();
-    const navigate = React.useCallback((href: unknown, tag: string) => {
-        const result = runGuardedNavigation(() => router.push(href as never));
-        if (result !== true) fireAndForget(result, { tag });
-    }, [router]);
     const startSession = React.useCallback((machine: Readonly<{ machineId: string; serverId: string }>) => {
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) return;
@@ -29,12 +25,15 @@ export const AddMachinePanel = React.memo(function AddMachinePanel(props: Readon
             seed: { placement: { kind: 'exactTarget', serverId: machine.serverId, machineId: machine.machineId } },
             scope: lifetime.scope,
             isCurrent: lifetime.isCurrent,
-            navigateToNewSession: ({ draftId }) => navigate({
-                pathname: '/new', params: buildNewSessionLaunchRouteParams({ draftId }),
-            }, 'AddMachinePanel.startSession'),
+            navigateToNewSession: ({ draftId }) => {
+                const result = runGuardedNavigation(() => router.push({
+                    pathname: '/new', params: buildNewSessionLaunchRouteParams({ draftId }),
+                }));
+                if (result !== true) fireAndForget(result, { tag: 'AddMachinePanel.startSession' });
+            },
         });
-    }, [navigate]);
-    const newPool = React.useCallback(() => navigate('/settings/machines/pools/new', 'AddMachinePanel.newPool'), [navigate]);
+    }, [router]);
+    const newPool = React.useCallback(() => router.push('/settings/machines/pools/new' as never), [router]);
 
     return (
         <MachineAddForm

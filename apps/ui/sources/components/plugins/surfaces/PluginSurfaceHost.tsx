@@ -59,7 +59,6 @@ import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, getPluginMachineExecutionRouting, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { PluginMachineExecutionOriginSelectorView, usePluginMachineExecutionOriginPagePicker, usePluginMachineExecutionOriginPickerOpener } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
 import { MACHINES_ADD_ROUTE, MACHINES_COLLECTION_ROOT } from '@/components/settings/machines/collection/machineCollectionModel';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { useMissingMachineRecovery } from '@/components/machines/add/useMissingMachineRecovery';
 import { readPluginSurfaceMachineDemand, usePluginSurfaceExecutionOrigin } from './pluginSurfaceExecutionOrigin';
 import { useIsWidgetFrameBody } from '@/components/widgets/frame/widgetFrameBody';
@@ -2393,7 +2392,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     const everyMachineOff = homeMachineAvailability.kind === 'unreachable';
     const openMachines = React.useMemo(() => ({
         label: t('connectedServicesSettings.emptyAction'),
-        onPress: () => { runGuardedNavigation(() => router.push(MACHINES_COLLECTION_ROOT)); },
+        onPress: () => { router.push(MACHINES_COLLECTION_ROOT); },
     }), [router]);
     const missingMachine = useMissingMachineRecovery({
         serverId: accountLifetime?.scope.serverId ?? null,
@@ -3529,7 +3528,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         const action = everyMachineOff ? openMachines : openMachinePicker && sourceCause === 'required'
             ? { label: t('settingsPlugins.targetSelection.chooseMachine'), onPress: openMachinePicker }
                 : notice.managePluginId ? { label: t('settingsPlugins.managePlugin'),
-                    onPress: () => { runGuardedNavigation(() => router.push(buildPluginDetailRoute('settings', notice.managePluginId!) as never)); } }
+                    onPress: () => { router.push(buildPluginDetailRoute('settings', notice.managePluginId!) as never); } }
                     : machineRecovery?.primary;
         return { description: notice.sentence, action };
     }, [describeUnreachableMachine, everyMachineOff, machineRecovery, missingMachine, openMachinePicker, openMachines, router, sourceCause]);

@@ -104,11 +104,10 @@ export const MemoryDocumentScreen = React.memo(function MemoryDocumentScreen(
     [navigateToSession],
   );
   const openDiscussion = React.useCallback((target: DiscussionMessageRefV1) => {
-    const result = runGuardedNavigation(() => router.push(buildDiscussionRouteHref({
+    router.push(buildDiscussionRouteHref({
       target: { kind: 'discussion', address: target.discussion,
         discussionId: target.discussion.discussionId, messageId: target.messageId },
-    }) as never));
-    if (result !== true) fireAndForget(result, { tag: 'MemoryDocumentScreen.discussionSource' });
+    }) as never);
   }, [router]);
   const [composing, setComposing] = React.useState(false);
   const view = source.view;
@@ -198,11 +197,13 @@ export const MemoryDocumentScreen = React.memo(function MemoryDocumentScreen(
         ...(editFactId ? { editFactId } : {}),
       });
       if (!href) return;
-      const result = runGuardedNavigation(() =>
-        replace ? router.replace(href as never) : router.push(href as never),
-      );
-      if (result !== true)
-        fireAndForget(result, { tag: 'MemoryDocumentScreen.openFact' });
+      if (replace) {
+        const result = runGuardedNavigation(() => router.replace(href as never));
+        if (result !== true)
+          fireAndForget(result, { tag: 'MemoryDocumentScreen.openFact' });
+      } else {
+        router.push(href as never);
+      }
     },
     [hrefFor, router],
   );

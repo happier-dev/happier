@@ -44,10 +44,8 @@ import {
 } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { StoreItemMark } from '../catalog/StoreItemMark';
 import { ROW_MARK_PX } from '../StoreKindPage';
@@ -221,11 +219,7 @@ export function StoreMyListingsScreen(
   const router = useRouter();
   const go = React.useCallback(
     (href: string) => {
-      const result = runGuardedNavigation(() =>
-        router.push(href as NavigationHref),
-      );
-      if (result !== true)
-        fireAndForget(result, { tag: 'StoreMyListingsScreen.go' });
+      router.push(href as NavigationHref);
     },
     [router],
   );

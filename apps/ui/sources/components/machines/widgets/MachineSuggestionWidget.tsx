@@ -41,7 +41,6 @@ import { useStorage } from '@/sync/domains/state/storage';
 import type { StorageState } from '@/sync/store/types';
 import { t } from '@/text';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
@@ -263,9 +262,7 @@ function MachineProposalSuggestion(
   );
   const openProposal = React.useCallback(() => {
     const href = `/inbox/approvals/${encodeURIComponent(artifact.id)}?serverId=${encodeURIComponent(props.target.serverId)}`;
-    const result = runGuardedNavigation(() => router.push(href as never));
-    if (result !== true)
-      fireAndForget(result, { tag: 'MachineSuggestionWidget.review' });
+    router.push(href as never);
   }, [artifact.id, props.target.serverId, router]);
   const run = React.useCallback(
     (decision: 'approve' | 'reject') => {

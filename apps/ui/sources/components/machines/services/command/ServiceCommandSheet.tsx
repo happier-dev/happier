@@ -24,8 +24,6 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
   parseServiceCommand,
@@ -252,8 +250,7 @@ function ServiceCommandResult(
         message={t('machineServices.command.approval')}
         onOpenApproval={() => {
           props.onClose();
-          const result = runGuardedNavigation(() => router.push(buildApprovalHref(artifactId, props.serverId) as never));
-          if (result !== true) fireAndForget(result, { tag: 'ServiceCommand.approval' });
+          router.push(buildApprovalHref(artifactId, props.serverId) as never);
         }}
       />
     );

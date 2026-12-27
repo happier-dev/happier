@@ -499,11 +499,7 @@ function ListingContent(
             label: t('capabilities.store.listing.open'),
             onPress: () => {
               const href = state.href;
-              const result = runGuardedNavigation(() =>
-                router.push(href as never),
-              );
-              if (result !== true)
-                fireAndForget(result, { tag: 'StoreListing.continuation' });
+              router.push(href as never);
             },
           }}
         />
