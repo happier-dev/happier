@@ -12,7 +12,7 @@ import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../co
 import type { ActionExecuteResult } from '../types.js';
 import { SESSION_SUBAGENTS_CONTROL_ACTION_ID, SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID, SIDE_QUESTION_START_ACTION_ID } from '../../actionIds.js';
 import type { SubagentControlInput, SubagentReadOperand } from '../../specs/session/subagents.js';
-import { readLlmTaskPermissionModeV1, resolveLlmTaskRunnerV1 } from '../../../llm/tasks/llmTaskRunnerSelection.js';
+import { readLlmTaskPermissionModeV1 } from '../../../llm/tasks/llmTaskRunnerSelection.js';
 import { parseBackendTargetKeyV2 } from '../../../backends/targets/backendTargetRefV2.js';
 
 
@@ -33,11 +33,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
     const { runner } = preferences;
     // Another person's Session gets no Run, no message and no notice. The question keeps only its address.
     const replay = preferences.detached && preferences.replay ? { ...preferences.replay, sessionId } : preferences.replay;
-    const selection = 'mode' in runner ? null : resolveLlmTaskRunnerV1({ task: 'side_question', choice: runner, candidates: [] });
-    if (selection?.ok === false) {
-      return { ok: false, errorCode: selection.errorCode, error: selection.errorCode, details: selection };
-    }
-    const explicit = selection?.runner;
+    const explicit = 'mode' in runner ? undefined : runner;
     // An inherited runner follows the applied Session selection on its host.
     const backendTarget = explicit ? parseBackendTargetKeyV2(explicit.modelSelection.agentTargetKey) : null;
     if (explicit && !backendTarget) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };

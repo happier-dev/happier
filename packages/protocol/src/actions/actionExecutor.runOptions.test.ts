@@ -24,6 +24,7 @@ import { FIX_AN_INCIDENT_EXAMPLE_V1 } from '../workflows/builtins/taskWorkExampl
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
+import * as llmTaskRunnerSelection from '../llm/tasks/llmTaskRunnerSelection.js';
 
 function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutorDeps {
   const reviews = createInMemoryReviewRecordPortV1();
@@ -78,10 +79,18 @@ const UI_CALLER = { surface: 'ui' } as const;
 it.each([false, true])('starts one side question with Machine inventory only for an explicit runner (%s)', async explicit => {
   const agentTargetKey = 'agent:happier.agent.codex/codex';
   const machinesAgentsList = vi.fn(async () => ({ items: [] }));
+  using selectRunner = vi.spyOn(llmTaskRunnerSelection, 'resolveLlmTaskRunnerV1');
+  const modelSelection = { agentTargetKey, providerConnectionId: null, modelId: 'model-1' };
+  const connectedServices = { v: 2 as const, bindingsByServiceId: {
+    'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'runner-account' },
+  } };
+  const sessionConfigOptionOverrides = buildAcpConfigOptionOverridesV1({
+    updatedAt: 1, overrides: { effort: { value: 'low', updatedAt: 1 } },
+  });
   const deps = createDeps({
     machinesAgentsList,
     readSideQuestionLaunchPreferences: async () => ({ machineId: 'host-machine', runner: explicit
-      ? { v: 1, modelSelection: { agentTargetKey, providerConnectionId: null, modelId: 'model-1' }, permissionMode: 'read_only' }
+      ? { v: 1, modelSelection, connectedServices, sessionConfigOptionOverrides, permissionMode: 'no_tools' }
       : { v: 1, mode: 'session' },
       replay: { kind: 'side_question.v1', strategy: 'recent_messages', maxSeedChars: 12000, transcriptAccess: true } }),
   });
@@ -93,11 +102,15 @@ it.each([false, true])('starts one side question with Machine inventory only for
   expect(deps.executionRunStart).toHaveBeenCalledExactlyOnceWith('s1', expect.objectContaining({
     intent: 'side_question', instructions: 'Why did the main task choose this approach?',
     launchOrigin: { kind: 'session' }, runClass: 'bounded', retentionPolicy: 'resumable', ioMode: 'streaming',
-    permissionMode: 'read_only', replay: { kind: 'side_question.v1', strategy: 'recent_messages', maxSeedChars: 12000, transcriptAccess: true },
+    permissionMode: explicit ? 'no_tools' : 'read_only',
+    replay: { kind: 'side_question.v1', strategy: 'recent_messages', maxSeedChars: 12000, transcriptAccess: true },
   }), expect.objectContaining({ targetMachineId: 'host-machine' }));
   const request = vi.mocked(deps.executionRunStart!).mock.calls[0]?.[1];
-  if (explicit) expect(request).toMatchObject({ backendTarget: parseBackendTargetKeyV2(agentTargetKey) });
+  if (explicit) expect(request).toMatchObject({
+    backendTarget: parseBackendTargetKeyV2(agentTargetKey), modelSelection, connectedServices, sessionConfigOptionOverrides,
+  });
   else expect(request).not.toHaveProperty('backendTarget');
+  expect(selectRunner).not.toHaveBeenCalled();
 });
 
 it("keeps a side question about another person's Session outside it and says where it runs", async () => {
