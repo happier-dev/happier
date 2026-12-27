@@ -705,9 +705,9 @@ request returns the target, condition, initial snapshot and `resourceUri`.
 The external MCP server can observe supported Session, execution-run and
 workflow-run targets. Runs support `terminal`, `needs_attention` and
 `terminal_or_needs_attention` conditions through their existing wait owners.
-The MCP server
-inside a Session currently returns `unsupported_condition` for passive requests:
-its daemon channel supports one-result Actions but not passive snapshot delivery.
+Inside a Session, `watch` can observe supported attached execution Runs.
+Passive requests that need the daemon's one-result Action channel return
+`unsupported_condition`.
 
 Read that URI for current state, subscribe with `resources/subscribe`, then
 re-read when `notifications/resources/updated` arrives. Send

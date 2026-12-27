@@ -46,7 +46,7 @@ import { mergeRequiredDirectActionIds, resolveProjectComputeDirectActionIds } fr
 import type { SessionMcpCustomToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
 import { SESSION_MCP_ACCOUNT_CAPABILITY, SESSION_MCP_CODE_MODE_CAPABILITY, SESSION_MCP_GUEST_TURN_CAPABILITY } from '@/mcp/runtime/sessionMcpLocalContext';
 import { isFromAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import type { McpWatchSession } from '@/mcp/resources/watchSubscriptions';
+import { createMcpWatchObservation, MCP_WATCH_TOOL_NAME, type McpWatchSession } from '@/mcp/resources/watchSubscriptions';
 import type { StoredCredentials } from '@/persistence';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import {
@@ -1197,9 +1197,12 @@ export function createHappierMcpToolExecutor(
   opts?: CreateHappierMcpServerOptions,
 ): Readonly<{
   executeTool(request: HappierMcpToolExecuteRequest): Promise<HappierBuiltInToolDispatchResult>;
+  callWatch(args: unknown, signal: AbortSignal): Promise<CallToolResult>;
 }> {
   const runtime = createHappierMcpToolRuntime(client, opts);
-  return { executeTool: runtime.executeTool };
+  const watch = createMcpWatchObservation({ execute: runtime.actionToolBridge.executeActionByToolName,
+    defaultSessionId: client.sessionId, isEnabled: () => runtime.isActionEnabled('wait') });
+  return { executeTool: runtime.executeTool, callWatch: watch.call };
 }
 
 export function createHappierMcpServer(
@@ -1270,6 +1273,11 @@ export function createHappierMcpServer(
     });
     mcp.server.registerCapabilities({ tools: { listChanged: true } });
     mcp.server.setRequestHandler('tools/call', async (request, ctx): Promise<CallToolResult> => {
+      const requestSignal = ctx.mcpReq.signal;
+      const signal = toolExecutionSignal ? AbortSignal.any([toolExecutionSignal, requestSignal]) : requestSignal;
+      if (request.params.name === MCP_WATCH_TOOL_NAME) {
+        return await toolExecutor.callWatch(request.params.arguments, signal);
+      }
       const registration = registrationByName.get(request.params.name);
       if (!registration) {
         return formatHappierMcpToolFailure(unknownBuiltInHappierToolFailure(request.params.name));
@@ -1313,9 +1321,6 @@ export function createHappierMcpServer(
           });
         }
         actionRequestId = parsedActionRequestId?.success ? parsedActionRequestId.data : randomUUID();
-        const extraSignal = ctx.mcpReq.signal;
-        const signals = [toolExecutionSignal, extraSignal].filter((s): s is AbortSignal => Boolean(s));
-        const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
         const result = await toolExecutor.executeTool({
           toolName: registration.tool.name,
           args,

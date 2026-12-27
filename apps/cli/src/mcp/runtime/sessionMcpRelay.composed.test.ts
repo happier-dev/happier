@@ -450,7 +450,14 @@ describe('Session MCP through the native holder relay', () => {
     }, 30_000);
 
     it.runIf(process.platform !== 'win32')('serves the Agent tree in-process and refuses callers outside it', async () => {
-        const bridge = await startSessionMcp('session-mcp-relay');
+        const bridge = await startSessionMcp('session-mcp-relay', {
+            getWorkDepth: () => 0,
+            getPermissionMode: () => 'default',
+            getActiveTurnPermissionWitness: () => ({
+                turnId: 'turn-mcp-relay', workDepth: 0,
+                causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+            }) as never,
+        });
         const config = bridge.mcpServers.happier!;
         const context = bridge.happierMcpServer.localContext;
         if (!context || !('socketPath' in context)) throw new Error('missing Session MCP socket context');
@@ -463,6 +470,16 @@ describe('Session MCP through the native holder relay', () => {
             await agent.connect(sessionMcpAgentTransport(config));
             const names = (await agent.listTools()).tools.map(tool => tool.name);
             expect(names).toEqual(expect.arrayContaining(['action_spec_search', 'action_spec_get', 'action_execute']));
+            expect(names).toContain('watch');
+            const watch = CallToolResultSchema.parse(await agent.callTool({
+                name: 'watch', arguments: {
+                    target: { kind: 'session', serverId: 'test-home', sessionId: 'session-mcp-relay' },
+                    condition: { kind: 'idle' },
+                },
+            }));
+            expect(watch).toMatchObject({
+                isError: true, content: [{ type: 'text', text: expect.stringContaining('"disposition":"permission_denied"') }],
+            });
             const discovered = CallToolResultSchema.parse(await agent.callTool({ name: 'action_spec_get', arguments: { id: 'session.list' } }));
             expect(discovered.content.length).toBeGreaterThan(0);
             expect((await agent.listResources()).resources.map(resource => resource.uri)).toContain(HAPPIER_MCP_ACTION_SPECS_RESOURCE_URI);

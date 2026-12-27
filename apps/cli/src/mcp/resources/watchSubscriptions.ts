@@ -84,22 +84,12 @@ function resourceInput(uri: string): WaitActionInputV1 {
   }
 }
 
-/** Both wire eras consume the same passive Action observation. */
-export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
-  const { server, execute } = options;
-  const session = options.session ?? createMcpWatchSession(uri => server.server.sendResourceUpdated({ uri }));
-  const { subscriptions, subscribers } = session;
-  const connection = new AbortController();
-  const previousClose = server.server.onclose;
-  server.server.onclose = () => {
-    connection.abort();
-    if (!options.session) void session.close();
-    previousClose?.();
-  };
-
-  function observe(input: WaitActionInputV1, onChange?: () => Promise<void>) {
+/** Both factories consume the same passive Action observation. */
+export function createMcpWatchObservation(options: Pick<McpWatchOptions, 'execute' | 'defaultSessionId' | 'isEnabled'>) {
+  const { execute } = options;
+  function observe(input: WaitActionInputV1, lifetime: AbortSignal, onChange?: () => Promise<void>) {
     const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, onChange ? session.signal : connection.signal]);
+    const signal = AbortSignal.any([controller.signal, lifetime]);
     let resolve!: (value: Snapshot) => void;
     let reject!: (error: unknown) => void;
     let initial = true;
@@ -131,18 +121,44 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
     return { controller, baseline, done };
   }
 
-  async function read(input: WaitActionInputV1, signal?: AbortSignal): Promise<Snapshot> {
-    const observation = observe(input);
-    const abort = () => observation.controller.abort();
-    signal?.addEventListener('abort', abort, { once: true });
-    if (signal?.aborted) abort();
+  async function read(input: WaitActionInputV1, signal: AbortSignal): Promise<Snapshot> {
+    const observation = observe(input, signal);
     try { return await observation.baseline; }
     finally {
-      signal?.removeEventListener('abort', abort);
-      abort();
+      observation.controller.abort();
       await observation.done.catch(() => undefined);
     }
   }
+
+  async function call(args: unknown, signal: AbortSignal): Promise<CallToolResult> {
+    const parsed = WaitActionInputV1Schema.safeParse(args);
+    if (!parsed.success) {
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Invalid arguments for watch: ${parsed.error.message}`);
+    }
+    try {
+      const snapshot = await read(parsed.data, signal);
+      return { content: [{ type: 'text', text: JSON.stringify({ ...snapshot, resourceUri: resourceUri(parsed.data) }) }] };
+    } catch (error) {
+      if (!(error instanceof ProtocolError)) throw error;
+      return { content: [{ type: 'text', text: JSON.stringify(error.data) }], isError: true };
+    }
+  }
+  return { observe, read, call };
+}
+
+/** Both wire eras consume the same passive Action observation. */
+export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
+  const { server } = options;
+  const { observe, read, call } = createMcpWatchObservation(options);
+  const session = options.session ?? createMcpWatchSession(uri => server.server.sendResourceUpdated({ uri }));
+  const { subscriptions, subscribers } = session;
+  const connection = new AbortController();
+  const previousClose = server.server.onclose;
+  server.server.onclose = () => {
+    connection.abort();
+    if (!options.session) void session.close();
+    previousClose?.();
+  };
 
   const spec = WAIT_ACTION_SPECS[0];
   server.registerTool(MCP_WATCH_TOOL_NAME, {
@@ -150,21 +166,12 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
     description: `${spec.description} Returns a readable resource URI for passive observation. Resource updates are change hints; the MCP host decides whether to wake an agent.`,
     inputSchema: toMcpToolInputSchema({ actionId: null, inputSchema: WaitActionInputV1Schema, contextualDefaults: undefined }),
     annotations: { readOnlyHint: true, destructiveHint: false },
-  }, async (args, ctx): Promise<CallToolResult> => {
-    try {
-      const input = WaitActionInputV1Schema.parse(args);
-      const snapshot = await read(input, ctx.mcpReq.signal);
-      return { content: [{ type: 'text', text: JSON.stringify({ ...snapshot, resourceUri: resourceUri(input) }) }] };
-    } catch (error) {
-      if (!(error instanceof ProtocolError)) throw error;
-      return { content: [{ type: 'text', text: JSON.stringify(error.data) }], isError: true };
-    }
-  });
+  }, (args, ctx) => call(args, AbortSignal.any([connection.signal, ctx.mcpReq.signal])));
   server.registerResource('happier_work_watch', new ResourceTemplate(`${PREFIX}{request}`, { list: undefined }), {
     title: 'Happier work observation', mimeType: 'application/json',
     description: 'Current owner snapshot for an exact Home-qualified watch target.',
   }, async (uri, _variables, ctx) => ({ contents: [{ uri: uri.href, mimeType: 'application/json',
-    text: JSON.stringify(await read(resourceInput(uri.href), ctx.mcpReq.signal)),
+    text: JSON.stringify(await read(resourceInput(uri.href), AbortSignal.any([connection.signal, ctx.mcpReq.signal]))),
   }] }));
 
   const detach = async (uri: string, subscriber: WatchSubscriber) => {
@@ -186,7 +193,7 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
     listeners.set(subscriber, notify);
     let observation = subscriptions.get(uri);
     if (!observation) {
-      observation = observe(input, async () => {
+      observation = observe(input, session.signal, async () => {
         await Promise.all([...(subscribers.get(uri)?.values() ?? [])].map(send => send()));
       });
       subscriptions.set(uri, observation);

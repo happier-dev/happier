@@ -7112,10 +7112,10 @@ the acknowledgement and updates arrive on that POST's SSE response. Closing
 that response releases the subscription. Unsupported passive targets return
 `unsupported_condition`. Resource subscription and read refusals carry that
 typed result in the MCP error data.
-External MCP consumes the current Session, execution and workflow passive feeds. The Session-host MCP
-Account Action channel currently carries one result rather than a passive feed,
-so its passive requests return `unsupported_condition` until that channel exposes
-snapshot delivery; Account authority remains with the daemon.
+External MCP consumes the current Session, execution and workflow passive feeds.
+The Session MCP server can observe supported attached execution Runs. Passive
+requests that need the daemon's one-result Account Action channel return
+`unsupported_condition`.
 A resource-updated notification is a change hint, not a promise of an agent-turn
 wakeup: the MCP host decides how to present it. No complete event replay is promised.
 Raw CLI/MCP observers have no process-restart durability guarantee.
