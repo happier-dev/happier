@@ -3066,6 +3066,56 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         await handle.dispose();
     });
 
+    it('keeps an ended server and a warming replacement distinct during health waits', async () => {
+        const firstEndpoint = createServer((_request, reply) => reply.writeHead(200).end());
+        const replacementReached = deferred<void>();
+        const replacementReady = deferred<void>();
+        const replacementEndpoint = createServer(async (_request, reply) => {
+            replacementReached.resolve();
+            await replacementReady.promise;
+            reply.writeHead(200).end();
+        });
+        const listen = async (server: ReturnType<typeof createServer>) => {
+            await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+            const address = server.address();
+            if (!address || typeof address === 'string') throw new Error('Expected fixture TCP address');
+            return address.port;
+        };
+        const firstPort = await listen(firstEndpoint);
+        const replacementPort = await listen(replacementEndpoint);
+        const exit = deferred<PluginProcessResult>();
+        const host = createManagedServiceProcessSupervisorHost({
+            reservePort: async (host, port) => ({ host, port: port ?? firstPort, release: async () => undefined }),
+        });
+        const servers = host.bind({ occurrenceId: 'fixture-handoff-health', pluginId: 'fixture.plugin',
+            contributionId: 'fixture.agent', isOccurrenceCurrent: () => true, exec: createExec([createProcess(42, exit)]) });
+        const healthCheck = { kind: 'http', target: { kind: 'serverPath', path: '/health' }, timeoutMs: 5_000 } as const;
+        try {
+            const first = await servers.supervise(managedSpec('handoff-fixture', {
+                mode: { kind: 'managedSpawn', host: '127.0.0.1', port: firstPort }, healthCheck,
+            }));
+            await new Promise<void>((resolve, reject) => firstEndpoint.close(error => error ? reject(error) : resolve()));
+            exit.resolve(CLEAN_EXIT);
+            await expect(first.waitUntilHealthy({ timeoutMs: 30_000 })).rejects.toMatchObject({
+                code: 'plugin_managed_server_process_exited',
+            });
+            await first.dispose();
+
+            const replacement = await servers.supervise({ ...externalSpec('handoff-fixture', replacementPort), healthCheck });
+            const healthy = replacement.waitUntilHealthy({ timeoutMs: 30_000 });
+            await replacementReached.promise;
+            expect(replacement.snapshot().state).toBe('starting');
+            replacementReady.resolve();
+            await expect(healthy).resolves.toMatchObject({ state: 'healthy' });
+            await replacement.dispose();
+        } finally {
+            replacementReady.resolve();
+            firstEndpoint.close();
+            replacementEndpoint.close();
+            replacementEndpoint.closeAllConnections();
+        }
+    });
+
     it('does not let a late successful health check overwrite an observed exit', async () => {
         const exit = deferred<PluginProcessResult>();
         const process = createProcess(42, exit);

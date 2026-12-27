@@ -898,8 +898,12 @@ function assertNotAborted(signal?: AbortSignal): void {
 }
 
 async function waitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-    assertNotAborted(signal);
     if (!signal) return await promise;
+    if (signal.aborted) {
+        // The operation has already started and can reject after this wait settles.
+        void promise.catch(() => undefined);
+        assertNotAborted(signal);
+    }
     let abort: (() => void) | null = null;
     const aborted = new Promise<never>((_resolve, reject) => {
         abort = () => reject(new PluginError({
