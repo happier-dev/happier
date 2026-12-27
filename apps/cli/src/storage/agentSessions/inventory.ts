@@ -395,13 +395,15 @@ export function createAgentSessionsInventory(deps: Readonly<{
                 && (!search || [candidate.remoteSessionId, cwd, title, candidate.logFacts?.primaryPath]
                     .some(value => value?.toLowerCase().includes(search)));
         };
-        const inventoried = prepared.flat();
-        if (search || project) await readSearchDetails(inventoried.filter(entry => !matches(entry)), noteFailure, signal);
-        const rows = inventoried.filter(matches).flatMap(entry => {
+        const inventoried = prepared.flat().flatMap(entry => {
             const { soon, ...facts } = readLeavesSoon(entry, records.get(localHistoryEntryKey(entry)),
                 dates.get(entry.source), now + (deps.noticeMs ?? 0));
             return input.leavingSoon && !soon ? [] : [{ entry, ...facts }];
         });
+        if (search || project) {
+            await readSearchDetails(inventoried.flatMap(({ entry }) => matches(entry) ? [] : [entry]), noteFailure, signal);
+        }
+        const rows = inventoried.filter(({ entry }) => matches(entry));
         rows.sort((a, b) => {
             switch (input.sort) {
                 case 'oldest': return a.activity - b.activity;

@@ -3,6 +3,7 @@ import '@happier-dev/protocol/workflows/workflowV1';
 import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 
 import { beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
 
@@ -334,7 +335,7 @@ describe('Codex public Agent External Sessions contribution', () => {
       expect(contribution.hydrateCandidates).toBeTypeOf('function');
       const request = { ...invocation({ exec }), source, candidates };
       await expect(contribution.hydrateCandidates!(request)).resolves.toMatchObject({ ok: true, value: {
-        candidates: [{ ...candidates[0], title: 'Native 119' }, { ...candidates[1], title: 'Native 117' }],
+        candidates: [{ ...candidates[0], title: 'Native 119', cwd: '/repo/native' }, { ...candidates[1], title: 'Native 117', cwd: '/repo/native' }],
       } });
       expect(launches).toHaveLength(1);
       expect(launches[0]).toMatchObject({ kind: 'jsonRpc', framing: 'webSocket', launch: { args: ['app-server', 'proxy'] } });
@@ -2081,16 +2082,18 @@ describe('Codex public Agent External Sessions contribution', () => {
     }
   });
 
-  it('keeps the spawn nickname of a linked native child from its admitted rollout', async () => {
+  it.each(['.jsonl', '.jsonl.zst'])('keeps the spawn nickname of a linked native child from its admitted %s rollout', async (extension) => {
     const home = await mkdtemp(join(tmpdir(), 'codex-link-nickname-'));
     const remoteSessionId = '0197b9d0-224d-7f97-9638-efc35fc10679';
     try {
       const sessions = join(home, 'sessions');
       await mkdir(sessions);
-      await writeFile(join(sessions, `rollout-2026-06-01T00-00-00-${remoteSessionId}.jsonl`), jsonl({
+      const rollout = jsonl({
         type: 'session_meta',
         payload: { id: remoteSessionId, source: { subagent: { thread_spawn: {} } }, agent_nickname: 'Scout' },
-      }));
+      });
+      await writeFile(join(sessions, `rollout-2026-06-01T00-00-00-${remoteSessionId}${extension}`),
+        extension === '.jsonl' ? rollout : zstdCompressSync(rollout));
       const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: home } });
       await expect(contribution.resolveLinkIdentity({
         source: { kind: 'codexHome', home: 'user', homePath: home },

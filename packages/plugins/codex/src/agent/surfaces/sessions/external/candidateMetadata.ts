@@ -80,7 +80,8 @@ export async function hydrateCodexCandidateMetadata(params: Readonly<{
             throw new Error('Codex native thread metadata identity mismatch');
           }
           const title = readCodexNativeCandidateTitle(thread);
-          return title ? { ...candidate, title } : candidate;
+          const cwd = typeof thread.cwd === 'string' ? thread.cwd.trim() : '';
+          return { ...candidate, ...(title ? { title } : {}), ...(cwd ? { cwd } : {}) };
         } catch (error) {
           throwIfCodexExternalSessionInvocationStopped(bounds);
           reportNativeMetadataFailure(error, 'read');

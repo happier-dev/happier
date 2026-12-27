@@ -336,7 +336,7 @@ export function createCodexExternalSessionsContribution(params: Readonly<{
       }
     } else if (codexHome) {
       for (const sessionsRoot of [resolveCodexMaterializedSessionsRoot(codexHome), join(codexHome, 'archived_sessions')]) {
-        const path = await findCodexRolloutFileById({ sessionsRoot, vendorResumeId: identity.remoteSessionId, includeCompressed: false });
+        const path = await findCodexRolloutFileById({ sessionsRoot, vendorResumeId: identity.remoteSessionId });
         const stopped = getAgentExternalSessionsInvocationFailure(request);
         if (stopped) return stopped;
         if (!path) continue;

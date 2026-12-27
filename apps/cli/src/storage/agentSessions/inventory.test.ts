@@ -161,4 +161,25 @@ describe('local history inventory', () => {
         expect(hydrated).toEqual(['second']);
         release();
     });
+
+    it('searching inside Leaving soon reads the details of the logs that leave soon, and of no other', async () => {
+        const hydrated: string[] = [];
+        const source: LocalHistorySource = {
+            key: { agentId: 'fixture', sourceKey: 'fixture' }, label: 'Fixture', storage: 'files',
+            async listMetadata() { return ['old', 'recent'].map((remoteSessionId, index) => ({ remoteSessionId, updatedAtMs: 100 + index * 1_000 })); },
+            async describe(candidates) {
+                return candidates.map(({ remoteSessionId }) => ({ remoteSessionId, exists: true, sizeBytes: 1,
+                    subagentTranscripts: 0, paths: [`/fixture/${remoteSessionId}.jsonl`], mtimeMs: 100 }));
+            },
+            async hydrate(candidates) {
+                hydrated.push(...candidates.map(({ remoteSessionId }) => remoteSessionId));
+                return candidates.map(candidate => ({ ...candidate, title: 'Shared title' }));
+            },
+        };
+        const inventory = createAgentSessionsInventory({ discover: async () => [source], readKept: async () => [],
+            prepareDates: async () => updatedAtMs => updatedAtMs + 50, now: () => 100, noticeMs: 100 });
+        await expect(inventory.list({ search: 'shared', leavingSoon: true })).resolves.toMatchObject({
+            rows: [{ remoteSessionId: 'old', title: 'Shared title' }], totalCount: 1 });
+        expect(new Set(hydrated)).toEqual(new Set(['old']));
+    });
 });
