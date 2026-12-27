@@ -3028,24 +3028,36 @@ describe('ProviderConnectionDetailScreen', () => {
         });
     });
 
-    it('distinguishes adopted local service ownership and offers managed start when installed', async () => {
-        state.discoveryCandidates = [{
+    it.each(['external', 'managedLocal'] as const)('shows local runtime actions for a %s connection', async (kind) => {
+        state.connection = connection({
+            deployment: kind === 'external' ? { kind } : { kind, targetMachineId: 'machine-a', effects: null },
+            managedLocalOption: { targetMachineId: 'machine-a', connectedAccountPurposes: [] },
+        });
+        state.discoveryCandidates = kind === 'external' ? [{
             v: 1, machineId: 'machine-a', contributionKey: 'acme.plugin/acme',
             providerName: 'Acme', endpointTemplateId: 'native', normalizedEndpointUrl: 'http://127.0.0.1:11434/',
             evidence: { kind: 'attributed_listener' }, ownership: 'adopted',
             connection: { status: 'matched', connectionId: 'pc_a' },
-        }];
+        }] : [];
         state.localInstallations = [{
             v: 1, machineId: 'machine-a', contributionKey: 'acme.plugin/acme',
             providerName: 'Acme', status: 'installed_not_running', managedStartAvailable: true,
         }];
         const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');
         const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
-        // One "Local runtime" row on this computer: who runs the server, and Start where Happier can.
         expect(screen.findAllByType(Item).map((item) => item.props.subtitle))
-            .toContain('settingsProviders.local.runningOutsideHappier');
-        expect(screen.findByTestId('provider-connection-local-start-managed')).not.toBeNull();
-        await screen.pressByTestIdAsync('provider-connection-local-start-managed');
+            .toContain(kind === 'external'
+                ? 'settingsProviders.local.runningOutsideHappier'
+                : 'settingsProviders.local.installedNotRunning');
+        if (kind === 'external') {
+            expect(screen.findByTestId('provider-connection-managed-configure')).not.toBeNull();
+            expect(screen.findByTestId('provider-connection-local-start-managed')).toBeNull();
+            return;
+        }
+        const startButton = screen.findAllByType(Item)
+            .find((item) => item.props.testID === 'provider-connection-local-runtime')?.props.rightElement;
+        expect(startButton?.props.testID).toBe('provider-connection-local-start-managed');
+        await pressAndFlush(startButton);
         await waitForHomeGovernance(() => expect(run).toHaveBeenCalledWith(expect.objectContaining({
             action: 'startLocal', machineId: 'machine-a', connectionId: 'pc_a',
             contributionKey: 'acme.plugin/acme',

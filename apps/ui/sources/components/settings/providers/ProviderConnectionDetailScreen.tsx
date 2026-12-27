@@ -403,6 +403,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                 connectionContributionKey,
             )) ?? null
         : null;
+    const startableLocalInstallation = managedDeployment && localInstallation?.managedStartAvailable ? localInstallation : null;
 
     const invalidateProbe = React.useCallback(() => {
         probeGenerationRef.current += 1;
@@ -559,7 +560,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     }), [endpointConfiguration.patch]);
 
     const startLocal = React.useCallback(async () => {
-        if (!machineId || !connection?.contributionKey || !localInstallation?.managedStartAvailable) return;
+        if (!machineId || !connection?.contributionKey || !startableLocalInstallation) return;
         invalidateProbe();
         await mutation.run({
             action: 'startLocal',
@@ -567,7 +568,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
             connectionId: props.connectionId,
             contributionKey: connection.contributionKey,
         }, `start:${connection.contributionKey}`);
-    }, [connection?.contributionKey, invalidateProbe, localInstallation?.managedStartAvailable, machineId, mutation, props.connectionId]);
+    }, [connection?.contributionKey, invalidateProbe, machineId, mutation, props.connectionId, startableLocalInstallation]);
 
     const beginManagedPurposeConfiguration = React.useCallback(() => {
         if (!connection || !managedLocalOption || !connectedAccountScopeMatchesTarget) return;
@@ -1256,14 +1257,14 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                             : t('settingsProviders.local.installedNotRunning')}
                     subtitleLines={0}
                     showChevron={false}
-                    rightElement={localInstallation?.managedStartAvailable ? (
+                    rightElement={startableLocalInstallation ? (
                         <RoundButton
                             testID="provider-connection-local-start-managed"
                             size="small"
                             display="secondary"
                             title={t('settingsProvidersCollection.start')}
-                            accessibilityLabel={t('settingsProviders.local.startManaged', { provider: localInstallation.providerName })}
-                            loading={mutation.isPending(`start:${localInstallation.contributionKey}`)}
+                            accessibilityLabel={t('settingsProviders.local.startManaged', { provider: startableLocalInstallation.providerName })}
+                            loading={mutation.isPending(`start:${startableLocalInstallation.contributionKey}`)}
                             onPress={() => void startLocal()}
                         />
                     ) : undefined}

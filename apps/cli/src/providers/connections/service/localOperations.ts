@@ -46,10 +46,6 @@ export function createProviderLocalOperations(context: ProviderConnectionService
 
     const lifetime = createProviderOperationLifetime({});
     const snapshot = await deps.loadSnapshot(undefined, undefined, lifetime.signal);
-    const registryProjection = {
-      registry: snapshot.registry,
-      ...(snapshot.registryGeneration ? { generation: snapshot.registryGeneration } : {}),
-    };
 
     const described = await describe({
       machineId: input.machineId,
@@ -178,7 +174,7 @@ export function createProviderLocalOperations(context: ProviderConnectionService
       return { status: 'error', error: errorForProviderResolution(previewResolution, input.machineId) };
     }
 
-    await deps.updateProviderSettings((providerSettings) => {
+    const committedSettings = await deps.updateProviderSettings((providerSettings) => {
       const prepared = prepare(providerSettings, candidate.connection.status === 'enable_default');
       const candidateRaw = prepared.settings;
       const resolution = deps.resolveConnection({
@@ -215,9 +211,8 @@ export function createProviderLocalOperations(context: ProviderConnectionService
     const finalDescription = await describe({
       machineId: input.machineId,
       connectionId: preview.connection.id,
-      registryProjection,
       lifetime,
-    });
+    }, { ...snapshot, providerSettings: committedSettings });
     if (finalDescription.status === 'error') return finalDescription;
     const view = finalDescription.connections[0];
     return view
@@ -284,6 +279,7 @@ export function createProviderLocalOperations(context: ProviderConnectionService
           .connections.find((connection) => input.connectionId
             ? connection.id === input.connectionId
             : connection.role === 'default'
+              && connection.deployment.kind === 'managedLocal'
               && connection.source.kind === 'contribution'
               && normalizeProviderContributionRegistryKey(connection.source.contributionKey)
                 === candidateResolved.contributionKey);

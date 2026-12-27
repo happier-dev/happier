@@ -279,8 +279,10 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
         }
         throw error;
       }
-      await refreshActiveProviderConnectionsCatalog({ credentials: input.credentials,
-        ...(input.operationContext ? { operationContext: input.operationContext } : {}) }, { afterChange: true });
+      try {
+        await refreshActiveProviderConnectionsCatalog({ credentials: input.credentials,
+          ...(input.operationContext ? { operationContext: input.operationContext } : {}) }, { afterChange: true });
+      } catch { /* The acknowledged catalog mutation supplies its own result. */ }
       return next;
     },
     collectDnsEvidence: ({ providerSettings, connectionId, machineId, registry, lifetime }) =>

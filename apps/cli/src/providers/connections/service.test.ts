@@ -2373,8 +2373,14 @@ describe('provider connection service', () => {
     expect(h.updateProviderSettings).not.toHaveBeenCalled();
   });
 
-  it('starts only a declared managed Provider without consulting advisory discovery candidates', async () => {
-    const h = harness({ managedEnabled: false });
+  it('starts an installed Provider alongside an external default without changing the saved connection', async () => {
+    const external = ProviderConnectionV1Schema.parse({
+      v: 1, id: 'pc_external', source: { kind: 'contribution', contributionKey },
+      role: 'default', displayName: 'External', displayNameMode: 'automatic',
+      deployment: { kind: 'external' }, revision: 1, createdAt: 1, updatedAt: 1,
+    });
+    const h = harness({ managedEnabled: false, rowBacked: true,
+      providerSettings: { ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [external] } });
     const managed = localContribution();
     const withManaged = {
       ...managed,
@@ -2391,6 +2397,7 @@ describe('provider connection service', () => {
       action: 'startLocal', machineId: 'machine-a', contributionKey,
     })).resolves.toMatchObject({ status: 'success', contributionKey, phase: 'running' });
     expect(h.discoveryCandidates).not.toHaveBeenCalled();
+    expect(h.updateProviderSettings).not.toHaveBeenCalled();
     expect(h.startManagedProviderRuntime).toHaveBeenCalledOnce();
     expect(h.startManagedProviderRuntime).toHaveBeenCalledWith({
       contributionKey,
@@ -2407,6 +2414,12 @@ describe('provider connection service', () => {
     const startInput = h.startManagedProviderRuntime.mock.calls[0]?.[0];
     expect(startInput?.isAuthorizationCurrent()).toBe(true);
     await expect(startInput?.revalidateAuthorization()).resolves.toBe(true);
+
+    h.providersByContributionKey.set(contributionKey, managedContribution());
+    await expect(h.service.startLocal({
+      action: 'startLocal', machineId: 'machine-a', contributionKey,
+    })).resolves.toMatchObject({ status: 'error', error: { code: 'provider_connection_not_found' } });
+    expect(h.startManagedProviderRuntime).toHaveBeenCalledOnce();
   });
 
   it('keeps the admitted runtime registry lease through local start revalidation', async () => {

@@ -551,6 +551,60 @@ describe('runtime Provider connection composition', () => {
       .resolves.toMatchObject({ status: 'success', connections: [{ scope: 'machine', authorized: true, grants: { machineState: 'valid' } }] });
   });
 
+  it('returns an acknowledged Machine grant while Home reads recover', async () => {
+    const { setActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
+    const { refreshDemandedActiveProviderConnectionsCatalog } = await import('@/providers/settings/hydrate');
+    const { createRuntimeProviderConnectionServices } = await import('./runtimeServices');
+    const { ProviderConnectionsRowMutationV1Schema } = await import('@happier-dev/protocol/providers/connections/connectionRowsV1');
+    const credentials: StoredCredentials = { token: 'machine-provider-grant', encryption: null };
+    const machineId = 'machine-a';
+    const connection = ProviderConnectionV1Schema.parse({
+      v: 1, id: 'pc_local_grant', role: 'named', displayName: 'Local', displayNameMode: 'custom',
+      revision: 0, createdAt: 1, updatedAt: 1,
+      source: { kind: 'custom', template: { v: 1, name: 'Local',
+        endpointTemplates: [{ id: 'chat', protocol: 'openai-chat', baseUrl: 'http://127.0.0.1:22434/v1',
+          capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+        catalog: { source: 'manual', manualModelPolicy: 'allowed' } } },
+    });
+    const { defaultsByAgentTargetKey: _defaults, ...empty } = DEFAULT_PROVIDER_SETTINGS_V1;
+    let catalog: ProviderConnectionsCatalogV1 = { ...empty, connections: [connection] };
+    setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {},
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+      providerConnectionsCatalog: { status: 'ready', revision: 1, catalog } });
+    persistenceBoundary.readStoredCredentials.mockResolvedValue(credentials);
+    mockProviderCatalogReadHttp(catalog);
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+      const mutation = ProviderConnectionsRowMutationV1Schema.parse(body);
+      if (mutation.content?.t !== 'plain') throw new Error('Expected a Plain catalog');
+      catalog = mutation.content.v;
+      vi.mocked(axios.get).mockRejectedValue(new Error('Home unavailable'));
+      return { status: 200, data: { status: 'updated', revision: 2, cursor: 2 } };
+    });
+    const services = createRuntimeProviderConnectionServices({ machineId, credentials,
+      happyHomeDir: configuration.happyHomeDir, featureGate: { isEnabled: () => true },
+      runtimeSummary: async () => ({ status: 'success',
+        probeObservationIdentity: ProviderProbeObservationIdentityV1Schema.parse('probe-observation:v1:fixture-current-facts'),
+        summary: { health: 'not_checked', modelCount: null, checkedAt: null, endpoints: [] } }),
+      resolveRegistry: async () => ({ providersByContributionKey: new Map() }),
+    });
+    const describe = () => services.describeConnections({ machineId, connectionId: connection.id });
+    await expect(describe()).resolves.toMatchObject({
+      status: 'success', connections: [{ grants: { machineState: 'absent' } }],
+    });
+    await expect(services.mutateConnection({
+      action: 'setEnabled', scope: 'machine', enabled: true, machineId, connectionId: connection.id,
+    })).resolves.toMatchObject({
+      status: 'success', connection: { grants: { machineState: 'valid' } },
+    });
+    expect(catalog.machineGrants).toMatchObject([{ machineId, connectionId: connection.id }]);
+    mockProviderCatalogReadHttp(catalog, 2);
+    await refreshDemandedActiveProviderConnectionsCatalog({ token: credentials.token });
+    await expect(describe()).resolves.toMatchObject({
+      status: 'success', connections: [{ grants: { machineState: 'valid' } }],
+    });
+    expect(post).toHaveBeenCalledOnce();
+  });
+
   it('resolves each eligible hostname once per Machine Describe and keeps each row', async () => {
     const { setActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
     const { createRuntimeProviderConnectionServices } = await import('./runtimeServices');

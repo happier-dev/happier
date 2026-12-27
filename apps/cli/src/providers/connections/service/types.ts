@@ -161,7 +161,7 @@ export type ProviderConnectionServiceDeps = Readonly<{
       preparedSavedSecret?: ProviderConnectionCreateInput['preparedSavedSecret'];
       selectedSavedSecretId?: string | null;
     }>,
-  ): Promise<ProviderSettingsV1 | void>;
+  ): Promise<ProviderSettingsV1>;
   collectDnsEvidence(input: Readonly<{
     providerSettings: ProviderSettingsV1;
     connectionId: string;
