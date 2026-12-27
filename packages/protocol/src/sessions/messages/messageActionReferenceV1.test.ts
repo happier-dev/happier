@@ -91,62 +91,6 @@ describe('MessageActionReferenceV1', () => {
     expect(schema.safeParse({ status: 'available', message: { ...available.message, localId: 'forbidden' } }).success).toBe(false);
   });
 
-  it('uses current access, durable revision, mount state, and eligibility as the one resolution order', () => {
-    const resolve = Reflect.get(protocol, 'resolveMessageActionReferenceV1');
-    const issue = Reflect.get(protocol, 'issueMessageActionReferenceV1');
-    expect(typeof resolve).toBe('function');
-    expect(typeof issue).toBe('function');
-
-    const current = {
-      sessionId: reference.sessionId,
-      messageId: reference.messageId,
-      observedRevision: reference.observedRevision,
-      state: 'available',
-      accessible: true,
-      mountCurrent: true,
-      actionEligible: true,
-      snapshot: {
-        role: 'agent',
-        contentCategory: 'text',
-        seq: 7,
-        visibleText: 'bounded visible transcript text',
-        structuredPresentationSummary: null,
-        provenanceCategory: 'plugin',
-      },
-    };
-
-    expect((issue as (value: unknown) => unknown)(current)).toEqual(reference);
-    expect((resolve as (value: unknown) => unknown)({ reference, current })).toEqual({
-      status: 'available',
-      snapshot: {
-        sessionId: reference.sessionId,
-        messageId: reference.messageId,
-        observedRevision: reference.observedRevision,
-        ...current.snapshot,
-      },
-    });
-    expect((resolve as (value: unknown) => unknown)({
-      reference,
-      current: { ...current, accessible: false, state: 'deleted' },
-    })).toEqual({ status: 'unavailable' });
-    expect((resolve as (value: unknown) => unknown)({
-      reference,
-      current: { ...current, observedRevision: 'revision_8' },
-    })).toEqual({ status: 'stale' });
-    expect((resolve as (value: unknown) => unknown)({
-      reference,
-      current: { ...current, mountCurrent: false },
-    })).toEqual({ status: 'stale' });
-    expect((resolve as (value: unknown) => unknown)({
-      reference,
-      current: { ...current, state: 'compacted' },
-    })).toEqual({ status: 'compacted' });
-    expect((resolve as (value: unknown) => unknown)({
-      reference,
-      current: { ...current, actionEligible: false },
-    })).toEqual({ status: 'ineligible' });
-  });
-
   it('projects provenance through the canonical admission union without disclosing source identities', () => {
     const project = Reflect.get(protocol, 'projectMessageActionProvenanceCategoryV1');
     expect(typeof project).toBe('function');

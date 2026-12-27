@@ -3,7 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString } from '../../plugins/actions/protocolComposableSchema.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 
-import { SessionMessageRoleSchema, type SessionMessageRole } from './sessionMessageRole.js';
+import { SessionMessageRoleSchema } from './sessionMessageRole.js';
 import type { SessionMessageProvenanceV1 } from './sessionInputAdmission.js';
 
 const textEncoder = new TextEncoder();
@@ -159,91 +159,3 @@ export const MessageActionDurableResolutionV1Schema = lazyZodSchema(() => z.disc
   z.strictObject({ status: z.literal('unavailable') }),
 ]));
 export type MessageActionDurableResolutionV1 = z.infer<typeof MessageActionDurableResolutionV1Schema>;
-
-export type MessageActionCurrentStateV1 = 'available' | 'deleted' | 'compacted';
-
-/**
- * Narrow facts supplied by the existing Message/access/publication/read owners.
- * This contract deliberately has no raw content, encrypted envelope, plugin
- * metadata, or Action execution policy; those remain owned by their existing
- * boundaries.
- */
-export type CurrentMessageActionReferenceV1 = Readonly<{
-  sessionId: string;
-  messageId: string;
-  observedRevision: string;
-  state: MessageActionCurrentStateV1;
-  accessible: boolean;
-  mountCurrent: boolean;
-  actionEligible: boolean;
-  snapshot?: Readonly<{
-    role: SessionMessageRole;
-    contentCategory: MessageActionContentCategoryV1;
-    seq: number;
-    visibleText: string | null;
-    structuredPresentationSummary: string | null;
-    provenanceCategory: MessageActionProvenanceCategoryV1;
-  }>;
-}>;
-
-function unavailable(status: Exclude<MessageActionResolutionV1['status'], 'available'>): MessageActionResolutionV1 {
-  return { status };
-}
-
-/**
- * The sole ordering for mounted whole-message Action currentness. Access is
- * evaluated before row state so a caller without current Session access never
- * receives a deletion or compaction existence oracle. Action safety, current
- * intent, validation, and execution are intentionally not decided here.
- */
-export function resolveMessageActionReferenceV1(params: Readonly<{
-  reference: MessageActionReferenceV1;
-  current: CurrentMessageActionReferenceV1;
-}>): MessageActionResolutionV1 {
-  const reference = MessageActionReferenceV1Schema.safeParse(params.reference);
-  if (!reference.success) return unavailable('unavailable');
-
-  const current = params.current;
-  if (!current.accessible) return unavailable('unavailable');
-  if (
-    current.sessionId !== reference.data.sessionId
-    || current.messageId !== reference.data.messageId
-  ) {
-    return unavailable('unavailable');
-  }
-  if (current.state === 'deleted') return unavailable('deleted');
-  if (current.state === 'compacted') return unavailable('compacted');
-  if (!current.mountCurrent || current.observedRevision !== reference.data.observedRevision) {
-    return unavailable('stale');
-  }
-  if (!current.actionEligible || !current.snapshot) return unavailable('ineligible');
-
-  const snapshot = MessageActionAvailableSnapshotV1Schema.safeParse({
-    sessionId: current.sessionId,
-    messageId: current.messageId,
-    observedRevision: current.observedRevision,
-    ...current.snapshot,
-  });
-  if (!snapshot.success) return unavailable('ineligible');
-  return { status: 'available', snapshot: snapshot.data };
-}
-
-/**
- * Issuance uses the exact same currentness path as dispatch. The caller can
- * retain only this durable opaque identity; the bounded snapshot is resolved
- * afresh at every use.
- */
-export function issueMessageActionReferenceV1(
-  current: CurrentMessageActionReferenceV1,
-): MessageActionReferenceV1 | null {
-  const reference = MessageActionReferenceV1Schema.safeParse({
-    v: 1,
-    sessionId: current.sessionId,
-    messageId: current.messageId,
-    observedRevision: current.observedRevision,
-  });
-  if (!reference.success) return null;
-  return resolveMessageActionReferenceV1({ reference: reference.data, current }).status === 'available'
-    ? reference.data
-    : null;
-}
