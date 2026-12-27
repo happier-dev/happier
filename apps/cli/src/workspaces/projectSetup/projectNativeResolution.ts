@@ -425,7 +425,10 @@ async function resolveSelectedNativeCommand(intent: NativeCommandIntent, io: Pro
         if (!executable) return refuse('unavailable', 'native_tool_unavailable');
         if (!isAbsolute(executable.executablePath) || executable.executablePath.includes('\0')) return refuse('invalid', 'native_tool_invalid');
         if (packageManager?.version && executable.version === undefined) return refuse('unavailable', 'native_tool_version_unresolved');
-        if (packageManager?.version && executable.version !== packageManager.version) return refuse('unavailable', 'native_tool_version_mismatch');
+        // Corepack integrity metadata stays in the declaration and receipt lookup.
+        if (packageManager?.version && executable.version !== packageManager.version.replace(/\+sha(?:1|224|256|384|512)\.[0-9a-f]+$/i, '')) {
+            return refuse('unavailable', 'native_tool_version_mismatch');
+        }
         const floxService = tool === 'flox' && args[0] === 'services' && args[1] === 'start';
         if (floxService) {
             args = createFloxServiceActivationArgs({ command: executable.executablePath, prefixArgs: executable.args ?? [],

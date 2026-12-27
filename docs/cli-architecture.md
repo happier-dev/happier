@@ -2534,7 +2534,9 @@ admitted effect resolution. Inspection runs neither version commands nor plugin
 command/toolchain effects. Native import offers and named manifest native
 commands carry optional `invocation` facts (`tool`, native `args`, `cwd`, requested
 version), supplied by the same static intent owner as launch, even when the
-installed tool is unavailable. They never copy a package script body into argv.
+installed tool is unavailable. The requested version preserves any Corepack
+integrity suffix. Installed-version matching compares the version portion.
+These facts never copy a package script body into argv.
 Tool rows derive from those references, detected toolchains and static Mise
 tool declarations, not a fixed prerequisite inventory. `requestedVersion` is
 the declaration; optional `version` is an observed installed fact, and

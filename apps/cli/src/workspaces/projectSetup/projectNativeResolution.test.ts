@@ -6,6 +6,31 @@ import type { ProjectDefinitionDetectionV1 } from '@happier-dev/protocol/workspa
 import { inspectProjectImportCandidates, resolveProjectDevcontainerSelection, resolveProjectToolchainSelection, resolveProjectNativeCommand } from './projectNativeResolution';
 
 describe('project native resolution', () => {
+    it('matches the installed version of an integrity-qualified package manager in Imports and Setup', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'native-manager-reference-'));
+        try {
+            const packageManager = 'pnpm@12.28.0+sha512.' + 'a'.repeat(128);
+            await writeFile(join(root, 'package.json'), JSON.stringify({ packageManager, scripts: { build: 'echo build' } }));
+            const source = { kind: 'native', tool: 'package_script', file: 'package.json', target: 'build' } as const;
+            const detection: ProjectDefinitionDetectionV1 = { entries: [{ source, usage: 'script' }],
+                toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] };
+            for (const [version, code] of [
+                ['12.28.0', undefined], ['12.28.1', 'native_tool_version_mismatch'], [undefined, 'native_tool_version_unresolved'],
+            ] as const) {
+                const io = { resolveTool: async () => ({ executablePath: '/installed/pnpm', ...(version === undefined ? {} : { version }) }) };
+                const [candidate] = await inspectProjectImportCandidates({ root, detection, io });
+                const setup = await resolveProjectNativeCommand({ root, source, usage: 'setup', io });
+                expect(candidate).toMatchObject({ invocation: { requestedVersion: packageManager.slice('pnpm@'.length) } });
+                if (code) {
+                    expect(candidate).toMatchObject({ code, preselected: false });
+                    expect(setup).toMatchObject({ kind: 'refused', code });
+                } else {
+                    expect.soft(candidate).toMatchObject({ availability: 'available', preselected: true });
+                    expect.soft(setup).toMatchObject({ kind: 'resolved', command: '/installed/pnpm', args: ['run', 'build'] });
+                }
+            }
+        } finally { await rm(root, { recursive: true, force: true }); }
+    });
     it('uses one Environment Compose project across actors, releases and service observations', async () => {
         const root = await mkdtemp(join(tmpdir(), 'native-environment-'));
         try {
