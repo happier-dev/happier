@@ -60,7 +60,7 @@ import type { CommunityIndexPublisherDestinationV1 } from '@happier-dev/protocol
 import { StoreItemMark } from './catalog/StoreItemMark';
 import { useInstalledAssetCopy } from './catalog/storeAssetsInstalled';
 import { HappyError } from '@/utils/errors/errors';
-import { openStoreWorkflowDraft, storeWorkflowNeedsChoices } from './community/storeWorkflowDraft';
+import { openStoreWorkflowDraft, readStoreWorkflowSetup, STORE_WORKFLOW_SETUP_MESSAGE } from './community/storeWorkflowDraft';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginAppPageRoutePath';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -319,6 +319,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
         </>,
         ...(recipient && !packAdded ? { detailFooter: (item: RegistryItemV1) => {
             const { payload } = item;
+            const workflowSetup = readStoreWorkflowSetup(payload);
             const adopt = async () => {
                 if (!isAdoptableStoreArtifact(payload)) return null;
                 const source = { sourceId: item.summary.sourceId, itemId: item.summary.itemId, version: payload.version };
@@ -328,9 +329,12 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                     await content.adopt(source, lifetime, destination);
                     return null;
                 }
-                if (storeWorkflowNeedsChoices(payload)) {
+                if (workflowSetup === 'unavailable') {
+                    throw new HappyError(t(STORE_WORKFLOW_SETUP_MESSAGE.unavailable), false);
+                }
+                if (workflowSetup === 'draft') {
                     const draft = openStoreWorkflowDraft(item, source, lifetime);
-                    if (!draft) throw new HappyError(t('capabilities.store.community.listing.workflowNeedsMoreThanCopy'), false);
+                    if (!draft) throw new HappyError(t(STORE_WORKFLOW_SETUP_MESSAGE.unavailable), false);
                     openRoute(draft);
                     return null;
                 }
@@ -361,8 +365,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                     ? opensHeldCopy ? `${t('capabilities.store.added')} · ${t('capabilities.store.community.mine.versionLabel', { version: heldCopy.version })}`
                         : t('capabilities.store.community.listing.updatesCopy', { version: heldCopy.version }) : content?.hint ?? t(payload.kind === 'asset'
                     ? 'capabilities.store.community.listing.useAddsPack' : payload.kind === 'workflow'
-                        ? storeWorkflowNeedsChoices(payload) ? 'capabilities.store.community.listing.useWorkflowFillIn'
-                            : 'capabilities.store.community.listing.useWorkflowCaution' : 'capabilities.store.community.listing.useCopies')}</Text>,
+                        ? STORE_WORKFLOW_SETUP_MESSAGE[workflowSetup] : 'capabilities.store.community.listing.useCopies')}</Text>,
                 ...(engagement.like || canAddSeparateCopy ? { secondary: <>
                     {canAddSeparateCopy ? <RoundButton testID={`store.${kind}.duplicate`} display="secondary"
                         title={t('capabilities.store.community.listing.addSeparateCopy')} titleNumberOfLines="complete" action={async () => {

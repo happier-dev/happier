@@ -44,6 +44,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { StoreItemMark } from '../catalog/StoreItemMark';
 import { StorePublishedListingActions, usePublishedListingTarget } from '../community/StorePublishedListingActions';
+import { readStoreWorkflowSetup, STORE_WORKFLOW_SETUP_MESSAGE } from '../community/storeWorkflowDraft';
 import { StorePayloadPreview } from '../catalog/StorePayloadPreviewView';
 import { isStoreArtifactPayload, isStoreExactDocumentPayload } from '../catalog/storePayloadPreview';
 import { joinList } from '@/utils/text/joinList';
@@ -390,6 +391,7 @@ export function StorePublishSheet(
   }} />;
 
   const { payload } = publication;
+  const workflowSetup = React.useMemo(() => readStoreWorkflowSetup(payload), [payload]);
   const companionTitles = payload.kind === 'workflow' && 'format' in payload
     ? [...(payload.prompts ?? []).map(prompt => prompt.title), ...(payload.members ?? []).map(member => member.title)]
     : [];
@@ -629,6 +631,11 @@ export function StorePublishSheet(
           {companionTitles.length > 0 ? <Text variant="meta" style={styles.quiet} testID="store.publish.also-published">
             {t('capabilities.store.community.publish.alsoPublished', { titles: joinList(companionTitles) })}
           </Text> : null}
+          {workflowSetup === 'unavailable' ? <SurfaceStateCard
+            kind="warning"
+            size="line"
+            title={t(STORE_WORKFLOW_SETUP_MESSAGE.unavailable)}
+          /> : null}
           <HappierMetadata theme={pluginTheme} entries={facts} />
           {crewCopy ? <View testID="store.publish.included" style={styles.section}>
             <Text variant="label" emphasis="semiBold">{t('crews.included')}</Text>

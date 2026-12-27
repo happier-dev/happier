@@ -115,6 +115,36 @@ describe('Publish to Store', () => {
     }
   });
 
+  it('explains before publishing that recipients cannot add a bundle that needs the author’s Agent', async () => {
+    const memberRef = '2a14018c-10cc-4bc6-8cec-cf5f7c25e831';
+    const payload = freezeRegistryWorkflowV1({
+      version: '1',
+      definition: { version: 1, inputs: [], defaults: {},
+        blocks: [{ kind: 'workflow', id: 'child', workflowRef: memberRef, input: {} }] },
+      members: [{
+        sourceRef: memberRef, key: '2e6b5368-15d2-48bc-b2f4-bee5f67bd03f', title: 'Review',
+        definition: { version: 1, inputs: [], defaults: { agentTarget: {
+          kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'my-agent',
+        } }, blocks: [{ kind: 'step', id: 'review', document: { text: 'Review this', references: [], attachments: [] },
+          input: [], result: { kind: 'text' } }] },
+      }],
+    });
+    if (!payload) throw new Error('Expected a portable Workflow bundle');
+    expect(payload.members?.[0]?.definition.defaults.agentTarget).toBeUndefined();
+    const { screen, posts } = await open(() => Response.json({ slug: 'line-icons', version: '1' }, { status: 201 }),
+      undefined, 'Public Creator', { registryKind: 'workflow', payload });
+    try {
+      expect(screen.getTextContent()).toContain(t('capabilities.store.community.listing.workflowNeedsMoreThanCopy'));
+      expect(posts).toHaveLength(0);
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
+      await screen.pressByTestIdAsync('store.publish.primary');
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
+      expect(posts).toHaveLength(1);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('refreshes a conflicting Workflow version before publishing to the new head', async () => {
     const listingId = 'release-notes';
     const indexUrl = 'https://home.example.test';

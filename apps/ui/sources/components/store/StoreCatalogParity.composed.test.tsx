@@ -543,6 +543,20 @@ it('opens a Store Workflow without an Agent as a draft, keeps its source once sa
     const copy = await getWorkflowDefinition({ definitionId: saved!.definitionId, accountLifetime: recipient });
     expect(copy.metadata.storeCopy?.lineage.source).toEqual({ sourceId, itemId, version: '1' });
 
+    const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows');
+    const machineId = 'recipient-machine';
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+        definition: copy.definition,
+        context: { source: { kind: 'inline', sourceArtifactId: copy.definitionId }, inputs: {}, machineId,
+            executionTarget: { kind: 'session' }, origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
+            workspaceTarget: { project: { machineId, directory: '/recipient', checkoutRootPath: '/recipient' } } },
+        admission: { kind: 'user' },
+        effects: { resolveTargetAvailability: async () => true },
+    });
+    expect(accepted).toMatchObject({ ok: true, snapshot: { materializedLeaves: [
+        { blockId: 'review', selection: { agentTarget: chosenAgent } },
+    ] } });
+
     await applyStoreCopyWorkflowUpdate({ definitionId: copy.definitionId, expectedRevision: copy.revision,
         latestVersion: '2', mode: 'replace_confirmed', recipient });
     const updated = await getWorkflowDefinition({ definitionId: copy.definitionId, accountLifetime: recipient });
