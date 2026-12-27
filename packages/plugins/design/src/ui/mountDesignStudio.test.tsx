@@ -73,6 +73,7 @@ type StudioScenario = Readonly<{
   pickExpression?: () => Promise<Readonly<{ kind: 'unicode'; emoji: string }> | null>;
   suggestExpressions?: PluginUiHostApi['suggestExpressions'];
   resolveExpression?: NonNullable<PluginUiHostApi['resolveExpression']>;
+  mutateDiscussionReaction?: NonNullable<PluginUiHostApi['mutateDiscussionReaction']>;
   selectActionInput?: PluginUiHostApi['selectActionInput'];
   actionControl?: PluginUiHostApi['actionControl'];
   watchResource?: PluginUiHostApi['watchResource'];
@@ -322,6 +323,10 @@ async function mountStudio(scenario: StudioScenario = {}) {
           resolveExpression: scenario.resolveExpression,
           version: () => ({ apiVersion: '1.6.0', wireVersion: 1, methods: ['resolveExpression', 'watchContext', 'openResource'] }),
           watchResource: async () => ({ dispose() {} }),
+        } : {}),
+        ...(scenario.mutateDiscussionReaction ? {
+          mutateDiscussionReaction: scenario.mutateDiscussionReaction,
+          version: () => ({ apiVersion: '1.11.0', wireVersion: 1, methods: ['mutateDiscussionReaction'] }),
         } : {}),
         ...(scenario.browseMedia ? {
           browseMedia: scenario.browseMedia,
@@ -2783,6 +2788,20 @@ it('follows the first guest pin on an open checkout Design and sends the reply b
   let publicationId: string | undefined;
   type ReviewRow = ReturnType<typeof PublicShareReviewCommentV1Schema.parse>;
   const rows: ReviewRow[] = [];
+  const ownerReaction = { actorId: 'person', equalityToken: 'B'.repeat(42) + 'A',
+    reaction: { kind: 'unicode', emoji: '👍' } } as const;
+  const guestReaction = { actorId: 'guest:reviewer', equalityToken: 'A'.repeat(43), mine: false,
+    reaction: ownerReaction.reaction };
+  let ownerReacted = true;
+  const mutateDiscussionReaction: NonNullable<PluginUiHostApi['mutateDiscussionReaction']> =
+    async ({ discussionId, messageId, change }) => {
+      expect({ discussionId, messageId }).toEqual({ discussionId: 'guest-review', messageId: 'guest-pin' });
+      expect(change).toEqual(ownerReacted
+        ? { operation: 'remove', equalityToken: ownerReaction.equalityToken }
+        : { operation: 'add', reaction: ownerReaction.reaction });
+      ownerReacted = change.operation === 'add';
+      return { ok: true, reactions: ownerReacted ? [ownerReaction] : [] };
+    };
   const workAction = async (id: string, value: unknown) => {
     if (id === 'artifact.public_link.list') {
       const { artifactId } = ArtifactActionInputSchemasV1[id].parse(value);
@@ -2795,6 +2814,9 @@ it('follows the first guest pin on an open checkout Design and sends the reply b
       expect(value).toEqual({ artifactId: publicationId, shareId });
       return { discussionId: 'guest-review', nextBeforeSeq: null, comments: rows.map(({ content, mine, ...row }) => ({
         ...row, hidden: false, author: mine ? 'guest' : 'owner', content: content.t === 'plain' ? content.v : null,
+        ...(row.id === 'guest-pin' ? {
+          reactions: [guestReaction, ...(ownerReacted ? [{ ...ownerReaction, mine: true }] : [])],
+        } : {}),
       })) };
     }
     if (id === 'account.profile.get') return { id: accountScope.accountId, name: 'Designer' };
@@ -2816,6 +2838,7 @@ it('follows the first guest pin on an open checkout Design and sends the reply b
     return { dispose() {} };
   };
   const open = (ref: typeof REPO | typeof sibling = REPO, width = 1440) => mountStudio({
+    mutateDiscussionReaction,
     width, fileViewer: { owner: 'project', checkout: ref }, workAction,
     watchResource,
   });
@@ -2892,6 +2915,11 @@ it('follows the first guest pin on an open checkout Design and sends the reply b
   await act(async () => ownerPin.click());
   const thread = reopened.root.querySelector<HTMLElement>('.dce-thread')!;
   expect(thread.textContent).toContain('Could we show the yearly price?');
+  expect(button(thread, 'Remove reaction 👍, 2').getAttribute('aria-pressed')).toBe('true');
+  await act(async () => button(thread, 'Remove reaction 👍, 2').click());
+  await act(async () => button(thread, 'Add reaction 👍, 1').click());
+  expect(button(thread, 'Remove reaction 👍, 2').getAttribute('aria-pressed')).toBe('true');
+
   const composer = thread.querySelector('textarea')!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer, 'Yes, I will add it.');
@@ -2917,6 +2945,16 @@ it('follows the first guest pin on an open checkout Design and sends the reply b
   await act(async () => button(alternate.root, 'Comments').click());
   expect(alternate.root.querySelector('.dce-empty')?.textContent).toBe('No comments yet.');
   expect(alternate.root.querySelector('.dce-pin')).toBeNull();
+
+  await alternate.unmount();
+  const reloaded = await open();
+  await openComments(reloaded);
+  const reloadedPin = reloaded.root.querySelector<HTMLButtonElement>('.dce-pin')!;
+  await act(async () => reloadedPin.click());
+  const reloadedThread = reloaded.root.querySelector<HTMLElement>('.dce-thread')!;
+  expect(reloadedThread.textContent).toContain('Yes, I will add it.');
+  expect(button(reloadedThread, 'Remove reaction 👍, 2').getAttribute('aria-pressed')).toBe('true');
+  await reloaded.unmount();
 });
 
 it('retains the selected Unsplash photo and credit after repo reopen, offline viewing and export', async () => {

@@ -515,8 +515,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         readPeople,
       } : {}),
       viewerAccountId: input.selfAccountId ?? null,
-      ...(artifact && input.selfAccountId && input.expressionHost?.mutateDiscussionReaction && !input.frozenPreview
-        ? { changeReaction } : {}),
+      ...(input.selfAccountId && input.expressionHost?.mutateDiscussionReaction && !input.frozenPreview
+        && (artifact || linkReview.some(review => review.discussionId)) ? { changeReaction } : {}),
       ...(cursors[discussionState] && !loadingPage ? { loadMore: loadMoreDiscussions } : {}),
       ...linkReviewDemand,
       counted: !cursors.active && (!linkReviewDemand.openLinkReview || linkReviewRead),
