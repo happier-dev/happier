@@ -1,12 +1,14 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ScmWorkingSnapshotSchema } from '@happier-dev/protocol/scm';
 
 import { createMachineFixture, renderScreen } from '@/dev/testkit';
-import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installSessionDetailsPanelNonRnModuleMocks } from '@/components/sessions/panes/sessionDetailsPanelNonRnModuleMocks';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
@@ -63,9 +65,15 @@ const disposeActionLoader = await installRealActionExecutorModuleLoader();
 afterAll(disposeActionLoader);
 
 const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+const otherHomeUrl = 'https://other-project-home.test';
+const otherHome = createHomeGovernanceHarness();
 const runtime = installSessionPaneRuntimeTestHarness({
     scopeId: ({ serverId }) => buildProjectPaneScopeId('wr_1', serverId),
-    request: async (url, init) => artifacts.handle(new URL(String(url)).pathname, init),
+    additionalRequestOrigins: [otherHomeUrl],
+    request: async (url, init) => {
+        const target = new URL(String(url));
+        return target.origin === otherHomeUrl ? otherHome.request(url, init) : artifacts.handle(target.pathname, init);
+    },
 });
 const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
 const { CurrentUiContextProvider } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
@@ -473,13 +481,20 @@ describe('ProjectDetailScreen active worktree selection', () => {
     });
 
     it('does not carry uncontrolled checkout selection into another Home with the same id', async () => {
-        const other = { ...workspaceRef, serverId: 'other-home', rootPath: '/other', projectKey: 'other-project' };
-        applyProjectAccountRowsFixture(storage, { workspaceRefs: [workspaceRef, other] });
+        onTestFinished(() => otherHome.reset());
+        const otherServerId = await otherHome.addHome({ name: 'Other Home', serverUrl: otherHomeUrl,
+            serverIdentityId: 'srv_other_project_home', accountId: 'account-b', active: false });
+        const other = { ...workspaceRef, serverId: otherServerId, rootPath: '/other', projectKey: 'other-project' };
+        otherHome.answer(otherServerId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, {
+            body: createPlainProjectAccountRowListFixture({ workspaceRefs: [other] }),
+        });
+
         const screen = await mount();
         await act(async () => screen.findByType(ProjectRightPanel).props.onSelectRootPath('/repo/.worktrees/feature-auth'));
+        expect(rootPath(screen)).toBe('/repo/.worktrees/feature-auth');
         await screen.update(<runtime.Wrapper><ProjectDetailScreen workspaceRefId="wr_1"
-            serverId="other-home" page="context" /></runtime.Wrapper>);
-        expect(screen.findByType(ProjectCockpitShell).props.activeRootPath).toBe('/other');
+            serverId={otherServerId} page="context" /></runtime.Wrapper>);
+        await vi.waitFor(() => expect(screen.findByType(ProjectCockpitShell).props.activeRootPath).toBe('/other'));
     });
 
     it('prefers the persisted active worktree path when the screen is uncontrolled', async () => {
