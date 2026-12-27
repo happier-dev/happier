@@ -1132,6 +1132,58 @@ describe('ApiMachineClient connect ordering', () => {
     }
   }, 5_000);
 
+  it.each([
+    ['has not read it yet', undefined],
+    ['could not reach it at its own start', { status: 'error', reason: 'network' }],
+  ] as const)('advertises messages to Runs as the connected Home supports them while the service %s', async (_kind, ownSnapshot) => {
+    vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', 'false');
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) =>
+      new URL(input instanceof Request ? input.url : input).pathname === '/v1/features'
+        ? Response.json({ features: {}, capabilities: { session: { pendingInput: { protocolVersion: 3 } } } })
+        : new Response(null, { status: 404 })));
+    const advertised: unknown[] = [];
+    const socket = createApiSessionSocketStub({
+      id: 'machine-socket-1',
+      emitWithAck: (event, payload) => {
+        if (event === MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1) {
+          advertised.push(payload);
+          return { v: 1, result: 'success', revision: advertised.length };
+        }
+        return { result: 'success', version: 1, ...(event === 'machine-update-state'
+          ? { daemonState: (payload as { daemonState: string }).daemonState } : {}) };
+      },
+    });
+    bindApiSessionSocketSequenceMock(ioMock, [socket]);
+    const client = new ApiMachineClient('token', {
+      id: 'machine-1',
+      encryptionKey: new Uint8Array(32).fill(1),
+      encryptionVariant: 'legacy',
+      metadata: null,
+      metadataVersion: 0,
+      daemonState: null,
+      daemonStateVersion: 0,
+    }, undefined, { getServerFeaturesSnapshot: () => ownSnapshot });
+    await activateSessionsRoleForMachineClient(client, client.setRPCHandlers({
+      spawnSession: async () => ({ type: 'success', sessionId: 'session-1' }),
+      sessionSpawnV1OutcomeRequired: true,
+      resolveSpawnSessionByNonce: async () => ({ status: 'success', sessionId: 'session-1' }),
+      stopSession: async () => true,
+      requestShutdown: () => {},
+    }));
+    vi.spyOn(Reflect.get(client, 'rpcHandlerManager') as RpcHandlerManager, 'waitForRegisteredHandlers')
+      .mockResolvedValue({ status: 'ready' });
+
+    try {
+      client.connect();
+      await vi.waitFor(() => expect(advertised).toMatchObject([
+        { capabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } } },
+      ]));
+    } finally {
+      await client.shutdown();
+      vi.unstubAllGlobals();
+    }
+  }, 5_000);
+
   it('does not advertise session spawn from an embedding without the required creation-outcome attestation', async () => {
     vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', 'false');
     const capabilityPayloads: unknown[] = [];

@@ -176,7 +176,8 @@ export function createSessionSyncPendingInputServerContractController(options: R
         }
         try {
             const published = options.readHomeFeaturesSnapshot?.();
-            const snapshot = published ?? await observeServerFeaturesSnapshot({
+            // A read that failed before this connection says nothing about the Home it reached now.
+            const snapshot = published?.status === 'ready' ? published : await observeServerFeaturesSnapshot({
                 serverUrl: options.serverUrl,
                 token: options.token,
                 projection: 'public',
@@ -211,7 +212,7 @@ export function createSessionSyncPendingInputServerContractController(options: R
         getServerFeaturesSnapshot(): CliServerFeaturesSnapshot | undefined {
             if (active?.socket.connected !== true) return undefined;
             const published = options.readHomeFeaturesSnapshot?.();
-            if (published) active.serverFeaturesSnapshot = published;
+            if (published?.status === 'ready') active.serverFeaturesSnapshot = published;
             return active.serverFeaturesSnapshot;
         },
         resolve(probe: EpochProbe): Promise<SessionSyncPendingInputServerContractResult> {

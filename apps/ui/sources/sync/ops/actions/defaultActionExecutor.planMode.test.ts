@@ -923,6 +923,42 @@ describe('default Action executor mode and catalog contracts', () => {
       .map(request => request.path.slice('/v1/actions/'.length))).toEqual(asked);
   });
 
+  it.each([
+    ['the app knows it', 'steer_if_active', []],
+    ['only the Home knows it', 'steer_if_active', ['action.spec.get']],
+    ['the app knows it', 'steer_now', ['action.spec.get']],
+  ] as const)('lets a message to a conversation wait while its Machine is offline only where it may (%s, %s)', async (who, requested, asked) => {
+    const sessionId = `own-offline-conversation-${requested.replaceAll('_', '-')}-${asked.length}`;
+    installSession(sessionId, { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' });
+    // The message goes out through the Home's own copy of the Session, so it doesn't depend on a mounted one.
+    storage.setState({ sessions: {} });
+    await answerSessionSendInputSchema();
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'alice',
+      machine: { active: who === 'only the Home knows it', activeAt: Date.now(), presenceProtocolVersion: 1 } })]);
+    homes.answer(serverId, 'POST /v1/actions/action.spec.get', { status: 409, body: { error: 'invalid_request',
+      code: 'target_unavailable', diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } } });
+    const baseline = createRootLayoutFeaturesResponse();
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({ capabilities: {
+      ...baseline.capabilities, session: { ...baseline.capabilities.session, pendingInput: { protocolVersion: 3 } } } }) } });
+    const recipient = { kind: 'execution_run', runId: 'private-conversation' } as const;
+    const requestedAction = { v: 1, kind: requested } as const;
+    const waitingInputs: unknown[] = [];
+    homes.answer(serverId, `POST /v2/sessions/${sessionId}/execution-runs/${recipient.runId}/pending`, { select: input => {
+      waitingInputs.push(input);
+      return { body: { requestedAction, pending: { localId: 'while-away', recipient } } };
+    } });
+    const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+    const result = await createFrontDoorActionExecute()('session.message.send', { sessionId, message: 'Go on', localId: 'while-away',
+      recipient, requestedAction, reply: 'none' }, context());
+    const waits = requested === 'steer_if_active';
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: waits ? { status: 'accepted' }
+      : { status: 'rejected', code: 'session_input_target_unavailable' } });
+    expect(waitingInputs).toMatchObject(waits ? [{ requestedAction }] : []);
+    expect(homes.requests.filter(request => request.path.startsWith('/v1/actions/') && !request.path.endsWith('/execution-authorization'))
+      .map(request => request.path.slice('/v1/actions/'.length))).toEqual(asked);
+  });
+
   it('saves the picked Provider keys with the model of a stopped Session on a shared Machine', async () => {
     const { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, sealProviderConnectionsContentV1 } =
       await import('@happier-dev/protocol/providers/connections/connectionRowsV1');

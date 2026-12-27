@@ -178,7 +178,9 @@ export function createSessionMessageDelivery(params: Readonly<{
         && args.requestedAction?.kind !== 'reset_start';
       const reachability = machine ? resolveMachineReachability(account.accountLifetime.scope, machine) : 'unknown';
       // An ordinary message waits for a Machine that is away, unless the Home itself starts that Machine.
-      const mayWaitForMachine = args.requestedAction?.kind === 'enqueue' && machine?.managedMachineRef === null;
+      // One that would join the running turn when it can is as ordinary: without that turn it waits too.
+      const mayWaitForMachine = (args.requestedAction?.kind === 'enqueue' || args.requestedAction?.kind === 'steer_if_active')
+        && machine?.managedMachineRef === null;
       const pendingWhileOffline = mayWaitForMachine && reachability === 'unreachable';
       // That Machine runs the Session without the person's sign-in, and the Action below would carry it there.
       const startsWithoutSignIn = isMachineStartedByWaitingInput(machine);

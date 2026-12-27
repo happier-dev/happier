@@ -6304,6 +6304,14 @@ export class ApiMachineClient {
         return await this.lifecycleDependencies.resolveServerFeaturesSnapshot?.() ?? await acquire?.();
     }
 
+    private async readConnectedHomeFeatures() {
+        if (this.socket?.connected !== true) return undefined;
+        await this.sessionSyncPendingInputServerContractController.resolve({
+            sessionConnectionEpoch: this.activeTransportGeneration, socket: this.socket, machineId: this.machine.id,
+        });
+        return this.sessionSyncPendingInputServerContractController.getServerFeaturesSnapshot();
+    }
+
     private async resolveCurrentMachineOperationProtocolCapabilitiesForPublication(
         includeSessionCapabilities = true,
         currentServerFeatures?: FeaturesResponse,
@@ -6311,9 +6319,12 @@ export class ApiMachineClient {
         // Resolve Home support before sampling the live handlers. A delayed
         // feature read must not later replace a newly admitted reply target
         // with the capability snapshot from before that target became ready.
-        const snapshot = currentServerFeatures
+        const known = currentServerFeatures
             ? { status: 'ready' as const, features: currentServerFeatures }
             : await this.readObservedServerFeaturesSnapshot();
+        // A service that just started may not have read its Home yet. Saying less than this
+        // Home supports would make it refuse messages to Runs, so the connection's own read counts.
+        const snapshot = known?.status === 'ready' ? known : await this.readConnectedHomeFeatures() ?? known;
         let capabilities = this.currentMachineOperationProtocolCapabilities(includeSessionCapabilities);
 
         if (capabilities?.sessionMessageReply && !await this.sessionMessageReplyRecovery?.isCurrent?.()) {
