@@ -8345,7 +8345,8 @@ existing catalog OAuth shape. No persisted format, wire epoch, credential
 authority or migration is added. The optional input is not safely ignorable:
 an importer that discards it cannot preserve the sign-in requirement. This
 extension requires matching development import/create readers rather than
-claiming compatibility with older development importers.
+claiming compatibility with older development importers. Install-link export
+requires a fixed remote address because the format carries no URL variables.
 
 The clean scoped moving predecessor at
 `285ee7c5acb3bea1489896a254e4445f2483a213` has no current import/suggestion

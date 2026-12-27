@@ -34,6 +34,15 @@ describe('MCP import preparation', () => {
         const reimported = parseMcpServerImportV1(encodeMcpServerInstallLinkV1(saved, 'https://web.example.test'));
         expect(reimported.servers[0]?.remote).toEqual(server.remote);
     });
+    it('refuses to export an address that would lose its setup template', () => {
+        const server = McpServerCatalogEntryV1Schema.parse({ id: 'source', name: 'one', transport: 'http',
+            remote: { url: 'https://mcp.example.test', headers: {}, urlTemplate: { t: 'template',
+                template: 'https://mcp.example.test/{tenant}/mcp?key={key}', vars: {
+                    tenant: { t: 'literal', v: 'example' }, key: { t: 'savedSecret', secretId: 'key-ref' },
+                } } }, env: {}, createdAt: 0, updatedAt: 0 });
+        expect(() => encodeMcpServerInstallLinkV1(server, 'https://web.example.test')).toThrow();
+    });
+
     it('exposes the inferred transport in the strict preview and commits a revised explicit choice', async () => {
         const config = { mcpServers: { one: { url: 'https://mcp.example.test/sse' } } };
         const initial = parseMcpServerImportV1(JSON.stringify(config));

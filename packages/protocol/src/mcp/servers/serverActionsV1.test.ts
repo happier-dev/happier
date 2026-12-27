@@ -158,6 +158,26 @@ describe('canonical MCP Action owner', () => {
     expect(output).not.toHaveProperty('installLink');
   });
 
+  it('reads the catalog entry without an install link when its address needs setup values', async () => {
+    const server: McpServerCatalogV1['servers'][number] = { id: 'one', name: 'one', transport: 'http',
+      remote: { url: 'https://mcp.example.test', headers: {}, urlTemplate: { t: 'template',
+        template: 'https://mcp.example.test/{tenant}/mcp?key={key}',
+        vars: { tenant: { t: 'literal', v: 'example' }, key: { t: 'savedSecret', secretId: 'key-ref' } } } },
+      env: {}, createdAt: 1, updatedAt: 1 };
+    const catalog: McpServerCatalogV1 = { v: 1, bindings: [], servers: [server] };
+    const execute = createMcpServerActionExecuteV1({
+      resolveWebappUrl: () => 'https://web.example.test',
+      readCatalog: () => loadMcpServerCatalogV1({ mode: 'plain', material: null,
+        readRow: async () => ({ status: 'present', revision: 1, content: { t: 'plain', v: catalog } }) }),
+      mutate: async () => { throw new Error('Read cannot mutate'); },
+      machine: async () => { throw new Error('Read cannot call a Machine'); },
+    });
+    const receipt = await execute({ actionId: 'mcp.servers.read', input: { serverId: 'one' }, context: { surface: 'ui' } });
+    const output = MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1['mcp.servers.read'].parse(receipt.ok ? receipt.result : null);
+    expect(output).toMatchObject({ status: 'present', server });
+    expect(output).not.toHaveProperty('installLink');
+  });
+
   it('reads an install link through the output schema and the shared importer without exporting values', async () => {
     const catalog: McpServerCatalogV1 = { v: 1, bindings: [], servers: [{ id: 'one', name: 'one', transport: 'http',
       remote: { url: 'https://mcp.example.test', headers: { Authorization: { t: 'literal', v: 'private-header' } } },

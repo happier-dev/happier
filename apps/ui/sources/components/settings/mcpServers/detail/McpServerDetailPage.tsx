@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { canEncodeMcpServerInstallLinkV1 } from '@happier-dev/protocol/mcp/servers/import/parseMcpServerImportV1';
 import type { McpServerCatalogEntryV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { BUILT_IN_REGISTRY_SOURCES_V1, registrySourceSupportsKindV1 } from '@happier-dev/protocol/registries';
 
@@ -99,7 +100,7 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
         : t('items.failedToCopyToClipboard'),
     });
   });
-  const canReadInstallLink = detail.execution.ready;
+  const canReadInstallLink = detail.execution.ready && canEncodeMcpServerInstallLinkV1(server);
   // Rare operations behind the header's ⋯. The install link is read lazily when pressed.
   const menuItems = React.useMemo((): readonly PageHeaderMenuAction[] => [
     {

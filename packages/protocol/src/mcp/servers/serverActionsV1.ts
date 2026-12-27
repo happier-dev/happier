@@ -27,7 +27,7 @@ import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../../registries/registryActi
 import { RegistryItemPointerV1Schema } from '../../registries/registryItemsV1.js';
 import { ValueRefV1Schema } from '../../valueRefs/valueRefV1.js';
 import { mapMcpRegistryServerV1 } from './registry/mapMcpRegistryServerV1.js';
-import { encodeMcpServerInstallLinkV1, parseMcpServerImportV1 } from './import/parseMcpServerImportV1.js';
+import { canEncodeMcpServerInstallLinkV1, encodeMcpServerInstallLinkV1, parseMcpServerImportV1 } from './import/parseMcpServerImportV1.js';
 import { McpImportPreviewV1Schema, McpImportCommitV1Schema, McpImportValuesV1Schema, McpImportValueChoiceV1Schema,
   prepareMcpServerImportV1, prepareDetectedMcpServerImportV1, materializeMcpServerImportV1 } from './import/mcpServerImportV1.js';
 import type { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '../../account/settings/personalSavedSecretActionsV1.js';
@@ -258,10 +258,10 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
             settings, revision: snapshot.revision, ...projectMcpServerPromptDelivery(settings).delivery };
           break;
         }
-        const webappUrl = server ? await ports.resolveWebappUrl?.(context) : undefined;
+        const webappUrl = server && canEncodeMcpServerInstallLinkV1(server) ? await ports.resolveWebappUrl?.(context) : undefined;
         result = server ? { status: 'present', server, bindings: snapshot.catalog.bindings.filter(binding => binding.serverId === serverId),
           ...projectMcpServerPromptDelivery(server).delivery,
-          ...(webappUrl && (!server.remote?.auth || server.transport === 'http')
+          ...(webappUrl
             ? { installLink: encodeMcpServerInstallLinkV1(server, webappUrl) } : {}),
           revision: snapshot.revision, authority: snapshot.authority, complete: snapshot.status === 'ready', diagnostics: snapshot.diagnostics }
           : snapshot.status === 'partial' || snapshot.authority !== 'active' ? snapshot

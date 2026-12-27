@@ -58,7 +58,7 @@ A bare `url` defaults to **Streamable HTTP**. An explicit `type: "sse"` or `tran
 
 Resolve each imported value to a Saved Secret, a machine environment reference or a nonsensitive literal. Importing does not silently discard credentials. Review any unsupported-field warnings and the resulting server definition.
 
-For an HTTP server that requires OAuth, put `"auth": { "kind": "oauth" }` beside its `url` in the imported definition. The preview and saved row retain the sign-in requirement, and sharing or reimporting its install link keeps that intent. The link carries no tokens, app registrations or existing grants. Omit `auth` for a public server such as Cloudflare Docs. Invalid or credential-bearing auth objects, and OAuth intent on imported stdio or SSE definitions, are refused.
+For an HTTP server that requires OAuth, put `"auth": { "kind": "oauth" }` beside its `url` in the imported definition. The preview and saved row retain the sign-in requirement, and sharing or reimporting its install link keeps that intent. The link carries no tokens, app registrations or existing grants. Omit `auth` for a public server such as Cloudflare Docs. Invalid or credential-bearing auth objects, and OAuth intent on imported stdio or SSE definitions, are refused. Install links require a fixed remote address. If the address uses setup variables, share the original definition.
 
 ### Found on your machines
 
