@@ -1,16 +1,14 @@
-type SyncDebugGlobal = typeof globalThis & {
-    __HAPPIER_DEBUG_SYNC_LOGS__?: unknown;
-};
+import { isDebugFlagEnabled } from '@happier-dev/session-core/reducer';
 
 export type SyncLogger = Readonly<{
     log: (message: string) => void;
 }>;
 
 export function isSyncDebugLoggingEnabled(): boolean {
-    if (typeof globalThis !== 'undefined' && (globalThis as SyncDebugGlobal).__HAPPIER_DEBUG_SYNC_LOGS__ === true) {
-        return true;
-    }
-    return typeof localStorage !== 'undefined' && localStorage.getItem('happier.debug.syncLogs') === '1';
+    return isDebugFlagEnabled({
+        globalKey: '__HAPPIER_DEBUG_SYNC_LOGS__',
+        localStorageKey: 'happier.debug.syncLogs',
+    });
 }
 
 export function writeSyncDebugLog(logger: SyncLogger, message: string): void {

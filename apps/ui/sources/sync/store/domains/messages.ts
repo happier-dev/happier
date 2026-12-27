@@ -6,7 +6,7 @@ import {
     type AgentStateRequestCoverageOptions,
 } from '@happier-dev/agents';
 
-import { createReducer, reducer, type ReducerState } from "@happier-dev/session-core/reducer";
+import { createReducer, isDebugFlagEnabled, reducer, type ReducerState } from "@happier-dev/session-core/reducer";
 import { readWorkflowTurnProvenance } from '@/sync/domains/session/input/readWorkflowTurnProvenance';
 import { applyTranscriptEventEmphasisChanges, EMPTY_TRANSCRIPT_EVENT_EMPHASIS_INDEX, type TranscriptEventEmphasisIndex } from '@/sync/domains/session/input/transcriptEventEmphasis';
 import type { Message } from "@happier-dev/session-core/messages";
@@ -411,17 +411,11 @@ function resolvePinRoleForMessage(message: Message): SessionMessagePinRole | nul
     return null;
 }
 
-const debugMessageDecryptStorageCache = new WeakMap<Storage, boolean>();
-
 function isDebugMessageDecryptEnabled(): boolean {
-    if (typeof globalThis === 'undefined') return false;
-    if ((globalThis as any).__HAPPIER_DEBUG_MESSAGE_DECRYPT__ === true) return true;
-    if (typeof localStorage === 'undefined' || typeof localStorage?.getItem !== 'function') return false;
-    const cached = debugMessageDecryptStorageCache.get(localStorage);
-    if (cached !== undefined) return cached;
-    const enabled = localStorage.getItem('happier.debug.messageDecrypt') === '1';
-    debugMessageDecryptStorageCache.set(localStorage, enabled);
-    return enabled;
+    return isDebugFlagEnabled({
+        globalKey: '__HAPPIER_DEBUG_MESSAGE_DECRYPT__',
+        localStorageKey: 'happier.debug.messageDecrypt',
+    });
 }
 
 function incomingMessagesCanAffectAgentStatePermissions(

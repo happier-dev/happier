@@ -117,8 +117,17 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
         const auth = await renderHook(() => null, { wrapper: ({ children }) => createElement(InjectedAuthProvider,
             { credentials: { token }, children }) });
         try {
-            await runtime.initialize({ sessionId, parentOrigin: origin,
-                credential: { token, sessionKey, expiresAt: new Date(Date.now() + 900_000).toISOString() } });
+            const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')!;
+            Object.defineProperty(globalThis, 'localStorage', {
+                configurable: true,
+                get: () => { throw new DOMException('Storage access denied', 'SecurityError'); },
+            });
+            try {
+                await runtime.initialize({ sessionId, parentOrigin: origin,
+                    credential: { token, sessionKey, expiresAt: new Date(Date.now() + 900_000).toISOString() } });
+            } finally {
+                Object.defineProperty(globalThis, 'localStorage', previousStorage);
+            }
             expect(runtime.getSnapshot().phase, JSON.stringify({
                 error: runtime.getSnapshot().error,
                 paths: fetchHome.mock.calls.map(([url]) => new URL(String(url)).pathname),
