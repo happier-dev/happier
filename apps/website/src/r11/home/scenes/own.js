@@ -1,6 +1,6 @@
 // One command, and the whole product runs on a computer of yours.
-import { head } from '../markup.js';
-import { STILL, ease, press, set, timeline, typed } from '../scene.js';
+import { head } from '../../scenes/markup.js';
+import { STILL, ease, press, set, timeline, typed } from '../../scenes/scene.js';
 
 const PLACES = [['Your server', 'happier home create --ssh shop.example.com', 'shop.example.com'], ['Your laptop', 'happier home create', 'maya-macbook'], ['Somewhere new', 'happier home relocate', 'new.example.com', 'Sessions and people came along']], CONNECTED = 'Phone and laptop connected';
 

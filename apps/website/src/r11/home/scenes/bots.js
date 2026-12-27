@@ -1,7 +1,7 @@
 // One night. The sun goes down, the Bot stays at its desk, small lights mark each thing it did, and the report waits in the morning.
 import { paintBot } from '../../engines/cast.js';
-import { head } from '../markup.js';
-import { STILL, TAU, clamp, ease, hash, isDark, lerp, rgb, run, set } from '../scene.js';
+import { head } from '../../scenes/markup.js';
+import { STILL, TAU, clamp, ease, hash, isDark, lerp, rgb, run, set } from '../../scenes/scene.js';
 
 const LENGTH = 22, NIGHT = 18.4; // seconds: the whole scene, and 19:00 to 08:00
 // The sky at a share of the night: at the horizon, half way up, at the top. The top stays dark enough for the words on it.

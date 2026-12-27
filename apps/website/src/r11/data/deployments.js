@@ -1,11 +1,15 @@
-// Round 11 · Deployments v1. Copy: the locked Neon Copy Sheet r11/copy/deployments.md, verbatim.
-// Accuracy: r11/briefs/deployments-complete-inventory.md. Every capability is framed as Happier 0.3 preview.
-// Supported runtime targets: Your own Linux servers (Docker Compose / image / Machine folder), Vercel,
-// Cloudflare (Workers & Pages), and Railway. Zero retired "Publish" wording; Antigravity everywhere.
+// Deployments: ship to platforms and to your own servers, and run it all from one place. A live scene opens each chapter
+// (../scenes/deployments); the real screenshots, details and facts follow it. "Describe your app" is one chapter, for people without code.
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { theme } from '../engines/runtime.ts';
 import { journeyHTML, mountJourney, SHIP_STOPS } from '../engines/ship-journey.js';
 import { reserveHTML } from '../engines/reserve.js';
+import * as agents from '../scenes/deployments/agents.js';
+import * as cloud from '../scenes/deployments/cloud.js';
+import * as data from '../scenes/deployments/data.js';
+import * as previews from '../scenes/deployments/previews.js';
+import * as road from '../scenes/deployments/road.js';
+import * as watch from '../scenes/deployments/watch.js';
 import { BACKUPS, CODE_HOSTS, DATABASES, DEPLOY_TARGETS, wallOf } from '../engines/works-with.js';
 
 const AUTO_QUESTIONS = { r11: 'deployments/auto-questions', size: [1440, 900] };
@@ -19,7 +23,6 @@ const PREPARE_AGENT = { r11: 'deployments/prepare-agent', size: [2880, 1880] };
 const D5D_PR = { lab: 'deployments/d5d-pr', size: [2880, 1880] };
 const ADDAPP_CATALOG = { lab: 'deployments/addapp-catalog', size: [2880, 1880] };
 const D2D_HISTORY = { lab: 'deployments/d2d-history', size: [2880, 1880] };
-const BUILDING = { lab: 'deployments/newapp-building', size: [2880, 1880] };
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const paintIcons = (root) => root.querySelectorAll('canvas[data-dot-icon]').forEach((c) => {
@@ -178,7 +181,6 @@ function railpackGradeHTML() {
   return `<div class="dpl-rg" data-rg>
     <article class="dpl-rg__panel" aria-labelledby="rg-build-h">
       <header class="dpl-rg__head">
-        <span class="dpl-rg__kicker">Builds without a Dockerfile</span>
         <h3 id="rg-build-h">Drop in a bare repo. Open a live link before you touch DNS.</h3>
       </header>
       <div class="dpl-rg__repo">
@@ -202,7 +204,6 @@ function railpackGradeHTML() {
 
     <article class="dpl-rg__panel" aria-labelledby="rg-grade-h">
       <header class="dpl-rg__head">
-        <span class="dpl-rg__kicker">Machine Security grade</span>
         <h3 id="rg-grade-h">See how safe ${RG_MACHINE} is, and fix it in place.</h3>
       </header>
       <div class="dpl-rg__gradebox">
@@ -387,30 +388,24 @@ function mountRailpackGrade(sec) {
 export default {
   docs: 'https://docs.happier.dev/extras/deploy-an-app',
 
+  // The look around live scenes, and its styles.
+  look: 'scenes',
+  styles: ['scenes'],
+
   hero: {
     layout: 'center',
-    title: 'Describe your app, preview it live, and ship anywhere you run',
-    lede: 'Ship from one workflow to your own Linux servers, Vercel, Cloudflare Workers &amp; Pages, or Railway. Agents build the app, check previews and prepare Dockerfiles, while saved secrets stay out of transcripts and Production waits for your approval.',
-    desk: {
-      ...BUILDING,
-      crop: [720, 86, 2052, 1555],
-      alt: 'Session Build the Rye & Co. order page: you describe a bakery order page, Claude builds it on the Online store starter and runs it, and the browser panel beside the conversation shows the working page at localhost:3000.',
-    },
-    // Phones show the live preview itself at reading size (the 1x phone sheet was soft when scaled up).
-    narrow: {
-      ...BUILDING,
-      crop: [1995, 95, 800, 780],
-      alt: 'The browser panel beside the session at localhost:3000: the Rye & Co. order page the agent just built, with pickup times and Pay and order.',
-    },
-    cap: 'Describe the app, and an agent builds it with the working page live in the browser panel beside the conversation.',
-    disc: '0.5,0.12,1.15',
+    title: 'Deploy anywhere.<br>Run it all from here.',
+    lede: 'Ship to Vercel, Cloudflare, Railway or your own servers. Connect your database, add your domain and watch it run, with your agents at every step.',
+    scene: road.html,
+    mount: road.mount,
   },
 
   sections: [
     {
       type: 'ecosystem',
       id: 'ecosystem',
-      aria: 'Deploy to your own servers or hosted platforms, using the forges, databases, and agents you already run',
+      title: 'Deploy it where you want.',
+      lede: 'On the platforms you already use or a server of your own, with your databases, your backups and your code hosts.',
       groups: [
         {
           label: 'Deploy to',
@@ -425,7 +420,7 @@ export default {
           items: wallOf(BACKUPS),
         },
         {
-          label: 'Forges and agents',
+          label: 'Code and agents',
           items: [
             ...wallOf(CODE_HOSTS),
             { mark: 'claude', label: 'Claude Code' },
@@ -438,80 +433,21 @@ export default {
     },
 
     {
-      type: 'gets',
-      id: 'capabilities',
-      eyebrow: 'Everything in Deployments',
-      title: 'From plain-English app setup to Production Telemetry and one-step rollback',
-      lede: 'Pick a capability to jump to how it works.',
-      items: [
-        { icon: 'rocket', href: '#journey', title: 'Describe your app (Auto mode)', text: 'Describe what you want in plain English; get 1–3 validated setup cards with dated hosting plan facts.' },
-        { icon: 'agent', href: '#describe-app', title: 'Built-in deploy skill', text: 'Ask any coding agent in any Session to build, deploy, or diagnose a failed staging release.' },
-        { icon: 'cloud', href: '#multi-target', title: 'Your own servers, Vercel, Cloudflare & Railway', text: 'One Environment model across Docker Compose, single images, Vercel, Cloudflare, and Railway.' },
-        { icon: 'apps', href: '#multi-target', title: 'Six-tab Environment workspace', text: 'Overview, History, Variables, Domains, Permissions, and Settings with immutable deployment receipts.' },
-        { icon: 'server', href: '#multi-target', title: 'One app on several servers', text: 'Run one Environment on the servers you pick, with health and rollback tracked for each of them.' },
-        { icon: 'branch', href: '#previews-rollback', title: 'Pull request previews', text: 'Get automatic cleanup for previews you run yourself, and open matched Vercel or Cloudflare Pages previews from their pull requests.' },
-        { icon: 'check', href: '#previews-rollback', title: 'Promote & one-step Rollback', text: 'Promote a verified staging build to Production, or roll back to any kept release from History.' },
-        { icon: 'cube', href: '#app-catalog', title: 'Self-hosted App Catalog', text: 'Install PostgreSQL, Redis, MongoDB, Coder, or Coolify/Dokploy community templates on any VPS in minutes.' },
-        { icon: 'browser', href: '#ops-tabs', title: 'Custom Domains & automatic Caddy TLS', text: 'Attach hostnames, redirects, path routing, basic auth, or wildcards with automatic HTTPS.' },
-        { icon: 'lock', href: '#ops-tabs', title: 'Zero-port Cloudflare Tunnels', text: 'Expose apps on private servers over HTTPS without opening ports 80 or 443.' },
-        { icon: 'key', href: '#ops-tabs', title: 'Saved Secrets agents never see', text: 'Bind E2EE secrets to build, runtime, or migration phases; agents see references only, never raw values.' },
-        { icon: 'database', href: '#ops-tabs', title: 'Self-hosted & managed databases', text: 'Run Postgres/Redis on your server, link Neon or Supabase (pooled + direct URLs), or link Railway (PostgreSQL and MySQL).' },
-        { icon: 'server', href: '#ops-tabs', title: 'Verified backups for self-hosted PostgreSQL', text: 'Encrypt and verify backups to R2, B2, Wasabi, Hetzner Object Storage, SFTP, or another Machine.' },
-        { icon: 'lock', href: '#ops-tabs', title: 'Happier Backup Vault', text: 'Back up to a dedicated Backblaze B2 Account prefix with a short-lived access key and a restic password kept on your Machine. Confirm the recovery phrase before the first backup. A lapsed subscription keeps backups read-only for 30 days.' },
-        { icon: 'pulse', href: '#ops-tabs', title: 'Built-in Production Telemetry', text: 'Capture traces, logs, metrics, exceptions, and App LLM cost on Linux Docker, routed to PRs & Issues.' },
-        { icon: 'file', href: '#ops-tabs', title: 'Prepare with an Agent', text: 'Let Claude Code, Codex, or Antigravity open a PR with your Dockerfile, compose.yaml, and healthcheck.' },
-        { icon: 'terminal', href: '#under-the-hood', title: 'Scoped CI & Git triggers', text: 'Generate a GitHub Actions step with a single-Environment API token, or trigger deploys on push.' },
-        { icon: 'team', href: '#under-the-hood', title: 'Team deployers & Action approvals', text: 'Decide who can deploy each Environment (managers, members, or chosen) with per-Action approvals.' },
-      ],
-    },
-
-    {
-      type: 'custom',
-      id: 'journey',
-      eyebrow: 'From idea to live app',
-      title: 'Describe your app, watch an agent build it, and ship it when you say so',
-      lede: 'One flow from a few sentences to a live address: checked setups, an agent session you can steer, a preview for every pull request, and a Production step that waits for you, whether you start from the app, a session or GitHub Actions.',
-      html: journeyHTML('journey', SHIP_STOPS, 'From idea to live app'),
-      mount: (sec) => mountJourney(sec, SHIP_STOPS, {
-        gate: 'Paused at Production: it waits for your approval.',
-        end: 'Live. Previews ship on every push; Production waited for you.',
-      }),
-    },
-
-    {
       type: 'spotlights',
-      id: 'spotlights',
-      label: 'Core Deployments workflows',
+      id: 'multi-target-more',
+      label: 'One screen for all of it',
       items: [
-        {
-          id: 'describe-app',
-          flip: false,
-          eyebrow: 'Describe it',
-          title: 'Describe what you want to build, and get setups that are checked, not guessed',
-          text: 'Tell Happier what you want in plain words. A read-only background task inspects your live starters, App Catalog, connected platforms, online Machines, and forges, asks clarifying questions inline, and returns 1–3 validated setup cards with real dated plan facts.',
-          points: [
-            '<strong>Code-creating handoff</strong>: Click Use this setup to create the repo and open a steerable Session that builds, tests, and verifies a preview, leaving Production for your final click.',
-            '<strong>Pure-deploy fast path</strong>: Catalog apps, existing repos, Docker images, and Compose files skip the build Session and go straight to Where it runs → Review → Deploy.',
-            '<strong>Built-in deploy skill</strong>: Ask any agent in any Session to build and deploy an app or diagnose a failed staging release using the exact same validated cards.',
-          ],
-          pic: {
-            ...AUTO_QUESTIONS,
-            crop: [400, 54, 640, 552],
-            density: 1,
-            alt: 'Describe your app asking an inline clarifying question with selectable options before suggesting validated setup cards.',
-          },
-        },
         {
           id: 'multi-target',
-          flip: true,
-          eyebrow: 'Every target',
-          title: 'Ship to your own Linux servers, Vercel, Cloudflare, and Railway from one screen',
-          text: 'No proprietary deploy format and no vendor lock-in. Manage Docker Compose stacks, single images, Vercel apps, Cloudflare Workers &amp; Pages and Railway services on one six-tab Environment screen: Overview, History, Variables, Domains, Permissions and Settings. Supported Git targets—including Vercel, Cloudflare, and Railway—can deploy from your Home even while your laptop sleeps, while own-server Compose deploys run on your chosen Machine. Preview URLs, promotion, backups, and rollback follow what each target supports, and every release keeps its own receipt.',
+          flip: false,
+          title: 'One screen for all of it.',
+          text: 'Your Docker servers, Vercel, Cloudflare Workers and Pages, and Railway sit side by side. Every place your app runs has the same six tabs: overview, history, variables, domains, permissions and settings. There is no Happier format to learn, so nothing locks you in. Previews, promotion, backups and rollback follow what each place supports.',
           points: [
-            '<strong>Immutable deployment receipts</strong>: Every release records commit SHA, image digests, actor, and full build/runtime logs in one auditable History.',
-            '<strong>Your plan on Review</strong>: Connected Vercel and Cloudflare accounts show your matching account tier on Review alongside dated manifest plan facts.',
-            '<strong>All Deployments overview</strong>: See every running Environment across all Projects and Machines from one cross-project screen.',
-            '<strong>One app on several servers</strong>: Run the same own-server Environment on the servers you pick; health and rollback are tracked for each one.',
+            '<strong>Every release leaves a receipt</strong>: the commit, the image, who pressed deploy and the full logs, in one history.',
+            '<strong>It ships while your laptop sleeps</strong>: Vercel, Cloudflare and Railway deploy from your Home. Compose apps deploy on the server you chose.',
+            '<strong>One app on several servers</strong>: pick the servers, and follow health and rollback for each one.',
+            '<strong>Every project in one overview</strong>: see all your running apps, on every machine and platform.',
+            '<strong>Your plan, next to the price</strong>: connected Vercel and Cloudflare accounts show your own plan, with dated plan facts.',
           ],
           pic: {
             ...PLATFORM_ENV,
@@ -519,33 +455,32 @@ export default {
             alt: 'Six-tab Environment screen showing Vercel Production, own-server Docker Compose Production API and Staging, Cloudflare Docs, and PR Previews in one workspace.',
           },
         },
-        {
-          id: 'previews-rollback',
-          flip: false,
-          eyebrow: 'Previews and rollback',
-          title: 'Try PR previews, promote tested releases, and roll back from History',
-          text: 'On your own server, a preview template gives every eligible pull request its own URL, health check, and optional isolated database. Happier cleans up on close. Linked Vercel and Cloudflare Pages projects can show their provider preview URLs in the same pull request.',
-          points: [
-            '<strong>Safe fork defaults</strong>: Fork PR previews stay off by default, need your approval for each new commit, and never get production secrets.',
-            '<strong>Promote verified builds</strong>: Move a tested release from Staging straight to Production without rebuilding from scratch.',
-            '<strong>One-step Rollback</strong>: Open History and return any Environment to an earlier kept release whenever a deploy looks off.',
-          ],
-          pic: {
-            ...D5D_PR,
-            crop: [1166, 230, 1440, 965],
-            alt: 'Pull request #142 with a live preview URL (pr-142.preview.happier.dev), passing health check, and automatic cleanup on close, alongside a fork PR awaiting approval.',
-          },
-        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'cloud',
+      title: 'Turn any server into your own cloud.',
+      lede: 'Rent a small one or use the computer under your desk. Your apps, databases and tools move in, each with its own address and HTTPS.',
+      html: `${cloud.html}<p class="ed-more"><a href="/features/servers">More on Servers <span aria-hidden="true">→</span></a></p>`,
+      mount: cloud.mount,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'app-catalog-more',
+      label: 'Run it yourself, without the evening of setup',
+      items: [
         {
           id: 'app-catalog',
           flip: true,
-          eyebrow: 'App Catalog',
-          title: 'Turn any VPS into a personal cloud in two minutes',
-          text: 'Install ready-to-run services from built-in templates, PostgreSQL, MySQL, MariaDB, MongoDB, Redis, pgweb, Adminer, Coder, and the Telemetry collector, or pull from Coolify and Dokploy community template registries, paste any Compose file, or run any Docker image.',
+          title: 'Run it yourself, without the evening of setup.',
+          text: 'Pick PostgreSQL, MySQL, MariaDB, MongoDB, Redis, pgweb, Adminer, Coder or the telemetry collector from the catalog. Take a template from the Coolify and Dokploy communities, paste any Compose file, or run any Docker image.',
           points: [
-            '<strong>Upfront secret &amp; domain review</strong>: Inspect every generated password, volume, and hostname before a single container starts.',
-            '<strong>Version checks &amp; first-run safety</strong>: See when a newer version is available and get clear "Create your admin now" prompts for freshly installed apps.',
-            '<strong>Adopt running Compose stacks</strong>: Bring an existing Docker Compose app already running on your server into Happier without rebuilding it.',
+            '<strong>Nothing hidden</strong>: read every password, disk and address before a single container starts.',
+            '<strong>Kept fresh</strong>: see when a newer version is out, and get a clear “create your admin now” for apps that need one.',
+            '<strong>Already running something?</strong> Take over a Compose app on your server without rebuilding it.',
           ],
           pic: {
             ...ADDAPP_CATALOG,
@@ -559,19 +494,77 @@ export default {
     {
       type: 'custom',
       id: 'railpack-grade',
-      eyebrow: 'Build, share, and harden',
-      title: 'From a bare repo to a live link, on a server you can trust',
-      lede: 'Happier reads your repo and builds it without a Dockerfile, then gives you a temporary HTTPS address to try it right away. Next to it, the server gets a plain grade from A to F with each fix one review away.',
+      title: 'No Dockerfile? No problem.',
+      lede: 'Happier reads your code, builds it with Railpack and opens a temporary HTTPS address, so you can try it right away. Your server gets a grade from A to F, and every fix is one review away.',
       html: railpackGradeHTML(),
       mount: mountRailpackGrade,
     },
 
     {
+      type: 'custom',
+      id: 'data',
+      title: 'Your database comes along.<br>So does every night.',
+      lede: 'Run one on your server or connect Neon, Supabase or Railway. Back it up on your schedule, encrypted, and go back to any night you kept.',
+      html: `${data.html}<p class="ed-more"><a href="/features/databases">More on Databases <span aria-hidden="true">→</span></a></p>`,
+      mount: data.mount,
+    },
+
+    {
+      type: 'custom',
+      id: 'previews',
+      title: 'Every pull request, already running.',
+      lede: 'Open a change on your phone before you merge it. Each one has its own address, and it’s gone when you’re done.',
+      html: previews.html,
+      mount: previews.mount,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'previews-rollback-more',
+      label: 'Try it before it’s real',
+      items: [
+        {
+          id: 'previews-rollback',
+          flip: false,
+          title: 'Try it before it’s real.',
+          text: 'On your own server, every pull request can get its own address, health check and, if you want, its own empty database. Close the pull request and all of it is cleaned up. Vercel and Cloudflare Pages previews show up in the same pull request.',
+          points: [
+            '<strong>Promote what you tested</strong>: move a release from staging to production without building it again.',
+            '<strong>Go back in one step</strong>: open the history and return to any release you kept.',
+            '<strong>Safe with strangers</strong>: changes from outside your team stay off until you approve each commit, and never get production secrets.',
+          ],
+          pic: {
+            ...D5D_PR,
+            crop: [1166, 230, 1440, 965],
+            alt: 'Pull request #142 with a live preview URL (pr-142.preview.happier.dev), passing health check, and automatic cleanup on close, alongside a fork PR awaiting approval.',
+          },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'agents',
+      title: 'An agent at every step.<br>You at the one that counts.',
+      lede: 'They write the setup, try the preview, read the logs and keep watch. Production waits for you.',
+      html: agents.html,
+      mount: agents.mount,
+    },
+
+    {
+      type: 'custom',
+      id: 'watch',
+      title: 'When it breaks,<br>the fix is already there.',
+      lede: 'Happier checks your app around the clock. An agent finds out what changed, and you choose: go back, or ship the fix.',
+      html: `${watch.html}<p class="ed-more"><a href="/features/monitoring">More on Monitoring <span aria-hidden="true">→</span></a><a href="/features/telemetry">More on Telemetry <span aria-hidden="true">→</span></a></p>`,
+      mount: watch.mount,
+    },
+
+    {
       type: 'tabs',
       id: 'ops-tabs',
-      eyebrow: 'Everything around the deploy',
-      title: 'Domains, secrets, backups and telemetry around every deploy',
-      lede: 'Everything you need once the first preview is up: your own address with HTTPS, secrets agents never read, backups you can restore, and an agent that writes the deploy setup for you.',
+      title: 'And the parts nobody likes setting up.',
+      lede: 'Your own address with HTTPS, secrets agents never read, backups you can restore, and an agent that writes the deploy setup for you.',
       railLabel: 'Deployment operations',
       items: [
         {
@@ -579,7 +572,7 @@ export default {
           icon: 'browser',
           label: 'Domains and HTTPS',
           title: 'Your own address, with HTTPS set up for you',
-          text: 'Add your own domain and Happier sets up HTTPS: Caddy on your server when ports 80 and 443 are open, or a Cloudflare Tunnel with no open ports at all. It checks your DNS records and says exactly what to change. When a platform like Vercel asks for DNS records, Happier can add them for you in Cloudflare or Amazon Route 53. Redirects, path routing, password protection and wildcards are built in. Custom domains do not work on Docker Desktop yet.',
+          text: 'Add your own domain and Happier sets up HTTPS: Caddy on your server when ports 80 and 443 are open, or a Cloudflare Tunnel with no open ports at all. It checks your DNS records and says exactly what to change. When a platform like Vercel asks for DNS records, Happier can add them for you in Cloudflare or Amazon Route 53. Redirects, path routing, password protection and wildcards are built in. Custom domains need a Linux server.',
           pic: {
             ...DOMAINS_TLS,
             crop: [1330, 250, 1410, 1630],
@@ -614,7 +607,7 @@ export default {
           id: 'telemetry',
           icon: 'pulse',
           label: 'Telemetry',
-          title: 'See how Production behaves after a deploy',
+          title: 'See how it behaves after a deploy',
           text: 'Opt-in OpenTelemetry collector on Linux Docker captures traces, application logs, HTTP/heap/GC metrics, backend and browser exceptions (routed into PRs &amp; Issues with Regressed tracking), Canary Key Flow checks, and App LLM spend, with one-click Automate into a scheduled regression Workflow. See <a href="/features/telemetry">Telemetry</a> and <a href="/features/monitoring#otlp-collector">Monitoring</a>. For search, <a href="/features/growth">Growth</a> crawls the site after each deploy and flags new <code>noindex</code> tags, 404s and broken canonicals. Every deployment receipt also feeds <a href="/features/insights#deploy-impact">Insights deploy comparisons</a> and <a href="/features/growth#deploy-crawls">Growth post-deploy SEO crawls</a>.',
           pic: {
             ...TELEMETRY_PANEL,
@@ -650,31 +643,93 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'journey',
+      title: 'No code yet?<br>Start with a sentence.',
+      lede: 'Say what you want to build. Happier suggests setups it has checked, an agent builds the app in front of you, and nothing goes live until you say so.',
+      html: journeyHTML('journey', SHIP_STOPS, 'From idea to live app'),
+      mount: (sec) => mountJourney(sec, SHIP_STOPS, {
+        gate: 'Paused at Production: it waits for your approval.',
+        end: 'Live. Previews ship on every push; Production waited for you.',
+      }),
+    },
+
+    {
+      type: 'spotlights',
+      id: 'describe-app-more',
+      label: 'It asks before it guesses',
+      items: [
+        {
+          id: 'describe-app',
+          flip: false,
+          title: 'It asks before it guesses.',
+          text: 'Tell Happier what you want in plain words. It looks at your starters, the app catalog, the platforms you connected and the computers that are online, asks what it needs to know, and gives you up to three setups it has checked, with real plan facts and their dates.',
+          points: [
+            '<strong>From words to code</strong>: choose a setup, and an agent creates the repository, builds the app, tests it and shows you a preview.',
+            '<strong>Already have the code?</strong> A repository, a Docker image, a Compose file or a catalog app goes straight to deploy.',
+            '<strong>Works in any session</strong>: ask the agent you’re talking to. It knows how to deploy, and how to find out why a release failed.',
+          ],
+          pic: {
+            ...AUTO_QUESTIONS,
+            crop: [400, 54, 640, 552],
+            density: 1,
+            alt: 'Describe your app asking an inline clarifying question with selectable options before suggesting validated setup cards.',
+          },
+        },
+      ],
+    },
+
+    {
+      type: 'gets',
+      id: 'capabilities',
+      title: 'Everything in Deployments.',
+      lede: 'Pick one to jump to how it works.',
+      items: [
+        { icon: 'cloud', href: '#multi-target', title: 'Your servers, Vercel, Cloudflare and Railway', text: 'Docker Compose, single images and hosted platforms, all managed the same way.' },
+        { icon: 'apps', href: '#multi-target', title: 'Six tabs for every environment', text: 'Overview, history, variables, domains, permissions and settings, with a receipt for every deploy.' },
+        { icon: 'server', href: '#multi-target', title: 'One app on several servers', text: 'Pick the servers. Health and rollback are tracked for each of them.' },
+        { icon: 'branch', href: '#previews-rollback', title: 'Pull request previews', text: 'Previews on your own server clean up after themselves. Vercel and Cloudflare Pages previews open from their pull request.' },
+        { icon: 'check', href: '#previews-rollback', title: 'Promote and roll back', text: 'Move a tested staging build to production, or return to any release you kept.' },
+        { icon: 'cube', href: '#app-catalog', title: 'Self-hosted app catalog', text: 'PostgreSQL, Redis, MongoDB, Coder, and community templates from Coolify and Dokploy, on any VPS.' },
+        { icon: 'browser', href: '#ops-tabs', title: 'Custom domains with automatic HTTPS', text: 'Addresses, redirects, path routing, password protection and wildcards, with certificates from Caddy.' },
+        { icon: 'lock', href: '#ops-tabs', title: 'Cloudflare Tunnel, no open ports', text: 'Put a private server online over HTTPS without opening ports 80 or 443.' },
+        { icon: 'key', href: '#ops-tabs', title: 'Secrets agents never see', text: 'Use encrypted secrets for builds, running apps and migrations. Agents see the name, never the value.' },
+        { icon: 'database', href: '#data', title: 'Databases, self-hosted or managed', text: 'Run PostgreSQL or Redis on your server, or link Neon, Supabase (pooled and direct URLs) or Railway (PostgreSQL and MySQL).' },
+        { icon: 'server', href: '#data', title: 'Verified backups for your own PostgreSQL', text: 'Encrypted and checked, to R2, B2, Wasabi, Hetzner Object Storage, SFTP or another machine.' },
+        { icon: 'lock', href: '#ops-tabs', title: 'Happier Backup Vault', text: 'Back up to your own space on Backblaze B2 with a short-lived access key. The backup password stays on your machine, and you confirm the recovery phrase before the first backup. If a subscription lapses, your backups stay readable for 30 days.' },
+        { icon: 'pulse', href: '#ops-tabs', title: 'Production telemetry', text: 'Traces, logs, metrics, errors and the cost of your app’s AI calls on Linux with Docker. Errors arrive in PRs & Issues.' },
+        { icon: 'file', href: '#ops-tabs', title: 'An agent prepares the repository', text: 'Claude Code, Codex or Antigravity opens a pull request with your Dockerfile, compose.yaml and health check.' },
+        { icon: 'terminal', href: '#under-the-hood', title: 'GitHub Actions and Git triggers', text: 'Generate a GitHub Actions step with a token for one environment, or deploy on every push.' },
+        { icon: 'team', href: '#under-the-hood', title: 'Who may deploy', text: 'Managers, members or the people you choose, for each environment, with approvals for each action.' },
+        { icon: 'rocket', href: '#journey', title: 'Describe your app', text: 'Say what you want in plain words and get up to three checked setups, with dated plan facts.' },
+        { icon: 'agent', href: '#describe-app', title: 'Deploy from any session', text: 'Ask any coding agent to build, to deploy, or to find out why a release failed.' },
+      ],
+    },
+
+    {
       type: 'extras',
       id: 'everything-else',
-      eyebrow: 'More built into Deployments',
-      title: 'Practical controls for solo builders and teams',
+      title: 'Small things that save an evening.',
       items: [
-        { icon: 'database', href: '/features/databases', title: 'Database Move', text: 'Split an inline Compose database into its own standalone Environment without rebuilding.' },
-        { icon: 'apps', title: 'Duplicate Environment', text: 'Copy an Environment\'s configuration and bind fresh secrets, or choose a verified PostgreSQL backup to restore into the copy within the same Project.' },
-        { icon: 'cube', title: 'Built-in starters & import', text: 'Pick a starter (Static website, Expo blank, Coder workspaces) or import an existing setup, see why a target is recommended and what is missing, and resume an interrupted publish.' },
-        { icon: 'branch', title: 'Automatic forge matching', text: 'Automatically filters forges (GitHub, GitLab, Bitbucket, Azure DevOps) that pair with your target.' },
-        { icon: 'agent', title: 'Clear runner diagnostics', text: 'If no Machine has a ready agent or hits a usage limit, switch Agent in place and Try again.' },
-        { icon: 'workflow', href: '/features/workflows', title: 'After-Deploy Workflow triggers', text: 'Chain smoke tests, notifications, or cache clears automatically after any deploy.' },
-        { icon: 'bell', href: '/features/channels', title: 'Deployment alert destinations', text: 'Send deploy failures and recoveries to Slack, Discord, Telegram, email, or ntfy.' },
-        { icon: 'team', href: '/features/teams', title: 'Per-Environment deployers', text: 'Restrict Production deploys to managers, members, or chosen teammates.' },
-        { icon: 'terminal', href: '/features/workflows', title: 'GitHub Actions step generator', text: 'Generate a ready-to-paste workflow step with a single-Environment scoped API token.' },
-        { icon: 'check', title: 'Cancel & clean Teardown', text: 'Cancel an in-flight deploy or tear down an entire Environment and its domains cleanly.' },
-        { icon: 'server', href: '/features/servers', title: 'Server provisioning & Guard', text: 'Need a fresh VPS first? Provision, harden, and manage Linux servers directly in Servers.' },
-        { icon: 'pulse', href: '/features/monitoring', title: 'Fleet uptime & monitoring', text: 'Track uptime bars, TLS certs, and heartbeats across every host in Monitoring.' },
+        { icon: 'database', href: '/features/databases', title: 'Move a database out', text: 'Take a database out of a Compose app and give it its own environment, without rebuilding.' },
+        { icon: 'apps', title: 'Duplicate an environment', text: 'Copy one with fresh secrets, or restore a verified PostgreSQL backup into the copy, within the same project.' },
+        { icon: 'cube', title: 'Starters and import', text: 'Begin with a static website, an Expo app or a Coder workspace, or bring a setup you have. You see why a place is recommended, what is missing, and can pick up where you stopped.' },
+        { icon: 'branch', title: 'The code host that fits', text: 'You only see GitHub, GitLab, Bitbucket and Azure DevOps options that work with the place you picked.' },
+        { icon: 'agent', title: 'When no agent is ready', text: 'See why, also after a usage limit. Switch to another agent on the spot and try again.' },
+        { icon: 'workflow', href: '/features/workflows', title: 'Workflows after a deploy', text: 'Run smoke tests, send a message or clear a cache after any deploy.' },
+        { icon: 'bell', href: '/features/channels', title: 'Alerts where you are', text: 'Failures and recoveries arrive in Slack, Discord, Telegram, email or ntfy.' },
+        { icon: 'team', href: '/features/teams', title: 'Deployers per environment', text: 'Keep production for managers, members or the teammates you choose.' },
+        { icon: 'terminal', href: '/features/workflows', title: 'A ready-made GitHub Actions step', text: 'Paste it into your workflow. Its token opens one environment and nothing else.' },
+        { icon: 'check', title: 'Cancel and clean up', text: 'Stop a deploy that is running, or remove an environment together with its domains.' },
+        { icon: 'server', href: '/features/servers', title: 'Create and protect servers', text: 'Need a server first? Create, secure and manage Linux servers in Servers.' },
+        { icon: 'pulse', href: '/features/monitoring', title: 'Uptime for everything', text: 'Uptime bars, certificates and heartbeats for every host, in Monitoring.' },
       ],
     },
 
     {
       type: 'ledger',
       id: 'under-the-hood',
-      eyebrow: 'Under the hood',
-      title: 'CLI and agent control, encrypted secrets, scoped CI tokens, and a permanent deploy history',
+      title: 'For the people who read the docs first.',
       rows: [
         {
           title: 'CLI, Agent & GitHub Actions parity',
@@ -737,9 +792,24 @@ export default {
     {
       type: 'faq',
       id: 'faq',
-      eyebrow: 'Questions',
-      title: 'Common questions about Deployments',
+      title: 'Questions about Deployments',
       items: [
+        [
+          'Can I use my own code, or do I have to describe an app?',
+          'Bring your own code. Connect a repository, choose a branch and where it runs, and deploy. Docker images, Compose files and folders on a machine work too. Describing an app in words is one more way to start, for when there is no code.',
+        ],
+        [
+          'Do I have to leave Vercel, Cloudflare or Railway?',
+          'No. Link the projects you already have and keep your accounts, plans and addresses. Happier shows them next to your own servers, with one history, one place for variables and domains, and your agents within reach.',
+        ],
+        [
+          'Can I turn my own server into a cloud?',
+          'Yes. Any Linux server with Docker can run your apps, databases and tools, whether you rent it or it stands at home. Happier sets up HTTPS, private networking, backups and updates, and grades how safe the server is. You can also create a server in your own Hetzner or DigitalOcean account.',
+        ],
+        [
+          'What do agents do in a deployment?',
+          'As much as you allow. An agent can write the Dockerfile, open the pull request, try the preview, read the logs and investigate a failure. Production asks you first by default, and you decide who may deploy each environment.',
+        ],
         [
           'Which deployment targets are supported in Happier 0.3?',
           'You can deploy to your own Linux servers (Docker Compose, single Docker image + port, Machine folder, or adopted running Compose), Vercel, Cloudflare Workers &amp; Pages, and Railway, all through one Environment workflow.',
@@ -785,9 +855,9 @@ export default {
   ],
 
   close: {
-    title: 'Describe the app. Verify the preview. Ship on your terms.',
-    text: 'Join the 0.3 alpha for early access to Describe your app, multi-target Environments, PR previews, and #0-3-alpha on Discord.',
-    gaTitle: 'Describe the app. Verify the preview. Ship on your terms.',
-    gaText: 'Install Happier to describe apps, preview pull requests, and ship to your own Linux servers, Vercel, Cloudflare, or Railway.',
+    title: 'Your app. Your servers. Your agents.<br>One place.',
+    text: 'Join the 0.3 alpha to ship to your own servers, Vercel, Cloudflare and Railway from one screen, and meet us in #0-3-alpha on Discord.',
+    gaTitle: 'Your app. Your servers. Your agents.<br>One place.',
+    gaText: 'Install Happier to ship to your own Linux servers, Vercel, Cloudflare and Railway, preview pull requests and watch what you run.',
   },
 };

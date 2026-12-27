@@ -1,7 +1,7 @@
 // Six real screens of the phone app in one strip you can throw; the middle one is the one you are holding.
 import { onTheme, theme } from '../../engines/runtime.ts';
-import { head } from '../markup.js';
-import { STILL, clamp, ease, lerp, set, timeline } from '../scene.js';
+import { head } from '../../scenes/markup.js';
+import { STILL, clamp, ease, lerp, set, timeline } from '../../scenes/scene.js';
 
 const SCREENS = [['home.phone-phone', 'See what needs you'], ['workflow-run.hero-phone', 'Follow every step of a workflow'], ['review.detail-phone', 'Review the code, leave your notes'], ['deployments.hero-phone', 'Watch it go live'], ['browser.session-phone', 'Keep the conversation going'], ['computer.hero-phone', 'Take over your computer']];
 const src = (file, t) => `/r11/real/${file}-${t}.webp`;

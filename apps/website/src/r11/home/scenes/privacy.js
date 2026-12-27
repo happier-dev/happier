@@ -1,6 +1,6 @@
 // Your words cross our server as noise and come out readable on your phone.
-import { head } from '../markup.js';
-import { STILL, clamp, hash, ink, isDark, run } from '../scene.js';
+import { head } from '../../scenes/markup.js';
+import { STILL, clamp, hash, ink, isDark, run } from '../../scenes/scene.js';
 
 const LINES = ['const total = cart.items.reduce(sum, 0)   ', 'Move the login to the new Home, but keep the old one for a week.   ', 'if (!session) return redirect("/sign-in")   ', 'The customer list is in customers.csv. Don’t share it.   ', 'await payments.refund(order.id)   ', 'What did we decide about the pricing page?   ', 'export const secret = await vault.read("stripe")   '];
 const NOISE = '#%&*+=?/<>{}[]$@01x7Kq9ZvRw3mB', FONT = '"JetBrains Mono", monospace';

@@ -1,7 +1,7 @@
 // One lead, three crews on three engines, and a planet made of agents. Work goes down, reports climb back up.
 import { NAMED_AGENTS } from '../../agentRoster';
-import { head, mark } from '../markup.js';
-import { STILL, TAU, bitmap, clamp, colour, ease, hash, ink, isDark, lerp, outExpo, run, set } from '../scene.js';
+import { head, mark } from '../../scenes/markup.js';
+import { STILL, TAU, bitmap, clamp, colour, ease, hash, ink, isDark, lerp, outExpo, run, set } from '../../scenes/scene.js';
 
 const JOB = 'Ship the new checkout by Friday.', DONE = 'Done. One pull request for you to read.';
 const ENGINES = [['claude', 'Claude'], ['codex', 'Codex'], ['antigravity', 'Antigravity']];

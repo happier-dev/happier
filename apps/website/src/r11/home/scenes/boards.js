@@ -1,6 +1,6 @@
 // One request; the board draws itself, and the list on it really closes things.
-import { head, mark } from '../markup.js';
-import { STILL, ease, fadeUp, set, timeline, typed } from '../scene.js';
+import { head, mark } from '../../scenes/markup.js';
+import { STILL, ease, fadeUp, set, timeline, typed } from '../../scenes/scene.js';
 
 const ASK = 'Show me sign-ups, what my agents cost, and open bugs. Let me close bugs from here.', SIGN_UPS = 1284;
 const BUGS = ['Total is wrong with two coupons', 'Photo upload stops at 90%', 'Dark mode flashes on start', 'Search misses accents'], COST = [['claude', 'Claude', 38], ['codex', 'Codex', 24], ['antigravity', 'Antigravity', 9]], SUM = COST.reduce((n, [, , euro]) => n + euro, 0);

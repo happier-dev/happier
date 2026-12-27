@@ -1,6 +1,6 @@
 // The same card all morning: a note, a drawing, half code, tested, live. Press a time to jump there.
-import { cursor, head, mark } from '../markup.js';
-import { STILL, clamp, ease, lerp, timeline } from '../scene.js';
+import { cursor, head, mark } from '../../scenes/markup.js';
+import { STILL, clamp, ease, lerp, timeline } from '../../scenes/scene.js';
 
 const STEPS = [['9:10', 'Idea', 'You write one line'], ['9:30', 'Design', 'Claude draws it', 'claude'], ['10:20', 'Build', 'Codex writes the code', 'codex'], ['11:15', 'Check', 'Antigravity tries it out', 'antigravity'], ['12:00', 'Live', 'You said yes']];
 const D = 3.4; // seconds a step takes

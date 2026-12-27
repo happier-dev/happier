@@ -344,7 +344,7 @@ export function armR11IconMorphs(root) {
         io.disconnect();
         const extra = scrollY < 40 ? cfg.initialDelay : 60;
         items.forEach((it, idx) => it.play(extra + idx * step));
-      }, { rootMargin: SCROLL_MARGIN, threshold: 0.25 });
+      }); // as soon as the row shows: its names are readable at once, so its logos must not stay blank under them
       io.observe(group);
     });
   }

@@ -1,6 +1,6 @@
 // Three people and two agents in one live session. Everyone sees the same thing.
-import { head, logo } from '../markup.js';
-import { STILL, ease, fadeUp, set, timeline } from '../scene.js';
+import { head, logo } from '../../scenes/markup.js';
+import { STILL, ease, fadeUp, set, timeline } from '../../scenes/scene.js';
 
 const PEOPLE = { maya: ['Maya', '#b2552d'], jonas: ['Jonas', '#4a70bb'], priya: ['Priya', '#2f7a57'] };
 const TALK = [['jonas', 'Can we launch the new pricing today?', 1], ['claude', 'Almost. The page is ready, but the emails aren’t.', 2.4], ['maya', '<b>@Codex</b> write the emails. <b>@Claude</b> check the page on a phone.', 4.6], ['codex', 'Three emails drafted. Who approves?', 7.2], ['priya', 'They read well. Approved.', 9.4]];

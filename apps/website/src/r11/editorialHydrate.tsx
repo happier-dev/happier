@@ -419,7 +419,8 @@ export function R11EditorialIsland({ slug }: { slug: string }) {
             });
 
             // Plates + cast-backed widgets (seats, moods, living diagram)
-            const plates = [...main.querySelectorAll<HTMLElement>('.ed-plate[data-palette], .ed-cd__stage[data-palette], .ed-frame[data-palette]')];
+            // The scenes look shows pictures without the dotted art behind them, so there is nothing to paint.
+            const plates = D.look === 'scenes' ? [] : [...main.querySelectorAll<HTMLElement>('.ed-plate[data-palette], .ed-cd__stage[data-palette], .ed-frame[data-palette]')];
             const paintNear = () =>
                 plates.forEach((h) => {
                     const r = h.getBoundingClientRect();

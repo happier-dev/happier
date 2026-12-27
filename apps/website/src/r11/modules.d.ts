@@ -117,7 +117,7 @@ declare module '*.js' {
     // home/html.js and home/mount.js: Home's scenes, prerendered, then started when they come near.
     export function scenesHTML(): string;
     export function mountScenes(root?: ParentNode): void;
-    // home/scene.js: a scene made of plain HTML, and the loop that moves it.
+    // scenes/scene.js: a scene made of plain HTML, and the loop that moves it.
     export function timeline(scene: { el: Element; len?: number; still?: number; frame: (t: number, dt: number) => void }): { t: number; redraw: () => void };
     // engines/machine-providers.js (`where`) and engines/model-providers.js (`kind`) name their lists alike.
     export const PROVIDERS: { id: string; name: string; mark: string; where: 'local' | 'server' | 'cloud'; kind: 'frontier' | 'aggregator' | 'local' }[];

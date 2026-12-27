@@ -1,6 +1,6 @@
 // The sentence is the picture. Under it, somebody's own shop: the pointer does each step and stops before anything goes live.
-import { cursor, head } from '../markup.js';
-import { STILL, clamp, colour, ease, lerp, run, set } from '../scene.js';
+import { cursor, head } from '../../scenes/markup.js';
+import { STILL, clamp, colour, ease, lerp, run, set } from '../../scenes/scene.js';
 
 const WORDS = 'Put the winter jacket on sale, twenty percent off. Show me before it goes live.'.split(' ');
 const T = { said: 4.4, find: 5.2, off: 6.7, price: 8.3, ask: 9.8, end: 17 };

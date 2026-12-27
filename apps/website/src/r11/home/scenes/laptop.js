@@ -2,8 +2,8 @@
 import { RAMP, RAMP_FONT, rampFace } from '../../engines/intro-field.js';
 import { PROVIDERS } from '../../engines/machine-providers.js';
 import { MARKS } from '../../engines/marks-r11.js';
-import { head, mark } from '../markup.js';
-import { STILL, TAU, bitmap, clamp, colour, ease, hash, ink, lerp, run, set } from '../scene.js';
+import { head, mark } from '../../scenes/markup.js';
+import { STILL, TAU, bitmap, clamp, colour, ease, hash, ink, lerp, run, set } from '../../scenes/scene.js';
 
 const TESTS = 64;
 

@@ -1,6 +1,6 @@
 // Three takes on one screen. Press one: it steps aside and its code writes itself.
-import { head, mark } from '../markup.js';
-import { STILL, clamp, press, timeline } from '../scene.js';
+import { head, mark } from '../../scenes/markup.js';
+import { STILL, clamp, press, timeline } from '../../scenes/scene.js';
 
 const CUP = '<svg viewBox="0 0 120 120" aria-hidden="true"><ellipse cx="54" cy="98" rx="40" ry="6" fill="rgba(0,0,0,.18)"/><path d="M20 40h68l-7 44q-2 12-14 12H41q-12 0-14-12z" fill="var(--c1)"/><path d="M87 50q22-2 19 16-3 17-24 15" fill="none" stroke="var(--c1)" stroke-width="7"/><ellipse cx="54" cy="40" rx="34" ry="9" fill="var(--c2)"/><path d="M42 26q-6-8 0-15M58 26q-6-8 0-15" stroke="var(--c3)" stroke-width="3" fill="none" stroke-linecap="round"/></svg>';
 const line = (a, b) => `<span class="ds__l">${a}<b>${b}</b></span>`;

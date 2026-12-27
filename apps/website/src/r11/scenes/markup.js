@@ -1,4 +1,4 @@
-// The markup every Home scene is written with. Pure: Home's HTML is rendered from it at build time, so it reads no browser state.
+// The markup live scenes are written with. Pure: a page's HTML is rendered from it at build time, so it reads no browser state.
 import { treeMark } from '../engines/tree-mark.js';
 
 /** An agent's or service's logo, in its own colour when it has one (home-scenes.css). */

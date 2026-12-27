@@ -1,6 +1,6 @@
 // One sentence, 240 screens. One agent plans, two engines change them side by side, a third checks each one and sends some back.
-import { head, mark } from '../markup.js';
-import { STILL, clamp, colour, ease, hash, ink, isDark, outExpo, run, set } from '../scene.js';
+import { head, mark } from '../../scenes/markup.js';
+import { STILL, clamp, colour, ease, hash, ink, isDark, outExpo, run, set } from '../../scenes/scene.js';
 
 const N = 240, T = { plan: 1.6, go: 2.8, end: 15.5 };
 const STEPS = [['claude', 'Find', 'Claude lists every screen'], ['codex', 'Change', 'Codex and Claude, side by side'], ['antigravity', 'Check', 'Antigravity compares each one']];

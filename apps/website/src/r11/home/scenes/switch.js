@@ -1,6 +1,6 @@
 // One conversation, any agent. The agent's mark is made of dots; choose another and the dots fly into its shape while the conversation stays.
-import { head, mark } from '../markup.js';
-import { STILL, TAU, bitmap, clamp, colour, ease, hash, lerp, press, rgb, run, set } from '../scene.js';
+import { head, mark } from '../../scenes/markup.js';
+import { STILL, TAU, bitmap, clamp, colour, ease, hash, lerp, press, rgb, run, set } from '../../scenes/scene.js';
 
 const AGENTS = [['codex', 'Codex', 'Finding why the export is slow'], ['claude', 'Claude', 'Finishing what Codex started'], ['antigravity', 'Antigravity', 'Checking the result in the browser'], ['opencode', 'OpenCode', 'Writing the last tests'], ['cursor', 'Cursor', 'Tidying up the code']];
 const DOTS = 1500;

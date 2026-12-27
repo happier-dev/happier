@@ -1,6 +1,6 @@
 // One change, read by another agent. Its note sits on the line; the fix lands under it; you say yes.
-import { head, mark } from '../markup.js';
-import { STILL, ease, fadeUp, set, timeline } from '../scene.js';
+import { head, mark } from '../../scenes/markup.js';
+import { STILL, ease, fadeUp, set, timeline } from '../../scenes/scene.js';
 
 const code = (n, text, cls = '') => `<p${cls && ` class="${cls}"`}><i>${n}</i><code>${text}</code></p>`;
 const note = (e, name, text) => `<div class="rv__n">${mark(e)}<p><b>${name}</b>${text}</p></div>`;

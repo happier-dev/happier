@@ -1,6 +1,6 @@
 // One line is your live product. You deploy, it climbs, an agent finds out why, and the fix waits for your press.
-import { head, mark } from '../markup.js';
-import { STILL, TAU, clamp, colour, dotIcon, ease, hash, ink, lerp, run, set } from '../scene.js';
+import { head, mark } from '../../scenes/markup.js';
+import { STILL, TAU, clamp, colour, dotIcon, ease, hash, ink, lerp, run, set } from '../../scenes/scene.js';
 
 const T = { deploy: 1.4, up: 4.2, seen: 6, fix: 8.6, auto: 15 }, SPEED = 74; // px a second
 const ALSO = [['rocket', 'Deployments'], ['server', 'Servers'], ['database', 'Databases'], ['pulse', 'Monitoring'], ['chart', 'Insights'], ['search', 'Growth']];

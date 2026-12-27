@@ -1,6 +1,6 @@
 // The same agent, reached from wherever the conversation already is.
-import { head, logo } from '../markup.js';
-import { STILL, ease, fadeUp, press, set, timeline } from '../scene.js';
+import { head, logo } from '../../scenes/markup.js';
+import { STILL, ease, fadeUp, press, set, timeline } from '../../scenes/scene.js';
 import { face } from './team.js';
 
 const APPS = [['slack', 'Slack', '#builds'], ['discord', 'Discord', '#builds'], ['telegram', 'Telegram', 'Build group'], ['email', 'your inbox', 'Re: Nightly build']];

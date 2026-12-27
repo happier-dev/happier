@@ -1,8 +1,8 @@
 // Getting started, calm: one command, three lines, every app.
 import { ANDROID_PLAY_URL, APP_STORE_URL, DESKTOP_PLATFORMS, INSTALL_COMMAND_UNIX, INSTALL_COMMAND_WINDOWS, WEB_APP_URL } from '../../../data/downloads';
 import { detectPlatform } from '../../engines/downloads.js';
-import { head } from '../markup.js';
-import { press, set } from '../scene.js';
+import { head } from '../../scenes/markup.js';
+import { press, set } from '../../scenes/scene.js';
 
 const SYSTEMS = [['mac', 'macOS', INSTALL_COMMAND_UNIX], ['linux', 'Linux', INSTALL_COMMAND_UNIX], ['windows', 'Windows', INSTALL_COMMAND_WINDOWS]];
 // Mac and Linux come in several builds, so they open the page that tells them apart.

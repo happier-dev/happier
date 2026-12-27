@@ -114,7 +114,7 @@ function heroHTML(slug: string, F: AnyRec, D: AnyRec, localeHref?: (p: string) =
             : `<div class="ed-hero__words" data-quiet>${crumb}<div class="ed-hero__split"><h1>${H.title}</h1><div><p class="ed-hero__lede">${H.lede}</p><div class="ed-acts">${acts}</div></div></div></div>`;
     return `<header class="ed-hero ed-hero--${esc(H.layout)}" data-sky="${esc(F.sky)}"><div class="wrap">
     ${words}
-    ${heroFigureHTML(H, F)}
+    ${typeof H.scene === 'string' ? `<div class="ed-hero__scene" data-hero-stage>${H.scene}</div>` : heroFigureHTML(H, F)}
   </div></header>`;
 }
 
@@ -227,9 +227,9 @@ function ecosystemHTML(s: AnyRec, F: AnyRec) {
                   )
                   .join('')
             : `<ul class="ed-eco__wall">${figs(s.items)}</ul>`;
-        return `<section class="ed-sec ed-sec--eco ed-sec--wall" id="${esc(s.id || 'ecosystem')}" data-sky="${esc(s.sky || F.sky)}" aria-label="${esc(
-            s.aria || s.label || 'Works with',
-        )}"><div class="wrap"><div class="ed-eco ed-eco--wall${s.groups ? ' ed-eco--groups' : ''}" data-quiet>${
+        return `<section class="ed-sec ed-sec--eco ed-sec--wall" id="${esc(s.id || 'ecosystem')}" data-sky="${esc(s.sky || F.sky)}" ${
+            s.title ? `aria-labelledby="${esc(s.id || 'ecosystem')}-h"` : `aria-label="${esc(s.aria || s.label || 'Works with')}"`
+        }><div class="wrap">${s.title ? headHTML(s, s.id || 'ecosystem') : ''}<div class="ed-eco ed-eco--wall${s.groups ? ' ed-eco--groups' : ''}" data-quiet>${
             s.label ? `<p class="ed-eco__label">${esc(s.label)}</p>` : ''
         }${body}</div></div></section>`;
     }
@@ -661,7 +661,8 @@ export function renderEditorialHtml(slug: string, D: AnyRec): string {
         tabs: tabsHTML,
     };
     const body = D.sections.map((s: AnyRec) => renderers[s.type]?.(s, F) || '').join('');
-    return `<div class="ed ed--${esc(slug)}" data-r11-feature="${esc(slug)}">${heroHTML(slug, F, D)}${body}${closeHTML(slug, F, D)}</div>`;
+    // `look: 'scenes'` is the quiet look around live scenes (public/r11/styles/shared/scenes.css); a page takes it on when its words fit it.
+    return `<div class="ed ed--${esc(slug)}${D.look ? ` ed--${esc(D.look)}` : ''}" data-r11-feature="${esc(slug)}">${heroHTML(slug, F, D)}${body}${closeHTML(slug, F, D)}</div>`;
 }
 
 export { featureHrefFor };

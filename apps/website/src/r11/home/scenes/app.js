@@ -1,7 +1,7 @@
 // The app is the material: ask for a page and it slides in; press a colour or switch things off and it changes under your hand.
 import { onTheme } from '../../engines/runtime.ts';
-import { head } from '../markup.js';
-import { STILL, dotIcon, ease, fadeUp, isDark, press, rgb, timeline, typed } from '../scene.js';
+import { head } from '../../scenes/markup.js';
+import { STILL, dotIcon, ease, fadeUp, isDark, press, rgb, timeline, typed } from '../../scenes/scene.js';
 
 const ASK = 'Add a page for my podcast.';
 const PAGES = [['chat', 'Sessions'], ['folder', 'Projects'], ['rocket', 'Deployments', true], ['database', 'Databases', true], ['chart', 'Growth', true]]; // true: can be switched off here

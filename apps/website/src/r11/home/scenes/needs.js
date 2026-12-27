@@ -1,6 +1,6 @@
 // A tree of crews. Agents ask their crew lead; leads answer most of it; what's left climbs to the top lead, and only that reaches you.
-import { head, mark } from '../markup.js';
-import { STILL, TAU, bitmap, clamp, colour, ease, hash, ink, isDark, lerp, run, set } from '../scene.js';
+import { head, mark } from '../../scenes/markup.js';
+import { STILL, TAU, bitmap, clamp, colour, ease, hash, ink, isDark, lerp, run, set } from '../../scenes/scene.js';
 
 const CREWS = [['Web crew', 'claude', 18, 0], ['Phone crew', 'codex', 16, 0], ['API crew', 'codex', 16, 0], ['Test crew', 'antigravity', 18, 0], ['Data crew', 'claude', 14, 1], ['Docs crew', 'antigravity', 10, 1]];
 const LEADS = [['Release lead', 'claude'], ['Data lead', 'codex']];

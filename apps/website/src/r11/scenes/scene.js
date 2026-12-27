@@ -1,4 +1,4 @@
-// What Home's scenes share in the browser: one frame loop that runs only while its scene is on screen, the scene colours, and
+// What every live scene shares in the browser (Home and the feature pages): one frame loop that runs only while its scene is on screen, the scene colours, and
 // the logos as bitmaps. A scene's words and controls are already in the page (html.js); mount() adds what moves.
 import { DOT_ICONS, dotInk, paintDotIcon } from '../engines/doticon.js';
 import { MARKS } from '../engines/marks-r11.js';
@@ -16,7 +16,7 @@ export const outExpo = (v) => (v >= 1 ? 1 : 1 - 2 ** (-10 * clamp(v)));
 export const hash = (n, s = 0) => { const x = Math.sin(n * 127.1 + s * 311.7) * 43758.5453; return x - Math.floor(x); };
 export const ink = (a) => `rgba(${dotInk(isDark() ? 'dark' : 'light').join()},${a})`;
 
-/** The scene colours live in home-scenes.css. A canvas reads them here: an agent's id, or a state such as 'live' or 'attention'. */
+/** Home’s scene colours live in home-scenes.css. A canvas reads them here: an agent's id, or a state such as 'live' or 'attention'. */
 const colours = new Map();
 export function colour(name) {
   const key = `${name}|${isDark()}`;

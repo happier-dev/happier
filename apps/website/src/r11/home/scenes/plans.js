@@ -1,6 +1,6 @@
 // Three plans as glasses. The work above never stops: when one plan is used up, the line moves to the next, and the empty one fills again.
-import { head, mark } from '../markup.js';
-import { STILL, TAU, clamp, colour, ease, ink, isDark, lerp, run, set } from '../scene.js';
+import { head, mark } from '../../scenes/markup.js';
+import { STILL, TAU, clamp, colour, ease, ink, isDark, lerp, run, set } from '../../scenes/scene.js';
 
 // When each plan takes over, how long it lasts, and how full it starts.
 const PLANS = [['Personal', 'Claude Max', 1.2, 4.2, 0.62], ['Work', 'Claude Team', 5.4, 5.2, 0.94], ['Studio', 'Claude Pro', 10.6, 6.2, 0.8]].map(([name, plan, from, lasts, full]) => ({ name, plan, from, lasts, full }));
