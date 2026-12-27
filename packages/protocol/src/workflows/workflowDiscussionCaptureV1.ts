@@ -64,13 +64,16 @@ export function captureWorkflowDiscussionV1(request: WorkflowDefinitionCaptureRe
     const choice = choices.get(message.id);
     const parent = message.replyTarget?.kind === 'message' ? message.replyTarget.messageId : undefined;
     const role = choice?.role ?? (message.producerV1 ? 'step' : 'input');
+    const perRun = choice?.perRun !== false;
     const participant = choice?.participant ?? (message.producerV1?.kind === 'agent'
       ? { kind: 'session' as const, session: { serverId: request.discussion.serverId, sessionId: message.producerV1.sessionId } } : undefined);
     const dependsOnMessageIds = role === 'exclude' ? [] : choice?.dependsOnMessageIds ?? (parent ? [parent] : []);
     const text = message.content && 'parts' in message.content
       ? message.content.parts.filter(part => part.t === 'text').map(part => part.text).join('') : '';
     if (!message.content) throw Object.assign(new Error('capture_source_unavailable'), { code: 'content_unavailable' });
-    if (role !== 'exclude' && (!('parts' in message.content) || readDiscussionAttachmentPayloadsV1(message.content).length > 0)) {
+    if (role !== 'exclude' && (!('parts' in message.content)
+      || readDiscussionAttachmentPayloadsV1(message.content).length > 0
+      || (role === 'input' && !perRun && message.content.parts.some(part => part.t === 'reference' || part.t === 'triage_entry')))) {
       unresolved.push({ messageId: message.id, reason: 'unsupported_content' });
     }
     if (role === 'step' && !choice && !parent) unresolved.push({ messageId: message.id, reason: 'unlinked_message' });
@@ -83,7 +86,7 @@ export function captureWorkflowDiscussionV1(request: WorkflowDefinitionCaptureRe
     }
     const inputName = role === 'input' ? inputIndex++ === 0 ? 'question' : `context_${inputIndex}` : undefined;
     if (inputName) inputs[inputName] = text;
-    return { messageId: message.id, source: message.messageRef, role, text, dependsOnMessageIds, perRun: choice?.perRun !== false,
+    return { messageId: message.id, source: message.messageRef, role, text, dependsOnMessageIds, perRun,
       ...(inputName ? { inputName } : {}),
       ...(participant ? { participant } : {}),
       ...(role === 'step' ? { instruction: choice?.instruction ?? (parent && byId.get(parent)?.producerV1

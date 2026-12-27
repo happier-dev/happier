@@ -565,8 +565,8 @@ it.each([false, true])('keeps declared inputs visible when trigger values need s
     expectNoWorkflowWrites();
 });
 
-async function answerCaptureDiscussion(runId?: string, extraAnswer = false) {
-    const { DiscussionSummaryV1Schema } = await import('@happier-dev/protocol/discussions/models');
+async function answerCaptureDiscussion(runId?: string, extraAnswer = false, postQuestion?: 'plain' | 'artifact reference') {
+    const { DiscussionMessageV1Schema, DiscussionSummaryV1Schema } = await import('@happier-dev/protocol/discussions/models');
     const discussionId = 'capture-discussion';
     const actor = { v: 1 as const, accountId: 'account-a', profile: null };
     home.answer(serverId, `/v1/discussions/${discussionId}`, { body: { discussion: DiscussionSummaryV1Schema.parse({
@@ -591,14 +591,44 @@ async function answerCaptureDiscussion(runId?: string, extraAnswer = false) {
             producerV1: { v: 1, kind: 'agent', sessionId: 'other-answerer' }, replyTarget: { kind: 'message', messageId: 'question' },
             content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Other private answer' }] } }, mentionedAccountIds: [], createdAt: 4 }] : []),
     ];
+    let postedQuestion: ReturnType<typeof DiscussionMessageV1Schema.parse> | undefined;
     home.answer(serverId, `/v1/discussions/${discussionId}/messages`, { select: (_input, request) => {
         const query = new URL(request.url).searchParams;
         const messageId = query.get('messageId');
         const frontier = extraAnswer ? 4 : 3;
         const messageSeq = Math.min(frontier, Number(query.get('throughSeq') ?? frontier));
-        return { body: { messages: messages.filter(message => message.seq <= messageSeq
+        const thread = postedQuestion ? [postedQuestion, ...messages.slice(1)] : messages;
+        return { body: { messages: thread.filter(message => message.seq <= messageSeq
             && (messageId === null || message.id === messageId)), hasMoreOlder: false, messageSeq } };
     } });
+    if (postQuestion) {
+        const { DiscussionPostRequestV1Schema } = await import('@happier-dev/protocol/discussions/api');
+        const { createDiscussionClient } = await import('@/sync/api/discussions/discussionActions');
+        const { buildDiscussionContent } = await import('@/components/discussions/discussionComposerDocument');
+        const { composerStructuredMentionsFromReferences } = await import('@/components/sessions/composer/composerScopeAdapters');
+        const { MENTION_KIND_V1, buildMentionRefForKindV1 } = await import('@happier-dev/protocol/runtime/input/mentionRefV1');
+        const { formatInlineReferenceTokenV1 } = await import('@happier-dev/protocol/runtime/input/inlineReferenceTokenV1');
+        const question = messages[0]!;
+        home.answer(serverId, `POST /v1/discussions/${discussionId}/messages`, { select: input => {
+            const request = DiscussionPostRequestV1Schema.parse(input);
+            postedQuestion = DiscussionMessageV1Schema.parse({ ...question, content: request.content, localId: request.localId,
+                mentionedAccountIds: request.mentionedAccountIds });
+            return { body: { message: postedQuestion, messageSeq: 1 } };
+        } });
+        const prefix = 'Compare the proposals';
+        const kind = MENTION_KIND_V1.artifact;
+        const label = 'Proposal Doc';
+        const ref = buildMentionRefForKindV1(kind, 'proposal-doc');
+        const token = formatInlineReferenceTokenV1({ label, ref });
+        const withReference = postQuestion === 'artifact reference';
+        const text = withReference ? `${prefix} ${token}` : prefix;
+        const references = withReference ? [{ kind, ref, token, label, start: prefix.length + 1, end: text.length }] : [];
+        const content = buildDiscussionContent(text, composerStructuredMentionsFromReferences({ references, existing: [] }));
+        const client = createDiscussionClient({ scope: { serverId, accountId: 'account-a' }, availability: 'available' });
+        const posted = await client.post({ discussionId, localId: 'capture-question', content });
+        expect(posted).toMatchObject({ kind: 'succeeded', value: { message: { id: 'question', content } } });
+        if (withReference) expect(content.parts).toContainEqual({ t: 'reference', reference: { kind, ref, token, label } });
+    }
     return discussionId;
 }
 
@@ -852,6 +882,45 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         const copy = await getWorkflowDefinition({ definitionId: copies[0]!.definitionId });
         expect(copy.metadata.title).toBe('Release check copy');
         expect(copy.definition).toEqual(savedDefinition().definition);
+    });
+
+    it.each(['artifact reference', 'plain'] as const)('reviews a posted %s question when Ask each run is turned off', async questionKind => {
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { useDiscussionWorkflowCapture } = await import('@/components/discussions/useDiscussionWorkflowCapture');
+        const { DiscussionPatternCapturePanel } = await import('@/components/discussions/DiscussionPatternCapturePanel');
+        const discussionId = await answerCaptureDiscussion(undefined, false, questionKind);
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('missing_account_scope');
+        let capture: ReturnType<typeof useDiscussionWorkflowCapture> | undefined;
+        function Harness() {
+            capture = useDiscussionWorkflowCapture({ discussion: { serverId, discussionId }, accountLifetime: lifetime! });
+            return <DiscussionPatternCapturePanel capture={capture} anchorRef={React.useRef(null)} discussionTitle="Compare the proposals"
+                messages={[]} accountLifetime={lifetime!} />;
+        }
+        const screen = await renderScreen(<Harness />);
+        await act(async () => { await capture!.open(['question', 'answer']); });
+        const editorButton = () => screen.findByTestId('discussion-pattern-capture-open-editor');
+        expect(editorButton()?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync('discussion-pattern-capture-ask:question');
+        if (questionKind === 'artifact reference') {
+            expect(screen.getTextContent()).toContain('workflows.start.capture.reasons.unsupported_content');
+            expect(editorButton()?.props.disabled).toBe(true);
+            expectNoWorkflowWrites();
+            await screen.pressByTestIdAsync('discussion-pattern-capture-ask:question');
+            expect(editorButton()?.props.disabled).toBe(false);
+            return;
+        }
+        expect(editorButton()?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync('discussion-pattern-capture-open-editor');
+        const route = pushSpy().mock.calls.at(-1)?.[0] as { params: { definitionDraftSeedId: string } };
+        const editor = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId: route.params.definitionDraftSeedId }} />,
+            { wrapper: EditorPaneWrapper });
+        await editor.pressByTestIdAsync('workflow-editor-save');
+        const { listWorkflowDefinitions, getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const saved = (await listWorkflowDefinitions()).definitions.find(row => row.metadata?.title === 'Compare the proposals');
+        if (!saved) throw new Error('missing_saved_capture');
+        expect((await getWorkflowDefinition({ definitionId: saved.definitionId })).definition.inputs)
+            .toContainEqual({ name: 'question', valueType: 'string', required: false, default: 'Compare the proposals' });
     });
 
     it('Save as pattern review chooses messages in thread order, keeps each choice, and opens the named draft', async () => {
