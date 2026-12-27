@@ -110,6 +110,8 @@ import type { WorkflowLifecyclePoolSelections } from "./automationRunLifecycleAd
 import { homeMonitorEnvironmentWhere, isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
 import { HostedGrowthPlacementPlanError, requireHostedGrowthPlacementPlanInTx } from '@/app/plans/accountPlanEntitlement';
 import { readCloudGrowthLearningTemplate } from '@/app/growth/verifiedCloudGrowthJobs';
+import { readCloudWorkflowTemplateRecipientInTx } from '@/app/workflows/settleCloudWorkflowTemplateOutput';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { isVerifiedCloudGrowthJobKind, readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
 import { assertPlainHostedDataViewDeliveryInTx, prepareArmedWorkflowGrantInTx, queuedArmedWorkflowRunsWhere, withdrawQueuedArmedWorkflowStartsInTx } from './automationArmingGrant';
 import { prismaRuntime } from '@/storage/prisma';
@@ -5543,6 +5545,8 @@ async function assertCurrentCloudGrowthTargetTx(tx: Tx, input: Readonly<{
             }
             await acceptHostedTermsOptInInTx(tx, { accountId: input.accountId,
                 context: 'always_on', acceptance: input.termsAcceptance, env: process.env });
+            const readiness = await readCloudWorkflowTemplateRecipientInTx(tx, input.accountId);
+            if (!readiness.ok) throw new AccountRecipientKeyUnavailableError(readiness.error);
         }
     }
     if (input.target.siteId === null && input.target.jobKind === 'workflow_template') return;

@@ -6,6 +6,7 @@ export type AutomationApiErrorPayload = Readonly<{
     code: string;
     status: number;
     message?: string;
+    details?: unknown;
     failureCause?: ActionFailureCauseV1;
     hostedTermsContexts?: readonly HostedTermsOptInContext[];
 }>;
@@ -21,6 +22,7 @@ export class AutomationApiError extends HappyError {
                 code: payload.code,
                 status: payload.status,
                 kind: 'server',
+                details: payload.details,
                 ...(payload.failureCause === undefined ? {} : { failureCause: payload.failureCause }),
             },
         );

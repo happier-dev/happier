@@ -10,6 +10,7 @@ import { AUTOMATION_PREFERRED_SLOT_PATH_V1, AutomationPreferredSlotRequestV1Sche
     AutomationSchedulePreviewRequestSchema, AutomationSchedulePreviewResultSchema } from '@happier-dev/protocol/automations/automationSchedule';
 import { previewAutomationSchedule, previewPreferredAutomationSlot } from '@/app/automations/automationSchedulePreview';
 import type { FastifyReply, FastifyRequest } from "fastify";
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema, AutomationTriggerWithdrawalResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
 import { AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY, AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, AutomationAssignmentUpdateRequestSchema, AutomationV3SettingsSchema, AutomationV3SettingsUpdateRequestSchema, AutomationV3WorkerClaimRequestSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerExecutionDispatchSettlementRequestSchema, AutomationV3WorkerFailRequestSchema, AutomationV3WorkerHeartbeatRequestSchema, AutomationV3WorkerHeartbeatResponseSchema, AutomationV3WorkerStartRequestSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerSucceedRequestSchema, AutomationV3ClearRunHistoryResponseSchema, AutomationDeleteResponseSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationTriggerCreateRequestSchema, AutomationTriggerDeleteRequestSchema, AutomationTriggerPatchRequestSchema, AutomationV3RunMutationResponseSchema, AutomationV3RunReplyHandoffRedeliverRequestSchema, AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
@@ -298,6 +299,14 @@ async function refuseUnregisteredArm(reply: FastifyReply, accountId: string, gra
 function sendHostedTermsRefusal(reply: FastifyReply, error: HostedTermsOptInRequiredError) {
     return reply.header(HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER, error.contexts.join(','))
         .code(409).send({ error: 'terms_acceptance_required' });
+}
+
+function sendAutomationDefinitionSaveRefusal(reply: FastifyReply, error: unknown) {
+    if (error instanceof AccountRecipientKeyUnavailableError) {
+        return reply.code(409).send({ error: error.code, reason: error.reason });
+    }
+    if (!isAutomationDefinitionValidationError(error)) throw error;
+    return reply.code(400).send({ error: automationDefinitionValidationMessage(error) });
 }
 
 export function registerAutomationV3Routes(
@@ -613,8 +622,7 @@ export function registerAutomationV3Routes(
             if (error instanceof AutomationDefinitionCreateConflictError) {
                 return reply.code(409).send({ error: "automation_create_conflict" });
             }
-            if (!isAutomationDefinitionValidationError(error)) throw error;
-            return reply.code(400).send({ error: automationDefinitionValidationMessage(error) });
+            return sendAutomationDefinitionSaveRefusal(reply, error);
         }
     });
 
@@ -741,8 +749,7 @@ export function registerAutomationV3Routes(
             if (error instanceof AutomationTriggerMutationConflictError) {
                 return reply.code(409).send({ error: "automation_trigger_revision_conflict" });
             }
-            if (!isAutomationDefinitionValidationError(error)) throw error;
-            return reply.code(400).send({ error: automationDefinitionValidationMessage(error) });
+            return sendAutomationDefinitionSaveRefusal(reply, error);
         }
     });
 

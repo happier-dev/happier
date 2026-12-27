@@ -718,6 +718,40 @@ describe('hosted analytics Data View source', () => {
         }
     });
 
+    it.each(['events', 'visits'] as const)('budgets a sparse %s digest by returned rows', async measure => {
+        const bucketMs = 60_000;
+        const scheduledFor = Date.UTC(2026, 0, 3);
+        const from = scheduledFor - 1_440 * bucketMs;
+        const input = { serverId, environmentId: 'environment', since: from - bucketMs, until: scheduledFor - bucketMs, bucketMs };
+        const view = { id: randomUUID(), revision: 1, rowLimit: 1000, outputBytesLimit: 65_536 };
+        let rowCount = 10;
+        vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+            const sql = String(url.searchParams.get('query') ?? init.body).trim();
+            if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
+            const buckets = Array.from({ length: rowCount }, (_, index) => {
+                const at = from + index * bucketMs;
+                return measure === 'events' ? { isTotal: 0, bucket: at, events: 1, actors: 0 } : { at, visits: 1, bounces: 0 };
+            });
+            return new Response(buckets.map(row => JSON.stringify(row)).join('\n'));
+        });
+        const source = measure === 'events' ? { operation: 'trend' as const, measure, input }
+            : { operation: 'overview' as const, measure, input };
+        const read = (outputBytesLimit = view.outputBytesLimit) => runHostedAnalyticsViewEffect({
+            view: { ...view, outputBytesLimit }, source, partition: 'hosted:account:environment', env,
+            signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000),
+            queryExpiresAt: new Date(Date.now() + 20_000), digestScheduledFor: scheduledFor,
+        });
+        try {
+            expect.soft(await read()).toMatchObject({ status: 200, body: { ok: true, rowCount: 10 } });
+            expect.soft(await read(64))
+                .toMatchObject({ status: 413, body: { ok: false, code: 'data_view_output_limit_exceeded' } });
+            rowCount = 1001;
+            expect(await read()).toMatchObject({ status: 413, body: { ok: false, code: 'data_view_row_limit_exceeded' } });
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('uses the admitted analytics partition, preserves access refusal, and returns a bounded projection', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
         const other = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
@@ -795,8 +829,12 @@ describe('hosted analytics Data View source', () => {
         expect(evaluateWorkflowMetricSeries(alerts.body.metricSeries, {
             robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none',
         })).toMatchObject({ periodTo: scheduledFor, evaluation: { kind: 'anomaly', score: 'infinite' } });
+        const fullTrend = trendBuckets;
+        trendBuckets = trendBuckets.slice(-1);
+        expect(await readAlertSeries()).toMatchObject({ status: 200, body: { rowCount: 1 } });
         expect(await readAlertSeries({ ...view, rowLimit: 6 }))
             .toMatchObject({ status: 413, body: { ok: false, code: 'data_view_row_limit_exceeded' } });
+        trendBuckets = fullTrend;
         const hour = 3_600_000;
         const latestHour = (Math.floor(Date.now() / hour) - 1) * hour;
         const week = 7 * 24 * hour;

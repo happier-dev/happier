@@ -1386,6 +1386,11 @@ const WorkflowProviderUnavailableV1Schema = lazyZodSchema(() => z.strictObject({
 export type WorkflowSessionContentPlacementRefusalV1 = z.infer<typeof WorkflowContentNeedsSessionMachineV1Schema>
   | z.infer<typeof WorkflowPrivatePresetUnavailableV1Schema>;
 
+/** Why an Account can't receive a Workflow result. */
+export const WorkflowRecipientKeyUnavailableDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  reason: z.union([AccountRecipientEnvelopeUnavailableReasonSchema, z.literal('update_required')]),
+}));
+
 /** Closed semantic failure returned by the Workflow Action family dependency. */
 export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   // Public Action metadata survives every Workflow consumer; semantic details
@@ -1426,7 +1431,7 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   }),
   z.extend(envelope, {
     errorCode: z.literal('recipient_key_unavailable'),
-    details: z.optional(z.strictObject({ reason: AccountRecipientEnvelopeUnavailableReasonSchema })),
+    details: z.optional(WorkflowRecipientKeyUnavailableDetailsV1Schema),
   }),
   z.extend(envelope, {
     errorCode: z.literal('content_unavailable'),
