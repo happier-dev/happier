@@ -96,7 +96,6 @@ import type { WorkflowWorkspaceSource } from './resolveWorkflowWorkspace';
 import {
   resolveWorkflowConversationBinding,
   workflowConversationAdmissionKey,
-  sameWorkflowConversationTarget,
   workflowBodyOwnsConversation,
   type WorkflowConversationBinding,
   type WorkflowConversationTargetClass,
@@ -1281,7 +1280,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           const reason = await unwindCancelledWorkflow(root, context);
           return { state: 'cancelled', ...(reason === undefined ? {} : { reason }) };
         }
-        await reserveOwnedNativeInputs(context);
+        await reserveOwnedNativeInputs(context, root.resultContext);
         const initialRoot = deps.rootInvocationRecordId === undefined
           ? await trackedStore.read(rootOwnerKey)
           : await trackedStore.readByLogicalInvocation(deps.rootInvocationRecordId);
@@ -2521,7 +2520,7 @@ function blocksOf(branch: { blocks: readonly WorkflowBlock[] }): readonly Workfl
   return branch.blocks;
 }
 
-async function reserveOwnedNativeInputs(context: ExecutionContext): Promise<void> {
+async function reserveOwnedNativeInputs(context: ExecutionContext, run: Frame['resultContext']): Promise<void> {
   if (!context.materializedLeaves.some((leaf) => leaf.kind === 'step' && leaf.executionTarget.kind === 'detached_run')) return;
   const store = context.deps.store;
   const candidates = await store.listByLifecycle({ runId: context.runId,
@@ -2538,29 +2537,39 @@ async function reserveOwnedNativeInputs(context: ExecutionContext): Promise<void
       scope: admitted.path.scope, memberOrdinal: row.index.memberOrdinal,
       ...(admitted.parentKey ? { parentKey: admitted.parentKey } : {}) });
     if (current?.recordId !== admitted.recordId) continue;
-    const structure = await resolveWorkflowInvocationStructure({ definition: context.definition,
-      inputs: context.inputs,
-      frozenChildren: context.frozenChildren,
-      invocation: row, readInvocation,
-      keyOfInvocation: ({ index, progress }) => workflowInvocationKey({ runId: index.runId,
-        blockId: progress.invocationPath.blockId, scope: progress.invocationPath.scope, attempt: Number(index.attempt) }),
-    });
-    if (!structure) throw new WorkflowLeafFailure('interrupted', 'continuation_unavailable');
-    const leaf = effectiveLeaf({ ...context, definition: structure.definition, authoredDefinition: structure.definition,
-      sourceKey: structure.sourceKey, itemValue: structure.frame.item?.value, inputs: structure.inputs }, structure.step);
-    if (!leaf) throw new WorkflowLeafFailure('interrupted', 'target_unavailable');
-    if (leaf.executionTarget.kind !== 'detached_run') continue;
-    const conversationBinding = resolveWorkflowConversationBinding({
+    const recorded = await resolveRecordedConversationBinding(row, context, run);
+    if (!recorded) continue;
+    const key = await resolveConversationAdmissionKey({ ...recorded, admitted, context, run });
+    if (key) await context.admissionGate.reserve(key, admitted.recordId);
+  }
+}
+
+async function resolveRecordedConversationBinding(
+  invocation: NonNullable<Awaited<ReturnType<WorkflowCoordinatorStore['readInvocationBindingRow']>>>,
+  context: ExecutionContext,
+  run: Frame['resultContext'],
+) {
+  const store = context.deps.store;
+  const structure = await resolveWorkflowInvocationStructure({ definition: run.definition,
+    inputs: run.runInputs, frozenChildren: run.frozenChildren, invocation,
+    readInvocation: store.readInvocationBindingRow,
+    keyOfInvocation: ({ index, progress }) => workflowInvocationKey({ runId: index.runId,
+      blockId: progress.invocationPath.blockId, scope: progress.invocationPath.scope, attempt: Number(index.attempt) }),
+  });
+  if (!structure) throw new WorkflowLeafFailure('interrupted', 'continuation_unavailable');
+  const leaf = effectiveLeaf({ ...context, definition: structure.definition, authoredDefinition: structure.definition,
+    sourceKey: structure.sourceKey, itemValue: structure.frame.item?.value, inputs: structure.inputs }, structure.step);
+  if (!leaf) throw new WorkflowLeafFailure('interrupted', 'target_unavailable');
+  if (leaf.executionTarget.kind !== 'detached_run') return undefined;
+  return {
+    conversationBinding: resolveWorkflowConversationBinding({
       execution: leaf.selection,
       authoredConversation: leaf.authoredStep.execution?.conversation,
       inheritedOwnerKey: structure.inheritedConversationOwnerRecordId,
       rootOwnerKey: structure.rootConversationOwnerRecordId, targetClass: 'detached_run',
-    });
-    const key = await resolveConversationAdmissionKey({ conversationBinding, admitted,
-      context: { ...context, rootOwnerKey: structure.rootConversationOwnerRecordId },
-      producerBinding: createWorkflowProducerBinding({ runId: context.runId, store, frame: structure.frame, inputs: structure.inputs }) });
-    if (key) await context.admissionGate.reserve(key, admitted.recordId);
-  }
+    }),
+    producerBinding: createWorkflowProducerBinding({ runId: context.runId, store, frame: structure.frame, inputs: structure.inputs }),
+  };
 }
 
 async function resolveConversationAdmissionKey(params: Readonly<{
@@ -2568,40 +2577,33 @@ async function resolveConversationAdmissionKey(params: Readonly<{
   producerBinding: WorkflowProducerBinding;
   admitted: WorkflowCoordinatorInvocation;
   context: ExecutionContext;
+  run: Frame['resultContext'];
 }>): Promise<string | undefined> {
-  const { conversationBinding, context } = params;
+  const { conversationBinding, context, admitted, run } = params;
   if (conversationBinding.kind === 'shared') return workflowConversationAdmissionKey(conversationBinding);
-  if (!params.admitted.execution && params.admitted.recovery?.conversation === 'fresh_agent') return undefined;
-  const sameRecovery = params.admitted.recovery?.conversation === 'same_conversation';
-  if (!params.admitted.execution && conversationBinding.kind !== 'from_step' && !sameRecovery) return undefined;
-  const producer = params.admitted.execution ? params.admitted : sameRecovery
-    ? await readRetainedConversationAttempt(params.admitted, context.deps.store)
-    : conversationBinding.kind === 'from_step' ? await params.producerBinding.resolve(conversationBinding.producer) : undefined;
-  const execution = params.admitted.execution ?? producer?.execution;
+  const store = context.deps.store;
+  const producer = admitted.recovery?.conversation === 'same_conversation'
+    ? await readRetainedConversationAttempt(admitted, store, { previousOnly: true })
+    : admitted.recovery?.conversation !== 'fresh_agent' && conversationBinding.kind === 'from_step'
+      ? await params.producerBinding.resolve(conversationBinding.producer) : undefined;
+  const execution = admitted.execution ?? producer?.execution;
   if (execution?.kind !== 'detached_run') return undefined;
-  // Only exact ancestors may establish a shared owner. Independent native
-  // conversations retain their own native key rather than a second shared key.
-  const owners = new Set<string>();
-  let owner = producer?.parentKey ? await context.deps.store.read(producer.parentKey)
-    : await context.deps.store.readByLogicalInvocation(context.rootOwnerKey);
-  while (owner && !owners.has(owner.recordId)) {
-    owners.add(owner.recordId);
-    const pointer = owner?.sharedConversationInvocationRecordId?.detached_run;
-    const shared = pointer ? await context.deps.store.readByLogicalInvocation(pointer) : undefined;
-    if (shared?.execution && sameWorkflowConversationTarget(shared.execution, execution)) {
-      return workflowConversationAdmissionKey({ kind: 'shared', scopeOwnerKey: owner.recordId, targetClass: 'detached_run' });
-    }
-    if (owner.recordId === context.rootOwnerKey) break;
-    owner = owner.parentKey ? await context.deps.store.read(owner.parentKey)
-      : await context.deps.store.readByLogicalInvocation(context.rootOwnerKey);
+  // A producer keeps its recorded owner when a recovery moves the shared pointer.
+  if (producer?.execution?.kind === 'detached_run' && producer.execution.runId === execution.runId) {
+    const row = await store.readInvocationBindingRow(producer.recordId);
+    const recorded = row && await resolveRecordedConversationBinding(row, context, run);
+    if (recorded) return await resolveConversationAdmissionKey({ ...recorded, admitted: producer, context, run });
   }
   return `retained:${execution.runId}`;
 }
 
-async function readRetainedConversationAttempt(row: WorkflowCoordinatorInvocation, store: WorkflowCoordinatorStore) {
+async function readRetainedConversationAttempt(row: WorkflowCoordinatorInvocation, store: WorkflowCoordinatorStore, options?: { previousOnly: true }) {
   const invocation = await store.readInvocationBindingRow(row.recordId);
   if (!invocation) return undefined;
-  const retained = await resolveWorkflowRetainedConversationAttemptV1({ invocation, readInvocation: store.readInvocationBindingRow });
+  const retained = await resolveWorkflowRetainedConversationAttemptV1({
+    invocation: options?.previousOnly ? { ...invocation, progress: { ...invocation.progress, execution: undefined } } : invocation,
+    readInvocation: store.readInvocationBindingRow,
+  });
   return retained ? await store.readByLogicalInvocation(retained.index.id) : undefined;
 }
 
@@ -4275,7 +4277,8 @@ async function executeStepBlock(
       ...(replyParent ? { discussionReplyTo: replyParent } : {}),
     });
   }
-  const admissionKey = await resolveConversationAdmissionKey({ conversationBinding, producerBinding, admitted, context });
+  const admissionKey = await resolveConversationAdmissionKey({ conversationBinding, producerBinding, admitted, context,
+    run: frame.resultContext });
   const releaseAdmission = admissionKey === undefined
     ? (_failure?: { error: unknown }) => undefined : await context.admissionGate.acquire(admissionKey, admitted.recordId);
   let nativeTerminalCommitted = false;

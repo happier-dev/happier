@@ -2472,6 +2472,92 @@ describe('workflow coordinator', () => {
     expect([...store.records.values()].find((record) => record.blockId === 'reuse-b')?.result).toBe('reuse-b');
   });
 
+  it('orders two inputs into the retained native Run across a shared conversation replacement', async () => {
+    const durable = createInMemoryWorkflowCoordinatorStore();
+    const runId = 'retained-across-replacement';
+    const recoveryEntered = Promise.withResolvers<void>();
+    const earlyIntent = Promise.withResolvers<void>();
+    const allowReplacement = Promise.withResolvers<void>();
+    const earlyEntered = Promise.withResolvers<void>();
+    const allowEarlyResult = Promise.withResolvers<void>();
+    const independentEntered = Promise.withResolvers<void>();
+    const started: string[] = [];
+    const retained = { kind: 'from_step' as const, producer: { blockId: 'producer', scope: { kind: 'outer' as const, levels: 1 } } };
+    const coordinator = createWorkflowCoordinator({
+      store: { ...durable,
+        readCurrent: async query => {
+          if (query.blockId === 'early') await recoveryEntered.promise;
+          if (query.blockId === 'late' || query.blockId === 'independent') await earlyEntered.promise;
+          if (query.blockId === 'replacement' && !durable.readCurrent(query)) {
+            const previous = { runId, blockId: query.blockId, scope: query.scope, attempt: 0 };
+            const intent = { runId, blockId: query.blockId, path: { blockId: query.blockId, scope: query.scope },
+              blockKind: 'step' as const, parentKey: query.parentKey, memberOrdinal: query.memberOrdinal, acceptedAtMs: 1 };
+            await durable.ensureIntent({ ...intent, key: workflowInvocationKey(previous), recordId: 'previous',
+              attempt: 0, lifecycle: 'superseded', execution: detachedRun('old-native', 'previous-input') });
+            await durable.ensureIntent({ ...intent, key: workflowInvocationKey({ ...previous, attempt: 1 }), recordId: 'replacement',
+              attempt: 1, lifecycle: 'pending', previousAttemptRecordId: 'previous',
+              recovery: { conversation: 'fresh_agent', input: { kind: 'original' } } });
+          }
+          return durable.readCurrent(query);
+        },
+        ensureIntent: async intent => {
+          const row = await durable.ensureIntent(intent);
+          if (row.blockId === 'early') earlyIntent.resolve();
+          return row;
+        },
+      },
+      resolveWorkspace,
+      executeStep: async params => {
+        const id = params.step.id;
+        started.push(id);
+        if (id === 'replacement') {
+          recoveryEntered.resolve();
+          await allowReplacement.promise;
+        }
+        if (id === 'early' || id === 'late') {
+          const source = await params.producerBinding!.resolve(retained.producer);
+          expect(source?.execution).toMatchObject({ runId: 'old-native' });
+        }
+        await params.beforeInputAdmission();
+        await params.onInputAccepted(detachedRun(id === 'replacement' ? 'new-native' : id === 'independent' ? 'independent-native' : 'old-native',
+          `input-${id}`, params.execution));
+        if (id === 'early') {
+          earlyEntered.resolve();
+          await allowEarlyResult.promise;
+        }
+        if (id === 'independent') independentEntered.resolve();
+        return { kind: 'completed', result: id };
+      },
+    });
+    const running = coordinator.run({ runId, inputs: {}, executionTarget: { kind: 'detached_run' }, authorization,
+      definition: definition([step('producer'), {
+        kind: 'parallel', id: 'parallel', failurePolicy: 'collect_outcomes',
+        branches: [
+          { id: 'recovery', blocks: [{ ...step('replacement'), execution: { conversation: { kind: 'shared_run' } } }] },
+          { id: 'early-branch', blocks: [{ ...step('early'), execution: { conversation: retained } }] },
+          { id: 'late-branch', blocks: [{ ...step('late'), execution: { conversation: retained } }] },
+          { id: 'independent-branch', blocks: [freshStep('independent')] },
+        ],
+      }]),
+    });
+    try {
+      await Promise.race([earlyIntent.promise, running.then(result => { throw new Error(JSON.stringify(result)); })]);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(started).toEqual(['producer', 'replacement']);
+      allowReplacement.resolve();
+      await Promise.race([independentEntered.promise, running.then(result => { throw new Error(JSON.stringify(result)); })]);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(durable.list().find(row => row.blockId === '$root')?.sharedConversationInvocationRecordId?.detached_run).toBe('replacement');
+      expect(started).toEqual(['producer', 'replacement', 'early', 'independent']);
+    } finally {
+      allowReplacement.resolve();
+      allowEarlyResult.resolve();
+      await running;
+    }
+    await expect(running).resolves.toMatchObject({ state: 'succeeded' });
+    expect(started).toEqual(['producer', 'replacement', 'early', 'independent', 'late']);
+  });
+
   it.each([false, true])('keeps a recovered exact shared turn ahead of an unadmitted sibling with reversed declarations %s', async (reversed) => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const firstScope = [{ kind: 'branch' as const, blockId: 'parallel', branchId: 'one' }];
