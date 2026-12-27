@@ -400,6 +400,21 @@ describe('WorkspaceSyncRelationshipRow', () => {
         });
     });
 
+    it.each(['engine_problems', 'engine_error'])('uses Sync now on Retry for a running link reporting %s', async (errorCode) => {
+        const summary = createSummary(0);
+        if (!summary.status) throw new Error('Expected relationship status');
+        const recoveredStatus = { ...summary.status, state: 'watching' };
+        mountedExecuteSpy.mockResolvedValueOnce({ ok: true, result: { v: 1, relationshipId: summary.relationshipId, status: recoveredStatus } });
+        const screen = await renderScreen(<WorkspaceSyncRelationshipRow
+            summary={{ ...summary, status: { ...summary.status, state: 'error', errorCode } }} />);
+
+        await screen.pressByTestIdAsync('workspace-sync-relationship-relationship-1-status-retry');
+        expect(mountedExecuteSpy).toHaveBeenCalledWith('workspace.sync.relationship.flush', {
+            controllerMachineId: 'machine-alpha',
+            relationshipId: 'relationship-1',
+        });
+    });
+
     it('uses the existing details destination when its host surface has no pane callback', async () => {
         const summary = createSummary(0);
         const screen = await renderScreen(

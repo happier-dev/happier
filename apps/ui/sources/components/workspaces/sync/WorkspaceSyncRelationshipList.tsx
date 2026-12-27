@@ -223,10 +223,14 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
         openDetails();
     }, [openDetails, props.onOpenConflicts, props.summary]);
     const retryStatus = React.useCallback(() => {
-        // A link that could not start needs starting again; reading its status would only repeat the error.
-        if (status?.state === 'error') void runAction('enable');
-        else void refreshWorkspaceSyncStatus(scope).catch(() => undefined);
-    }, [runAction, scope, status?.state]);
+        if (status?.state === 'error' && (status.errorCode === 'engine_problems' || status.errorCode === 'engine_error')) {
+            void runAction('sync');
+        } else if (status?.state === 'error') {
+            void runAction('enable');
+        } else {
+            void refreshWorkspaceSyncStatus(scope).catch(() => undefined);
+        }
+    }, [runAction, scope, status?.errorCode, status?.state]);
     const statusLine = presentWorkspaceSyncStatusLine({
         stateKey,
         status,
