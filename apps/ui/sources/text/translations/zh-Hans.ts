@@ -9824,6 +9824,7 @@ export const zhHans: TranslationStructure = {
     },
     runtimeFailure: {
       cursorPaymentMethodRequired: "Cursor 需要付款方式。",
+      cursorProviderConnectionReset: "Cursor 在回答完成前断开了连接。请重试。",
       providerCreditRequired: "提供商因账单问题拒绝了此请求。请在提供商处充值，或选择其他模型。",
       providerPlanEnded: "请检查你在提供商处的套餐是否已结束，或是否有逾期付款。",
       freeModelsLimit: ({ agent }: { agent: string }) => `免费模型已达到使用上限。要继续，请在“设置 → 代理”中为 ${agent} 登录或添加密钥，或选择其他模型。`,

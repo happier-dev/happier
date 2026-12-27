@@ -9452,6 +9452,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         },
         runtimeFailure: {
           cursorPaymentMethodRequired: "Cursor requereix un mètode de pagament.",
+          cursorProviderConnectionReset: "Cursor ha perdut la connexió abans d’acabar la resposta. Torna-ho a provar.",
           providerCreditRequired: "El proveïdor ho ha rebutjat per la facturació. Afegeix-hi crèdit o tria un altre model.",
           providerPlanEnded: "Comprova si el teu pla amb el proveïdor s’ha acabat o si hi ha un pagament pendent.",
           freeModelsLimit: ({ agent }: { agent: string }) => `Els models gratuïts han arribat al límit. Per continuar, inicia la sessió o afegeix una clau per a ${agent} a Configuració → Agents, o tria un altre model.`,

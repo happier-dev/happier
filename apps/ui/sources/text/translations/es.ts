@@ -10134,6 +10134,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     },
     runtimeFailure: {
       cursorPaymentMethodRequired: "Cursor requiere un método de pago.",
+      cursorProviderConnectionReset: "Cursor perdió la conexión antes de terminar la respuesta. Vuelve a intentarlo.",
       providerCreditRequired: "El proveedor lo rechazó por facturación. Añade crédito allí o elige otro modelo.",
       providerPlanEnded: "Comprueba si tu plan con el proveedor ha terminado o si hay un pago pendiente.",
       freeModelsLimit: ({ agent }: { agent: string }) => `Los modelos gratuitos han alcanzado su límite. Para continuar, inicia sesión o añade una clave para ${agent} en Configuración → Agentes, o elige otro modelo.`,

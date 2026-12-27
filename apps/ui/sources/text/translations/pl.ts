@@ -9971,6 +9971,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     },
     runtimeFailure: {
       cursorPaymentMethodRequired: "Cursor wymaga metody płatności.",
+      cursorProviderConnectionReset: "Cursor utracił połączenie przed zakończeniem odpowiedzi. Spróbuj ponownie.",
       providerCreditRequired: "Dostawca odrzucił to z powodu rozliczeń. Doładuj tam środki albo wybierz inny model.",
       providerPlanEnded: "Sprawdź, czy Twój plan u dostawcy nie wygasł albo czy płatność nie jest zaległa.",
       freeModelsLimit: ({ agent }: { agent: string }) => `Darmowe modele osiągnęły limit. Aby kontynuować, zaloguj się lub dodaj klucz dla ${agent} w Ustawienia → Agenci albo wybierz inny model.`,

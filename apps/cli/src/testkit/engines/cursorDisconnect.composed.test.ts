@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import {
+  presentExecutionRunFailure,
+  presentSessionRuntimeIssue,
+} from '../../../../ui/sources/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { readRuntimeIssueMessageMeta } from '../../../../ui/sources/components/sessions/transcript/events/runtimeIssueMessage';
+
 import { withCursorEngine } from './acp';
 import { openSession, startRun } from './host';
 
@@ -28,6 +34,18 @@ describe.each([
         expect(await conversation.outcome()).toMatchObject({ status: 'failed' });
         expect(conversation.shown()).toContain('read ECONNRESET');
         if (code === 'unavailable') expect(conversation.shown()).toContain('Partial answer.');
+        const explanation = 'Cursor lost its connection before finishing the answer.';
+        if ('readAppRun' in conversation) {
+          const result = await conversation.readAppRun();
+          expect(result).toHaveProperty('run.error.runtimeIssueV1.code', 'cursor_provider_connection_reset');
+          expect('run' in result && presentExecutionRunFailure(result.run.error)?.message).toEqual(expect.stringContaining(explanation));
+        } else {
+          const issue = conversation.readAppTranscriptSources().rows
+            .map(row => readRuntimeIssueMessageMeta(row.meta)).find(Boolean);
+          expect(issue?.code).toBe('cursor_provider_connection_reset');
+          expect.soft(presentSessionRuntimeIssue(issue).summary).toEqual(expect.stringContaining(explanation));
+          expect(issue?.sanitizedPreview).toEqual(explanation);
+        }
       } finally {
         await conversation.dispose();
       }

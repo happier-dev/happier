@@ -1,4 +1,5 @@
 import {
+    readProviderConnectionLostPreview,
     readSessionStartupFailurePreview,
     type SessionRuntimeIssueV1,
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -65,6 +66,7 @@ export function projectRuntimeIssueForServer({ inputRejected: refused, ...issue 
         ?? readSessionStartupFailurePreview(issue.code, null, issue.failureCause)
         ?? presentNativeSessionSignInPreview(issue)
         ?? (providerCause.success ? presentProviderCliRefusal(createProviderErrorV1(providerCause.data)).slice(0, 2).join(' ') : null)
+        ?? readProviderConnectionLostPreview(issue.code)
         ?? presentSessionRuntimeIssueSourcePreview(source, issue.failureCause, inputRejected, issue.usageLimit);
     // Readers localize the closed line from this fact, so it travels only with that line.
     const refusal = inputRejected && staticPreview === INPUT_REFUSED_PREVIEW ? { inputRejected } : {};

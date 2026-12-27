@@ -10168,6 +10168,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         },
         runtimeFailure: {
           cursorPaymentMethodRequired: "Cursor benötigt eine Zahlungsmethode.",
+          cursorProviderConnectionReset: "Cursor hat die Verbindung verloren, bevor die Antwort fertig war. Versuche es erneut.",
           providerCreditRequired: "Der Anbieter hat dies wegen der Abrechnung abgelehnt. Lade dort Guthaben auf oder wähle ein anderes Modell.",
           providerPlanEnded: "Prüfe, ob dein Tarif beim Anbieter abgelaufen oder eine Zahlung überfällig ist.",
           freeModelsLimit: ({ agent }: { agent: string }) => `Die kostenlosen Modelle haben ihr Limit erreicht. Melde dich für ${agent} unter Einstellungen → Agenten an, füge dort einen Schlüssel hinzu oder wähle ein anderes Modell.`,

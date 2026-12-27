@@ -9,6 +9,7 @@ import {
     SESSION_WORKSPACE_FAILURE_PREVIEWS,
     type SessionWorkspaceFailureCodeV1,
     readAgentStartupFailureCode,
+    readProviderConnectionLostPreview,
     readRequesterSessionRuntimeRefusalCode,
     readSessionRuntimeIssueNativeAuthAgentId,
     readSessionPreparationFailureCode,
@@ -768,6 +769,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const carriedProviderCode = carriedCauseCode ? ProviderErrorCodeV1Schema.safeParse(carriedCauseCode) : undefined;
     const cursorBillingCause = issue?.code === 'cursor_payment_method_required'
         ? t('session.runtimeFailure.cursorPaymentMethodRequired') : null;
+    const lostProviderConnection = readProviderConnectionLostPreview(issue?.code)
+        ? t('session.runtimeFailure.cursorProviderConnectionReset') : null;
     const credentialRefused = issue?.source === 'auth_error' && issue.failureCause?.phase === 'authentication'
         && issue.failureCause.failureReason === 'authentication_required' && issue.failureCause.httpStatus === 401
         && !readSessionRuntimeIssueNativeAuthAgentId(issue);
@@ -804,7 +807,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ? t('session.runtimeFailure.freeModelsLimit', { agent: resolveAgentCatalogTitle(issue.agentId) }) : null;
     const visitorFailure = issue?.inputRejected ? null : readVisitorFailureCode(issue?.code);
     const setupFailure = presentSetupProcessFailure(issue?.failureCause?.finiteCommandFailure);
-    const localized = setupFailure ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+    const localized = setupFailure ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cutOff')
         : presentSessionContinuationFailure(issue)?.message ?? credentialRecovery
             ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined) ?? presentProviderRefusal(issue));
@@ -845,7 +848,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         recoveryAction,
         ...(providerFailure ? { providerFailure } : {}),
         summary,
-        transcriptSummary: teamAccountNotRestored ? null : setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
+        transcriptSummary: teamAccountNotRestored ? null : setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
         transcriptModelDetail: !rejectedTurnModel && issue?.code === 'provider_model_not_found'
             ? issue.failureCause?.providerErrorMessage ?? null : null,
         unexplained: summary === t('errors.agentStoppedWithError'),

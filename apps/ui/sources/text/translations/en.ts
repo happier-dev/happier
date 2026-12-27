@@ -10813,6 +10813,7 @@ const enSession = {
   },
   runtimeFailure: {
     cursorPaymentMethodRequired: 'Cursor requires a payment method.',
+    cursorProviderConnectionReset: 'Cursor lost its connection before finishing the answer. Try again.',
     providerCreditRequired: "The provider refused this for billing. Add credit there, or choose another model.",
     providerPlanEnded: "Check whether your provider plan has ended or a payment is overdue.",
     freeModelsLimit: ({ agent }: { agent: string }) => `The free models have reached their limit. To go on, sign in or add a key for ${agent} in Settings → Agents, or choose another model.`,

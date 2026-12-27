@@ -533,6 +533,13 @@ export const SessionRuntimeIssueV1Schema = lazyZodSchema(() => {
 });
 export type SessionRuntimeIssueV1 = z.infer<typeof SessionRuntimeIssueV1Schema>;
 
+/** Closed preview for an Agent that reports losing its provider during a turn. */
+export function readProviderConnectionLostPreview(code: SessionRuntimeIssueV1['code'] | undefined): string | undefined {
+  return code === 'cursor_provider_connection_reset'
+    ? 'Cursor lost its connection before finishing the answer.'
+    : undefined;
+}
+
 function readDataField(value: unknown, key: string): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   try {

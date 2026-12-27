@@ -8524,6 +8524,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
           },
           runtimeFailure: {
             cursorPaymentMethodRequired: 'Cursor 需要付款方式。',
+            cursorProviderConnectionReset: 'Cursor 在回答完成前中斷了連線。請再試一次。',
             providerCreditRequired: "提供者因帳單問題拒絕了此請求。請在提供者處儲值，或選擇其他模型。",
             providerPlanEnded: "請檢查你在提供者處的方案是否已結束，或是否有逾期付款。",
             freeModelsLimit: ({ agent }: { agent: string }) => `免費模型已達到使用上限。若要繼續，請在「設定 → 代理」中為 ${agent} 登入或新增金鑰，或選擇其他模型。`,
