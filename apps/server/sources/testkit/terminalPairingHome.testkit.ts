@@ -1,10 +1,18 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { auth } from '@/app/auth/auth';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { authRoutes } from '@/app/api/routes/auth/authRoutes';
 import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedMachineProjection';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness } from './lightSqliteHarness';
+
+export function createTerminalPairingClaim(): Readonly<{ claimSecret: string; claimSecretHash: string }> {
+    const secret = randomBytes(32);
+    return {
+        claimSecret: secret.toString('base64url'),
+        claimSecretHash: createHash('sha256').update(secret).digest('base64url'),
+    };
+}
 
 /** Real sign-in reading, authority lowering and terminal pairing routes for cross-app callers. */
 export async function createTerminalPairingHome(memberChoice: 'full' | 'restricted') {
@@ -28,7 +36,7 @@ export async function createTerminalPairingHome(memberChoice: 'full' | 'restrict
         };
         return {
             /** The new computer asks to be signed in. */
-            ask: async (publicKey: string) => await post('/v1/auth/request', { publicKey, supportsV2: true }),
+            ask: async (publicKey: string) => await post('/v1/auth/request', { publicKey, supportsV2: true, claimSecretHash: createTerminalPairingClaim().claimSecretHash }),
             /** The Team's new computer, which another person manages and which signs in as this member. */
             own: async ({ homeId, managedId }: Readonly<{ homeId: string; managedId: string }>) => {
                 await db.managedMachine.create({ data: { id: managedId, homeId, custodianAccountId: managing.id,

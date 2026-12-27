@@ -13324,9 +13324,10 @@ approving Account security epoch and snapshots any current sign-in evidence.
 If that snapshot is empty, approval still succeeds and its 0.3 response
 includes `unattendedTeamAccess: "authentication_evidence_unavailable"`.
 Pairing supplies no inherited sign-in evidence. The terminal credential
-continues to be subject to the Team's existing sign-in policy. Claim and
-claimless polling still refuse when a recorded approval epoch or non-empty
-evidence is no longer current.
+continues to be subject to the Team's existing sign-in policy. Claim still
+refuses when a recorded approval epoch or non-empty evidence is no longer
+current. Polling returns only the state. A request without a claim hash can't be
+approved: the approver receives 426 `terminal_provisioning_update_required`.
 
 The 0.3 success field is optional. A 0.2 reader that ignores the added field
 still sees `success: true`. The 0.3 client also accepts a receipt without the

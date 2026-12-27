@@ -1,3 +1,4 @@
+import { createTerminalPairingClaim } from "@/testkit/terminalPairingHome.testkit";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -100,7 +101,7 @@ describe("authRoutes (terminal auth request for a computer somebody else manages
             retention: {}, wakeOnAcceptedMessage: false, allocation: "bound" } });
         const terminal = createTerminalKeypair();
         expect((await app.inject({ method: "POST", url: "/v1/auth/request",
-            payload: { publicKey: terminal.publicKeyBase64, supportsV2: true } })).statusCode).toBe(200);
+            payload: { publicKey: terminal.publicKeyBase64, supportsV2: true, claimSecretHash: createTerminalPairingClaim().claimSecretHash } })).statusCode).toBe(200);
 
         const answered = await app.inject({ method: "POST", url: "/v1/auth/response", headers: { authorization: `Bearer ${token}` },
             payload: { publicKey: terminal.publicKeyBase64, responseKind: "tokenOnly",

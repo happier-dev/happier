@@ -70,7 +70,7 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
         return { status: "expired" } as const;
     }
     if (isTerminalAuthRequestDeclined(authRequest)) return { status: "not_found" } as const;
-    if (!authRequest.supportsV2) return { status: "update_required" } as const;
+    if (!authRequest.supportsV2 || !authRequest.claimSecretHash) return { status: "update_required" } as const;
     if (authRequest.deploymentAppEnrollment !== null && !await deploymentAppTerminalEnrollmentIsActiveInTx(
         tx, authRequest.deploymentAppEnrollment, input.accountId)) return { status: 'enrollment_unavailable' } as const;
 
@@ -89,7 +89,7 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
     if (!account) return { status: "material_unavailable" } as const;
     const candidate = MachineInstallationPairingCandidateV1Schema.safeParse(authRequest.installationBindingCandidate);
     if (restricted) {
-        if (!authRequest.claimSecretHash || authRequest.deploymentAppEnrollment !== null
+        if (authRequest.deploymentAppEnrollment !== null
             || candidate.data?.supportsRestrictedMachine !== true) return { status: "update_required" } as const;
         const binding = MachineInstallationStoredBindingSchema.safeParse(submittedInstallationBinding);
         if (!binding.success) return { status: "installation_binding_invalid" } as const;
@@ -106,7 +106,7 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
         tx, accountId: input.accountId, account,
         responseBase64: input.response,
         responseKind,
-        allowRotatedTerminal: authRequest.claimSecretHash !== null && authRequest.deploymentAppEnrollment === null,
+        allowRotatedTerminal: authRequest.deploymentAppEnrollment === null,
         allowAccountSigningKeyPin: !restricted && submittedInstallationBinding !== undefined
             && candidate.data?.supportsAccountSigningKeyPin === true,
         allowRestrictedMachine: restricted,

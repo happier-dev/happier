@@ -1,3 +1,4 @@
+import { createTerminalPairingClaim } from "@/testkit/terminalPairingHome.testkit";
 import Fastify from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -189,7 +190,7 @@ describe('Finding #12 security-boundary proof: app.authenticate rejects revoked/
             const reqKey = randomBytes(32);
             const reqKeyB64 = reqKey.toString('base64');
             const reqKeyHex = reqKey.toString('hex');
-            await db.terminalAuthRequest.create({ data: { publicKey: reqKeyHex } });
+            await db.terminalAuthRequest.create({ data: { publicKey: reqKeyHex, supportsV2: true, claimSecretHash: createTerminalPairingClaim().claimSecretHash } });
 
             revokeApproverOnAuth = true;
             const response = await app.inject({

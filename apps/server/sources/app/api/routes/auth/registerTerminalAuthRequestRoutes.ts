@@ -20,7 +20,7 @@ import { type Fastify } from "../../types";
 import { terminalAuthRequestExpiresAt, type TerminalAuthRequestPolicy } from "./terminalAuthRequestPolicy";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
-import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
 import { inspectProvisioningResponseKind } from "./provisioningResponsePolicy";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import {
@@ -134,20 +134,10 @@ export function registerTerminalAuthRequestRoutes(
             response: {
                 200: z.union([
                     z.strictObject({ state: z.literal('requested'), expiresAt: z.number().check(z.int()) }),
-                    z.strictObject({
-                        state: z.literal('authorized'),
-                        token: z.string(),
-                        response: z.string(),
-                        serverIdentityId: z.optional(z.string()),
-                        installationBinding: z.optional(z.unknown()),
-                    }),
                     z.strictObject({ state: z.literal('authorized') }),
                 ]),
                 400: z.strictObject({ error: z.literal('invalid_installation_binding_candidate') }),
-                409: z.object({ error: z.enum([
-                    'claim_mismatch',
-                    'credential_authentication_evidence_unavailable',
-                ]) }),
+                409: z.object({ error: z.literal('claim_mismatch') }),
                 410: z.object({ error: z.enum(['expired', 'consumed']) }),
                 401: z.object({
                     error: z.literal('Invalid public key')
@@ -218,42 +208,7 @@ export function registerTerminalAuthRequestRoutes(
             });
 
         if (answer.response && answer.responseAccountId) {
-            // If this request is claim-gated, never return the bearer token on the unauthenticated polling endpoint.
-            if (answer.claimSecretHash) {
-                return reply.send({ state: "authorized" as const });
-            }
-            const serverIdentityId = await getOrCreateServerIdentityId(process.env);
-            const requestHomeEnv = await readRequestHomeEnv(request);
-            const tokenResult = await inReadSnapshot(async (tx) => {
-                const resolved = await resolveApprovedTerminalEvidenceInTx(tx, {
-                    accountId: answer.responseAccountId!,
-                    approvalTokenEpoch: answer.approvalTokenEpoch,
-                    snapshotValue: answer.authenticationEvidence,
-                    requestHomeEnv,
-                });
-                if (resolved.status === "unavailable") {
-                    return { status: "evidence_unavailable" } as const;
-                }
-                return { status: "created", token: await auth.createTokenInTx(tx, answer.responseAccountId!, { session: answer.id,
-                    ...(answer.deploymentAppEnrollment !== null ? { deploymentAppEnrollment: answer.deploymentAppEnrollment } : {}) }, { signIn: { existing: answer.id },
-                    kind: "terminal",
-                    authority: "account_automation",
-                    ...(resolved.evidence.length > 0 ? { authenticationEvidence: resolved.evidence } : {}),
-                }) } as const;
-            }).catch(error => {
-                if (error instanceof AccountSignInMissingError) return { status: "consumed" } as const;
-                throw error;
-            });
-            if (tokenResult.status === "consumed") return reply.code(410).send({ error: "consumed" as const });
-            if (tokenResult.status === "evidence_unavailable") {
-                return reply.code(409).send({ error: "credential_authentication_evidence_unavailable" as const });
-            }
-            return reply.send(buildTerminalAuthAuthorizedPayload({
-                token: tokenResult.token,
-                response: answer.response,
-                serverIdentityId,
-                installationBinding: answer.installationBinding,
-            }));
+            return reply.send({ state: "authorized" as const });
         }
 
         return reply.send({ state: 'requested', expiresAt: terminalAuthRequestExpiresAt(answer.createdAt, terminalAuthPolicy) });
