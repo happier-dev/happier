@@ -90,6 +90,7 @@ export interface ComposerDocumentOwner {
      * `restoreSubmitted` (refused or failed). False when the box no longer holds it or this draft can't keep it.
      */
     holdSubmitted(currentness: ComposerDraftFieldCurrentness, localId: string): boolean;
+    readSubmitted?(): ReadonlyMap<ComposerDraftFieldCurrentness, Readonly<{ localId: string; document: ComposerDraftDocument }>>;
     restoreSubmitted(currentness: ComposerDraftFieldCurrentness): boolean;
     clearAccepted(currentness: ComposerDraftFieldCurrentness): ComposerDraftClearAcceptedResult;
     clear(reason: ComposerDraftClearReason): void;
@@ -276,7 +277,7 @@ export function createEphemeralComposerDocumentOwner(input: Readonly<{
     let structuredInputMentionsMutationRevision = 0;
     let composerAttachmentsMutationRevision = 0;
     const listeners = new Set<() => void>();
-    const submitted = new Map<ComposerDraftFieldCurrentness, ComposerDraftDocument>();
+    const submitted = new Map<ComposerDraftFieldCurrentness, Readonly<{ localId: string; document: ComposerDraftDocument }>>();
 
     const emit = () => {
         input.onDocumentChange?.(document);
@@ -337,11 +338,15 @@ export function createEphemeralComposerDocumentOwner(input: Readonly<{
             structuredInputMentionsMutationRevision,
             composerAttachmentsMutationRevision,
         }),
-        holdSubmitted: (currentness) => {
+        readSubmitted: () => submitted,
+        holdSubmitted: (currentness, localId) => {
             if (!sameComposerDocumentRef(input.ref, currentness.ref)
                 || textMutationRevision !== currentness.textMutationRevision) return false;
             const attachmentsCurrent = composerAttachmentsMutationRevision === currentness.composerAttachmentsMutationRevision;
-            submitted.set(currentness, { ...document, composerAttachments: attachmentsCurrent ? document.composerAttachments : [] });
+            submitted.set(currentness, {
+                localId,
+                document: { ...document, composerAttachments: attachmentsCurrent ? document.composerAttachments : [] },
+            });
             replaceDocument({ ...EMPTY_DOCUMENT, composerAttachments: attachmentsCurrent ? [] : document.composerAttachments });
             return true;
         },
@@ -350,7 +355,7 @@ export function createEphemeralComposerDocumentOwner(input: Readonly<{
             if (!held) return false;
             submitted.delete(currentness);
             const joined = joinSubmittedComposerDocument(
-                { text: held.text, mentions: held.structuredInputMentions, attachments: held.composerAttachments },
+                { text: held.document.text, mentions: held.document.structuredInputMentions, attachments: held.document.composerAttachments },
                 { text: document.text, mentions: document.structuredInputMentions, attachments: document.composerAttachments },
             );
             replaceDocument({ text: joined.text, structuredInputMentions: joined.mentions, composerAttachments: joined.attachments });
@@ -360,7 +365,8 @@ export function createEphemeralComposerDocumentOwner(input: Readonly<{
             const held = submitted.get(currentness);
             if (held) {
                 submitted.delete(currentness);
-                const changes = readComposerDraftDocumentChanges(held, EMPTY_DOCUMENT);
+                for (const listener of listeners) listener();
+                const changes = readComposerDraftDocumentChanges(held.document, EMPTY_DOCUMENT);
                 return { changed: changes.text || changes.structuredInputMentions || changes.composerAttachments, changes,
                     acceptedFieldsCurrent: { text: true, structuredInputMentions: true, composerAttachments: true } };
             }

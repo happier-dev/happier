@@ -336,6 +336,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const loadedRunAddressRef = React.useRef<string | null>(null);
     // Keep the composer mounted through a detached Send and any refresh after it fails.
     const retainedDraftAddressRef = React.useRef<string | null>(null);
+    const onDetachedDraftRetentionChange = React.useCallback((retain: boolean) => {
+        retainedDraftAddressRef.current = retain ? runAddressKey : null;
+    }, [runAddressKey]);
     // Request currentness: concurrent loads (route effect, bus notification,
     // interaction, header Refresh) settle in arbitrary order, so only the newest
     // request may write state. Without this an older response overwrites a newer
@@ -1022,13 +1025,11 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         })(), { tag: `SessionExecutionRunDetailsView.${kind}` });
     }, [actionScopeIsCurrent, cancellableInputTurn, executeAction, runOperation, load, pendingInteraction,
         props.runId, props.sessionId, resumeNeedsInput, runAddressKey]);
-    const detachedBoundedRun = props.sessionId === null && state.status === 'loaded' && state.run.runClass === 'bounded';
     const busyRun = targetRunTurnInFlight === true;
     const requestedRunAction = executionRunRecipientState.executionRunRequestedAction.kind;
     const sendWithResume = promotedSideQuestion || composingResumeInput;
     const submitRunConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
         if (props.sessionId === null ? !props.workspace : !sendWithResume) throw new Error(t('common.unavailable'));
-        if (props.sessionId === null) retainedDraftAddressRef.current = runAddressKey;
         const structuredInput = readHappierStructuredInputV1FromMeta(submission.metaOverrides);
         const requested = submission.requestedAction?.kind ?? requestedRunAction;
         const delivery = !busyRun || requested === 'enqueue'
@@ -1050,7 +1051,6 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 ? t('session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain')
                 : resolveActionExecutionErrorMessage(result, t('errors.failedToSendMessage')));
         }
-        if (props.sessionId === null) retainedDraftAddressRef.current = null;
         submission.onOutboundHandoff();
         if (props.sessionId !== null) void load();
     }, [actionScopeIsCurrent, executeAction, runOperation, load, sendWithResume, props.runId, props.sessionId, props.workspace, runAddressKey, busyRun, requestedRunAction]);
@@ -1498,7 +1498,6 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             serverId={props.serverId ?? session?.serverId}
                             canSendMessages={canSendRunMessages}
                             isSendDisabled={!canSend || keptDraftClosed}
-                            lockSendWhilePending={detachedBoundedRun}
                             submitAccessibilityLabel={props.sessionId === null
                                 ? busyRun ? resolveExecutionRunRequestedActionLabel(requestedRunAction) : t('common.send')
                                 : undefined}
@@ -1510,6 +1509,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             initialText={props.initialText}
                             executionRunRequestedAction={executionRunRecipientState.executionRunRequestedAction}
                             onExecutionRunRequestedActionSent={executionRunRecipientState.clearSentExecutionRunRequestedAction}
+                            onExecutionRunRequestedActionRestored={executionRunRecipientState.restoreSentExecutionRunRequestedAction}
+                            onDraftRetentionChange={props.sessionId === null ? onDetachedDraftRetentionChange : undefined}
                             extraActionChips={executionRunRoutingControls.extraActionChips}
                             initialLocalId={props.retryInputLocalId}
                             browserContextState={browserContextRuntime?.composerContext.state ?? null}

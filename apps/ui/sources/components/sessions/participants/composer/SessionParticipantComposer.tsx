@@ -14,6 +14,10 @@ import type {
 import { DEFAULT_PENDING_REQUESTED_ACTION_V1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { composerRefsV1Equal } from '@happier-dev/protocol/plugins/ui/composerRef';
 import * as React from 'react';
+import { View } from 'react-native';
+
+import { MarkdownView } from '@/components/markdown/MarkdownView';
+import { UserMessageBubble, userMessageBubbleAlignerStyle } from '@/components/sessions/transcript/UserMessageBubble';
 
 import type {
     ComposerReferenceSearchHost,
@@ -185,8 +189,6 @@ type SessionParticipantComposerProps = Readonly<{
     disabled?: boolean;
     /** Keep authoring available while the host is waiting for a required selection or resource. */
     isSendDisabled?: boolean;
-    /** A detached bounded Run has no exact input ID for a steering Send. */
-    lockSendWhilePending?: boolean;
     /** The destination’s rich expression admission. Session input supports a separate send. */
     expressionAttachmentDelivery?: 'send' | 'draft' | 'unavailable';
     recipient: ParticipantRecipientV1 | null;
@@ -195,6 +197,8 @@ type SessionParticipantComposerProps = Readonly<{
     executionRunRequestedAction?: PendingRequestedActionV1;
     /** The draft was taken with this choice; a refused draft keeps it. */
     onExecutionRunRequestedActionSent?: (sent: PendingRequestedActionV1) => void;
+    onExecutionRunRequestedActionRestored?: (sent: PendingRequestedActionV1) => void;
+    onDraftRetentionChange?: (hasDraftOrSubmittedMessage: boolean) => void;
     extraActionChips?: ReadonlyArray<AgentInputExtraActionChip>;
     browserContextState?: BrowserContextState | null;
     /** Host-owned initial text for a newly mounted draft; never overwrites an existing edit. */
@@ -321,6 +325,20 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         isCurrent: isParticipantComposerCurrent,
         onDocumentChange: () => notifyComposerPresentationTargetChanged(composerRef),
     });
+    const detachedRunComposer = props.sessionId === null && props.requestsOfRunId !== undefined && props.submitPreparedMessage !== undefined;
+    const readSubmittedCount = () => detachedRunComposer ? participantComposerDocumentOwner.readSubmitted?.().size ?? 0 : 0;
+    const submittedCount = React.useSyncExternalStore(participantComposerDocumentOwner.observe, readSubmittedCount, readSubmittedCount);
+    const { onDraftRetentionChange } = props;
+    React.useLayoutEffect(() => {
+        if (!onDraftRetentionChange) return;
+        const update = () => {
+            const { document } = participantComposerDocumentOwner.read();
+            onDraftRetentionChange(Boolean(document.text.trim()) || document.composerAttachments.length > 0
+                || (participantComposerDocumentOwner.readSubmitted?.().size ?? 0) > 0);
+        };
+        update();
+        return participantComposerDocumentOwner.observe(update);
+    }, [onDraftRetentionChange, participantComposerDocumentOwner]);
     useAbandonedSends(composerAccountLifetime, props.launcherDraftKey ? null : runDraftAddress);
     // The synchronized draft says out loud when it is not reaching the
     // user's other devices; an ephemeral participant draft has nothing to say.
@@ -485,8 +503,6 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         },
     });
     const [isUploadingAttachments, setIsUploadingAttachments] = React.useState(false);
-    const [isSending, setIsSending] = React.useState(false);
-    const sendPendingRef = React.useRef(false);
     const activeTransferDraftScopeRef = React.useRef(transferDraftScope);
 
     React.useEffect(() => {
@@ -711,7 +727,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             Modal.alert(t('common.error'), t('session.sharing.noEditPermission'));
             return;
         }
-        if (props.disabled || props.isSendDisabled || sendPendingRef.current) return;
+        if (props.disabled || props.isSendDisabled) return;
 
         const preserveDraft = sendOptions?.preserveDraft === true;
         const currentDocument = readParticipantDocument();
@@ -737,19 +753,9 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         } : currentSnapshot;
         const submittedCurrentness = preserveDraft ? null : participantComposerDocumentOwner.captureCurrentness();
         const releaseAttachmentDrafts = preserveDraft ? undefined : transferDraftManager.retainDraftsForSubmit();
-        if (props.lockSendWhilePending) {
-            sendPendingRef.current = true;
-            setIsSending(true);
-        }
-        const finishSubmission = () => {
-            if (props.lockSendWhilePending) {
-                sendPendingRef.current = false;
-                setIsSending(false);
-            }
+        // A detached Run has no Session upload drafts. Hold its captured text before yielding to another send.
+        const submittedTransferDrafts = preserveDraft || detachedRunComposer ? [] : await transferDraftManager.prepareDraftsForSubmit().catch(error => {
             releaseAttachmentDrafts?.();
-        };
-        const submittedTransferDrafts = preserveDraft ? [] : await transferDraftManager.prepareDraftsForSubmit().catch(error => {
-            finishSubmission();
             throw error;
         });
         const submittedTransferDraftIds = new Set(submittedTransferDrafts.map((draft) => draft.id));
@@ -796,7 +802,9 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                     const onOutboundHandoff = () => {
                         if (!preserveDraft) {
                             releaseDraftIdentity();
-                            if (props.executionRunRequestedAction) props.onExecutionRunRequestedActionSent?.(props.executionRunRequestedAction);
+                            if (!detachedRunComposer && props.executionRunRequestedAction) {
+                                props.onExecutionRunRequestedActionSent?.(props.executionRunRequestedAction);
+                            }
                         }
                         handoff.accept();
                         clearSubmittedTransferDrafts();
@@ -994,6 +1002,9 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                     // The submitted message keeps its id while the box takes a new draft.
                     releaseDraftIdentity();
                     participantComposerDocumentOwner.holdSubmitted(submittedCurrentness, submissionLocalId);
+                    if (detachedRunComposer && props.executionRunRequestedAction) {
+                        props.onExecutionRunRequestedActionSent?.(props.executionRunRequestedAction);
+                    }
                     if (sentMessage && snapshot.text.trim()) showSentMessage(sentMessage, { text: snapshot.text.trim() });
                 },
                 restore: () => {
@@ -1005,6 +1016,9 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                             && !current.text.trim() && current.attachments.length === 0
                             && transferDraftManager.getDraftsSnapshot().every(draft => submittedTransferDraftIds.has(draft.id))) {
                             draftIdentity.pendingLocalId = submissionLocalId;
+                            if (detachedRunComposer && props.executionRunRequestedAction) {
+                                props.onExecutionRunRequestedActionRestored?.(props.executionRunRequestedAction);
+                            }
                         }
                     };
                     if (!sentMessage) restore();
@@ -1023,7 +1037,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             ) {
                 Modal.alert(t('common.error'), t('common.unavailable'));
             }
-        }).finally(finishSubmission), { tag: 'SessionParticipantComposer.sendMessage' });
+        }).finally(releaseAttachmentDrafts), { tag: 'SessionParticipantComposer.sendMessage' });
     }, [
         props.browserContextState,
         props.canSendMessages,
@@ -1031,15 +1045,16 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         props.emptyInputText,
         props.isSendDisabled,
         props.launcherDraftKey,
-        props.lockSendWhilePending,
         props.executionRunRequestedAction,
         props.onExecutionRunRequestedActionSent,
+        props.onExecutionRunRequestedActionRestored,
         props.recipient,
         props.sessionId,
         props.submitPreparedMessage,
         attachmentsUploadConfig,
         composerAccountLifetime,
         draftIdentity,
+        detachedRunComposer,
         participantComposerAttachmentEntriesById,
         participantMachineTarget?.machineId,
         participantServerId,
@@ -1084,6 +1099,13 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
     return (
         <PluginContextualResourceStoreProvider>
             {participantComposerPresentation.beforeComposer}
+            {submittedCount > 0 ? Array.from(participantComposerDocumentOwner.readSubmitted?.().values() ?? [], ({ localId, document: submitted }) => (
+                <View key={localId} style={userMessageBubbleAlignerStyle}>
+                    <UserMessageBubble externalLabel={t('session.pendingMessages.title')}>
+                        <MarkdownView markdown={submitted.text} profile="user" />
+                    </UserMessageBubble>
+                </View>
+            )) : null}
             <ParticipantAgentInput
                 requestsOfRunId={props.sessionId === null ? undefined : props.requestsOfRunId}
                 statusRegions={participantComposerPresentation.statusRegions}
@@ -1135,8 +1157,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                     signal,
                     composerReferenceHost: participantComposerReferenceHost,
                 })}
-                isSending={isSending}
-                isSendDisabled={isSending || !props.canSendMessages || props.disabled || props.isSendDisabled || composerInputEffects.composerInputLock !== null}
+                isSendDisabled={!props.canSendMessages || props.disabled || props.isSendDisabled || composerInputEffects.composerInputLock !== null}
                 disabled={!props.canSendMessages || props.disabled || composerInputEffects.composerInputLock?.mode === 'editAndSubmit'}
                 extraActionChips={extraActionChips}
                 statusBadges={uploadWaitingBadge ? [uploadWaitingBadge, ...statusBadges] : statusBadges}

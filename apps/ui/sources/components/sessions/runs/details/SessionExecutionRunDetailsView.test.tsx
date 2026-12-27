@@ -1064,42 +1064,105 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.findByTestId('session-run-details-stop')).not.toBeNull();
     });
 
-    it('keeps one waiting reply to a busy detached bounded Run pending past 30 seconds', async () => {
-        runState = liveRun({ runClass: 'bounded', retentionPolicy: 'ephemeral', turnInFlight: true });
-        latestToolResult = { text: 'The selected line is safe.' };
-        const reply = createDeferred<unknown>();
-        sendReply = () => reply.promise;
-        try {
-            await mount({ sessionId: null, workspace: { machineId: 'm1' } });
-            await loaded();
-            await selectRunDelivery('enqueue');
-            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-            const prompt = 'Use the other example instead';
-            const input = screen.findAllByTestId('new-session-composer-input').find(node => typeof node.props.onChangeText === 'function')!;
-            await act(async () => input.props.onChangeText(prompt));
-            const onSend = screen.findByType(AgentInput).props.onSend;
-            await act(async () => {
-                onSend({ inputTextOverride: prompt });
-            });
-            await vi.waitFor(() => expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(1), { timeout: 5_000 });
-            const sent = ExecutionRunSendRequestSchema.parse(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)[0]?.[1]);
-            expect(sent).toMatchObject({ message: prompt, delivery: 'prompt' });
-            await act(async () => { await vi.advanceTimersByTimeAsync(30_001); });
-            expect(Modal.alert).not.toHaveBeenCalled();
-            const revisedDraft = 'Keep this edit for the next turn';
-            await act(async () => input.props.onChangeText(revisedDraft));
-            await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: revisedDraft }));
-            expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(1);
-            expect(screen.findByType(AgentInput).props.isSending).toBe(true);
-            await act(async () => reply.resolve({ ok: true }));
-            await vi.waitFor(() => expect(screen.findByType(AgentInput).props.isSending).toBe(false));
-            expect(readComposerText(screen.findByType(AgentInput))).toBe(revisedDraft);
-            expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(1);
-            expect(Modal.alert).not.toHaveBeenCalled();
-        } finally {
-            vi.useRealTimers();
-            reply.resolve({ ok: true });
-        }
+    it('sends a replacement past a waiting reply to a busy detached one-task Run', async () => {
+        const { ExecutionRunHostBridge } = await import('../../../../../../cli/src/agent/runtime/bridges/executionRun/ExecutionRunHostBridge');
+        const { startExecutionRun } = await import('../../../../../../cli/src/agent/runtime/bridges/executionRun/startExecutionRun');
+        const { createTestExecutionRunHostRuntime } = await import('../../../../../../cli/src/agent/runtime/bridges/executionRun/testkit/runtime');
+        const initialTurn = createDeferred<void>();
+        const replacementTurn = createDeferred<void>();
+        const waitingTurn = createDeferred<void>();
+        const turns = [initialTurn, replacementTurn, waitingTurn];
+        const prompts: string[] = [];
+        const { runtime, emit } = createTestExecutionRunHostRuntime({
+            sendPrompt: (_runtimeId, prompt) => { prompts.push(prompt); },
+            waitForTurnCompletion: () => turns[prompts.length - 1]!.promise,
+            cancel: () => { initialTurn.resolve(); },
+        });
+        const sendAcp = async () => {};
+        const bridge = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: process.cwd(), sendAcp });
+        const host = bridge as unknown as Pick<Parameters<typeof startExecutionRun>[0],
+            'runs' | 'controllers' | 'enqueueMarkerWrite' | 'writeActivityMarker' | 'finishRun' | 'executeBoundedRun' | 'voiceAgentManager'>;
+        onTestFinished(async () => {
+            for (const turn of turns) turn.resolve();
+            await bridge.dispose();
+        });
+        const { runId } = await startExecutionRun({
+            params: { sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+                instructions: 'Start working', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+                runClass: 'bounded', ioMode: 'streaming' },
+            parentProvider: 'codex', sendAcp, streamedTranscriptSession: null,
+            createRuntime: () => ({
+                ...runtime,
+                interaction: {
+                    kind: 'retained_agent_session.v1',
+                    capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
+                },
+            }),
+            getNowMs: Date.now, budgetRegistry: null,
+            runs: host.runs, controllers: host.controllers,
+            enqueueMarkerWrite: host.enqueueMarkerWrite.bind(host), writeActivityMarker: host.writeActivityMarker.bind(host),
+            finishRun: host.finishRun.bind(host), executeBoundedRun: host.executeBoundedRun.bind(host),
+            send: bridge.send.bind(bridge), voiceAgentManager: host.voiceAgentManager,
+        });
+        await vi.waitFor(() => expect(prompts).toHaveLength(1));
+        runState = ExecutionRunPublicStateSchema.parse(bridge.getPublic(runId));
+        getReply = async () => {
+            runState = ExecutionRunPublicStateSchema.parse(bridge.getPublic(runId));
+            return wireResult();
+        };
+        sendReply = ({ runId, ...input }) => bridge.send(runId, input);
+        const details = React.createRef<SessionExecutionRunDetailsViewHandle>();
+        await mount({ runId, sessionId: null, workspace: { machineId: 'm1' }, ref: details });
+        await loaded();
+        await act(async () => {
+            getStorage().setState(state => ({
+                settings: { ...state.settings, sessionMessageSendMode: 'server_pending',
+                    sessionBusySteerSendPolicy: 'steer_immediately' },
+            }));
+        });
+
+        const waiting = 'Use the other example instead';
+        const replacement = 'Stop and use the short example';
+        const input = screen.findAllByTestId('new-session-composer-input').find(node => typeof node.props.onChangeText === 'function')!;
+        await selectRunDelivery('enqueue');
+        await act(async () => input.props.onChangeText(waiting));
+        await screen.pressByTestIdAsync('new-session-composer-send');
+        await vi.waitFor(() => expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(1));
+        expect(composer()[0]!.props.executionRunRequestedAction).toEqual({ v: 1, kind: 'steer_if_active' });
+        expect(screen.getTextContent()).toContain(waiting);
+        expect(prompts).toHaveLength(1);
+
+        await selectRunDelivery('send_now');
+        await act(async () => input.props.onChangeText(replacement));
+        await screen.pressByTestIdAsync('new-session-composer-send');
+        // A second press on the now-empty box must not repeat its previous draft.
+        await act(async () => screen.findByType(AgentInput).props.onSend());
+        await vi.waitFor(() => expect(prompts).toHaveLength(2));
+        expect(prompts[1]).toContain(replacement);
+        expect(screen.getTextContent()).toContain(waiting);
+
+        const revisedDraft = 'Keep this edit for the next turn';
+        await act(async () => input.props.onChangeText(revisedDraft));
+        await act(async () => {
+            emit({ type: 'model-output', fullText: 'Here is the short example' });
+            replacementTurn.resolve();
+        });
+        await vi.waitFor(() => expect(prompts).toHaveLength(3));
+        expect(prompts[2]).toContain(waiting);
+        await act(async () => {
+            emit({ type: 'model-output', fullText: 'Here is the other example' });
+            waitingTurn.resolve();
+        });
+        await vi.waitFor(() => expect(bridge.get(runId)).toMatchObject({ status: 'succeeded', latestToolResult: 'Here is the other example' }));
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND).map(([, request]) =>
+            ExecutionRunSendRequestSchema.parse(request))).toMatchObject([
+            { message: waiting, delivery: 'prompt' },
+            { message: replacement, delivery: 'interrupt' },
+        ]);
+        await vi.waitFor(() => expect(screen.getTextContent()).not.toContain(waiting));
+        await act(async () => { await details.current!.reload(); });
+        expect(readComposerText(screen.findByType(AgentInput))).toBe(revisedDraft);
+        expect(Modal.alert).not.toHaveBeenCalled();
     });
     it.each(['bounded refusal', 'long-lived refusal', 'lost reply'] as const)(
         'preserves a busy detached Run draft and reloads after %s', async outcome => {

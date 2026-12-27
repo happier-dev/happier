@@ -70,6 +70,7 @@ export function useSessionRecipientState(params: Readonly<{
     setExecutionRunRequestedAction: (next: PendingRequestedActionV1) => void;
     /** A choice counts for the one message it was sent with; a choice made since then stays. */
     clearSentExecutionRunRequestedAction: (sent: PendingRequestedActionV1) => void;
+    restoreSentExecutionRunRequestedAction: (sent: PendingRequestedActionV1) => void;
     sessionMessage: SessionDraftSessionMessagingValueV1 | null;
     setSessionMessage: (next: SessionDraftSessionMessagingValueV1 | null) => void;
     clearPersistedSessionMessage: () => void;
@@ -297,6 +298,10 @@ export function useSessionRecipientState(params: Readonly<{
         setExecutionRunRequestedAction((current) => current === sent ? null : current);
     }, []);
 
+    const restoreSentExecutionRunRequestedAction = React.useCallback((sent: PendingRequestedActionV1) => {
+        setExecutionRunRequestedAction(current => current ?? sent);
+    }, []);
+
     const setSessionMessage = React.useCallback((next: SessionDraftSessionMessagingValueV1 | null) => {
         if (params.accountLifetime && !scopeIsCurrent()) return;
         const value = next === null ? null : SessionDraftSessionMessagingValueV1Schema.parse(next);
@@ -319,6 +324,7 @@ export function useSessionRecipientState(params: Readonly<{
         executionRunRequestedAction: executionRunRequestedAction ?? RUN_SEND_DEFAULT[busySendBehavior],
         setExecutionRunRequestedAction: setPersistedExecutionRunRequestedAction,
         clearSentExecutionRunRequestedAction,
+        restoreSentExecutionRunRequestedAction,
         sessionMessage,
         setSessionMessage,
         clearPersistedSessionMessage,
