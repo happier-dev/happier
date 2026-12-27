@@ -23,7 +23,7 @@ import { randomUUID } from 'node:crypto';
 import type { Server } from 'socket.io';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { ActionExecuteFailureSchema, ActionOperationAcceptedResultSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, ActionOperationAcceptedResultSchema, readActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveEffectiveMachineRoleInTx, resolveCurrentMachineRecipientAccountIdsInTx,
     resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -74,6 +74,14 @@ type FiniteWakePreparation = Readonly<{ kind: 'not-needed' | 'ready'; isCurrent(
         /** The installed controller's own refusal code, so the Action result names why it could not wake. */
         controllerErrorCode?: string; failureCause?: ActionFailureCauseV1 }>
     | Readonly<{ kind: 'submitted-unknown' }>;
+
+export function projectManagedFiniteWakeFailureCause(unavailable: Extract<FiniteWakePreparation, { kind: 'unavailable' }>): ActionFailureCauseV1 | undefined {
+    const reason = unavailable.reason ?? unavailable.controllerErrorCode;
+    return unavailable.failureCause ?? (reason === undefined ? undefined : readActionFailureCauseV1({
+        phase: 'machines.managed.wake', errorClass: 'Error', errorCode: 'target_unavailable',
+        nativeErrorReason: reason, httpStatus: null,
+    }));
+}
 
 type VerifiedExternalActionBinding = NonNullable<Awaited<ReturnType<typeof auth.verifyExternalActionExecutionAuthorization>>>;
 

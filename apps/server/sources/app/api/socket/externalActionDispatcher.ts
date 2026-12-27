@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { ActionExecuteFailureSchema, ClientActionRpcFailureCodeV1Schema, ActionFailureCauseV1Schema, projectActionFailureCauseV1, readActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, ClientActionRpcFailureCodeV1Schema, ActionFailureCauseV1Schema, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalActionPreOpenFailureCodeSchema, type ExternalActionPreOpenFailureCode } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
@@ -60,7 +60,7 @@ import { getAccountSessionSocketRoom } from "@/app/api/socketRooms";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { isExternalActionManagedWakeRootV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { prepareManagedFiniteActionWake } from '@/app/machines/managed/managedWake';
+import { prepareManagedFiniteActionWake, projectManagedFiniteWakeFailureCause } from '@/app/machines/managed/managedWake';
 import { readManagedGuestActivityPublicationRowInTx } from '@/app/machines/managed/managedGuestActivity';
 import { log } from '@/utils/logging/log';
 import { isExternalActionManagedResourceAction, readExternalActionManagedAcquireAdmission,
@@ -1146,9 +1146,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             if (finiteWake.kind === 'submitted-unknown') return { kind: 'submitted_unknown', cause: { reason: 'managed_wake_unconfirmed' } };
             if (finiteWake.kind === 'unavailable') return createPlacementError({ code: 'target_unavailable',
                 refusalBranch: 'finite_wake_unavailable', requestId: request.envelope.requestId, machineId,
-                failureCause: finiteWake.failureCause ?? ((finiteWake.reason ?? finiteWake.controllerErrorCode) === undefined
-                    ? undefined : readActionFailureCauseV1({ phase: 'machines.managed.wake', errorClass: 'Error', errorCode: 'target_unavailable',
-                        nativeErrorReason: finiteWake.reason ?? finiteWake.controllerErrorCode, httpStatus: null })),
+                failureCause: projectManagedFiniteWakeFailureCause(finiteWake),
             });
         }
         const authorization = await runDispatchPhase('execution_authorization', machineId, async () => (

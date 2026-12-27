@@ -55,7 +55,7 @@ import { ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actio
 import { StrictJsonValueSchema, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { isSessionUsageLimitResetCreditRpcMethodV1, resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
-import { prepareManagedFiniteActionWake, readAdmittedNativeAnswerWakeInTx } from '@/app/machines/managed/managedWake';
+import { prepareManagedFiniteActionWake, projectManagedFiniteWakeFailureCause, readAdmittedNativeAnswerWakeInTx } from '@/app/machines/managed/managedWake';
 import { PendingNativeAnswerLocalIdV1Schema, PendingNativeAnswerMethodV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { retainPendingNativeAnswer } from '@/app/session/pending/retainedPendingNativeAnswer';
 import { auth } from "@/app/auth/auth";
@@ -2364,10 +2364,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     return;
                 }
                 if (finiteWake.kind === 'unavailable') {
-                    callback?.({ ...buildForbiddenRpcResponse(), ...(finiteWake.reason === undefined ? {} : {
-                        failureCause: { phase: 'machines.managed.wake', errorClass: 'Error', errorCode: 'target_unavailable',
-                            nativeErrorReason: finiteWake.reason, httpStatus: null },
-                    }) });
+                    const failureCause = projectManagedFiniteWakeFailureCause(finiteWake);
+                    callback?.({ ...buildForbiddenRpcResponse(), ...(failureCause ? { failureCause } : {}) });
                     return;
                 }
             }
