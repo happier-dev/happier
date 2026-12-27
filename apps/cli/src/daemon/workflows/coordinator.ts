@@ -3108,6 +3108,25 @@ async function executeCodeBlock(
     }
   });
   if (!codeResult.ok) {
+    if (codeResult.errorCode === 'cancelled') {
+      const abort = classifyWorkflowAbort(context.signal);
+      switch (abort) {
+        case 'cancelled':
+        case 'fail_stop':
+          await context.deps.store.commitFact({
+            key: admitted.key,
+            lifecycle: 'cancelled',
+            reason: abort === 'fail_stop' ? failStopCausalReason(context.signal) : 'cancelled',
+          });
+          throw new WorkflowControlBoundary('cancelled');
+        case 'interrupted':
+          throw new WorkflowRuntimeInterruption();
+        case 'waiting_for_review':
+          throw new WorkflowControlBoundary('waiting_for_review');
+        case 'none':
+          break;
+      }
+    }
     await context.deps.store.commitFact({
       key: admitted.key,
       lifecycle: 'failed',

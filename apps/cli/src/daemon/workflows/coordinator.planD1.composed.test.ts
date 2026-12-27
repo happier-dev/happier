@@ -13,6 +13,7 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { runWorkflowCodeStep } from '@/codeMode/runWorkflowCodeStep';
 import { buildCheckFirstSugar } from '../../../../ui/sources/components/workflows/editor/checkFirstSugar';
+import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator, withoutWorkflowStepRole } from './workflowCoordinator.testkit';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
@@ -1728,6 +1729,97 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(approvalCreatedCount).toBe(1);
     expect(events).toEqual(['approval_created', 'observe:code-ask-artifact-1']);
   });
+
+  it.each(['stop', 'sibling failure', 'restart', 'timeout', 'script failure'] as const)(
+    'settles a running Code step according to its cause (%s)', async (cause) => {
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const workerEntered = Promise.withResolvers<void>();
+      const controller = new AbortController();
+      const code: WorkflowDefinitionV1['blocks'][number] = {
+        kind: 'code',
+        id: 'check',
+        code: cause === 'script failure'
+          ? 'throw Object.assign(new Error("Check failed"), { code: "check_failed" });'
+          : 'await happier.action.spec.search({ query: "x" });',
+        input: [],
+        timeoutMs: cause === 'timeout' ? 100 : 10_000,
+      };
+      const definition: WorkflowDefinitionV1 = {
+        version: 1,
+        inputs: [],
+        defaults: { agentTarget },
+        blocks: cause === 'sibling failure' ? [{
+          kind: 'parallel', id: 'checks', failurePolicy: 'fail_stop', branches: [
+            { id: 'code-branch', blocks: [code] },
+            { id: 'agent-branch', blocks: [{
+              kind: 'step', id: 'sibling', document: { text: 'Run sibling check', references: [], attachments: [] },
+              input: [], result: { kind: 'text' }, execution: { conversation: { kind: 'fresh' } },
+            }] },
+          ],
+        }] : [code],
+      };
+      const coordinator = createTestWorkflowCoordinator({
+        store,
+        resolveWorkspace: async () => ({
+          ok: true,
+          workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+        }),
+        codeModeConnection: {
+          execute: async (_operation, _input, signal) => {
+            workerEntered.resolve();
+            if (!signal.aborted) {
+              await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+            }
+            return { ok: false, errorCode: 'cancelled', error: 'The tool call was cancelled.' };
+          },
+          close: () => undefined,
+        },
+        executeStep: async ({ beforeInputAdmission, signal }) => {
+          await beforeInputAdmission();
+          if (!signal?.aborted) {
+            await Promise.race([workerEntered.promise, new Promise<void>(resolve =>
+              signal?.addEventListener('abort', () => resolve(), { once: true }))]);
+          }
+          return { kind: 'failed', code: 'sibling_failed' };
+        },
+      });
+      const run = {
+        runId: 'code-step-settlement', definition, inputs: {}, executionTarget: { kind: 'session' } as const,
+        authorization: { principal: { kind: 'host' } } as const,
+      };
+      const running = coordinator.run({ ...run, signal: controller.signal });
+      if (cause === 'stop' || cause === 'restart') {
+        await Promise.race([workerEntered.promise, running.then(outcome => {
+          throw new Error(`Code settled before reaching the tool: ${JSON.stringify(outcome)}`);
+        })]);
+        controller.abort(cause === 'stop' ? WORKFLOW_CANCEL_REQUESTED_ABORT_REASON : new Error('Daemon exited'));
+      }
+
+      if (cause === 'restart') {
+        await expect(running).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+        expect(store.list().find(row => row.blockId === 'check')).toMatchObject({ lifecycle: 'running' });
+        await expect(coordinator.run(run)).resolves.toEqual({
+          state: 'outcome_uncertain', reason: 'outcome_uncertain',
+        });
+        expect(store.list().find(row => row.blockId === 'check')).toMatchObject({ lifecycle: 'outcome_uncertain' });
+      } else {
+        const reason = cause === 'timeout' ? 'code_step_timeout' : 'check_failed';
+        if (cause === 'stop') {
+          await expect(running).resolves.toMatchObject({ state: 'cancelled' });
+        } else if (cause === 'sibling failure') {
+          await expect(running).resolves.toEqual({ state: 'interrupted', reason: 'sibling_failed' });
+          expect(store.list().find(row => row.blockId === 'sibling')).toMatchObject({ lifecycle: 'failed', reason: 'sibling_failed' });
+        } else {
+          await expect(running).resolves.toEqual({ state: 'failed', reason });
+        }
+        expect(store.list().find(row => row.blockId === 'check')).toMatchObject(
+          cause === 'sibling failure'
+            ? { lifecycle: 'cancelled', reason: expect.stringMatching(/^container_fail_stop:/) }
+            : cause === 'stop' ? { lifecycle: 'cancelled', reason: 'cancelled' } : { lifecycle: 'failed', reason },
+        );
+      }
+    },
+  );
 
   it('D1-R5-RECOVERY: settles a reclaimed running Code invocation as outcome_uncertain instead of relaunching side effects', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
