@@ -48,7 +48,8 @@ export const preservesLocalizedFunctionReturn: Equal<ReturnType<typeof zhHans.ne
                 strict: true,
                 skipLibCheck: true,
                 types: [],
-                lib: ['ES2022'],
+                lib: ['ES2022', 'DOM'],
+                paths: { '@/*': [join(uiDir, 'sources/*')] },
                 target: 'ES2022',
                 module: 'ESNext',
                 moduleResolution: 'Bundler',
@@ -82,11 +83,18 @@ export const preservesLocalizedFunctionReturn: Equal<ReturnType<typeof zhHans.ne
         expect(emitted.status, emitted.output).toBe(0);
         const emittedFiles = [...emitted.output.matchAll(/^TSFILE: (.+)$/gmu)].map(match => match[1]!.trim());
         expect(emittedFiles.length).toBeGreaterThanOrEqual(locales.length);
-        const textOutput = join(fixture, 'declarations/apps/ui/sources/text');
+        const sourceOutput = join(fixture, 'declarations/apps/ui/sources');
+        const textOutput = join(sourceOutput, 'text');
+        const formatterDeclarations = new Set([
+            join(sourceOutput, 'utils/cache/lruMap.d.ts'),
+            join(sourceOutput, 'utils/datetime/cachedIntlFormatters.d.ts'),
+        ]);
         for (const file of emittedFiles) {
             const path = relative(textOutput, file);
-            expect(path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path), file).toBe(false);
+            const isTextDeclaration = path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+            expect(isTextDeclaration || formatterDeclarations.has(file), file).toBe(true);
         }
+        expect(emittedFiles).toEqual(expect.arrayContaining([...formatterDeclarations]));
         for (const locale of locales) {
             const declaration = readFileSync(join(fixture, `declarations/apps/ui/sources/text/translations/${locale}.d.ts`), 'utf8');
             expect(declaration.length).toBeGreaterThan(0);
@@ -99,7 +107,13 @@ export const preservesLocalizedFunctionReturn: Equal<ReturnType<typeof zhHans.ne
         // The negative consumer is outside the workspace. The declaration
         // command keeps that root and declines to emit when the consumer fails.
         writeFileSync(join(fixture, 'tsconfig.json'), JSON.stringify({ ...config,
-            compilerOptions: { ...config.compilerOptions, rootDir: fixture, noEmitOnError: true, listEmittedFiles: false },
+            compilerOptions: {
+                ...config.compilerOptions,
+                paths: { '@/*': [join(sourceOutput, '*')] },
+                rootDir: fixture,
+                noEmitOnError: true,
+                listEmittedFiles: false,
+            },
             files: [consumerPath],
         }));
         writeFileSync(consumerPath, declarationConsumer + `

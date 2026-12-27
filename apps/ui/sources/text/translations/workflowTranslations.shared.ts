@@ -59,6 +59,7 @@ const prAdmissionReviewCopy = {
     prAdmissionConsequence: 'Happier pins its checkout to this commit. Custom steps that fetch the pull request choose what to fetch.',
 };
 const pullRequestHeadUnavailable: string = WORKFLOW_OPERATION_PROBLEM_COPY_V1.pull_request_head_unavailable.text;
+const roleTargetUnavailable: string = WORKFLOW_OPERATION_PROBLEM_COPY_V1.role_target_unavailable.text;
 const defaultWorkflowProblemCopy = {
     pullRequestHeadUnavailable,
     interruptedSessionStartup: 'Happier stopped while starting the Session. Start a new run to try again.',
@@ -1297,7 +1298,7 @@ export const en = {
         title: 'That did not work',
         waitingTitle: 'Not possible yet',
         subtreeDenied: 'An agent can only start work in its own session or in sessions it leads.',
-        roleTargetUnavailable: WORKFLOW_OPERATION_PROBLEM_COPY_V1.role_target_unavailable.text,
+        roleTargetUnavailable,
         accountRolesUnavailableTitle: 'Account roles unavailable',
         // The Protocol owns the English copy; localized values use the string type.
         accountRolesUnavailable: ACCOUNT_ROLE_SETTINGS_START_REFUSAL_COPY_V1['read-failed'] as string,
