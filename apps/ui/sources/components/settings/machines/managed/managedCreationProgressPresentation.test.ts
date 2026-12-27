@@ -232,8 +232,21 @@ describe('A creation as its transcript run and composer line (machine-pick-1204 
       actionId: 'machines.managed.acquire', state: 'failed', error: { errorCode: 'native_intent_unconfirmed', error: 'native_intent_unconfirmed',
         details: { kind: 'managedNative', nativeCause: { localCause: 'native_command_failed', command: 'run', exitCode: 125,
           stderr: 'port is already allocated' } } } } });
-    expect(run?.failure?.cause).toBe(t('approvals.failureUnworded'));
+    expect(run?.failure?.cause).toContain(t('approvals.failureUnworded'));
     expect(run?.failure?.details).toContain('port is already allocated');
+  });
+
+  it('names the step that failed when no cause is known, and never says that a bare code is the cause', () => {
+    const run = presentManagedCreationRun('E2B enc', { kind: 'failed', code: 'bootstrap.failed', managedId: 'paid', retryInstallationAvailable: true });
+    expect(run?.steps.find(step => step.state === 'failed')?.id).toBe('install');
+    expect(run?.failure).toEqual({
+      cause: t('managedMachines.creation.stoppedAtStep', { step: t('managedMachines.creation.install') }), details: 'bootstrap.failed' });
+    expect(run?.failure?.cause).toContain(t('managedMachines.creation.install'));
+    // A Session's own start reads its recorded steps the same way.
+    const starting = presentManagedCreationRun('E2B enc', { kind: 'session_starting', operationAddress,
+      operation: { ...operation, state: 'failed', progress: { kind: 'phase', phase: 'setup', label: 'Setup' },
+        error: { errorCode: 'some_unknown_code', error: 'some_unknown_code' } } });
+    expect(starting?.failure?.cause).toBe(t('managedMachines.creation.stoppedAtStep', { step: t('managedMachines.creation.setup') }));
   });
 
   it('keeps the failure at Install Happier when it is read from its operation after a reload', () => {

@@ -237,8 +237,16 @@ export function presentManagedCreationRun(
         : progress.removalFailed ? { title: t('managedMachines.creation.removalFailedTitle', { name: machineName }),
           cause: described.failureMessage ?? t('managedMachines.creation.stoppedCause') }
         : null;
+  // No cause in words: the step that failed is what is known, and Technical details only hold the cause when they say more than the code.
+  const failedStep = runSteps.find(step => step.state === 'failed');
+  const detailsSayMore = code !== undefined && describeManagedActionFailureDiagnostic(code, described.operation?.error?.details, undefined,
+    progress.kind === 'failed' && progress.diagnosticDetail ? progress.failureCause : undefined) !== code;
+  const unworded = [
+    ...(failedStep ? [t('managedMachines.creation.stoppedAtStep', { step: CREATION_STAGE_TITLE[failedStep.id]() })] : []),
+    ...(!failedStep || detailsSayMore ? [t('approvals.failureUnworded')] : []),
+  ].join(' ');
   const cause = settled ? settled.cause : setupFailed ? t('managedMachines.creation.setupFailedCause')
-    : described.failureMessage ?? (described.failed ? t(code ? 'approvals.failureUnworded' : 'newSession.failedToStart') : null);
+    : described.failureMessage ?? (described.failed ? code ? unworded : t('newSession.failedToStart') : null);
   return {
     title: settled ? settled.title : setupFailed ? t('managedMachines.creation.setupFailedTitle', { name: machineName })
       : described.failed ? t('managedMachines.creation.startFailed', { name: machineName })

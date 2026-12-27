@@ -98,11 +98,9 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
         draft({ progress: { kind: 'failed', code: errorCode, operation } }),
       );
       expect(run?.kind === 'run' && run.failure?.cause).toContain(
-        t(
-          errorCode === 'native_install_failed'
-            ? 'approvals.failureUnworded'
-            : 'managedMachines.creation.homeNotGuestReachable',
-        ),
+        errorCode === 'native_install_failed'
+          ? t('managedMachines.creation.stoppedAtStep', { step: t('managedMachines.creation.create') })
+          : t('managedMachines.creation.homeNotGuestReachable'),
       );
       if (errorCode === 'native_install_failed') expect(run?.kind === 'run' && run.failure?.cause).not.toContain(raw);
     },
@@ -110,7 +108,6 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
 
   it.each([
     ['preset_limit_reached', 'machinePresets.limitWaits', {}],
-    ['some_unknown_code', 'approvals.failureUnworded', {}],
     ['full_access_required', 'managedMachines.creation.fullAccessRequired', {}],
     ['full_access_required', 'managedMachines.creation.fullAccessAfterCreation', { startsWithoutAccountKey: true }],
   ] as const)(
@@ -123,6 +120,12 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
       expect(stepStates(run)?.[0]).toEqual(['create', 'failed']);
     },
   );
+
+  it('names the step when a refusal before any operation has no words', () => {
+    const run = presentNewSessionManagedRun(draft({ progress: { kind: 'failed', code: 'some_unknown_code' } }));
+    expect(run?.kind === 'run' && run.failure?.cause).toBe(
+      t('managedMachines.creation.stoppedAtStep', { step: t('managedMachines.creation.create') }));
+  });
 
   it('asks to keep this device open only while it does the work itself', () => {
     const here = presentNewSessionManagedRun(
