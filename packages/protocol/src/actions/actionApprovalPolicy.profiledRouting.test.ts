@@ -707,6 +707,76 @@ describe('profile and admitted target inputs at the approval router', () => {
       }).required;
     };
 
+    const triggerCaller = {
+      kind: 'workflowRun', runId: 'attention-run', stepSavedByOwner: true,
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+      automation: { automationId: 'attention-automation', cause: needsYou },
+    } as const;
+    const ownStep = { surface: 'agent', authority: 'account_automation', actionCaller: triggerCaller } as const;
+    const explicitAsk = { [answerActionId]: { approvalRequiredSurfaces: ['agent'] as const } };
+    const withBounds = (allowedAttentionKinds: ('decision' | 'blocked')[]) => ({
+      approvalProfileId: 'triage',
+      approvalProfile: {
+        profile: { id: 'triage', name: 'Triage', actions: { [answerActionId]: { sessionAttention: { allowedAttentionKinds } } } },
+        resolution: { status: 'available', requestedId: 'triage' },
+      } satisfies BoundApprovalProfileV1,
+    });
+    const outsideWorkflow = { actionCaller: { kind: 'host' } } as const;
+    const limitedToken = {
+      ...outsideWorkflow, surface: 'api',
+      externalActionCredential: { accountId: 'owner', principalId: 'owner', credentialId: 'limited',
+        grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+          actions: { families: [], ids: [answerActionId] },
+          actionPolicy: { [answerActionId]: { approvalRequiredSurfaces: ['api'] } },
+        }),
+      },
+    } as const;
+
+    type AnswerCase = {
+      name: string;
+      input?: unknown;
+      context?: Partial<NonNullable<Parameters<typeof resolveActionApprovalRouting>[0]['context']>>;
+      settings?: Parameters<typeof normalizeActionsSettingsV1>[0];
+      approvals: number;
+    };
+    it.each<AnswerCase>([
+      { name: 'the stock structured answer without a profile', approvals: 0 },
+      { name: 'a rejection', input: { ...approve, decision: 'reject' }, approvals: 0 },
+      { name: 'a request to revise', input: { ...approve, decision: 'request_changes', reason: 'Revise the suggestion' }, approvals: 0 },
+      { name: 'approval even with structured choices', input: { ...answer, decision: 'approve' }, approvals: 1 },
+      { name: 'a saved Ask', settings: { v: 1, actions: explicitAsk }, approvals: 1 },
+      { name: 'Automatic responses Off', context: withBounds([]), approvals: 1 },
+      { name: 'a kind excluded by the profile', context: withBounds(['blocked']), approvals: 1 },
+      { name: 'a version saved by another person', context: { actionCaller: { ...triggerCaller, stepSavedByOwner: undefined } }, approvals: 1 },
+      { name: 'a Team Ask', context: { approvalProfileTeamOrGroupDerived: true, approvalProfileId: 'team',
+        approvalProfile: { profile: { id: 'team', name: 'Team', actions: explicitAsk },
+          resolution: { status: 'available', requestedId: 'team' } } }, approvals: 1 },
+      { name: 'an Agent call outside a Workflow', context: outsideWorkflow, approvals: 1 },
+      { name: 'a limited token outside a Workflow', context: limitedToken, approvals: 1 },
+    ])('routes approval for $name', async test => {
+      const settings = normalizeActionsSettingsV1(test.settings ?? { v: 1 });
+      const context = { ...ownStep, ...test.context };
+      expect(resolveActionApprovalRouting({ actionId: answerActionId, spec: getActionSpec(answerActionId),
+        input: test.input ?? answer, settings, context }).required).toBe(test.approvals === 1);
+    });
+
+    it('answers the stock question through the executor without creating an approval', async () => {
+      const approvals: ApprovalRequestV2[] = [];
+      const responses: string[] = [];
+      const executor = createActionExecutor({
+        approvalsCreate: async ({ request }) => { approvals.push(request); return { artifactId: 'answer-approval' }; },
+        sessionUserActionAnswer: async ({ sessionId }) => { responses.push(sessionId); return { ok: true }; },
+        readActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }),
+      });
+      const result = await executor.execute(answerActionId, answer, {
+        ...ownStep, serverId: 'home', runtimeAccountId: 'owner',
+        defaultSessionId: answer.sessionId, actionRequestId: 'answer-request',
+      });
+      expect(approvals).toEqual([]);
+      expect(result).toMatchObject({ ok: true, result: { ok: true } });
+      expect(responses).toEqual([answer.sessionId]);
+    });
+
     it.each(['hand', 'runNow'] as const)('follows the ordinary rules whatever a trigger may answer (%s)', (start) => {
       for (const bound of ['match', 'matchDanger', 'other', 'none'] as const) for (const input of [answer, approve]) {
         expect([bound, route(start, bound, 'waived', input)]).toEqual([bound, false]);

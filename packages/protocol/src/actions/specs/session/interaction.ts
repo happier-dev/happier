@@ -20,6 +20,10 @@ import { readRecord } from '../../../inputs/inputRecords.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../../strings/opaqueIdentifier.js';
 import { resolveSessionDriveMachineRuntimeDemandV1 } from '../../executor/sessionScope.js';
 
+function approvesSessionUserAction(input: unknown): boolean {
+  return readRecord(input).decision === 'approve';
+}
+
 
 export const SessionPermissionRespondInputSchema = lazyZodSchema(() => z.looseObject({
   sessionId: z.optional(z.string().check(z.minLength(1))),
@@ -547,10 +551,8 @@ function createSessionInteractionActionSpecs() {
     sideEffectClass: 'write', changesAccount: false,
     description: 'Approve, reject, request changes, or provide structured answers for an active user-action request. Target the Session that owns the request; a forwarded or passed-up question stays on its original asking Session, not the current handler Session.',
     safety: 'safe',
-    safetyForInput: (input: unknown) => {
-      const answer = input as { decision?: unknown } | null;
-      return answer?.decision === 'approve' ? 'danger' : 'safe';
-    },
+    safetyForInput: (input) => approvesSessionUserAction(input) ? 'danger' : 'safe',
+    approvalPolicy: { ownWorkflowStepDirect: (input) => !approvesSessionUserAction(input) },
     placements: ['voice_panel'],
     prompting: { voiceHotPath: true },
     bindings: { voiceClientToolName: 'answerUserActionRequest', mcpToolName: 'session_user_action_answer', rpcMethod: 'session.user_action.answer' },
