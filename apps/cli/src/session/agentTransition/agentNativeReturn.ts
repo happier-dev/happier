@@ -20,6 +20,7 @@ import {
 } from '@happier-dev/protocol/connect/connected-service-bindings';
 
 import { configuration } from '@/configuration';
+import type { ConnectedServiceSpawnAdmission } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import {
   isReplaySeedV1PendingProviderAcceptance,
   readReplaySeedV1FromMetadata,
@@ -261,14 +262,14 @@ function isAgentNativeReturnUsable(params: Readonly<{
 
 function readNativeReturnProfiles(
   bindings: ConnectedServiceBindingsV2 | null | undefined,
-  materialized: boolean,
+  resolveGroupProfile: (serviceId: string, appliedProfileId: string | undefined) => string | undefined,
 ): LocalAgentNativeResumeAuth['profilesByServiceId'] | null {
   const profiles: LocalAgentNativeResumeAuth['profilesByServiceId'] = {};
   for (const [serviceId, binding] of Object.entries(bindings?.bindingsByServiceId ?? {})) {
     if (binding.source === 'native') continue;
     if (binding.source === 'team_resource') return null;
     const profileId = binding.selection === 'group'
-      ? materialized ? binding.appliedProfileId : undefined
+      ? resolveGroupProfile(serviceId, binding.appliedProfileId)
       : binding.profileId;
     if (!profileId) return null;
     profiles[serviceId] = profileId;
@@ -280,7 +281,7 @@ function readDepartingNativeReturnAuth(metadata: Record<string, unknown>): Local
   const raw = metadata.connectedServices;
   const parsed = raw == null ? null : ConnectedServiceBindingsV2IngressSchema.safeParse(raw);
   if (parsed && !parsed.success) return null;
-  const profilesByServiceId = readNativeReturnProfiles(parsed?.data, true);
+  const profilesByServiceId = readNativeReturnProfiles(parsed?.data, (_serviceId, appliedProfileId) => appliedProfileId);
   if (!profilesByServiceId) return null;
   if (Object.keys(profilesByServiceId).length === 0) return { profilesByServiceId };
   const materializationIdentity = readConnectedServiceMaterializationIdentityV1FromMetadata(metadata);
@@ -290,8 +291,10 @@ function readDepartingNativeReturnAuth(metadata: Record<string, unknown>): Local
 function matchesNativeReturnAuth(
   record: LocalAgentNativeResumeRecordV1,
   targetBindings: ConnectedServiceBindingsV2 | null | undefined,
+  admittedCredentials: ConnectedServiceSpawnAdmission['credentialBindings'] | undefined,
 ): boolean {
-  const profiles = readNativeReturnProfiles(targetBindings, false);
+  const profiles = readNativeReturnProfiles(targetBindings, (serviceId) =>
+    admittedCredentials?.find(credential => credential.serviceId === serviceId)?.profileId);
   if (!profiles) return false;
   if (Object.keys(profiles).length > 0 && !record.auth?.materializationIdentity) return false;
   return isDeepStrictEqual(profiles, record.auth?.profilesByServiceId ?? {});
@@ -447,13 +450,14 @@ export async function resolveAgentNativeReturnPlan(params: Readonly<{
   targetAgentId: AgentId;
   sourceMetadata: Record<string, unknown>;
   targetBindings?: ConnectedServiceBindingsV2 | null;
+  admittedCredentials?: ConnectedServiceSpawnAdmission['credentialBindings'];
   accountSettings: Record<string, unknown> | null;
 }>): Promise<Readonly<{ record: LocalAgentNativeResumeRecordV1 | null; noNativeReturnRecord: boolean }>> {
   const record = await params.store.readAgentNativeResumeRecord({
     happierSessionId: params.sessionId,
     agentId: params.targetAgentId,
   }, { requireConclusiveAbsence: true }).catch(() => undefined);
-  const usable = !!record && matchesNativeReturnAuth(record, params.targetBindings) && isAgentNativeReturnUsable({
+  const usable = !!record && matchesNativeReturnAuth(record, params.targetBindings, params.admittedCredentials) && isAgentNativeReturnUsable({
     sourceMetadata: params.sourceMetadata,
     targetAgentId: params.targetAgentId,
     identity: record?.identity ?? null,

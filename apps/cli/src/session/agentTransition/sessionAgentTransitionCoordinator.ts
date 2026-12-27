@@ -1173,15 +1173,6 @@ export async function runSessionAgentTransition(
   }
   if (candidate && !admittedAuth) return effects.rejected('target_unavailable');
   if (params.runtimeRecovery) params.signal?.throwIfAborted();
-  const nativeBindings = admittedAuth && targetBinding ? {
-    v: 2 as const,
-    bindingsByServiceId: Object.fromEntries(Object.entries(targetBinding.connectedServices.bindingsByServiceId)
-      .map(([serviceId, binding]) => {
-        const credential = admittedAuth?.credentialBindings.find(value => value.serviceId === serviceId);
-        return [serviceId, binding.source === 'connected' && binding.selection === 'group' && credential
-          ? { ...binding, appliedProfileId: credential.profileId } : binding];
-      })),
-  } : targetBinding?.connectedServices;
 
   // A scoped caller must be able to acquire the replay lineage before any
   // source effect. Use the replay reader itself, including its native-return
@@ -1189,7 +1180,8 @@ export async function runSessionAgentTransition(
   if (params.callerInputAuthorization && 'grant' in params.callerInputAuthorization.binding) {
     const nativeReturn = target.configuredBackend ? null : await resolveAgentNativeReturnIdentity({
       store: deps.localAgentNativeResumeRecordStore, sessionId, targetAgentId: target.agentId,
-      sourceMetadata, targetBindings: nativeBindings,
+      sourceMetadata, targetBindings: targetBinding?.connectedServices,
+      admittedCredentials: admittedAuth?.credentialBindings,
       accountSettings: readTransitionAccountSettings(),
     });
     const lineage = await fetchForkTranscriptSegments({ credentials, startingSessionId: sessionId,
@@ -1405,7 +1397,8 @@ export async function runSessionAgentTransition(
     sessionId,
     targetAgentId: target.agentId,
     sourceMetadata: stoppedMetadata,
-    targetBindings: nativeBindings,
+    targetBindings: targetBinding?.connectedServices,
+    admittedCredentials: admittedAuth?.credentialBindings,
     accountSettings: readTransitionAccountSettings(),
   });
 
