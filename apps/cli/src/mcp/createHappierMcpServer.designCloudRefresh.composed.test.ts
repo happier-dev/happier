@@ -6,6 +6,7 @@ import { expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, FeaturesResponseSchema, normalizeActionsSettingsV1 } from '@happier-dev/protocol';
 import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, buildAccountDirectoryLinkHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1, AccountRefreshCredentialRequestV1Schema } from '@happier-dev/protocol/auth/refreshCredential';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { encodeBase64, decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -36,18 +37,20 @@ import { DesignWorkV1Schema, DesignPreviewV1Schema } from '../../../../packages/
 import { PLUGIN_MANIFEST } from '../../../../packages/plugins/design/src/manifest';
 import { createHappierMcpServer } from './createHappierMcpServer';
 
-const tokenFor = (subject: string) => `e30.${Buffer.from(JSON.stringify({ sub: subject })).toString('base64url')}.signature`;
+const tokenFor = (subject: string, expiration?: number) => `e30.${Buffer.from(JSON.stringify({ sub: subject, exp: expiration })).toString('base64url')}.signature`;
 
 it.each([
-  { sameService: true, matching: true, transportFailure: null },
-  { sameService: true, matching: false, transportFailure: null },
-  { sameService: false, matching: true, transportFailure: null },
-  { sameService: false, matching: false, transportFailure: null },
-  { sameService: true, matching: true, transportFailure: 'ECONNREFUSED' },
-  { sameService: true, matching: true, transportFailure: 'ECONNRESET' },
-  { sameService: true, matching: true, transportFailure: 'AbortError' },
-] as const)('refreshes the saved Design from an agent Session only with its Directory custody ($sameService, $matching, $transportFailure)',
-  async ({ sameService, matching, transportFailure }) => {
+  { sameService: true, matching: true, transportFailure: null, renewal: 'fresh' },
+  { sameService: true, matching: false, transportFailure: null, renewal: 'fresh' },
+  { sameService: false, matching: true, transportFailure: null, renewal: 'fresh' },
+  { sameService: false, matching: false, transportFailure: null, renewal: 'fresh' },
+  { sameService: true, matching: true, transportFailure: 'ECONNREFUSED', renewal: 'fresh' },
+  { sameService: true, matching: true, transportFailure: 'ECONNRESET', renewal: 'fresh' },
+  { sameService: true, matching: true, transportFailure: 'AbortError', renewal: 'fresh' },
+  { sameService: false, matching: true, transportFailure: null, renewal: 'rotated' },
+  { sameService: false, matching: true, transportFailure: null, renewal: 'refused' },
+] as const)('refreshes the saved Design from an agent Session only with its Directory custody ($sameService, $matching, $transportFailure, $renewal)',
+  async ({ sameService, matching, transportFailure, renewal }) => {
   let phase = 'fixture setup';
   onTestFailed(() => { console.info('Design preview Session witness phase:', phase); });
   const projectRoot = join(import.meta.dirname, '../../../../packages/plugins/design');
@@ -67,7 +70,10 @@ it.each([
   const shareId = 'captured-share';
   const requesterCredentials: StoredCredentials = { token: tokenFor(requester), credentialProvenance: 'stored_session', encryption: null };
   const installedCredentials: StoredCredentials = { token: tokenFor(installed), credentialProvenance: 'stored_session', encryption: null };
-  const directoryToken = tokenFor(custodyAccount);
+  const freshExpiration = Math.floor(Date.now() / 1000) + 3600;
+  const directoryToken = tokenFor(custodyAccount, renewal === 'fresh' ? freshExpiration : 1);
+  const refreshCredential = 'fixture-directory-refresh';
+  const rotated = { token: tokenFor(custodyAccount, freshExpiration), refreshCredential: 'fixture-directory-rotated' };
   const contentRoot = nacl.randomBytes(32);
   const contentPrivateKey = nacl.box.keyPair().secretKey;
   const dataKey = nacl.randomBytes(32);
@@ -148,21 +154,39 @@ it.each([
   };
   const directoryReads: string[] = [];
   const writes: Array<ReturnType<typeof CloudDesignPreviewPublicationUpdateV1Schema.parse>> = [];
-  directory.get(ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, async request => {
-    expect(request.headers.authorization).toBe(`Bearer ${directoryToken}`);
+  let renewalRequests = 0;
+  directory.post(ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1, async (request, reply) => {
+    renewalRequests += 1;
+    const parsed = AccountRefreshCredentialRequestV1Schema.safeParse(request.body);
+    expect(parsed.data?.refreshCredential === refreshCredential).toBe(true);
+    expect(release.artifacts.read(artifactId)).toMatchObject({ headerVersion: 2, bodyVersion: 2 });
+    return renewal === 'refused' ? reply.code(401).send({ error: 'invalid_refresh_credential' }) : rotated;
+  });
+  let otherServiceRenewals = 0;
+  if (!sameService) {
+    home.post(ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1, async (_request, reply) => {
+      otherServiceRenewals += 1;
+      return reply.code(401).send({ error: 'invalid_refresh_credential' });
+    });
+  }
+  const publicationToken = renewal === 'rotated' ? rotated.token : directoryToken;
+  directory.get(ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, async (request, reply) => {
     directoryReads.push(request.url);
+    if (renewal === 'refused' || request.headers.authorization !== `Bearer ${publicationToken}`) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
     return { v: 1, accountId: custodyAccount, encryptionMode: 'e2ee', displayName: null, avatar: null,
       linkedAuthenticationMethods: [], recoveryKey: 'key_only' };
   });
   const publicationPath = `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${artifactId}`;
   directory.get(publicationPath, async request => {
-    expect(request.headers.authorization).toBe(`Bearer ${directoryToken}`);
+    expect(request.headers.authorization === `Bearer ${publicationToken}`).toBe(true);
     expect(request.url).toBe(`${publicationPath}?includeBody=true`);
     directoryReads.push(request.url);
     return publication;
   });
   directory.patch(`${publicationPath}/${shareId}`, async request => {
-    expect(request.headers.authorization).toBe(`Bearer ${directoryToken}`);
+    expect(request.headers.authorization === `Bearer ${publicationToken}`).toBe(true);
     writes.push(CloudDesignPreviewPublicationUpdateV1Schema.parse(request.body));
     return { ...publication, headerVersion: 7, bodyVersion: 9 };
   });
@@ -175,10 +199,18 @@ it.each([
   } } }));
   await writeStoredCredentialsForServerId(homeId, installedCredentials);
   const serviceSession = createCliAccountServiceSessionOwner({ happyHomeDir });
+  const advertisedMethods = { keyLoginAvailable: true, oauthProviderIds: [], preferredProvisionProviderId: null };
   const selection = await serviceSession.selectService({ endpoint: directoryUrl, canonicalServerUrl: directoryUrl, serverIdentityId: directoryId,
-    advertisedMethods: { keyLoginAvailable: true, oauthProviderIds: [], preferredProvisionProviderId: null } });
-  await serviceSession.replaceCredential({ service: selection, credential: { token: directoryToken,
+    advertisedMethods });
+  await serviceSession.replaceCredential({ service: selection, credential: { token: directoryToken, refreshCredential,
     accountContentPrivateKey: contentPrivateKey, accountContentRoot: contentRoot } });
+  // Each CLI home saves one service, so keep the second service in a separate fixture home.
+  const otherHomeDir = !sameService ? await mkdtemp(join(happyHomeDir, 'other-service-')) : null;
+  const otherCredential = { token: tokenFor(installed, 1), refreshCredential: 'fixture-other-service-refresh' };
+  const otherSession = otherHomeDir ? createCliAccountServiceSessionOwner({ happyHomeDir: otherHomeDir }) : null;
+  const otherSelection = await otherSession?.selectService({ endpoint: homeUrl, canonicalServerUrl: homeUrl, serverIdentityId: homeId,
+    advertisedMethods });
+  if (otherSelection) await otherSession?.replaceCredential({ service: otherSelection, credential: otherCredential });
 
   const abort = new AbortController();
   // The Session process publishes the requester's settings before activating
@@ -228,6 +260,25 @@ it.each([
   const body = decodePlainArtifactStoredContent(saved!.body) as { body: string };
   expect(DesignPreviewV1Schema.parse(JSON.parse(body.body)).nodes.frame?.title).toBe('Latest saved frame');
   expect(linkReads).toHaveLength(sameService ? 0 : 1);
+  expect(otherServiceRenewals).toBe(0);
+  if (otherHomeDir && otherSelection) {
+    const untouched = await createCliAccountServiceSessionOwner({ happyHomeDir: otherHomeDir }).readCredential(otherSelection);
+    expect(untouched?.token === otherCredential.token && untouched.refreshCredential === otherCredential.refreshCredential).toBe(true);
+  }
+  const persisted = await createCliAccountServiceSessionOwner({ happyHomeDir }).readCredential(selection);
+  if (renewal === 'refused') {
+    expect(result).toMatchObject({ ok: false, errorCode: 'cloud_link_sign_in_required', effectAttempted: true,
+      details: { details: { home: { ref: { serverId: homeId, artifactId }, revision: { headerVersion: 2, bodyVersion: 2 } } } } });
+    expect(renewalRequests).toBe(1);
+    expect(directoryReads).toEqual([]);
+    expect(writes).toEqual([]);
+    expect(persisted === null).toBe(true);
+    return;
+  }
+  if (renewal === 'fresh') {
+    expect(renewalRequests).toBe(0);
+    expect(persisted?.token === directoryToken && persisted.refreshCredential === refreshCredential).toBe(true);
+  }
   if (!matching) {
     expect(result).toMatchObject({ ok: false, errorCode: 'directory_identity_not_linked' });
     expect(directoryReads).toEqual([]);
@@ -244,7 +295,12 @@ it.each([
     code: 'errorCode' in result ? result.errorCode : undefined,
     directoryReads,
     writes: writes.length,
+    renewalRequests,
   })).toMatchObject({ ok: true, result: { publishedVersion: { kind: 'cloud', bodyVersion: 9 } } });
+  if (renewal === 'rotated') {
+    expect(renewalRequests).toBe(1);
+    expect(persisted?.token === rotated.token && persisted.refreshCredential === rotated.refreshCredential).toBe(true);
+  }
   expect(writes).toHaveLength(1);
   const update = writes[0]!;
   expect(update).toMatchObject({ header: { expectedVersion: 6 }, body: { expectedVersion: 8 } });

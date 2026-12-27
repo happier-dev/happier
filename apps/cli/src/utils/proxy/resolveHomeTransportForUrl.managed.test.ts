@@ -235,7 +235,7 @@ it('contacts the protected Directory with its own grant for connected Index and 
     await withTempDir('happier-managed-action-directory-', async happyHomeDir => {
       const session = createCliAccountServiceSessionOwner({ happyHomeDir });
       await session.selectService(service);
-      await session.replaceCredential({ service, credential: { token: directoryToken } });
+      await session.replaceCredential({ service, credential: { token: directoryToken, refreshCredential: 'fixture-directory-refresh' } });
       const requester = { accountId: 'home-requester', homeId: 'srv_action_home', endpoint: homeOrigin, token: homeToken };
       const index = await executeCliConnectedCommunityIndexPublisher({
         happyHomeDir, home: requester, requesterAccountId: requester.accountId,

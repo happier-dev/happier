@@ -23,7 +23,7 @@ it('uses the requester Home carrier for the Design Directory link', async () => 
   const session = createCliAccountServiceSessionOwner({ happyHomeDir });
   const service = await session.selectService({ endpoint, canonicalServerUrl: endpoint, serverIdentityId,
     advertisedMethods: { keyLoginAvailable: true, oauthProviderIds: [], preferredProvisionProviderId: null } });
-  await session.replaceCredential({ service, credential: { token: directoryToken } });
+  await session.replaceCredential({ service, credential: { token: directoryToken, refreshCredential: 'fixture-directory-refresh' } });
   const admission = openHomeCarrierAdmission(homeUrl);
   const calls: string[] = [];
   let linkedAccountId = accountId;
