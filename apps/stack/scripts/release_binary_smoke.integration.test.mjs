@@ -6,6 +6,8 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { releaseControlNodeArgs } from '../../../scripts/pipeline/release/lib/release-script-arguments.mjs';
+
 function formatSpawnSyncResult(result) {
   const stdout = String(result.stdout || '').trim();
   const stderr = String(result.stderr || '').trim();
@@ -95,12 +97,19 @@ test('compiled happier and server binaries execute from isolated cwd', async (t)
     return;
   }
 
+  if (spawnSync('cargo', ['--version'], { stdio: 'ignore' }).error?.code === 'ENOENT') {
+    t.skip('Cargo is required to build the native runtime; cargo is missing from PATH (ENOENT)');
+    return;
+  }
+
   const repoRoot = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
   const version = `0.0.0-smoke.${Date.now()}`;
+  // Load authored workspace exports in release control without preloading them into Expo.
+  const buildEnv = { ...process.env, NODE_OPTIONS: '' };
 
   const buildCli = runWithHardTimeout(
     process.execPath,
-    [
+    releaseControlNodeArgs([
       'scripts/pipeline/release/build-cli-binaries.mjs',
       // Keep integration tests aligned with the centralized pipeline release scripts.
       // (This repo no longer uses scripts/release/* build entrypoints.)
@@ -108,11 +117,11 @@ test('compiled happier and server binaries execute from isolated cwd', async (t)
       '--channel=preview',
       `--version=${version}`,
       `--targets=${target}`,
-    ],
+    ]),
     {
       cwd: repoRoot,
       encoding: 'utf-8',
-      env: { ...process.env },
+      env: buildEnv,
       // `inherit` makes it easier to read interactively, but on CI failures we need the full output.
       // Increase buffer because build logs can be large.
       maxBuffer: 50 * 1024 * 1024,
@@ -157,16 +166,16 @@ test('compiled happier and server binaries execute from isolated cwd', async (t)
   if (isLinuxTarget(target)) {
     const buildServer = runWithHardTimeout(
       process.execPath,
-      [
+      releaseControlNodeArgs([
         'scripts/pipeline/release/build-server-binaries.mjs',
         '--channel=preview',
         `--version=${version}`,
         `--targets=${target}`,
-      ],
+      ]),
       {
         cwd: repoRoot,
         encoding: 'utf-8',
-        env: { ...process.env },
+        env: buildEnv,
         maxBuffer: 50 * 1024 * 1024,
         // If this ever hangs on CI, fail with a clear timeout rather than blocking the entire suite.
         timeout: 15 * 60 * 1000,

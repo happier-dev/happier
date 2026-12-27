@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildSourceRuntimeBundle, captureSourceWebBuildInputs } from './build_source_runtime.mjs';
 import { resolveServerRuntimeLaunchSpec } from '../runtime/launch/resolveServerRuntimeLaunchSpec.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
-import { installSourcePreparationInputs } from '../testkit/core/source_runtime_fixture.mjs';
+import { installManualGuestPayloadEnv, installSourcePreparationInputs } from '../testkit/core/source_runtime_fixture.mjs';
 import { SOURCE_CONDITION, readCliSourceEntries, readWorkspacePackages, createWorkspaceSourceResolver } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 
 function resolveStagedOutputPath(runtime, file) {
@@ -61,7 +61,11 @@ test('captured source daemon graph retains env-gated stack debug startup', async
   assert.equal(inputs.some(path => /(?:^|\/)testkit\//.test(path)), false);
 });
 
-test('installed source daemon bundles the real plugin, child-entry, sodium and Ink graph', async () => {
+test('installed source daemon bundles the real plugin, child-entry, sodium and Ink graph', async t => {
+  if (spawnSync('cargo', ['--version'], { stdio: 'ignore' }).error?.code === 'ENOENT') {
+    t.skip('Cargo is required to build the native runtime; cargo is missing from PATH (ENOENT)');
+    return;
+  }
   const repoDir = resolve(fileURLToPath(new URL('../../../../', import.meta.url)));
   const outputDir = await mkdtemp('/var/tmp/happier-source-runtime-daemon-');
   const started = performance.now();
@@ -220,11 +224,16 @@ test('frozen source crypto executes the real Argon2id golden vector beside Ink a
   await mkdir(join(cliDir, 'src'), { recursive: true });
   for (const name of ['node_modules', 'packages']) await symlink(join(repoDir, name), join(fixture, name), process.platform === 'win32' ? 'junction' : 'dir');
   await symlink(join(repoDir, 'apps/cli/node_modules'), join(cliDir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
-  await writeFile(join(cliDir, 'package.json'), JSON.stringify({ name: '@happier-dev/cli', type: 'module' }));
+  const { dependencies } = JSON.parse(await readFile(join(repoDir, 'apps/cli/package.json'), 'utf8'));
+  await writeFile(join(cliDir, 'package.json'), JSON.stringify({ name: '@happier-dev/cli', type: 'module', dependencies: {
+    '@happier-dev/protocol': dependencies['@happier-dev/protocol'],
+    '@happier-dev/transfers': dependencies['@happier-dev/transfers'],
+  } }));
   await writeFile(join(cliDir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { paths: { '@/*': [join(repoDir, 'apps/cli/src/*')] } } }));
   await installSourcePreparationInputs(fixture, 'daemon');
   await writeFile(join(cliDir, 'src/index.ts'), `import {deriveNativeEmailPasswordKeys} from ${JSON.stringify(join(repoDir, 'apps/cli/src/auth/nativeEmailPasswordCrypto.ts'))};\nimport {render} from 'ink';\nexport async function probe() { const keys = await deriveNativeEmailPasswordKeys({password:'a password with spaces 🗝',kdf:{algorithm:'argon2id13',salt:'AAAAAAAAAAAAAAAAAAAAAA',opsLimit:3,memLimitBytes:67108864,outputBytes:32}}); try { return [Buffer.from(keys.authKey).toString('base64url'), typeof render]; } finally { keys.authKey.fill(0);keys.wrapKey.fill(0); } }\n`);
-  const runtime = await buildSourceRuntimeBundle({ repoDir: fixture, outputDir: join(fixture, 'runtime'), component: 'daemon' });
+  const runtime = await buildSourceRuntimeBundle({ repoDir: fixture, outputDir: join(fixture, 'runtime'), component: 'daemon',
+    env: { ...process.env, ...await installManualGuestPayloadEnv(fixture) } });
   const compiled = await import(pathToFileURL(runtime.entrypoint).href);
   assert.deepEqual(await compiled.probe(), ['7VQv5bMjwJVCy2xKgDSf4iZBHCsrd3O2eJY12_UWhZE', 'function']);
 });
