@@ -41,7 +41,7 @@ const preExecutionProblemCopy = {
     agentProbeFailed: 'Happier couldn’t check whether the selected agent can start.',
     selectionUnavailable: readWorkflowOperationProblemCopyV1('target_unavailable', { reason: 'selection_unavailable' }).text,
     actionUnavailable: 'This action is unavailable for the workflow’s target.',
-    sessionWorkspaceRequired: 'This command can only run from a Session with a managed workspace.',
+    sessionWorkspaceRequired: readWorkflowOperationProblemCopyV1('target_unavailable', { errorCode: 'workspace_target_unavailable' }).text,
     sessionCreationUnavailable: 'The selected agent cannot start a session for this workflow.',
     detachedExecutionUnavailable: 'The selected agent cannot run this workflow step in the background.',
     materializationUnavailable: 'Happier couldn’t prepare this workflow to start.',

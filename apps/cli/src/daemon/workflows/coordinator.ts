@@ -967,8 +967,10 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
         // This Run keeps its admitted settings custody. A different computer requires a new start.
         return new WorkflowLeafFailure('failed', code, true);
       }
-      if (isAdmittedReachRefusal(record)) {
-        // The Run's admitted Machine reach is frozen in its accepted authorization: no recovery of this Run can pass it.
+      if (isAdmittedReachRefusal(record) || (code === 'credential_scope_denied'
+        && record.failureCause?.phase === 'home.authorization.effect_family'
+        && 'nativeErrorReason' in record.failureCause && record.failureCause.nativeErrorReason === 'target_not_granted')) {
+        // The Run's admitted Machine reach and token grant are frozen for this Run.
         return new WorkflowLeafFailure('failed', code, true);
       }
       if (automationCause !== undefined && automationCause.kind !== 'manual' && (code === 'approval_rejected'

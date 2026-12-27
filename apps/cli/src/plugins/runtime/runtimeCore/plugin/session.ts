@@ -187,7 +187,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
     const hasCloudTranscriptObservation = currentOperations.observeCloudTranscript !== undefined;
     let runtimeClosed = false;
     let runtimeBindingEpoch = 0;
-    let stableRuntimeOperations: PluginRuntimeHookOperations | null = null;
+    let stableRuntimeOperations: ReturnType<typeof bindReplaceableNativeAgentSessionOperations> | null = null;
     let replacementLifecycle: HostRuntimeReplacementLifecycle | null = null;
     const pendingGoalControls = new Set<Promise<unknown>>();
     let goalControlReplacement: Promise<void> | null = null;

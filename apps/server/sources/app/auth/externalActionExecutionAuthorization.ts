@@ -2261,13 +2261,20 @@ function readGrantedSessionAgentReadinessChild(binding: ExternalActionExecutionA
  * A token keeps its Action and target limits. The request's transport is checked independently.
  */
 async function isWorkflowStepEffect(binding: ExternalActionExecutionAuthorizationBindingV1,
-    effectActionId: string, target: ExternalActionTargetV1, workflowRunId: string | undefined): Promise<boolean> {
+    effectActionId: string, target: ExternalActionTargetV1, workflowRunId: string | undefined,
+    onGrantDenied?: (reason: ApiTokenGrantDenialReasonV1) => void): Promise<boolean> {
     if (!workflowRunId || binding.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || effectActionId === binding.actionId
         || binding.accountId !== binding.custodianAccountId && (binding.restrictedTarget === true || !('authentication' in binding))) return false;
     const spec = findActionSpec(effectActionId);
     if (!spec || !isWorkflowStepActionSpecV1(spec) || spec.requiredAuthority === 'present_user') return false;
-    if (!('authentication' in binding) && !evaluateApiTokenGrantV1({ grant: binding.grant,
-        actionId: effectActionId, surface: binding.patSurface ?? 'api', target, targetMachineId: binding.machineId }).ok) return false;
+    if (!('authentication' in binding)) {
+        const grant = evaluateApiTokenGrantV1({ grant: binding.grant,
+            actionId: effectActionId, surface: binding.patSurface ?? 'api', target, targetMachineId: binding.machineId });
+        if (!grant.ok) {
+            onGrantDenied?.(grant.reason);
+            return false;
+        }
+    }
     const run = await db.automationRun.findFirst({ where: { id: workflowRunId, accountId: binding.accountId,
         claimedByMachineId: binding.machineId, workflowCustodyState: 'pending',
         state: { in: [...activeWorkflowRunStates] } }, select: { createdAt: true } });
@@ -2627,12 +2634,23 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.projectExecutionPoolRead || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.machineSetupPlanRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || sibling.reviewTeamVisibility || machineGrantSetRead;
     // A child the Run start already names keeps its own rule.
     // Detail's signed URL names the read operand. The signed target still names the Run's computer.
-    const workflowStepTarget = binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
-        && effectActionId === MACHINE_DETAIL_ACTION_ID_V1 && 'grant' in binding
+    const tokenMachineDetail = binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+        && effectActionId === MACHINE_DETAIL_ACTION_ID_V1 && 'grant' in binding;
+    const workflowStepTarget = tokenMachineDetail
         ? binding.accountEncryptionMode === 'plain' && target.kind === 'machine' ? readExactMachineLookupTarget(proof) : null
         : target;
+    let workflowStepGrantFailure: ActionExecuteFailure | undefined;
     const workflowStep = workflowStepTarget !== null && !crossesEffectFamily && !Object.values(sibling).some(Boolean)
-        && await isWorkflowStepEffect(binding, effectActionId, workflowStepTarget, proof.workflowRunId);
+        && await isWorkflowStepEffect(binding, effectActionId, workflowStepTarget, proof.workflowRunId,
+            tokenMachineDetail ? reason => {
+                if (reason !== 'target_not_granted') return;
+                workflowStepGrantFailure = {
+                    ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied',
+                    details: { actionId: effectActionId },
+                    failureCause: { phase: `${HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1}effect_family`, errorClass: 'HttpStatusError',
+                        errorCode: 'credential_scope_denied', httpStatus: 403, nativeErrorReason: reason },
+                };
+            } : undefined);
     const effectFamilyAdmitted = workflowStep || (hasMatchingExecutionEffectFamily(binding.actionId, effectActionId) || crossesEffectFamily)
         && (binding.actionId === effectActionId || !binding.handoffContinuation && !binding.handoffPreflight
             && (isContributedActionRoot(binding.actionId)
@@ -2645,7 +2663,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.projectPrepareReview || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
     const analyticsWorkbenchRead = isAnalyticsWorkbenchHttpRead(binding, effectActionId, proof);
     const usesPublicRootCredential = sibling.teamUsage || sibling.docDiscussion || sibling.docRead || analyticsWorkbenchRead;
-    return { managedProvisionerCatalog, workflowStep, effectFamilyAdmitted, usesRootCredential, klipyMediaPurpose, usesPublicRootCredential, machineGrantSetRead, databaseReadAccessBindings, managedExecWake, analyticsWorkbenchRead,
+    return { managedProvisionerCatalog, workflowStep, workflowStepGrantFailure, effectFamilyAdmitted, usesRootCredential, klipyMediaPurpose, usesPublicRootCredential, machineGrantSetRead, databaseReadAccessBindings, managedExecWake, analyticsWorkbenchRead,
         createPreparationEffect, domainAlertsDefaults, targetRetentionPurpose, reviewedMachineSetupChild, reviewedSessionAgentReadinessChild, reviewedManagedAcquirePurpose,
         reviewedSetupRead, candidatePublication, rolloutRecoveryScope, prepareSession, deploymentWorkspaceRead, deploymentReferenceRead, deploymentReferenceServices, sibling,
         nativeTransition: readDeploymentNativeTransition(binding, effectActionId, proof, rolloutRecoveryScope),
@@ -2874,7 +2892,10 @@ async function verifyCommon(
     const childPurpose = await readSignedChildPurpose(binding, effectActionId.data, target, proof, binding.custodianAccountId);
     const { createPreparationEffect, targetRetentionPurpose, reviewedMachineSetupChild,
         reviewedSetupRead, nativeTransition, domainPurpose } = childPurpose;
-    if (!childPurpose.effectFamilyAdmitted) return refuse('effect_family');
+    if (!childPurpose.effectFamilyAdmitted) {
+        return refuseExternalActionExecutionRequest('effect_family', proof, childPurpose.workflowStepGrantFailure,
+            { rootActionId: binding.actionId, effectActionId: effectActionId.data });
+    }
     if (childPurpose.deploymentReferenceRead === false) return refuse('verification_purpose');
     if (binding.serverIdentityId !== await initializeServerIdentityCache()) return refuse('server_identity');
     const currentnessBody = readCurrentnessBody();

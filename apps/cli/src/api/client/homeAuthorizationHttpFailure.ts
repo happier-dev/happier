@@ -2,6 +2,7 @@ import { readActionFailureCauseV1, type ActionExecuteFailure } from '@happier-de
 import { ExternalActionAuthorizationRefusalPhaseSchema, ExternalActionHttpErrorSchema,
     projectExternalActionHttpFailureV1, type ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_VERIFY_HTTP_PATH_TEMPLATE_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
+import { ExternalActionActionIdV1Schema } from '@happier-dev/protocol/actions/externalActionRequestId';
 import { HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionAuthorizationRefusalPhase';
 import { HttpStatusError } from './httpStatusError';
 
@@ -56,6 +57,19 @@ export function readSignedHomeAuthorizationHttpError(status: 401 | 403, payload:
         return new SignedHomeAuthorizationHttpError(status, {
             ...projectExternalActionHttpFailureV1(response), errorCode: response.error,
         }, phase);
+    }
+    if (status === 403 && phase === 'effect_family' && response?.error === 'credential_scope_denied') {
+        const { failureCause, details } = response;
+        if (failureCause?.phase === `${homeAuthorizationPhasePrefix}effect_family` && 'nativeErrorReason' in failureCause
+            && failureCause.nativeErrorReason === 'target_not_granted') {
+            const actionId = ExternalActionActionIdV1Schema.safeParse(
+                details && typeof details === 'object' && 'actionId' in details ? details.actionId : undefined,
+            );
+            return new SignedHomeAuthorizationHttpError(status, {
+                ok: false, errorCode: response.error, failureCause,
+                error: `The token does not allow ${actionId.success ? actionId.data : 'this action'} on this computer.`,
+            }, phase);
+        }
     }
     const domainPreparationRefusal = phase === 'deployment_domain_preparation'
         && status === 403 && responseCode === 'credential_scope_denied';

@@ -191,9 +191,24 @@ it.each([
       result: { status: 'ready', machineId: otherMachineId, ...published, lastSeenAt: expect.any(Number), metadataVersion: expect.any(Number) },
     } });
   } else {
-    expect(step).toMatchObject({ index: { lifecycle: 'failed' }, progress: {
-      reason: { code: 'action_forbidden', failureCause: { phase: 'home.authorization.effect_family' } },
-    } });
+    const settled = await vi.waitFor(async () => {
+      const current = await owner.execute('workflow.run.get', { runId }, context);
+      expect(current).toMatchObject({
+        ok: true, result: { run: { state: expect.stringMatching(/^(failed|interrupted)$/) } },
+      });
+      return current;
+    }, { timeout: 30_000 });
+    expect({ settled, step }).toMatchObject({
+      settled: { ok: true, result: { run: { state: 'failed' } } },
+      step: { index: { lifecycle: 'failed' }, progress: { reason: {
+        code: 'credential_scope_denied',
+        message: 'The token does not allow machines.detail on this computer.',
+        failureCause: {
+          phase: 'home.authorization.effect_family', errorClass: 'HttpStatusError',
+          errorCode: 'credential_scope_denied', httpStatus: 403, nativeErrorReason: 'target_not_granted',
+        },
+      } } },
+    });
     expect(step?.progress.result).toBeUndefined();
   }
 }, 120_000);
@@ -212,6 +227,7 @@ it('explains why a saved detached Workflow cannot run a Session workspace comman
     runId: randomUUID(), executionTarget: { kind: 'detached_run' }, source: { kind: 'saved', definitionId, revision: { headerVersion: 1, bodyVersion: 1 } },
   }, context);
   expect(result, JSON.stringify(result)).toMatchObject({ ok: false, effectAttempted: false, errorCode: 'target_unavailable',
+    error: 'This command can only run from a Session with a managed workspace.',
     details: { reason: 'workspace_unavailable', errorCode: 'workspace_target_unavailable', blockId: 'command' },
   });
 }, 120_000);
