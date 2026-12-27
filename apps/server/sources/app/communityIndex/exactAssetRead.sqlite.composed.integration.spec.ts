@@ -591,10 +591,11 @@ describe('exact pack assets through the server API', () => {
         }, { authentication: 'real' });
     });
 
-    it('answers warm 304 exact asset requests and missing-member checks without reading or decoding pack payloadBytes', async () => {
+    it('decodes only the requested pack member and revalidates it without reading the pack again', async () => {
         harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
         const publisher = await db.account.create({ data: { publicKey: 'asset-warm-304', homeRole: 'owner' } });
         const headers = bearer(await createToken(publisher.id));
+        const spark = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN4sKABAARkAgEV0Nz7AAAAAElFTkSuQmCC', 'base64');
         const multiMemberPack: CommunityIndexPublishInputV1 = {
             ...pack('warm-pack', 'wave', '1.0.0'),
             payload: {
@@ -603,23 +604,19 @@ describe('exact pack assets through the server API', () => {
                 itemType: 'sticker',
                 items: [
                     { id: 'wave', label: 'Wave', mediaType: 'image/png', contentBase64: wave.toString('base64') },
-                    { id: 'spark', label: 'Spark', mediaType: 'image/png', contentBase64: wave.toString('base64') },
+                    { id: 'spark', label: 'Spark', mediaType: 'image/png', contentBase64: spark.toString('base64') },
                 ],
             },
         };
         const waveUrl = storeAsset(multiMemberPack.slug, multiMemberPack.version, 'wave');
+        const sparkUrl = storeAsset(multiMemberPack.slug, multiMemberPack.version, 'spark');
         const missingUrl = storeAsset(multiMemberPack.slug, multiMemberPack.version, 'does-not-exist');
         const moderation = `${COMMUNITY_INDEX_HTTP_PATH_V1}/operator/listings/${multiMemberPack.slug}`;
         await withAuthenticatedTestApp(registerRoutes, async app => {
             const published = await app.inject({ method: 'POST', url: listings, headers, payload: multiMemberPack });
             expect(published.statusCode, published.body).toBe(201);
 
-            const cold = await app.inject(waveUrl);
-            expect(cold.statusCode, cold.body).toBe(200);
-            const etag = cold.headers.etag!;
-            expect(etag).toBeTypeOf('string');
-
-            const observeWarm = async <T>(fn: () => Promise<T>) => {
+            const observeRead = async <T>(fn: () => Promise<T>) => {
                 let payloadByteReads = 0;
                 const stop = observeSqliteRequests({
                     before: ({ args }) => {
@@ -627,33 +624,55 @@ describe('exact pack assets through the server API', () => {
                     },
                 });
                 const parseSpy = vi.spyOn(JSON, 'parse');
+                const nativeDecoder = Uint8Array as typeof Uint8Array & { fromBase64?: (input: string) => Uint8Array };
+                const nativeSpy = nativeDecoder.fromBase64 ? vi.spyOn(nativeDecoder, 'fromBase64') : undefined;
+                const bufferSpy = vi.spyOn(Buffer, 'from');
                 try {
                     const result = await fn();
-                    return { result, payloadByteReads, jsonParseCalls: parseSpy.mock.calls.length };
+                    const memberInputs = multiMemberPack.payload.kind === 'asset'
+                        ? multiMemberPack.payload.items.map(item => item.contentBase64) : [];
+                    const decodedMembers = (nativeSpy?.mock.calls ?? bufferSpy.mock.calls)
+                        .map(([value]) => value).filter(value => memberInputs.includes(String(value)));
+                    return { result, payloadByteReads, jsonParseCalls: parseSpy.mock.calls.length, decodedMembers };
                 } finally {
+                    bufferSpy.mockRestore();
+                    nativeSpy?.mockRestore();
                     parseSpy.mockRestore();
                     stop();
                 }
             };
 
-            const warmHit = await observeWarm(() => app.inject({ url: waveUrl, headers: { 'if-none-match': etag } }));
+            const cold = await observeRead(() => app.inject(waveUrl));
+            expect(cold.result.statusCode, cold.result.body).toBe(200);
+            expect(cold.result.rawPayload.equals(wave)).toBe(true);
+            expect(cold.payloadByteReads).toBe(1);
+            expect(cold.decodedMembers).toEqual([wave.toString('base64')]);
+            const etag = cold.result.headers.etag!;
+            expect(etag).toBeTypeOf('string');
+
+            const second = await observeRead(() => app.inject({ url: sparkUrl, headers: { 'if-none-match': etag } }));
+            expect(second.result.statusCode, second.result.body).toBe(200);
+            expect(second.result.rawPayload.equals(spark)).toBe(true);
+            expect(second.payloadByteReads).toBe(1);
+            expect(second.decodedMembers).toEqual([spark.toString('base64')]);
+
+            const warmHit = await observeRead(() => app.inject({ url: waveUrl, headers: { 'if-none-match': etag } }));
             expect(warmHit.result.statusCode).toBe(304);
             expect(warmHit.result.headers.etag).toBe(etag);
             expect(warmHit.payloadByteReads).toBe(0);
             expect(warmHit.jsonParseCalls).toBe(0);
 
-            const warmMissing = await observeWarm(() => app.inject({ url: missingUrl, headers: { 'if-none-match': '*' } }));
+            const warmMissing = await observeRead(() => app.inject({ url: missingUrl, headers: { 'if-none-match': '*' } }));
             expectUnavailable(warmMissing.result);
-            expect(warmMissing.payloadByteReads).toBe(0);
-            expect(warmMissing.jsonParseCalls).toBe(0);
+            expect(warmMissing.decodedMembers).toEqual([]);
 
             expect((await app.inject({ method: 'POST', url: `${moderation}/restrict`, headers, payload: { reason: 'review' } })).statusCode).toBe(200);
-            const restrictedWarm = await observeWarm(() => app.inject({ url: waveUrl, headers: { 'if-none-match': etag } }));
+            const restrictedWarm = await observeRead(() => app.inject({ url: waveUrl, headers: { 'if-none-match': etag } }));
             expectUnavailable(restrictedWarm.result);
             expect(restrictedWarm.payloadByteReads).toBe(0);
 
             expect((await app.inject({ method: 'POST', url: `${moderation}/restore`, headers, payload: { reason: 'cleared' } })).statusCode).toBe(200);
-            const restoredWarm = await observeWarm(() => app.inject({ url: waveUrl, headers: { 'if-none-match': etag } }));
+            const restoredWarm = await observeRead(() => app.inject({ url: waveUrl, headers: { 'if-none-match': etag } }));
             expect(restoredWarm.result.statusCode).toBe(304);
             expect(restoredWarm.payloadByteReads).toBe(0);
             expect(restoredWarm.jsonParseCalls).toBe(0);

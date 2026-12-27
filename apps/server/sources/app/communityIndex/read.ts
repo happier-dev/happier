@@ -7,7 +7,6 @@ import {
     type CommunityIndexListingUpdatesV1,
     type HappierCatalogV1,
     type RegistryAssetMemberBytesV1,
-    type RegistryAssetPackPayloadV1,
     type RegistryItemPayloadV1,
     type RegistryItemV1,
 } from '@happier-dev/protocol/registries';
@@ -47,17 +46,27 @@ function conditional<T>(value: T, ifNoneMatch: IfNoneMatch): Conditional<T> {
 }
 
 export async function readCommunityIndexCatalog(ifNoneMatch: IfNoneMatch): Promise<Conditional<HappierCatalogV1>> {
-    const tag = await inReadSnapshot(readCommunityIndexCatalogTagInTx, { singleStatementRead: true });
-    if (tag && matchesHttpIfNoneMatch(ifNoneMatch, tag)) return { status: 'not_modified', etag: tag };
-    if (tag === null) await inTx(tx => writeCommunityIndexCatalogRevisionInTx(tx, 'initialize'));
+    const conditionalTag = ifNoneMatch === undefined ? undefined
+        : await inReadSnapshot(readCommunityIndexCatalogTagInTx, { singleStatementRead: true });
+    if (conditionalTag && matchesHttpIfNoneMatch(ifNoneMatch, conditionalTag)) {
+        return { status: 'not_modified', etag: conditionalTag };
+    }
     // A miss assembles the tag and representation from the same snapshot.
-    return inReadSnapshot(async tx => {
-        const etag = await readCommunityIndexCatalogTagInTx(tx);
+    const readSnapshot = async (tx: Tx, etag: string | null): Promise<Conditional<HappierCatalogV1>> => {
         if (etag && matchesHttpIfNoneMatch(ifNoneMatch, etag)) return { status: 'not_modified', etag };
         const items = (await readLiveListingSummaries(tx)).map(summary => ({ summary }));
         const value = { v: 1, kind: 'happier-catalog', items } satisfies HappierCatalogV1;
         return etag ? { status: 'ready', etag, value } : conditional(value, ifNoneMatch);
-    });
+    };
+    if (conditionalTag !== null) {
+        const result = await inReadSnapshot(async tx => {
+            const etag = await readCommunityIndexCatalogTagInTx(tx);
+            return etag ? readSnapshot(tx, etag) : null;
+        });
+        if (result) return result;
+    }
+    await inTx(tx => writeCommunityIndexCatalogRevisionInTx(tx, 'initialize'));
+    return inReadSnapshot(async tx => readSnapshot(tx, await readCommunityIndexCatalogTagInTx(tx)));
 }
 
 export async function readFollowedCommunityIndexListings(followerAccountId: string) {
@@ -212,50 +221,24 @@ export async function readCommunityIndexVersion(
     });
 }
 
-export async function readPublishedCommunityAssetPackInTx(
-    tx: Tx, input: Readonly<{ packId: string; version: string; allowRetained: boolean }>,
-): Promise<RegistryAssetPackPayloadV1 | null> {
-    const listing = await tx.communityIndexListing.findUnique({
-        where: { slug: input.packId },
-        select: {
-            id: true, slug: true, kind: true, status: true, restrictionReason: true,
-            versions: {
-                where: { ...publishedVersionWhere, version: input.version },
-                select: { version: true, payloadBytes: true },
-                take: 1,
-            },
-        },
-    });
-    if (!listing || listing.slug !== input.packId || listing.kind !== 'asset' || availability(listing, input.allowRetained)) return null;
-    const version = listing.versions[0];
-    if (!version || version.version !== input.version) return null;
-    const payload = decodeVersionPayload(version.payloadBytes);
-    return payload.kind === 'asset' ? payload : null;
-}
-
 type PublishedAssetMemberMeta = Readonly<{
     mediaType: RegistryAssetMemberBytesV1['mediaType'];
     etag: string;
 }>;
 const MAX_PUBLISHED_ASSET_PACK_META_ENTRIES = 512;
-const publishedAssetPackMemberMeta = new Map<string, ReadonlyMap<string, PublishedAssetMemberMeta>>();
+const publishedAssetPackMemberMeta = new Map<string, Map<string, PublishedAssetMemberMeta>>();
 
-function rememberPublishedAssetPackMemberMeta(versionId: string, pack: RegistryAssetPackPayloadV1): ReadonlyMap<string, PublishedAssetMemberMeta> {
+function rememberPublishedAssetPackMemberMeta(versionId: string, assetId: string, meta: PublishedAssetMemberMeta): void {
     const existing = publishedAssetPackMemberMeta.get(versionId);
-    if (existing) return existing;
-    const members = new Map<string, PublishedAssetMemberMeta>();
-    for (const item of pack.items) {
-        const member = readRegistryAssetMemberBytesV1({ ...pack, items: [item] }, { version: pack.version, assetId: item.id });
-        if (member) {
-            members.set(item.id, { mediaType: member.mediaType, etag: makeHttpEntityTag(member.bytes) });
-        }
+    if (existing) {
+        existing.set(assetId, meta);
+        return;
     }
     if (publishedAssetPackMemberMeta.size >= MAX_PUBLISHED_ASSET_PACK_META_ENTRIES) {
         const oldest = publishedAssetPackMemberMeta.keys().next().value;
         if (oldest !== undefined) publishedAssetPackMemberMeta.delete(oldest);
     }
-    publishedAssetPackMemberMeta.set(versionId, members);
-    return members;
+    publishedAssetPackMemberMeta.set(versionId, new Map([[assetId, meta]]));
 }
 
 export type PublishedCommunityAssetMemberReadResult =
@@ -301,13 +284,9 @@ export async function readPublishedCommunityAssetMemberInTx(
     const version = listing.versions[0];
     if (!version || version.version !== input.version) return { status: 'unavailable' };
     if (!eagerPayload) {
-        const cachedMembers = publishedAssetPackMemberMeta.get(version.id);
-        if (cachedMembers) {
-            const meta = cachedMembers.get(input.assetId);
-            if (!meta) return { status: 'unavailable' };
-            if (matchesHttpIfNoneMatch(input.ifNoneMatch, meta.etag)) {
-                return { status: 'not_modified', etag: meta.etag, mediaType: meta.mediaType };
-            }
+        const meta = publishedAssetPackMemberMeta.get(version.id)?.get(input.assetId);
+        if (meta && matchesHttpIfNoneMatch(input.ifNoneMatch, meta.etag)) {
+            return { status: 'not_modified', ...meta };
         }
     }
     const payloadBytes = eagerPayload
@@ -315,13 +294,10 @@ export async function readPublishedCommunityAssetMemberInTx(
         : (await tx.communityIndexVersion.findUniqueOrThrow({ where: { id: version.id }, select: { payloadBytes: true } })).payloadBytes;
     const payload = decodeVersionPayload(payloadBytes);
     if (payload.kind !== 'asset') return { status: 'unavailable' };
-    const members = rememberPublishedAssetPackMemberMeta(version.id, payload);
-    const meta = members.get(input.assetId);
-    if (!meta) return { status: 'unavailable' };
-    if (!eagerPayload && matchesHttpIfNoneMatch(input.ifNoneMatch, meta.etag)) {
-        return { status: 'not_modified', etag: meta.etag, mediaType: meta.mediaType };
-    }
     const member = readRegistryAssetMemberBytesV1(payload, { version: input.version, assetId: input.assetId });
     if (!member) return { status: 'unavailable' };
-    return { status: 'ready', etag: meta.etag, mediaType: member.mediaType, bytes: member.bytes };
+    const meta = { etag: makeHttpEntityTag(member.bytes), mediaType: member.mediaType };
+    rememberPublishedAssetPackMemberMeta(version.id, input.assetId, meta);
+    if (matchesHttpIfNoneMatch(input.ifNoneMatch, meta.etag)) return { status: 'not_modified', ...meta };
+    return { status: 'ready', ...meta, bytes: member.bytes };
 }

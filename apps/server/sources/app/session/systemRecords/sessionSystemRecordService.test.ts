@@ -322,7 +322,7 @@ describe("sessionSystemRecordService account scoping", () => {
             return { count: 1 };
         });
         await inTx(async transaction => {
-            const scope = await resolveSessionBoardRecordsInTx(transaction, { actorUserId, sessionId: 's1', authentication, requiresLayout: false });
+            const scope = await resolveSessionBoardRecordsInTx(transaction, { actorUserId, sessionId: 's1', authentication });
             expect(scope.ok).toBe(true);
             if (!scope.ok) throw new Error('Expected admitted Board scope');
             testState.readAccessSession.mockClear();
@@ -385,7 +385,7 @@ describe("sessionSystemRecordService account scoping", () => {
             actorUserId: 'owner-account', sessionId: 's1', mutation: { operation: 'update_layout', expectedLayoutRevision: revision,
                 layoutContent: { t: 'plain', v: { v: 1, tabs: [{ id: 'main', title, items: [] }] } } } });
         const result = await write(null, 'First');
-        expect(diagnosticOutput).toEqual([]);
+        expect(diagnosticEntries()).toEqual([]);
         expect(result).toMatchObject({ ok: true, result: { outcome: 'created' } });
         if (!result.ok || result.result.operation !== 'update_layout') throw new Error('Expected created layout');
         const audience = currentStorageState === 'machine_only' ? ['owner-account'] : ['owner-account', 'viewer'];

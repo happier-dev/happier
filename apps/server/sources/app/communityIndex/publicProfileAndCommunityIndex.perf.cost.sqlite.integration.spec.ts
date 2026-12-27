@@ -3,13 +3,12 @@ import * as storedReadSchemaMod from '@happier-dev/protocol/json/storedReadSchem
 import type { PublicProfileReadResultV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 
 import { moderateCommunityIndex } from './moderation';
-import { readCommunityIndexVersion, readPublishedCommunityAssetPackInTx } from './read';
+import { readCommunityIndexCatalog, readCommunityIndexVersion } from './read';
 import { parsePublicProfileRecord } from '@/app/account/profile/publicProfileStorage';
 import { readPublicProfileFont, readPublicProfilePlanetFont } from '@/app/account/profile/render/publicProfileFonts';
 import { renderPublicProfileSvg } from '@/app/account/profile/render/publicProfileSvg';
 import { PUBLIC_PROFILE_PALETTES } from '@/app/account/profile/render/publicProfileEnvironment';
 import { db } from '@/storage/db';
-import { inReadSnapshot } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import * as sharpRuntime from '@/storage/blob/sharpRuntime';
@@ -25,7 +24,26 @@ describe('W27-F Server Public Profiles & Community Index cost contracts', () => 
         await harness?.close();
     });
 
-    it('reads Community Index version (cold) and published asset pack in 1 Prisma read without extra findUnique round-trips, and moderates with 1 listing lookup', async () => {
+    it('reads the initialized catalog revision once and skips listing reads for a matching validator', async () => {
+        await readCommunityIndexCatalog(undefined);
+        const requests: string[] = [];
+        const stop = observeSqliteRequests({
+            before: ({ model, action }) => { requests.push(`${model}.${action}`); },
+        });
+        try {
+            const catalog = await readCommunityIndexCatalog(undefined);
+            expect(catalog.status).toBe('ready');
+            expect(requests.filter(request => request === 'SimpleCache.findUnique')).toHaveLength(1);
+            if (catalog.status !== 'ready') throw new Error('Expected catalog');
+            requests.length = 0;
+            expect(await readCommunityIndexCatalog(catalog.etag)).toEqual({ status: 'not_modified', etag: catalog.etag });
+            expect(requests).toEqual(['SimpleCache.findUnique']);
+        } finally {
+            stop();
+        }
+    });
+
+    it('reads Community Index versions without extra findUnique round-trips and moderates with 1 listing lookup', async () => {
         const [creator, operator] = await Promise.all([
             db.account.create({ data: { publicKey: 'w27f-creator', encryptionMode: 'plain' } }),
             db.account.create({ data: { publicKey: 'w27f-operator', homeRole: 'owner', encryptionMode: 'plain' } }),
@@ -57,39 +75,6 @@ describe('W27-F Server Public Profiles & Community Index cost contracts', () => 
                         changelog: 'Initial',
                         payloadBytes: Buffer.from(JSON.stringify(workflowPayload), 'utf8'),
                         byteSize: BigInt(128),
-                    },
-                },
-            },
-        });
-
-        const assetPayload = {
-            kind: 'asset',
-            version: '1.0.0',
-            itemType: 'emoji',
-            assets: [
-                { id: 'spark', label: 'spark', mediaType: 'image/png', bytesBase64: Buffer.from('pngbytes').toString('base64') },
-            ],
-        };
-        await db.communityIndexListing.create({
-            data: {
-                slug: 'w27f-emoji-pack',
-                kind: 'asset',
-                publisherAccountId: creator.id,
-                publisherByline: 'Creator',
-                title: 'Emoji Pack',
-                summary: 'Pack',
-                markdownDescription: '# Pack',
-                galleryKeys: [],
-                tags: [],
-                license: 'CC0-1.0',
-                status: 'live',
-                versions: {
-                    create: {
-                        version: '1.0.0',
-                        changelog: null,
-                        payloadBytes: Buffer.from(JSON.stringify(assetPayload), 'utf8'),
-                        byteSize: BigInt(128),
-                        assetPackMetadata: { itemType: 'emoji', itemCount: 1 },
                     },
                 },
             },
@@ -132,18 +117,7 @@ describe('W27-F Server Public Profiles & Community Index cost contracts', () => 
         expect(warmVersion.result.status).toBe('not_modified');
         expect(warmVersion.counts['CommunityIndexVersion.findUniqueOrThrow'] ?? 0).toBe(0);
 
-        // 3. Exact published asset pack read: 1 nested listing lookup, 0 separate CommunityIndexVersion.findUnique.
-        const assetRead = await countOps(() =>
-            inReadSnapshot(tx => readPublishedCommunityAssetPackInTx(tx, {
-                packId: 'w27f-emoji-pack',
-                version: '1.0.0',
-                allowRetained: false,
-            })),
-        );
-        expect(assetRead.result?.kind).toBe('asset');
-        expect(assetRead.counts['CommunityIndexVersion.findUnique'] ?? 0).toBe(0);
-
-        // 4. Moderation restrict & restore: 1 CommunityIndexListing.findUnique each instead of 2 sequential lookups of the same row.
+        // 3. Moderation restrict & restore: 1 CommunityIndexListing.findUnique each instead of 2 sequential lookups of the same row.
         const restrictOp = await countOps(() =>
             moderateCommunityIndex(operator.id, { operation: 'restrict', slug: 'w27f-weekly-review', reason: 'policy' }),
         );
@@ -156,7 +130,7 @@ describe('W27-F Server Public Profiles & Community Index cost contracts', () => 
         expect(restoreOp.result.status).toBe(200);
         expect(restoreOp.counts['CommunityIndexListing.findUnique'] ?? 0).toBe(1);
 
-        // 5. Moderation dismiss: 0 separate CommunityIndexListing.findUnique after CommunityIndexReport.findUnique.
+        // 4. Moderation dismiss: 0 separate CommunityIndexListing.findUnique after CommunityIndexReport.findUnique.
         const dismissOp = await countOps(() =>
             moderateCommunityIndex(operator.id, { operation: 'dismiss', reportId: report.id, reason: 'reviewed' }),
         );
