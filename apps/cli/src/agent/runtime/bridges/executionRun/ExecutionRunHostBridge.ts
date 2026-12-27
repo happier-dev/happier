@@ -391,7 +391,7 @@ function compareExecutionRunStatesForList(left: ExecutionRunState, right: Execut
 }
 
 function readResumedRunEnvironment(run: ExecutionRunState | undefined, input: Readonly<{
-  resume?: boolean;
+  resume?: boolean | 'if_running';
   startEnvironment?: RunStartEnvironmentV1;
 }>): RunStartEnvironmentV1 | undefined {
   const receipt = run?.launch?.startEnvironment?.receipt;

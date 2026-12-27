@@ -1504,7 +1504,8 @@ async function prepareOriginalAccountAction(
   const claims = decodeJwtPayload(input.credentials.token);
   const provenance = readAuthTokenProvenance(claims, { allowLegacyHome: input.installedWorkflow !== undefined });
   const kind = provenance?.provenance.kind;
-  const invocationAuthority = resolveInvocationAuthority({ credential: kind ?? 'none', surface: 'rpc' });
+  const invocationAuthority = resolveInvocationAuthority({
+    credential: kind === 'account' || kind === 'terminal' || kind === 'api_token' ? kind : 'none', surface: 'rpc' });
   const automationCeiling = invocationAuthority === 'account_automation' || input.authority === 'account_automation'
     || input.invocation?.authority === 'account_automation';
   const publisherAccountId = readAccountIdFromToken(input.credentials.token);
