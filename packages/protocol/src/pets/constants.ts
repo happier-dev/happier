@@ -85,5 +85,4 @@ export const PET_DAEMON_RPC_DEBOUNCE_LIMITS_V1 = Object.freeze({
   validatePackageMinIntervalMs: 500,
   importPackageMinIntervalMs: 500,
   forgetLocalPackageMinIntervalMs: 250,
-  readPreviewAssetMinIntervalMs: 100,
 });

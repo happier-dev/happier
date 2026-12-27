@@ -4,7 +4,6 @@ import type { DaemonPetReadPreviewAssetResponseV1 } from '@happier-dev/protocol'
 import type { PetPackageDiscoveryCache } from '../discovery/petPackageDiscoveryCache';
 import { resolveManagedLocalPetSourceBySourceKey } from '../storage/managedLocalPetRegistry';
 import { readPetAsset } from '../storage/readPetAsset';
-import type { PetRpcRateLimiter } from './petRpcRateLimiter';
 
 export async function handleReadPetPreviewAsset(
   raw: unknown,
@@ -12,14 +11,10 @@ export async function handleReadPetPreviewAsset(
     discoveryCache?: PetPackageDiscoveryCache;
     managedRoot?: string;
     companionFeatureEnabled?: boolean;
-    rateLimiter?: PetRpcRateLimiter;
   }> = {},
 ): Promise<DaemonPetReadPreviewAssetResponseV1> {
   if (deps.companionFeatureEnabled === false) {
     return { ok: false, errorCode: 'feature_disabled', error: 'pets.companion is disabled.' };
-  }
-  if (deps.rateLimiter?.tryConsume('readPreviewAsset') === false) {
-    return { ok: false, errorCode: 'rate_limited', error: 'Pet preview is rate limited.' };
   }
 
   const parsed = DaemonPetReadPreviewAssetRequestV1Schema.safeParse(raw);

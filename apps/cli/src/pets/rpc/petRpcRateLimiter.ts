@@ -4,8 +4,7 @@ export type PetRpcRateLimitOperation =
   | 'discoverPackages'
   | 'validatePackage'
   | 'importPackage'
-  | 'forgetLocalPackage'
-  | 'readPreviewAsset';
+  | 'forgetLocalPackage';
 
 export type PetRpcRateLimiter = Readonly<{
   tryConsume(operation: PetRpcRateLimitOperation): boolean;
@@ -16,7 +15,6 @@ const DEFAULT_MIN_INTERVALS_MS: Readonly<Record<PetRpcRateLimitOperation, number
   validatePackage: PET_DAEMON_RPC_DEBOUNCE_LIMITS_V1.validatePackageMinIntervalMs,
   importPackage: PET_DAEMON_RPC_DEBOUNCE_LIMITS_V1.importPackageMinIntervalMs,
   forgetLocalPackage: PET_DAEMON_RPC_DEBOUNCE_LIMITS_V1.forgetLocalPackageMinIntervalMs,
-  readPreviewAsset: PET_DAEMON_RPC_DEBOUNCE_LIMITS_V1.readPreviewAssetMinIntervalMs,
 };
 
 export function createPetRpcRateLimiter(options: Readonly<{
