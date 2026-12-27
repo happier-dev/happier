@@ -93,7 +93,11 @@ function canonicalPluginUiArtifactFileSetBytesV1(
   files: readonly PluginUiArtifactFileSetEntryV1[],
 ): Uint8Array {
   const chunks: Uint8Array[] = [utf8ToBytes('happier.pluginUi.fileSet.v1\n')];
-  const sorted = [...files].sort((left, right) => left.relativePath.localeCompare(right.relativePath));
+  const sorted = [...files].sort((left, right) => {
+    const a = left.relativePath;
+    const b = right.relativePath;
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
   for (const file of sorted) {
     const relativePath = file.relativePath.trim();
     const pathBytes = utf8ToBytes(relativePath);

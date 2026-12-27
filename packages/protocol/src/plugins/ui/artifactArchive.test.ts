@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   computePluginUiArtifactFileSetSha256DigestV1,
@@ -80,6 +80,41 @@ describe('Plugin UI Artifact archive codec', () => {
     expect(openPluginUiArtifactArchiveV1({ pluginId, expectedArtifactDigest: graph.digest,
       header: retainedHeader, body: { ...retainedBody, files: [...retainedBody.files,
         { relativePath: 'hosted-web/extra.js', bytesBase64: 'ZXh0cmE=' }] } })).toBeNull();
+  });
+
+  it('opens the same archive where the system orders paths differently', () => {
+    const files = [
+      { relativePath: 'hosted-web/hosted/Item.js', bytes: assetBytes },
+      { relativePath: 'hosted-web/hosted/index.html', bytes: entryBytes },
+    ];
+    const localeCompare = String.prototype.localeCompare;
+    const inLocale = <T>(locale: string, operation: () => T): T => {
+      const collation = vi.spyOn(String.prototype, 'localeCompare').mockImplementation(function (this: string, other) {
+        return localeCompare.call(this, other, locale);
+      });
+      try {
+        return operation();
+      } finally {
+        collation.mockRestore();
+      }
+    };
+    expect(files[0]!.relativePath.localeCompare(files[1]!.relativePath, 'en')).toBeGreaterThan(0);
+    expect(files[0]!.relativePath.localeCompare(files[1]!.relativePath, 'tr')).toBeLessThan(0);
+
+    const graph = {
+      ...artifactGraph(),
+      files: files.map(({ relativePath, bytes }) => ({
+        relativePath, byteSize: bytes.byteLength, digest: computePluginUiArtifactSha256DigestV1(bytes),
+      })),
+      digest: inLocale('en', () => computePluginUiArtifactFileSetSha256DigestV1(files)),
+    };
+    const archive = inLocale('en', () => createPluginUiArtifactArchiveV1({ pluginId, artifactGraph: graph, files }));
+    if (!archive) throw new Error('Expected archive');
+    const opened = inLocale('tr', () => openPluginUiArtifactArchiveV1({
+      pluginId, expectedArtifactDigest: graph.digest, header: archive.header, body: archive.body,
+    }));
+    expect(opened?.files.get(files[0]!.relativePath)).toEqual(assetBytes);
+    expect(opened?.files.get(files[1]!.relativePath)).toEqual(entryBytes);
   });
 
   it('fails closed on a tampered file or a different outer link digest', () => {
