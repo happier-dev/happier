@@ -897,16 +897,18 @@ function mergeV2SessionListRowsByEffectiveActivity(
     rows: ReadonlyArray<SessionListActivityRow>,
 ): SessionListActivityRow[] {
     const merged = [...rows];
-    merged.sort(compareV2SessionListRowsByEffectiveActivity);
+    const sqlite = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "sqlite";
+    merged.sort((a, b) => compareV2SessionListRowsByEffectiveActivity(a, b, sqlite));
     return merged;
 }
 
-function compareV2SessionListRowsByEffectiveActivity(a: SessionListActivityRow, b: SessionListActivityRow): number {
+function compareV2SessionListRowsByEffectiveActivity(a: SessionListActivityRow, b: SessionListActivityRow, sqlite: boolean): number {
     const activityDiff = getV2SessionListEffectiveActivityAt(b).getTime() - getV2SessionListEffectiveActivityAt(a).getTime();
     if (activityDiff !== 0) {
         return activityDiff;
     }
-    return b.id.localeCompare(a.id);
+    // SQLite's cursor compares IDs using the BINARY collation (UTF-8 byte order).
+    return sqlite ? Buffer.compare(Buffer.from(b.id), Buffer.from(a.id)) : b.id.localeCompare(a.id);
 }
 
 const MISSING_ROLLBACK_TURN_COLUMN_PATTERN = /SessionTurn|rollbackState/i;
