@@ -1459,7 +1459,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         try {
             await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
                 const sweep = () => sweepSep3415WebhookSubscriptionRenewalsV1({
-                    batchSize: 10, now, renewSubscription: renewSep3415WebhookSubscriptionOverHttpV1,
+                    batchSize: 500, now, renewSubscription: renewSep3415WebhookSubscriptionOverHttpV1,
                 });
                 expect(await readWebhookTriggerFromAutomationList(app, fixture)).not.toHaveProperty("webhookDeliveryAttention");
                 await sweep();
@@ -1756,7 +1756,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         const machineSubscription = await setup(machine, true);
 
         await sweepSep3415WebhookSubscriptionRenewalsV1({
-            batchSize: 10,
+            batchSize: 500, // Earlier cases leave due subscriptions; a small page can miss this one.
             now: new Date(),
             renewSubscription: async ({ endpointId }) => {
                 if (endpointId === homeSubscription.endpointId) {
