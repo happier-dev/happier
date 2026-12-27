@@ -351,9 +351,6 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
                 : 'native-build-fixture-engine' }) };
             if (request.args.includes('version')) return { exitCode: 0, stdout: request.args.includes('compose') ? '2.39.4' : 'linux/amd64' };
             if (request.args.includes('config')) {
-                if (options?.onRailpackRuntimeConfig && request.stdin && request.args.includes('--no-consistency')) {
-                    options.onRailpackRuntimeConfig(JSON.parse(Buffer.from(request.stdin).toString('utf8')));
-                }
                 if (sourceNormalization) {
                     assert.equal(Object.hasOwn(request.env, 'BUILD_SECRET'), false);
                     assert.equal(Object.hasOwn(request.env, 'BUILD_PUBLIC'), false);
@@ -365,6 +362,9 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
                     cwd: request.cwd, env: request.env, encoding: 'utf8',
                     ...(request.stdin ? { input: Buffer.from(request.stdin) } : {}),
                 });
+                if (options?.onRailpackRuntimeConfig && !request.stdin && request.args.includes('--no-consistency')) {
+                    options.onRailpackRuntimeConfig(JSON.parse(stdout));
+                }
                 return { exitCode: 0, stdout };
             }
             if (request.args[0] === 'image') {

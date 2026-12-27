@@ -79,8 +79,8 @@ describe('admitted Railpack source builds', () => {
             // Retained receipts may enumerate platforms in a different order.
             const railpackBuilds = [{ ...plans[1]!, port: 8081 }, plans[0]!];
             await readRuntimeProjection({ images: result.images, railpackBuilds });
-            expect(models[0]).toMatchObject({ services: { web: { environment: { PORT: '3000' }, expose: ['3000'] } } });
-        }, { railpack: { root: 'application' }, railpackDetectedPort: 3000, onRailpackRuntimeConfig: config => models.push(config) });
+            expect(models.at(-1)).toMatchObject({ services: { web: { environment: { PORT: '4123' }, expose: ['4123'] } } });
+        }, { railpack: { root: 'application' }, railpackDetectedPort: 4123, onRailpackRuntimeConfig: config => models.push(config) });
     });
 
     it('does not start Buildx or another platform after cancellation during prepare', async () => {
