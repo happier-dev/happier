@@ -1,7 +1,10 @@
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
-import { createPromptBundleInLibrary, type PromptLibraryArtifactStore, type PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
+import { createPromptBundleInLibrary, readSkillInLibrary, type PromptLibraryArtifactStore, type PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import { createSkillActionExecuteV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionOperations';
 import type { SkillRulesActionPortV1 } from '@happier-dev/protocol/prompts/library/skillRulesActionsV1';
 import { SkillFoundListResultV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
@@ -15,7 +18,7 @@ import { createSkillsUpdateTracker } from '@happier-dev/protocol/registries/upda
 
 afterEach(() => { vi.restoreAllMocks(); process.exitCode = 0; });
 
-async function fixture(options: Readonly<{ names?: readonly string[]; unavailable?: boolean; changed?: 'account' | 'home'; ambiguousFound?: boolean }> = {}) {
+async function fixture(options: Readonly<{ names?: readonly string[]; unavailable?: boolean; changed?: 'account' | 'home'; ambiguousFound?: boolean; deletable?: boolean }> = {}) {
   const artifacts = new Map<string, PromptLibraryStoredArtifact>();
   // Artifact/row persistence, credentials, and machine RPC are the system boundaries.
   // The library projection, name adapter, compiler, binder, and Action admission stay real.
@@ -34,7 +37,10 @@ async function fixture(options: Readonly<{ names?: readonly string[]; unavailabl
       artifacts.set(input.artifactId, { ...current, header: input.header, body: input.body, revision });
       return { revision };
     },
-    delete: async () => { throw new Error('Unexpected Artifact deletion'); },
+    delete: async input => {
+      if (!options.deletable) throw new Error('Unexpected Artifact deletion');
+      artifacts.delete(input.artifactId);
+    },
   };
   for (const name of options.names ?? ['review', 'skill-1']) {
     await createPromptBundleInLibrary({ store, request: { title: name, bundleSchemaId: 'skills.skill_md_v1',
@@ -82,6 +88,8 @@ async function fixture(options: Readonly<{ names?: readonly string[]; unavailabl
     registryActionExecute: ({ actionId, input }: Parameters<NonNullable<ActionExecutorDeps['registryActionExecute']>>[0]) => registry.execute(actionId, input),
     skillActionExecute: async ({ actionId, input, context }: Parameters<NonNullable<ActionExecutorDeps['skillActionExecute']>>[0]) =>
       library(actionId, input, { surface: context.surface ?? null }, context.signal),
+    skillsRead: async ({ signal, ...request }: Parameters<NonNullable<ActionExecutorDeps['skillsRead']>>[0]) =>
+      readSkillInLibrary({ store, request, ...(signal ? { signal } : {}) }),
     skillMachineActionExecute: async (request: Parameters<NonNullable<ActionExecutorDeps['skillMachineActionExecute']>>[0]) => {
       machineRequests.push(request);
       if (request.actionId === 'skills.found.list') return found;
@@ -91,7 +99,7 @@ async function fixture(options: Readonly<{ names?: readonly string[]; unavailabl
     },
     readActionsSettings: () => normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
         'skills.machine.install': ['cli'], 'skills.machine.uninstall': ['cli'],
-        'skills.found.adopt': ['cli'],
+        'skills.found.adopt': ['cli'], 'skills.delete': ['cli'], 'skills.update': ['cli'], 'skills.updates.apply': ['cli'],
       } }),
   } satisfies Partial<ActionExecutorDeps>;
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...ports });
@@ -157,6 +165,44 @@ describe('Skills machine CLI name resolution', () => {
       ]);
       for (const target of owner.captured) expect(target).toMatchObject({ credentials: { token: 'selected-token' }, serverId: 'selected-home', serverApiUrl: 'https://selected.example.test' });
     } finally { output.restore(); }
+  });
+
+  describe.each([
+    { command: ['skills', 'delete', 'review'] },
+    { command: ['skills', 'delete', 'skill-1'] },
+    { command: ['skills', 'edit', 'review'], from: true },
+    { command: ['skills', 'update', '--item-id', 'review'], from: true },
+    { command: ['skills', 'auto', 'review'] },
+    { command: ['skills', 'pin', 'review'] },
+    { command: ['skills', 'unpin', 'review'] },
+    { command: ['skills', 'updates', 'apply', 'review'] },
+  ])('$command', ({ command, from }) => {
+    it.each([
+      { given: '1:1', refused: true },
+      { given: '2:2', refused: false },
+      { given: undefined, refused: false },
+    ])('with the expected revision $given of a Skill at 2:2 is refused: $refused', async ({ given, refused }) => {
+      const owner = await fixture({ deletable: true }), output = captureConsoleJsonOutput<unknown>();
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const stored = { ...owner.artifacts.get('skill-1')!, revision: { headerVersion: 2, bodyVersion: 2 } };
+      owner.artifacts.set('skill-1', stored);
+      const directory = await mkdtemp(join(tmpdir(), 'happier-skill-edit-'));
+      try {
+        await writeFile(join(directory, 'SKILL.md'), '---\nname: review\ndescription: Edited\n---\nRead it twice.');
+        expect(await owner.run([...command, ...(from ? ['--from', directory] : []),
+          ...(given ? ['--expected-revision', given] : []), '--server-id', 'selected-home', '--json'])).toBe(true);
+        const answer = JSON.stringify(output.json());
+        if (refused) {
+          expect(answer).toContain('revision_conflict');
+          expect(owner.artifacts.get('skill-1')).toBe(stored);
+        } else {
+          expect(answer).not.toContain('revision_conflict');
+          // The fixture's source is rate limited, so an admitted update stops there instead of changing the Skill.
+          if (command[1] === 'updates') expect(answer).toContain('update_unavailable');
+          else expect(owner.artifacts.get('skill-1')).not.toBe(stored);
+        }
+      } finally { output.restore(); await rm(directory, { recursive: true, force: true }); }
+    });
   });
 
   it('refuses ambiguous names before issuing a machine mutation', async () => {

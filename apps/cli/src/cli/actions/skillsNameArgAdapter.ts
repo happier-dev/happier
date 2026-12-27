@@ -123,7 +123,7 @@ export async function tryHandleSkillsCliCommand(params: Readonly<{ argv: readonl
       if (typeof caller.itemId !== 'string') return false;
       const item = resolveName(caller.itemId);
       const needsRevision = ['skills.update', 'skills.delete', 'skills.updates.apply'].includes(command.actionId);
-      const composed = composeActionCliInput({ parsed: { ...parsed, callerOverlay: { ...caller, itemId: item.skillId, ...(needsRevision ? { expectedRevision: item.revision } : {}) } },
+      const composed = composeActionCliInput({ parsed: { ...parsed, callerOverlay: { ...caller, itemId: item.skillId, ...(needsRevision ? { expectedRevision: caller.expectedRevision ?? item.revision } : {}) } },
         canonicalSchema: command.spec.inputSchema, wholeInputSchema: command.wholeInputSchema, callerSchema: command.callerSchema, bindInput: command.spec.cli?.bindInput,
         context: { actionId: command.actionId, invocationId: randomUUID(), commandPath: command.path, output: options.includes('--json') ? 'json' : 'human' } });
       if (!composed.ok) throw Object.assign(new Error(composed.message), { code: composed.code });
@@ -133,7 +133,7 @@ export async function tryHandleSkillsCliCommand(params: Readonly<{ argv: readonl
         await runRead(['skills', 'read'], { skillId: item.skillId }, value => { currentFiles = SkillReadResultV1Schema.parse(value); });
         if (!currentFiles) return true;
         const files = await readSkillDirectoryInputV1(caller.from), paths = new Set(files.map(file => file.path));
-        input = { skillId: item.skillId, expectedRevision: currentFiles.revision,
+        input = { skillId: item.skillId, expectedRevision: caller.expectedRevision ?? currentFiles.revision,
           files: [...currentFiles.files.filter(file => !paths.has(file.path)).map(file => ({ kind: 'remove', path: file.path })), ...files.map(file => ({ kind: 'upsert', file }))] };
       }
     }
