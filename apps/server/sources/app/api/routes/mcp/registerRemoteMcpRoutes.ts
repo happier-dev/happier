@@ -364,6 +364,9 @@ function formatMcpToolError(
                     ...(errorCode === "e2ee_machine_required"
                         ? { message: "This content is end-to-end encrypted and can’t be read by a remote assistant through Home. Open it in the signed-in Happier app." }
                         : {}),
+                    ...(errorCode === "credential_scope_denied"
+                        ? { message: "This connection is not allowed to use that Action. You can change its access in Settings, API tokens." }
+                        : {}),
                     ...(extra ?? {}),
                 }),
             },

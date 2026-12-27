@@ -191,7 +191,7 @@ type StartedSession = Readonly<{ sessionId: string; permissionMode?: string; dir
 async function withRemoteAssistantHome(run: (home: Readonly<{
   serverId: string; accountId: string; token: string; machineId: string; sessionId: string; artifactId: string;
   /** `encryptedContent` is the person's choice to let this assistant read what this computer can open. */
-  connect: (token: string, encryptedContent?: true | Awaited<ReturnType<typeof createEncryptedAccount>>) => Promise<(actionId: string, input: object, target?: object) => Promise<string>>;
+  connect: (token: string, encryptedContent?: true | Awaited<ReturnType<typeof createEncryptedAccount>>, grant?: ApiTokenGrantV1) => Promise<(actionId: string, input: object, target?: object) => Promise<string>>;
   own: (actionId: string, input: object) => Promise<ActionExecuteResult>;
   /** The person's own `happier` command, already confirmed, with this computer's sign-in or an Account sign-in. */
   command: (actionId: string, input: object, signIn?: 'account') => Promise<ActionExecuteResult>;
@@ -481,17 +481,17 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     expect(JSON.stringify(await own('session.list', {}))).toContain(TITLE_CANARY);
     expect(JSON.stringify(await own('artifact.get', { artifactId }))).toContain(ARTIFACT_CANARY);
 
-    const connect = async (token: string, encryptedContent?: true | Awaited<ReturnType<typeof createEncryptedAccount>>) => {
+    const connect = async (token: string, encryptedContent?: true | Awaited<ReturnType<typeof createEncryptedAccount>>, grant = API_TOKEN_FULL_GRANT_V1) => {
       const person = encryptedContent === true ? account : encryptedContent;
       const tokenId = randomUUID();
       const verifier = `mcp-session-pkce-verifier-${randomUUID()}-${randomUUID()}`;
       const approved = await app.inject({ method: 'POST', url: '/oauth/mcp/authorize', headers: { authorization: `Bearer ${token}` },
         payload: { decision: 'approve', response_type: 'code', client_id: clientId, redirect_uri: redirectUri,
           code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
-          scope: 'mcp:tools', resource, grant: API_TOKEN_FULL_GRANT_V1,
+          scope: 'mcp:tools', resource, grant,
           ...(person ? { encrypted_content: 'via_home', token_id: tokenId, encrypted_content_proof: createRemoteAssistantConsentProofV2({
             accountContentRoot: person.encryption.contentRoot, serverIdentityId, accountId: person.id, tokenId,
-            grant: { ...API_TOKEN_FULL_GRANT_V1, oauth: { resource, scope: 'mcp:tools', encryptedContent: 'via_home' } } }) } : {}) } });
+            grant: { ...grant, oauth: { resource, scope: 'mcp:tools', encryptedContent: 'via_home' } } }) } : {}) } });
       expect(approved.statusCode, approved.body).toBe(200);
       const issued = await app.inject({ method: 'POST', url: '/oauth/mcp/token', headers: { 'content-type': 'application/x-www-form-urlencoded' },
         payload: new URLSearchParams({ grant_type: 'authorization_code', code: approved.json().code, redirect_uri: redirectUri,
@@ -992,6 +992,49 @@ it("never asks the person's open app for a remote assistant", async () => {
     // A file Action in the app works as before.
     expect.soft(await call('files.save', { fileName: 'notes.txt', source: { kind: 'text', text: 'from the assistant' } })).toContain('saved');
     expect.soft(reached).toEqual(['files.save']);
+  });
+}, 90_000);
+
+it('asks before a connected assistant sends to a Session on the chosen Machine', async () => {
+  await withRemoteAssistantHome(async ({ accountId, token, connect, command, own, changeProfile, sessionId, mountSessionRunner }) => {
+    await mountSessionRunner({ acceptInput: true });
+    const rules = { name: 'Assistant rules', unlistedDefault: 'off' as const,
+      actions: { 'session.message.send': { enabled: true as const, approvalRequiredSurfaces: ['mcp' as const] } } };
+    const first = await changeProfile({ kind: 'create', profile: rules });
+    const call = await connect(token, true, materializeApiTokenApprovalProfileGrantV1({ ...API_TOKEN_FULL_GRANT_V1, approve: true }, first));
+    const { id: tokenId } = await db.accountApiToken.findFirstOrThrow({ where: { accountId }, select: { id: true } });
+    await changeProfile({ kind: 'update', id: first.id, expectedRevision: first.revision,
+      profile: { ...rules, name: 'Updated assistant rules' } });
+    const saved = await command('account.apiTokens.approvalProfile.retry', { tokenId, profileId: first.id });
+    expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true });
+
+    const input = { sessionId, message: 'A message held for approval', reply: 'none' };
+    const pending = () => db.sessionPendingMessage.count({ where: { sessionId } });
+    const before = await pending();
+    const held = await hold(accountId, call, 'session.message.send', input);
+    expect(await held.result).toContain(held.ask);
+    expect(await pending()).toBe(before);
+    const read = async (artifactId: string) => {
+      const response = JSON.parse(await call('approval.request.get', { artifactId }));
+      return JSON.parse(response.result.content[0].text);
+    };
+    expect(await read(held.ask)).toMatchObject({ request: { actionId: 'session.message.send', status: 'open' } });
+    const approve = () => own('approval.request.decide', { artifactId: held.ask, decision: 'approve' });
+    const approved = await approve();
+    expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true });
+    await vi.waitFor(async () => expect(await read(held.ask)).toMatchObject({
+      request: { status: 'executed', execution: { ok: true, result: { status: 'accepted' } } },
+    }));
+    await approve();
+    expect(await pending()).toBe(before + 1);
+
+    const repeated = await hold(accountId, call, 'session.message.send', input);
+    expect(repeated.ask).not.toBe(held.ask);
+    expect(await repeated.result).toContain(repeated.ask);
+    const denied = await own('approval.request.decide', { artifactId: repeated.ask, decision: 'reject' });
+    expect(denied, JSON.stringify(denied)).toMatchObject({ ok: true });
+    expect(await read(repeated.ask)).toMatchObject({ request: { status: 'rejected' } });
+    expect(await pending()).toBe(before + 1);
   });
 }, 90_000);
 

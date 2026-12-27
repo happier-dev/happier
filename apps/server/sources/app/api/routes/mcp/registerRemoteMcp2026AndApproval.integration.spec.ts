@@ -463,7 +463,8 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
             for (const named of [true, false]) {
                 expect((await call(bearer, action.allowed, named)).isError).toBe(false);
                 expect(await call(bearer, action.omitted, named)).toMatchObject({
-                    isError: true, body: { errorCode: "credential_scope_denied" },
+                    isError: true,
+                    body: { errorCode: "credential_scope_denied", message: expect.stringMatching(/\S/) },
                 });
                 const ask = await call(bearer, action.ask, named);
                 expect(ask).toMatchObject({

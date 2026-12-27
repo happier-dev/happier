@@ -141,9 +141,13 @@ function deriveApprovalRequestSourceId(request: CapturedRequest, accountId?: str
 
 function deriveApprovalRequestSourceIdForSubject(request: CapturedRequest, origin: NonNullable<CapturedRequest['executionOriginV1']>,
   publication: PluginPublicationApprovalSubject | null, accountId?: string | null): string {
-  // Receipt execution placement, not the requesting Session or display header.
-  const target = origin.target ?? (origin.machineId ? { kind: 'machine' as const, machineId: origin.machineId }
-    : origin.sessionId ? { kind: 'session' as const, sessionId: origin.sessionId } : null);
+  const binding = origin.externalActionExecutionAuthorization?.binding;
+  // Home addresses the root's Ask by its admitted target. The origin still
+  // carries the resolved effect target, which can be a Session on that Machine.
+  const target = !publication && binding?.actionId === origin.actionId && binding.requestId === origin.requestId
+    ? binding.target
+    : origin.target ?? (origin.machineId ? { kind: 'machine' as const, machineId: origin.machineId }
+      : origin.sessionId ? { kind: 'session' as const, sessionId: origin.sessionId } : null);
   return deriveApprovalRequestSourceIdFromIdentityV1({ homeId: origin.serverIdentityId ?? origin.serverId,
     accountId: accountId ?? origin.accountId ?? '',
     requesterId: request.requesterConfirmation?.requesterAccountId ?? origin.principalId ?? origin.accountId ?? '',
