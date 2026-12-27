@@ -186,7 +186,9 @@ export async function discoverLocalServiceRunTargets(input: Readonly<{
         return [root, { manifest, detected, packageManagers: new Map<string, LocalServicePackageManager>(packageManagerEntries) }] as const;
     }));
     const definitionsByRoot = new Map(rootDefinitionEntries);
-    const acceptedWorkspaceRefs = input.acceptedWorkspaceRefs ?? [];
+    // A malformed checkout cannot supply declarations that Start could admit.
+    const acceptedWorkspaceRefs = (input.acceptedWorkspaceRefs ?? [])
+        .filter(workspace => definitionsByRoot.get(workspace.rootPath)!.manifest.document?.status !== 'invalid');
     const organizations = await readProjectOrganizations(input.projectDefinitionAccount,
         acceptedWorkspaceRefs.filter(workspace => workspace.projectKey && !input.effectiveDefinitions?.has(workspace)));
     const effectiveByWorkspace = await Promise.all(acceptedWorkspaceRefs.map(async (workspace) => {

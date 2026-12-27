@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AxiosError, AxiosHeaders } from 'axios';
+import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { createLocalServiceActionConfirmationNonceV1, type LocalServiceActionRequestV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { buildPluginHostedWebStaticAssetPreviewId } from '@happier-dev/protocol/plugins/ui';
@@ -1148,6 +1148,58 @@ describe('createLocalServicesDaemonRuntime', () => {
             await rm(root, { recursive: true, force: true });
         }
     });
+    it('keeps healthy checkout declarations current when another checkout has an invalid manifest', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-local-service-invalid-checkout-'));
+        const workspaces = ['broken', 'healthy'].map(id => ({
+            id, serverId: 'home-a', machineId: 'machine-a', rootPath: join(root, id), projectKey: id, createdAtMs: 1,
+        }));
+        const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (new URL(url).pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            throw new Error(`Unexpected fixture GET ${url}`);
+        });
+        const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/project-rows/list') return { status: 200, data: { status: 'listed', rows: [], coverage: 'complete' } };
+            if (path === '/v1/account/project-rows/read') return { status: 200, data: { status: 'absent' } };
+            throw new Error(`Unexpected fixture POST ${url}`);
+        });
+        const writeHealthy = (service: string) => writeFile(join(root, 'healthy', '.happier', 'project.json'), JSON.stringify({
+            version: 1, services: { [service]: { source: { kind: 'command', command: 'healthy-command' } } },
+        }));
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId: 'machine-a', startLoop: false, inventoryEnabled: () => true,
+            projectDefinitionAccount: { account: { credentials: { token: 'invalid-checkout-fixture', encryption: null } },
+                serverHttpBaseUrl: 'https://invalid-checkout.example.test' },
+            workspaceFacts: () => ({ facts: workspaces.map(workspace => ({ id: workspace.id, path: workspace.rootPath })),
+                acceptedWorkspaceRefs: workspaces, diagnostics: [] }),
+            scan: async () => ({ listeners: [], processes: new Map(), workspaces: [], diagnostics: [] }),
+        });
+        const cancellation = new AbortController();
+        let observing: Promise<unknown> | undefined;
+        try {
+            await Promise.all(workspaces.map(workspace => mkdir(join(workspace.rootPath, '.happier'), { recursive: true })));
+            await writeFile(join(root, 'broken', '.happier', 'project.json'), '{');
+            await writeFile(join(root, 'broken', 'compose.yaml'), 'services:\n  broken:\n    image: nginx\n');
+            const read = async () => (await runtime.launcherRoutes.getSnapshot({ scope: 'machine' })).targets.map(target => target.declaration);
+            const expected = (name: string) => [{ workspaceRefId: 'healthy', selection: { kind: 'manifest', name } }];
+            await writeHealthy('first');
+            expect.soft(await read()).toEqual(expected('first'));
+            observing = runtime.inventoryRoutes.watchSnapshot({
+                observationOnly: true, signal: cancellation.signal, launcherScopes: [{ scope: 'machine' }],
+            });
+            await vi.waitFor(() => expect(runtime.inventoryRoutes.watcherCount()).toBe(1));
+            await writeHealthy('updated');
+            await vi.waitFor(async () => expect(await read()).toEqual(expected('updated')));
+        } finally {
+            cancellation.abort();
+            await observing;
+            await runtime.stop();
+            get.mockRestore();
+            post.mockRestore();
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it.each(['throw', 'diagnostic'] as const)('keeps declared Services and one scan failure on cold and hydrated %s reads', async failure => {
         const root = await mkdtemp(join(tmpdir(), 'SVC-SCAN-declarations-'));
         await mkdir(join(root, '.happier'));
