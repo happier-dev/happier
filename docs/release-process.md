@@ -1323,7 +1323,10 @@ currently registers this workflow for manual dispatch only.
 
 It also builds the CLI programs for Linux x64, Apple silicon and Windows x64 with
 the release's own command, unsigned, and starts each one. A green Docker job says
-nothing about the CLI.
+nothing about the CLI. The same jobs build the Server program without the App's files.
+
+Packing a Server or CLI archive stops when one of its files is over 256 MiB, because
+an installed 0.2 refuses to update to it. The log names the largest file and its size.
 
 The `v0.3` workflow builds the webapp, SQLite backup helper and voice realtime
 bridge for Linux x64 and ARM64 from the selected source. It calls the Docker

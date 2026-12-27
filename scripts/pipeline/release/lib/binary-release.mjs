@@ -54,6 +54,13 @@ export const RELEASE_CHANNELS = new Set(listPublicReleaseRingCatalogEntries().ma
 export const CLI_STACK_TARGETS = CLI_BINARY_TARGETS;
 export const SERVER_TARGETS = SERVER_BINARY_TARGETS;
 
+/**
+ * Installed 0.2 updates its server and CLI itself and refuses an archive with a bigger file
+ * (0.2's DEFAULT_ARCHIVE_EXTRACTION_LIMITS.maxFileBytes). It cannot be told otherwise by a 0.3 release.
+ */
+const INSTALLED_0_2_MAX_FILE_BYTES = 256 * 1024 * 1024;
+const PRODUCTS_INSTALLED_BY_0_2 = new Set(['happier', 'happier-server']);
+
 let _isGnuTar = null;
 
 function resolveArchiveTarEnv(baseEnv = process.env) {
@@ -722,6 +729,22 @@ export async function packageTargetBinary({
   return { name: archiveName, path: archivePath, os: target.os, arch: target.arch };
 }
 
+async function assertInstalled02CanUnpack({ product, target, stageDir }) {
+  if (!PRODUCTS_INSTALLED_BY_0_2.has(product)) return;
+  let largest = { path: '', bytes: 0 };
+  for (const entry of await readdir(stageDir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const path = join(entry.parentPath, entry.name);
+    const { size: bytes } = await stat(path);
+    if (bytes > largest.bytes) largest = { path: relative(stageDir, path), bytes };
+  }
+  const found = `${product} ${target.os}-${target.arch}: largest file ${largest.path} has ${largest.bytes} bytes`;
+  if (largest.bytes > INSTALLED_0_2_MAX_FILE_BYTES) {
+    throw new Error(`[release] ${found}; an installed 0.2 refuses to update to a file over ${INSTALLED_0_2_MAX_FILE_BYTES} bytes`);
+  }
+  console.error(`[release] ${found} (limit ${INSTALLED_0_2_MAX_FILE_BYTES})`);
+}
+
 export async function packagePreparedTargetBinary({
   product,
   version,
@@ -733,6 +756,7 @@ export async function packagePreparedTargetBinary({
   const archiveName = `${artifactStem}.tar.gz`;
   const archivePath = join(outDir, archiveName);
   await sanitizePackagedNodeModulesTree({ stageDir, target });
+  await assertInstalled02CanUnpack({ product, target, stageDir });
   await createDeterministicArchive({
     artifactPath: archivePath,
     sourcePath: dirname(stageDir),

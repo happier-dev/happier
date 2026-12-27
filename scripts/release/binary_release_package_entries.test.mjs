@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -304,6 +304,29 @@ await createDeterministicArchive({
     assert.match(log, /^COPYFILE_DISABLE=1$/m);
     assert.match(log, /^COPY_EXTENDED_ATTRIBUTES_DISABLE=1$/m);
     assert.match(log, /ARGS=.*--no-mac-metadata/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('packagePreparedTargetBinary refuses a file that an installed 0.2 cannot unpack', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'binary-release-prepared-size-'));
+  const outDir = join(workspace, 'out');
+  const pack = async (product) => {
+    const stageDir = join(workspace, 'stage', `${product}-v0.0.0-test-linux-x64`);
+    await mkdir(join(stageDir, 'runtime'), { recursive: true });
+    await writeFile(join(stageDir, 'runtime', 'program'), '');
+    await truncate(join(stageDir, 'runtime', 'program'), 256 * 1024 * 1024 + 1);
+    return packagePreparedTargetBinary({
+      product, version: '0.0.0-test', target: { os: 'linux', arch: 'x64', exeExt: '' }, stageDir, outDir,
+    });
+  };
+  await mkdir(outDir, { recursive: true });
+
+  try {
+    await assert.rejects(pack('happier-server'), /runtime[/\\]program.*268435457/u);
+    // 0.2 installs only the server and the CLI. Optional components are read by 0.3 itself.
+    assert.match((await pack('happier-voice-runtime')).name, /^happier-voice-runtime-v/u);
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

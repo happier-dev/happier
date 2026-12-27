@@ -47,6 +47,13 @@ test('the weekly build makes the CLI programs with the release command and keeps
   assert.equal(evaluate(cli.if, {}, {}, { ...github, ref: 'refs/heads/dev' }), false);
 });
 
+test('the weekly build makes the Server program with the release script', () => {
+  const command = /build-server-binaries\.mjs/u;
+  const release = Object.values(workflow('release-build-server').jobs).flatMap(({ steps = [] }) => steps);
+  assert.ok(release.some(({ run }) => command.test(run ?? '')), 'the release builds with this script');
+  assert.ok(workflow('release-build-dry-run').jobs.cli.steps.some(({ run }) => command.test(run ?? '')));
+});
+
 test('Docker uses the dispatched SHA or the weekly v0.3 ref without a source-resolution job', () => {
   const { jobs } = workflow('release-build-dry-run');
   const { docker } = jobs;

@@ -85,7 +85,15 @@ jobs:
         if: runner.os == 'Windows'
         shell: cmd
         run: call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 && node scripts\pipeline\release\build-windows-service-launcher.mjs
+      # The archive step refuses a program that an installed 0.2 could not update to. The App's files
+      # travel beside the program, so this build leaves them out.
+      - name: Build the Server program
+        shell: bash
+        run: |
+          mkdir -p dist/no-app
+          node scripts/pipeline/release/build-server-binaries.mjs --channel alpha --version "$CLI_VERSION" --targets "$CLI_TARGET" --ui-web-dist dist/no-app
       - name: Build the CLI programs
+        if: ${{ !cancelled() }}
         shell: bash
         run: node scripts/pipeline/run.mjs release-build-cli-binaries --channel alpha --version "$CLI_VERSION" --targets "$CLI_TARGET"
       - name: Unpack and start every program
