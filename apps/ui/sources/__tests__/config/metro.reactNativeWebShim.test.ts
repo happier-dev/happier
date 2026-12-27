@@ -586,30 +586,37 @@ describe('metro.config.js (web)', () => {
         const uiDir = getUiDir();
         const repoRoot = resolve(uiDir, '..', '..');
         const config = loadMetroConfig(uiDir);
-        const defaultResolution = { type: 'empty' };
+        const artifactRoot = resolve(repoRoot, 'packages/plugins/inspector/dist/happier-plugin-ui');
         const relativeArtifactPath = 'react-native/inspector-app-native/entry.cjs.bundle';
+        const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'happier-metro-plugin-ui-')));
+        const fixtureAsset = join(fixture, relativeArtifactPath);
+        const originalRealpath = fs.realpathSync;
+        // Supply packaged bytes at the filesystem boundary even in unit shards without plugin builds.
+        const readArtifact = vi.spyOn(fs, 'realpathSync').mockImplementation((...args) => {
+            if (args[0] === artifactRoot) return originalRealpath(fixture);
+            if (args[0] === join(artifactRoot, relativeArtifactPath)) return originalRealpath(fixtureAsset);
+            return Reflect.apply(originalRealpath, fs, args);
+        });
+        try {
+            mkdirSync(dirname(fixtureAsset), { recursive: true });
+            writeFileSync(fixtureAsset, '/* packaged plugin UI bundle */');
 
-        for (const platform of ['web', 'ios', 'android']) {
-            const resolved = config.resolver.resolveRequest(
-                {
-                    originModulePath: join(
-                        uiDir,
-                        'sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts.js',
-                    ),
-                    resolveRequest: () => defaultResolution,
-                },
-                `@happier-dev/plugins-inspector/happier-plugin-ui/${relativeArtifactPath}`,
-                platform,
-            );
-
-            expect(resolved).toEqual({
-                type: 'assetFiles',
-                filePaths: [resolve(
-                    repoRoot,
-                    'packages/plugins/inspector/dist/happier-plugin-ui',
-                    relativeArtifactPath,
-                )],
-            });
+            for (const platform of ['web', 'ios', 'android']) {
+                expect(config.resolver.resolveRequest(
+                    {
+                        originModulePath: join(
+                            uiDir,
+                            'sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts.js',
+                        ),
+                        resolveRequest: () => ({ type: 'empty' }),
+                    },
+                    `@happier-dev/plugins-inspector/happier-plugin-ui/${relativeArtifactPath}`,
+                    platform,
+                )).toEqual({ type: 'assetFiles', filePaths: [fixtureAsset] });
+            }
+        } finally {
+            readArtifact.mockRestore();
+            rmSync(fixture, { recursive: true, force: true });
         }
     });
 
