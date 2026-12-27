@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit/performance/counts';
@@ -13,6 +15,7 @@ import { buildDeploymentAccountChangeV1, readDeploymentAccountChangeV1, DEPLOYME
 import { useDeploymentActivity, useDeploymentAttemptHistory, useDeploymentCollection, useDeploymentEnvironment,
     useDeploymentEnvironmentDomains, useDeploymentReceipt, useReceiptRead } from './useDeploymentReads';
 import { ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { VisibleModalIdContext } from '@/modal/context/ModalContentIdContext';
 
 const homes = createHomeGovernanceHarness();
@@ -59,6 +62,116 @@ describe('deployment ProjectSource scope', () => {
             await wake(4);
             await vi.waitFor(() => expect(hook.getCurrent().snapshot.value?.deployment.revision).toBe(4));
             expect(reads()).toBe(2);
+        } finally { await hook.unmount(); account.dispose(); }
+    });
+
+    it('refreshes running attempt History when the durable settlement revision is already in the exact receipt', async () => {
+        const accountId = 'alice';
+        const homeId = `srv_${'c'.repeat(32)}`;
+        const secret = new Uint8Array(32).fill(23);
+        const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+            secret: encodeBase64(secret, 'base64url') };
+        const serverId = await homes.addHome({ name: 'Encrypted settlement', serverUrl: 'https://deployment-settlement.test',
+            serverIdentityId: homeId, accountId, currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
+        homes.answer(serverId, '/v1/account/encryption/currentness', {
+            body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId, homeId, secret }),
+        });
+        const account = await captureLazyActionAccountContext(serverId);
+        const environment = createDeploymentEnvironmentHeaderV1({ serverId, owner: { kind: 'account', accountId } });
+        const running = createDeploymentReceiptHeaderV1({ environmentId: environment.id, state: 'running', settledAtMs: undefined });
+        const { content } = createDeploymentReceiptDetailV1();
+        await account.createArtifactDocument({ artifactId: running.contentArtifactId!,
+            header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Deploy' }, body: JSON.stringify(content) });
+        let receipt = running;
+        const historyPath = `/v1/deployments/environments/${environment.id}/deployments`;
+        const receiptPath = `/v1/deployments/receipts/${receipt.id}`;
+        const demand = { mounted: true, visible: true, focused: true };
+        const historyStarted = createDeferred<void>();
+        const releaseHistory = createDeferred<void>();
+        const releaseReceipt = createDeferred<void>();
+        let holdResponses = false;
+        homes.answer(serverId, historyPath, { select: () => {
+            const body = { ok: true, items: [receipt], nextCursor: null };
+            if (!holdResponses) return { body };
+            historyStarted.resolve();
+            return { body, respondAfter: releaseHistory.promise };
+        } });
+        homes.answer(serverId, receiptPath, { select: async () => {
+            if (holdResponses) await releaseReceipt.promise;
+            return { body: { ok: true, deployment: receipt } };
+        } });
+        const hook = await renderHook(() => {
+            const { controller } = useDeploymentProject(account.accountLifetime, environment.projectSourceId, demand);
+            return { history: useDeploymentAttemptHistory(controller, environment.id, demand),
+                exact: useReceiptRead(controller, environment.id, receipt.id, demand) };
+        });
+        const latestAttempt = () => hook.getCurrent().history.snapshot.value?.items[0];
+        const requestsTo = (path: string) => homes.requests.filter(request => request.path.split('?')[0] === path).length;
+        try {
+            await vi.waitFor(() => {
+                expect(latestAttempt()).toMatchObject({ state: 'running', revision: 1 });
+                expect(hook.getCurrent().exact.snapshot.value?.deployment.revision).toBe(1);
+            });
+            receipt = { ...running, revision: 2 };
+            holdResponses = true;
+            await act(async () => publishHomeAccountChange(serverId, undefined, { source: 'connected' }));
+            await historyStarted.promise;
+            receipt = { ...running, state: 'running_unverified', revision: 3, settledAtMs: 2000 };
+            await act(async () => releaseReceipt.resolve());
+            await vi.waitFor(() => expect(hook.getCurrent().exact.snapshot.value?.deployment.state).toBe('running_unverified'));
+            holdResponses = false;
+            await act(async () => releaseHistory.resolve());
+            await vi.waitFor(() => expect(latestAttempt()).toMatchObject({ state: 'running', revision: 2 }));
+
+            const change = buildDeploymentAccountChangeV1({ projectSourceId: environment.projectSourceId,
+                environmentId: environment.id, deploymentId: receipt.id, revision: receipt.revision });
+            await act(async () => publishHomeAccountChange(serverId, [change.entityId], {
+                feedPageConsumed: true, changeKinds: ['account'], entityRevisions: { [change.entityId]: receipt.revision },
+            }));
+            await vi.waitFor(() => expect(latestAttempt()).toMatchObject({ state: 'running_unverified', revision: 3 }));
+            expect(requestsTo(historyPath)).toBe(3);
+            expect(requestsTo(receiptPath)).toBe(2);
+        } finally {
+            releaseHistory.resolve();
+            releaseReceipt.resolve();
+            await hook.unmount();
+            account.dispose();
+        }
+    });
+
+    it('keeps the settlement refresh through a transient network failure', async () => {
+        const serverId = await homes.addHome({ name: 'Settlement recovery', serverUrl: 'https://deployment-settlement-recovery.test', accountId: 'alice' });
+        const account = await captureLazyActionAccountContext(serverId);
+        const environment = createDeploymentEnvironmentHeaderV1({ serverId, owner: { kind: 'account', accountId: 'alice' } });
+        let receipt = createDeploymentReceiptHeaderV1({ environmentId: environment.id, contentArtifactId: null,
+            state: 'running', settledAtMs: undefined });
+        const path = `/v1/deployments/environments/${environment.id}/deployments`;
+        let interruptNextRead = false;
+        homes.answer(serverId, path, { select: () => {
+            if (interruptNextRead) {
+                interruptNextRead = false;
+                // Chrome exposes a generic fetch TypeError to JS for net::ERR_NETWORK_CHANGED.
+                return { dispatchThenFail: true };
+            }
+            return { body: { ok: true, items: [receipt], nextCursor: null } };
+        } });
+        const demand = { mounted: true, visible: true, focused: true };
+        const hook = await renderHook(() => {
+            const { controller } = useDeploymentProject(account.accountLifetime, environment.projectSourceId, demand);
+            return useDeploymentAttemptHistory(controller, environment.id, demand);
+        });
+        const latestAttempt = () => hook.getCurrent().snapshot.value?.items[0];
+        try {
+            await vi.waitFor(() => expect(latestAttempt()?.state).toBe('running'));
+            receipt = { ...receipt, state: 'running_unverified', revision: 2, settledAtMs: 2000 };
+            interruptNextRead = true;
+            const change = buildDeploymentAccountChangeV1({ projectSourceId: environment.projectSourceId,
+                environmentId: environment.id, deploymentId: receipt.id, revision: receipt.revision });
+            await act(async () => publishHomeAccountChange(serverId, [change.entityId], {
+                feedPageConsumed: true, changeKinds: ['account'], entityRevisions: { [change.entityId]: receipt.revision },
+            }));
+            await vi.waitFor(() => expect(latestAttempt()).toMatchObject({ state: 'running_unverified', revision: 2 }));
+            expect(homes.requests.filter(request => request.path.split('?')[0] === path)).toHaveLength(3);
         } finally { await hook.unmount(); account.dispose(); }
     });
 

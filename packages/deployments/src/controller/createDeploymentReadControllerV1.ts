@@ -115,6 +115,11 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         const entry = entries.get(receiptKey(environmentId, deploymentId));
         return entry !== undefined && active(entry);
     }
+    function receiptReadNeedsRefresh(entry: Entry, revision: number | undefined): boolean {
+        const snapshot = entry.projection.getSnapshot();
+        return revision === undefined || snapshot.status !== 'ready'
+            || revision > (snapshot.value as DeploymentReceiptReadDetailV1).deployment.revision;
+    }
     function observedProgress(row: DeploymentEnvironmentReadCollectionV1['items'][number], deploymentId: string) {
         const receipt = row.currentDeployment;
         // The serving receipt also supplies the collection's live address.
@@ -872,18 +877,18 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 return scope.projectSourceId === undefined && hint.projectSourceId === row.environment.projectSourceId
                     && relatedReceiptController?.(hint.projectSourceId)?.hasActiveReceipt(hint.environmentId, hint.deploymentId) === true;
             };
-            // Only the admitted first attempt of the unfiltered first page can borrow exact progress.
-            const exactReceiptSuppliesAttempt = (entry: Entry, environmentId: string, deploymentId: string) =>
-                entry.resource.kind === 'history' && entry.resource.environmentId === environmentId
-                && entry.resource.unfilteredAttemptsFirstPage === true
-                && hasActiveReceipt(environmentId, deploymentId) && latestRunningAttempt(entry, deploymentId) !== null;
+            const historyNeedsReceiptRefresh = (entry: Entry, environmentId: string, deploymentId: string, revision: number | undefined) => {
+                const tracked = entry.resource.unfilteredAttemptsFirstPage === true ? latestRunningAttempt(entry, deploymentId) : null;
+                if (!tracked) return true;
+                if (revision !== undefined && revision <= tracked.first.revision) return false;
+                // A receipt that already admitted this wake won't publish another observation for a stale History row.
+                const exact = entries.get(receiptKey(environmentId, deploymentId));
+                return exact === undefined || !active(exact) || !receiptReadNeedsRefresh(exact, revision);
+            };
             for (const entry of entries.values()) {
                 const resource = entry.resource;
                 const collection = resource.kind === 'collection'
                     ? entry.projection.getSnapshot().value as DeploymentEnvironmentReadCollectionV1 | null : null;
-                const receiptSnapshot = resource.kind === 'receipt' ? entry.projection.getSnapshot() : null;
-                const admittedRevision = receiptSnapshot?.status === 'ready'
-                    ? (receiptSnapshot.value as DeploymentReceiptReadDetailV1).deployment.revision : undefined;
                 // Receipt stages also feed the collection's latest-attempt row.
                 // Only pages containing that Environment need the header refresh,
                 // and an active receipt lease supplies progress for that exact row.
@@ -899,9 +904,9 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                                 && collection.items.some(row => row.environment.id === hint.environmentId))
                     : resource.environmentId === hint.environmentId && (hint.deploymentId === undefined
                         ? resource.kind === 'environment' || resource.kind === 'domains'
-                        : resource.kind === 'history' ? !exactReceiptSuppliesAttempt(entry, hint.environmentId, hint.deploymentId)
+                        : resource.kind === 'history' ? historyNeedsReceiptRefresh(entry, hint.environmentId, hint.deploymentId, hint.revision)
                             : resource.kind === 'receipt' && resource.deploymentId === hint.deploymentId
-                                && (hint.revision === undefined || admittedRevision === undefined || hint.revision > admittedRevision)));
+                                && receiptReadNeedsRefresh(entry, hint.revision)));
                 if (affected) void revalidate(entry);
             }
         },

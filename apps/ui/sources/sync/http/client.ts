@@ -94,7 +94,7 @@ export type ServerFetchOptions = Readonly<{
     expectedActiveServer?: ExpectedActiveServerFetchBasis;
     /**
      * When `none`, skip reachability gating and endpoint supervision. The canonical
-     * idempotent-read credential recovery still applies; no transport retry loop is added.
+     * idempotent-read credential recovery still applies.
      * Higher-level sync loops retain their own orchestration/backoff.
      */
     retry?: 'default' | 'none';
@@ -933,6 +933,11 @@ async function requestAtEndpoint<T>(
                         reportServerReachabilityProbeResult(context.endpointUrl, {
                             status: 'server_unreachable', errorMessage,
                         }, probeReportScope, tokenForReachability, context.certificateEndpoint);
+                    }
+                    // A network change can interrupt a read while the Home socket stays connected.
+                    if (issued && attempt === 0 && idempotentRead && retryMode !== 'none'
+                        && !requestController.signal.aborted && error instanceof TypeError && readServerUnreachableFetchCode(error)) {
+                        continue;
                     }
                     throw error;
                 }
