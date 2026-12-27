@@ -19,6 +19,7 @@ import type { ApprovalAutomaticContinuationV1 } from './executor/automaticApprov
 import { readApprovalExecutionFailure } from '../approvals/approvalExecutionFailure.js';
 import type { ActionAutomationPortV1 } from './executor/actionAutomationAdmission.js';
 import { withApprovalResultDeliveryV1 } from './executor/approvalResults.js';
+import { normalizeActionExecutorThrownError } from './executor/resultProjection.js';
 import { isApprovalRequestExecutionApproved, isApprovedTargetActionUnclaimed } from '../approvals/approvalAutomaticChecks.js';
 
 /** The existing target Artifact uses the same pending engine as built-in Actions. */
@@ -138,11 +139,13 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
       request: { ...existing, ...originalInvocation }, context: context ?? {},
     });
     if (!requesterAdmission.ok) return requesterAdmission;
-    const isRequesterSourceCurrent = async (request: TargetActionApprovalRequestV1) =>
-      deps.isRequesterSourceCurrent !== undefined
-        && await deps.isRequesterSourceCurrent(request, signal).catch(() => false);
-    if (existing.requesterConfirmation && !['executed', 'failed', 'outcome_unknown', 'rejected', 'canceled'].includes(existing.status)
-      && !await isRequesterSourceCurrent(existing)) return failure('approval_stale');
+    if (existing.requesterConfirmation && !['executed', 'failed', 'outcome_unknown', 'rejected', 'canceled'].includes(existing.status)) {
+      try {
+        if (!await deps.isRequesterSourceCurrent?.(existing, signal)) return failure('approval_stale');
+      } catch (error) {
+        return { ok: false, ...normalizeActionExecutorThrownError(error) };
+      }
+    }
     const decidingActor = deriveActionActorV1(context ?? {}, 'approval.request.decide');
     const decidingAccountId = decidingActor?.actorKind === 'person' ? decidingActor.accountId : undefined;
     const decisionAttribution = {

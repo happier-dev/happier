@@ -7,6 +7,7 @@ import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionAp
 import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
 import { computeActionInputApprovalDigestV1 } from './decisionAuthority.js';
 import { buildTargetActionApprovalDecisionResult, createTargetActionApprovalDecision } from './targetActionApprovalDecision.js';
+import { restorePluginErrorFromWire } from '../plugins/errors.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './executor/types.js';
 
 type Delivery = NonNullable<ActionExecutorDeps['sessionSendMessage']>;
@@ -30,7 +31,7 @@ function signedGuestOrigin(actionRequestAttributionV1: ReturnType<typeof materia
 
 /** Artifact storage, the plugin's own run and the Session sender are the boundaries; decision and publication stay real. */
 function pluginAsk(options: Readonly<{ sender?: 'owner' | 'guest'; caller?: 'session' | 'host'; waits?: boolean; fails?: boolean;
-  deliver?: Delivery }> = {}) {
+  deliver?: Delivery; isRequesterSourceCurrent?: () => Promise<boolean> }> = {}) {
   const guest = options.sender === 'guest';
   const attribution = materializeActionRequestAttributionV1({ requestRef: 'original-input',
     requester: { serverId: 'home', accountId: guest ? 'guest' : 'owner' },
@@ -61,7 +62,8 @@ function pluginAsk(options: Readonly<{ sender?: 'owner' | 'guest'; caller?: 'ses
   };
   const executor = createActionExecutor({
     approvalsGet: read, approvalsUpdate: async () => { throw new Error('A plugin request has its own writer'); },
-    targetActionApprovalReplay: createTargetActionApprovalDecision({ read, update, isRequesterSourceCurrent: async () => true,
+    targetActionApprovalReplay: createTargetActionApprovalDecision({ read, update,
+      isRequesterSourceCurrent: options.isRequesterSourceCurrent ?? (async () => true),
       executeApproved: async ({ request, persist, nextTimestamp }) => {
         const executing = TargetActionApprovalRequestV1Schema.parse({ ...request, status: 'executing' });
         const refused = await persist(executing);
@@ -92,6 +94,27 @@ function pluginAsk(options: Readonly<{ sender?: 'owner' | 'guest'; caller?: 'ses
 }
 
 describe('the result of a plugin Action a Session asked for', () => {
+  it('keeps the same requester Ask open during a Home outage and executes it once after recovery', async () => {
+    let currentness: 'stale' | 'unavailable' | 'current' = 'stale';
+    const ask = pluginAsk({ sender: 'guest', isRequesterSourceCurrent: async () => {
+      if (currentness === 'unavailable') throw restorePluginErrorFromWire({ code: 'project_requester_home_unavailable', retryable: true });
+      return currentness === 'current';
+    } });
+    const open = ask.read();
+    expect(await ask.decide('approve')).toMatchObject({ ok: false, errorCode: 'approval_stale' });
+    currentness = 'unavailable';
+    expect(await ask.decide('approve')).toMatchObject({ ok: false, errorCode: 'project_requester_home_unavailable' });
+    expect(ask.read()).toEqual(open);
+    expect(ask.runs()).toBe(0);
+    expect(ask.deliveries).toEqual([]);
+
+    currentness = 'current';
+    expect(await ask.decide('approve')).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(await ask.decide('approve')).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(ask.runs()).toBe(1);
+    expect(ask.deliveries).toHaveLength(1);
+  });
+
   it.each(['owner', 'guest'] as const)('reaches the asking Session once when %s answers', async sender => {
     for (const [decision, fails, expected] of [
       ['approve', false, { status: 'executed', execution: { ok: true, result: { ticket: 7 } } }],
