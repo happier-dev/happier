@@ -7,6 +7,7 @@ import { PageCollectionVirtualizer, useOptionalPluginUiScrollActivityTracker, ty
 
 import { useAuth } from '@/auth/context/AuthContext';
 import { useMachineCollection, useMachineCollectionPresenceRows, useMachineFleetPresence } from '@/components/settings/machines/collection/useMachineCollection';
+import { MachineHomeUnreadableRow } from '@/components/settings/machines/collection/MachineCollectionList';
 import { describeMachinePresenceCounts } from '@/components/machines/MachinePresenceCounts';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
 import { useMachineAddPaths, useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
@@ -116,7 +117,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
         groups: model.visibleMachineGroups,
         groupedByHome: model.showMachinesGroupedByServer,
         managedByServerId: model.managedByServerId,
-        managedFirstAnswerPending: model.managedFirstAnswerPending,
+        managedFirstAnswerPendingServerIds: model.managedInventory?.firstAnswerPendingServerIds,
     });
     // What each machine publishes (plan 20): the sentence title, Needs you first, then everything else.
     const attention = useMachineAttention(model.visibleMachineGroups);
@@ -223,8 +224,9 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     }, [auth.refreshFromActiveServer, router]);
 
     const signedOutGroups = model.visibleMachineGroups.filter(group => group.status === 'signedOut');
-    const loading = (model.isLoadingMachines && collection.count === 0) || collection.firstAnswerPending;
-    const empty = !loading && collection.count === 0 && signedOutGroups.length === 0;
+    const unreadableGroups = model.visibleMachineGroups.filter(group => group.status === 'error');
+    const loading = collection.firstAnswerPending;
+    const empty = !loading && collection.count === 0 && signedOutGroups.length === 0 && unreadableGroups.length === 0;
     const iconColor = theme.colors.text.secondary;
 
     if (empty) {
@@ -265,7 +267,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                 <>
                     {/* A summary that stopped answering says how old it is, with Retry, where the counts stand. */}
                     <PopoverPresence rows={livePresenceRows} groups={model.visibleMachineGroups}
-                        managedByServerId={model.managedByServerId} managedFirstAnswerPending={model.managedFirstAnswerPending}
+                        managedByServerId={model.managedByServerId} managedFirstAnswerPendingServerIds={model.managedInventory?.firstAnswerPendingServerIds}
                         showsMetrics={summarySetting.metrics.length > 0} />
                     <PopoverRefreshIndicator keys={demandKeys} />
                     {machineCount > 1 ? (
@@ -352,6 +354,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                         <SignedOutHomeLine serverId={group.serverId} home={group.serverName} onSignIn={signIn} />
                     </React.Fragment>
                 ))}
+                {unreadableGroups.map(group => <MachineHomeUnreadableRow key={group.serverId} group={group} compact canRetry />)}
                 {searching && normalizedQuery && offlineMatches > 0 ? (
                     <MachinesOfflineMatchesLine count={offlineMatches} query={normalizedQuery} onPress={showOfflineMatches} />
                 ) : null}
@@ -360,7 +363,8 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                 ) : null}
                 {searching ? null : (
                     <MachinePoolsSection groups={model.visibleMachineGroups} variant="rail"
-                        leading={showGuard || hasRosterRows || signedOutSections.length > 0 ? <RailPopoverRosterRule beforeGroupLabel afterRows /> : null}
+                        leading={showGuard || hasRosterRows || signedOutSections.length > 0 || unreadableGroups.length > 0
+                            ? <RailPopoverRosterRule beforeGroupLabel afterRows /> : null}
                         onOpen={href => open(href)} />
                 )}
             </RailPopoverRosterList>
@@ -492,10 +496,10 @@ const MachinesRosterRows = React.memo(function MachinesRosterRows(props: Readonl
 
 /** The head's counts: "● 4 of 7 online · 49 working" on one line, or how old the summary is, with Retry, when it stopped answering. */
 function PopoverPresence(props: Readonly<{ rows: readonly MachineCollectionRow[]; groups: Parameters<typeof useMachineFleetPresence>[0];
-    managedByServerId: Parameters<typeof useMachineFleetPresence>[1]; managedFirstAnswerPending: boolean; showsMetrics: boolean }>) {
+    managedByServerId: Parameters<typeof useMachineFleetPresence>[1]; managedFirstAnswerPendingServerIds?: ReadonlySet<string>; showsMetrics: boolean }>) {
     const { theme } = useUnistyles();
     const { rows, showsMetrics } = props;
-    const counts = useMachineFleetPresence(props.groups, props.managedByServerId, props.managedFirstAnswerPending);
+    const counts = useMachineFleetPresence(props.groups, props.managedByServerId, props.managedFirstAnswerPendingServerIds);
     const machineKeys = React.useMemo(() => showsMetrics ? rows.flatMap(row => row.online && row.kind === 'machine'
         ? [{ serverId: row.serverId, machineId: row.machineId }] : []) : [], [rows, showsMetrics]);
     const total = counts.online + counts.offline;

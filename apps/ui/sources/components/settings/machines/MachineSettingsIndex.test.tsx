@@ -1714,6 +1714,19 @@ describe('All machines (the Settings door index)', () => {
       'settingsMachines.count · server.signedOut',
     );
   });
+
+  it('keeps the healthy Machine visible with a Retry for the unreadable peer Home', async () => {
+    await setMachines([
+      { serverId: 'srv_a', serverName: 'Home A', status: 'idle',
+        machines: [machine('machine-a1', 'Machine A1', 'a.local')] },
+      { serverId: 'srv_b', serverName: 'Home B', status: 'error', machines: [] },
+    ]);
+    const tree = await renderPage();
+
+    expect(tree.findHostByTestId('machines.index.row.machine:srv_a:machine-a1')).toBeTruthy();
+    const failure = tree.findHostByTestId('settings.machines.unreadable');
+    expect(failure?.props.rightElement?.props.testID).toBe('settings.machines.unreadable.retry');
+  });
 });
 
 describe('the machine list column in the rail door', () => {

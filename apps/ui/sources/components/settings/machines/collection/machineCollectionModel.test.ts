@@ -339,6 +339,15 @@ describe('machine collection rail partition', () => {
 });
 
 describe('buildMachineCollection', () => {
+    it.each([
+        { homes: ['signedOut', 'loading'], loading: true },
+        { homes: ['idle', 'loading'], loading: false },
+        { homes: ['signedOut', 'idle'], loading: false },
+    ] as const)('waits only while every signed-in Home is still being read ($homes)', ({ homes, loading }) => {
+        const collection = buildMachineCollection({ groupedByHome: true, groups: homes.map((status, index) => group(`home-${index}`, [], { status })) });
+        expect(collection).toMatchObject({ count: 0, firstAnswerPending: loading });
+    });
+
     it('never presents a recently present machine as online after that Home cannot reach it', () => {
         const present = machine('unreachable', { active: true, activeAt: Date.now() });
         recordMachineRequestFailed({ serverId: 'a', accountId: 'collection-account', machineId: present.id, observedAtMs: Date.now() + 1 });

@@ -21,7 +21,7 @@ import { buildMachineCollection, reconcileMachineCollection, managedMachineConse
 /** Structural inventory changes rebuild the collection; presence belongs to its visible leaves. */
 export function useMachineCollection(input: Omit<Parameters<typeof buildMachineCollection>[0], 'nowMs' | 'creationOperations' | 'awaitingConsent'>): MachineCollection {
     const language = usePreferredLanguage();
-    const { groups, groupedByHome, query, managedByServerId, managedFirstAnswerPending, presetsByServerId, teamNamesByServerId } = input;
+    const { groups, groupedByHome, query, managedByServerId, managedFirstAnswerPendingServerIds, presetsByServerId, teamNamesByServerId } = input;
     const receiptQueries = React.useMemo(() => {
         const queries = new Map<string, ActionOperationManagedMachineQuery>();
         for (const group of groups) for (const machine of managedByServerId?.[group.serverId] ?? []) {
@@ -46,10 +46,10 @@ export function useMachineCollection(input: Omit<Parameters<typeof buildMachineC
     // so every consumer (index, rail, popover) sees one new row for one changed Machine.
     return React.useMemo(() => {
         published.current = reconcileMachineCollection(published.current, buildMachineCollection({
-            groups, groupedByHome, query, managedByServerId, managedFirstAnswerPending, presetsByServerId, teamNamesByServerId, awaitingConsent, creationOperations, nowMs: Date.now(),
+            groups, groupedByHome, query, managedByServerId, managedFirstAnswerPendingServerIds, presetsByServerId, teamNamesByServerId, awaitingConsent, creationOperations, nowMs: Date.now(),
         }));
         return published.current;
-    }, [language, groups, groupedByHome, query, managedByServerId, managedFirstAnswerPending, presetsByServerId, teamNamesByServerId, awaitingConsent, creationOperations]);
+    }, [language, groups, groupedByHome, query, managedByServerId, managedFirstAnswerPendingServerIds, presetsByServerId, teamNamesByServerId, awaitingConsent, creationOperations]);
 }
 
 const readCollectionPresenceMachine = (row: MachineCollectionRow) => row.presenceSource?.machine;
@@ -170,15 +170,15 @@ function useMachineCollectionPresence(
 export function useMachineFleetPresence(
     groups: readonly CollectionPresenceGroup[],
     managedByServerId?: Parameters<typeof buildMachineCollection>[0]['managedByServerId'],
-    managedFirstAnswerPending = false,
+    managedFirstAnswerPendingServerIds?: ReadonlySet<string>,
 ) {
     const sources = React.useMemo(() => groups.map(group => ({
         serverId: group.serverId, accountScope: group.accountScope,
         readMachines: () => group.machines, machineIds: group.machines.map(machine => machine.id),
     })), [groups]);
     const readManaged = React.useCallback((serverId: string) => ({
-        machines: managedByServerId?.[serverId], firstAnswerPending: managedFirstAnswerPending,
-    }), [managedByServerId, managedFirstAnswerPending]);
+        machines: managedByServerId?.[serverId], firstAnswerPending: managedFirstAnswerPendingServerIds?.has(serverId) ?? false,
+    }), [managedByServerId, managedFirstAnswerPendingServerIds]);
     return useMachineCollectionPresence(sources, readManaged);
 }
 

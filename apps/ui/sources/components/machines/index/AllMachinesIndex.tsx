@@ -291,7 +291,7 @@ function AllMachinesIndexBody() {
         groups: viewModel.visibleMachineGroups,
         groupedByHome: viewModel.showMachinesGroupedByServer,
         managedByServerId: viewModel.managedByServerId,
-        managedFirstAnswerPending: viewModel.managedFirstAnswerPending,
+        managedFirstAnswerPendingServerIds: viewModel.managedInventory?.firstAnswerPendingServerIds,
     });
     // The same groups the list column draws (one list model): Your machines, Cloud, Created by Happier, Shared
     // with you, each Home. Retired created machines stay in the column's archive, not in the fleet.
@@ -313,7 +313,7 @@ function AllMachinesIndexBody() {
     }))), [sections, thisComputerMachineId]), readKey);
     // The first answer is held whole behind the Collection's loading contract: rows, headline and count land once,
     // together, and a later re-read keeps what is already shown (same first load as the list column).
-    const answerPending = (viewModel.isLoadingMachines && answeredItems.length === 0) || collection.firstAnswerPending;
+    const answerPending = collection.firstAnswerPending;
     const [answered, setAnswered] = React.useState(false);
     if (!answerPending && !answered) setAnswered(true);
     const holding = answerPending && !answered;
@@ -431,13 +431,11 @@ function AllMachinesIndexBody() {
     );
     // A Home that could not list its machines ends in that fact; an unread created-machine inventory is
     // said by its notice (configuration below, or the list column) — neither is "no machines yet".
-    const unreadableGroup = items.length === 0 ? viewModel.visibleMachineGroups.find(group => group.status === 'error') ?? null : null;
+    const unreadableGroups = viewModel.visibleMachineGroups.filter(group => group.status === 'error');
     const managedReadFailed = readManagedMachineReadFailures(viewModel).length > 0;
     const empty = normalizedQuery ? (
         <EmptyState testID="machines.index.noMatch" layout="line" title={t('common.noMatches')} />
-    ) : unreadableGroup ? (
-        <MachineHomeUnreadableRow group={unreadableGroup} compact={false} canRetry={unreadableGroup.serverId === viewModel.activeServerId} />
-    ) : managedReadFailed ? null : (
+    ) : unreadableGroups.length > 0 || managedReadFailed ? null : (
         <View style={stylesheet.empty}>
             <MachineAddOptionTiles options={addOptions.filter((option) => option.id !== 'pool' && option.id !== 'preset')} testIdPrefix="machines.index.add" />
         </View>
@@ -501,12 +499,13 @@ function AllMachinesIndexBody() {
                 {...(view === 'list' && shownLookKeys.length > 0 ? {} : { sheetAfter: 'line' as const })}
                 loading={answerPending}
                 empty={empty}
-                {...(offlineFoldable ? { footer: (
-                    <SurfaceStateCard testID="machines.index.offline" size="line" kind="empty"
+                {...(unreadableGroups.length > 0 || offlineFoldable ? { footer: <>
+                    {unreadableGroups.map(group => <MachineHomeUnreadableRow key={group.serverId} group={group} compact={false} canRetry />)}
+                    {offlineFoldable ? <SurfaceStateCard testID="machines.index.offline" size="line" kind="empty"
                         title={t('allMachines.offlineListCount', { count: offlineCount })}
                         action={{ testID: 'machines.index.offline-action', label: showOffline ? t('allMachines.hideOffline') : t('allMachines.showOffline'),
-                            onPress: () => setShowOffline(value => !value) }} />
-                ) } : {})}
+                            onPress: () => setShowOffline(value => !value) }} /> : null}
+                </> } : {})}
             />
         {after}
         </PageContentColumn>

@@ -265,8 +265,8 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
     query?: string;
     nowMs?: number;
     managedByServerId?: Readonly<Record<string, readonly ManagedMachineV1[]>>;
-    /** The managed inventory has not answered with the membership needed to partition enrolled rows. */
-    managedFirstAnswerPending?: boolean;
+    /** Homes whose managed inventory has yet to answer with the membership needed to partition enrolled rows. */
+    managedFirstAnswerPendingServerIds?: ReadonlySet<string>;
     /** Managed creations whose installer is waiting on the user's consent, as `managedMachineConsentKey`. */
     awaitingConsent?: ReadonlySet<string>;
     /**
@@ -275,16 +275,13 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
      */
     creationOperations?: ReadonlyMap<string, ActionOperationProjection>;
 }>): MachineCollection {
-    // An enrolled roster alone cannot decide "Your machines" versus "Created
-    // by Happier" or their count. Every collection surface reserves that first
-    // answer rather than publishing a group it will immediately replace.
-    if (input.managedFirstAnswerPending) {
-        return { count: 0, machineCount: 0, firstAnswerPending: true, sections: [], presetSections: [] };
-    }
+    const pendingMembership = input.managedFirstAnswerPendingServerIds;
     const nowMs = input.nowMs ?? Date.now();
     let count = 0;
     let machineCount = 0;
     const sections = input.groups.flatMap((group): MachineCollectionSection[] => {
+        // The enrolled roster alone cannot distinguish "Your machines" from "Created by Happier".
+        if (pendingMembership?.has(group.serverId)) return [];
         const inventory = input.managedByServerId?.[group.serverId] ?? [];
         const sandboxCounts = projectHostMachineSandboxCounts(inventory);
         const membership = selectMachineCollectionMembership(group.machines, inventory);
@@ -422,7 +419,11 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
     });
     const presetSections = buildMachinePresetCollectionSections(input);
     for (const section of presetSections) count += section.rows.length + section.archivedRows.length;
-    return filterMachineCollection({ count, machineCount, firstAnswerPending: hasOnlyHydratingRows(sections, machineCount),
+    // A signed-out Home answers nothing, so it never says "no machines" for one still being read.
+    const readHomes = input.groups.filter(group => group.status !== 'signedOut');
+    const allHomesLoading = count === 0 && readHomes.length > 0
+        && readHomes.every(group => group.status === 'loading' || (group.status === 'idle' && pendingMembership?.has(group.serverId)));
+    return filterMachineCollection({ count, machineCount, firstAnswerPending: allHomesLoading || hasOnlyHydratingRows(sections, machineCount),
         sections, presetSections }, input.query);
 }
 

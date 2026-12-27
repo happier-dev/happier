@@ -6,7 +6,9 @@ import { HomeReachabilityGate, useFailureExplainedByUnreachableHome } from '@/co
 import { markLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 import { usePhoneTabNavRow } from '@/components/navigation/shell/phoneTabNavRow';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { t, type TranslationKey } from '@/text';
 
 import type { SessionListQueryPresentation } from '@/sync/domains/session/listing/sessionListIndexPresentation';
@@ -98,6 +100,12 @@ export const SessionListViewEmptyState = React.memo((props: SessionListViewEmpty
     const action = resolveAction(model.action, props);
     const label = action ? t(action.titleKey) : null;
     const title = props.source?.title ?? ('titleParams' in model ? t(model.titleKey, model.titleParams) : t(model.titleKey));
+    const affectedHomes = !props.source && model.action === 'retry' && props.presentation.kind === 'partial'
+        ? props.presentation.unavailableHomes
+            .filter(home => home.reason === 'offline' || home.reason === 'error')
+            .map(({ serverId }) => resolveHomeDisplayLabel(getServerProfileById(serverId), serverId))
+        : [];
+    const lineTitle = [...(props.source ? [props.source.label] : affectedHomes), title].join(' · ');
     const description = model.descriptionKey ? t(model.descriptionKey) : undefined;
     const showDescription = props.presentation.kind === 'partial';
 
@@ -111,7 +119,7 @@ export const SessionListViewEmptyState = React.memo((props: SessionListViewEmpty
             <EmptyState
                 layout="line"
                 titleTestID="session-list-query-empty-title"
-                title={props.source ? `${props.source.label} · ${title}` : title}
+                title={lineTitle}
                 subtitle={showDescription ? description : undefined}
                 primaryAction={action && label ? {
                     label,

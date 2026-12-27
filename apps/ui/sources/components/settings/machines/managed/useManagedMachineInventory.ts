@@ -716,19 +716,23 @@ export function useManagedMachineInventory<TExecute extends InventoryExecute = F
         return previousDisplay.current = { machinesByServerId, machinesByEnrolledMachineIdByServerId };
     }, [currentEntries, requestedIdsKey]);
 
-    let loading = false;
-    let firstAnswerPending = false;
-    for (const serverId of ids) {
-        const pending = getServerProfileById(serverId)?.serverIdentityId
-            && ((!accountScopes.has(serverId) || accountScopes.get(serverId)?.resolution.kind === 'resolving')
-                || (bindings.has(serverId) && (!currentEntries[serverId] || currentEntries[serverId]?.status === 'loading')));
-        if (!pending) continue;
-        loading = true;
-        // Active membership admits the collection even while archive recovery is
-        // pending. Refreshes keep that receipt; terminal failures settle the wait.
-        if (currentEntries[serverId]?.asOf === undefined) firstAnswerPending = true;
-    }
-    return { entries: currentEntries, machinesByServerId, machinesByEnrolledMachineIdByServerId, refresh: refreshAll, bindings, accountScopes, loading, firstAnswerPending, executeAction };
+    const { loading, firstAnswerPendingServerIds } = React.useMemo(() => {
+        let loading = false;
+        const firstAnswerPendingServerIds = new Set<string>();
+        for (const requestedId of JSON.parse(requestedIdsKey) as string[]) {
+            const serverId = resolveServerProfileScopeIdForIdentifier(requestedId) || requestedId;
+            const pending = getServerProfileById(serverId)?.serverIdentityId
+                && ((!accountScopes.has(serverId) || accountScopes.get(serverId)?.resolution.kind === 'resolving')
+                    || (bindings.has(serverId) && (!currentEntries[serverId] || currentEntries[serverId]?.status === 'loading')));
+            if (!pending) continue;
+            loading = true;
+            // Active membership admits this Home while archive recovery is pending.
+            if (currentEntries[serverId]?.asOf === undefined) firstAnswerPendingServerIds.add(requestedId);
+        }
+        return { loading, firstAnswerPendingServerIds };
+    }, [accountScopes, bindings, currentEntries, requestedIdsKey]);
+    return { entries: currentEntries, machinesByServerId, machinesByEnrolledMachineIdByServerId, refresh: refreshAll,
+        bindings, accountScopes, loading, firstAnswerPending: firstAnswerPendingServerIds.size > 0, firstAnswerPendingServerIds, executeAction };
 }
 
 /**

@@ -697,6 +697,42 @@ describe('managed Machine inventory', () => {
             await homes.dispose();
         }
     });
+    it('shows an answered Home while another Home has yet to answer', async () => {
+        const held = createDeferred<Response>();
+        const homes = await serveAccountHomes({ homes: [
+            { key: 'ready', serverUrl: 'https://collection-ready.test', serverIdentityId: 'srv_collection_ready', accountId: 'ready-owner' },
+            { key: 'held', serverUrl: 'https://collection-held.test', serverIdentityId: 'srv_collection_held', accountId: 'held-owner' },
+        ], route: request => request.path === '/v1/machines/managed/actions/list'
+            ? request.home === 'held' ? held.promise : Response.json({ machines: [] })
+            : undefined });
+        const groups = [
+            { serverId: homes.homes.ready!.id, serverName: 'Ready Home', status: 'idle' as const,
+                machines: [createMachineFixture({ id: 'ready-machine' })] },
+            { serverId: homes.homes.held!.id, serverName: 'Held Home', status: 'loading' as const,
+                machines: [createMachineFixture({ id: 'held-machine' })] },
+        ];
+        const ids = groups.map(group => group.serverId);
+        const screen = await renderHook(() => {
+            const inventory = useManagedMachineInventory(ids, undefined, undefined, true);
+            return { inventory, collection: useMachineCollection({ groups, groupedByHome: true,
+                managedByServerId: inventory.machinesByServerId, managedFirstAnswerPendingServerIds: inventory.firstAnswerPendingServerIds }) };
+        });
+        try {
+            await waitForHomeGovernance(() => {
+                expect(screen.getCurrent().inventory.entries[ids[0]!]?.status).toBe('ready');
+                expect(homes.requests.some(request => request.home === 'held'
+                    && request.path === '/v1/machines/managed/actions/list')).toBe(true);
+            });
+            expect(screen.getCurrent().collection.firstAnswerPending).toBe(false);
+            expect(screen.getCurrent().collection.sections.flatMap(section => section.rows))
+                .toMatchObject([{ kind: 'machine', machineId: 'ready-machine' }]);
+        } finally {
+            held.resolve(Response.json({ machines: [] }));
+            await screen.unmount();
+            await homes.dispose();
+        }
+    });
+
     it('never publishes an unpartitioned collection frame on cold or warm route mounts', async () => {
         const homeId = 'srv_route_collection';
         const managed = ManagedMachineV1Schema.parse({ id: 'created', homeId, custodianAccountId: 'owner', enrolledMachineId: 'guest',
@@ -729,7 +765,7 @@ describe('managed Machine inventory', () => {
         function useRouteCollection() {
             const inventory = useManagedMachineInventory(ids, undefined, undefined, true);
             const collection = useMachineCollection({ groups, groupedByHome: false,
-                managedByServerId: inventory.machinesByServerId, managedFirstAnswerPending: inventory.firstAnswerPending });
+                managedByServerId: inventory.machinesByServerId, managedFirstAnswerPendingServerIds: inventory.firstAnswerPendingServerIds });
             frames.push(collection);
             return collection;
         }

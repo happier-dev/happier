@@ -54,6 +54,9 @@ import { InlineStatus } from '@/components/ui/status/InlineStatus';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { retryConcurrentSessionListQueryHome } from '@/sync/runtime/orchestration/concurrentSessionCache';
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -356,12 +359,11 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
         groups: EMPTY_COLLECTION_GROUPS,
         groupedByHome: false,
         managedByServerId: EMPTY_MANAGED_BY_SERVER,
-        managedFirstAnswerPending: false,
     } : {
         groups: viewModel.visibleMachineGroups,
         groupedByHome: viewModel.showMachinesGroupedByServer,
         managedByServerId: viewModel.managedByServerId,
-        managedFirstAnswerPending: viewModel.managedFirstAnswerPending,
+        managedFirstAnswerPendingServerIds: viewModel.managedInventory?.firstAnswerPendingServerIds,
     });
     const unfiltered = props.collection ?? ownCollection;
     const total = unfiltered.count;
@@ -458,7 +460,7 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
     );
 
     // Readable rows remain visible while a new Machine's own reserved slot waits for its name.
-    const loading = (total === 0 && viewModel.isLoadingMachines) || collection.firstAnswerPending;
+    const loading = collection.firstAnswerPending;
     const empty = !loading && total === 0;
     const managedReadFailures = readManagedMachineReadFailures(viewModel);
     const renderManagedReadFailures = () => managedReadFailures.map(group => {
@@ -470,13 +472,7 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
             diagnosticCode={entry?.errorCode} action={{ label: t('common.retry'), onPress: () => viewModel.managedInventory.refresh() }} />;
     });
     // A Home whose machine list could not be read ends in that fact, not in "no machines" or "Loading…".
-    const unreadableGroup = empty
-        ? viewModel.visibleMachineGroups.find((group) => group.status === 'error') ?? null
-        : null;
-    const renderUnreadable = (group: Readonly<{ serverId: string; serverName: string }>, compact: boolean) => (
-        <MachineHomeUnreadableRow key={`unreadable:${group.serverId}`} group={group} compact={compact}
-            canRetry={group.serverId === viewModel.activeServerId} />
-    );
+    const unreadableGroups = viewModel.visibleMachineGroups.filter(group => group.status === 'error');
     const noMatches = searchable && query.trim().length > 0 && collection.count === 0;
     // A long list keeps its offline machines under one fold after the ones that can work (real fleets carry
     // dozens of retired or sleeping machines); a short list shows them inline, as the lab's rail does.
@@ -574,25 +570,21 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
             {thisComputerRow}
             {loading ? (
                 <CollectionSkeletonRows count={Math.max(3, Math.min(unfiltered.machineCount, 6))} rowRole="catalogRow" />
-            ) : unreadableGroup ? (
-                renderUnreadable(unreadableGroup, true)
-            ) : empty && managedReadFailures.length > 0 ? null : empty ? (
+            ) : empty && (unreadableGroups.length > 0 || managedReadFailures.length > 0) ? null : empty ? (
                 // On the desktop app "This machine" stands above and says its own state; elsewhere the section
                 // says it is empty and leads to adding one.
                 thisComputerRow ? null : <MachinesEmptyLine draftSelected={selectedKey === 'machineDraft'} replace={replaceConfiguration} />
             ) : collection.sections.map((section) => section.archived ? (
                 <ArchivedMachineSection key={section.key} section={section} rail
                     selectedKey={selectedKey} query={searchable ? query : ''} renderRow={renderMachineRow} />
-            ) : (
+            ) : section.status === 'error' && section.rows.length === 0 ? null : (
                 <React.Fragment key={section.key}>
                     {/* A group with rows draws its label with them, counting what it lists inline (RailSectionRows). */}
                     {section.title && section.rows.length === 0 ? (
                         <CollectionListGroupLabel level="subgroup" title={section.title}
                             count={collection.sections.length > 1 ? 0 : undefined} />
                     ) : null}
-                    {section.rows.length === 0 && !noMatches && section.status === 'error' ? (
-                        renderUnreadable({ serverId: section.serverId, serverName: section.title ?? '' }, true)
-                    ) : section.rows.length === 0 ? (
+                    {section.rows.length === 0 ? (
                         <Item
                             title={noMatches ? t('common.noMatches') : (sectionStatusLabel(section) ?? t('settingsMachines.emptyTitle'))}
                             density="compact"
@@ -602,6 +594,7 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
                     ) : renderRailSectionRows(section, collection.sections.length > 1)}
                 </React.Fragment>
             ))}
+            {unreadableGroups.map(group => <MachineHomeUnreadableRow key={group.serverId} group={group} compact canRetry />)}
             {/* The column fills top-down: what follows the machines waits for them, so nothing lands above them and moves. */}
             {selectedKey?.startsWith('poolDraft:') ? <MachinePoolDraftRow /> : null}
             {loading ? null : <>
@@ -622,16 +615,21 @@ export function readManagedMachineReadFailures(viewModel: MachinesSettingsViewMo
     });
 }
 
-/** A Home whose machine list could not be read ends in that fact, with Retry for the focused Home. */
+/** A machine-list failure, with Retry through that Home's connection or active Account. */
 export function MachineHomeUnreadableRow(props: Readonly<{
     group: Readonly<{ serverId: string; serverName: string }>;
     compact: boolean;
-    /** Retry reads the focused Home again; another Home recovers through its own connection. */
     canRetry: boolean;
 }>) {
-    const { executeForPresentation } = useMountedActionExecution(props.group.serverId);
+    const active = useActiveServerSnapshot();
+    const activeHome = areServerProfileIdentifiersEquivalent(props.group.serverId, active.serverId);
+    const { executeForPresentation } = useMountedActionExecution(activeHome ? props.group.serverId : null);
     const retry = React.useCallback(async () => {
         try {
+            if (!activeHome) {
+                await retryConcurrentSessionListQueryHome(props.group.serverId);
+                return;
+            }
             const result = await executeForPresentation('machines.list', { serverId: props.group.serverId, refresh: true });
             if (result && !result.ok) {
                 Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(result, t('common.requestFailed')));
@@ -639,7 +637,7 @@ export function MachineHomeUnreadableRow(props: Readonly<{
         } catch (error) {
             Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, t('common.requestFailed')));
         }
-    }, [executeForPresentation, props.group.serverId]);
+    }, [activeHome, executeForPresentation, props.group.serverId]);
     return (
         <Item
             testID="settings.machines.unreadable"
