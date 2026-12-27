@@ -281,6 +281,8 @@ export type BoundPluginSurfaceFacts = Readonly<{
     executionOrigin?: PluginMachineExecutionOriginV1 | null;
     /** The same Machine source's retained presentation identity during transport revalidation. */
     machinePresentationOrigin?: PluginMachineExecutionOriginV1 | null;
+    /** Address for acquiring a pressed Action before its mounted declaration arrives. */
+    pendingMountedActionTarget?: PluginSurfaceMachineHostApiBindings['executionTarget'];
     /**
      * The selected surface member's canonical Resource admission fact. It is
      * deliberately only a method-shape capability: exact resource identity,
@@ -1613,8 +1615,8 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 // An Account renderer can borrow a Machine transport without a
                 // daemon Resource occurrence. Action acquisition binds its own occurrence.
                 const admitted = occurrenceId === undefined ? undefined : readAdmittedMachineBinding();
-                const target = occurrenceId === undefined && isInteractionCurrent() && isDaemonInteractionEnabled(false)
-                    ? machineApiBindings.executionTarget
+                const target = occurrenceId === undefined && isInteractionCurrent()
+                    ? isDaemonInteractionEnabled(false) ? machineApiBindings.executionTarget : readActionInputFacts().pendingMountedActionTarget
                     : admitted?.expectedOccurrenceId === occurrenceId ? admitted : undefined;
                 return target && areServerProfileIdentifiersEquivalent(target.serverId ?? homeFamilyScope.serverId, homeFamilyScope.serverId)
                     ? target.machineId : undefined;

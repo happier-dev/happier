@@ -3073,8 +3073,13 @@ function PluginSurfaceHostMount(props: Readonly<(
     const pointsFreeResourceDeclarations = React.useMemo(() => pointsFreeResourceOccurrence
         ? readCompletePluginUiResourceDeclarations(pointsFreeResourceProjection, baseControllerFacts.pluginId, pointsFreeResourceOccurrence)
         : undefined, [baseControllerFacts.pluginId, pointsFreeResourceOccurrence, pointsFreeResourceProjection]);
+    const pendingMountedActionTarget = needsMachineExecution && machinePrerequisitesPending
+        && pluginExecution.selection.state.kind === 'selected' ? pluginExecution.selection.projectionTarget : null;
     const controllerFacts = Object.freeze({
         ...baseControllerFacts,
+        ...(pendingMountedActionTarget ? { pendingMountedActionTarget: {
+            machineId: pendingMountedActionTarget.machineId, serverId: pendingMountedActionTarget.serverIdentityId,
+        } } : {}),
         isHostCurrent: pluginRetired ? isDisabledPluginSurfaceCurrent : baseControllerFacts.isHostCurrent,
         daemonReachable: daemonInteraction.daemonReachable,
         surfaceTarget: resolvedSurfaceTarget.resolved ? resolvedSurfaceTarget.target : undefined,
