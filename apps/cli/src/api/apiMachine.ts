@@ -2702,6 +2702,7 @@ export class ApiMachineClient {
         // SCM must be machine-scoped so the UI can view diffs/logs and perform staging/commit operations
         // even when no session is currently active.
         registerScmHandlers(this.rpcHandlerManager, this.machineRpcWorkingDirectory, {
+            admissionDrain: this.lifecycleDependencies.managedActivity?.admissionDrain,
             resolveProjectRuntime: ingress => this.resolveProjectFiniteRuntime(ingress),
             readManagedProjectRepository: async (workspace, ingress) => {
                 const accountId = ingress.machineAdmission?.actorAccountId;

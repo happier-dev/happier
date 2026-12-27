@@ -22,9 +22,15 @@ vi.mock('node:fs', async importOriginal => {
 });
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ScmWorkspaceWatchResponseSchema } from '@happier-dev/protocol/scm';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
+import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
+import { createBeforeShutdownDrain } from '@/daemon/lifecycle/createBeforeShutdownDrain';
+import { createManagedPreflightFixture } from '@/plugins/projection/registry/agentCatalogEntryHooks.managedPreflight.testkit';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { waitForProcessExit } from '@/testkit/process/spawn';
 import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarness';
 import { registerScmHandlers } from './scm';
 
@@ -95,6 +101,59 @@ it('parks admitted demand, refreshes cached status after native changes and rele
         await vi.waitFor(() => expect(boundary.active.size).toBe(0));
     });
 });
+
+it('releases parked workspace watches on final shutdown so the daemon can dispose a live managed service', async () => {
+    const service = await createManagedPreflightFixture(undefined, 'probeModes');
+    const caller = new AbortController();
+    const admissionDrain = createDaemonAdmissionDrain();
+    let response: unknown;
+    let watch: Promise<unknown> | undefined;
+    let shutdown: Promise<void> | undefined;
+    const probe = service.adapter!.probeModesRaw!({
+        cwd: service.root, timeoutMs: 30_000, accountSettings: { wait: true },
+    }).catch(() => undefined);
+    try {
+        await promisify(execFile)('git', ['init', '-q', service.root]);
+        const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger() {} });
+        registerScmHandlers(rpc, service.root, { machineId: 'machine', registry: createTestGitScmBackendRegistry(), admissionDrain });
+        watch = rpc.invokeLocal(watchMethod, { directory: service.root, observationOnly: true }, { signal: caller.signal })
+            .then(result => { response = result; return result; });
+        expect(await rpc.invokeLocal(watchMethod, { directory: service.root })).toMatchObject({ status: 'ready' });
+        await service.inventory;
+        const pid = service.pid()!;
+        expect(process.kill(pid, 0)).toBe(true);
+
+        const resume = admissionDrain.beginTemporaryDrain();
+        await rpc.invokeLocal(watchMethod, { directory: service.root });
+        expect(response).toBeUndefined();
+        resume();
+
+        shutdown = createBeforeShutdownDrain({
+            admissionDrain,
+            spawnAwaiterByKey: new Map(),
+            spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(),
+            shutdownSpawnDrainGraceMs: 10_000,
+            shutdownSpawnDrainPollMs: 50,
+            getApiMachineForSessions: () => ({ awaitPendingRpcRequests: () => rpc.waitForIdle() }),
+            buildUnexpectedSpawnResult: errorMessage => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage }),
+            disposePluginRuntimeRegistry: () => service.stop(),
+        })();
+        await vi.waitFor(() => expect(response, 'the watch should settle before the RPC grace elapses')
+            .toMatchObject({ status: 'cancelled' }));
+        expect(ScmWorkspaceWatchResponseSchema.parse(await watch)).toEqual({ status: 'cancelled' });
+        await shutdown;
+        expect(await waitForProcessExit(pid)).toBe(true);
+        await vi.waitFor(() => expect(boundary.active.size).toBe(0));
+        expect(await rpc.invokeLocal(watchMethod, { directory: service.root })).toEqual({ status: 'cancelled' });
+    } finally {
+        caller.abort();
+        await watch;
+        await shutdown;
+        await service.dispose();
+        await probe;
+    }
+}, 25_000);
 
 it('preserves native watcher capacity refusal through the registered Machine handler', async () => {
     await withTempDir('scm-watch-unavailable-', async directory => {

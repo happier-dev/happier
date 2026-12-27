@@ -5,6 +5,7 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { ScmWorkspaceWatchRequestSchema, type ScmWorkspaceWatchRequest, type ScmWorkspaceWatchResponse, type ScmWorkspaceWatchUnavailable } from '@happier-dev/protocol/scm';
 
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { DaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import type { ScmBackendRegistry } from '@/scm/registry';
 import { resolveCwd } from '@/scm/runtime';
 import { startScmWorkspaceWatch, type StartScmWorkspaceWatchOptions } from '@/scm/watch/startScmWorkspaceWatch';
@@ -30,6 +31,7 @@ export function registerScmWorkspaceWatchHandler(
     workingDirectory: string,
     options: Readonly<{
         accessPolicy: FilesystemAccessPolicy;
+        admissionDrain?: DaemonAdmissionDrain;
         registry?: ScmBackendRegistry;
         selectWorkspaceSource: (input: ScmWorkspaceWatchRequest, context?: RpcHandlerContext) => Promise<WorkspaceSource>;
         admitWorkspaceSource?: FilesystemEffectAdmission['rpc'];
@@ -44,9 +46,12 @@ export function registerScmWorkspaceWatchHandler(
     }>,
 ): void {
     const observations = new Map<string, WorkspaceObservation>();
+    const isCancelled = (context?: RpcHandlerContext) =>
+        context?.signal.aborted || options.admissionDrain?.isFinalShutdown();
     let revision = 0;
     const observe = async (key: string, start: StartWorkspaceObservation, request: ScmWorkspaceWatchRequest,
         context?: RpcHandlerContext): Promise<ScmWorkspaceWatchResponse> => {
+        if (isCancelled(context)) return { status: 'cancelled' };
         let observation = observations.get(key);
         if (!observation) {
             const created: WorkspaceObservation = { revision: ++revision, ready: false, users: 0, listeners: new Set(), dispose() {} };
@@ -62,10 +67,11 @@ export function registerScmWorkspaceWatchHandler(
         const current = observation;
         current.users++;
         let check: () => void = () => undefined;
+        let unsubscribeShutdown: (() => void) | undefined;
         try {
             return await new Promise<ScmWorkspaceWatchResponse>(resolve => {
                 check = () => {
-                    if (context?.signal.aborted) resolve({ status: 'cancelled' });
+                    if (isCancelled(context)) resolve({ status: 'cancelled' });
                     else if (current.unavailable) resolve({ status: 'unavailable', reason: current.unavailable });
                     else if (!request.observationOnly && current.ready) {
                         if (request.sinceRevision === undefined) resolve({ status: 'ready', revision: current.revision });
@@ -74,11 +80,13 @@ export function registerScmWorkspaceWatchHandler(
                 };
                 current.listeners.add(check);
                 context?.signal.addEventListener('abort', check, { once: true });
+                unsubscribeShutdown = options.admissionDrain?.subscribe(check);
                 check();
             });
         } finally {
             current.listeners.delete(check);
             context?.signal.removeEventListener('abort', check);
+            unsubscribeShutdown?.();
             if (--current.users === 0) {
                 current.dispose();
                 observations.delete(key);
@@ -88,7 +96,7 @@ export function registerScmWorkspaceWatchHandler(
     registrar.registerHandler<unknown, ScmWorkspaceWatchResponse>(RPC_METHODS.SCM_WORKSPACE_WATCH, async (raw, context) => {
         const request = ScmWorkspaceWatchRequestSchema.safeParse(raw);
         if (!request.success) return { status: 'unavailable', reason: { code: 'invalid_request', message: 'Invalid workspace watch request' } };
-        if (context?.signal.aborted) return { status: 'cancelled' };
+        if (isCancelled(context)) return { status: 'cancelled' };
         const { workspace } = request.data;
         try {
             const source = await options.selectWorkspaceSource(request.data, context);
@@ -117,7 +125,7 @@ export function registerScmWorkspaceWatchHandler(
                     observe(`member\0${custody}\0${filesystemPathComparisonKey(request.data.directory)}`, start, request.data, context))
                 : await runLocal();
         } catch (error) {
-            if (context?.signal.aborted) return { status: 'cancelled' };
+            if (isCancelled(context)) return { status: 'cancelled' };
             const code = readRpcErrorCode(error);
             if (!code) throw error;
             const failure = readActionFailureEnvelope({ ...readRecord(error), errorCode: code }, { treatReturnedErrorEnvelopeAsFailure: true });

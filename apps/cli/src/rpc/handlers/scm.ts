@@ -142,6 +142,7 @@ import { readScmAccountScope, readScmRequesterCredentials, runWithScmAccountScop
 import { readRequesterAccountActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { reportRequesterMaterialCleanupFailure } from '@/daemon/connectedServices/purposeBindings/requesterOperationMaterial';
 import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { DaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 
 export function registerScmHandlers(
     rpcHandlerManager: RpcHandlerRegistrar,
@@ -151,6 +152,7 @@ export function registerScmHandlers(
         registry?: ScmBackendRegistry;
         hostingProviderRegistry?: ResolvedScmHostingProviderRegistry;
         machineId?: string;
+        admissionDrain?: DaemonAdmissionDrain;
         actionExecutor?: RpcActionExecutor;
         deliverFileAtRevision?: Parameters<typeof executeScmActionOperation>[0]['deliverFileAtRevision'];
         prepareFileBytesExport?: Parameters<typeof executeScmActionOperation>[0]['prepareFileBytesExport'];
@@ -583,6 +585,7 @@ export function registerScmHandlers(
     };
     if (deps?.machineId) registerScmWorkspaceWatchHandler(rpcHandlerManager, workingDirectory, {
         accessPolicy: deps.accessPolicy ?? resolveFilesystemAccessPolicy(),
+        admissionDrain: deps.admissionDrain,
         registry: deps.registry,
         selectWorkspaceSource: selectSource,
         admitWorkspaceSource: deps.admitWorkspaceSource,

@@ -2366,6 +2366,8 @@ Work outside a request or Session is Machine-level and reads this Machine's
 disk. Deferred work captures its source: upload finalize uses the source chosen
 at init, a workspace watch keeps its source for its lifetime, and watch
 subscriptions and the SCM status-snapshot cache are keyed by source id plus path.
+In unreleased 0.3, final daemon shutdown cancels workspace watch requests and
+releases their native subscriptions before the RPC drain completes.
 Tests replace the unbound default with a failing source
 (`replaceUnboundWorkspaceSource`), so a consumer that escapes its captured source
 fails instead of reading this Machine. The default resolves at call time; a
