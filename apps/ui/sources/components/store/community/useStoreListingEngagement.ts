@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { CommunityIndexPublisherDestinationV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { CommunityIndexEngagementV1Schema, type CommunityIndexEngagementV1, type RegistryItemV1 } from '@happier-dev/protocol/registries';
+import { CommunityIndexEngagementV1Schema, type CommunityIndexEngagementV1 } from '@happier-dev/protocol/registries';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { Modal } from '@/modal';
 import { readStorePublisherActionRouting, type StorePublishDestination } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
@@ -29,7 +29,7 @@ const NO_ENGAGEMENT: StoreListingEngagementToggles = { like: null, follow: null 
 /** Read and change engagement at the exact Index that serves the listing. */
 export function useStoreListingEngagement(
     destination: StorePublishDestination | undefined,
-    summary: RegistryItemV1['summary'] | null | undefined,
+    summary: Readonly<{ itemId: string; publisher?: Readonly<{ accountId?: string }> }> | null | undefined,
 ): StoreListingEngagementToggles {
     const scope = destination?.scope ?? null;
     const { executeForPresentation, executeValue, ready } = useMountedActionExecution(scope);
