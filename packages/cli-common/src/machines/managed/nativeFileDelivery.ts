@@ -166,7 +166,12 @@ export async function deliverManagedNativeArchive(input: Readonly<{
     }
     if (cleanupPaths.size > 0) {
       const quoted = [...cleanupPaths].map(safeBashSingleQuote).join(' ');
-      await native.cleanupExec!({ command: `rm -f -- ${quoted}` });
+      try {
+        const result = await native.cleanupExec!({ command: `rm -f -- ${quoted}`, signal: new AbortController().signal });
+        if (result.status !== 0 || result.stderr) console.warn('[managed] Guest CLI upload staging cleanup failed');
+      } catch {
+        console.warn('[managed] Guest CLI upload staging cleanup failed');
+      }
     }
   }
 }
