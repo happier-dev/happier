@@ -3,7 +3,7 @@ import { blockUnprovenPendingClaimsInTx, moveWaitingInputsToMachineInTx, readInh
 import type { Prisma } from '@prisma/client';
 import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON, type HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
-import { SessionRuntimeActivitySnapshotSchema, type SessionRuntimeActivitySnapshot } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
+import { SessionRuntimeActivitySnapshotSchema, SessionRuntimeScheduledWakeSchema, type SessionRuntimeActivitySnapshot } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { SessionPublisherGenerationV1Schema } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
 import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { type SessionMetadataPublisherPreconditionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -15,12 +15,13 @@ import {
     type SessionActivityBadgeInputs,
 } from "@/app/activity/accountActivityBadge";
 import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessionScopedBinding";
-import { readCurrentSessionInputMachineTargetInTx, readRetainedCommittedSessionInputMachineTarget, readRetainedSessionMachineBinding, readSessionPlacementLifecycleReason, readStoredSessionMachineBinding, resolveCommittedSessionInputMachineTargetInTx, writeSessionRuntimeMachineTargetInTx, type HomeSessionRuntimePlacement, type SessionRuntimePlacement } from "@/app/session/messages/sessionInputAdmission";
+import { readCurrentSessionInputMachineTargetInTx, readRetainedCommittedSessionInputMachineTarget, readRetainedSessionMachineBinding, readSessionPlacementLifecycleReason, resolveCommittedSessionInputMachineTargetInTx, writeSessionRuntimeMachineTargetInTx, type HomeSessionRuntimePlacement, type SessionRuntimePlacement } from "@/app/session/messages/sessionInputAdmission";
 import { deleteLeftMachineSessionSecretGrantsInTx } from '@/app/session/secretGrants/sessionSecretGrants';
 import { readMachineAccessKeySessionBindingsInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { resolveEffectiveMachineRoleInTx, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db, getDbProviderFromEnv } from "@/storage/db";
+import { getActivePrismaRuntime } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { markSessionProjectionRecipientsChanged, type SessionRecipientCursor } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { sessionRecipientPublicationResult, type SessionRecipientPublicationResult } from "@/app/session/changeTracking/sessionRecipientPublicationResult";
@@ -779,8 +780,7 @@ async function readInstalledMachinePublishersInTx(
     const publishers: InstalledMachinePublisher[] = [];
     const collect = (sessions: Awaited<ReturnType<typeof read>>): void => {
         for (const session of sessions) {
-            const target = scope.deleted ? readRetainedSessionMachineBinding(session)
-                : readStoredSessionMachineBinding(session);
+            const target = readRetainedSessionMachineBinding(session);
             if (target?.homeId === scope.homeId && target.machineId === scope.machineId
                 && target.installationId === machine.installationId) {
                 publishers.push({ binding: target, publisherGeneration: session.publisherGeneration });
@@ -794,11 +794,27 @@ async function readInstalledMachinePublishersInTx(
             ...(scope.openTurnsOnly ? { latestTurnStatus: { in: ['in_progress', 'waiting'] },
                 currentStorageState: { in: ['hosted', 'machine_only'] } } : {}) }));
     } else {
+        // Drive Stop discovery from AccessKey_machineId_idx and read only those Session primary keys.
         const bindings = await readMachineAccessKeySessionBindingsInTx(tx, { accountId: machine.accountId,
-            machineId: scope.machineId }, { activeSessionsOnly: true });
+            machineId: scope.machineId });
         for (const ids of portableQueryChunks({ values: [...new Set(bindings.map(binding => binding.sessionId))],
             bindingsPerValue: 1, fixedBindings: 2 })) {
-            collect(await read({ id: { in: [...ids] }, active: true, archivedAt: null }));
+            const sessions = await tx.session.findMany({
+                where: {
+                    id: { in: [...ids] },
+                    OR: [
+                        { active: true, archivedAt: null },
+                        { publisherGenerationLastActiveAt: { not: null },
+                            runtimeActivityScheduledWake: { not: getActivePrismaRuntime().DbNull } },
+                    ],
+                },
+                select: { ...select, active: true, runtimeActivityScheduledWake: true },
+            });
+            collect(sessions.filter(session => {
+                if (session.active && session.archivedAt === null) return true;
+                const wake = SessionRuntimeScheduledWakeSchema.safeParse(session.runtimeActivityScheduledWake);
+                return wake.success && wake.data.outcome === undefined;
+            }));
         }
     }
     return publishers;

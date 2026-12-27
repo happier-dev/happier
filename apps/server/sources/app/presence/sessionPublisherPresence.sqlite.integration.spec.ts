@@ -43,6 +43,11 @@ import { withWebLatencyTrace } from '@/utils/webLatencyTrace';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { fenceExactCurrentPublisherAuthorityInTx, hasExactCurrentPublisherAuthorityInTx } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { admitManagedControl, reportManagedIntent, submitManagedIntent } from '@/app/machines/managed/managedMutations';
+import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
+import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
+import { LIMA_PLUGIN } from '../../../../../packages/plugins/machine-lima/src/manifest';
 import { preparePresenceTimeouts } from './timeout';
 
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -1254,6 +1259,117 @@ describe("session publisher presence on SQLite", () => {
         } finally {
             personalEvent.mockRestore();
             terminalBroadcast.mockRestore();
+        }
+    });
+
+    it('settles an expired publisher wake exactly once on confirmed managed Stop', async () => {
+        vi.stubEnv('HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED', 'true');
+        const { binding } = await seed();
+        const { accountId, machineId, sessionId } = binding;
+        const { binding: unrelated } = await seed();
+        const homeId = await getOrCreateServerIdentityId();
+        const controller = { machineId: randomUUID(), installationId: randomUUID() };
+        const destinationId = randomUUID();
+        await db.machine.createMany({ data: [
+            { id: controller.machineId, accountId, installationId: controller.installationId, metadata: '{}', active: true,
+                pluginMaterializationRevision: 1n },
+            { id: destinationId, accountId, installationId: randomUUID(), metadata: '{}' },
+        ] });
+        await db.machine.update({ where: { id: machineId }, data: { installationId: randomUUID(), active: true } });
+        await db.machine.update({ where: { id: unrelated.machineId }, data: { installationId: randomUUID() } });
+        const movedSession = await db.session.create({ data: { accountId, tag: randomUUID(), metadata: '{}' } });
+        const moved = { ...binding, sessionId: movedSession.id };
+        await db.accessKey.createMany({ data: [
+            { ...moved, data: 'encrypted' },
+            { ...moved, machineId: destinationId, data: 'encrypted' },
+        ] });
+
+        const now = Date.now();
+        const scheduledWake = { pendingUntil: now + 120_000 };
+        const presence = createSessionPublisherPresence({ now: () => new Date(now) });
+        const register = async (target: typeof binding) => {
+            const result = await presence.registerPublisher({ socket: {}, binding: target,
+                completeActivitySnapshot: { state: 'idle', activeCount: 0, scheduledWake },
+            });
+            if (result.status !== 'registered') throw new Error(`Publisher registration failed: ${result.status}`);
+            return { sessionId: target.sessionId, observedFence: result.committedFence };
+        };
+        const expired = await register(binding);
+        const turn = { v: 1 as const, sessionId, turnId: 'managed-wake-turn' };
+        await expect(applySessionTurnMutation({ actorUserId: accountId, authentication,
+            mutation: { ...turn, action: 'begin', observedAt: now, mutationId: randomUUID() },
+        })).resolves.toMatchObject({ ok: true, didApply: true });
+        await setAccountSessionFollow({ accountId, sessionId, authentication,
+            preferences: { policy: { preset: 'everything' }, once: { kind: 'turn_finished', sourceTurnId: turn.turnId } },
+        });
+        await expect(applySessionTurnMutation({ actorUserId: accountId, authentication,
+            mutation: { ...turn, action: 'complete', observedAt: now + 1, mutationId: randomUUID() },
+        })).resolves.toMatchObject({ ok: true, didApply: true });
+
+        await expect(expireSessionPublisherCandidates({ candidates: [await register(moved)] }))
+            .resolves.toMatchObject([{ status: 'expired' }]);
+        const movedPublisher = await register({ ...moved, machineId: destinationId });
+        const unrelatedPublisher = await register(unrelated);
+        await expect(expireSessionPublisherCandidates({ candidates: [expired, movedPublisher, unrelatedPublisher] }))
+            .resolves.toMatchObject([{ status: 'expired' }, { status: 'expired' }, { status: 'expired' }]);
+        const read = (id: string) => db.session.findUniqueOrThrow({ where: { id }, select: {
+            active: true, runtimeMachineTarget: true, publisherGeneration: true, publisherGenerationLastActiveAt: true,
+            runtimeActivityScheduledWake: true, runtimeActivityRevision: true,
+        } });
+        const readOnce = async () => parsePersistedPersonalFollowOnceV1(
+            (await db.accountSessionFollow.findUniqueOrThrow({ where: { accountId_sessionId: { accountId, sessionId } } })).notifyOnce);
+        const waiting = await read(sessionId);
+        expect(waiting.active).toBe(false);
+        expect(waiting.runtimeActivityScheduledWake).toEqual(scheduledWake);
+        expect(await readOnce()).toMatchObject({ state: 'armed' });
+        const movedBefore = await read(moved.sessionId);
+        expect(movedBefore).toMatchObject({ runtimeMachineTarget: { machineId: destinationId } });
+        const unrelatedBefore = await read(unrelated.sessionId);
+
+        const manifest = PluginManifestV2Schema.parse(LIMA_PLUGIN.manifest);
+        const declaration = createReleaseLessDeclarationV1(manifest);
+        await db.accountPluginIntent.create({ data: { accountId, pluginId: manifest.id,
+            enabled: true, writableCollections: [], releaseLessDeclaration: declaration } });
+        await db.pluginMachineMaterialization.create({ data: { accountId, serverIdentityId: homeId,
+            machineId: controller.machineId, materializationId: controller.installationId, pluginId: manifest.id, version: manifest.version,
+            sourceClass: 'bundledFirstParty', portableRelease: false, archiveDigestSha256: declaration.manifestDigestSha256,
+            uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: new Date() } });
+        const provider = { pluginId: manifest.id, localId: 'lima' };
+        const { id: managedId } = await db.managedMachine.create({ data: {
+            homeId, custodianAccountId: accountId, controllerMachineId: controller.machineId,
+            controllerInstallationId: controller.installationId, enrolledMachineId: machineId,
+            admittedActionRequestId: randomUUID(), admittedInput: {}, allocation: 'bound', creationState: 'active',
+            launch: { provider, schemaVersion: 1, name: 'Sandbox', choices: {} },
+            resource: { contributionRef: provider, schemaVersion: 1, value: { id: randomUUID() } },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            desired: 'start', desiredWhen: 'now', intentRevision: 0,
+            observation: { availability: 'present', power: 'running', observedAt: now },
+        } });
+        const requestId = randomUUID();
+        const admitted = await admitManagedControl({ actorAccountId: accountId, custodianAccountId: accountId,
+            input: { action: MANAGED_POWER_SET_ACTION_ID_V1, requestId,
+                input: { homeId, managedId, expectedRevision: 0, when: 'now', intent: 'stop' } },
+        });
+        const currentness = { homeId, managedId, controller, requestId, expectedIntentRevision: admitted.machine.intentRevision };
+        await expect(submitManagedIntent(currentness)).resolves.toMatchObject({ submitted: true });
+        const report = { ...currentness, result: { kind: 'confirmed' },
+            observation: { availability: 'present', power: 'stopped', storage: 'retained', observedAt: now + 2 } } as const;
+        const personalEvent = vi.spyOn(eventRouter, 'emitEphemeral');
+        try {
+            await expect(reportManagedIntent(report)).resolves.toMatchObject({ machine: { observation: report.observation } });
+            const settled = await read(sessionId);
+            expect(settled).toMatchObject({ active: false, runtimeActivityScheduledWake: { ...scheduledWake, outcome: 'stopped' },
+                runtimeActivityRevision: waiting.runtimeActivityRevision + 1n });
+            expect(await readOnce()).toMatchObject({ state: 'fulfilled', occurrence: { event: 'cancelled', turnId: turn.turnId, wakeExit: true } });
+            await expect(reportManagedIntent(report)).resolves.toMatchObject({ machine: { observation: report.observation } });
+            expect(await read(sessionId)).toEqual(settled);
+            expect(personalEvent.mock.calls.filter(([publication]) => publication.userId === accountId
+                && publication.payload.type === 'session-personal-event' && publication.payload.sessionId === sessionId
+                && publication.payload.event === 'cancelled')).toHaveLength(1);
+            expect(await read(moved.sessionId)).toEqual(movedBefore);
+            expect(await read(unrelated.sessionId)).toEqual(unrelatedBefore);
+        } finally {
+            personalEvent.mockRestore();
         }
     });
 
