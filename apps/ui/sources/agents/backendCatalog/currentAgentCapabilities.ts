@@ -217,8 +217,8 @@ export function readAgentSessionUsageLimitRecoveryOperations(
     }>,
 ): readonly CurrentProjectedAgentUsageLimitRecoveryOperation[] {
     const declared = readDeclaredUsageLimitRecoveryOperations(query);
-    const wait = readSessionUsageLimitWaitFromMetadata(query.metadata);
     const recovery = readSessionUsageLimitRecoveryFromMetadata(query.metadata);
+    const wait = recovery ?? readSessionUsageLimitWaitFromMetadata(query.metadata);
     const oneAccount = recovery ? recovery.selectedAuth.kind === 'profile'
         : query.limitedAccount != null && !query.limitedAccount.groupId;
     return !declared.includes('checkNow') && wait?.runtimeAuthRecoveryAttemptId && oneAccount

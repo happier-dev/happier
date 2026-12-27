@@ -152,7 +152,12 @@ export type SessionSharedUsageLimitWaitV1 = z.infer<typeof SessionSharedUsageLim
  * The Session's running wait, for whoever holds this metadata: the owner's recovery decides where it is present,
  * otherwise the shared wait. `null` once it is over.
  */
-export function readSessionUsageLimitWaitFromMetadata(metadata: unknown): SessionSharedUsageLimitWaitV1 | null {
+export const readSessionUsageLimitWaitFromMetadata = (metadata: unknown) => readUsageLimitWait(metadata, 'holder');
+
+/** A legacy retry that names the account or pool in its fingerprint stays with the owner. */
+export const projectSessionSharedUsageLimitWaitV1 = (metadata: Record<string, unknown>) => readUsageLimitWait(metadata, 'shared');
+
+function readUsageLimitWait(metadata: unknown, audience: 'holder' | 'shared'): SessionSharedUsageLimitWaitV1 | null {
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
   const recovery: unknown = Reflect.get(metadata, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY);
   if (recovery === undefined) {
@@ -161,25 +166,16 @@ export function readSessionUsageLimitWaitFromMetadata(metadata: unknown): Sessio
   }
   const parsed = createStoredReadSchema(SessionUsageLimitRecoveryV1Schema).safeParse(recovery);
   if (!parsed.success) return null;
-  const { status, issueFingerprint, armedAtMs, runtimeAuthRecoveryAttemptId, resetAtMs, nextCheckAtMs, attemptCount } = parsed.data;
+  const { status, issueFingerprint, armedAtMs, runtimeAuthRecoveryAttemptId, resetAtMs, nextCheckAtMs, attemptCount, selectedAuth } = parsed.data;
   if (status === 'exhausted' || status === 'cancelled') return null;
+  if (audience === 'shared' && isTemporaryThrottleRecoveryFingerprint(issueFingerprint)) {
+    const names = selectedAuth.kind === 'group' ? [selectedAuth.groupId, selectedAuth.profileId] : selectedAuth.kind === 'profile' ? [selectedAuth.profileId] : [];
+    if (names.some(name => name && `${issueFingerprint}:`.includes(`:${name}:`))) return null;
+  }
   return {
     status, issueFingerprint, armedAtMs, resetAtMs, nextCheckAtMs, attemptCount,
     ...(runtimeAuthRecoveryAttemptId ? { runtimeAuthRecoveryAttemptId } : {}),
   };
-}
-
-/**
- * The wait as the Session's other readers may have it. A daemon before the retry id was hashed, 0.2 included, spelled
- * the account and its pool in that id: such a wait stays with the owner until it ends.
- */
-export function projectSessionSharedUsageLimitWaitV1(metadata: Record<string, unknown>): SessionSharedUsageLimitWaitV1 | null {
-  const wait = readSessionUsageLimitWaitFromMetadata(metadata);
-  if (!wait || !isTemporaryThrottleRecoveryFingerprint(wait.issueFingerprint)) return wait;
-  const auth = createStoredReadSchema(SessionUsageLimitRecoveryV1Schema)
-    .safeParse(metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]).data?.selectedAuth;
-  const names = auth?.kind === 'group' ? [auth.groupId, auth.profileId] : auth?.kind === 'profile' ? [auth.profileId] : [];
-  return names.some(name => name && `${wait.issueFingerprint}:`.includes(`:${name}:`)) ? null : wait;
 }
 
 /** Presentation only: never carries selected credential/profile identities or resume configuration. */
