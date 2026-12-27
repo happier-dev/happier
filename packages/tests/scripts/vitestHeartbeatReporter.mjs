@@ -1,6 +1,27 @@
 import { appendHeartbeatDiagnostic } from './heartbeatDiagnostic.mjs';
 
 export default class VitestHeartbeatReporter {
+  onInit(ctx) {
+    this.logger = ctx.logger;
+  }
+
+  onTestModuleEnd(testModule) {
+    const report = (name, errors) => {
+      if (!errors?.length) return;
+      this.logger.error(`\n[${testModule.relativeModuleId}] ${name}`);
+      for (const error of errors) {
+        this.logger.printError(error, { project: testModule.project });
+      }
+    };
+    report('module', testModule.errors());
+    for (const suite of testModule.children.allSuites()) {
+      report(suite.fullName, suite.errors());
+    }
+    for (const testCase of testModule.children.allTests('failed')) {
+      report(testCase.fullName, testCase.result().errors);
+    }
+  }
+
   async onTestModuleStart(testModule) {
     const diagnosticPath = process.env.HAPPIER_CI_DIAGNOSTIC_PATH;
     if (!diagnosticPath) return;
