@@ -703,8 +703,6 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
         [backLine, backOnHeader, headerAction, headerLine],
     ));
 
-    // The ports owner's answer for this checkout: its services take their ports when they start.
-    const portsAssignedAtStart = launcherState.worktreePorts?.result.kind === 'ready';
     const registerRowFocusTarget = React.useCallback((rowId: string, target: FocusReturnTarget | null) => {
         if (target) rowFocusTargets.current.set(rowId, target);
         else rowFocusTargets.current.delete(rowId);
@@ -720,7 +718,6 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
         <TargetServiceRow
             key={row.id}
             row={row}
-            portsAssignedAtStart={portsAssignedAtStart}
             // Rows breathe on their own padding, as the lab draws them: no hairline between or after them.
             showDivider={false}
             onOpenServiceInBrowser={props.onOpenServiceInBrowser}
@@ -758,7 +755,6 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
         expandedId,
         findRunningOpenTarget,
         openRowDetail,
-        portsAssignedAtStart,
         preferredLanguage,
         programActionsForRow,
         props.sourceMachineId,

@@ -37,7 +37,6 @@ import { resolveProjectMemoryDemandV1 as maximumDemand } from '@happier-dev/prot
 import { isProjectNativeProcessUncertain, preserveUnconfirmedNativeProcess, type ProjectNativeAdapterProductionV1 } from '@/plugins/runtime/lifecycle/contributions/targetProjectNativeAdapters';
 import { authorizeResolvedProjectExecLaunchForHost, type ProjectNativeEffectCaptureForHost } from '@/plugins/runtime/invocation/services/exec';
 import { validatePath } from '@/rpc/handlers/pathSecurity';
-import { validateProjectComputeEnv } from '@happier-dev/protocol/workspaces/projectComputeEnvV1';
 import { getPathRemainderWithinBase, resolveSessionHandoffWorkspaceSessionPath } from '@/session/handoff/paths/sessionHandoffPathNormalization';
 import {
     resolveProjectSetupAcceptedWorkspace,
@@ -200,15 +199,6 @@ export function resolveBareProjectComputeExecutable(
     return null;
 }
 
-export function readValidatedComputeEnv(input: unknown): Readonly<Record<string, string>> | null | undefined {
-    if (!input || typeof input !== 'object' || !('env' in input)) return undefined;
-    const raw = (input as { env?: unknown }).env;
-    if (raw === undefined) return undefined;
-    const validated = validateProjectComputeEnv(raw);
-    if (!validated.ok) return null;
-    return Object.freeze(validated.value);
-}
-
 /**
  * Selects whose custody a Project runtime may use, once, before any Account read. Wire-only or
  * constrained callers without admitted private Account ports stay fail-closed. A caller Home admitted
@@ -314,6 +304,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
         const parsed = PROJECT_ACTION_INPUT_SCHEMAS_V1[args.actionId].safeParse(args.input);
         if (!parsed.success) return failure('invalid_parameters');
         const request = { actionId: args.actionId, input: parsed.data } as FiniteRequest;
+        const computeEnv = request.actionId === 'projects.compute.exec' ? request.input.env : undefined;
         const admittedTeardown = removal?.admittedTeardown;
         if (admittedTeardown && (request.actionId !== 'projects.prepare' || request.input.phase !== 'teardown'
             || admittedTeardown !== ingress.retainedCheckoutTeardown?.data || !removal?.association)) return failure('target_mismatch');
@@ -502,7 +493,6 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
             const source = request.actionId === 'projects.script.run'
                 ? request.input.selection.kind === 'named' ? named?.source : request.input.selection.source : undefined;
             if (request.actionId === 'projects.script.run' && !source) throw coded('project_script_not_found');
-            const computeEnv = request.actionId === 'projects.compute.exec' ? readValidatedComputeEnv(request.input) : undefined;
             return projectNativeJsonValueForTransport({ purpose: request.actionId === 'projects.script.run' ? 'script' : 'exec',
                 command: source ?? (request.actionId === 'projects.compute.exec' ? { executable: request.input.executable, argv: request.input.argv,
                     ...(computeEnv ? { env: computeEnv } : {}) } : undefined),
@@ -573,7 +563,6 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
             return { choice: placement.choice, script, sourceDefinition, localAcceptedSetup, policy, unavailable: policy.status === 'ready' ? policy.preference.unavailable : undefined,
                 memoryDemand: maximumDemand(request.input.memoryDemand, named?.memoryDemand, sourceManifest?.workspace?.memoryDemand) };
         });
-        const computeEnv = request.actionId === 'projects.compute.exec' ? readValidatedComputeEnv(request.input) : undefined;
         let workerUnavailable: 'ask' | 'primary' | 'fail' | undefined;
         let acceptedDeclaration: ReturnType<typeof selectedExecutionDeclaration> | undefined;
         let initialSourcePlacement: Awaited<ReturnType<typeof reviewSourcePlacement>>;
@@ -603,8 +592,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
         } catch (error) { return failure(codeOf(error)); }
         if (request.actionId === 'projects.compute.exec') {
             if (!isValidProjectComputeExecutable(request.input.executable)
-                || request.input.argv.some(arg => arg.includes('\0'))
-                || computeEnv === null) {
+                || request.input.argv.some(arg => arg.includes('\0'))) {
                 return failure('project_command_invalid');
             }
         }
@@ -971,7 +959,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                 }
             } else {
                 execution = request.input.execution ?? 'portable';
-                if (!isValidProjectComputeExecutable(request.input.executable) || request.input.argv.some(arg => arg.includes('\0')) || computeEnv === null) return { kind: 'failed', result: failure('project_command_invalid') };
+                if (!isValidProjectComputeExecutable(request.input.executable) || request.input.argv.some(arg => arg.includes('\0'))) return { kind: 'failed', result: failure('project_command_invalid') };
                 if (!isAbsolute(request.input.executable)
                     && !resolveBareProjectComputeExecutable(request.input.executable, plan.preparedLaunchInput.environment, runtime.platform ?? process.platform)) {
                     return { kind: 'failed', result: failure('project_command_invalid') };

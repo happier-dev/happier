@@ -58,6 +58,39 @@ describe('Environment-owned Automation controller assignment', () => {
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
+    it('rejects cloud target fields in an ordinary Automation PATCH without changing its definition', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+            ...publishedMachine, installationId: crypto.randomUUID(), active: false } });
+        const automationId = crypto.randomUUID();
+        const executionRecipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/workspace/app', prompt: 'Check' });
+        await createAutomation({ accountId: owner.id, input: AutomationDefinitionCreateRequestSchema.parse({
+            automationId, name: 'Ordinary Workflow', enabled: true, triggers: [],
+            assignments: [{ machineId: machine.id }], executionRecipe,
+        }) });
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const url = `/v3/automations/${automationId}`;
+            const headers = { 'x-test-user-id': owner.id };
+            const before = await app.inject({ method: 'GET', url, headers });
+            expect(before.statusCode, before.body).toBe(200);
+            for (const target of [
+                { cloudGrowth: { siteId: 'site', jobKind: 'seo_crawl', baseUrl: 'https://example.test' } },
+                { cloudDataView: { dataViewId: 'view', revision: 1 } },
+            ]) {
+                const patched = await app.inject({ method: 'PATCH', url, headers, payload: { expectedTemplateVersion: 1, ...target } });
+                expect(patched.statusCode, patched.body).toBe(400);
+            }
+            const after = await app.inject({ method: 'GET', url, headers });
+            expect(after.json()).toEqual(before.json());
+            const reconciled = await app.inject({ method: 'PUT', url, headers, payload: {
+                expectedTemplateVersion: 1, name: 'Renamed Workflow', description: null, enabled: true,
+                assignments: [{ machineId: machine.id }], triggers: [], removedTriggers: [],
+            } });
+            expect(reconciled.statusCode, reconciled.body).toBe(200);
+            expect(reconciled.json()).toMatchObject({ name: 'Renamed Workflow' });
+        });
+    });
+
     it('round-trips owner-qualified preview roles and keeps saved role and Environment immutable', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });

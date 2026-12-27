@@ -646,7 +646,6 @@ export function registerAutomationV3Routes(
                 maxConcurrentRuns: body.maxConcurrentRuns,
                 ...(body.workflowDefinitionId !== undefined ? { workflowDefinitionId: body.workflowDefinitionId } : {}),
                 ...(body.scopeSessionId !== undefined ? { scopeSessionId: body.scopeSessionId } : {}),
-                ...(body.cloudGrowth !== undefined ? { cloudGrowth: body.cloudGrowth } : {}),
                 ...(body.assignments !== undefined ? { assignments: body.assignments } : {}),
             };
             const input: AutomationPatchInput = body.executionRecipe !== undefined

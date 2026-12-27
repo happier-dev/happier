@@ -115,6 +115,18 @@ it('keeps reseal completion out of Usage refreshes on both Home ingress paths', 
     expect([plannedChangesAffectUsageQuery(mixed), plannedChangesAffectUsageAccounting(mixed)]).toEqual([true, true]);
 });
 
+it('consumes preset acquisition wakes without refreshing managed inventory or Account documents', () => {
+    const wake: ApiChangeEntry = { kind: 'account', entityId: 'preset-one', cursor: 1, changedAt: 0,
+        hint: { managedMachinePolicy: true, machineId: 'controller', presetAcquisition: true } };
+    const plan = planSyncActionsFromChanges([wake]);
+    expect(changePlanner.plannedChangesAffectManagedMachineInventory(plan)).toBe(false);
+    expect(plan.invalidate).toMatchObject({ settings: false, profile: false });
+
+    const next = planSyncActionsFromChanges([wake, { ...wake, entityId: 'managed-one', cursor: 2,
+        hint: { managedMachinePolicy: true, machineId: 'controller' } }]);
+    expect(next.managedMachineChangedIds).toEqual(['managed-one']);
+});
+
 it('preserves exact managed rows across unrelated changes and recovers unclassified managed changes', () => {
     const row: ApiChangeEntry = { kind: 'account', entityId: 'managed-one', cursor: 1, changedAt: 0,
         hint: { managedMachinePolicy: true, machineId: 'controller' } };

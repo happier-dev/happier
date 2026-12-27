@@ -2,18 +2,13 @@ import { ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES, ACCOUNT_SCOPED_SECRETBOX_OVERHEAD
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { SavedSecretResourceRecipientEnvelopeV1Schema } from '../../account/settings/savedSecretCatalogV1.js';
 
-import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
+import { readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 function isCanonicalCiphertext(value: string): boolean {
-  try {
-    const decodedLength = readCanonicalPaddedBase64DecodedLength(value);
-    if (decodedLength === null || decodedLength < ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES + ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES) return false;
-    return encodeBase64(decodeBase64(value, 'base64'), 'base64') === value;
-  } catch {
-    return false;
-  }
+  const decodedLength = readCanonicalPaddedBase64DecodedLength(value);
+  return decodedLength !== null && decodedLength >= ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES + ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES;
 }
 
 export const CanonicalCiphertextSchema = lazyZodSchema(() => z.string().check(

@@ -55,6 +55,11 @@ export function approveManagedMachineEnrollment<T>(input: Readonly<{
 export async function respondToManagedInstallation(input: InstallationInput, context: ActionExecutorContext,
     client: ManagedInstallationAnsweringClient) {
     const fail = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
+    const failController = (error: Extract<CapabilitiesInvokeResponse, { ok: false }>['error']) => {
+        const actionCause = error.failureCause?.actionCause;
+        return { ok: false as const, errorCode: error.code ?? 'managed_request_failed', error: error.message,
+            ...(actionCause ? { failureCause: actionCause } : {}) };
+    };
     const signal = context.signal;
     client.assertCurrent();
     const admitted = client.admittedAcquire;
@@ -90,7 +95,7 @@ export async function respondToManagedInstallation(input: InstallationInput, con
             // A computer that already works is asked again only to get full access, and only the person gives that.
             if (machine.enrolledMachineId && !fullAccess) return fail('present_user_required');
             const delivered = await respond({ delivery: { kind: 'terminalPairing' } });
-            if (!delivered.ok) return fail(delivered.error.code ?? 'managed_request_failed');
+            if (!delivered.ok) return failController(delivered.error);
             const pairing = ManagedTerminalPairingContextV1Schema.safeParse(delivered.result);
             if (!pairing.success) return fail('managed_response_invalid');
             if (pairing.data.enrollmentAccountId !== client.accountId) return fail('action_account_scope_changed');
@@ -107,7 +112,7 @@ export async function respondToManagedInstallation(input: InstallationInput, con
             : promptKind === 'daemon.replaceRemoteBackgroundServices' ? { replaceExistingServices: input.approved }
             : { approved };
         const result = await respond({ answer });
-        if (!result.ok) return fail(result.error.code ?? 'managed_request_failed');
+        if (!result.ok) return failController(result.error);
         return { taskId: input.taskId };
     }
     // The custodian's controller signs its own guest in; an admitted acquire answers nothing here.
@@ -132,6 +137,6 @@ export async function respondToManagedInstallation(input: InstallationInput, con
         response = { taskId: input.taskId, expectedPromptKind: prompt.kind, answer };
     }
     const result = await client.invokeTask(controller.machineId, response, signal);
-    if (!result.ok) return fail(result.error.code ?? 'managed_request_failed');
+    if (!result.ok) return failController(result.error);
     return { taskId: input.taskId };
 }

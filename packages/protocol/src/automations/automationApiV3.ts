@@ -557,8 +557,6 @@ export const AutomationDefinitionPatchRequestSchema = lazyZodSchema(() => z.stri
   enabled: z.optional(z.boolean()),
   workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionRefV1StringSchema)),
   scopeSessionId: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
-  cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
-  cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
   executionRecipe: zMini.optional(AutomationDefinitionExecutionRecipeSchema),
   observationOnly: z.optional(AutomationObservationOnlyDefinitionV1Schema),
   /** One-time current 0.3 format repair at the same registration and revision. */

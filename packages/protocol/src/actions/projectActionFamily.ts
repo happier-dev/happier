@@ -2,7 +2,7 @@ import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema, lazyDefinition } from '../lazyZodSchema.js';
 import { CommandSuccessExitCodesV1Schema } from '../workflows/commandOutputV1.js';
-import { actionCliDerivedDefault } from './actionCliProjection.js';
+import { actionCliDerivedDefault, type ActionCliBindContext } from './actionCliProjection.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { WorkspaceAddressV1Schema, type WorkspaceAddressV1 } from '../workspaces/workspaceRefV1.js';
 import { ProjectExecutionChoiceV1Schema, type ProjectExecutionChoiceV1 } from '../workspaces/projectWorkerPreferencesV1.js';
@@ -233,14 +233,11 @@ function bindProjectScriptRunCliInput(raw: unknown): Record<string, unknown> {
   if (input.memoryDemand !== undefined) result.memoryDemand = input.memoryDemand;
   return result;
 }
-function bindProjectComputeExecCliInput(raw: unknown): Record<string, unknown> {
+function bindProjectComputeExecCliInput(raw: unknown, context: ActionCliBindContext): Record<string, unknown> {
   const input = readRecord(raw);
   const result: Record<string, unknown> = {};
-  const workspaceRootPath = input.workspace && typeof input.workspace === 'object' && !Array.isArray(input.workspace)
-    && typeof (input.workspace as { rootPath?: unknown }).rootPath === 'string'
-    && (input.workspace as { rootPath: string }).rootPath.trim().length > 0
-    ? (input.workspace as { rootPath: string }).rootPath
-    : null;
+  const { rootPath } = readRecord(input.workspace ?? context.canonicalInput?.workspace);
+  const workspaceRootPath = typeof rootPath === 'string' && rootPath.trim().length > 0 ? rootPath : null;
   if (input.workspace !== undefined) result.workspace = input.workspace;
   if (input.executable !== undefined) result.executable = input.executable;
   if (input.argv !== undefined) result.argv = input.argv;

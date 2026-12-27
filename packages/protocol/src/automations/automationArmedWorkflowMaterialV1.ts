@@ -740,7 +740,6 @@ const selectedResourceSchema = lazyZodSchema(() => z.strictObject({
   content: MachineSessionSecretGrantContentV1Schema,
 }).check(z.refine(({ content }) => content.kind !== 'savedSecret' || isAutomationArmingSecretAllowedV1(content.value))));
 
-export const OpenedAutomationArmV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(1), resources: z.array(selectedResourceSchema) }));
 const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   stepApprovalAccountMlDsa65Pk: z.optional(z.string()),

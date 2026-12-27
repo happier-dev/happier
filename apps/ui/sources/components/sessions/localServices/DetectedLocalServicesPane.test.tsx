@@ -46,6 +46,7 @@ import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { DetectedLocalServicesPane } from './DetectedLocalServicesPane';
+import { WorktreePortsLine } from './WorktreePortsLine';
 import { ServicesSpecimen } from '@/components/dev/services/ServicesSpecimen';
 import type { UserProfile } from '@happier-dev/protocol/social/friends';
 import { LocalServiceLaunchTargetV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -75,6 +76,46 @@ it('distinguishes matching script names and commands by their checkout', async (
         launcherState={launcherStateWith(targets)} scope="machine" machine={MACBOOK_ONLINE} testID="collision" />);
     expect(screen.getTextContent()).toContain('/repo/checkout-a');
     expect(screen.getTextContent()).toContain('/repo/checkout-b');
+});
+
+it('keeps an idle slotless worker command alongside the checkout port status', async () => {
+    const rootPath = '/repo/checkout-a';
+    const workspace = { serverId: 'home-a', machineId: 'machine-a', workspaceId: 'checkout-a', rootPath };
+    const worker = LocalServiceLaunchTargetV1Schema.parse({
+        id: 'script-worker', source: 'package_script', machineId: workspace.machineId, title: 'Worker',
+        cwd: rootPath, confidence: 'high', state: 'available', actions: ['start'], workspace,
+        declaration: { workspaceRefId: workspace.workspaceId, selection: { kind: 'native',
+            source: { kind: 'native', tool: 'package_script', file: 'package.json', target: 'worker' } } },
+        commandPreview: 'pnpm run worker',
+    });
+    const result = { kind: 'ready' as const, assignment: { ports: [5173], listenerPorts: {} } };
+    const screen = await renderScreen(<DetectedLocalServicesPane
+        inventoryState={buildLocalServiceInventoryState({ rows: [] })}
+        launcherState={{ ...launcherStateWith([worker]), worktreePorts: { rootPath, result } }}
+        scope="workspace" machine={MACBOOK_ONLINE}
+        scopeNote={<WorktreePortsLine result={result} workspace={null} testID="worktree-ports" />} />);
+    const text = screen.getTextContent();
+    expect(text).toContain(t('localServices.worktreePorts.ownPorts'));
+    expect(text).toContain('pnpm run worker');
+});
+
+it('offers a port change only after a workspace has assignments, including named listeners', async () => {
+    const { createPlainArtifactHomeFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const home = await createPlainArtifactHomeFixture('https://worktree-ports.test');
+    const workspace = { serverId: home.home.id, machineId: 'machine-a', workspaceId: 'checkout-a', rootPath: '/repo/checkout-a' };
+    const show = (listenerPorts: Record<string, number>) => <WorktreePortsLine workspace={workspace} testID="worktree-ports"
+        result={{ kind: 'ready', assignment: { ports: [], listenerPorts } }} />;
+    const populated = await renderScreen(show({ web: 5173 }));
+    try {
+        await vi.waitFor(() => expect(populated.findByTestId('worktree-ports-reassign')).toBeTruthy());
+        expect(populated.getTextContent()).toContain(t('localServices.worktreePorts.ownPorts'));
+        const empty = await renderScreen(show({}));
+        try {
+            await flushHookEffects();
+            expect(empty.getTextContent()).toContain(t('localServices.worktreePorts.ownNone'));
+            expect(empty.getTextContent()).not.toContain(t('localServices.worktreePorts.reassign'));
+        } finally { await empty.unmount(); }
+    } finally { await populated.unmount(); await home.dispose(); }
 });
 
 const deviceState = vi.hoisted(() => ({ type: 'tablet' as 'phone' | 'tablet' }));

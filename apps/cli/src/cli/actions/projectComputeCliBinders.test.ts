@@ -156,6 +156,20 @@ describe('Project compute CLI binders', () => {
     });
   });
 
+  it('derives compute cwd from the canonical JSON checkout when mixed with CLI arguments', () => {
+    const baseArgs = ['project', 'compute', 'exec', '--input-json', JSON.stringify({ workspace })];
+    expect(composeCommand([...baseArgs, '--', 'pwd'])).toMatchObject({
+      ok: true, input: { workspace, executable: 'pwd', argv: [], cwd: '/repo' },
+    });
+    expect(composeCommand([...baseArgs, '--cwd', 'sub', '--on', 'worker-1', '--', 'pwd'])).toMatchObject({
+      ok: true, input: { workspace, executable: 'pwd', cwd: '/repo/sub',
+        choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'worker-1' } } },
+    });
+    expect(composeCommand([...baseArgs, '--cwd', '/repo/other', '--', 'pwd'])).toMatchObject({
+      ok: true, input: { workspace, executable: 'pwd', cwd: '/repo/other' },
+    });
+  });
+
   it('preserves backwards-compatible flags, supports --input-json composition, and rejects conflicting executable/argv or blocked env keys', () => {
     const legacy = composeCommand([
       'project', 'compute', 'exec',

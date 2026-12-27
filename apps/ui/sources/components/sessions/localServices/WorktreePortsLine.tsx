@@ -69,13 +69,13 @@ export const WorktreePortsLine = React.memo(function WorktreePortsLine(
       setPending(false);
     }
   }, [accountId, onReassigned, pending, workspace]);
-  const ready = props.result.kind === 'ready' ? props.result : null;
+  const { result } = props;
+  const hasAssignedPorts = result.kind === 'ready'
+    && (result.assignment.ports.length > 0 || Object.keys(result.assignment.listenerPorts).length > 0);
   // The ports themselves are each row's address; the line says what they mean for this checkout.
-  const sentence = ready
-    ? ready.assignment.ports.length > 0
-      ? t('localServices.worktreePorts.ownPorts')
-      : t('localServices.worktreePorts.ownNone')
-    : describeUnavailable(props.result as Unavailable);
+  const sentence = result.kind === 'unavailable'
+    ? describeUnavailable(result)
+    : hasAssignedPorts ? t('localServices.worktreePorts.ownPorts') : t('localServices.worktreePorts.ownNone');
   return (
     <View testID={props.testID} style={styles.line}>
       <Icon
@@ -89,7 +89,7 @@ export const WorktreePortsLine = React.memo(function WorktreePortsLine(
         <Text style={styles.text} variant="meta">
           {sentence}
         </Text>
-        {workspace && accountId ? (
+        {workspace && accountId && hasAssignedPorts ? (
           <TextLinkButton
             testID={`${props.testID}-reassign`}
             label={t('localServices.worktreePorts.reassign')}

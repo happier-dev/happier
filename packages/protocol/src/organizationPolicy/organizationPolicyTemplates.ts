@@ -63,7 +63,7 @@ function serializeMobileConfig(policy: OrganizationPolicy): string {
 
 export function serializeOrganizationPolicyTemplates(
   policy?: OrganizationPolicy,
-  format?: OrganizationPolicyTemplateFormat,
+  format: OrganizationPolicyTemplateFormat = 'mobileconfig',
 ): OrganizationPolicyTemplatesResult {
   // Windows artifacts require native editor-to-registry evidence for the deployed representation.
   if (format !== 'mobileconfig') return { status: 'unavailable', reason: 'windows_policy_format_unverified' };

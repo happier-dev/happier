@@ -672,6 +672,7 @@ export function planSyncActionsFromChanges(
             machineResourcesAffect = true;
         }
         const managedMachineChange = readManagedMachineInventoryChangeV1(change);
+        if (managedMachineChange === false) continue;
         if (managedMachineChange === true) managedMachineInventoryAffect = true;
 
         // Reserved row hints are admitted before any generic Account refresh privilege.

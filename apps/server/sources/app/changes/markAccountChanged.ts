@@ -314,7 +314,7 @@ function projectManagedMachineChangesForWake(rows: readonly AccountChangeRowFact
     for (const row of rows) {
         const change = readManagedMachineInventoryChangeV1(row);
         if (change === true) return true;
-        if (change !== null) ids.push(change);
+        if (typeof change === 'string') ids.push(change);
     }
     return ids;
 }

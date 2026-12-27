@@ -142,6 +142,23 @@ describe('a requester daemon answering the guest sign-in of the acquire it admit
     ]);
   });
 
+  it('preserves expired guest pairing recovery from the controller', async () => {
+    const { client } = memberDaemon(row());
+    const failureCause = { phase: 'ssh.auth.wait', errorClass: 'SystemTaskExecutionError',
+      errorCode: 'auth_request_expired', httpStatus: null };
+    const refusal = {
+      code: 'auth_request_expired',
+      message: 'Guest pairing has expired. Retry setup.',
+      failureCause: { phase: 'authentication', failureReason: 'auth_expired', actionCause: failureCause } as const,
+    };
+    expect(await respondToManagedInstallation(answer(), context, {
+      ...client,
+      invokeInstallation: async () => ({ ok: false, error: refusal }),
+    })).toEqual({
+      ok: false, errorCode: refusal.code, error: refusal.message, failureCause,
+    });
+  });
+
   it.each([
     [
       'another operation on the same row',

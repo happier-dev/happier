@@ -116,6 +116,18 @@ it('admits only Workflow recipes at current definition mutation boundaries while
   expect(Api.AutomationDefinitionDetailSchema.safeParse({ ...listDefinition, executionRecipe: recipe, triggers: [] }).success).toBe(true);
 });
 
+it.each([
+  { cloudGrowth: { siteId: 'site', jobKind: 'seo_crawl', baseUrl: 'https://example.test' } },
+  { cloudDataView: { dataViewId: 'view', revision: 1 } },
+])('accepts a cloud target only through reconciliation, not PATCH (%j)', target => {
+  const update = { expectedTemplateVersion: 2, ...target };
+  expect(Api.AutomationDefinitionReconcileRequestSchema.safeParse({
+    ...update, name: 'Cloud schedule', description: null, enabled: true,
+    assignments: [], triggers: [], removedTriggers: [],
+  }).success).toBe(true);
+  expect(Api.AutomationDefinitionPatchRequestSchema.safeParse(update).success).toBe(false);
+});
+
 const scheduleInput = {
   kind: 'schedule' as const,
   enabled: true,

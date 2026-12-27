@@ -3554,7 +3554,7 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.runtime.workerAdmission.dependencies()).toEqual([]);
     });
 
-    it('preserves compute cwd spelling when projecting it onto the Worker copy', async () => {
+    it('preserves compute cwd spelling and literal environment on the Worker copy', async () => {
         const h = await harness({ version: 1 }, null, 'source-machine');
         const target = await h.addWorkerTarget();
         h.allowAdHoc();
@@ -3565,12 +3565,15 @@ describe('authenticated finite Project Action owner', () => {
             await writeFile(join(h.root, 'nested', 'marker'), 'unspaced');
         }
         await writeFile(join(h.root, folder, 'marker'), 'expected folder');
-        const input = { workspace: h.address, executable: '/managed/echo', argv: ['one argument'], cwd: join(h.root, folder),
+        const env = { APP_COMPUTE_TEST_VAR: ' from-literal-env ' };
+        const input = { workspace: h.address, executable: '/managed/echo', argv: ['one argument'], cwd: join(h.root, folder), env,
             choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'machine' } } };
         expect(await h.rpcInvoke('projects.compute.exec', { ...input, cwd: join(h.root, '..', 'outside') },
             { ...h.context, transportRequestId: 'outside-source' })).toMatchObject({ ok: false, errorCode: 'outside_root' });
         expect(await h.rpcInvoke('projects.compute.exec', { ...input, cwd: `${h.root}/../outside` },
             { ...h.context, transportRequestId: 'traversal-source' })).toMatchObject({ ok: false, errorCode: 'outside_root' });
+        expect(await h.rpcInvoke('projects.compute.exec', { ...input, env: { APP_COMPUTE_TEST_VAR: 'bad\0value' } },
+            { ...h.context, transportRequestId: 'malformed-env' })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
         expect(h.runtime.workerAdmission.dependencies()).toEqual([]);
         expect(await h.rpcInvoke('projects.compute.exec', input)).toMatchObject({ operation: { operationId: 'operation', domainRef: { workspaceRefId: target.id } } });
         h.continueCopy();
@@ -3578,7 +3581,7 @@ describe('authenticated finite Project Action owner', () => {
         const invocation = h.spawned[0]!.params;
         h.spawned[0]!.pty.exit(0);
         await expect.poll(() => h.runtime.workerAdmission.dependencies()).toEqual([]);
-        expect.soft(invocation).toMatchObject({ file: '/managed/echo', args: ['one argument'], options: { cwd: join(target.rootPath, folder) } });
+        expect.soft(invocation).toMatchObject({ file: '/managed/echo', args: ['one argument'], options: { cwd: join(target.rootPath, folder), env } });
         expect(input.cwd).toBe(join(h.root, folder));
         expect(await readFile(join(invocation.options.cwd!, 'marker'), 'utf8')).toBe('expected folder');
     });
@@ -4288,6 +4291,7 @@ describe('authenticated finite Project Action owner', () => {
             workspace: h.address,
             executable: 'echo',
             argv: ['ok'],
+            env: { APP_COMPUTE_TEST_VAR: ' from-literal-env ' },
             cwd: h.root,
             choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'machine' } },
         };
@@ -4313,63 +4317,14 @@ describe('authenticated finite Project Action owner', () => {
         h.spawned[0]!.pty.exit(0);
         const scope = { accountId: 'owner', machineId: 'machine' };
         await expect.poll(() => h.operationRuntime.store.get(scope, 'operation-2')?.state).toBe('failed');
-        expect(h.operationRuntime.store.get(scope, 'operation-2')).toMatchObject({ error: { errorCode: 'project_script_effect_changed' } });
+        expect(h.operationRuntime.store.get(scope, 'operation-2')).toMatchObject({
+            error: { errorCode: 'project_script_effect_changed', details: { reviewedEffect: {
+                command: { executable: 'echo', argv: ['ok'], env: input.env },
+            } } },
+        });
         expect(sourceInspectCount).toBeGreaterThan(inspectsBeforeDequeue);
         expect(policyReadCount).toBeGreaterThan(policiesBeforeDequeue);
         expect(h.spawned).toHaveLength(1);
-    });
-
-    it('validates optional literal env overrides for projects.compute.exec while blocking loader, path, shell, and Happier env keys', async () => {
-        const { readValidatedComputeEnv } = await import('./projectFiniteAction');
-        expect(readValidatedComputeEnv({ executable: 'echo' })).toBeUndefined();
-        expect(readValidatedComputeEnv({ env: undefined })).toBeUndefined();
-        for (const badEnv of [
-            { LD_PRELOAD: '/tmp/evil.so' },
-            { ld_library_path: '/tmp/evil' },
-            { DYLD_INSERT_LIBRARIES: '/tmp/evil.dylib' },
-            { GCONV_PATH: '/tmp/evil' },
-            { gconv_path: '/tmp/evil' },
-            { NODE_OPTIONS: '--require=/tmp/evil.js' },
-            { NODE_PATH: '/tmp/evil' },
-            { NODE_EXTRA_CA_CERTS: '/tmp/evil.pem' },
-            { BASH_ENV: '/tmp/evil.sh' },
-            { BASH_FUNC_foo: '() { :; }' },
-            { bash_func_bar: '1' },
-            { PATH: '/tmp/evil:/usr/bin' },
-            { path: '/tmp/evil' },
-            { PATHEXT: '.EXE' },
-            { COMSPEC: 'cmd.exe' },
-            { SYSTEMROOT: '/tmp' },
-            { WINDIR: '/tmp' },
-            { HOME: '/tmp/evil' },
-            { USERPROFILE: '/tmp/evil' },
-            { SHELL: '/tmp/evil' },
-            { CDPATH: '/tmp/evil' },
-            { FPATH: '/tmp/evil' },
-            { PYTHONHOME: '/tmp/evil' },
-            { PERL5LIB: '/tmp/evil' },
-            { RUBYLIB: '/tmp/evil' },
-            { HOSTALIASES: '/tmp/evil' },
-            { LOCPATH: '/tmp/evil' },
-            { NLSPATH: '/tmp/evil' },
-            { GIT_SSH_COMMAND: 'evil' },
-            { GIT_EXEC_PATH: '/tmp/evil' },
-            { GIT_CONFIG_KEY_0: 'core.sshCommand' },
-            { HTTP_PROXY: 'http://evil' },
-            { SSL_CERT_FILE: '/tmp/evil.pem' },
-            { HAPPIER_HOME_DIR: '/tmp/evil' },
-            { happier_token: 'stolen' },
-            { SAFE_KEY: 'bad\0value' },
-            { 'INVALID=KEY': '1' },
-        ]) {
-            expect(readValidatedComputeEnv({ env: badEnv })).toBeNull();
-        }
-        expect(readValidatedComputeEnv({
-            env: { APP_COMPUTE_TEST_VAR: 'from-literal-env', CUSTOM_MODE: 'fast' },
-        })).toEqual({
-            APP_COMPUTE_TEST_VAR: 'from-literal-env',
-            CUSTOM_MODE: 'fast',
-        });
     });
 
     it('accepts approved pool choice replay for an eligible automatic pool member while refusing non-members and selection ask', async () => {
