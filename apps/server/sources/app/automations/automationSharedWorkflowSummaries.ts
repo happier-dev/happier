@@ -552,11 +552,9 @@ export async function publishAutomationMutationsBatchInTx(
 
     type SharedPending = Readonly<{
         definition: PublishedAutomationDefinition;
-        oldShared: ReturnType<typeof projectAutomationActionIndexRows>;
         newShared: ReturnType<typeof projectAutomationActionIndexRows>;
         oldWorkflowId: string | null;
         newWorkflowId: string | null;
-        targetWorkflowId: string;
     }>;
     const sharedPending: SharedPending[] = [];
     const workflowIdsToResolve = new Set<string>();
@@ -595,11 +593,10 @@ export async function publishAutomationMutationsBatchInTx(
         if (isDeepStrictEqual(oldShared, newShared)) continue;
         const oldWorkflowId = oldShared.length ? input.previous?.workflowDefinitionId ?? null : null;
         const newWorkflowId = newShared.length ? input.current?.workflowDefinitionId ?? null : null;
-        const targetWorkflowId = newWorkflowId ?? oldWorkflowId;
-        if (!targetWorkflowId) continue;
+        if (!oldWorkflowId && !newWorkflowId) continue;
         if (oldWorkflowId) workflowIdsToResolve.add(oldWorkflowId);
         if (newWorkflowId) workflowIdsToResolve.add(newWorkflowId);
-        sharedPending.push({ definition, oldShared, newShared, oldWorkflowId, newWorkflowId, targetWorkflowId });
+        sharedPending.push({ definition, newShared, oldWorkflowId, newWorkflowId });
     }
     await publishAutomationAssignmentResidencyChangesInTx(tx, residencyChanges);
     if (sharedPending.length === 0) return;
@@ -608,27 +605,26 @@ export async function publishAutomationMutationsBatchInTx(
     const recipientsByWorkflowId = new Map<string, Set<string>>();
     const pendingEmits: Array<Readonly<{
         definition: PublishedAutomationDefinition;
-        targetWorkflowId: string;
-        changes: readonly Readonly<{ accountId: string; rows: ReturnType<typeof projectAutomationActionIndexRows> }>[];
+        changes: readonly Readonly<{ accountId: string; workflowIds: string[]; rows: ReturnType<typeof projectAutomationActionIndexRows> }>[];
     }>> = [];
     for (const entry of sharedPending) {
-        const oldAudience = entry.oldWorkflowId ? audiencesByWorkflowId.get(entry.oldWorkflowId) ?? [] : [];
-        const newAudience = entry.newWorkflowId ? audiencesByWorkflowId.get(entry.newWorkflowId) ?? [] : [];
-        const previous = new Set(oldAudience);
-        const current = new Set(newAudience);
-        const recipients = [...new Set([...oldAudience, ...newAudience])].filter(id => id !== entry.definition.accountId);
-        const changes = recipients.flatMap(accountId => {
-            const inPrev = previous.has(accountId);
-            const inCurr = current.has(accountId);
-            if (inPrev && !inCurr && entry.oldShared.length === 0) return [];
-            if (!inPrev && inCurr && entry.newShared.length === 0) return [];
-            return [{ accountId, rows: inCurr ? entry.newShared : [] }];
-        });
-        if (changes.length === 0) continue;
-        const set = recipientsByWorkflowId.get(entry.targetWorkflowId) ?? new Set<string>();
-        for (const change of changes) set.add(change.accountId);
-        recipientsByWorkflowId.set(entry.targetWorkflowId, set);
-        pendingEmits.push({ definition: entry.definition, targetWorkflowId: entry.targetWorkflowId, changes });
+        const workflowIdsByRecipient = new Map<string, Set<string>>();
+        for (const workflowId of new Set([entry.oldWorkflowId, entry.newWorkflowId])) {
+            if (!workflowId) continue;
+            const recipients = recipientsByWorkflowId.get(workflowId) ?? new Set<string>();
+            for (const accountId of audiencesByWorkflowId.get(workflowId) ?? []) {
+                if (accountId === entry.definition.accountId) continue;
+                recipients.add(accountId);
+                const workflowIds = workflowIdsByRecipient.get(accountId) ?? new Set<string>();
+                workflowIds.add(workflowId);
+                workflowIdsByRecipient.set(accountId, workflowIds);
+            }
+            if (recipients.size) recipientsByWorkflowId.set(workflowId, recipients);
+        }
+        pendingEmits.push({ definition: entry.definition, changes: [...workflowIdsByRecipient].map(([accountId, ids]) => ({
+            accountId, workflowIds: [...ids].sort(),
+            rows: entry.newWorkflowId && ids.has(entry.newWorkflowId) ? entry.newShared : [],
+        })) });
     }
     if (recipientsByWorkflowId.size === 0) return;
 
@@ -654,9 +650,8 @@ export async function publishAutomationMutationsBatchInTx(
         cursorByWorkflowAndAccount.set(workflowId, perAccount);
     }
     for (const emit of pendingEmits) {
-        const perAccount = cursorByWorkflowAndAccount.get(emit.targetWorkflowId)!;
         for (const change of emit.changes) {
-            const cursor = perAccount.get(change.accountId)!;
+            const cursor = cursorByWorkflowAndAccount.get(change.workflowIds.at(-1)!)!.get(change.accountId)!;
             afterTx(tx, () => emitAutomationUpsert({ accountId: change.accountId, automation: emit.definition,
                 cursor: cursor.resolveCursor(), actionIndex: { automationId: emit.definition.id, rows: change.rows } }));
         }

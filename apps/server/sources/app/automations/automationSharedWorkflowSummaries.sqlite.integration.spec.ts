@@ -18,7 +18,7 @@ import { registerAutomationV3Routes } from '@/app/api/routes/automations/registe
 import { inTx } from '@/storage/inTx';
 import { getWorkflowPublicationAudienceInTx } from '@/app/workflows/workflowPublicationAudience';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
-import { createAutomation, markAutomationChangedTx } from './automationCrudService';
+import { createAutomation, getAutomation, markAutomationChangedTx } from './automationCrudService';
 import { readAutomationActionIndex } from './automationSharedWorkflowSummaries';
 import { applyAutomationRunTerminalEffectsTx } from './automationRunSucceeded';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -349,6 +349,41 @@ describe('Team workflow schedule summaries', () => {
             await db.artifactGrant.delete({ where: { principalKind: 'team', artifactId_teamId: { artifactId: artifact.id, teamId: team.id } } });
             expect((await query(viewer.id)).json().sharedWorkflowSummaries ?? []).toEqual([]);
         } finally { await app.close(); }
+    });
+
+    it('publishes the source and destination Workflow scopes to their own Action-index readers on retarget', async () => {
+        const [owner, oldOnly, newOnly, both] = await Promise.all([0, 1, 2, 3].map(() =>
+            db.account.create({ data: { encryptionMode: 'plain' } })));
+        const oldWorkflowId = randomUUID();
+        const newWorkflowId = randomUUID();
+        for (const [id, readers] of [[oldWorkflowId, [oldOnly!, both!]], [newWorkflowId, [newOnly!, both!]]] as const) {
+            await db.artifact.create({ data: { id, accountId: owner!.id,
+                header: Buffer.from(encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1' }), 'base64'),
+                body: Buffer.from(encodePlainArtifactStoredContent({}), 'base64'),
+                dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64') } });
+            await db.artifactGrant.createMany({ data: readers.map(reader => ({ principalKind: 'account', artifactId: id,
+                accountId: reader.id, accessLevel: 'view', createdByAccountId: owner!.id })) });
+        }
+        const automationId = randomUUID();
+        const subject = { kind: 'machine' as const, serverId: await getOrCreateServerIdentityId(), machineId: randomUUID() };
+        await db.automation.create({ data: { id: automationId, accountId: owner!.id, workflowDefinitionId: oldWorkflowId,
+            name: 'Retarget a shared Action', templateCiphertext: 'opaque', templateVersion: 1,
+            triggers: { create: createActionTriggerRow({ automationId, triggerId: randomUUID(), subject }) } } });
+        const previous = await getAutomation({ accountId: owner!.id, automationId });
+        if (!previous) throw new Error('Expected the source Automation');
+        await inTx(async tx => {
+            await tx.automation.update({ where: { id: automationId }, data: { workflowDefinitionId: newWorkflowId } });
+            await markAutomationChangedTx(tx, { accountId: owner!.id, automationId,
+                publication: { previous, current: { ...previous, workflowDefinitionId: newWorkflowId } } });
+        });
+        const scopesFor = async (accountId: string) => (await db.accountChange.findMany({
+            where: { accountId, kind: 'artifact' }, select: { entityId: true },
+        })).map(row => row.entityId).sort();
+        expect(await scopesFor(oldOnly!.id)).toEqual([oldWorkflowId]);
+        expect(await scopesFor(newOnly!.id)).toEqual([newWorkflowId]);
+        expect(await scopesFor(both!.id)).toEqual([oldWorkflowId, newWorkflowId].sort());
+        expect((await readAutomationActionIndex({ accountId: oldOnly!.id,
+            selection: { automationIds: [], workflowDefinitionIds: [oldWorkflowId] } })).rows).toEqual([]);
     });
 
     it('reads Action index seed and selected scopes with coalesced trigger/Artifact queries and zero unauthorized Automation rows', async () => {
