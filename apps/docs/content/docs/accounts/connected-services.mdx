@@ -1154,6 +1154,10 @@ unavailable. The recap writes JSON and CSV downloads to local storage in chunks
 before handing them to the browser or device. A browser without file-backed
 storage supports downloads up to the browser's in-memory file limit.
 
+The standalone Usage action uses saved transcript facts when they still match
+the Session. If they are missing or stale, the action reads transcript evidence
+for that Session.
+
 ### Older servers and reset-bound starts
 
 If a detail operation needs a route absent from a 0.2 server, Usage shows a typed
