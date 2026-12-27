@@ -1,5 +1,5 @@
 import { collectWorkflowBlockIds, copyWorkflowBlocks, createWorkflowBlock, createWorkflowLeafBlock, findWorkflowBlockListRef, getWorkflowBlockList, insertWorkflowBlock, resolvePreviousResultInputForInsertion, setWorkflowFinalOutput, workflowListOwnerId, type WorkflowBlockKind, type WorkflowBlockListRef, type WorkflowLeafBlockSeed, type WorkflowDefinitionDraftV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
+import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowInputDefinition, type WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { WorkflowStarterExampleSelection, WorkflowStarterSessionTarget } from '@happier-dev/protocol/workflows/builtins/examples';
 import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
@@ -7,8 +7,12 @@ import type { WorkflowDefinitionEditabilityV1 } from '@happier-dev/protocol/work
 import type { WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { findLast } from '@/utils/findLast';
 
+/** An unfinished default belongs to the editor buffer until it parses into its declared type. */
+export type WorkflowEditorInput = WorkflowInputDefinition & Readonly<{ unresolvedDefaultText?: string }>;
+
 export type WorkflowEditorDraft = WorkflowDefinitionDraftV1 & Readonly<{
   draftId: string;
+  inputs: readonly WorkflowEditorInput[];
   editability?: WorkflowDefinitionEditabilityV1;
   captureProvenance?: WorkflowDefinitionMetadataV1['captureProvenance'];
   /** Where an unsaved Store copy came from; its first Save writes it, later ones leave the saved record alone. */

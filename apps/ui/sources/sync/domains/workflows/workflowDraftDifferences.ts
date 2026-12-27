@@ -143,7 +143,7 @@ function nameDifference(local: WorkflowBlock, current: WorkflowBlock): WorkflowD
 /** Everything the definition holds outside its authored block lists, as JSON. */
 function settingsOf(draft: WorkflowEditorDraft): unknown {
   const { blocks: _blocks, onRunFailure: _failure, alwaysAtEnd: _always, ...settings } = buildWorkflowDefinitionCandidate(draft);
-  return JSON.parse(JSON.stringify(settings));
+  return JSON.parse(JSON.stringify({ ...settings, inputs: draft.inputs }));
 }
 
 /** Where two drafts of one Workflow differ, in the editor's own terms (its names, steps and settings). */

@@ -25,7 +25,10 @@ export type WorkflowEditorSnapshot = Readonly<Omit<z.infer<typeof WorkflowDraftS
 const draftSchema = z.extend(z.omit(WorkflowDefinitionBaseSchema, { version: true, blocks: true, onRunFailure: true, alwaysAtEnd: true }), {
     draftId: z.string(),
     name: z.string(),
-    inputs: z._default(z.array(z.safeExtend(WorkflowInputDefinitionSchema, { name: z.string() })), []),
+    inputs: z._default(z.array(z.safeExtend(WorkflowInputDefinitionSchema, {
+        name: z.string(),
+        unresolvedDefaultText: z.optional(z.string()),
+    })), []),
     roles: z.optional(z.array(WorkflowDraftRoleV1Schema)),
     blocks: z.array(WorkflowDraftBlockSchema),
     onRunFailure: z.optional(z.array(WorkflowDraftBlockSchema)),

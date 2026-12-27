@@ -391,27 +391,33 @@ function canonicalFailureFields(): { onFailure: z.ZodMiniOptional<z.ZodMiniType<
 
 const RAW_TEMPLATE_INTERPOLATION_PATTERN = /\{\{/;
 
+// Only these typed draft number fields use NaN for an empty edit buffer. Native JSON writes it as null.
+const WorkflowDraftNumberSchema = lazyZodSchema(() => z.union([
+  z.number(), z.nan(), z.pipe(z.null(), z.transform(() => Number.NaN)),
+]));
+
+function createWorkflowDecisionModeSchema(draft: boolean) {
+  const choices = z.array(z.string().check(z.minLength(1)));
+  const bound = draft ? WorkflowDraftNumberSchema : z.number();
+  const score = z.strictObject({ kind: z.literal('score'), min: bound, max: bound });
+  return z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('yesno') }),
+    z.strictObject({ kind: z.literal('choice'), choices: draft ? choices : choices.check(z.minLength(2)) }),
+    draft ? score : score.check(z.refine((mode) => Number.isFinite(mode.min) && Number.isFinite(mode.max) && mode.max > mode.min, {
+      path: ['max'],
+      message: 'Score decisionMode requires finite bounds with max > min',
+    })),
+  ]);
+}
+
 /**
  * Optional typed tool-free decision mode for an Agent step.
  * When set, the coordinator executes the step with zero tools (`tools: []`),
  * passes structured `input` values in a delimited data block, and validates
  * the typed decision output (`yesno` | `choice` | `score`).
  */
-export const WorkflowDecisionModeV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('yesno') }),
-  z.strictObject({
-    kind: z.literal('choice'),
-    choices: z.array(z.string().check(z.minLength(1))).check(z.minLength(2)),
-  }),
-  z.strictObject({
-    kind: z.literal('score'),
-    min: z.number(),
-    max: z.number(),
-  }).check(z.refine((mode) => Number.isFinite(mode.min) && Number.isFinite(mode.max) && mode.max > mode.min, {
-    path: ['max'],
-    message: 'Score decisionMode requires finite bounds with max > min',
-  })),
-]));
+export const WorkflowDecisionModeV1Schema = lazyZodSchema(() => createWorkflowDecisionModeSchema(false));
+const WorkflowDraftDecisionModeV1Schema = lazyZodSchema(() => createWorkflowDecisionModeSchema(true));
 export type WorkflowDecisionModeV1 = z.infer<typeof WorkflowDecisionModeV1Schema>;
 
 /**
@@ -618,9 +624,12 @@ export type WorkflowEvaluatorHistoryMode = (typeof WORKFLOW_EVALUATOR_HISTORY_MO
 /** One lane of a Side by side group; its optional authored name captions the lane (07: "lanes carry their authored names or 'Lane {n}'"). */
 export type WorkflowParallelBranch = Readonly<{ id: string; name?: string; blocks: readonly WorkflowBlock[] }>;
 
+const WorkflowMaxIterationsInputSchema = lazyZodSchema(() => z.strictObject({ kind: z.literal('input'), name: WorkflowInputNameSchema }));
 export const WorkflowMaxIterationsV1Schema = lazyZodSchema(() => z.union([
-  z.number().check(z.int(), z.positive(), z.int()),
-  z.strictObject({ kind: z.literal('input'), name: WorkflowInputNameSchema }),
+  z.number().check(z.int(), z.positive(), z.int()), WorkflowMaxIterationsInputSchema,
+]));
+const WorkflowDraftMaxIterationsV1Schema = lazyZodSchema(() => z.union([
+  WorkflowDraftNumberSchema, WorkflowMaxIterationsInputSchema,
 ]));
 export type WorkflowMaxIterationsV1 = z.infer<typeof WorkflowMaxIterationsV1Schema>;
 
@@ -687,7 +696,10 @@ export const WorkflowEvaluateRepetitionFieldsSchema = lazyZodSchema(() => z.stri
   history: z.enum(WORKFLOW_EVALUATOR_HISTORY_MODES),
 }));
 
-function createWorkflowRepetitionSchema(evaluator: z.ZodMiniType) {
+function createWorkflowRepetitionSchema(
+  evaluator: z.ZodMiniType,
+  maxIterations: z.ZodMiniType<WorkflowMaxIterationsV1> = WorkflowMaxIterationsV1Schema,
+) {
   return z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('count'), count: WorkflowValueReferenceSchema }),
     z.strictObject({
@@ -699,10 +711,10 @@ function createWorkflowRepetitionSchema(evaluator: z.ZodMiniType) {
     }),
     z.strictObject({
       kind: z.literal('until'),
-      maxIterations: WorkflowMaxIterationsV1Schema,
+      maxIterations,
       stopWhen: WorkflowConditionSchema,
     }),
-    lazyZodSchema(() => z.extend(WorkflowEvaluateRepetitionFieldsSchema, { evaluator })),
+    lazyZodSchema(() => z.extend(WorkflowEvaluateRepetitionFieldsSchema, { evaluator, maxIterations })),
   ]);
 }
 export const WorkflowRepetitionSchema = createWorkflowRepetitionSchema(WorkflowEvaluatorLeafV1Schema) as z.ZodMiniType<WorkflowRepetition>;
@@ -831,7 +843,7 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
     const list = z.array(block);
     return dialect === 'draft' ? list : list.check(z.minLength(1));
   };
-  const step = dialect === 'draft' ? workflowStepFields
+  const step = dialect === 'draft' ? replaceWorkflowChildFields(workflowStepFields, { decisionMode: z.optional(WorkflowDraftDecisionModeV1Schema) })
     : optionalIds ? workflowFieldsWithOptionalId(WorkflowStepSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowStepSchema;
   const action = optionalIds ? workflowFieldsWithOptionalId(WorkflowActionLeafV1Schema).check(z.superRefine(refineWorkflowActionBindings), z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowActionLeafV1Schema;
   const workflow = optionalIds ? workflowFieldsWithOptionalId(WorkflowNestedLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowNestedLeafV1Schema;
@@ -846,6 +858,7 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
   const loop = optionalIds ? workflowFieldsWithOptionalId(WorkflowLoopBlockFieldsSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowLoopBlockFieldsSchema;
   const conditional = optionalIds ? workflowFieldsWithOptionalId(WorkflowIfBlockFieldsSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowIfBlockFieldsSchema;
   const group = optionalIds ? workflowFieldsWithOptionalId(WorkflowGroupFieldsSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowGroupFieldsSchema;
+  const maxIterations = dialect === 'draft' ? WorkflowDraftMaxIterationsV1Schema : WorkflowMaxIterationsV1Schema;
   const shallowFailure = workflowOnFailureFields(z.unknown());
   const shallowStep = replaceWorkflowChildFields(step, shallowFailure);
   const shallowAction = replaceWorkflowChildFields(action, shallowFailure);
@@ -859,7 +872,7 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
     z.extend(parallel, { branches: z.array(z.extend(branch, { blocks: requiredBody(z.unknown()) })).check(z.minLength(1)) }),
     replaceWorkflowChildFields(loop, { body: requiredBody(z.unknown()),
       repetition: createWorkflowRepetitionSchema(z.discriminatedUnion('kind', [shallowStep, shallowAction])
-        .check(z.superRefine(refineWorkflowEvaluatorRunWhen))) }),
+        .check(z.superRefine(refineWorkflowEvaluatorRunWhen)), maxIterations) }),
     z.extend(conditional, { then: requiredBody(z.unknown()), otherwise: z._default(z.array(z.unknown()), []) }),
     z.safeExtend(group, { body: requiredBody(z.unknown()), always: z.optional(z.array(z.unknown())) }),
   ]);
@@ -931,7 +944,7 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
       }),
       replaceWorkflowChildFields(loop, { body: requiredBody(schema),
         repetition: createWorkflowRepetitionSchema(z.discriminatedUnion('kind', [projectedStep, projectedAction])
-          .check(z.superRefine(refineWorkflowEvaluatorRunWhen))) }),
+          .check(z.superRefine(refineWorkflowEvaluatorRunWhen)), maxIterations) }),
       z.extend(conditional, { then: requiredBody(schema), otherwise: z._default(z.array(schema), []) }),
       z.safeExtend(group, { body: requiredBody(schema), always: z.optional(z.array(schema)) }),
     ] as const;

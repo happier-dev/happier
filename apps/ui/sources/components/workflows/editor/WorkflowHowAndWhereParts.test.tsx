@@ -68,6 +68,28 @@ function textInput(
 }
 
 describe('Workflow inputs table', () => {
+  it('reopens JSON strings quoted and keeps their type when editing whitespace', async () => {
+    const inputs: WorkflowInputDefinition[] = [
+      { name: 'payload', valueType: 'json', required: false, default: 'false' },
+      { name: 'flag', valueType: 'json', required: false, default: false },
+      { name: 'blank', valueType: 'json', required: false, default: '' },
+      { name: 'message', valueType: 'string', required: false, default: 'false' },
+    ];
+    let draft: WorkflowEditorDraft = { ...createWorkflowEditorDraft({ draftId: 'defaults' }), inputs };
+    const open = () => renderScreen(<InputsHost initial={draft} onDraft={(updated) => { draft = updated; }} />);
+    let screen = await open();
+    // Enter the value as authored text before closing the editor.
+    await act(async () => screen.changeTextByTestId('wf-input-0-default', '"false"'));
+    await screen.unmount();
+
+    screen = await open();
+    const displayed = inputs.map((_, index) => textInput(screen, `wf-input-${index}-default`).props.value);
+    expect.soft(displayed).toEqual(['"false"', 'false', '""', 'false']);
+    await act(async () => screen.changeTextByTestId('wf-input-0-default', `${displayed[0]} `));
+    expect(draft.inputs.map(input => input.default)).toEqual(['false', false, '', 'false']);
+    await screen.unmount();
+  });
+
   it('edits each cell in place and round-trips through the inputs owner', async () => {
     const branch: WorkflowInputDefinition = {
       name: 'branch',

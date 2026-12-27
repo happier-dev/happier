@@ -50,7 +50,12 @@ import { findWorkflowBlock, getWorkflowBlockList, getWorkflowDraftBlockIndex, wa
 export function buildWorkflowDefinitionCandidate(draft: WorkflowEditorDraft): WorkflowDefinitionV1 {
   return {
     version: 1,
-    inputs: draft.inputs,
+    inputs: draft.inputs.map(input => {
+      if (input.unresolvedDefaultText === undefined) return input;
+      const { unresolvedDefaultText: _unresolvedDefaultText, ...definition } = input;
+      // Pass the invalid default to the canonical validator, without exporting editor text.
+      return { ...definition, default: Number.NaN };
+    }),
     defaults: draft.defaults,
     blocks: draft.blocks,
     ...(draft.onRunFailure === undefined ? {} : { onRunFailure: draft.onRunFailure }),

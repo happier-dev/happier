@@ -4,9 +4,11 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/inputs/inputTypes';
 import { isWorkflowAgentChoiceInput } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
+import type { WorkflowEditorInput } from '@/sync/domains/workflows/workflowEditorDraft';
+import { formatWorkflowInputValue, parseWorkflowInputTextDraft } from '@/sync/domains/workflows/workflowInputText';
 import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -121,40 +123,9 @@ function nextInputName(inputs: readonly WorkflowInputDefinition[]): string {
     return `input${ordinal}`;
 }
 
-/** A default that is not yet a value of its type is held as the unresolved number the canonical validator rejects. */
-function isUnresolvedDefault(value: JsonValue | undefined): boolean {
-    return typeof value === 'number' && Number.isNaN(value);
-}
-
-function formatDefault(value: JsonValue | undefined): string {
-    if (value === undefined || isUnresolvedDefault(value)) return '';
-    return typeof value === 'string' ? value : JSON.stringify(value);
-}
-
-/**
- * The value the typed text means for the declared type. Empty text is no
- * default. Text that is not a value of that type is kept as the unresolved
- * number rather than dropped or read as another type, so the draft — and every
- * command that consumes its canonical validation — knows the default is not
- * yet usable while the exact text stays visible for repair.
- */
-function parseDefault(type: WorkflowInputDefinition['valueType'], text: string): JsonValue | undefined {
-    if (text.trim().length === 0) return undefined;
-    if (type === 'string') return text;
-    if (type === 'number') {
-        const value = Number(text);
-        return Number.isFinite(value) ? value : Number.NaN;
-    }
-    if (type === 'boolean') {
-        if (text.trim() === 'true') return true;
-        if (text.trim() === 'false') return false;
-        return Number.NaN;
-    }
-    try {
-        return JSON.parse(text) as JsonValue;
-    } catch {
-        return Number.NaN;
-    }
+function parseDefault(type: WorkflowInputDefinition['valueType'], text: string): Pick<WorkflowEditorInput, 'default' | 'unresolvedDefaultText'> {
+    const parsed = parseWorkflowInputTextDraft({ valueType: type }, text.trim().length === 0 ? '' : text);
+    return { default: parsed.value, ...(parsed.invalid ? { unresolvedDefaultText: text } : {}) };
 }
 
 const TYPE_ITEMS = (rowId: string): DropdownMenuItem[] => [
@@ -198,16 +169,17 @@ function InputCell(props: Readonly<{
 }
 
 function WorkflowInputRow(props: Readonly<{
-    input: WorkflowInputDefinition;
+    input: WorkflowEditorInput;
     index: number;
     compact: boolean;
-    onChange: (next: WorkflowInputDefinition) => void;
+    onChange: (next: WorkflowEditorInput) => void;
     onRemove: () => void;
     testIDPrefix: string;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const { input } = props;
-    const [defaultText, setDefaultText] = React.useState(() => formatDefault(input.default));
+    const { unresolvedDefaultText, ...inputWithoutUnresolvedDefault } = input;
+    const [defaultText, setDefaultText] = React.useState(() => unresolvedDefaultText ?? formatWorkflowInputValue(input.default, input.valueType));
     // The draft is the source of truth; the typed text survives only while it
     // still means the draft's default, so an unresolved default keeps the exact
     // text on screen and an external change (undo, reopen) replaces it.
@@ -215,13 +187,10 @@ function WorkflowInputRow(props: Readonly<{
     defaultTextRef.current = defaultText;
     React.useEffect(() => {
         const meant = parseDefault(input.valueType, defaultTextRef.current);
-        const stillMeant = isUnresolvedDefault(meant)
-            ? isUnresolvedDefault(input.default)
-            : sameStrictJsonValue(meant, input.default);
-        if (stillMeant) return;
-        setDefaultText(formatDefault(input.default));
-    }, [input.default, input.valueType]);
-    const defaultInvalid = !input.required && isUnresolvedDefault(input.default);
+        if (meant.unresolvedDefaultText === unresolvedDefaultText && sameStrictJsonValue(meant.default, input.default)) return;
+        setDefaultText(unresolvedDefaultText ?? formatWorkflowInputValue(input.default, input.valueType));
+    }, [input.default, input.valueType, unresolvedDefaultText]);
+    const defaultInvalid = !input.required && unresolvedDefaultText !== undefined;
     const defaultRepair = defaultInvalid ? describeWorkflowInputRepair({ valueType: input.valueType, errorCode: 'invalid_input' }) : null;
     const rowId = `${props.testIDPrefix}-input-${props.index}`;
     const [typeOpen, setTypeOpen] = React.useState(false);
@@ -233,7 +202,7 @@ function WorkflowInputRow(props: Readonly<{
         : isWorkflowAgentChoiceInput(input) ? AGENT_TYPE : input.valueType;
     const selectType = (id: string) => {
         setTypeOpen(false);
-        const { minItems, uniqueItems, ...scalarInput } = input;
+        const { minItems, uniqueItems, ...scalarInput } = inputWithoutUnresolvedDefault;
         if (id === AGENT_TYPE) {
             const { inputType: _inputType, multiple: _multiple, enum: _enum,
                 optionsSourceId: _optionsSourceId, default: _default, defaultFrom: _defaultFrom, ...base } = scalarInput;
@@ -258,12 +227,11 @@ function WorkflowInputRow(props: Readonly<{
         const { inputType: _inputType, multiple: _multiple, defaultFrom: _defaultFrom, optionsSourceId, ...base } = scalarInput;
         props.onChange({ ...base, valueType,
             ...(optionsSourceId === undefined || isWorkflowAgentChoiceInput(input) ? {} : { optionsSourceId }),
-            ...(nextDefault === undefined ? { default: undefined } : { default: nextDefault }) });
+            ...nextDefault });
     };
     const changeDefault = (text: string) => {
         setDefaultText(text);
-        const value = parseDefault(input.valueType, text);
-        props.onChange({ ...input, ...(value === undefined ? { default: undefined } : { default: value }) });
+        props.onChange({ ...inputWithoutUnresolvedDefault, ...parseDefault(input.valueType, text) });
     };
     const changeDescription = (description: string) => props.onChange({
         ...input,
@@ -317,7 +285,7 @@ function WorkflowInputRow(props: Readonly<{
                     accessibilityLabel={t('workflows.inputs.required')}
                     value={input.required}
                     onValueChange={(required) => props.onChange(required
-                        ? { ...input, required: true, default: undefined }
+                        ? { ...inputWithoutUnresolvedDefault, required: true, default: undefined }
                         : { ...input, required: false })}
                 />
             </View>
@@ -385,8 +353,8 @@ function WorkflowInputRow(props: Readonly<{
 }
 
 export function WorkflowInputsEditor(props: Readonly<{
-    inputs: readonly WorkflowInputDefinition[];
-    onChange: (inputs: readonly WorkflowInputDefinition[]) => void;
+    inputs: readonly WorkflowEditorInput[];
+    onChange: (inputs: readonly WorkflowEditorInput[]) => void;
     /** The heading in its host's words ("Workflow inputs" in How and where it runs). */
     title?: string;
     /** What the inputs are for, at the table's foot. */
