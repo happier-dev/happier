@@ -1375,6 +1375,13 @@ describe('Social scheduled publication', () => {
         expect(fixture.calls).toHaveLength(1);
     });
 
+    it('declares that a mounted Cancel press covers its workflow change', () => {
+        const cancel = social.manifest.contributes.actions.find(action => action.id === SOCIAL_ACTIONS.scheduledCancel);
+        const publish = social.manifest.contributes.actions.find(action => action.id === SOCIAL_ACTIONS.scheduledPublish);
+        expect(publish?.confirmationWhen).toBeDefined();
+        expect(cancel?.confirmationWhen).toEqual({ presentUserUi: false, default: publish?.confirmationWhen });
+    });
+
     it('refuses to cancel or reconcile a send whose provider request is in flight', async () => {
         const started = Promise.withResolvers<void>();
         const response = Promise.withResolvers<unknown>();

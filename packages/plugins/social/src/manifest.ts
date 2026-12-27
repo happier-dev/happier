@@ -197,7 +197,8 @@ export const actions = {
             { path: 'scheduledAt', title: { key: 'plugins.social.text.scheduledTime', fallback: 'Scheduled time' } }] },
     },
     [ids.scheduledCancel]: {
-        ...global, dangerLevel: 'writesRemote' as const, changesAccount: true, confirmationWhen: needsScheduledPost,
+        ...global, dangerLevel: 'writesRemote' as const, changesAccount: true,
+        confirmationWhen: { presentUserUi: false, default: needsScheduledPost },
         confirmation: { title: { key: 'plugins.social.text.cancelTheScheduledPostQuestion', fallback: 'Cancel the scheduled post?' } }, hostAccess: [storage],
         title: { key: 'plugins.social.text.cancelAScheduledSocialPost', fallback: 'Cancel a scheduled social post' }, inputSchema: defineProtocolObject({ scheduledPostId: text }, closed), run: cancelScheduled,
     },
