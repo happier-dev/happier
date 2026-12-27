@@ -1055,7 +1055,7 @@ export default {
           id: 'incoming-pr',
           eyebrow: 'ON ARRIVAL',
           title: 'Review pull requests as they arrive',
-          text: 'Connect a GitHub repository to the built-in Pull Request Review starter. Each matching pull request runs your Quick or Standard reviewer composition against the captured head commit and lands in your private Reviews list, never auto-posting to GitHub until you publish.',
+          text: 'Connect a GitHub repository to the built-in Pull Request Review starter. When a matching pull request opens, your Quick or Standard reviewers check the captured head commit and save the findings in your private Reviews list.',
           points: [
             '<b>Repository rules decide what runs.</b> Filter by base branch, draft state, author kind, and ignored paths in <code>.happier/review-rules.json</code>, or press <b>Review anyway</b> on a skipped PR.',
             '<b>Approval for fork and outside contributions.</b> Fork heads and pull requests from outside or unknown authors wait for approval of the captured commit before workspace setup. A new head needs its own approval.',
