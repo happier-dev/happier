@@ -1023,6 +1023,18 @@ describe('Project Add machine modal', () => {
             expect(callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE)).toEqual([]);
         });
 
+        it('offers only preparing the folder where the link cannot take over the files already in it', async () => {
+            await answerOpen({ kind: 'refused', code: 'target_not_empty', effectAttempted: false });
+            const modal = await openUseDestination();
+            await vi.waitFor(() => expect(modal.submit().props.disabled).toBe(false));
+            const setup = modal.screen.findAllByType(DropdownMenu)
+                .find(node => node.props.itemTrigger?.title === 'workspaceSync.addMachine.folderSetup')!;
+            expect((setup.props.items as ReadonlyArray<{ id: string }>).map(item => item.id)).toEqual(['materialize_from_source_workspace']);
+            expect(setup.props.selectedId).toBe('materialize_from_source_workspace');
+            await act(async () => { modal.submit().props.onPress(); });
+            await vi.waitFor(() => expect(modal.screen.getTextContent()).toContain('workspaceSync.error.destinationNeedsPreparation'));
+        });
+
         it.each(['machine-b', 'machine-a'])('says a worker clean copy needs Manage instead of offering it (%s)', async machineId => {
             const modal = await openUseDestination({ targetMachineId: machineId, purpose: 'worker_clean_copy' }, machineId);
             await vi.waitFor(() => expect(modal.submit().props).toMatchObject({ disabled: true,

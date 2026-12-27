@@ -255,7 +255,10 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
     });
     const useExistingNeedsFiles = contentSelection === 'git_worktree'
         && (targetFolderState === 'missing' || targetFolderState === 'empty');
-    const destinationIntent: WorkspaceSyncDestinationIntentV1 = replacement ? 'use_existing' : useExistingNeedsFiles
+    const placement = selectedMachine && hub ? resolveWorkspaceSyncDestinationPlacement(selectedMachine) : null;
+    // A link the destination opens itself always prepares its folder; it can't take over files already there.
+    const alwaysPreparesFolder = placement === 'destination_open';
+    const destinationIntent: WorkspaceSyncDestinationIntentV1 = replacement ? 'use_existing' : useExistingNeedsFiles || alwaysPreparesFolder
         ? 'materialize_from_source_workspace' : chosenDestinationIntent;
 
     const invalidateDraft = React.useCallback(() => {
@@ -263,7 +266,6 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
         setPhase('idle');
         setError(null);
     }, []);
-    const placement = selectedMachine && hub ? resolveWorkspaceSyncDestinationPlacement(selectedMachine) : null;
     const workerCopyUnavailableReason = selectedMachine ? resolveWorkerCopyUnavailableReason(selectedMachine) : undefined;
     const blockedReason = hubConflict || !hub
         ? t('workspaceSync.error.needsAttention')
@@ -557,9 +559,9 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
                     open={openMenu === 'destination'} onOpenChange={(open) => setOpenMenu(open ? 'destination' : null)}
                     selectedId={destinationIntent} title={t('workspaceSync.addMachine.folderSetup')}
                     items={[
-                        { id: 'use_existing', title: t('settingsSession.handoff.targetBootstrap.useExistingTitle'),
+                        ...(alwaysPreparesFolder ? [] : [{ id: 'use_existing', title: t('settingsSession.handoff.targetBootstrap.useExistingTitle'),
                             subtitle: useExistingNeedsFiles ? t('settingsSession.handoff.targetBootstrap.useExistingUnavailable') : t('settingsSession.handoff.targetBootstrap.useExistingSubtitle'),
-                            disabled: useExistingNeedsFiles },
+                            disabled: useExistingNeedsFiles }]),
                         { id: 'materialize_from_source_workspace', title: t('settingsSession.handoff.targetBootstrap.materializeTitle'), subtitle: t('settingsSession.handoff.targetBootstrap.materializeSubtitle') },
                     ]}
                     onSelect={(value) => { setDestinationIntent(value as WorkspaceSyncDestinationIntentV1); setOpenMenu(null); invalidateDraft(); }}
