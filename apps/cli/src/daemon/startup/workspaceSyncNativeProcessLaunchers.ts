@@ -146,6 +146,20 @@ export function createWorkspaceSyncNativeProcessLaunchers(
     });
   };
 
+  const waitForWindowsCustody = (
+    custody: ProcessCustodySpawnSpec,
+    managed: ManagedChildProcess,
+    signal?: AbortSignal,
+  ) => {
+    let physicallyEnded = false;
+    void managed.waitForTermination().then(() => { physicallyEnded = true; });
+    return waitForProcessCustodyHandshake({
+      handshakePath: custody.handshakePath,
+      jobName: custody.jobName,
+      isAborted: () => physicallyEnded || signal?.aborted === true,
+    });
+  };
+
   const stopWindowsCustody = async (custody: ProcessCustodySpawnSpec): Promise<void> => {
     const result = await terminateOwnedProcessTree({
       targets: [],
@@ -211,10 +225,7 @@ export function createWorkspaceSyncNativeProcessLaunchers(
         throw new Error('Workspace sync sidecar launch did not provide a process id');
       }
       const custodyFacts = custody
-        ? await waitForProcessCustodyHandshake({
-            handshakePath: custody.handshakePath,
-            jobName: custody.jobName,
-          })
+        ? await waitForWindowsCustody(custody, managed)
         : null;
       if (custody && custodyFacts === null) {
         throw new Error('Workspace sync sidecar Job Object custody could not be established');
@@ -293,11 +304,7 @@ export function createWorkspaceSyncNativeProcessLaunchers(
         throw new Error('Workspace sync local agent launch did not provide a process id');
       }
       if (custody) {
-        const custodyFacts = await waitForProcessCustodyHandshake({
-          handshakePath: custody.handshakePath,
-          jobName: custody.jobName,
-          ...(input.signal ? { isAborted: () => input.signal!.aborted } : {}),
-        });
+        const custodyFacts = await waitForWindowsCustody(custody, managed, input.signal);
         if (custodyFacts === null) {
           throw new Error('Workspace sync local agent Job Object custody could not be established');
         }
