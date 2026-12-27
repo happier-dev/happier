@@ -1246,6 +1246,79 @@ describe('Source catalog real SQLite owner', () => {
             expect((await read()).json()).toMatchObject({ ok: true, setupLink: null });
         });
     });
+    it('carries Team sign-in from Artifact reads and recipient preparation to the Source and Link', async () => {
+        vi.stubEnv('HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED', '1');
+        const publisher = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const [owner, reader] = await Promise.all([account(), db.account.create({ data: {
+            publicKey: crypto.randomUUID(), encryptionMode: 'e2ee',
+        } })]);
+        const team = await db.team.create({ data: { name: 'Restricted Source readers', memberships: { create: [
+            { accountId: owner.id, role: 'owner' }, { accountId: publisher.id, role: 'admin' }, { accountId: reader.id, role: 'member' },
+        ] } } });
+        const teamSource = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId, requestKey: crypto.randomUUID(),
+            name: 'Team repository', repository, owner: { kind: 'team', teamId: team.id }, audience: [] }));
+        if (!teamSource.ok) throw new Error(teamSource.error);
+        const linkSource = await source(owner.id);
+        const plainDocument = (kind: string) => db.artifact.create({ data: {
+            id: crypto.randomUUID(), accountId: owner.id, kind, headerVersion: 1, bodyVersion: 1,
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({
+                kind: kind === PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 ? PROJECT_SETUP_ARTIFACT_KIND_V1 : kind, title: 'Private document',
+            })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(
+                kind === PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 ? { kind: PROJECT_SETUP_ARTIFACT_KIND_V1, manifest: { version: 1 } } : {},
+            ) })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        } });
+        const setup = await plainDocument(PROJECT_SETUP_ARTIFACT_STORED_KIND_V1);
+        const attached = await inTx(tx => updateProjectSourceInTx(tx, owner.id, {
+            serverId, sourceId: teamSource.source.id, expectedRevision: teamSource.source.revision,
+            patch: { attachment: { kind: 'attach', attachment: { purpose: 'setup', ref: { kind: 'doc', artifactId: setup.id },
+                contentRevision: { headerVersion: 1, bodyVersion: 1 } } } },
+        }));
+        expect(attached).toMatchObject({ ok: true });
+        const environmentContent = await plainDocument(DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1);
+        const environment = await db.deploymentEnvironment.create({ data: {
+            projectSourceId: linkSource.id, createdByAccountId: owner.id, protection: 'nonProduction', purpose: 'standard',
+            deployerMode: 'members', referencedSavedSecretRevisions: [], contentArtifactId: environmentContent.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+        } });
+        const linkContent = await plainDocument(DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1);
+        const link = await db.deploymentTargetLink.create({ data: {
+            environmentId: environment.id, createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host',
+            hostTargetId: 'target', targetKind: 'ownServer', state: 'configured',
+            contentArtifactId: linkContent.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+        } });
+        await db.artifactGrant.create({ data: { artifactId: linkContent.id, principalKind: 'team', teamId: team.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+        const receipt = await plainDocument(DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1);
+        await db.deployment.create({ data: {
+            environmentId: environment.id, targetLinkId: link.id, operation: 'deploy', state: 'succeeded',
+            requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(), requestedByAccountId: owner.id,
+            settledAt: new Date(), contentArtifactId: receipt.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+        } });
+        const draft = await db.artifact.create({ data: {
+            id: crypto.randomUUID(), accountId: publisher.id, kind: PROJECT_SETUP_ARTIFACT_STORED_KIND_V1,
+            header: new Uint8Array([1]), body: new Uint8Array([2]), headerVersion: 1, bodyVersion: 1,
+            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy',
+                dataKey: tweetnacl.randomBytes(32), recipientPublicKey: publisher.contentPublicKey!, randomBytes: tweetnacl.randomBytes })),
+        } });
+        const evidence = [{ kind: 'home_method', methodId: 'key_challenge' }] as const;
+        await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: {
+            v: 1, mode: 'restricted', accepted: [...evidence],
+        } } });
+        const { readArtifactHeaderForCallerInTx, readArtifactRecipientCensusInTx } = await import('@/app/artifacts/artifactAccessService');
+        for (const authenticationEvidence of [[], evidence]) {
+            const authentication = { env: process.env, authority: 'present_user' as const, authenticationEvidence };
+            const setupResult = await inTx(tx => readArtifactHeaderForCallerInTx(tx, {
+                actorAccountId: reader.id, artifactId: setup.id, projectSourceId: teamSource.source.id, authentication,
+            }));
+            const receiptResult = await inTx(tx => readArtifactHeaderForCallerInTx(tx, { actorAccountId: reader.id, artifactId: receipt.id, authentication }));
+            const census = await inTx(tx => readArtifactRecipientCensusInTx(tx, {
+                actorAccountId: publisher.id, artifactId: draft.id, projectSourceId: teamSource.source.id,
+                projectSourcePatch: { audience: [] }, authentication,
+            }));
+            expect([setupResult.ok, receiptResult.ok, census.ok]).toEqual(Array(3).fill(evidence === authenticationEvidence));
+        }
+    });
     it('wraps Source setup keys only for admitted readers, never an outside-Group Team admin', async () => {
         const [publisher, administrator, member] = await Promise.all([0, 1, 2].map(() =>
             db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } })));

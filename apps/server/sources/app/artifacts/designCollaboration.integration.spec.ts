@@ -126,6 +126,74 @@ describe("Design collaboration", () => {
         } finally { write.mockRestore(); }
     });
 
+    it('admits and projects restricted Team Artifact presence per socket credential', async () => {
+        vi.stubEnv('HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED', '1');
+        const [owner, member] = await Promise.all([0, 1].map(() => db.account.create({ data: {
+            publicKey: crypto.randomUUID(), encryptionMode: 'e2ee',
+        } })));
+        const team = await db.team.create({ data: { name: 'Restricted Work', memberships: { create: [
+            { accountId: owner.id, role: 'owner' }, { accountId: member.id, role: 'member' },
+        ] } } });
+        const artifact = await db.artifact.create({ data: {
+            id: crypto.randomUUID(), ownerTeamId: team.id, teamEncryptionMode: 'plain', kind: 'design_work.v1',
+            header: bytes({ kind: 'design_work.v1', title: 'Restricted Design' }), body: bytes({ body: '{}' }),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        } });
+        const evidence = [{ kind: 'home_method', methodId: 'key_challenge' }] as const;
+        await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: {
+            v: 1, mode: 'restricted', accepted: [...evidence],
+        } } });
+        const cluster = await startRedisAdapterRecoveryCluster();
+        const services = cluster.nodes.map(node => createSessionHumanPresenceService({ io: node.io, clusterAccessChangePublicationEnabled: true }));
+        const clients: ClientSocket[] = [];
+        const location = { kind: 'artifact', artifactId: artifact.id };
+        const declaration = { v: 1, sessionIds: [], artifactLocations: [location] };
+        type Snapshot = { artifactId: string; viewers: Array<{ account: { accountId: string } }>; state: string };
+        const watch = async (slot: string, index: number, accountId: string, qualified: boolean) => {
+            const node = cluster.nodes[index];
+            // The test transport supplies the credential facts a verified socket carries.
+            node.io.on('connection', socket => {
+                if (socket.handshake.auth.slot !== slot) return;
+                socket.data.userId = accountId;
+                socket.data.clientType = 'user-scoped';
+                socket.data.authAuthority = 'present_user';
+                socket.data.authTokenAuthenticationEvidence = qualified ? evidence : undefined;
+                registerSessionHumanPresenceSocketHandlers({ presence: services[index], socket, accountId });
+                releaseSessionHumanPresenceHoldAfterFinalCurrentness(socket);
+            });
+            const client = createClient(`http://127.0.0.1:${node.port}`, {
+                path: '/v1/updates', transports: ['websocket'], autoConnect: false, reconnection: false, auth: { slot },
+            });
+            clients.push(client);
+            const snapshots: Snapshot[] = [];
+            client.on(SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, value => snapshots.push(value));
+            await new Promise<void>((resolve, reject) => {
+                client.once('connect', resolve);
+                client.once('connect_error', reject);
+                client.connect();
+            });
+            const result = await client.timeout(5_000).emitWithAck(SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, declaration);
+            return { result, snapshots };
+        };
+        try {
+            const denied = await watch('without-evidence', 1, member.id, false);
+            const allowed = await watch('with-evidence', 1, member.id, true);
+            const peer = await watch('owner', 0, owner.id, true);
+            expect(denied.result).toMatchObject({ ok: true, admittedArtifactLocations: [] });
+            expect(allowed.result).toMatchObject({ ok: true, admittedArtifactLocations: [location] });
+            expect(peer.result).toMatchObject({ ok: true, admittedArtifactLocations: [location] });
+            const expected = [member.id, owner.id].sort();
+            await expect.poll(() => [peer, allowed].map(({ snapshots }) => snapshots.at(-1)?.viewers.map(viewer =>
+                viewer.account.accountId).sort())).toEqual([expected, expected]);
+            expect(denied.snapshots).toEqual([]);
+        } finally {
+            clients.forEach(client => client.close());
+            services.forEach(service => service.close());
+            await cluster.close();
+            vi.unstubAllEnvs();
+        }
+    }, 60_000);
+
     it("withdraws a connected Artifact viewer after direct, Team, Group and role access ends", async () => {
         const [owner, member] = await Promise.all([
             db.account.create({ data: { encryptionMode: "plain" } }),

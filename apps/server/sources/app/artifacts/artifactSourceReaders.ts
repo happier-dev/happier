@@ -16,6 +16,7 @@ import type { ProjectSourceOwnerV1, ProjectSourcePublicationPatchV1, ProjectSour
 import type { ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
 import { qualifyTeamOperationAuthenticationsInTx, resolveTeamActorContextsInTx,
     type TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
+import { teamOperationAuthenticationFromSessionAccess, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 
 type ArtifactIdentity = StoredArtifactAccessFacts;
 
@@ -330,8 +331,9 @@ export function projectArtifactSourceReadersFromFacts<T extends Readonly<{ accou
 
 /** Source supplies read access only to its actual, privately held deployment content. */
 export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudienceFacts & { dataEncryptionKey?: Uint8Array }>(tx: Tx, rows: readonly T[], actorAccountId?: string,
-    projectSourceId?: string,
+    projectSourceId?: string, authentication?: SessionAccessAuthentication,
 ) {
+    const teamAuthentication = teamOperationAuthenticationFromSessionAccess(authentication);
     // For direct readers, only Home disclosure needs a reverse reference. The stored
     // plain marker and author survive controller reassignment on an encrypted Account.
     const hostedCandidates = new Set<string>();
@@ -371,7 +373,7 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
             return needsSourceAudience.has(id);
         });
         const sourceIds = [...new Set(references.map(reference => reference.projectSourceId))];
-        const admitted = actorAccountId === undefined ? undefined : await resolveProjectSourcesAccessInTx(tx, actorAccountId, sourceIds);
+        const admitted = actorAccountId === undefined ? undefined : await resolveProjectSourcesAccessInTx(tx, actorAccountId, sourceIds, teamAuthentication);
         const admittedSources = admitted === undefined ? undefined
             : new Map([...admitted].flatMap(([id, admission]) => admission.ok ? [[id, admission] as const] : []));
         const missingCustodySourceIds = admittedSources === undefined
@@ -402,7 +404,7 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
             }
             return [];
         });
-        const linkAuthentication = actorAccountId === undefined ? undefined : {};
+        const linkAuthentication = actorAccountId === undefined ? undefined : teamAuthentication ?? {};
         const linkGrantees = linkIds.length
             ? await readReceiptLinkGranteesInTx(tx, { linkIds }, actorAccountId, linkAuthentication)
             : new Map<string, ReadonlySet<string>>();
@@ -464,7 +466,7 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
     }
     if (projectSourceId && actorAccountId && rows.some(row => isProjectSourceDirectContentKind(row.kind))) {
         const { resolveProjectSourceAccessInTx } = await import('@/app/projects/sources/projectSourceService');
-        const admitted = await resolveProjectSourceAccessInTx(tx, actorAccountId, projectSourceId);
+        const admitted = await resolveProjectSourceAccessInTx(tx, actorAccountId, projectSourceId, teamAuthentication);
         if (admitted.ok) {
             for (const artifact of rows) {
                 const reference = projectSourceDirectContentReference(admitted.source, artifact.kind);
@@ -485,18 +487,20 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
 
 /** The sharing owner prepares an owned draft, or content already held by the selected Source. */
 export async function readArtifactSourcePublicationReadersInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; artifact: ArtifactIdentity; projectSourceId: string; projectSourcePatch?: ProjectSourcePublicationPatchV1;
+    actorAccountId: string; artifact: ArtifactIdentity; projectSourceId: string;
+    projectSourcePatch?: ProjectSourcePublicationPatchV1; authentication?: SessionAccessAuthentication;
 }>): Promise<readonly ArtifactSourceReader[] | null> {
     const storedKind = input.artifact.kind;
     if (!storedKind || !isProjectSourceDirectContentKind(storedKind)) return null;
     const { resolveProjectSourceAccessInTx, resolveProjectSourceAudiencesInTx, prepareProjectSourcePublicationInTx } = await import('@/app/projects/sources/projectSourceService');
-    const admitted = await resolveProjectSourceAccessInTx(tx, input.actorAccountId, input.projectSourceId);
+    const teamAuthentication = teamOperationAuthenticationFromSessionAccess(input.authentication);
+    const admitted = await resolveProjectSourceAccessInTx(tx, input.actorAccountId, input.projectSourceId, teamAuthentication);
     if (!admitted.ok) return null;
     const attached = projectSourceDirectContentReference(admitted.source, storedKind);
     if (attached?.contentArtifactId !== input.artifact.id
         && (!admitted.canManage || !mayPublishProjectSourceDirectArtifact(input.actorAccountId, input.artifact.accountId))) return null;
     const publication = input.projectSourcePatch
-        ? await prepareProjectSourcePublicationInTx(tx, input.actorAccountId, admitted, input.projectSourcePatch) : admitted;
+        ? await prepareProjectSourcePublicationInTx(tx, input.actorAccountId, admitted, input.projectSourcePatch, teamAuthentication) : admitted;
     if (!publication.ok) return null;
     const [audience = []] = await resolveProjectSourceAudiencesInTx(tx, [publication.source]);
     const accounts: Array<{ id: string; status: AccountStatus }> = [];

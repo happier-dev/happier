@@ -643,20 +643,21 @@ export function enableAuthentication(app: Fastify) {
                 }
                 for (const sessionId of sessionIds) {
                     const grantInput = { principal: apiTokenPrincipal, sessionId, actionId: sessionAction };
-                    if (isApiTokenSessionRouteGranted(grantInput)) continue;
-                    // Only a Machine grant can make placement relevant after the
-                    // exact Session operand has failed the grant check on its own.
-                    if (!apiTokenPrincipal.grant.targets?.machines.length
-                        || !isApiTokenSessionRouteGranted({
-                            // A stopped Session still belongs to its Machine: a read needs no Runner, and a message waits for the next one.
-                            ...grantInput, targetMachineId: await (sessionAction === 'session.message.send'
-                                || getActionSpec(sessionAction).sideEffectClass === 'read'
-                                ? resolveCommittedExternalActionInputMachine : app.resolveCurrentSessionMachine)?.({
-                                accountId: apiTokenPrincipal.accountId, sessionId,
-                            }),
-                        })) {
-                        return sendAuthenticationForbidden(reply, { error: "credential_scope_denied" });
+                    let targetMachineId: string | null | undefined;
+                    if (!isApiTokenSessionRouteGranted(grantInput)) {
+                        if (!apiTokenPrincipal.grant.targets?.machines.length) {
+                            return sendAuthenticationForbidden(reply, { error: "credential_scope_denied" });
+                        }
+                        // A stopped Session still belongs to its Machine: a read needs no Runner, and a message waits for the next one.
+                        const resolveMachine = sessionAction === 'session.message.send'
+                            || getActionSpec(sessionAction).sideEffectClass === 'read'
+                            ? resolveCommittedExternalActionInputMachine : app.resolveCurrentSessionMachine;
+                        targetMachineId = await resolveMachine?.({ accountId: apiTokenPrincipal.accountId, sessionId });
+                        if (!isApiTokenSessionRouteGranted({ ...grantInput, targetMachineId })) {
+                            return sendAuthenticationForbidden(reply, { error: "credential_scope_denied" });
+                        }
                     }
+                    (request.apiTokenSessionActions ??= new Map()).set(sessionId, { actionId: sessionAction, targetMachineId });
                 }
             }
         }

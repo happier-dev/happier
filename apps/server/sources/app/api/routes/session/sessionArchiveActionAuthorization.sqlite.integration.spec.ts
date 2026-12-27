@@ -15,6 +15,8 @@ import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { registerSessionArchiveRoutes } from './registerSessionArchiveRoutes';
+import { registerSessionResponsibilityRoutes } from './registerSessionResponsibilityRoutes';
+import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { registerSessionPatchRoute } from './registerSessionPatchRoute';
 import { auth } from '@/app/auth/auth';
 import { verifyExternalActionDomainExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
@@ -317,6 +319,52 @@ async function createApp(resolveCurrentSessionMachine: () => Promise<string | nu
     await app.ready();
     return { app };
 }
+
+it.each(['session', 'machine'] as const)('uses exact %s token grants for Session lifecycle and responsibility', async scope => {
+    const { account, machine } = await createFixture();
+    const session = await db.session.create({ data: {
+        accountId: account.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}',
+        archivedAt: new Date(123), responsibleAccountId: account.id, publisherGeneration: 1n,
+    } });
+    await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: {
+        homeId: await getOrCreateServerIdentityId(), accountId: account.id, sessionId: session.id,
+        machineId: machine.id, installationId: machine.installationId!,
+    } } });
+    await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId: session.id, data: 'test-machine' } });
+    const label = await preparePlainAccountApiTokenLabel(account.id, 'Session operations');
+    const mint = (id: 'session.unarchive' | 'session.responsibility.set' | 'session.responsibility.candidates.list',
+        includeMessage = false) => auth.createApiToken({
+        accountId: account.id, tokenId: crypto.randomUUID(), label,
+        grant: { v: 1, actions: { families: [], ids: includeMessage ? [id, 'session.message.send'] : [id] },
+            targets: { sessions: scope === 'session' ? [session.id] : [], machines: scope === 'machine' ? [machine.id] : [] },
+            approve: false, origins: [], models: null, permissionModes: null, create: null },
+    });
+    const app = createAuthenticatedTestApp({ authentication: 'real' });
+    app.decorate('resolveCurrentSessionMachine', async () => machine.id);
+    registerSessionArchiveRoutes(app);
+    registerSessionResponsibilityRoutes(app);
+    const post = (url: string, token: string, payload: Record<string, unknown> = {}) =>
+        app.inject({ method: 'POST', url, headers: { authorization: `Bearer ${token}` }, payload });
+    try {
+        const unarchive = await post(`/v2/sessions/${session.id}/unarchive`, (await mint('session.unarchive')).token);
+        expect(unarchive.statusCode, unarchive.body).toBe(200);
+        expect(unarchive.json()).toMatchObject({ archivedAt: null });
+
+        const set = await post('/v2/sessions/responsibility/set', (await mint('session.responsibility.set')).token,
+            { sessionId: session.id, responsibleAccountId: null });
+        expect(set.statusCode, set.body).toBe(200);
+        expect(set.json()).toMatchObject({ changed: true, responsibleAccountId: null });
+
+        const url = '/v2/sessions/responsibility/candidates';
+        const list = await post(url, (await mint('session.responsibility.candidates.list')).token, { sessionId: session.id, purpose: 'assignment' });
+        expect(list.statusCode, list.body).toBe(200);
+        expect(list.json()).toMatchObject({ candidates: [{ accountId: account.id }] });
+        const mention = await post(url, (await mint('session.responsibility.candidates.list', true)).token, { sessionId: session.id, purpose: 'mention' });
+        expect(mention.statusCode, mention.body).toBe(200);
+        const refused = await post(url, (await mint('session.responsibility.set')).token, { sessionId: session.id, purpose: 'assignment' });
+        expect(refused.json()).toEqual({ error: 'credential_scope_denied' });
+    } finally { await app.close(); }
+});
 
 it.each([
     ['session.archive', 'self'], ['session.archive', 'child'], ['session.unarchive', 'child'],

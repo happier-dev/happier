@@ -14,7 +14,7 @@ import {
 import { invalidateSessionRelationProjectionsInTx } from '@/app/session/relations/sessionRelationChanges';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { createDeliveryMuteReaderInTx, isDeliveryMutedInTx } from './sessionDeliveryMuteService';
+import { createDeliveryMuteReaderInTx } from './sessionDeliveryMuteService';
 import { sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
 import { FollowPolicyV1Schema, resolveFollowDeliveryV1, serializeFollowPolicyV1, type FollowEventV1, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { readAccountFollowCreationPreferencesInTx } from './accountFollowCreationPreferences';
@@ -48,6 +48,8 @@ export async function observeAccountDiscussionFollowOccurrenceInTx(tx: Tx, input
     const discussion = await tx.discussion.findUnique({ where: { id: source.discussionId }, select: { archivedAt: true, anchorV1: true, messageSeq: true } });
     if (!context?.keyReadiness || !discussion || discussion.archivedAt !== null) return unavailable('discussion_unavailable');
     if (!messageId && discussion.messageSeq <= deliveredSeq) return unavailable('occurrence_absent');
+    const isMuted = createDeliveryMuteReaderInTx(tx, { accountId: input.accountId, receiver: { kind: 'account' } });
+    let sourceMuted: boolean | null | undefined;
     let afterSeq = deliveredSeq;
     for (;;) {
         const rows = await tx.discussionMessage.findMany({ where: { discussionId: source.discussionId,
@@ -66,8 +68,12 @@ export async function observeAccountDiscussionFollowOccurrenceInTx(tx: Tx, input
             if (!producer && message.authorAccountId === null) return unavailable('discussion_message_invalid');
             const event = { kind: producer ? 'message' as const : 'person_wrote' as const };
             if (!resolveFollowDeliveryV1({ policies: [follow.policy], event }).selected) continue;
-            if (await isDeliveryMutedInTx(tx, { accountId: input.accountId, receiver: { kind: 'account' },
-                candidate: { source, ...(producer?.kind === 'agent' ? { senderSessionId: producer.sessionId } : {}) } }) !== false) return unavailable('discussion_delivery_held');
+            sourceMuted ??= await isMuted({ source });
+            if (sourceMuted !== false) return unavailable('discussion_delivery_held');
+            if (producer?.kind === 'agent' && await isMuted({ source, senderSessionId: producer.sessionId })) {
+                if (messageId) return unavailable('discussion_delivery_held');
+                continue;
+            }
             return { source, messageId: message.id, seq: message.seq, event,
                 personal: { policy: follow.policy, alreadyRepresented: deliveredSeq >= message.seq } };
         }

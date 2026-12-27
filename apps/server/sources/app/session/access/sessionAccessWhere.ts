@@ -579,6 +579,11 @@ function membershipHorizonWhere(effectiveAt: Date) {
     return { OR: [{ sessionAccessStartsAt: null }, { sessionAccessStartsAt: { lt: effectiveAt } }] };
 }
 
+/** The Account side of an exact direct grant, excluding collective contributions. */
+export function buildSessionDirectGrantAccountWhere(sessionId: string, capability: SessionCapability): Prisma.AccountWhereInput {
+    return { SharedWithSessions: { some: { principalKind: 'account', sessionId, ...grantCapabilityWhere(capability) } } };
+}
+
 /**
  * Inverse of the same policy, for bounded recipients and eligible people queries.
  *
@@ -609,7 +614,7 @@ export async function buildSessionReadableAccountWhereInTx(input: {
     const sources: Prisma.AccountWhereInput[] = [{ id: session.accountId }];
     const sessionGrants = projectResourceGrantRows(session.grants);
     if (SESSION_CAPABILITY_RULES[capability].level !== "owner" && (input.includeUnpublishedGrants || isSessionTranscriptShareable(session))) {
-        sources.push({ SharedWithSessions: { some: { sessionId: input.sessionId, ...grant } } });
+        sources.push(buildSessionDirectGrantAccountWhere(input.sessionId, capability));
         if (isSessionCollaborationEnabled()) {
             for (const grant of sessionGrants.teamGrants) {
                 sources.push({ teamMemberships: { some: {

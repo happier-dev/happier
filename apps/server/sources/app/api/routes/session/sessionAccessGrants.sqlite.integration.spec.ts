@@ -1686,6 +1686,45 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
         })).resolves.toEqual({ primaryTeamId: null });
     });
 
+    it.each(["same Team Group", "direct guest", "foreign Group"] as const)(
+        "preserves grant provenance when placing a Session shared with a %s", async audience => {
+            const { owner, team } = await fixture();
+            await db.team.update({ where: { id: team.id }, data: { externalSharingPolicy: "disabled" } });
+            const guest = await db.account.create({ data: { encryptionMode: "plain", publicKey: crypto.randomUUID() } });
+            const guestMembership = await db.teamMembership.create({ data: { accountId: guest.id, teamId: team.id, role: "guest" } });
+            const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Readers") } });
+            await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id, teamMembershipId: guestMembership.id } });
+            const session = await db.session.create({ data: {
+                accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: "{}", currentStorageState: "hosted",
+            } });
+            const grant = { sessionId: session.id, createdByAccountId: owner.id, accessLevel: "view" as const, effectiveAt: new Date() };
+            await db.sessionGrant.create({ data: { ...grant, principalKind: 'group', teamGroupId: group.id } });
+            if (audience === "direct guest") {
+                await db.sessionGrant.create({ data: { sessionId: session.id, createdByAccountId: owner.id,
+                    accessLevel: "view", principalKind: 'account', accountId: guest.id } });
+            }
+            if (audience === "foreign Group") {
+                const foreign = await db.team.create({ data: { name: "Other Team" } });
+                const foreignMember = await db.teamMembership.create({ data: { accountId: guest.id, teamId: foreign.id, role: "guest" } });
+                const foreignGroup = await db.teamGroup.create({ data: { teamId: foreign.id, name: storedPlainPrivateLabel("Other readers") } });
+                await db.teamGroupMembership.create({ data: {
+                    teamId: foreign.id, teamGroupId: foreignGroup.id, teamMembershipId: foreignMember.id,
+                } });
+                await db.sessionGrant.create({ data: { ...grant, principalKind: 'group', teamGroupId: foreignGroup.id } });
+            }
+            await withAuthenticatedTestApp(sessionRoutes, async app => {
+                const response = await app.inject({
+                    method: "POST", url: "/v2/sessions/access-context/set", headers: headers(owner.id),
+                    payload: { sessionId: session.id, primaryTeamId: team.id },
+                });
+                expect(response.statusCode, response.body).toBe(audience === "same Team Group" ? 200 : 403);
+                if (audience !== "same Team Group") {
+                    expect(response.json()).toEqual({ error: "session_access_external_sharing_disabled" });
+                }
+            });
+        },
+    );
+
     it("atomically applies the required Team Edit floor when selecting a Team that requires one", async () => {
         const { owner, team } = await fixture();
         await db.team.update({ where: { id: team.id }, data: { sessionCreationPolicy: "team_required" } });

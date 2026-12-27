@@ -324,7 +324,7 @@ export async function withArtifactAccessFactsInTx<T extends StoredArtifactAudien
     const enriched = await withArtifactFoldersInTx(tx, rows, actorAccountId ?? audienceAccountIds, admittedPath);
     // Source readers are only looked up for a caller nothing else admits, so the sign-in is asked first.
     const callerRows = await qualifyArtifactTeamOwnerRowsInTx(tx, enriched, actorAccountId, authentication);
-    const qualified = await withArtifactSourceReadersInTx(tx, callerRows, actorAccountId, projectSourceId);
+    const qualified = await withArtifactSourceReadersInTx(tx, callerRows, actorAccountId, projectSourceId, authentication);
     const admitted: Array<(typeof qualified)[number] & { currentRecipient?: CurrentAccountResourceRecipient }> = qualified;
     if (!actorAccountId || !admitted.some(row => row.accountId !== actorAccountId
         && row.keyEnvelopes?.some(key => key.recipientAccountId === actorAccountId && artifactEnvelopeUsesAccountRecipient(key))

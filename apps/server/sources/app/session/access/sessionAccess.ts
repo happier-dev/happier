@@ -1165,6 +1165,7 @@ export async function assertSessionCapabilityInTx(input: {
     sessionId: string;
     capability: SessionCapability;
     authentication: SessionAccessAuthentication;
+    apiTokenAction?: SessionAccessOperationInput["apiTokenAction"];
     /** This Session's row from the same transaction, read with `buildSessionAccessProjectionSelect(accountId)`. */
     row?: SessionAccessProjectionRow;
 }): Promise<SessionCapabilityAssertion> {
@@ -1173,6 +1174,7 @@ export async function assertSessionCapabilityInTx(input: {
         sessionId: input.sessionId,
         authentication: input.authentication,
         capability: input.capability,
+        apiTokenAction: input.apiTokenAction,
         ...(input.row ? { row: input.row } : {}),
     });
     if (decision.status !== "allowed") return { ok: false, reason: decision.status };

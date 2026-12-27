@@ -11,6 +11,7 @@ import {
     shutdownDbClient,
 } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { applySessionAccessMembershipImpactsInTx, captureSessionAccessMembershipImpactsInTx } from "./sessionAccessMembershipImpact";
 import { applySessionReadCursorOperation, createSessionMessage } from "@/app/session/sessionWriteService";
 import {
     buildSessionAccessWhere,
@@ -30,6 +31,7 @@ import {
 } from "./sessionAccessGrantService";
 import { resolveCurrentSessionRecipientAccountIdsInTx } from "./sessionRecipients";
 import { listSessionResponsibilityCandidates } from "./sessionResponsibilityService";
+import { enforceSessionContextExternalSharingPolicyInTx } from "./sessionAccessExternalSharingPolicy";
 
 const presentUserAuthentication = {
     env: process.env,
@@ -147,6 +149,21 @@ describe("Session access persistence provider contract", () => {
                 where: { principalKind: 'group', sessionId_teamGroupId: { sessionId: session.id, teamGroupId: group.id } },
                 select: { accessLevel: true, canApprovePermissions: true },
             })).resolves.toEqual({ accessLevel: "view", canApprovePermissions: false });
+
+            await db.team.update({ where: { id: team.id }, data: { externalSharingPolicy: "disabled" } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+            const guest = await db.teamMembership.create({ data: { teamId: team.id, accountId: responsible.id, role: "guest" } });
+            await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id,
+                teamMembershipId: guest.id, nativeContribution: true, sessionAccessStartsAt: null } });
+            const admitContext = () => inTx(tx => enforceSessionContextExternalSharingPolicyInTx(tx, {
+                actorAccountId: owner.id, sessionId: session.id, primaryTeamId: team.id,
+                qualifiedTeamId: team.id, authentication: presentUserAuthentication,
+            }));
+            await expect(admitContext()).resolves.toBeNull();
+            const directGrant = await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id,
+                accountId: responsible.id, createdByAccountId: owner.id, accessLevel: 'view' } });
+            await expect(admitContext()).resolves.toBe("session_access_external_sharing_disabled");
+            await db.sessionGrant.delete({ where: { id: directGrant.id } });
 
             await db.account.delete({ where: { id: responsible.id } });
             await expect(db.session.findUniqueOrThrow({
@@ -371,6 +388,27 @@ describe("Session access persistence provider contract", () => {
                 sessionId: session.id,
                 authentication: presentUserAuthentication,
             })).resolves.toMatchObject({ level: "admin" });
+
+            const beforeRoleChange = await db.accountChange.findFirst({
+                where: { accountId: collaborator.id, entityId: session.id, kind: "session" }, select: { cursor: true },
+            });
+            await db.team.update({ where: { id: team.id }, data: { paidSeats: 2 } });
+            const teamGrant = await db.sessionGrant.delete({
+                where: { principalKind: 'team', sessionId_teamId: { sessionId: session.id, teamId: team.id } },
+            });
+            await inTx(async tx => {
+                const impacts = await captureSessionAccessMembershipImpactsInTx(tx, {
+                    accountIds: [collaborator.id], changes: [{ kind: "teamRole", teamId: team.id }],
+                });
+                await tx.teamMembership.update({ where: { id: collaboratorMembership.id }, data: { role: "guest" } });
+                await applySessionAccessMembershipImpactsInTx(tx, { impacts: impacts.values() });
+            });
+            const afterRoleChange = await db.accountChange.findFirst({
+                where: { accountId: collaborator.id, entityId: session.id, kind: "session" }, select: { cursor: true },
+            });
+            expect(afterRoleChange?.cursor).toBeGreaterThan(beforeRoleChange?.cursor ?? 0n);
+            await db.teamMembership.update({ where: { id: collaboratorMembership.id }, data: { role: "member" } });
+            await db.sessionGrant.create({ data: teamGrant });
 
             const groupRemoval = await inTx(tx => deleteSessionAccessGrantInTx(tx, {
                 actorAccountId: owner.id,

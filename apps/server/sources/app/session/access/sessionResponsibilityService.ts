@@ -26,6 +26,7 @@ import {
     resolveEffectiveSessionAccess,
     resolveStructuralSessionAccessForAccountsInTx,
     type EffectiveSessionAccess,
+    type SessionAccessOperationInput,
     type SessionCapability,
 } from "./sessionAccess";
 import { buildSessionReadableAccountWhereInTx } from "./sessionAccessWhere";
@@ -53,6 +54,7 @@ async function admitSessionResponsibilityCapabilityInTx(
         sessionId: string;
         capability: SessionCapability;
         authentication: SessionAccessAuthentication;
+        apiTokenAction?: SessionAccessOperationInput["apiTokenAction"];
     }>,
 ): Promise<Readonly<{ ok: true; access: EffectiveSessionAccess }> | Readonly<{ ok: false; error: SessionResponsibilityAdmissionError }>> {
     const admission = await assertSessionCapabilityInTx({ tx, ...params });
@@ -134,6 +136,7 @@ export async function setSessionResponsibility(params: Readonly<{
     sessionId: string;
     responsibleAccountId: string | null;
     authentication: SessionAccessAuthentication;
+    apiTokenAction?: SessionAccessOperationInput["apiTokenAction"];
 }>): Promise<SetSessionResponsibilityResult> {
     const desired = params.responsibleAccountId;
     return await inTx(async (tx) => {
@@ -143,6 +146,7 @@ export async function setSessionResponsibility(params: Readonly<{
             sessionId: params.sessionId,
             capability: "assignResponsibility",
             authentication: params.authentication,
+            apiTokenAction: params.apiTokenAction,
         });
         if (!actor.ok) return actor;
 
@@ -375,6 +379,7 @@ export async function listSessionResponsibilityCandidates(params: Readonly<{
     cursor?: string;
     limit?: number;
     authentication: SessionAccessAuthentication;
+    apiTokenAction?: SessionAccessOperationInput["apiTokenAction"];
 }>): Promise<SessionResponsibilityCandidatesResult> {
     const limit = Math.min(
         Math.max(params.limit ?? HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, 1),
@@ -400,6 +405,7 @@ export async function listSessionResponsibilityCandidates(params: Readonly<{
             sessionId: params.sessionId,
             capability,
             authentication: params.authentication,
+            apiTokenAction: params.purpose === "assignment" ? params.apiTokenAction : undefined,
         });
         if (!actorAdmission.ok) return actorAdmission;
         if (params.purpose === "mention" && sessionExists.archivedAt !== null) {

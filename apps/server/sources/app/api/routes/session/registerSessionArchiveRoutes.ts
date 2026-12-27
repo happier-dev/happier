@@ -101,6 +101,7 @@ export function registerSessionArchiveRoutes(app: Fastify) {
 
         const refusal = await resolveSessionArchiveAccessRefusal({
             accountId: userId, sessionId, authentication: readSessionAccessAuthenticationFromRequest(request),
+            apiTokenAction: request.apiTokenSessionActions?.get(sessionId),
         });
         if (refusal) {
             return reply.code(refusal === "team_authentication_unavailable" ? 503 : 403)

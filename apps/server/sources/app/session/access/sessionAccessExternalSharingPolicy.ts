@@ -1,7 +1,7 @@
 import { isSessionAccessGrantIncreaseV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import type { Tx } from "@/storage/inTx";
-import { AccountStatus, TeamExternalSharingPolicy, TeamMembershipStatus } from "@/storage/prisma";
-import { TEAM_PRINCIPAL_ROLES_V1, isTeamPrincipalRoleV1 } from '@happier-dev/protocol/teams';
+import { TeamExternalSharingPolicy } from "@/storage/prisma";
+import { isTeamPrincipalRoleV1 } from '@happier-dev/protocol/teams';
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { resolveTeamActorContextInTx, resolveTeamActorContextsInTx, type TeamActorContext } from "@/app/teams/actorContext";
 import { isEffectiveTeamMembership } from "@/app/teams/memberships/effectiveMembership";
@@ -9,7 +9,7 @@ import { isPublicSessionShareActive } from "@/app/share/publicSessionSharePublic
 import type { TeamAuthenticationQualificationV1 } from '@/app/auth/entry/qualifyTeamAuthentication';
 
 import type { ShareSubject } from "@/app/teams/shareEligibility";
-import { resolveSessionGrantedAccountIdsInTx } from "./sessionRecipients";
+import { buildSessionDirectGrantAccountWhere } from "./sessionAccessWhere";
 import {
     qualifySessionTeamAuthenticationInTx,
     qualifySessionTeamAuthenticationsInTx,
@@ -288,10 +288,14 @@ export async function enforceSessionContextExternalSharingPolicyInTx(
 ): Promise<SessionExternalSharingPolicyError | null> {
     if (!input.primaryTeamId) return null;
     const primaryTeamId = input.primaryTeamId;
-    // Consume the current access owner rather than interpreting stored grant
-    // rows here. Archived Teams/Groups, inactive Accounts, and expired
-    // membership horizons therefore cannot become a second audience answer.
-    const audienceAccountIds = await resolveSessionGrantedAccountIdsInTx(tx, { sessionId: input.sessionId });
+    // Classify direct grants as Accounts and collective grants by their owning Team.
+    const accountSubjects = await tx.account.findMany({
+        where: { status: 'active', OR: [
+            { Session: { some: { id: input.sessionId } } },
+            buildSessionDirectGrantAccountWhere(input.sessionId, "readTranscript"),
+        ] },
+        select: { id: true },
+    });
     const publicLink = await tx.publicSessionShare.findUnique({
         where: { sessionId: input.sessionId },
         select: { expiresAt: true },
@@ -315,36 +319,14 @@ export async function enforceSessionContextExternalSharingPolicyInTx(
         },
         select: { teamGroupId: true },
     });
-    const internalAccountIds = new Set<string>();
-    const uniqueAudienceAccountIds = [...new Set(audienceAccountIds)];
-    for (const chunk of portableQueryChunks({
-        values: uniqueAudienceAccountIds,
-        bindingsPerValue: 1,
-        fixedBindings: 4 + TEAM_PRINCIPAL_ROLES_V1.length,
-    })) {
-        const memberships = await tx.teamMembership.findMany({
-            where: {
-                teamId: primaryTeamId,
-                accountId: { in: [...chunk] },
-                status: TeamMembershipStatus.active,
-                role: { in: [...TEAM_PRINCIPAL_ROLES_V1] },
-                account: { status: AccountStatus.active },
-                team: { archivedAt: null },
-            },
-            select: { accountId: true },
-        });
-        for (const membership of memberships) {
-            internalAccountIds.add(membership.accountId);
-        }
-    }
-    // Collective grants retain their owning Team boundary even when every
-    // current member happens to overlap with the proposed primary Team. Member
-    // expansion alone cannot preserve that fact, so keep this policy-specific
-    // classification alongside the canonical effective-account audience.
+    const externalAccounts = await classifySubjectsExternalToTeamInTx(tx, {
+        primaryTeamId,
+        subjects: accountSubjects.map(account => ({ kind: 'account', accountId: account.id })),
+    });
     const hasExternalAudience = externalTeamGrant !== null
         || externalGroupGrant !== null
         || isPublicSessionShareActive(publicLink)
-        || audienceAccountIds.some((accountId) => !internalAccountIds.has(accountId));
+        || externalAccounts.includes(true);
     return hasExternalAudience
         ? await enforceTeamExternalSharingPolicyInTx(tx, {
             actorAccountId: input.actorAccountId,

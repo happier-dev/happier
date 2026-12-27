@@ -49,6 +49,7 @@ import { artifactEnvelopeUsesAccountRecipient, resolveArtifactSignInTeamIdFromFa
     matchesCoveredArtifactAudienceInTx, readArtifactAudienceForPublicationInTx, withArtifactFoldersInTx, resolveArtifactMemberTeamIdsFromFacts, resolveArtifactAccessFromFacts as resolveArtifactOwnerAccessFromFacts,
     resolveArtifactAudienceFromFacts as resolveArtifactOwnerAudienceFromFacts, resolveArtifactProvenanceRecipientAccountIdsFromFacts,
     artifactGrantContributionFacts, admitArtifactTeamCreationInTx, readArtifactOwnerTeamRecipientsInTx, type ArtifactAccessFacts, type StoredArtifactAccessFacts, type ArtifactAccess as StoredArtifactAccess } from './artifactGrantStorageAdapter';
+import { teamOperationAuthenticationFromSessionAccess } from '@/app/session/access/sessionAccessAuthentication';
 import { readArtifactSourcePublicationReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
 import { projectArtifactHttpAuthority } from './artifactHttpRead';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
@@ -72,7 +73,7 @@ import { publishWorkflowActionIndexChangedInTx } from '@/app/automations/automat
 import type { ProjectSourcePublicationPatchV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { isProjectSourceContentStoredKind, projectSourceDeploymentContentStoredKinds, type ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
 import { mayAdmitReviewExternalGrantInTx } from '@/app/reviews/reviewCreationPolicy';
-import { backgroundDeliveryAuthentication, resolveQualifiedSessionTeamIdsInTx, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 
 export type ArtifactAccess = StoredArtifactAccess;
 
@@ -139,10 +140,17 @@ export async function resolveArtifactAccessInTx(tx: Tx, input: Readonly<{
 
 /** Presence admits only connected viewers through the ordinary Artifact grant owner. */
 export async function readArtifactPresenceViewersInTx(tx: Tx, input: Readonly<{
-    artifactId: string; accountIds: readonly string[];
+    artifactId: string;
+    credentials: ReadonlyMap<string, Readonly<{ accountId: string; authentication: SessionAccessAuthentication }>>;
 }>): Promise<ReadonlySet<string>> {
+    const credentialsByAccountId = new Map<string, Array<Readonly<{ key: string; authentication: SessionAccessAuthentication }>>>();
+    for (const [key, { accountId, authentication }] of input.credentials) {
+        const credentials = credentialsByAccountId.get(accountId) ?? [];
+        credentials.push({ key, authentication });
+        credentialsByAccountId.set(accountId, credentials);
+    }
     const admitted = new Set<string>();
-    for (const accountIds of portableQueryChunks({ values: input.accountIds, bindingsPerValue: 4, fixedBindings: 1 })) {
+    for (const accountIds of portableQueryChunks({ values: [...credentialsByAccountId.keys()], bindingsPerValue: 4, fixedBindings: 1 })) {
         const row = await tx.artifact.findUnique({ where: artifactAddress(input.artifactId),
             select: { ...artifactAccessFactsSelect(accountIds), keyEnvelopes: {
                 where: { recipientAccountId: { in: [...accountIds] } },
@@ -152,23 +160,20 @@ export async function readArtifactPresenceViewersInTx(tx: Tx, input: Readonly<{
         if (!row || decodeArtifactKindV1(row.kind).kindHint === DESIGN_PREVIEW_ARTIFACT_KIND_V1) continue;
         const [facts] = await withArtifactAccessFactsInTx(tx, [row], undefined, undefined, accountIds);
         if (!facts) continue;
-        const ownerTeam = facts.ownerTeam;
-        const teamCredentialRefused = ownerTeam?.authenticationPolicy != null && !(await resolveQualifiedSessionTeamIdsInTx(tx, {
-            teams: [ownerTeam], accountIds, authentication: backgroundDeliveryAuthentication(),
-        })).has(ownerTeam.id);
-        const accessFacts = teamCredentialRefused ? { ...facts, teamCredentialsRefused: new Map([[ownerTeam.id, 'unavailable' as const]]) } : facts;
         const recipientEnvelopes = new Map(row.keyEnvelopes.map(envelope => [envelope.recipientAccountId, envelope]));
         const currentRecipients = await readCurrentAccountResourceRecipientsInTx(tx,
             row.keyEnvelopes.filter(artifactEnvelopeUsesAccountRecipient).map(envelope => envelope.recipientAccountId));
         for (const accountId of accountIds) {
-            const access = resolveArtifactAccessFromFacts(accessFacts, accountId);
-            if (!access?.encryptionMode) continue;
-            if (access.encryptionMode !== 'plain' && accountId !== row.accountId) {
-                const envelope = recipientEnvelopes.get(accountId);
-                if (!envelope || !projectRecipientEnvelope(envelope.recipient, envelope,
-                    deriveAccountRecipientEnvelopeReadinessFromRow(envelope.recipient), currentRecipients.get(accountId))) continue;
+            const envelope = recipientEnvelopes.get(accountId);
+            for (const { key, authentication } of credentialsByAccountId.get(accountId)!) {
+                const [accessFacts] = await qualifyArtifactTeamOwnerRowsInTx(tx, [facts], accountId, authentication);
+                const access = resolveArtifactAccessFromFacts(accessFacts!, accountId);
+                if (!access?.encryptionMode) continue;
+                if (access.encryptionMode !== 'plain' && accountId !== row.accountId
+                    && (!envelope || !projectRecipientEnvelope(envelope.recipient, envelope,
+                        deriveAccountRecipientEnvelopeReadinessFromRow(envelope.recipient), currentRecipients.get(accountId)))) continue;
+                admitted.add(key);
             }
-            admitted.add(accountId);
         }
     }
     return admitted;
@@ -1905,14 +1910,7 @@ export async function mayManageDeploymentTargetLinkGrantsAsActorInTx(tx: Tx, inp
     return mayManageDeploymentTargetLinkGrantsInTx(tx, {
         actorAccountId: input.actorAccountId,
         artifactId: input.artifactId,
-        ...(input.authentication ? {
-            authentication: {
-                env: input.authentication.env,
-                authenticationAuthority: input.authentication.authority,
-                authenticationEvidence: input.authentication.authenticationEvidence,
-                ...(input.authentication.tokenEpoch === undefined ? {} : { authenticatedTokenEpoch: input.authentication.tokenEpoch }),
-            },
-        } : {}),
+        authentication: teamOperationAuthenticationFromSessionAccess(input.authentication),
     });
 }
 

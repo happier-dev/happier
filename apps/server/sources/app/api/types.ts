@@ -187,6 +187,7 @@ declare module 'fastify' {
         authTokenAuthenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
         /** Request-local verified provenance for an admitted PAT; never a raw bearer. */
         apiTokenPrincipal?: VerifiedApiTokenPrincipal;
+        apiTokenSessionActions?: Map<string, Readonly<{ actionId: ActionId; targetMachineId?: string | null }>>;
         /** Exact server-revalidated Runner scope; Account ownership is not authorization. */
         sessionRuntimePrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
         /** Action identity from a route-authorized, single-use internal dispatch. */

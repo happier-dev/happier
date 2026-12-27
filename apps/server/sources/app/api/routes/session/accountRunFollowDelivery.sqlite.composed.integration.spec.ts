@@ -38,13 +38,15 @@ describe('Account Run Follow source to personal delivery (SQLite + HTTP)', () =>
         const receiver = kind === 'agent' ? author : await db.account.create({ data: { encryptionMode: 'plain' } });
         const agent = kind === 'agent' ? await db.session.create({ data: { accountId: author.id,
             tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } }) : null;
+        const otherAgent = agent ? await db.session.create({ data: { accountId: author.id,
+            tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } }) : null;
         const producer = agent ? { v: 1 as const, kind: 'agent' as const, sessionId: agent.id } : undefined;
         const policy: FollowPolicyV1 = kind === 'agent' ? { preset: 'custom', events: { message: { delivery: 'interrupt' } } } : { preset: 'important' };
         await makeShareEligibleForTest(author.id, receiver.id);
         const authentication = createPresentUserSessionAccessAuthentication({ env: {} });
         const created = await createDiscussion({ actorAccountId: author.id, authentication, ...(producer ? { producer } : {}), request: {
             creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Discussion' } },
-            participants: agent ? [{ kind: 'session', sessionId: agent.id }]
+            participants: agent && otherAgent ? [agent, otherAgent].map(session => ({ kind: 'session' as const, sessionId: session.id }))
                 : [{ kind: 'account', accountId: receiver.id }],
             firstMessage: { localId: randomUUID(), content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Initial' }] } }, mentionedAccountIds: [] },
         } });
@@ -144,6 +146,10 @@ describe('Account Run Follow source to personal delivery (SQLite + HTTP)', () =>
                     expect(await mute('set')).toMatchObject({ ok: true, value: { changed: true } });
                     await dispatcher.dispatchAccountSourceRange({ discussionIds: [discussionId] });
                     expect(pushes).toHaveLength(0);
+                    expect(routeReads.at(-1)).toEqual({ status: 204, code: 'occurrence_absent' });
+                    const held = await app.inject({ method: 'POST', url: SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.runOccurrenceRoutes,
+                        payload: { v: 1, source, messageId: posted.value.message.id } });
+                    expect(held.statusCode).toBe(409);
                     expect(routeReads.at(-1)).toEqual({ status: 409, code: 'discussion_delivery_held' });
                     expect(await mute('remove')).toMatchObject({ ok: true, value: { changed: true } });
                 }
@@ -174,6 +180,28 @@ describe('Account Run Follow source to personal delivery (SQLite + HTTP)', () =>
                 expect(await db.accountChange.findFirst({ where: { accountId: receiver.id,
                     kind: 'account', entityId: ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID }, select: { cursor: true } })).toEqual(changeBefore);
                 expect(await db.sessionPendingMessage.count({ where: agent ? { sessionId: agent.id } : {} })).toBe(0);
+                if (agent && otherAgent) {
+                    const post = async (sessionId: string) => {
+                        const next = await postDiscussionMessage({ actorAccountId: author.id, authentication, discussionId,
+                            producer: { v: 1, kind: 'agent', sessionId }, request: {
+                                localId: randomUUID(), content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Next original' }] } }, mentionedAccountIds: [],
+                            } });
+                        if (!next.ok) throw new Error(next.error);
+                        return next.value.message;
+                    };
+                    await changeDeliveryMute({ accountId: receiver.id, receiver: { kind: 'account' },
+                        scope: { kind: 'sender_session', sessionId: agent.id }, authentication, operation: 'set' });
+                    const held = await post(agent.id);
+                    const deliverable = await post(otherAgent.id);
+                    await dispatcher.dispatchAccountSourceRange({ discussionIds: [discussionId] });
+                    expect(pushes).toHaveLength(2);
+                    expect(pushes[1]?.[2]).toMatchObject({ followOriginal: { messageId: deliverable.id } });
+                    expect((await db.accountSessionFollow.findFirstOrThrow({ where: { accountId: receiver.id } })).deliveredDiscussionSeq).toBe(deliverable.seq);
+                    const exactHeld = await app.inject({ method: 'POST', url: SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.runOccurrenceRoutes,
+                        payload: { v: 1, source, messageId: held.id } });
+                    expect(exactHeld.statusCode).toBe(409);
+                    expect(routeReads.at(-1)).toEqual({ status: 409, code: 'discussion_delivery_held' });
+                }
                 if (kind === 'human') {
                     const post = async (actorAccountId: string) => {
                         const next = await postDiscussionMessage({ actorAccountId, authentication, discussionId, request: {

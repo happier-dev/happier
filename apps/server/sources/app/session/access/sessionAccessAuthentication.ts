@@ -151,6 +151,17 @@ export function sessionAccessAuthenticationFromTeamOperation(authentication: Par
         authority: authentication.authenticationAuthority, authenticationEvidence: authentication.authenticationEvidence };
 }
 
+/** Preserve the caller credential when a resource read delegates to a Team operation. */
+export function teamOperationAuthenticationFromSessionAccess(authentication: SessionAccessAuthentication | undefined): TeamOperationAuthenticationContext | undefined {
+    if (!authentication) return undefined;
+    return {
+        env: authentication.env,
+        authenticationAuthority: authentication.authority,
+        authenticationEvidence: authentication.authenticationEvidence,
+        ...(authentication.tokenEpoch === undefined ? {} : { authenticatedTokenEpoch: authentication.tokenEpoch }),
+    };
+}
+
 /** Exact credential facts captured at this socket's latest authenticated admission. */
 export function readSessionAccessAuthenticationFromSocket(socket: Pick<Socket, "data">): SessionAccessAuthentication {
     if (!socket.data.authAuthority) {
