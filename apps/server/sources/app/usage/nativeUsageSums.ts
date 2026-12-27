@@ -146,6 +146,14 @@ export function isReplyInNativeUsageSums(sums: NativeUsageSums, record: NativeUs
     return !record.isTotal && holderOf(sums, record) !== undefined;
 }
 
+/** Replays order by observation time, then by capture frontier when both observations have one. */
+export function isOlderNativeUsageObservation(
+    incomingAt: number, storedAt: number, incomingAsOf?: number, storedAsOf?: number,
+): boolean {
+    return incomingAt < storedAt || (incomingAt === storedAt && incomingAsOf !== undefined
+        && storedAsOf !== undefined && incomingAsOf < storedAsOf);
+}
+
 /** True when the sums already hold this record and it says nothing new. */
 export function isInNativeUsageSums(sums: NativeUsageSums, record: NativeUsageSumRecord): boolean {
     if (record.isTotal) {
@@ -160,7 +168,7 @@ export function isInNativeUsageSums(sums: NativeUsageSums, record: NativeUsageSu
     if (!holder) return false;
     // A reply can be written again with other numbers, or later. That is settled for the newest one.
     const { dimensions, sum: { newest } } = holder.row;
-    return newest.key !== record.key || record.atMs < newest.atMs
+    return newest.key !== record.key || isOlderNativeUsageObservation(record.atMs, newest.atMs, accountingOf(record.data).asOfMs, newest.asOfMs)
         || holder.quarterKey === record.quarterKey && dimensions === record.dimensions && isSameAmounts(newest.amounts, record.amounts);
 }
 
@@ -186,13 +194,15 @@ function putReplies(rows: readonly NativeUsageSum[], quarterKey: string, after: 
 
 function withReply(sums: NativeUsageSums, record: NativeUsageSumRecord): readonly NativeUsageSum[] {
     const { quarterKey, key, atMs, amounts } = record;
+    const { asOfMs } = accountingOf(record.data);
     const holder = holderOf(sums, record);
     if (holder) sums.set(holder.quarterKey, sums.get(holder.quarterKey)!.map(row => row === holder.row ? withoutNewest(row) : row));
     const rows = sums.get(quarterKey) ?? [];
     const totals = totalsOf(rows).filter(total => total.atMs <= atMs);
     return beforeTotals(putReplies(rows, quarterKey, totals.length, {
         ...record, atMs: Math.max(atMs, (totals.at(-1)?.atMs ?? -Infinity) + 1),
-        sum: { role: 'replies', records: 1, counted: 1, fromMs: atMs, replyKeys: key, newest: { key, atMs, amounts } },
+        sum: { role: 'replies', records: 1, counted: 1, fromMs: atMs, replyKeys: key,
+            newest: { key, atMs, amounts, ...(asOfMs === undefined ? {} : { asOfMs }) } },
     }));
 }
 

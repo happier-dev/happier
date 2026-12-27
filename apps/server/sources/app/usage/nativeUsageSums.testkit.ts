@@ -5,6 +5,7 @@ import { createUsageEventRetentionRule } from '@/app/retention/rules/usageEventR
 import { UsageAnalyticsQueryRequestSchema, UsageEventIngestRequestSchema, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol';
 import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { db } from '@/storage/db';
+import { ingestNativeUsageEvents, ingestUsageEvent } from './ingestUsageEvent';
 import { readNativeUsageImportCoverage } from './query/readNativeUsageImportCoverage';
 import { startUsageAnalyticsBatch } from './query/queryUsageAnalyticsBatch';
 import { queryUsageAnalytics } from './usageQueryService';
@@ -209,6 +210,52 @@ export function registerNativeUsageSumTests(): void {
             // The first line of it is older than what the Home holds.
             await send(owner.accountId, [reply('b', 14, 20)]);
             await expectSamePages(owner, [reply('a', 1, 10), reply('b', 16, 30)]);
+        });
+
+        it.each([
+            ['single', false],
+            ['batch', false],
+            ['batch', true],
+        ] as const)('keeps a corrected reply after an older capture through %s ingest (several replies: %s)', async (entry, severalReplies) => {
+            const { accountId, machineId } = owner;
+            const observation = observe(machineId, 'claude',
+                { conversation: 'corrected', key: 'newest', at: START + 2 * MINUTE, total: 200 });
+            const { asOfMs: _asOfMs, ...accounting } = observation.accounting!;
+            const reply = (total: number, asOfMs?: number): NativeEvent => ({ ...observation,
+                tokens: { ...observation.tokens, input: total - 2, total },
+                accounting: { ...accounting, ...(asOfMs === undefined ? {} : { asOfMs }) } });
+            const ingest = async (event: NativeEvent) => {
+                if (entry === 'single') {
+                    expect(await ingestUsageEvent(accountId, event)).toMatchObject({ status: 200, body: { success: true } });
+                } else {
+                    expect(await ingestNativeUsageEvents(accountId, [event], () => false)).toEqual({ acknowledgedCount: 1 });
+                }
+            };
+            const expectTotals = async (total: number, eventCount: number) => {
+                expect(await readRows(accountId)).toMatchObject([{ totalTokens: total }]);
+                expect((await readPage(accountId)).totals).toMatchObject({ eventCount, tokens: { total } });
+            };
+
+            const original = reply(200, START + 7 * MINUTE);
+            await ingest(original);
+            await expectTotals(200, 1);
+            await ingest(reply(500, START + 9 * MINUTE));
+            await expectTotals(500, 1);
+
+            if (severalReplies) {
+                // Ingesting an older reply later can change the sum's capture metadata.
+                const earlier = observe(machineId, 'claude',
+                    { conversation: 'corrected', key: 'earlier', at: START + MINUTE, total: 100 });
+                await ingest({ ...earlier, accounting: { ...earlier.accounting!, asOfMs: START + 5 * MINUTE } });
+                await expectTotals(600, 2);
+            }
+
+            await ingest(original);
+            await expectTotals(severalReplies ? 600 : 500, severalReplies ? 2 : 1);
+
+            // A producer can still correct amounts without reporting a capture frontier.
+            await ingest(reply(550));
+            await expectTotals(severalReplies ? 650 : 550, severalReplies ? 2 : 1);
         });
 
         // The Runner reports some replies, then the conversation goes on outside Happier for hours. Its later running totals include them.

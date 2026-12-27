@@ -23,7 +23,7 @@ import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portab
 import { storageSql } from "@/storage/storageSql";
 import { AsyncLock } from "@/utils/runtime/lock";
 import { nativeUsageBatchReader, readRunnerUsageThreads } from "./readNativeUsageBatchRows";
-import { addToNativeUsageSums, fromStoredNativeUsageSum, isInNativeUsageSums, isReplyInNativeUsageSums, nativeUsageSumRowFor, toNativeUsageSumRecord, toNativeUsageSumRow, type NativeUsageSum, type NativeUsageSumRecord, type NativeUsageSums } from "./nativeUsageSums";
+import { addToNativeUsageSums, fromStoredNativeUsageSum, isInNativeUsageSums, isOlderNativeUsageObservation, isReplyInNativeUsageSums, nativeUsageSumRowFor, toNativeUsageSumRecord, toNativeUsageSumRow, type NativeUsageSum, type NativeUsageSumRecord, type NativeUsageSums } from "./nativeUsageSums";
 import { usageRowRecordCount, USAGE_SUM_QUARTER_MS } from "./usageSum";
 import { usageRetentionBoundaryScope } from "./usageRetentionBoundary";
 import { LegacyUsageReportDataSchema, legacyUsageReportAgentId, legacyUsageReportCanonicalOrder, readLegacyUsageReportKey } from "./legacyUsageReportSchema";
@@ -1533,14 +1533,11 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
             // A native reader can observe late settlement of the same inference.
             // Its stable subject/key identifies one fact, not an append-only delta.
             if (request.subject) {
-                // Native rows share replay identity across both HTTP routes.
-                // Order by the producer's record timestamp, then its capture frontier if both provide one.
                 const previousAt = existing.observedAt.getTime();
                 const previousAsOf = readUsageAccountingMetadata(existing.metadata)?.asOfMs;
-                const incomingAsOf = request.accounting?.asOfMs;
-                const stale = request.observedAt < previousAt || (request.observedAt === previousAt
-                    && previousAsOf !== undefined && incomingAsOf !== undefined && incomingAsOf < previousAsOf);
-                if (stale) return { ok: true, event: { id: existing.id, createdAt: existing.createdAt } };
+                if (isOlderNativeUsageObservation(request.observedAt, previousAt, request.accounting?.asOfMs, previousAsOf)) {
+                    return { ok: true, event: { id: existing.id, createdAt: existing.createdAt } };
+                }
                 // A copy without a Browse claim can settle the same inference. Carry
                 // its admitted link only while the stored Session relation still exists.
                 const retainedLink = request.observedAt === previousAt && !request.sessionId && !request.subject.linkedSessionId

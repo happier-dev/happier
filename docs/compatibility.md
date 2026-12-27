@@ -3765,8 +3765,12 @@ Records stay single when they belong to a Session, or when a Happier Runner of
 this Home reported the same conversation within an hour of them. A Runner's
 reply that arrives later is matched through the reply keys and counts once. A
 record that is read again changes nothing, except the newest reply of a sum,
-which can come with other numbers. Other corrections need the history deleted
-and read again.
+which can come with other numbers. As with single rows, when the observation
+time matches and both readings have capture frontiers, the older capture
+leaves the stored numbers in place. The sum keeps the frontier with that reply.
+Older development sums without a reply frontier accept corrections by
+observation time and require no migration. Corrections to older replies need
+the history deleted and read again.
 
 Two sources of one computer can hold the same conversations. Each keeps its own
 sums, so deleting one leaves the other's history whole. The accounting fold
