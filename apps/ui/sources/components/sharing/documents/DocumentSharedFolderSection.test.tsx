@@ -162,8 +162,16 @@ describe('DocumentSharedFolderSection', () => {
       scope={{ serverId: served.homes.home!.id, accountId }} artifactId="art-1" editable /></ModalProvider>);
     try {
       await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.change-on-folder')).not.toBeNull());
-      await screen.pressByTestIdAsync('document-shared-folder.change-on-folder');
+      const control = { getBoundingClientRect: () => ({ left: 900, top: 320, width: 80, height: 32 }) };
+      const manage = screen.tree.findAll(node => node.props?.testID === 'document-shared-folder.change-on-folder'
+        && typeof node.props.onPress === 'function')[0]!;
+      await act(async () => manage.props.onPress({ currentTarget: control }));
       await vi.waitFor(() => expect(screen.findHostByTestId('shared-folder-share.parent.designs')).not.toBeNull());
+      // The sheet hangs from the pressed control, as it does from a Project, and adds people as every share sheet does.
+      const chrome = vi.mocked(Modal.show).mock.lastCall?.[0].chrome;
+      expect(chrome?.kind === 'card' && chrome.anchor?.kind === 'view' ? chrome.anchor.ref.current : null).toBe(control);
+      expect(screen.findByTestId('shared-folder-share:shared-folder-share-invite')).not.toBeNull();
+      expect(screen.getTextContent()).toContain(t('shareSheet.folders.description'));
     } finally { await screen.unmount(); }
   });
 

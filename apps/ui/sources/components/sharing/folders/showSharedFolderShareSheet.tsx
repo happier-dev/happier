@@ -41,7 +41,8 @@ function createSharedFolderShareAdapter(): ShareSheetAdapter {
   return {
     namespace: 'shared-folder-share',
     title: t('shareSheet.folders.title'),
-    description: t('shareSheet.folders.description'),
+    composition: 'people',
+    summary: [{ icon: 'info', text: t('shareSheet.folders.description') }],
     levels: {
       view: {
         label: t('shareSheet.levels.canView'),

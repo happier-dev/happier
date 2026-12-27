@@ -210,7 +210,7 @@ export function useDocumentSharedFolderSections(
     return [{ kind: 'static', id: 'shared-folder', title: sharedFolderTitle, options,
       // Its own sharing opens from the section's head, the way a section names its one destination.
       ...(currentFolder && canManageCurrent ? { action: { label: t('shareSheet.folders.changeOnFolder'),
-        testID: 'document-shared-folder.change-on-folder', onPress: () => openCurrentFolderSharing() } } : {}) }];
+        testID: 'document-shared-folder.change-on-folder', onPress: openCurrentFolderSharing } } : {}) }];
   }, [available, busy, canManageCurrent, createFolder, createFolderMark, currentFolder, editable, errorMessage, folderMark, folders, keyPreparationNotice, loaded, moveTo, namingFolder,
     openCurrentFolderSharing, sharedFolderTitle]);
 }
