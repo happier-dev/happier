@@ -13,7 +13,7 @@ import { usageEventSelect, usageReportSelect } from './loadUsageEventsForQuery';
 import { assertUsageReaderOpen } from './projectUsageAnalyticsDemands';
 import type { NativeUsageCoverageFacts } from './projectUsageCoverageEvidence';
 import { usageAccountingSubjectKey, type ScopedUsageEventRow } from './resolveScopedUsageContributions';
-import { createScopedUsageEventRowNormalizer, readKeyedUsageThread, readScopedUsageAccountingEvidence, type ScopedUsageEventDbRow } from './scopedUsageEventRow';
+import { createScopedUsageEventRowNormalizer, createScopedUsageEvidenceRowNormalizer, readKeyedUsageThread, readScopedUsageAccountingEvidence, type ScopedUsageEventDbRow } from './scopedUsageEventRow';
 import type { UsageHistory } from './usageHistory';
 
 /** Rows of one read. They are decoded in one step, and other requests wait for that long. */
@@ -89,6 +89,7 @@ export async function sweepUsageHistory(reads: UsageHistoryReads, accountId: str
     const conversations = new Conversations();
     const nativeSources = new Map<string, string>();
     const normalize = createScopedUsageEventRowNormalizer();
+    const normalizeIdentity = createScopedUsageEvidenceRowNormalizer();
 
     const pause = async () => { await setImmediate(); assertUsageReaderOpen(isReaderClosed); };
     const toRow = (stored: ScopedUsageEventDbRow): ScopedUsageEventRow => {
@@ -205,7 +206,7 @@ export async function sweepUsageHistory(reads: UsageHistoryReads, accountId: str
 
         function admits(stored: ReplayIdentity): boolean {
             if (stored.sessionId !== null && sessions!.has(stored.sessionId)) return true;
-            const row = normalize(stored);
+            const row = normalizeIdentity(stored);
             return !readKeyedUsageThread(row) && peerSubjects.has(usageAccountingSubjectKey(row));
         }
         async function seedLinkedSessions(scopes: readonly Prisma.UsageEventWhereInput[]): Promise<boolean> {
@@ -213,7 +214,7 @@ export async function sweepUsageHistory(reads: UsageHistoryReads, accountId: str
             for (const scope of scopes) for await (const identities of readIdentityPages(scope)) {
                 await pause();
                 for (const stored of identities) {
-                    const row = normalize(stored);
+                    const row = normalizeIdentity(stored);
                     if (readKeyedUsageThread(row) || !conversations.addPeer(row)) continue;
                     peerSubjects.add(usageAccountingSubjectKey(row));
                 }
