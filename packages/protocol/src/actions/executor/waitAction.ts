@@ -41,6 +41,15 @@ export async function executeWaitActionV1(
     ...(options.signal?.aborted ? { disposition: 'cancelled' }
       : deadlineReached ? { disposition: 'observation_timeout' } : {}),
   });
+  const completeFailure = (value: unknown): WaitActionResultV1 | undefined => {
+    if (options.signal?.aborted) return complete({ disposition: 'cancelled' });
+    if (deadlineReached) return complete({ disposition: 'observation_timeout' });
+    const disposition = waitFailureDispositionV1(value);
+    if (disposition) return complete({ disposition });
+    const refusal = parseActionExecuteFailure(value);
+    if (refusal) throw value instanceof Error ? value : createActionExecuteFailureError(refusal);
+    return undefined;
+  };
   if (options.signal?.aborted) return complete({ disposition: 'cancelled' });
   const timeoutMs = input.timeout?.durationMs ?? null;
   const deadlineMs = timeoutMs === null ? null : Date.now() + timeoutMs;
@@ -66,10 +75,7 @@ export async function executeWaitActionV1(
       if (!ports.operation) return complete({ disposition: 'target_unavailable' });
       const raw = await ports.operation(input.target, ownerOptions);
       const waited = WaitOwnerResultV1Schema.safeParse(raw);
-      if (!waited.success) {
-        const failure = waitFailureDispositionV1(raw);
-        return complete({ disposition: failure ?? 'outcome_uncertain' });
-      }
+      if (!waited.success) return completeFailure(raw) ?? complete({ disposition: 'outcome_uncertain' });
       if (waited.data.disposition !== 'matched') return complete(waited.data);
       const operation = ActionOperationSnapshotV1Schema.safeParse(waited.data.snapshot);
       if (!operation.success || operation.data.operationId !== input.target.operationId
@@ -90,12 +96,12 @@ export async function executeWaitActionV1(
       const raw = await ports.execution(input.target, ownerOptions);
       const parsed = ExecutionRunWaitResultSchema.safeParse(raw);
       if (!parsed.success) {
-        const failure = waitFailureDispositionV1(raw);
-        if (failure) return complete({ disposition: failure });
+        const failure = completeFailure(raw);
+        if (failure) return failure;
         throw new Error('execution_run_wait_result_invalid');
       }
       const waited = parsed.data;
-      if (!waited.ok) return complete({ disposition: waitFailureDispositionV1(waited) ?? 'target_unavailable' });
+      if (!waited.ok) return completeFailure(waited) ?? complete({ disposition: 'target_unavailable' });
       return complete({
         disposition: 'disposition' in waited && waited.disposition === 'observation_timeout' ? 'observation_timeout'
           : input.condition.kind === 'needs_attention' && !('disposition' in waited) ? 'target_unavailable' : 'matched',
@@ -109,10 +115,8 @@ export async function executeWaitActionV1(
       const raw = await ports.workflow(input.target, ownerOptions);
       const parsed = WorkflowRunWaitResultV1Schema.safeParse(raw);
       if (!parsed.success) {
-        const failure = waitFailureDispositionV1(raw);
-        if (failure) return complete({ disposition: failure });
-        const refusal = parseActionExecuteFailure(raw);
-        if (refusal) throw createActionExecuteFailureError(refusal);
+        const failure = completeFailure(raw);
+        if (failure) return failure;
         throw new Error('workflow_run_wait_result_invalid');
       }
       const waited = parsed.data;
@@ -125,14 +129,12 @@ export async function executeWaitActionV1(
     const raw = await ports.plugin(input, ownerOptions);
     const parsed = WaitOwnerResultV1Schema.safeParse(raw);
     if (parsed.success) return complete(parsed.data);
-    const failure = waitFailureDispositionV1(raw);
-    if (failure) return complete({ disposition: failure });
+    const failure = completeFailure(raw);
+    if (failure) return failure;
     throw new Error('plugin_source_wait_result_invalid');
   } catch (error) {
-    if (options.signal?.aborted) return complete({ disposition: 'cancelled' });
-    if (deadlineReached) return complete({ disposition: 'observation_timeout' });
-    const disposition = waitFailureDispositionV1(error);
-    if (disposition) return complete({ disposition });
+    const failure = completeFailure(error);
+    if (failure) return failure;
     if (input.target.kind === 'action_operation') return complete({ disposition: 'outcome_uncertain' });
     throw error;
   } finally {
@@ -148,7 +150,7 @@ export function waitFailureDispositionV1(value: unknown): WaitActionResultV1['di
   const code = record.errorCode ?? record.code ?? readRpcErrorCode(value);
   const response = record.response;
   const status = response && typeof response === 'object' && 'status' in response ? response.status : undefined;
-  if (status === 401 || status === 403 || code === 'permission_denied' || code === 'not_authenticated'
+  if (status === 401 || status === 403 || code === 'permission_denied' || code === 'action_forbidden' || code === 'not_authenticated'
     || code === 'execution_run_not_allowed' || code === 'server_target_mismatch'
     || code === 'action_disabled' || code === 'session_scope_denied' || code === RPC_ERROR_CODES.FORBIDDEN) return 'permission_denied';
   if (code === 'credential_scope_denied') return 'permission_denied';
