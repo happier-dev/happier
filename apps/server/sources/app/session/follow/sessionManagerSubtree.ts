@@ -25,8 +25,7 @@ export function projectSessionRuntimeManagedSubtreeAccess(input: Readonly<{ acco
         capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'view', canApprovePermissions: false }] }) };
 }
 
-/** Structural reachability is not an access grant. Only readable IDs leave this owner. */
-export async function readSessionManagedSubtreeSessionIdsInTx(tx: Tx, input: Readonly<{
+type ManagedSubtreeRead = Readonly<{
     accountId: string;
     rootSessionId: string;
     authentication: SessionAccessAuthentication;
@@ -35,12 +34,19 @@ export async function readSessionManagedSubtreeSessionIdsInTx(tx: Tx, input: Rea
     sessionIds?: readonly string[];
     /** Only list and list-document demand owners request a read of this runtime's own tree. */
     allowSessionRuntimeManagedSubtreeRead?: true;
-}>): Promise<string[]> {
+}>;
+
+export async function readSessionManagedSubtreeSessionIdsInTx(tx: Tx, input: ManagedSubtreeRead): Promise<string[]> {
+    return [...(await readSessionManagedSubtreeInTx(tx, input)).keys()];
+}
+
+/** Structural reachability is not an access grant. Links name only admitted Sessions. */
+export async function readSessionManagedSubtreeInTx(tx: Tx, input: ManagedSubtreeRead): Promise<ReadonlyMap<string, string | null>> {
     let authentication = input.authentication;
     if (input.allowSessionRuntimeManagedSubtreeRead && authentication.sessionRuntimePrincipal) {
         const principal = authentication.sessionRuntimePrincipal;
         if (principal.accountId !== input.accountId || principal.sessionId !== input.rootSessionId
-            || !await verifyCurrentMaterializedRunnerPrincipalInTx(tx, principal)) return [];
+            || !await verifyCurrentMaterializedRunnerPrincipalInTx(tx, principal)) return new Map();
         // Evaluate readable descendants with the existing Account access predicate
         // only inside this proof. The caller receives IDs, never Account authority.
         const { sessionRuntimePrincipal: _principal, ...accountAuthentication } = authentication;
@@ -58,10 +64,10 @@ export async function readSessionManagedSubtreeSessionIdsInTx(tx: Tx, input: Rea
         where: { AND: [access.where, { id: input.rootSessionId }] },
         select: SESSION_MANAGED_SUBTREE_SELECT,
     });
-    if (!root || (root.accountId !== input.accountId && !isSessionTranscriptShareable(root))) return [];
+    if (!root || (root.accountId !== input.accountId && !isSessionTranscriptShareable(root))) return new Map();
 
     const selected = input.sessionIds === undefined ? undefined : new Set(input.sessionIds);
-    const reachable = new Set([root.id]);
+    const reachable = new Map<string, string | null>([[root.id, null]]);
     let frontier = selected ? [...selected].filter(id => id !== root.id) : [root.id];
     const visited = new Set([root.id, ...frontier]);
     const children = new Map<string, string[]>();
@@ -81,8 +87,8 @@ export async function readSessionManagedSubtreeSessionIdsInTx(tx: Tx, input: Rea
                     const siblings = children.get(edge.destinationSessionId) ?? [];
                     siblings.push(edge.sourceSessionId);
                     children.set(edge.destinationSessionId, siblings);
-                } else {
-                    reachable.add(edge.sourceSessionId);
+                } else if (!reachable.has(next)) {
+                    reachable.set(next, edge.destinationSessionId);
                 }
                 if (visited.has(next)) continue;
                 visited.add(next);
@@ -96,27 +102,26 @@ export async function readSessionManagedSubtreeSessionIdsInTx(tx: Tx, input: Rea
         // Only paths ending at the admitted root establish membership.
         const pending = [root.id];
         while (pending.length) {
-            for (const id of children.get(pending.pop()!) ?? []) {
+            const managerId = pending.pop()!;
+            for (const id of children.get(managerId) ?? []) {
                 if (reachable.has(id)) continue;
-                reachable.add(id);
+                reachable.set(id, managerId);
                 pending.push(id);
             }
         }
     }
     // Traverse unreadable intermediates without returning their identity. The
     // canonical access owner also restricts Runner credentials to current_session.
-    const candidateIds = selected ? [...selected].filter(id => reachable.has(id)) : [...reachable];
-    if (candidateIds.length === 0) return [];
-    const result: string[] = [];
+    const candidateIds = selected ? [...selected].filter(id => reachable.has(id)) : [...reachable.keys()];
+    const admitted = new Map<string, string | null>();
     const otherIds: string[] = [];
     for (const id of candidateIds) {
         if (id === root.id) {
-            result.push(root.id);
+            admitted.set(root.id, null);
         } else {
             otherIds.push(id);
         }
     }
-    if (otherIds.length === 0) return result;
     for (const chunk of portableQueryChunks({ values: otherIds, bindingsPerValue: 1, fixedBindings: 16 })) {
         const rows = await tx.session.findMany({
             where: { AND: [access.where, { id: { in: [...chunk] } }] },
@@ -124,9 +129,12 @@ export async function readSessionManagedSubtreeSessionIdsInTx(tx: Tx, input: Rea
         });
         for (const row of rows) {
             if (row.accountId === input.accountId || isSessionTranscriptShareable(row)) {
-                result.push(row.id);
+                admitted.set(row.id, reachable.get(row.id) ?? null);
             }
         }
     }
-    return result;
+    for (const [id, managerId] of admitted) {
+        if (managerId !== null && !admitted.has(managerId)) admitted.set(id, null);
+    }
+    return admitted;
 }

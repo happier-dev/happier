@@ -63,7 +63,7 @@ import {
 } from "./query";
 import type { createV2SessionListServerTiming } from "./timing";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
-import { readSessionManagedSubtreeSessionIdsInTx, projectSessionRuntimeManagedSubtreeAccess } from "@/app/session/follow/sessionManagerSubtree";
+import { readSessionManagedSubtreeInTx, readSessionManagedSubtreeSessionIdsInTx, projectSessionRuntimeManagedSubtreeAccess } from "@/app/session/follow/sessionManagerSubtree";
 import { projectSessionManagerForRowsInTx } from "@/app/session/awareness/sessionManagerProjection";
 import { readAccountFollowRuleProjectionRowsInTx, resolveAccountFollowCandidateWhereInTx, projectAccountFollowRuleReceiverCounts, type AccountFollowRuleProjectionRows } from '@/app/session/follow/accountFollowRuleService';
 import { deriveSessionCoordinatorV1 } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorV1';
@@ -285,20 +285,16 @@ async function listSessionRuntimeManagedSubtree(params: Readonly<{
         || query.includeAttention === true || query.attentionCursor !== undefined
         || query.ordinaryPage !== undefined
         || !query.includeInactive) throw new SessionListCredentialScopeDeniedError();
-    const readIds = async (tx: Tx) => {
-        const ids = await readSessionManagedSubtreeSessionIdsInTx(tx, {
+    const viewAccess = (sessionId: string) => projectSessionRuntimeManagedSubtreeAccess({ accountId: params.userId, sessionId });
+    const { page, ownerAccountModes, supporterEnabled, admitted } = await captureSessionListingSnapshot(async tx => {
+        const admitted = await readSessionManagedSubtreeInTx(tx, {
             accountId: params.userId, rootSessionId: principal.sessionId, authentication: params.authentication,
             allowSessionRuntimeManagedSubtreeRead: true,
         });
-        if (!ids.includes(principal.sessionId)) throw new SessionListCredentialScopeDeniedError();
-        return ids;
-    };
-    const viewAccess = (sessionId: string) => projectSessionRuntimeManagedSubtreeAccess({ accountId: params.userId, sessionId });
-    const { page, ownerAccountModes, supporterEnabled } = await captureSessionListingSnapshot(async tx => {
-        const ids = await readIds(tx);
+        if (!admitted.has(principal.sessionId)) throw new SessionListCredentialScopeDeniedError();
         const source: SessionListReadSource = { kind: 'effective', reader: tx,
             accessMode: 'effective_access_v1', baseWhere: conjoinSessionListWhereInputs(
-                { id: { in: ids } }, createSessionListStorageWhere(query.storage), params.rowRepresentabilityWhere),
+                { id: { in: [...admitted.keys()] } }, createSessionListStorageWhere(query.storage), params.rowRepresentabilityWhere),
         };
         const cursor = query.cursor ? await resolveV2SessionListCursorForVisibleRows({ userId: params.userId,
             cursor: query.cursor, cursorRowWhere: {}, source }) : undefined;
@@ -308,7 +304,7 @@ async function listSessionRuntimeManagedSubtree(params: Readonly<{
         const page = createV2SessionListRowPage({ rows, limit: query.limit ?? SESSION_LIST_PAGE_DEFAULT_LIMIT });
         const ownerAccountModes = await readSessionListOwnerAccountModes(page.rows, tx);
         const supporterEnabled = await readSessionResponsibilitySupporterDecision(page.rows, { tx, env: params.retentionEnv });
-        return { page, ownerAccountModes, supporterEnabled };
+        return { page, ownerAccountModes, supporterEnabled, admitted };
     });
     return params.timing.measure("page", () => {
         const sessions = [];
@@ -317,7 +313,8 @@ async function listSessionRuntimeManagedSubtree(params: Readonly<{
             try {
                 const { share: _share, ...session } = mapV2SessionCompactListRow({ row, userId: params.userId, ownerAccountModes, supporterEnabled,
                     omitViewer: true, effectiveAccess: viewAccess(row.id) });
-                sessions.push(session);
+                const managerId = admitted.get(row.id);
+                sessions.push(managerId ? { ...session, manager: { sessionId: managerId } } : session);
             } catch (error) {
                 if (!isSessionMetadataPrivacyUpgradeRequiredError(error)) throw error;
                 metadataUpgradeRequiredCount += 1;

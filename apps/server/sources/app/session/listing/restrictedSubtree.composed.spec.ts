@@ -5,6 +5,11 @@ import { createRouteTestBuilder } from '@/app/api/testkit/routeTestBuilder';
 import { getRouteEntry } from '@/app/api/testkit/routeHarness';
 import { isRestrictedAuthTokenDeniedForRoute } from '@/app/api/utils/apiTokenRouteAdmission';
 import { VerifiedEphemeralSessionRunnerPrincipalSchema } from '@happier-dev/protocol/ephemeralRunner/principal';
+import { previewActionSessionTargets } from '@happier-dev/protocol/actions/executor/sessionTargets';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { SessionTargetSelectorV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
+import { markSessionListQueryResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
+import { projectSessionSummaryV1 } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionRuntimeManagedSubtreeListResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -46,7 +51,7 @@ function fixture() {
     if (!ownerMetadata.ok) throw new Error('Invalid test metadata');
     const row = (id: string, owner = account.id) => ({ id, accountId: owner, account: { ...account, id: owner },
         createdAt: new Date(1), updatedAt: new Date(id.length), meaningfulActivityAt: new Date(id.length), lastActiveAt: new Date(id.length),
-        archivedAt: null, active: true, seq: 0, workDepth: 0, originKind: 'person', originRunId: null,
+        archivedAt: null as Date | null, active: true, seq: 0, workDepth: 0, originKind: 'person', originRunId: null,
         metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata })), metadataVersion: 0, metadataLayoutVersion: 1,
         ownerMetadata: JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata.ownerMetadata)), agentState: null, agentStateVersion: 0,
         encryptionMode: 'plain', dataKeyEnvelopes: [], grants: [] as ReturnType<typeof sessionDirectGrantProjectionFixture>[],
@@ -96,7 +101,7 @@ function fixture() {
     } });
     const authentication = { env: {}, authority: 'account_automation' as const, authenticationEvidence: undefined,
         sessionRuntimePrincipal: principal };
-    return { mocks, rows, edges, authentication, revoke: () => { current = false; },
+    return { mocks, row, rows, edges, authentication, revoke: () => { current = false; },
         access: (sessionId: string) => resolveSessionAccessForOperation(reader as unknown as Tx,
             { accountId: account.id, sessionId, authentication, capability: 'readTranscript' }),
         afterCapture: (effect: () => void) => { afterCapture = effect; },
@@ -131,6 +136,57 @@ describe('restricted coordinator Under-self listing', () => {
             expect(row).not.toHaveProperty('viewer');
             expect(row).not.toHaveProperty('ownerMetadata');
             expect(row).not.toHaveProperty('receivedRuleCount');
+        }
+    });
+
+    it('resolves relationship targets only from manager links in the real restricted listing', async () => {
+        const f = fixture();
+        f.rows.push(f.row('worker-peer'), { ...f.row('nested-worker'), archivedAt: new Date(20) });
+        f.edges.push(
+            { sourceSessionId: 'coordinator', destinationSessionId: 'unrelated', relation: 'manager' },
+            { sourceSessionId: 'worker-peer', destinationSessionId: 'coordinator', relation: 'manager' },
+            { sourceSessionId: 'nested-worker', destinationSessionId: 'worker', relation: 'manager' },
+        );
+        const caller = { kind: 'session', sessionId: principal.sessionId, starterDepth: 0, turnDepth: 0 } as const;
+        const context: ActionExecutorContext = {
+            surface: 'agent', serverId: 'home', defaultSessionId: caller.sessionId, sessionListAccess: 'current_session',
+            actionCaller: caller,
+            agentStartContext: { caller, baseline: { machineId: 'runner', directory: '/repo' }, roles: {},
+                ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default' },
+        };
+        const preview = (target: SessionTargetSelectorV1, cardinality: 'one' | 'many' = 'many') =>
+            previewActionSessionTargets({
+                resolveSessionReference: async () => ({ kind: 'unique', address: { serverId: 'home', sessionId: caller.sessionId } }),
+                sessionList: async ({ query: requestedQuery }) => {
+                    const page = SessionRuntimeManagedSubtreeListResponseV1Schema.parse(await f.read({ ...requestedQuery, limit: 2 }));
+                    expect(JSON.stringify(page)).not.toMatch(/unrelated|hidden|foreign/);
+                    return markSessionListQueryResultV1({
+                        ...page,
+                        sessions: page.sessions.map(row => projectSessionSummaryV1({ row, metadata: null, encryption: null })),
+                    });
+                },
+            }, { actionId: 'session.messages.recent.get', input: { sessionId: target },
+                declaration: { field: 'sessionId', cardinality }, context });
+        const complete = (ids: string[]) => ({ coverage: 'complete',
+            addresses: ids.map(sessionId => ({ serverId: 'home', sessionId })), error: null });
+
+        expect.soft(await preview({ selector: 'workers' })).toEqual(complete(['worker-peer', 'worker']));
+        expect.soft(await preview({ selector: 'workers', of: 'worker' })).toEqual(complete(['nested-worker']));
+        expect.soft(await preview({ selector: 'workers', recursive: true })).toEqual(
+            complete(['worker-peer', 'worker', 'nested-worker']),
+        );
+        expect.soft(await preview({ selector: 'manager', of: 'nested-worker' }, 'one')).toEqual(complete(['worker']));
+        expect.soft(await preview({ selector: 'siblings', of: 'worker' })).toEqual(complete(['worker-peer']));
+
+        for (const target of [
+            { selector: 'workers', of: 'unrelated' },
+            { selector: 'manager', of: 'hidden' },
+            { selector: 'manager', of: 'grandchild' },
+            { selector: 'manager' },
+        ] as const) {
+            const refused = await preview(target, 'one');
+            expect.soft(refused).toMatchObject({ coverage: 'unavailable', addresses: [] });
+            expect(JSON.stringify(refused)).not.toMatch(/unrelated|hidden|foreign/);
         }
     });
 

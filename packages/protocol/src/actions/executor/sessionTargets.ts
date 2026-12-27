@@ -78,6 +78,47 @@ async function workers(
   return targets;
 }
 
+async function readRestrictedRelationshipTargets(
+  deps: ActionExecutorDeps,
+  root: ActionSessionAddress,
+  baseId: string,
+  target: Extract<SessionTargetSelectorV1, { selector: 'manager' | 'siblings' | 'workers' }>,
+  context: ActionExecutorContext,
+): Promise<readonly ActionSessionAddress[] | ActionExecuteFailure> {
+  const sessions = await readActionCallerLedSubtreeSessions(deps, { ...context, serverId: root.serverId });
+  if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+  if (!sessions) return unavailable('incomplete_session_corpus');
+  const base = sessions.get(baseId);
+  if (!base && baseId !== root.sessionId) return unavailable('session_context_unavailable');
+
+  const address = (sessionId: string): ActionSessionAddress => ({ serverId: root.serverId, sessionId });
+  const parentId = target.selector === 'workers'
+    ? baseId
+    : base && 'manager' in base ? readSessionManagerSessionIdV1(base) : null;
+  if (parentId === null || (target.selector !== 'workers' && !sessions.has(parentId))) {
+    return unavailable('manager_reader_unavailable');
+  }
+  if (target.selector === 'manager') return [address(parentId)];
+
+  const workersByManager = new Map<string, string[]>();
+  for (const [sessionId, row] of sessions) {
+    if (!('id' in row)) return unavailable('manager_projection_unavailable');
+    const manager = readSessionManagerSessionIdV1(row);
+    if (!manager) continue;
+    const reports = workersByManager.get(manager) ?? [];
+    reports.push(sessionId);
+    workersByManager.set(manager, reports);
+  }
+  const targets = new Set(workersByManager.get(parentId));
+  if (target.selector === 'workers' && target.recursive === true) {
+    for (const sessionId of targets) {
+      for (const report of workersByManager.get(sessionId) ?? []) targets.add(report);
+    }
+  }
+  targets.delete(baseId);
+  return [...targets].map(address);
+}
+
 async function matching(
   deps: ActionExecutorDeps,
   target: Extract<SessionTargetSelectorV1, { selector: 'matching' }>,
@@ -416,7 +457,10 @@ async function readActionSessionTargets(
   const of = 'of' in target ? target.of : undefined;
   const baseId = target.selector === 'sessions' ? '' : of ?? id(context.defaultSessionId);
   if (!baseId && target.selector !== 'sessions' && target.selector !== 'discussion' && (target.selector !== 'matching' || !target.filter.homeServerIds.length)) return unavailable('session_context_unavailable');
-  const base = baseId ? await resolveActionSessionAddress(deps, { sessionId: baseId }, context, actionId,
+  const restrictedRelationship = context.sessionListAccess === 'current_session'
+    && (target.selector === 'workers' || target.selector === 'manager' || target.selector === 'siblings') ? target : null;
+  const referenceId = restrictedRelationship ? id(context.defaultSessionId) : baseId;
+  const base = referenceId ? await resolveActionSessionAddress(deps, { sessionId: referenceId }, context, actionId,
     Boolean(deps.resolveSessionReference) || of !== undefined) : null;
   if (base && base.kind !== 'unique') return unavailable(base.kind === 'ambiguous' ? 'session_id_ambiguous' : 'session_context_unavailable');
   let targets: readonly ActionSessionAddress[];
@@ -442,20 +486,14 @@ async function readActionSessionTargets(
     targets = selected;
   } else if (!base) return unavailable('session_context_unavailable');
   else if (target.selector === 'self') targets = [base.address];
-  else if (target.selector === 'manager' || target.selector === 'siblings') {
-    const relation = await (async () => {
-      if (context.sessionListAccess === 'current_session') {
-        const sessions = await readActionCallerLedSubtreeSessions(deps, { ...context, serverId: base.address.serverId });
-        const row = sessions?.get(base.address.sessionId);
-        if (!row || !('manager' in row)) return { kind: 'unavailable' } as const;
-        const managerId = readSessionManagerSessionIdV1(row);
-        if (managerId && !sessions?.has(managerId)) return { kind: 'unavailable' } as const;
-        return { kind: 'manager', address: managerId ? { serverId: base.address.serverId, sessionId: managerId } : null } as const;
-      }
-      return await deps.readSessionManager?.({ address: base.address, context, actionId,
-        ...(context.signal ? { signal: context.signal } : {}),
-      }) ?? { kind: 'unavailable' } as const;
-    })();
+  else if (restrictedRelationship) {
+    const selected = await readRestrictedRelationshipTargets(deps, base.address, baseId, restrictedRelationship, context);
+    if ('ok' in selected) return selected;
+    targets = selected;
+  } else if (target.selector === 'manager' || target.selector === 'siblings') {
+    const relation = await deps.readSessionManager?.({ address: base.address, context, actionId,
+      ...(context.signal ? { signal: context.signal } : {}),
+    }) ?? { kind: 'unavailable' } as const;
     if (relation.kind === 'unavailable') return unavailable('manager_reader_unavailable');
     if (!relation.address) targets = [];
     else if (target.selector === 'manager') targets = [relation.address];
