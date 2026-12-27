@@ -18,6 +18,7 @@ import { TransferSessionStore } from '../../../../transfers/src/node/transferSes
 import { configuration } from '../../../../../apps/cli/src/configuration';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { decodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
+import { DEFAULT_DESIGN_BREAKPOINTS } from '../artifacts/designSystemV1.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import * as design from '../manifest.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
@@ -92,8 +93,13 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
                 }
                 if (id.localId !== DESIGN_ACTION_IDS.repoRead) throw new Error('Unexpected contributed Action');
                 const { designSystem: _designSystem, ...scene } = DesignWorkV1Schema.parse(JSON.parse(snapshot));
-                return { ref: repoRef, title: workTitle, diagnostics: [], repoSaveBasis: remoteState,
+                const opened = { ref: repoRef, title: workTitle, diagnostics: [], repoSaveBasis: remoteState,
                     work: { ...scene, frames: { frame: { ...scene.frames.frame!, frameRevision: currentFrameRevision } } } };
+                if (value !== null && typeof value === 'object' && 'workReadPreferences' in value) {
+                    return { ...opened, header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: workTitle },
+                        breakpoints: [...DEFAULT_DESIGN_BREAKPOINTS] };
+                }
+                return opened;
             }
             if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: { designBreakpoints: [1200, 360] } };
             // The nested host Action crosses the Cloud transport boundary.
