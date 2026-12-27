@@ -750,6 +750,9 @@ function createAcpBackendActionSpecs() {
       { path: 'fromRegistry.version', title: 'Version', widget: 'text', required: true },
       { path: 'installOn', title: 'Install on machines', widget: 'text_list', listSeparator: 'comma' },
     ] },
+    approvalPresentation: {
+      referenceForField: (path, value) => path === 'installOn' && typeof value === 'string' ? { kind: 'machine', id: value } : undefined,
+    },
     cli: { acceptsServerId: true,
       inputSchema: lazyZodSchema(() => z.strictObject({ registryItem: z.optional(z.string().check(z.minLength(1))), version: z.optional(z.string().check(z.minLength(1))),
         install: z.optional(z.enum(['now', 'first-use'])), machine: z.optional(z.array(z.string().check(z.minLength(1)))),

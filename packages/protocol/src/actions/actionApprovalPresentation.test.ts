@@ -951,6 +951,9 @@ describe('approval field presentation', () => {
         expect.objectContaining({ title: 'Address', value: 'https://example.test/registry.json' }));
       if (actionId === 'registries.sources.delete') expect(admission.presentation.rows).toContainEqual(
         expect.objectContaining({ title: 'Registry', reference: { kind: 'registrySource', id: 'source-a' } }));
+      if (actionId === 'agents.acp.backends.installFromRegistry') expect(admission.presentation.rows).toContainEqual(
+        expect.objectContaining({ title: 'Install on machines', entries: [
+          expect.objectContaining({ reference: { kind: 'machine', id: 'machine-a' } })] }));
     }
     expect(failures).toEqual([]);
   });
