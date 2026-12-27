@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { runTasksWithLimit } from '@/sync/runtime/orchestration/runTasksWithLimit';
+import { registerSessionSidechainTranscriptConsumer } from '@/sync/runtime/sessionRealtimeTranscriptConsumers';
 import { sync } from '@/sync/sync';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -97,6 +98,7 @@ export function useEnsureSidechainsLoaded(params: Readonly<{
     loadSidechain?: ((sidechainId: string) => ReturnType<typeof sync.ensureSidechainMessagesLoaded>) | null;
 }>): SidechainHydrationSnapshot {
     const { enabled, sessionId, sidechainIds, loadSidechain } = params;
+    const canLoad = loadSidechain !== null;
     const normalizedSessionId = React.useMemo(() => normalizeSessionId(sessionId), [sessionId]);
     const [requestedKeysRef] = React.useState<{ current: Set<string> }>(() => ({ current: new Set() }));
     const [retryTimeoutsRef] = React.useState<{ current: Map<string, ReturnType<typeof setTimeout>> }>(() => ({ current: new Map() }));
@@ -123,6 +125,11 @@ export function useEnsureSidechainsLoaded(params: Readonly<{
             sidechainId,
         }));
     }, [enabled, normalizedSessionId, normalizedSidechainIds]);
+
+    React.useEffect(() => {
+        if (!enabled || !normalizedSessionId || normalizedSidechainIds.length === 0 || !canLoad) return;
+        return registerSessionSidechainTranscriptConsumer(normalizedSessionId, normalizedSidechainIds);
+    }, [enabled, normalizedSessionId, normalizedSidechainIds, canLoad]);
 
     const clearRetry = React.useCallback((requestKey: string) => {
         const existing = retryTimeoutsRef.current.get(requestKey);

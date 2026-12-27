@@ -9,7 +9,10 @@ export function shouldInferSessionLifecycleFromTranscript(session: Readonly<{ la
     return !session.latestTurnId;
 }
 
-export function getTaskLifecycleEventFromRawContent(content: unknown, createdAt: number): TaskLifecycleEvent | null {
+export function getTaskLifecycleEventFromRawContent(content: unknown, createdAt: number, sidechainId?: string | null): TaskLifecycleEvent | null {
+    // A Run terminal belongs to its side transcript and cannot settle the parent Session.
+    if (sidechainId) return null;
+
     const rawContent = content as { content?: { type?: string; data?: { type?: string; id?: string } } } | null;
     const contentType = rawContent?.content?.type;
     const dataType = rawContent?.content?.data?.type;

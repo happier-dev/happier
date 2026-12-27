@@ -65,12 +65,12 @@ function buildSocketMessageTelemetryFields(params: Readonly<{
     };
 }
 
-function inferTaskLifecycleFromMessageContent(content: unknown, createdAt: number): {
+function inferTaskLifecycleFromMessageContent(content: unknown, createdAt: number, sidechainId?: string | null): {
     isTaskComplete: boolean;
     isTaskStarted: boolean;
     lifecycleEvent: TaskLifecycleEvent | null;
 } {
-    const lifecycleEvent = getTaskLifecycleEventFromRawContent(content, createdAt);
+    const lifecycleEvent = getTaskLifecycleEventFromRawContent(content, createdAt, sidechainId);
     const isTaskComplete =
         lifecycleEvent?.type === 'task_complete'
         || lifecycleEvent?.type === 'turn_failed'
@@ -600,7 +600,7 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
 
             const shouldInferLifecycle = inferLifecycle && !isRecoveredHistory;
             const { isTaskComplete, isTaskStarted, lifecycleEvent } = shouldInferLifecycle
-                ? inferTaskLifecycleFromMessageContent(decrypted.content, decrypted.createdAt)
+                ? inferTaskLifecycleFromMessageContent(decrypted.content, decrypted.createdAt, lastMessage?.sidechainId ?? rawMessage.sidechainId)
                 : { isTaskComplete: false, isTaskStarted: false, lifecycleEvent: null };
             const latestTurnStatus = latestTurnStatusFromLifecycleEvent(lifecycleEvent);
             if (lifecycleEvent) {

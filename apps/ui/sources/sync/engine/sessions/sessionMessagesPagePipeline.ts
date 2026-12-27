@@ -371,22 +371,18 @@ async function decryptMessagesInBatches(
     return decryptedMessages;
 }
 
-function applySidechainScopeMetadata(params: Readonly<{
-    normalizedMessage: NormalizedMessage;
+function resolvePageSidechainId(params: Readonly<{
     inputSidechainId: unknown;
     scope?: MessagePageScope;
     requestedSidechainId?: string | null;
-}>): void {
+}>): string | null {
     const inputSidechainId = typeof params.inputSidechainId === 'string' && params.inputSidechainId.trim().length > 0
         ? params.inputSidechainId.trim()
         : null;
     const requestedSidechainId = typeof params.requestedSidechainId === 'string' && params.requestedSidechainId.trim().length > 0
         ? params.requestedSidechainId.trim()
         : null;
-    const resolvedSidechainId = inputSidechainId ?? (params.scope === 'sidechain' ? requestedSidechainId : null);
-    if (!resolvedSidechainId) return;
-    params.normalizedMessage.sidechainId = resolvedSidechainId;
-    params.normalizedMessage.isSidechain = true;
+    return inputSidechainId ?? (params.scope === 'sidechain' ? requestedSidechainId : null);
 }
 
 function orderedMessagesForDirection(
@@ -590,8 +586,13 @@ export async function runSessionMessagesPagePipeline(params: {
             if (isLegacyMemoryArtifactTranscriptRow({ localId: decrypted.localId, content: rawRecord })) {
                 continue;
             }
+            const sidechainId = resolvePageSidechainId({
+                inputSidechainId: inputMessage?.sidechainId,
+                scope: params.page.scope,
+                requestedSidechainId: params.page.sidechainId,
+            });
             if (params.lifecyclePolicy === 'emit' && !isRecoveredHistoryTranscriptObservation(inputMessage)) {
-                const lifecycleEvent = getTaskLifecycleEventFromRawContent(rawRecord, decrypted.createdAt);
+                const lifecycleEvent = getTaskLifecycleEventFromRawContent(rawRecord, decrypted.createdAt, sidechainId);
                 if (lifecycleEvent) {
                     lifecycleEvents.push(lifecycleEvent);
                 }
@@ -621,12 +622,10 @@ export async function runSessionMessagesPagePipeline(params: {
                 if (isAuthoritativeUpdate || isNewerRevision || params.authoritativeUpdateMessageIds?.has(normalized.id)) {
                     normalized.isAuthoritativeUpdate = true;
                 }
-                applySidechainScopeMetadata({
-                    normalizedMessage: normalized,
-                    inputSidechainId: inputMessage?.sidechainId,
-                    scope: params.page.scope,
-                    requestedSidechainId: params.page.sidechainId ?? null,
-                });
+                if (sidechainId) {
+                    normalized.sidechainId = sidechainId;
+                    normalized.isSidechain = true;
+                }
                 normalizedMessages.push(normalized);
                 appliedRowCurrentness.push({
                     messageId: normalized.id,

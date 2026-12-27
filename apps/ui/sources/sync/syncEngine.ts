@@ -809,6 +809,7 @@ import {
 } from './engine/sessions/sessionTranscriptRetention';
 import { socketTranscriptStreamSegmentAssembler } from './engine/socket/socketTranscriptStreamSegmentAssembler';
 import {
+    readMountedSessionSidechainTranscriptIds,
     readMountedSessionTranscriptConsumerSessionIdsForRetention,
     subscribeSessionTranscriptConsumerReleases,
 } from './runtime/sessionRealtimeTranscriptConsumers';
@@ -1647,7 +1648,7 @@ class Sync {
       private sessionMessagesWindowStateBySessionId = new Map<string, SessionMessagesWindowState>();
       private sessionMessagesBeforeSeqByKey = new Map<string, number>();
       private sessionMessagesHasMoreOlderByKey = new Map<string, boolean>();
-      private sessionMessagesFetchLatestInFlightByKey = new Set<string>();
+      private sessionMessagesFetchLatestInFlightByKey = new Map<string, Promise<'loaded' | 'not_ready'>>();
       private sessionMessagesFetchedLatestByKey = new Map<string, number>();
       private sessionMessagesLoadingOlderByKey = new Set<string>();
       private deferredMessagesFetchSessionIds = new Set<string>();
@@ -1783,7 +1784,7 @@ class Sync {
       /** When the socket was lost, until one changes catch-up of the new connection has read what changed meanwhile. */
       private liveRevisionsMissedSinceMs: number | null = null;
       private lastSocketOfflineDurationMs: number | null = null;
-      private socketOfflineCatchUpConsumedSessionIds = new Set<string>();
+      private socketOfflineCatchUpConsumedTranscriptKeys = new Set<string>();
       private socketStatus: ApiSocketStatus = 'disconnected';
       /** A routine pause began with this socket connected and it has not been lost since. */
       private socketKeptWhileAway = false;
@@ -2289,12 +2290,12 @@ class Sync {
 	          return Math.max(0, this.lastSocketOfflineDurationMs ?? 0);
 	      }
 
-	      private readSocketOfflineDurationMsForSession(sessionId: string): number {
+	      private readSocketOfflineDurationMsForTranscript(key: string): number {
 	          const offlineForMs = this.readSocketOfflineDurationMs();
 	          if (offlineForMs <= 0) return 0;
 	          if (
 	              this.lastSocketDisconnectedAtMs == null
-	              && this.socketOfflineCatchUpConsumedSessionIds.has(sessionId)
+	              && this.socketOfflineCatchUpConsumedTranscriptKeys.has(key)
 	          ) {
 	              return 0;
 	          }
@@ -4091,7 +4092,7 @@ class Sync {
         this.lastSocketDisconnectedAtMs = null;
         this.liveRevisionsMissedSinceMs = null;
         this.lastSocketOfflineDurationMs = null;
-        this.socketOfflineCatchUpConsumedSessionIds.clear();
+        this.socketOfflineCatchUpConsumedTranscriptKeys.clear();
         this.safeCursorLagState = null;
         this.blockedCursorWakePublished = null;
         this.webSyncClientIdentity = null;
@@ -13227,10 +13228,10 @@ class Sync {
 
           const viewport = this.getSessionViewport(sessionId);
           const isPinned = viewport?.isPinned ?? true;
-          const offlineForMs = this.readSocketOfflineDurationMsForSession(sessionId);
+          const offlineForMs = this.readSocketOfflineDurationMsForTranscript(sessionId);
           // A read can settle after another reconnect. Credit only the gap it started after.
           const offlineCatchUp = offlineForMs > 0 && this.lastSocketDisconnectedAtMs == null
-              ? this.socketOfflineCatchUpConsumedSessionIds : undefined;
+              ? this.socketOfflineCatchUpConsumedTranscriptKeys : undefined;
           const hasAcceptedLocalPending = (storage.getState().sessionPending[sessionId]?.messages ?? []).some((message) => (
               message.deliveryStatus === 'accepted'
               && message.source !== 'server_pending'
@@ -13334,6 +13335,22 @@ class Sync {
               return;
           }
 
+          const catchUpMountedSidechains = async (sidechainIds: ReadonlySet<string>) => {
+              for (const sidechainId of sidechainIds) {
+                  if (!pageOptions.isCurrent()) return;
+                  await this.ensureHostedSidechainMessagesLoaded(sessionId, sidechainId, read);
+              }
+          };
+          const withMountedSidechainCatchUp = async (mainRead: Promise<unknown>) => {
+              if (!this.isForeground || this.pauseController.isPaused()
+                  || this.lastSocketDisconnectedAtMs != null || this.readSocketOfflineDurationMs() <= 0) {
+                  return await mainRead;
+              }
+              const sidechainIds = readMountedSessionSidechainTranscriptIds(sessionId, read.serverId);
+              if (sidechainIds.size === 0) return await mainRead;
+              await Promise.all([mainRead, catchUpMountedSidechains(sidechainIds)]);
+          };
+
           // A previous empty or interrupted open can leave a non-empty session hint with a loaded,
           // zero-row cache. Recover with a snapshot so catch-up does not preserve the blank projection.
           const needsSnapshotLoad = !hasLoadedMessages || (!hasMaterializedMessages && sessionSeqHint > 0);
@@ -13368,9 +13385,9 @@ class Sync {
               // A loaded zero-row transcript is warm state, not a first-ever load. When the
               // session shell now reports durable activity, this snapshot is the on-open catch-up
               // operation and must share the same canonical signal as every other newer repair.
-              await (hasLoadedMessages
-                  ? this.withSessionCatchUpNewer(sessionId, fetchSnapshot)
-                  : fetchSnapshot());
+              await withMountedSidechainCatchUp(
+                  hasLoadedMessages ? this.withSessionCatchUpNewer(sessionId, fetchSnapshot) : fetchSnapshot(),
+              );
               if (!pageOptions.isCurrent()) return;
               storage.getState().setSessionTranscriptLoadIssue(sessionId, null);
               return;
@@ -13507,12 +13524,12 @@ class Sync {
                   }
               },
           });
-          await (isCatchUpWork
+          const mainCatchUp = isCatchUpWork
               ? this.withSessionCatchUpNewer(sessionId, applyCatchUpDecision)
-              : applyCatchUpDecision());
-          if (isCatchUpWork && isCatchUpSessionCurrent()) {
-              offlineCatchUp?.add(sessionId);
-          }
+              : applyCatchUpDecision();
+          await withMountedSidechainCatchUp(mainCatchUp.then(() => {
+              if (isCatchUpWork && isCatchUpSessionCurrent()) offlineCatchUp?.add(sessionId);
+          }));
           if (isCatchUpSessionCurrent()) {
               storage.getState().setSessionTranscriptLoadIssue(sessionId, null);
           }
@@ -13553,7 +13570,7 @@ class Sync {
                   this.sessionMessagesPaginationSupportedByKey.delete(key);
               }
           }
-          for (const key of [...this.sessionMessagesFetchLatestInFlightByKey]) {
+          for (const key of this.sessionMessagesFetchLatestInFlightByKey.keys()) {
               if (key.startsWith(prefix)) {
                   this.sessionMessagesFetchLatestInFlightByKey.delete(key);
               }
@@ -14741,36 +14758,60 @@ class Sync {
               return await this.ensureLiveAgentSidechainRowsLoaded(normalizedSessionId, normalizedSidechainId);
           }
 
+          try {
+              return await this.ensureHostedSidechainMessagesLoaded(normalizedSessionId, normalizedSidechainId);
+          } catch (error) {
+              console.error('Failed to fetch sidechain messages:', error);
+              return 'not_ready';
+          }
+      }
+
+      private async ensureHostedSidechainMessagesLoaded(
+          sessionId: string,
+          sidechainId: string,
+          reconnectRead?: Parameters<Parameters<Sync['withSessionTranscriptRead']>[1]>[0],
+      ): Promise<'loaded' | 'not_ready' | 'in_flight'> {
           const pagingKey = this.buildSessionMessagesPaginationKey({
-              sessionId: normalizedSessionId,
+              sessionId,
               scope: 'sidechain',
-              sidechainId: normalizedSidechainId,
+              sidechainId,
           });
 
+          const inFlight = this.sessionMessagesFetchLatestInFlightByKey.get(pagingKey);
+          if (inFlight) {
+              if (!reconnectRead) return 'in_flight';
+              // An opening read may already cover this reconnect. Failed opening
+              // reads leave coverage unchanged and the reconnect can retry them.
+              await inFlight.catch(() => undefined);
+              if (!reconnectRead.pageOptions.isCurrent()) return 'not_ready';
+          }
+
           // A completed load covers the known Session head, including empty sidechains.
-          // Renewed demand catches up only when durable activity advanced while away.
-          const remoteSeqHint = this.readSessionMessagesRemoteSeqHint(normalizedSessionId);
+          const remoteSeqHint = this.readSessionMessagesRemoteSeqHint(sessionId);
           const fetchedThroughSeq = this.sessionMessagesFetchedLatestByKey.get(pagingKey);
-          if (fetchedThroughSeq !== undefined && fetchedThroughSeq >= remoteSeqHint) {
+          const offlineForMs = this.readSocketOfflineDurationMsForTranscript(pagingKey);
+          const coversKnownHead = fetchedThroughSeq !== undefined && fetchedThroughSeq >= remoteSeqHint;
+          if (offlineForMs <= 0 && (reconnectRead || coversKnownHead)) {
               return 'loaded';
           }
-
-          if (this.sessionMessagesFetchLatestInFlightByKey.has(pagingKey)) {
-              return 'in_flight';
-          }
-
-          this.sessionMessagesFetchLatestInFlightByKey.add(pagingKey);
-          const session = storage.getState().sessions[normalizedSessionId] ?? null;
-          const sessionEncryptionMode = session?.encryptionMode === 'plain' ? 'plain' : 'e2ee';
-          try {
-              return await this.withSessionTranscriptRead<'loaded' | 'not_ready'>(normalizedSessionId, async read => {
+          const sessionEncryptionMode = storage.getState().sessions[sessionId]?.encryptionMode === 'plain' ? 'plain' : 'e2ee';
+          const fetchSidechain = async (read: NonNullable<typeof reconnectRead>): Promise<'loaded' | 'not_ready'> => {
               const pageOptions = read.pageOptions;
+              let coveredSeq = remoteSeqHint;
+              let offlineCatchUp: Set<string> | undefined;
+              // A final page covers the reconnect and the known Home head from
+              // when the page starts, even if an earlier page was in flight then.
+              const startPage = () => {
+                  coveredSeq = this.readSessionMessagesRemoteSeqHint(sessionId);
+                  offlineCatchUp = this.lastSocketDisconnectedAtMs == null && this.readSocketOfflineDurationMsForTranscript(pagingKey) > 0
+                      ? this.socketOfflineCatchUpConsumedTranscriptKeys : undefined;
+              };
               const fetchParams = {
-                  sessionId: normalizedSessionId,
+                  sessionId,
                   serverId: read.serverId,
                   sessionEncryptionMode,
                   scope: 'sidechain',
-                  sidechainId: normalizedSidechainId,
+                  sidechainId,
                   getSessionEncryption: (id) => read.encryption?.getSessionEncryption(id) ?? null,
                   isSessionKnown: read.isSessionKnown,
                   request: read.request,
@@ -14789,30 +14830,37 @@ class Sync {
                   log,
               } satisfies Parameters<typeof fetchAndApplyMessages>[0];
               if (fetchedThroughSeq === undefined) {
+                  startPage();
                   await fetchAndApplyMessages(fetchParams);
               } else {
                   // Follow newer pages from the last covered head, rather than merging a
                   // latest snapshot that could strand a gap above retained older history.
                   let afterSeq = fetchedThroughSeq;
-                  for (;;) {
+                  while (pageOptions.isCurrent()) {
+                      startPage();
                       const result = await fetchAndApplyNewerMessages({
                           ...fetchParams,
                           afterSeq,
                           limit: SESSION_MESSAGES_PAGE_SIZE,
                       });
+                      coveredSeq = Math.max(coveredSeq, result.page.messages.at(-1)?.seq ?? afterSeq);
                       if (result.page.messages.length === 0 || result.page.nextAfterSeq == null) break;
                       afterSeq = result.page.nextAfterSeq;
                   }
               }
               if (!pageOptions.isCurrent()) return 'not_ready';
-              this.sessionMessagesFetchedLatestByKey.set(pagingKey, remoteSeqHint);
+              this.sessionMessagesFetchedLatestByKey.set(pagingKey, coveredSeq);
+              offlineCatchUp?.add(pagingKey);
               return 'loaded';
-              });
-          } catch (error) {
-              console.error('Failed to fetch sidechain messages:', error);
-              return 'not_ready';
+          };
+          const pending = reconnectRead ? fetchSidechain(reconnectRead) : this.withSessionTranscriptRead(sessionId, fetchSidechain);
+          this.sessionMessagesFetchLatestInFlightByKey.set(pagingKey, pending);
+          try {
+              return await pending;
           } finally {
-              this.sessionMessagesFetchLatestInFlightByKey.delete(pagingKey);
+              if (this.sessionMessagesFetchLatestInFlightByKey.get(pagingKey) === pending) {
+                  this.sessionMessagesFetchLatestInFlightByKey.delete(pagingKey);
+              }
           }
       }
 
@@ -15212,7 +15260,7 @@ class Sync {
 	                  this.postSubscriptionChangesCatchUpPending = false;
 	                  if (this.lastSocketDisconnectedAtMs != null) {
 	                      this.lastSocketOfflineDurationMs = Date.now() - this.lastSocketDisconnectedAtMs;
-	                      this.socketOfflineCatchUpConsumedSessionIds = new Set();
+	                      this.socketOfflineCatchUpConsumedTranscriptKeys = new Set();
 		                  }
 		                  this.lastSocketDisconnectedAtMs = null;
 	                  if (shouldClosePostSubscriptionGap) {
@@ -15238,7 +15286,7 @@ class Sync {
 		                      this.lastSocketDisconnectedAtMs = Date.now();
 		                      this.liveRevisionsMissedSinceMs = this.lastSocketDisconnectedAtMs;
 		                      this.lastSocketOfflineDurationMs = null;
-		                      this.socketOfflineCatchUpConsumedSessionIds.clear();
+		                      this.socketOfflineCatchUpConsumedTranscriptKeys.clear();
 		                  }
 		              }
 		          });
@@ -15532,7 +15580,7 @@ class Sync {
           this.deleteSessionMessagesPaginationStateForSession(sessionId);
           this.deferredMessagesFetchSessionIds.delete(sessionId);
           this.deferredForwardLoadingSessions.delete(sessionId);
-          this.socketOfflineCatchUpConsumedSessionIds.delete(sessionId);
+          this.socketOfflineCatchUpConsumedTranscriptKeys.delete(sessionId);
           if (options?.release) this.sessionMessagesWindowStateBySessionId.delete(sessionId);
           else {
               this.sessionMessagesWindowStateBySessionId.set(
