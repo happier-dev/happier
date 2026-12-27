@@ -3,6 +3,7 @@ import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncr
 import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { createSessionTranscriptStoredContentUnavailableError } from '@/api/session/sessionTranscriptStoredContentUnavailable';
 import { findSessionRollbackRange, type SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
+import { openDetachedSessionToolOutput } from '@/session/transport/encryption/openDetachedSessionToolOutput';
 import { openSessionMessageContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 
 import { createTranscriptHistoryNormalizationSequenceState } from './transcriptHistoryRows';
@@ -31,6 +32,7 @@ export type FetchTranscriptRawPageParams = Readonly<{
   scope: TranscriptScope;
   sidechainId?: string | null;
   roles?: readonly StoredTranscriptRole[];
+  includeToolOutput?: true;
   signal?: AbortSignal;
 }>;
 
@@ -76,6 +78,7 @@ function defaultFetchTranscriptRawPage(params: FetchTranscriptRawPageParams): Pr
     scope: params.scope,
     ...(params.sidechainId ? { sidechainId: params.sidechainId } : {}),
     ...(params.roles && params.roles.length > 0 ? { roles: params.roles } : {}),
+    ...(params.includeToolOutput ? { includeToolOutput: true } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
   });
 }
@@ -154,6 +157,7 @@ export async function fetchTranscriptSemanticPage(params: Readonly<{
   mode: TranscriptMode;
   transcriptRoles?: readonly ('user' | 'assistant')[];
   includeTools?: boolean;
+  includeToolOutput?: true;
   includeReasoning?: boolean;
   includeEvents?: boolean;
   includeRaw?: boolean;
@@ -209,6 +213,7 @@ export async function fetchTranscriptSemanticPage(params: Readonly<{
       scope: params.scope,
       ...(params.sidechainId ? { sidechainId: params.sidechainId } : {}),
       ...(params.serverRoles && params.serverRoles.length > 0 ? { roles: params.serverRoles } : {}),
+      ...(params.includeToolOutput ? { includeToolOutput: true } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
     });
     throwIfTranscriptReadAborted(params.signal);
@@ -227,8 +232,11 @@ export async function fetchTranscriptSemanticPage(params: Readonly<{
       rawRowsScanned += 1;
       const rowSeq = typeof row.seq === 'number' && Number.isFinite(row.seq) ? Math.floor(row.seq) : null;
       if (params.rollbackRanges && findSessionRollbackRange(rowSeq, params.rollbackRanges)) continue;
+      const shell = openSessionMessageContent({ ...params.contentContext, content: row.content });
       const extracted = extractSemanticTranscriptItemFromDecryptedPayload({
-        decrypted: openSessionMessageContent({ ...params.contentContext, content: row.content }),
+        decrypted: params.includeToolOutput
+          ? openDetachedSessionToolOutput({ sessionId: params.sessionId, row, shell, crypto: params.contentContext })
+          : shell,
         row,
         index,
         sequenceState,

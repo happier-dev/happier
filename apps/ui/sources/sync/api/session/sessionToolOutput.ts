@@ -3,7 +3,7 @@ import {
     createSessionToolOutputBindingV1,
     readSessionToolOutputBindingV1,
     SessionToolOutputBodyV1Schema,
-    type SessionToolOutputBodyV1,
+    restoreSessionToolOutputBodyV1,
 } from '@happier-dev/protocol/sessions/messages/sessionToolOutputBindingV1';
 import { fetchSessionMessagesPage } from '@happier-dev/sync-client';
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -42,21 +42,6 @@ export function openPlainToolOutput(sessionId: string, row: SessionMessageV1, sh
     return body.success ? { status: 'available', body: body.data } : { status: 'corrupt' };
 }
 
-function restoreResult(
-    output: Record<string, unknown>, body: SessionToolOutputBodyV1,
-): Record<string, unknown> | null {
-    const restored = { ...output, ...body.fields };
-    if (!body.textBlocks.length) return restored;
-    if (!Array.isArray(output.content)) return null;
-    const blocks = [...output.content];
-    for (const { index, text } of body.textBlocks) {
-        const block: unknown = blocks[index];
-        if (!isRecord(block) || block.type !== 'text' || block.text !== '') return null;
-        blocks[index] = { ...block, text };
-    }
-    return { ...restored, content: blocks };
-}
-
 export function readSessionToolOutputResult(shell: unknown, opened: SessionToolOutputOpenResult, toolUseId: string): SessionToolOutputRead {
     if (opened.status === 'unavailable' || opened.status === 'corrupt') return { status: opened.status };
     const record = isRecord(shell) && shell.role === 'agent' && isRecord(shell.content) && shell.content.type === 'acp'
@@ -66,7 +51,7 @@ export function readSessionToolOutputResult(shell: unknown, opened: SessionToolO
     if (opened.status === 'expired') return opened;
     if (opened.status === 'inline') return { status: 'available', result: record.output };
     if (opened.status !== 'available' || !isRecord(record.output)) return { status: 'corrupt' };
-    const result = restoreResult(record.output, opened.body);
+    const result = restoreSessionToolOutputBodyV1(record.output, opened.body);
     return result ? { status: 'available', result } : { status: 'corrupt' };
 }
 

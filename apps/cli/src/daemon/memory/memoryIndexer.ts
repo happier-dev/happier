@@ -15,11 +15,15 @@ import { openSummaryShardIndexDb, type SummaryShardIndexDbHandle } from './summa
 import { openDeepIndexDb, type DeepIndexDbHandle } from './deepIndex/deepIndexDb';
 import type { DecryptedTranscriptRow } from '@/session/replay/decryptTranscriptRows';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { readSessionRollbackRangesV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
+import type { SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
+import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 import {
   resolveSessionEncryptionContextFromCredentials,
   resolveSessionStoredContentEncryptionMode,
   tryDecryptSessionMetadata,
+  tryDecryptSessionOwnerMetadata,
   type SessionStoredContentCryptoContext,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
@@ -119,7 +123,11 @@ async function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Pr
   });
 }
 
-type DeepTranscriptPageRequest = Omit<Parameters<typeof readIndexTranscriptPage>[0], 'token' | 'crypto'>;
+type DeepTranscriptPageRequest = Omit<Parameters<typeof readIndexTranscriptPage>[0], 'token' | 'crypto' | 'rollbackRanges'>;
+type MemorySessionCryptoContext = SessionStoredContentCryptoContext & Readonly<{
+  agentTargetKey: string | null;
+  rollbackRanges: readonly SessionRollbackRangeV1[];
+}>;
 
 export async function createMemoryIndexer(params: Readonly<{
   host: MemoryIndexerHost;
@@ -175,7 +183,7 @@ export async function createMemoryIndexer(params: Readonly<{
     onChange: refreshSources => { externalSourcesNeedRefresh ||= refreshSources; } });
   let externalSourcesNeedRefresh = true;
   let externalSyncPromise: Promise<void> | null = null;
-  const sessionCryptoContextCache = new Map<string, SessionStoredContentCryptoContext & { agentTargetKey: string | null }>();
+  const sessionCryptoContextCache = new Map<string, MemorySessionCryptoContext>();
   const sessionLocality = createMemorySessionLocalityReader({ ...params, readRetainedLocality: params.host.readRetainedLocality });
   const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(params.credentials);
   let embeddingsResolution: Promise<EmbeddingsProviderResolution | null> | null = null;
@@ -200,21 +208,37 @@ export async function createMemoryIndexer(params: Readonly<{
     sessionId: string,
     signal?: AbortSignal,
     cryptoInputs?: MemorySessionInventoryObservation['cryptoInputs'],
-  ): Promise<SessionStoredContentCryptoContext | null> => {
+  ): Promise<MemorySessionCryptoContext | null> => {
     signal?.throwIfAborted();
     const cached = sessionCryptoContextCache.get(sessionId);
-    if (cached) return cached;
+    if (cached) {
+      if (cryptoInputs?.rollbackRanges === undefined) return cached;
+      const updated = { ...cached, rollbackRanges: cryptoInputs.rollbackRanges };
+      sessionCryptoContextCache.set(sessionId, updated);
+      return updated;
+    }
 
-    const raw = cryptoInputs ?? await fetchSessionById({ reason: 'memory-change', projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, token: params.credentials.token, sessionId, signal });
+    const session = cryptoInputs ? null : await fetchSessionById({ reason: 'memory-change',
+      projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, token: params.credentials.token, sessionId, signal });
+    const raw = cryptoInputs ?? session;
     signal?.throwIfAborted();
     if (!raw) return null;
     const metadata = tryDecryptSessionMetadata({ credentials: params.credentials, rawSession: raw });
+    let rollbackRanges = cryptoInputs?.rollbackRanges ?? readSessionRollbackRangesV1FromMetadata(metadata)?.ranges ?? [];
+    if (session?.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
+      const currentness = await readRequesterAccountEncryptionCurrentness({ token: params.credentials.token, signal });
+      signal?.throwIfAborted();
+      const owner = tryDecryptSessionOwnerMetadata({ credentials: params.credentials,
+        accountEncryptionMode: currentness.mode, rawSession: session });
+      if (!owner) return null;
+      rollbackRanges = owner.history?.sessionRollbackRangesV1?.ranges ?? [];
+    }
     const agentTarget = metadata ? resolveAgentExecutionTargetFromSessionMetadata(metadata) : null;
     const agentTargetKey = agentTarget ? buildBackendTargetKeyV2(agentTarget) : null;
 
     const mode = resolveSessionStoredContentEncryptionMode(raw);
     if (mode === 'plain') {
-      const resolved = { mode, ctx: null, agentTargetKey } as const;
+      const resolved = { mode, ctx: null, agentTargetKey, rollbackRanges } as const;
       sessionCryptoContextCache.set(sessionId, resolved);
       return resolved;
     }
@@ -223,7 +247,7 @@ export async function createMemoryIndexer(params: Readonly<{
     if (!ctx) {
       return null;
     }
-    const resolved = { mode, ctx, agentTargetKey } as const;
+    const resolved = { mode, ctx, agentTargetKey, rollbackRanges } as const;
     sessionCryptoContextCache.set(sessionId, resolved);
     return resolved;
   };
@@ -314,7 +338,7 @@ export async function createMemoryIndexer(params: Readonly<{
             const { signal, ...request } = args;
             return await params.host.readRetainedIndexPage(request, signal);
           }
-          return await readIndexTranscriptPage({ ...args, token: params.credentials.token, crypto: cryptoContext });
+          return await readIndexTranscriptPage({ ...args, token: params.credentials.token, crypto: cryptoContext, rollbackRanges: cryptoContext.rollbackRanges });
         } catch (error) {
           if (!(error instanceof AccountEncryptionMaterialUnavailableError)) {
             logMemoryWorkerServerEndpointFailure('transcript page', error);
@@ -682,7 +706,7 @@ export async function createMemoryIndexer(params: Readonly<{
         contentPolicy,
       } as const;
       const page = await (cryptoContext
-        ? fetchMemorySemanticTranscriptPage({ ...request, token: params.credentials.token, contentContext: cryptoContext, signal })
+        ? fetchMemorySemanticTranscriptPage({ ...request, token: params.credentials.token, contentContext: cryptoContext, rollbackRanges: cryptoContext.rollbackRanges, signal })
         : params.host.readRetainedSemanticPage(request, signal)).catch((error: unknown) => {
         signal?.throwIfAborted();
         logMemoryWorkerServerEndpointFailure('selected transcript rows', error);
@@ -824,7 +848,8 @@ export async function createMemoryIndexer(params: Readonly<{
         if (rows?.length && rows.length <= args.limit
           && rows.at(-1)?.seq === lastNeededSeq
           && rows.every((row, index) => row.seq === args.afterSeq + index + 1)) return { rows, exhausted: true };
-        return await deps.fetchDecryptedTranscriptPageAfterSeq({ ...args, roles });
+        return await deps.fetchDecryptedTranscriptPageAfterSeq({ ...args, roles,
+          ...(contentPolicy.includeToolOutputs ? { includeToolOutput: true } : {}) });
       },
       fetchRecentIndexableItems: (sessionId, signal) =>
         fetchRecentIndexableItems(sessionId, signal, undefined, contentPolicy),

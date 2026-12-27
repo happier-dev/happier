@@ -6,6 +6,7 @@ import type { RawSessionListRow } from '@/session/transport/http/sessionsHttp';
 import type { StoredCredentials } from '@/persistence';
 import { openSessionForRead, readSessionOwnerLocality, readSessionOwnerMetadataWithHistory, tryDecryptSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionRollbackRangesV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 
 import { selectSessionsForBackfill } from './selectSessionsForBackfill';
@@ -71,16 +72,22 @@ function readCurrentMemorySessionLocality(params: MemoryLocalityInput): boolean 
 }
 
 export async function readMemorySessionLocality(params: MemoryLocalityInput): Promise<boolean | null> {
-  if (readSessionAccessProjectionRoleV1(params.session) !== 'owner') return false;
+  return (await readMemorySessionOwnerFacts(params))?.local ?? null;
+}
+
+export async function readMemorySessionOwnerFacts(params: MemoryLocalityInput) {
+  if (readSessionAccessProjectionRoleV1(params.session) !== 'owner') return { local: false, rollbackRanges: [] };
   if (params.session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
     const owner = await readSessionOwnerMetadataWithHistory({ credentials: params.credentials,
       accountEncryptionMode: params.accountEncryptionMode, rawSession: params.session });
-    return owner ? isLocalOwner(owner, params.machineId) : null;
+    return owner ? { local: isLocalOwner(owner, params.machineId),
+      rollbackRanges: owner.history?.sessionRollbackRangesV1?.ranges ?? [] } : null;
   }
   const { ownerMetadata: metadata } = await openSessionForRead({ credentials: params.credentials,
     accountEncryptionMode: params.accountEncryptionMode, rawSession: params.session });
   const machineId = readSessionOwnerLocality({ metadata, rawSession: params.session })?.machineId;
-  return machineId == null && metadata === null ? null : machineId === params.machineId;
+  return machineId == null && metadata === null ? null : { local: machineId === params.machineId,
+    rollbackRanges: readSessionRollbackRangesV1FromMetadata(metadata)?.ranges ?? [] };
 }
 
 export function createMemorySessionLocalityReader(params: Readonly<{

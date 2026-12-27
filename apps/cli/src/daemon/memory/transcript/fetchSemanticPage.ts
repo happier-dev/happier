@@ -2,6 +2,7 @@ import {
   fetchTranscriptSemanticPage,
   type FetchTranscriptRawPage,
 } from '@/session/services/transcript/fetchTranscriptSemanticPage';
+import type { SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 
 import { normalizeMemoryContentPolicy, storedTranscriptRolesForPolicy, transcriptRolesForPolicy, type MemoryContentPolicy } from './contentPolicy';
@@ -34,6 +35,7 @@ export async function fetchMemorySemanticTranscriptPage(params: Readonly<{
   scope?: 'main' | 'sidechain' | 'all';
   sidechainId?: string | null;
   contentPolicy?: MemoryContentPolicy | null;
+  rollbackRanges?: readonly SessionRollbackRangeV1[];
   fetchPage?: FetchTranscriptRawPage;
   signal?: AbortSignal;
 }>): Promise<FetchMemorySemanticTranscriptPageResult> {
@@ -55,7 +57,9 @@ export async function fetchMemorySemanticTranscriptPage(params: Readonly<{
     mode: 'transcript',
     transcriptRoles: transcriptRolesForPolicy(policy),
     includeReasoning: policy.includeReasoning,
+    rollbackRanges: params.rollbackRanges,
     includeTools: policy.includeToolSummaries || policy.includeToolOutputs,
+    ...(policy.includeToolOutputs ? { includeToolOutput: true } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
     ...(params.fetchPage ? { fetchPage: params.fetchPage } : {}),
   });

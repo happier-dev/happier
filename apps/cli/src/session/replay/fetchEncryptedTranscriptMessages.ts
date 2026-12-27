@@ -97,6 +97,7 @@ type FetchEncryptedTranscriptMessagesPageParams = Readonly<{
   role?: 'user' | 'agent' | 'event' | 'unknown';
   roles?: readonly ('user' | 'agent' | 'event' | 'unknown')[];
   projection?: 'externalShareableV1' | 'activity';
+  includeToolOutput?: true;
   signal?: AbortSignal;
   deadlineAtMs?: number;
   timeoutMs?: number;
@@ -158,11 +159,12 @@ export async function fetchEncryptedTranscriptMessagesPage(params: FetchEncrypte
       ...(params.role ? { role: params.role } : {}),
       ...(params.roles?.length ? { roles: params.roles } : {}),
       ...(params.projection ? { projection: params.projection } : {}),
+      ...(params.includeToolOutput ? { includeToolOutput: true } : {}),
     });
     const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'GET', path })
       ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
     if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
-    const cacheKey = afterSeq === undefined && !params.resolveAuthorizationHeaders
+    const cacheKey = afterSeq === undefined && !params.resolveAuthorizationHeaders && !params.includeToolOutput
       ? resolveTranscriptPageCacheKey(serverUrl, params.token, path)
       : null;
     const cached = cacheKey ? conditionalTranscriptPageCache.get(cacheKey) : undefined;

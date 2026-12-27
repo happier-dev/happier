@@ -12,6 +12,8 @@ import { DEFAULT_SESSION_SPAWN_OPERATION_TIMEOUT_MS } from '@happier-dev/protoco
 import type { SessionChangeNotification } from '@/api/apiMachine';
 import { configuration } from '@/configuration';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readSessionRollbackRangesV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
+import type { SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import type { StoredCredentials } from '@/persistence';
 import type { DecryptedTranscriptRow } from '@/session/replay/decryptTranscriptRows';
@@ -23,6 +25,7 @@ import { openSessionForRead, resolveSessionEncryptionContextFromCredentials, res
   type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 import { withStoredCredentialRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
 import { fetchSessionById, fetchSessionRecordsBatch, isSessionReadBatchUnsupported, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
+import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 import { AccountEncryptionMaterialUnavailableError } from '@/api/client/encryptionKey';
 import { readRequesterAccountEncryptionCurrentness, waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -47,7 +50,7 @@ import { runMemoryHintsExecutionRun } from './hints/runMemoryHintsExecutionRun';
 import type { ConnectMemoryIndexer, MemoryIndexerConnection, MemoryIndexerHost, MemoryIndexerSnapshot, MemorySessionInventoryObservation } from './memoryIndexerBoundary';
 import type { MemoryQueryEmbedding } from './deepIndex/embeddings/embeddingsProviderTypes';
 import { applyMemoryIndexerPublication } from './memoryIndexerBoundary';
-import { readMemorySessionLocality, resolveMemoryInventorySessionEligibility } from './inventory/refreshMemoryInventory';
+import { readMemorySessionLocality, readMemorySessionOwnerFacts, resolveMemoryInventorySessionEligibility } from './inventory/refreshMemoryInventory';
 import { readIndexTranscriptPage } from './transcript/readIndexTranscriptPage';
 import { fetchMemorySemanticTranscriptPage } from './transcript/fetchSemanticPage';
 
@@ -208,16 +211,20 @@ export async function prepareMemoryWorker(params: Readonly<{
     snapshot = { ...snapshot, worker: { ...snapshot.worker, state: 'error', currentSessionId: null, currentPhase: null, idleGraceUntilMs: null } };
   };
   const withRetainedTranscript = async <T>(sessionId: string, signal: AbortSignal | undefined,
-    use: (crypto: SessionStoredContentCryptoContext) => Promise<T>): Promise<T> => {
+    use: (crypto: SessionStoredContentCryptoContext, rollbackRanges: readonly SessionRollbackRangeV1[]) => Promise<T>): Promise<T> => {
     const rawSession = await fetchSessionById({ reason: 'memory-change', projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION,
       token: params.credentials.token, sessionId, signal });
     signal?.throwIfAborted();
     if (!rawSession || readSessionAccessProjectionRoleV1(rawSession) !== 'owner') throw new AccountEncryptionMaterialUnavailableError();
-    const opened = await openSessionForRead({ credentials: params.credentials, rawSession, accountEncryptionMode: 'e2ee' });
+    const opened = await openSessionForRead({ credentials: params.credentials, rawSession, accountEncryptionMode: 'e2ee', includeRawOwnerMetadata: true });
     try {
       signal?.throwIfAborted();
       if (!opened.crypto) throw new AccountEncryptionMaterialUnavailableError();
-      return await use(opened.crypto);
+      if (rawSession.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
+        if (!opened.rawOwnerMetadata) throw new AccountEncryptionMaterialUnavailableError();
+        return await use(opened.crypto, opened.rawOwnerMetadata.history?.sessionRollbackRangesV1?.ranges ?? []);
+      }
+      return await use(opened.crypto, readSessionRollbackRangesV1FromMetadata(opened.ownerMetadata)?.ranges ?? []);
     } finally {
       if (opened.keyCustody === 'predecessor' && opened.crypto?.mode === 'e2ee') opened.crypto.ctx.encryptionKey.fill(0);
     }
@@ -264,10 +271,10 @@ export async function prepareMemoryWorker(params: Readonly<{
       signal?.throwIfAborted();
       return local;
     },
-    readRetainedIndexPage: (request, signal) => withRetainedTranscript(request.sessionId, signal, crypto =>
-      readIndexTranscriptPage({ ...request, token: params.credentials.token, crypto, signal })),
-    readRetainedSemanticPage: (request, signal) => withRetainedTranscript(request.sessionId, signal, contentContext =>
-      fetchMemorySemanticTranscriptPage({ ...request, token: params.credentials.token, contentContext, signal })),
+    readRetainedIndexPage: (request, signal) => withRetainedTranscript(request.sessionId, signal, (crypto, rollbackRanges) =>
+      readIndexTranscriptPage({ ...request, token: params.credentials.token, crypto, rollbackRanges, signal })),
+    readRetainedSemanticPage: (request, signal) => withRetainedTranscript(request.sessionId, signal, (contentContext, rollbackRanges) =>
+      fetchMemorySemanticTranscriptPage({ ...request, token: params.credentials.token, contentContext, rollbackRanges, signal })),
     readExternalSources: async (refresh, signal) => {
       if (refresh || externalNeedsRefresh) {
         externalNeedsRefresh = false;
@@ -638,6 +645,7 @@ export async function prepareMemoryWorker(params: Readonly<{
    */
   const pushedAdmissions = new Map<string, Readonly<{ basis: MemorySettingsV1;
     acceptsCommittedRows: boolean;
+    rollbackRangeCount: number;
     eligibility: NonNullable<ReturnType<typeof resolveMemoryInventorySessionEligibility>> }>>();
   const hasAdmittedSessionWork = (sessionId: string) => observedSessionIds.has(sessionId) || pendingRevisions.has(sessionId)
     || [...activeSessionRequests].some(request => request.sessionId === sessionId)
@@ -770,25 +778,25 @@ export async function prepareMemoryWorker(params: Readonly<{
         readRequesterAccountEncryptionCurrentness({ token: params.credentials.token, signal }),
       ]);
       // Locality is a read: one lazy history lease for the batch, read only for a Session current custody cannot open.
-      const sessionLocality = await withStoredCredentialRecoveryHistory(params.credentials, async () => {
-        const locality = new Map<string, boolean | null>();
+      const sessionOwnerFacts = await withStoredCredentialRecoveryHistory(params.credentials, async () => {
+        const facts = new Map<string, Awaited<ReturnType<typeof readMemorySessionOwnerFacts>>>();
         for (const session of sessions.values()) {
           if (!session) continue;
-          locality.set(session.id, await readMemorySessionLocality({ ...params, session, accountEncryptionMode: currentness.mode }));
+          facts.set(session.id, await readMemorySessionOwnerFacts({ ...params, session, accountEncryptionMode: currentness.mode }));
         }
-        return locality;
+        return facts;
       });
       for (const { change, request } of requests) {
         signal.throwIfAborted();
         if (stopped || desired !== basis) return;
         if (request.removed) continue;
         const session = sessions.get(change.sessionId);
-        const local = sessionLocality.get(change.sessionId);
-        if (local === null) continue;
-        const eligibility = session && local === true
+        const owner = sessionOwnerFacts.get(change.sessionId);
+        if (owner === null) continue;
+        const eligibility = session && owner?.local === true
           ? resolveMemoryInventorySessionEligibility({ session, backfillPolicy: basis.backfillPolicy,
             includeArchivedSessions: basis.includeArchivedSessions, enabledAtMs: basis.enabledAtMs ?? 0, nowMs: Date.now() }) : null;
-        if (!session || !eligibility) {
+        if (!session || !eligibility || !owner) {
           // This ineligible read cannot write; only other admitted work needs removal.
           pushedAdmissions.delete(change.sessionId);
           committedRowsBySessionId.delete(change.sessionId);
@@ -808,15 +816,19 @@ export async function prepareMemoryWorker(params: Readonly<{
         const observed = pending?.eligibility?.observedSeq ?? snapshot.observedSeqBySessionId.find(([id]) => id === change.sessionId)?.[1];
         const acceptsCommittedRows = readSessionAccessProjectionRoleV1(session) === 'owner';
         if (!acceptsCommittedRows) committedRowsBySessionId.delete(change.sessionId);
-        pushedAdmissions.set(change.sessionId, { basis, eligibility, acceptsCommittedRows });
-        if (observed === eligibility.observedSeq) continue;
+        const rollbackRangeCount = owner.rollbackRanges.length;
+        // Rewind appends owner ranges without advancing the physical transcript.
+        const rewound = rollbackRangeCount > (pushedAdmissions.get(change.sessionId)?.rollbackRangeCount ?? 0);
+        pushedAdmissions.set(change.sessionId, { basis, eligibility, acceptsCommittedRows, rollbackRangeCount });
+        if (!rewound && observed === eligibility.observedSeq) continue;
         pendingRevisions.set(change.sessionId, { ...pending, sessionId: change.sessionId,
           seq: Math.max(pending?.seq ?? 0, eligibility.observedSeq), eligibility,
+          revised: rewound || pending?.revised,
           indexableAppendUnchangedAfterSeq: change.transcriptSuffix?.observedSeq === eligibility.observedSeq
             ? change.transcriptSuffix.unchangedAfterSeq : undefined,
           cryptoInputs: { encryptionMode: session.encryptionMode, dataEncryptionKey: session.dataEncryptionKey,
             effectiveAccess: session.effectiveAccess, share: session.share,
-            metadataLayoutVersion: session.metadataLayoutVersion, metadata: session.metadata },
+            metadataLayoutVersion: session.metadataLayoutVersion, metadata: session.metadata, rollbackRanges: owner.rollbackRanges },
         });
         // Do not hold the change carrier behind transcript/index IO.
         workLoop?.trigger();

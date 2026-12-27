@@ -1,3 +1,4 @@
+import { findSessionRollbackRange, type SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import type { MemoryContentPolicyV1, MemoryCoveragePolicyV1 } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
@@ -39,6 +40,7 @@ export type SyncDeepIndexSettings = Readonly<{
 export type DeepTranscriptPage = Readonly<{
   rows: MemoryDecryptedTranscriptRow[];
   exhausted: boolean;
+  rollbackRanges?: readonly SessionRollbackRangeV1[];
 }>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -151,6 +153,7 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
     const { lastDeepIndexedSeq } = cursors;
     const observedSeq = params.observedSnapshotSeqBySessionId?.get(sessionId);
     let rows: MemoryDecryptedTranscriptRow[] = [];
+    let rollbackRanges: readonly SessionRollbackRangeV1[] | undefined;
     let snapshotItems: MemoryIndexableTranscriptItem[] | undefined;
     let exhausted: boolean;
     // `new_only` admits rows created since enable, so once a pass has applied rows its projection
@@ -183,6 +186,7 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
         });
         rows = Array.isArray(page) ? page : page.rows;
         exhausted = Array.isArray(page) ? page.length === 0 : page.exhausted;
+        rollbackRanges = Array.isArray(page) ? undefined : page.rollbackRanges;
       }
       params.signal?.throwIfAborted();
     } catch (error) {
@@ -206,7 +210,7 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
         }
       }
       const items = snapshotItems ?? rows
-        .filter((row) => !shouldSkipAssistantAcpPayload(
+        .filter((row) => !(rollbackRanges?.length && findSessionRollbackRange(row.seq, rollbackRanges)) && !shouldSkipAssistantAcpPayload(
           row.content,
           params.settings.deep.includeAssistantAcpMessage,
         ))
