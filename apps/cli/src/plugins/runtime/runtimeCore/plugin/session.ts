@@ -156,6 +156,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
     recreateOperations?: (
         intent: RuntimeTurnSessionOpenIntent,
         selection: HostSessionRuntimeFactoryParams['replacementPersonalModelSelection'],
+        binding: HostSessionRuntimeFactoryParams['replacementConnectedAccountBinding'],
     ) => Promise<NativeAgentSessionRuntimeCreation>;
 }>): PluginRuntimeHookOperations & Readonly<{
     setRuntimeReplacementLifecycle?: (lifecycle: HostRuntimeReplacementLifecycle) => void;
@@ -322,6 +323,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         if (!runtimeClosed) return false;
         const nextRuntime = await params.recreateOperations?.(
             intent, replacementLifecycle?.readPersonalModelSelection?.(),
+            replacementLifecycle?.readConnectedAccountBinding?.(),
         );
         if (!nextRuntime) return false;
         const nextOperations = nextRuntime.operations;
@@ -1254,11 +1256,11 @@ export async function createNativeAgentHostSessionRuntimePlan(params: Readonly<{
                     );
                     const operations = bindReplaceableNativeAgentSessionOperations({
                         initialRuntime,
-                        recreateOperations: async (intent, replacementPersonalModelSelection) => {
+                        recreateOperations: async (intent, replacementPersonalModelSelection, replacementConnectedAccountBinding) => {
                             return normalizeNativeAgentSessionRuntimeCreation(
                                 await params.createSessionRuntime(
                                     Object.freeze({ ...intent }),
-                                    { ...runtimeParams, replacementPersonalModelSelection,
+                                    { ...runtimeParams, replacementPersonalModelSelection, replacementConnectedAccountBinding,
                                         metadata: runtimeParams.readConfigurationMetadata?.()
                                             ?? runtimeParams.session.getMetadataSnapshot() ?? runtimeParams.metadata },
                                 ),

@@ -537,6 +537,7 @@ function createScopedMachineAdmissionTransport(
 export type HostRuntimeReplacementLifecycle = Readonly<{
   beforeReplacement(): Promise<void>;
   readPersonalModelSelection?: () => SessionModelSelection | undefined;
+  readConnectedAccountBinding?: () => ProviderBindingLaunchHandoffV1['connectedAccountBinding'];
   onSuccessorProviderBindingAdmitted?: (
     handoff: ProviderBindingLaunchHandoffV1,
   ) => Promise<void>;
@@ -653,6 +654,7 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
   readCredentials?: () => Promise<import('@/persistence').StoredCredentials | null>;
   providerBindingLaunchHandoff?: ProviderBindingLaunchHandoffV1;
   replacementPersonalModelSelection?: SessionModelSelection;
+  replacementConnectedAccountBinding?: ProviderBindingLaunchHandoffV1['connectedAccountBinding'];
   /** True only for the exact matching local cross-agent native-return record. */
   strictNativeResumeIdentity?: boolean;
   pendingQueueDeliveryTiming?: AccountSettings['sessionPendingQueueDeliveryTiming'];
@@ -4462,6 +4464,7 @@ async function runHostedSessionRuntime(
   };
   hookRuntime.setRuntimeReplacementLifecycle?.({
     readPersonalModelSelection: () => modelTransitionCoordinator?.readReplacementPersonalModelSelection(),
+    readConnectedAccountBinding: () => modelTransitionCoordinator?.readReplacementTarget().connectedAccountBinding,
     beforeReplacement: async () => {
       const epochId = `runtime-replacement:${++runtimeReplacementEpoch}`;
       activeRuntimeReplacementEpoch = epochId;

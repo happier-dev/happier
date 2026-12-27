@@ -7361,6 +7361,243 @@ describe('runHostSessionRuntime', () => {
     expect(runSessionLoopLifecycleFn).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['claude', 'account', 'anthropic-messages'], ['claude', 'group', 'anthropic-messages'],
+    ['pi', 'account', 'openai-chat'], ['pi', 'group', 'openai-chat'],
+  ] as const)('sends an owner model override through the running %s gateway (%s)', async (agentId, targetKind, protocol) => {
+    const { handleSessionCommand } = await import('@/cli/commands/session');
+    const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
+    const { runAddedHostedSession } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
+    const { captureConsoleJsonOutput } = await import('@/testkit/logger/captureOutput');
+    const { createAccountEncryptionCurrentnessRequestFixture, createEncryptedSessionContentFixture } =
+      await import('@/testkit/backends/sessionFixtures');
+    const { decrypt } = await import('@/api/encryption');
+    const { sealAccountSettingsV2RawContent } = await import('@/settings/accountSettings/updateAccountSettingsV2WithRetry');
+    const { default: nacl } = await import('tweetnacl');
+    const sessionId = 'running-gateway-session';
+    const accountId = 'runtime-catalog-account';
+    const machineKey = new Uint8Array(32).fill(7);
+    const contentRoot = new Uint8Array(32).fill(8);
+    const token = 'e30.' + Buffer.from(JSON.stringify({ sub: accountId, session: 'runtime-catalog-terminal' })).toString('base64url') + '.fixture';
+    const harness = createHarness(sessionId, { credentials: { token, credentialProvenance: 'stored_session',
+      encryption: { type: 'dataKey', machineKey, publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey, contentRoot } } });
+    const settingsContent = sealAccountSettingsV2RawContent({ credentials: harness.opts.credentials,
+      raw: {}, envelopeKind: 'encrypted', randomBytes: nacl.randomBytes,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) });
+    const agentTargetKey = `agent:happier.agent.${agentId}/${agentId}` as const;
+    const purpose = { consumer: { pluginId: `happier.agent.${agentId}`, localId: agentId }, purpose: 'inference' } as const;
+    const initial = { source: 'connected_account', agentTargetKey, purpose,
+      modelId: 'standin-1', endpointTemplateId: protocol } as const;
+    const account = { service: { pluginId: 'example.gateway', localId: 'gateway' }, accountId: 'gateway-account' };
+    const binding = { purpose, target: targetKind === 'account' ? { kind: 'account', account }
+      : { kind: 'group', group: { service: account.service, groupId: 'gateway-pool' } } } as const;
+    const materialization = { v: 1, kind: 'spawnEnv' } as const;
+    const handoff = (modelId: string) => ({
+      v: 1 as const, materialization, selection: { ...initial, modelId }, connectedAccountBinding: binding,
+      providerBinding: { source: { kind: 'connected_account' as const, purpose, account },
+        model: { id: modelId, name: modelId }, materialization,
+        upstream: { protocol, normalizedUrl: 'http://127.0.0.1:1/v1', credential: 'apiKey' as const } },
+    });
+    harness.config.policyAgentId = agentId;
+    harness.config.providerBindingAdmission = 'runtime';
+    harness.opts.startedBy = 'daemon';
+    harness.opts.backendTarget = { kind: 'backend', backendId: agentId, sourceKind: 'built_in' };
+    harness.opts.modelSelection = { v: 2, updatedAt: 1, ref: initial };
+    harness.config.flavor = agentId;
+    delete harness.deps.createSessionMetadataFn;
+    const initialize = harness.deps.initializeBackendRunSessionFn;
+    harness.deps.initializeBackendRunSessionFn = async opts => {
+      const result = await initialize(opts);
+      await harness.session.updateMetadata((current: Metadata) => ({ ...current, ...opts.metadata }));
+      return { ...result, reportedSessionId: sessionId };
+    };
+    const opens: { kind: string; modelId: string; providerSessionId?: string }[] = [];
+    const delivered: string[] = [];
+    const stop = new AbortController();
+    onTestFinished(() => stop.abort());
+    const conversation = 'gateway-conversation';
+    const contribution = createExternalContributionFixtures(agentId);
+    const pluginId = purpose.consumer.pluginId;
+    const bundled = { provenance: 'first_party', source: { kind: 'bundled' }, pluginId } as const;
+    const sessionCapabilities = {
+      ...contribution.agent.richDefinition.definition.capabilities.sessions,
+      configuration: true,
+    };
+    const prepared = (modelId: string) => ({
+      handoff: handoff(modelId), environmentOverlay: [], additionalRedactionValues: [],
+    });
+    const plan = await createNativeAgentRuntimeSessionPlanFixture({
+      backend: { ...contribution.backend, ...bundled },
+      agent: { ...contribution.agent, ...bundled, identity: purpose.consumer, richDefinition: {
+        ...contribution.agent.richDefinition, provenance: 'first_party', definition: {
+          ...contribution.agent.richDefinition.definition, capabilities: { sessions: sessionCapabilities },
+        },
+      } },
+      lease: { ...createReplacementLease(agentId), pluginId },
+      createSessionHostServiceOwners: createReplacementHostOwners,
+      sessionCapabilities,
+      sessionInput: buildPluginSessionBindingInput({
+        credentials: harness.opts.credentials, directory: harness.opts.directory, startedBy: 'daemon',
+        backendTarget: harness.opts.backendTarget, modelSelection: harness.opts.modelSelection,
+      }),
+      prepareManagedProviderBinding: async () => ({
+        ...prepared(initial.modelId), transformAgentChildLaunchEnvironment: environment => environment, cleanup: null,
+      }),
+      prepareProviderBindingReplacement: async ({ selection }) => {
+        if (!('connectedAccountBinding' in selection)) throw new Error('Expected the incumbent gateway');
+        expect(selection.connectedAccountBinding).toEqual(binding);
+        return { ...prepared(selection.connectedAccountSelection.modelId), cleanup: async () => {} };
+      },
+      runtime: { sessions: { async open(request, context) {
+        const modelId = request.providerBinding?.model.id;
+        if (!modelId) throw new Error('Expected the admitted gateway model');
+        opens.push({ kind: request.kind, modelId, ...(request.kind === 'resume' ? { providerSessionId: request.providerSessionId } : {}) });
+        const models = context.session.services.models.bind({
+          read: () => ({ models: null, currentModelId: modelId }), subscribe: () => ({ dispose() {} }),
+        });
+        let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+        let sequence = 0;
+        const emit = (event: Record<string, unknown>) => listener?.({ sessionId: context.session.id,
+          emittedAtMs: ++sequence, sequence, ...event } as AgentSessionRuntimeEvent);
+        return {
+          async updateConfiguration(configuration) {
+            expect(configuration.model.value).toBe(modelId);
+            return { status: 'applied', changed: ['model'] };
+          },
+          async send(input) {
+            delivered.push(input.input.text);
+            emit({ kind: 'provider-session-id', providerSessionId: conversation });
+            emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+            if (input.delivery.kind === 'newTurn') {
+              emit({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+              emit({ kind: 'turn-complete', turnId: input.delivery.turnId });
+            }
+            return { status: 'admitted' };
+          },
+          watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
+          async dispose() { models.dispose(); },
+        };
+      } } },
+    });
+    setSessionRuntimeFactory(harness.config, plan.config.createSessionRuntime);
+    harness.deps.createPermissionModeQueueStateFn = createPermissionModeQueueState;
+    harness.deps.createProviderEnforcedPermissionHandlerFn = () => new ProviderEnforcedPermissionHandler(
+      harness.session, { logPrefix: '[GatewaySend]' });
+    harness.session.hasPendingProviderInput.mockReturnValue(false);
+    harness.session.fetchCommittedTranscriptLocalIdBaseline = async () => ({ localIds: new Set<string>(), complete: true });
+    const currentness = await createAccountEncryptionCurrentnessRequestFixture(harness.opts.credentials)();
+    let pending: { localId: string; ciphertext: string } | undefined;
+    const readPending = () => pending;
+    const paths: string[] = [];
+    const server = createServer(async (req, res) => {
+      paths.push(`${req.method} ${req.url}`);
+      const sessionPath = `/v2/sessions/${sessionId}`;
+      const reply = (value: unknown) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(value)); };
+      if (req.method === 'GET' && req.url === sessionPath) {
+        reply({ session: { id: sessionId, seq: 1, createdAt: 1, updatedAt: 2, active: true, activeAt: Date.now(),
+          metadataVersion: 1, ownerMetadataVersion: 1, machineId: 'machine-1', agentState: null, agentStateVersion: 0,
+          pendingCount: 0, pendingVersion: 0,
+          ...createEncryptedSessionContentFixture({ sessionId, metadata: harness.session.getMetadataSnapshot(),
+            machineKey, contentRoot, keyMadeByAccount: true }),
+        } });
+      } else if (req.method === 'GET' && req.url === '/v1/account/encryption') {
+        reply({ mode: 'e2ee', updatedAt: 0 });
+      } else if (req.method === 'POST' && req.url?.endsWith('/project-rows/list')) {
+        reply({ status: 'listed', coverage: 'complete', rows: [] });
+      } else if (req.method === 'GET' && req.url === '/v1/account/encryption/currentness') {
+        reply(currentness.data);
+      } else if (req.method === 'GET' && req.url === '/v2/account/settings') {
+        reply({ content: settingsContent, version: 2 });
+      } else if (req.method === 'GET' && req.url === '/v1/features') {
+        reply(harnessHomeFeatures.features);
+      } else if (req.method === 'POST' && req.url === `${sessionPath}/pending`) {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.from(chunk));
+        pending = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        reply({ success: true, didWrite: true, terminal: false, suppressed: false });
+      } else {
+        res.statusCode = 404;
+        reply({ error: 'unsupported fixture route' });
+      }
+    });
+    const onceListening = new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const env = createEnvKeyScope(['HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_HOME_DIR']);
+    const home = await mkdtemp(join(tmpdir(), 'running-gateway-send-'));
+    try {
+      await onceListening;
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Home did not listen');
+      const origin = `http://127.0.0.1:${address.port}`;
+      env.patch({ HAPPIER_SERVER_URL: origin, HAPPIER_WEBAPP_URL: origin, HAPPIER_HOME_DIR: home });
+      reloadConfiguration();
+      harness.opts.accountSettingsContext = await runWithServerHttpBaseUrl(origin, () => bootstrapAccountSettingsContext({
+        credentials: harness.opts.credentials, mode: 'blocking', refresh: 'force',
+      }));
+      harness.session.getServerBinding = () => ({ serverId: 'srv_runtime_catalog_fixture', serverUrl: origin });
+      harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+        const sendToRunner = async (text: string, seq: number, model?: string) => {
+          pending = undefined;
+          const output = captureConsoleJsonOutput();
+          const previousExitCode = process.exitCode;
+          try {
+            // The terminal command and live runner use separate Account settings holders.
+            await runAddedHostedSession({
+              environment: process.env, workingDirectory: home, end: () => {},
+            }, () => handleSessionCommand(['send', sessionId, text, ...(model ? ['--model', model] : []), '--json'],
+              { readCredentialsFn: async () => harness.opts.credentials }));
+            const sent = output.json();
+            expect(sent, JSON.stringify({ sent, paths })).toMatchObject({ ok: true, kind: 'session_send' });
+          } finally {
+            output.restore();
+            process.exitCode = previousExitCode;
+          }
+          const queued = readPending();
+          if (!queued) throw new Error('Missing encrypted Pending input from the command');
+          const { localId, ciphertext } = queued;
+          const record = decrypt(new Uint8Array(32).fill(44), 'dataKey', Buffer.from(ciphertext, 'base64'));
+          const receive = harness.session.onUserMessage.mock.calls.at(-1)?.[0];
+          if (!receive) throw new Error('Missing runner input handler');
+          harness.session.getCommittedUserMessageSeq = (id: string) => id === localId ? seq : null;
+          harness.session.markPendingProviderInputDispatched = vi.fn();
+          receive({ ...record, localId, seq,
+            inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId,
+              verifiedPresentUser: true, sessionRelationship: 'owner' } });
+          expect(params.messageQueue.size()).toBe(1);
+        };
+        await sendToRunner('Start the gateway conversation', 1);
+        harness.session.observeProviderInputSettlement.mockImplementation((outcome: { kind: string }) => {
+          if (outcome.kind === 'rejected_before_effect') stop.abort();
+        });
+        await runPermissionModePromptLoop({ ...params,
+          // These turns use the startup prompt; there are no live instruction edits in this journey.
+          resolveFreshSessionSystemPrompt: undefined,
+          shouldExit: () => stop.signal.aborted, getAbortSignal: () => stop.signal,
+          onAfterLoopBoundary: async boundary => {
+            await params.onAfterLoopBoundary?.(boundary);
+            if (boundary.reason !== 'turn_completed') return;
+            if (delivered.length === 1) await sendToRunner('Send on the selected gateway model', 2, 'standin-2');
+            else stop.abort();
+          },
+        });
+      };
+      await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+      expect(opens, JSON.stringify(harness.session.observeProviderInputSettlement.mock.calls)).toEqual([
+        { kind: 'create', modelId: 'standin-1' },
+        { kind: 'resume', modelId: 'standin-2', providerSessionId: conversation },
+      ]);
+      expect(delivered).toEqual([
+        expect.stringContaining('Start the gateway conversation'),
+        expect.stringContaining('Send on the selected gateway model'),
+      ]);
+    } finally {
+      env.restore();
+      reloadConfiguration();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it.each(['environment', 'runtime', 'runtime-successor', 'runtime-mismatched-selection'] as const)('uses only the exact Connected Account Provider handoff for a qualified model selection (%s)', async (admission) => {
     const harness = createHarness();
     harness.queue.pushIsolate({ text: 'Original request', localId: 'connected-account-original' }, { permissionMode: 'default' });

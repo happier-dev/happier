@@ -2429,7 +2429,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     const signInNames = sessionInputForOpen.bootstrap.source === 'terminal' ? readProviderNamesOfPickedLaunch([params.agent], {}) : [];
                     const presetNames = resolvedLateEnvironment?.presetEnvironmentVariableNames ?? [];
                     let successor: Awaited<ReturnType<NonNullable<typeof params.prepareProviderBindingReplacement>>> | undefined;
-                    const connectedAccountBinding = launchHandoff?.connectedAccountBinding;
+                    const connectedAccountBinding = hostRuntimeParams.replacementConnectedAccountBinding
+                        ?? launchHandoff?.connectedAccountBinding;
                     if (connectedAccountReplacement && !connectedAccountBinding) {
                         throw providerBindingLaunchFailure('provider_binding_changed', 'Provider replacement requires the admitted Connected Account binding');
                     }
