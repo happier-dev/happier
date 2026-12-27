@@ -446,10 +446,15 @@ let pluginDaemonOutputManifestPromise: Promise<PluginDaemonOutputManifestModule>
 let pluginAuthorRuntimeSupportModulesPromise: Promise<PluginAuthorRuntimeSupportModules> | null = null;
 
 let generatorSourceLoader: Promise<import('tsx/esm/api').NamespacedUnregister> | undefined;
+const isGeneratorCli = import.meta.url === pathToFileURL(process.argv[1] ?? '').href;
+let importFromGeneratorProcess = false;
 
 export async function importPluginAuthorRuntimeModules<T>(
   operation: (sourceImport: (specifier: string, parent: string) => Promise<unknown>) => Promise<T>,
 ): Promise<T> {
+  if (importFromGeneratorProcess) {
+    return await operation((specifier, parent) => import(new URL(specifier, parent).href));
+  }
   // All dependencies and authoring modules share one invocation's source graph.
   // tsImport() creates a new namespace per call, duplicating that graph.
   generatorSourceLoader ??= createCliSourceLoader('happier-bundled-plugin-generator');
@@ -4987,8 +4992,12 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     }
     // The caller owns this private captured build output. No checkout
     // publication or workspace writer lock participates in source derivation.
+    if (isGeneratorCli) {
+      // The generator child can use the process's source graph for derivation.
+      await import('../../../../packages/cli-common/registerSourceRuntime.mjs');
+      importFromGeneratorProcess = true;
+    }
     const dependencies = await loadBundledPluginManifestDependencies();
-    await loadPluginAuthorRuntimeForScope('manifest');
     await generateDaemonProjections(options, dependencies);
     timing.phase('daemon-source-derivation');
     return;
@@ -5101,7 +5110,7 @@ export async function runBundledPluginGeneratorCli(
   return process.env.HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE === 'artifact' && result.failures.length > 0 ? 1 : 0;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isGeneratorCli) {
   try {
     const status = await runBundledPluginGeneratorCli(process.argv.slice(2), console.log);
     if (status !== 0) process.exitCode = status;

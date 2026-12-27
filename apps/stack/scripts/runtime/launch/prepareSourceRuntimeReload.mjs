@@ -306,8 +306,6 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
       await pending.setPhase({ phase: 'checking' });
       // An automatic miss must replace the old UI selection as part of the server swap.
       const uiSelection = ui ?? (components.server && uiMode === 'auto' ? null : undefined);
-      const retainedControl = stackControl && Object.keys(components).length
-        ? await retainPlacedStackControl({ stackBaseDir, stackControl, pending }) : undefined;
       const migration = { server: components.server, env: serverEnv, stackBaseDir,
         currentServerDir: join(repoDir, 'apps/server'), signal: pending.signal };
       const preflightPhase = retainedDatabasePreflightPhase({ ...migration, retainedHostStack });
@@ -316,18 +314,21 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
         finishPhase('retained-db-preflight');
       };
       if (preflightPhase === 'before') await preflight();
-      const check = () => admitSourceRuntimeReload({ stackBaseDir, components, ui: uiSelection, pending, stackControl: retainedControl,
+      // The probes validate the components. Selection still needs the durable
+      // control root for future placed commands and rollback.
+      const retainControl = stackControl && Object.keys(components).length
+        ? retainPlacedStackControl({ stackBaseDir, stackControl, pending }) : Promise.resolve(undefined);
+      const check = () => admitSourceRuntimeReload({ stackBaseDir, components, ui: uiSelection, pending,
         env: { ...serverEnv, HAPPIER_STACK_REPO_DIR: repoDir }, logger });
-      let admitted;
-      try {
-        admitted = await check();
-      } catch (error) {
+      const readiness = check().catch(async error => {
         pending.signal.throwIfAborted();
         // Readiness retries the finished capture, never producer preparation.
         // The probes keep their existing budget and cancellation signal.
         await log(`[reload] readiness failed; retrying adoption of the same producer capture:${formatSourceReloadRefusal(error, env)}`);
-        admitted = await check();
-      }
+        return await check();
+      });
+      preparations.push(retainControl, readiness);
+      const [retainedControl, admitted] = await Promise.all([retainControl, readiness]);
       finishPhase('replacement-checks');
       if (preflightPhase === 'after') await preflight();
       const sourceCaptures = { ...remote?.sourceCaptures, ...Object.fromEntries(Object.entries(components)
@@ -345,7 +346,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
       // restart owner restarts it if the replacement fails after retirement.
       await pending.publishPreparation(() => recordSourceSelectionRollback({ stackBaseDir, env }));
       await remote?.activate();
-      await admitted.activate();
+      await admitted.activate(retainedControl);
       finishPhase('selection');
       // Successful selection is already authoritative. A diagnostic write must
       // not mislabel a validated graph as a failed preparation afterwards.

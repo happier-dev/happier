@@ -1827,7 +1827,7 @@ export async function retainPlacedStackControl({ stackBaseDir, stackControl, pen
  * that its processes have loaded it. Preparation never writes these pointers.
  * A null UI selection clears the previous export on activation. Omit it to keep that selection.
  */
-export async function admitSourceRuntimeReload({ stackBaseDir, components, ui, pending, signal = pending?.signal, stackControl, env = process.env, logger = console }) {
+export async function admitSourceRuntimeReload({ stackBaseDir, components, ui, pending, signal = pending?.signal, env = process.env, logger = console }) {
   signal?.throwIfAborted();
   if (components.daemon) {
     const started = performance.now();
@@ -1871,7 +1871,7 @@ export async function admitSourceRuntimeReload({ stackBaseDir, components, ui, p
       logSourceRuntimePhase('server', 'replacement-smoke', started, undefined, logger);
     }
   }
-  return { activate: () => activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending, signal, stackControl }) };
+  return { activate: stackControl => activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending, signal, stackControl }) };
 }
 
 export async function activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending, signal = pending?.signal, stackControl }) {
