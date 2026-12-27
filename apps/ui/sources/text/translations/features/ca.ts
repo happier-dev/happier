@@ -21970,7 +21970,7 @@ const voiceMomentsTranslations = { ca: {
         setupServiceDetail: 'Què t’escolta i et respon. Ho pots canviar més tard.',
         setupChange: 'Canvia',
         setupReadinessTitle: ({ service }) => `Acaba de configurar ${service}`,
-        setupReadinessDone: 'Tot el necessari està a punt',
+        setupReadinessDone: 'El servei de veu està configurat',
         setupReadinessDoneOnMachine: ({ machine }) => `Models de veu instal·lats a ${machine}`,
         setupReadinessTitleGeneric: 'Prepara el servei',
         setupReadinessUnknown: 'Obre’n la configuració per veure què li falta.',

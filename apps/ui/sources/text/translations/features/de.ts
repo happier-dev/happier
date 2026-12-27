@@ -21632,7 +21632,7 @@ const voiceMomentsTranslations = { de: {
         setupServiceDetail: 'Was dich hört und antwortet. Du kannst es später ändern.',
         setupChange: 'Ändern',
         setupReadinessTitle: ({ service }) => `${service} fertig einrichten`,
-        setupReadinessDone: 'Alles Nötige ist eingerichtet',
+        setupReadinessDone: 'Der Sprachdienst ist eingerichtet',
         setupReadinessDoneOnMachine: ({ machine }) => `Sprachmodelle auf ${machine} installiert`,
         setupReadinessTitleGeneric: 'Dienst bereit machen',
         setupReadinessUnknown: 'Öffne die Einstellungen, um zu sehen, was noch fehlt.',

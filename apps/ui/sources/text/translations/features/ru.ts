@@ -21996,7 +21996,7 @@ const voiceMomentsTranslations = { ru: {
         setupServiceDetail: 'Что слышит вас и отвечает. Это можно изменить позже.',
         setupChange: 'Изменить',
         setupReadinessTitle: ({ service }) => `Завершите настройку ${service}`,
-        setupReadinessDone: 'Всё необходимое готово',
+        setupReadinessDone: 'Голосовой сервис настроен',
         setupReadinessDoneOnMachine: ({ machine }) => `Речевые модели установлены на ${machine}`,
         setupReadinessTitleGeneric: 'Подготовьте сервис',
         setupReadinessUnknown: 'Откройте настройки, чтобы проверить, чего не хватает.',

@@ -102,7 +102,7 @@ export const voiceMomentsTranslationsEnglish = { en: {
         setupServiceDetail: 'What hears you and speaks back. You can change it later.',
         setupChange: 'Change',
         setupReadinessTitle: ({ service }) => `Finish setting up ${service}`,
-        setupReadinessDone: 'Everything it needs is set up',
+        setupReadinessDone: 'Voice service is set up',
         setupReadinessDoneOnMachine: ({ machine }) => `Speech models installed on ${machine}`,
         setupReadinessTitleGeneric: 'Get the service ready',
         setupReadinessUnknown: 'Open its settings to check what it still needs.',

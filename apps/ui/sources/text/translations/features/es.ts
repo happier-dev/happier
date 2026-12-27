@@ -21892,7 +21892,7 @@ const voiceMomentsTranslations = { es: {
         setupServiceDetail: 'Lo que te escucha y te responde. Puedes cambiarlo después.',
         setupChange: 'Cambiar',
         setupReadinessTitle: ({ service }) => `Termina de configurar ${service}`,
-        setupReadinessDone: 'Todo lo necesario está listo',
+        setupReadinessDone: 'El servicio de voz está configurado',
         setupReadinessDoneOnMachine: ({ machine }) => `Modelos de voz instalados en ${machine}`,
         setupReadinessTitleGeneric: 'Prepara el servicio',
         setupReadinessUnknown: 'Abre su configuración para ver qué le falta.',

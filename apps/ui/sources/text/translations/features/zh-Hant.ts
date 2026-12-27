@@ -21853,7 +21853,7 @@ const voiceMomentsTranslations = { 'zh-Hant': {
         setupServiceDetail: '聆聽並回應你的服務。之後可以更改。',
         setupChange: '更改',
         setupReadinessTitle: ({ service }) => `完成 ${service} 的設定`,
-        setupReadinessDone: '所需的一切都已就緒',
+        setupReadinessDone: '語音服務已設定好',
         setupReadinessDoneOnMachine: ({ machine }) => `語音模型已安裝在 ${machine}`,
         setupReadinessTitleGeneric: '準備好服務',
         setupReadinessUnknown: '開啟設定，查看還缺少什麼。',

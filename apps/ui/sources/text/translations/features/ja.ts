@@ -21893,7 +21893,7 @@ const voiceMomentsTranslations = { ja: {
         setupServiceDetail: 'あなたの声を聞いて応答するもの。後で変更できます。',
         setupChange: '変更',
         setupReadinessTitle: ({ service }) => `${service}のセットアップを完了`,
-        setupReadinessDone: '必要なものはすべて準備できました',
+        setupReadinessDone: '音声サービスは設定済みです',
         setupReadinessDoneOnMachine: ({ machine }) => `${machine} に音声モデルをインストール済み`,
         setupReadinessTitleGeneric: 'サービスを準備',
         setupReadinessUnknown: '設定を開いて、まだ必要なものを確認してください。',

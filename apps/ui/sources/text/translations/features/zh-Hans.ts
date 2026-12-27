@@ -21833,7 +21833,7 @@ const voiceMomentsTranslations = { 'zh-Hans': {
         setupServiceDetail: '聆听并回应你的服务。之后可以更改。',
         setupChange: '更改',
         setupReadinessTitle: ({ service }) => `完成 ${service} 的设置`,
-        setupReadinessDone: '所需的一切都已就绪',
+        setupReadinessDone: '语音服务已设置好',
         setupReadinessDoneOnMachine: ({ machine }) => `语音模型已安装在 ${machine}`,
         setupReadinessTitleGeneric: '准备好服务',
         setupReadinessUnknown: '打开设置，查看还缺少什么。',
