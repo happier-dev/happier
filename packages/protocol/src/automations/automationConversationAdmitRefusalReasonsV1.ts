@@ -5,4 +5,5 @@ export const AUTOMATION_CONVERSATION_ADMIT_REFUSAL_REASONS_V1 = [
   'scopedTriggerIdentityMismatch',
   'watchCompleted',
   'bot_paused',
+  'targetUnavailable',
 ] as const;

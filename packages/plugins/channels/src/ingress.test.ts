@@ -6220,6 +6220,25 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     });
   });
 
+  it('checkpoints an unavailable workflow binding without retrying its occurrence', async () => {
+    const harness = createIngressHarness({
+      execute: async () => ({ kind: 'refused', reason: 'targetUnavailable', checkpointSafe: true }),
+    });
+    setAutomationBindingWithoutFinalResult(harness.rows);
+    const input = observation({ messageRevision: 'edit:1' });
+
+    await ingestConversationProviderObservationForInvocation(input, harness.context);
+    await ingestConversationProviderObservationForInvocation(input, harness.context);
+
+    expect(harness.execute).toHaveBeenCalledTimes(1);
+    const obligation = [...harness.rows.values()].find((row) => row.value['record-kind'] === 'ingress-obligation');
+    expect(obligation?.value.payload).toMatchObject({
+      lifecycle: { phase: 'terminal' },
+      disposition: 'rejected',
+      nonAdmission: { reason: 'targetUnavailable', senderFeedbackEligible: false },
+    });
+  });
+
   it('refuses retained author attestation before a trusted /new spawn', async () => {
     const harness = createIngressHarness({ availableSessionIds: ['session-1', 'session-2'], execute: (actionId): JsonValue => {
       if (actionId === 'session.spawn_new') return { type: 'success', disposition: 'created', sessionId: 'session-2',

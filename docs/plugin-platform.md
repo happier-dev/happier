@@ -513,7 +513,10 @@ Automation owns eligibility, paging and nonsecret execution consequences;
 the SDK projects its exact input/result schemas for the Channels declaration.
 Clients consume this Channels Action rather than invoking the plugin-only host
 Action directly. Matching Protocol, SDK, Channels and UI source reload together;
-the existing target-list shapes, authority checks and wire epoch are unchanged.
+the target list and binding verification offer Workflows that accept the
+conversation cause. Hosted Cloud jobs such as Data View refreshes are excluded
+before paging. A stale binding to one settles with the permanent
+`targetUnavailable` reason, so Channels can checkpoint the message.
 
 ## Channel Session status (unreleased 0.3)
 

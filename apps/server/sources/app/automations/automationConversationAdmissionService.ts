@@ -508,7 +508,7 @@ async function createConversationRunTx(params: Readonly<{
             accountId: params.accountId,
             deletedAt: null,
         },
-        select: { targetType: true, scopeSessionId: true },
+        select: { targetType: true, scopeSessionId: true, cloudJobKind: true },
     });
     if (!automation) {
         return blocked("temporarilyUnavailable");
@@ -526,8 +526,10 @@ async function createConversationRunTx(params: Readonly<{
 
     const eligibility = classifyAutomationConversationTargetEligibilityV1({
         targetType: automation.targetType,
+        cloudJobKind: automation.cloudJobKind,
         resultDelivery: plan.replyHandoff === null ? "none" : "finalResult",
     });
+    if (eligibility === "targetUnavailable") return refused(eligibility);
     if (eligibility !== "eligible") return blocked(eligibility);
 
     if (plan.scopedTrigger !== undefined) {

@@ -905,7 +905,10 @@ the result is delivered back into the conversation.
 For a verified workflow that starts or continues a Session, the binding can
 deliver the final result or deliver no result. Execution-run workflows support
 no result delivery through a channel. Happier rejects an unsupported pairing or
-binding before saving it.
+binding before saving it. The picker offers workflows that a conversation can
+start. Hosted jobs such as Cloud Data View refreshes run through their own
+triggers. A channel message sent through an existing binding to a hosted job
+finishes without retrying; choose a different workflow for that binding.
 
 Final-result delivery uses the same Conversation result envelope, encrypted
 handoff, and delivery custody as the Session itself. Channels does not keep a

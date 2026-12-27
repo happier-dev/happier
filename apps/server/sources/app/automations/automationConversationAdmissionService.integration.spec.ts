@@ -1387,6 +1387,60 @@ describe("Automation Conversation admission database boundary", () => {
         await expect(db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).resolves.toBe(1);
     });
 
+    it("omits a hosted Data View before paging and refuses its stale conversation binding", async () => {
+        await configurePlainExistingSessionTarget();
+        const hostedAutomationId = "automation-cloud-data-view";
+        const view = await db.dataView.create({
+            data: {
+                accountId: ACCOUNT_ID,
+                viewArtifactId: "conversation-view-artifact",
+                sourceKind: "analytics_view",
+                sourceRef: { kind: "analytics_view", id: "checkout" },
+                revision: 1,
+                hostedSourceCiphertext: new Uint8Array([1]),
+                rowLimit: 10,
+                outputBytesLimit: 1000,
+            },
+        });
+        await db.automation.create({
+            data: {
+                id: hostedAutomationId,
+                accountId: ACCOUNT_ID,
+                name: "Hosted Data View",
+                enabled: true,
+                templateCiphertext: "",
+                templateVersion: 3,
+                cloudJobKind: "data_view_run",
+                cloudDataViewId: view.id,
+                cloudDataViewRevision: view.revision,
+            },
+        });
+        for (const automationId of [hostedAutomationId, AUTOMATION_ID]) {
+            await db.automationTrigger.create({
+                data: { automationId, kind: "schedule", enabled: true, revision: 1, scheduleKind: "interval", everyMs: 60_000 },
+            });
+        }
+        const target = await listAutomationConversationTargetsV1({ accountId: ACCOUNT_ID, caller, input: { limit: 1 } });
+        expect.soft(target.items.map((item) => item.automationId)).toEqual([AUTOMATION_ID]);
+        expect.soft(target.nextCursor).toBeNull();
+
+        const verifyTarget = (automationId: string) => verifyAutomationConversationTargetV1({
+            accountId: ACCOUNT_ID, caller, input: { automationId, resultDelivery: "finalResult" },
+        });
+        expect.soft(await verifyTarget(hostedAutomationId)).toEqual({ kind: "notVerified", reason: "notFound" });
+        expect(await verifyTarget(AUTOMATION_ID)).toEqual({ kind: "verified" });
+
+        const admitTarget = (automationId: string) => admitAutomationConversationV1({
+            accountId: ACCOUNT_ID, caller,
+            input: { ...conversationInput({ resultDelivery: { kind: "none" } }), automationId },
+        });
+        expect.soft(await admitTarget(hostedAutomationId)).toEqual({
+            kind: "refused", reason: "targetUnavailable", checkpointSafe: true,
+        });
+        expect(await admitTarget(AUTOMATION_ID)).toMatchObject({ kind: "admitted", checkpointSafe: true });
+        expect(await db.automationRun.count({ where: { automationId: hostedAutomationId } })).toBe(0);
+    });
+
     it("lists, verifies, and admits an existing Account Automation for an out-of-tree plugin", async () => {
         const externalPluginId = "acme.slack-bridge";
         const externalMaterializationId = "materialization-acme-slack-bridge";

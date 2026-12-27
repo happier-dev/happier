@@ -50,6 +50,10 @@ function readAutomationConversationTargetLabel(row: Readonly<{ id: string; name:
     return name.length >= 1 && name.length <= 128 ? name : row.id;
 }
 
+// Hosted Cloud jobs run through their own causes. This predicate is also used
+// in the picker query so hosted jobs never consume a page slot.
+const conversationCauseTarget = { cloudJobKind: null } as const;
+
 /**
  * Canonical capability decision shared by target verification and the final
  * admission writer. `executionRun` currently has no truthful text-result
@@ -58,8 +62,10 @@ function readAutomationConversationTargetLabel(row: Readonly<{ id: string; name:
  */
 export function classifyAutomationConversationTargetEligibilityV1(params: Readonly<{
     targetType: AutomationTargetType | null;
+    cloudJobKind: string | null;
     resultDelivery: "none" | "finalResult";
-}>): "eligible" | "resultDeliveryUnsupported" {
+}>): "eligible" | "targetUnavailable" | "resultDeliveryUnsupported" {
+    if (params.cloudJobKind !== conversationCauseTarget.cloudJobKind) return "targetUnavailable";
     return params.resultDelivery === "finalResult" && params.targetType === "execution_run"
         ? "resultDeliveryUnsupported"
         : "eligible";
@@ -207,7 +213,7 @@ export async function matchScopedAutomationConversationTriggersBatchTx(params: R
 /**
  * Side-effect-free target verification for conversation-binding persistence.
  * A conversation binding is an additional invocation source for an Automation
- * the Account already owns, so trigger kind does not restrict the target and
+ * the Account already owns that supports the conversation cause, and
  * several bindings may name the same one. The selected result-delivery policy
  * must still be supported by that Automation's execution target.
  * Automation storage and plugin-materialization currentness remain at their
@@ -240,6 +246,7 @@ export async function verifyAutomationConversationTargetV1(params: Readonly<{
                 id: true,
                 scopeSessionId: true,
                 targetType: true,
+                cloudJobKind: true,
             },
         });
         if (!automation) {
@@ -256,12 +263,13 @@ export async function verifyAutomationConversationTargetV1(params: Readonly<{
         }
         const eligibility = classifyAutomationConversationTargetEligibilityV1({
             targetType: automation.targetType,
+            cloudJobKind: automation.cloudJobKind,
             resultDelivery: input.resultDelivery ?? "none",
         });
         if (eligibility !== "eligible") {
             return AutomationConversationTargetVerifyResultV1Schema.parse({
                 kind: "notVerified",
-                reason: eligibility,
+                reason: eligibility === "targetUnavailable" ? "notFound" : eligibility,
             });
         }
         return AutomationConversationTargetVerifyResultV1Schema.parse({
@@ -272,11 +280,9 @@ export async function verifyAutomationConversationTargetV1(params: Readonly<{
 
 /**
  * Current-materialization-scoped selector for conversation-binding
- * composition. Any Automation the Account owns can take a conversation as an
- * additional invocation source, so this projects every current Automation
- * independently of its zero-or-more automatic triggers. Verification remains the final authority at
- * binding create; this projection neither carries nor grants target execution
- * authority.
+ * composition. This projects Account-owned targets that support conversation
+ * admission independently of their automatic triggers. Verification remains
+ * the final authority at binding creation.
  */
 export async function listAutomationConversationTargetsV1(params: Readonly<{
     accountId: string;
@@ -299,6 +305,7 @@ export async function listAutomationConversationTargetsV1(params: Readonly<{
             where: {
                 accountId: params.accountId,
                 deletedAt: null,
+                ...conversationCauseTarget,
                 ...(input.cursor === undefined || input.cursor === null
                     ? {}
                     : { id: { gt: input.cursor } }),
