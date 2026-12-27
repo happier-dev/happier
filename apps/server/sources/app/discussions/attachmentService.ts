@@ -89,6 +89,7 @@ export async function discardDiscussionAttachmentCandidate(prepared: Pick<Prepar
     // Only the exact committed locator protects bytes; a shared blob id does not.
     if (await db.discussionAttachment.findFirst({ where: { storageKey: prepared.row.storageKey }, select: { blobId: true } })) return;
     await discardAccountPrivateFileCandidate({ accountId: prepared.accountId, path: prepared.row.storageKey,
+        writingReuseKey: `${discussionAttachmentWritingUploadPrefix}${prepared.row.blobId}`,
         rejectedReuseKey: discussionAttachmentRejectedUploadReuseKey(prepared.row.blobId) });
 }
 

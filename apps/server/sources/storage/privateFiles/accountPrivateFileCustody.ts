@@ -177,21 +177,26 @@ export async function deleteUnrecordedPrivateFile(path: string): Promise<void> {
     }
 }
 
-/** Retain an exact rejected candidate locator before attempting private deletion. */
+/**
+ * Mark the candidate rejected before its file is deleted, so a failed deletion can be retried. Only a candidate that is
+ * still being written, or was rejected already, is deleted: once settled, its file belongs to saved content, also when
+ * the writer never got the answer.
+ */
 export async function discardAccountPrivateFileCandidate(input: Readonly<{
-    accountId: string; path: string; rejectedReuseKey: string;
+    accountId: string; path: string; writingReuseKey: string; rejectedReuseKey: string;
 }>): Promise<void> {
-    const custody = await db.uploadedFile.upsert({
-        where: { accountId_path: { accountId: input.accountId, path: input.path } },
-        create: { accountId: input.accountId, path: input.path, reuseKey: input.rejectedReuseKey },
-        update: { reuseKey: input.rejectedReuseKey },
-    }).catch(async (error: unknown) => {
-        // An erased Account can't hold the locator; every other failure keeps the one it has.
-        if (await db.account.findUnique({ where: { id: input.accountId }, select: { id: true } })) throw error;
-        return null;
+    const { accountId, path, writingReuseKey, rejectedReuseKey } = input;
+    const claimed = await db.uploadedFile.updateMany({
+        where: { accountId, path, reuseKey: { in: [writingReuseKey, rejectedReuseKey] } },
+        data: { reuseKey: rejectedReuseKey },
     });
-    if (!custody) return await deleteUnrecordedPrivateFile(input.path);
-    await deleteAccountPrivateFileUpload({ id: custody.id, accountId: input.accountId, path: custody.path });
+    if (claimed.count === 0) {
+        // Erasing the Account removed the entry together with everything that could use the file.
+        if (!await db.account.findUnique({ where: { id: accountId }, select: { id: true } })) await deleteUnrecordedPrivateFile(path);
+        return;
+    }
+    await deletePrivateFile(path);
+    await db.uploadedFile.deleteMany({ where: { accountId, path, reuseKey: rejectedReuseKey } });
 }
 
 /** Discard after a refusal that is already the result: cleanup custody retries the file, so a failure here is only logged. */

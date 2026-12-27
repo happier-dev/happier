@@ -182,6 +182,7 @@ export async function discardArtifactBlobCandidate(prepared: Pick<PreparedArtifa
     // Capture before deletion: failed candidates may have no Artifact parent,
     // and a storage outage must not lose the only exact private locator.
     await discardAccountPrivateFileCandidate({ accountId: prepared.accountId, path: prepared.row.storageKey,
+        writingReuseKey: `${artifactBlobWritingUploadPrefix}${prepared.row.artifactId}`,
         rejectedReuseKey: artifactBlobRejectedUploadReuseKey(prepared.row.artifactId) });
 }
 
