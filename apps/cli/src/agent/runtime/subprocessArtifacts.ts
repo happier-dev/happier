@@ -1,6 +1,7 @@
 import { chmod, mkdir } from 'node:fs/promises';
-import { createWriteStream, type WriteStream } from 'node:fs';
+import { createWriteStream } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { finished } from 'node:stream/promises';
 
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
@@ -69,13 +70,16 @@ export async function createBoundedTextFileAppender(params: Readonly<{
 }>): Promise<BoundedTextFileAppender> {
   await mkdir(dirname(params.filePath), { recursive: true, mode: 0o700 });
 
-  let stream: WriteStream | null = createWriteStream(params.filePath, { flags: 'a', mode: 0o600 });
+  const stream = createWriteStream(params.filePath, { flags: 'a', mode: 0o600 });
+  const settled = finished(stream, { cleanup: true }).catch(() => {
+    // Diagnostic capture is optional.
+  });
   let bytesWritten = 0;
   let truncationWritten = false;
   const maxBytes = Math.max(0, Math.floor(params.maxBytes));
 
   const append = (text: string) => {
-    if (!stream) return;
+    if (stream.destroyed || stream.writableEnded) return;
     if (!text) return;
 
     const buf = Buffer.from(String(text));
@@ -102,10 +106,8 @@ export async function createBoundedTextFileAppender(params: Readonly<{
   };
 
   const close = async () => {
-    const s = stream;
-    stream = null;
-    if (!s) return;
-    await new Promise<void>((resolve) => s.end(resolve));
+    if (!stream.destroyed && !stream.writableEnded) stream.end();
+    await settled;
   };
 
   return { path: params.filePath, append, close };

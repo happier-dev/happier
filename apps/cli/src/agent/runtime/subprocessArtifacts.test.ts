@@ -8,6 +8,17 @@ import { createBoundedTextFileAppender, createSubprocessStderrAppender } from '.
 import { runAddedHostedSession } from './lifecycle/hostedSessionScope';
 
 describe('subprocessArtifacts', () => {
+  it('settles close when the diagnostic file cannot be opened', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'happier-stderr-directory-'));
+    try {
+      const appender = await createBoundedTextFileAppender({ filePath: directory, maxBytes: 5 });
+      appender.append('hello');
+      await appender.close();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('keeps concurrent hosted Sessions diagnostic selection and byte budgets isolated', async () => {
     const artifactsRoot = mkdtempSync(join(tmpdir(), 'happier-scoped-artifacts-'));
     try {
