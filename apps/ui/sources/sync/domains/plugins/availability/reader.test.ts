@@ -27,6 +27,7 @@ import { acquirePluginSelectedArtifactLease } from './artifactLease';
 import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1, normalizePluginUiDestinationBindingV1, PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { admitDeclarativeStaticModel } from '@/components/plugins/surfaces/declarativeStaticModel';
+import { resolveProjectedPluginUiClientExecutables } from '@/components/plugins/reactNative/clientExecutableProjection';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
@@ -1589,7 +1590,12 @@ describe('Plugin Account Availability reader', () => {
         expect(action?.secretInputPaths).toEqual(['tone']);
     });
 
-    it.each(['account', 'client'] as const)('projects current %s Actions and exact graphs without a Machine, retiring disabled and replaced custody', (target) => {
+    it.each([
+        { target: 'account', actionId: 'read', resourceSlot: 'resources/status' },
+        { target: 'client', actionId: 'read', resourceSlot: 'resources/status' },
+        { target: 'account', actionId: 'resources/status', resourceSlot: 'resources:status' },
+        { target: 'client', actionId: 'resources/status', resourceSlot: 'resources:status' },
+    ] as const)('projects current $target Action $actionId and Resource without a Machine, retiring disabled and replaced custody', ({ target, actionId, resourceSlot }) => {
         const hostedFile = { relativePath: 'hosted-web/account-hosted/index.html', bytes: new TextEncoder().encode('<main>Account hosted page</main>') };
         const hostedGraph = PluginUiArtifactsManifestEntryV2Schema.parse({
             artifactId: 'account-hosted', tier: 'hostedWeb', entry: hostedFile.relativePath,
@@ -1605,7 +1611,7 @@ describe('Plugin Account Availability reader', () => {
         });
         const manifest = PluginPortableReleaseManifestV1Schema.parse({
             ...intentRead().release!.normalizedManifest,
-            contributes: { actions: [{ id: 'read', title: 'Read', scopes: ['global'], surfaces: ['ui', 'cli'],
+            contributes: { actions: [{ id: actionId, title: 'Read', scopes: ['global'], surfaces: ['ui', 'cli'],
                 sessionTarget: { field: 'sessionId', cardinality: 'one' },
                 inputHints: { fields: [{ path: 'sessionId', title: 'Session', widget: 'text', defaultValue: 'selected-session' }] },
                 placementBindings: [], dangerLevel: 'safe', execution: target === 'account' ? {
@@ -1625,8 +1631,11 @@ describe('Plugin Account Availability reader', () => {
         });
         const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
             ...intentRead(), release: { ...intentRead().release!, normalizedManifest: manifest,
-                uiSlots: [{ contributionId: 'read', artifactId: artifactGraph.artifactId, tier: artifactGraph.tier,
+                uiSlots: [{ contributionId: actionId, artifactId: artifactGraph.artifactId, tier: artifactGraph.tier,
                     platform: 'web', artifactDigest, hostUiApiRange: artifactGraph.hostUiApiRange, artifactGraph }, {
+                    contributionId: resourceSlot, artifactId: artifactGraph.artifactId, tier: artifactGraph.tier,
+                    platform: 'web', artifactDigest, hostUiApiRange: artifactGraph.hostUiApiRange, artifactGraph,
+                }, {
                     contributionId: 'account-hosted-renderer', artifactId: hostedGraph.artifactId, tier: hostedGraph.tier,
                     platform: 'web', artifactDigest: hostedGraph.digest, hostUiApiRange: hostedGraph.hostUiApiRange, artifactGraph: hostedGraph,
                 }] },
@@ -1636,12 +1645,12 @@ describe('Plugin Account Availability reader', () => {
         store.replace({ scope, snapshot: snapshot({ intentReads: [{ pluginId: manifest.id, response }], materializations: [], snapshots: [] }) });
         const reader = store.bind(scope);
         const first = reader.readAccountUiProjection();
-        const action = first?.actionsById[`${manifest.id}/read`];
+        const action = first?.actionsById[`${manifest.id}/${actionId}`];
         const selected = reader.readCurrentAccountExecution(manifest.id);
         if (selected.kind !== 'available') throw new Error('Missing selected Account declaration');
         expect(action?.accountActionDeclaration).toBe(selected.manifest.contributes.actions![0]);
         expect(action?.inputHints).toEqual(selected.manifest.contributes.actions![0]!.inputHints);
-        expect(action).toMatchObject({ pluginId: manifest.id, id: 'read', execution: manifest.contributes.actions![0]!.execution,
+        expect(action).toMatchObject({ pluginId: manifest.id, id: actionId, execution: manifest.contributes.actions![0]!.execution,
             sessionTarget: { field: 'sessionId', cardinality: 'one' },
             accountActionDeclaration: selected.manifest.contributes.actions![0], hostAccountOrigin: { ...scope, sourceCustody: { kind: 'account_release' } },
             authorization: { generation: { appliedGeneration: null } } });
@@ -1656,8 +1665,8 @@ describe('Plugin Account Availability reader', () => {
                 artifactReadIdentity: { artifactDigest: hostedGraph.digest } } });
         expect(first?.surfacePlacementsById[`surfacePlacement:${manifest.id}:account-hosted-page`])
             .toMatchObject({ occurrenceId: custodyId, hostAccountOrigin: action?.hostAccountOrigin, availability: { state: 'available' } });
-        expect(first?.reactNativeBundlesById[`reactNativeBundle:${manifest.id}:read`])
-            .toMatchObject({ artifactGraph, generatedOwnerKind: 'clientContribution', contributionId: 'read',
+        expect(first?.reactNativeBundlesById[`reactNativeBundle:${manifest.id}:${actionId}`])
+            .toMatchObject({ artifactGraph, generatedOwnerKind: 'clientContribution', contributionId: actionId,
                 occurrenceId: custodyId, runtime: { decision: { state: 'load' }, loadPolicy: { source: 'installedArtifact' } } });
         const resourceDeclaration = manifest.contributes.resources![0]!;
         if (resourceDeclaration.source !== 'dynamic' || !('execution' in resourceDeclaration)) {
@@ -1666,13 +1675,18 @@ describe('Plugin Account Availability reader', () => {
         expect(first?.resourcesById[`${manifest.id}/status`]).toMatchObject({ id: 'status', scope: 'session',
             execution: resourceDeclaration.execution, occurrenceId: custodyId,
             hostAccountOrigin: action?.hostAccountOrigin });
-        expect(first?.reactNativeBundlesById[`reactNativeBundle:${manifest.id}:resources/status`])
-            .toMatchObject({ artifactGraph, generatedOwnerKind: 'clientContribution', contributionId: 'resources/status',
+        expect(first?.reactNativeBundlesById[`reactNativeBundle:${manifest.id}:${resourceSlot}`])
+            .toMatchObject({ artifactGraph, generatedOwnerKind: 'clientContribution', contributionId: resourceSlot,
                 occurrenceId: custodyId, runtime: { decision: { state: 'load' } } });
         expect(reader.readCurrentAccountExecution(manifest.id)).toMatchObject({ kind: 'available', manifest, custodyId });
         if (!action) throw new Error('Missing published Account Action');
-        const slot = { pluginId: manifest.id, contributionId: 'read', tier: 'reactNative' as const, platform: 'web' as const };
+        const slot = { pluginId: manifest.id, contributionId: actionId, tier: 'reactNative' as const, platform: 'web' as const };
         expect(reader.readCurrentArtifact(slot).kind).toBe('available');
+        expect(reader.readCurrentArtifact({ ...slot, contributionId: resourceSlot }).kind).toBe('available');
+        if (!first) throw new Error('Missing published Account UI');
+        const targets = resolveProjectedPluginUiClientExecutables({ actionProjection: { projection: first }, platform: 'web' });
+        expect(targets.flatMap(entry => entry.actions.map(action => action.id))).toEqual([actionId]);
+        expect(targets.flatMap(entry => entry.contributes.resources ?? []).map(resource => resource.id)).toEqual(['status']);
         expect(Object.isFrozen(action.accountActionDeclaration)).toBe(true);
         expect(Object.isFrozen(action.accountActionDeclaration?.inputSchema)).toBe(true);
         // Count the real decoder after the canonical Account publication, not a
@@ -1711,7 +1725,7 @@ describe('Plugin Account Availability reader', () => {
                 normalizedManifest: { ...manifest, version: '2.0.0' } },
         });
         store.replace({ scope, snapshot: snapshot({ intentReads: [{ pluginId: manifest.id, response: changed }], materializations: [], snapshots: [] }) });
-        const changedAction = reader.readAccountUiProjection()?.actionsById[`${manifest.id}/read`];
+        const changedAction = reader.readAccountUiProjection()?.actionsById[`${manifest.id}/${actionId}`];
         expect(changedAction?.occurrenceId).not.toBe(custodyId);
         expect(reader.readAccountUiProjection()?.hostedWebById[hostedId])
             .toMatchObject({ artifactGraph: hostedGraph, occurrenceId: changedAction?.occurrenceId });

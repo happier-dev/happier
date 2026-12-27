@@ -685,7 +685,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     const byArtifact = new Map<string, { graph: PluginUiArtifactsManifestEntryV2; slots: PluginUiReleaseSlotV1[] }>();
     for (const slot of uiSlots) {
       if (slot.tier !== 'reactNative' || !slot.artifactGraph || !accountSlots.some(account =>
-        account.contributionId === slot.contributionId && account.registrationRight.target.artifactId === slot.artifactId)) continue;
+        account.releaseContributionId === slot.contributionId && account.registrationRight.target.artifactId === slot.artifactId)) continue;
       let artifact = byArtifact.get(slot.artifactId);
       if (!artifact) {
         artifact = { graph: slot.artifactGraph, slots: [] };

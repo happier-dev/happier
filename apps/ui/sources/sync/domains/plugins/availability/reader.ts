@@ -2960,6 +2960,11 @@ function deriveAccountUiProjection(input: Readonly<{
         const graphs = !selected.release
             ? (candidatesByPluginId.get(manifest.id)?.accountActionArtifactGraphs ?? [])
             : accountActionArtifactGraphs(selected, candidates);
+        const releaseContributionIds = selected.release
+            ? new Map(derivePluginAccountExecutionArtifactSlots(manifest.contributes)
+                .filter(slot => slot.releaseContributionId !== slot.contributionId)
+                .map(slot => [slot.contributionId, slot.releaseContributionId]))
+            : undefined;
         let reactNativeGraphsBySlot: Map<string, Extract<PluginUiArtifactsManifestEntryV2, { tier: 'reactNative' }>[]> | undefined;
         const projectAccountArtifact = (contributionId: string, executable: Readonly<{ artifactId: string; exportName: string }>) => {
             reactNativeGraphsBySlot ??= indexReactNativeArtifactGraphsByArtifactAndExport(graphs);
@@ -2985,19 +2990,25 @@ function deriveAccountUiProjection(input: Readonly<{
         Object.assign(dragSources, entities.dragSourcesById);
         Object.assign(dropTargets, entities.dropTargetsById);
         for (const definition of manifest.contributes.connectedAccountDescriptors ?? []) {
+            const contributionId = `connectedAccountDescriptors/${definition.id}`;
+            const releaseContributionId = releaseContributionIds?.get(contributionId);
             if (definition.authentication.account) {
-                projectAccountArtifact(`connectedAccountDescriptors/${definition.id}`, definition.authentication.account);
+                projectAccountArtifact(releaseContributionId ?? contributionId, definition.authentication.account);
             }
             connectedAccountDescriptors[buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: definition.id })] = Object.freeze({
                 id: definition.id, pluginId: manifest.id, occurrenceId: custodyId, definition, hostAccountOrigin,
+                ...(releaseContributionId ? { releaseContributionId } : {}),
                 nativeLoginRequiredBy: resolveConnectedAccountNativeLoginConstraintsV1({ pluginId: manifest.id, localId: definition.id }, readAccountAgents()),
             });
         }
         for (const definition of manifest.contributes.providers ?? []) {
             if (!definition.accountParsers) continue;
-            projectAccountArtifact(`providers/${definition.id}`, definition.accountParsers);
+            const contributionId = `providers/${definition.id}`;
+            const releaseContributionId = releaseContributionIds?.get(contributionId);
+            projectAccountArtifact(releaseContributionId ?? contributionId, definition.accountParsers);
             accountProviderParsers[buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: definition.id })] = Object.freeze({
                 id: definition.id, pluginId: manifest.id, occurrenceId: custodyId, definition, hostAccountOrigin,
+                ...(releaseContributionId ? { releaseContributionId } : {}),
             });
         }
         const packageAssetsById = new Map(selected.release?.packageAssetArchive?.resources.map(resource => [resource.resourceId, resource]));
@@ -3017,10 +3028,13 @@ function deriveAccountUiProjection(input: Readonly<{
                 resourceIds.add(resource.id);
                 continue;
             }
-            projectAccountArtifact(`resources/${resource.id}`, resource.execution.account);
+            const contributionId = `resources/${resource.id}`;
+            const releaseContributionId = releaseContributionIds?.get(contributionId);
+            projectAccountArtifact(releaseContributionId ?? contributionId, resource.execution.account);
             resources[buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: resource.id })] = Object.freeze({
                 id: resource.id, pluginId: manifest.id, occurrenceId: custodyId, resourceKind: resource.kind,
                 scope: resource.scope, contentType: resource.contentType, execution: resource.execution,
+                ...(releaseContributionId ? { releaseContributionId } : {}),
                 hostAccountOrigin, accountResourceDeclaration: resource,
             });
         }

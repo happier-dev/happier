@@ -176,7 +176,7 @@ export async function installPortableAccountPluginReleasesForTest(input: Readonl
         const graph = createPortableAccountExecutableArtifact(accountAction.execution.account);
         const uiSlots = derivePluginAccountExecutionArtifactSlots(manifest.contributes)
             .filter(slot => slot.registrationRight.target.artifactId === graph.artifactId)
-            .map(slot => ({ contributionId: slot.contributionId, artifactId: graph.artifactId, tier: graph.tier,
+            .map(slot => ({ contributionId: slot.releaseContributionId, artifactId: graph.artifactId, tier: graph.tier,
                 platform: resolvePluginUiClientExecutablePlatform(), artifactDigest: graph.digest,
                 hostUiApiRange: graph.hostUiApiRange, artifactGraph: graph }));
         const contracts = (manifest.contributes.accountCollections ?? []).map(contribution => normalizePluginAccountCollectionContractV1({

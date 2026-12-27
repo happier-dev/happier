@@ -42,7 +42,7 @@ export function projectVerifiedPluginUiReleaseSlotsV2(input: Readonly<{
     }
   }
   for (const slot of derivePluginAccountExecutionArtifactSlots(input.manifest.contributes)) {
-    declarations.push({ contributionId: slot.contributionId, artifactId: slot.registrationRight.target.artifactId,
+    declarations.push({ contributionId: slot.releaseContributionId, artifactId: slot.registrationRight.target.artifactId,
       tier: 'reactNative', platforms: ALL_EXECUTABLE_UI_PLATFORMS });
   }
   return declarations.flatMap((declaration) => {

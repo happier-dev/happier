@@ -116,6 +116,7 @@ export type PluginContributionRegistrationRight = Readonly<{
 
 export type PluginAccountExecutionArtifactSlot = Readonly<{
   contributionId: string;
+  releaseContributionId: string;
   registrationRight: PluginContributionRegistrationRight & Readonly<{
     target: Extract<PluginContributionRegistrationTarget, { realm: 'account' }>;
   }>;
@@ -1462,21 +1463,31 @@ export function derivePluginContributionRegistrationRights(
   return derivePluginContributionRegistrationRightsForHost(contributes);
 }
 
-/** Shared release-slot coordinates retain the catalog's exact Account registration right. */
+/** Portable slots retain the exact Account registration right and installed coordinate. */
 export function derivePluginAccountExecutionArtifactSlots(
   contributes: Readonly<Record<string, unknown>>,
 ): readonly PluginAccountExecutionArtifactSlot[] {
   const accountRights = derivePluginContributionRegistrationRightsForHost(contributes, 'account');
   if (accountRights.length === 0) return Object.freeze([]);
+  const actionSlots = new Set<string>();
+  for (const action of readRecordListProperty(contributes, 'actions')) {
+    if (typeof action.id !== 'string') continue;
+    const target = parseActionExecutionTargetFast(action.execution);
+    if (target?.realm === 'account' || target?.realm === 'client') {
+      actionSlots.add(`${action.id}\u0000${target.artifactId}`);
+    }
+  }
   const slots: PluginAccountExecutionArtifactSlot[] = new Array(accountRights.length);
   for (let i = 0; i < accountRights.length; i += 1) {
     const registrationRight = accountRights[i] as PluginAccountExecutionArtifactSlot['registrationRight'];
-    slots[i] = {
-      contributionId: registrationRight.family === 'actions'
-        ? registrationRight.localId
-        : `${registrationRight.family}/${registrationRight.localId}`,
-      registrationRight,
-    };
+    const { family, localId, target } = registrationRight;
+    const contributionId = family === 'actions' ? localId : `${family}/${localId}`;
+    // Keep existing valid release keys. A colon separates the family from its
+    // local ID only where the legacy key would collide with an executable Action.
+    const releaseContributionId = family !== 'actions' && actionSlots.has(`${contributionId}\u0000${target.artifactId}`)
+      ? `${family}:${localId}`
+      : contributionId;
+    slots[i] = { contributionId, releaseContributionId, registrationRight };
   }
   return Object.freeze(slots);
 }

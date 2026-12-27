@@ -3005,6 +3005,9 @@ create review and before allocation. Retained resources continue using their rec
 In 0.3 development source, a missing or wrong-tier generated UI artifact has no
 verified release slot. Its declaration remains visible with the UI projection's
 typed unavailable reason; neighbouring valid slots and daemon startup remain usable.
+When an executable Action and an Account Resource share a legacy slot for the
+same artifact, the portable release qualifies the Resource slot by family.
+Installed contribution IDs and existing valid release keys are retained.
 
 In 0.3 development source, dynamic Resources and Composer References do not
 activate an otherwise undemanded daemon plugin during serving startup. Resource

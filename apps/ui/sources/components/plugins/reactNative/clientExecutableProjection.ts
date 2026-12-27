@@ -510,7 +510,7 @@ export function isProjectedPluginUiClientActionTarget(input: Readonly<{
 /** The same artifact/currentness admission serves every client callback family. */
 function readClientContributionCandidate(input: Readonly<{
     family: 'actions' | 'resources' | 'connectedAccountDescriptors' | 'providers' | 'dragSources' | 'dropTargets' | 'workItems';
-    entry: UnknownRecord & Readonly<{ pluginId: string; occurrenceId?: string }>;
+    entry: UnknownRecord & Readonly<{ pluginId: string; occurrenceId?: string; releaseContributionId?: string }>;
     localId: string;
     contributionId: string;
     client: Readonly<{ artifactId: string; exportName: string }>;
@@ -522,7 +522,8 @@ function readClientContributionCandidate(input: Readonly<{
     accountProviderParser?: NonNullable<PluginUiProjectionModel['accountProviderParsersById']>[string];
     entityDeclaration?: PluginProjectedDragSourceEntryV1['definition'] | PluginProjectedDropTargetEntryV1['definition'] | PluginProjectedWorkItemsEntryV1['definition'];
 }>): ResolvedProjectedClientExecutableContribution | null {
-    const { entry, localId, contributionId, client } = input;
+    const { entry, localId, client } = input;
+    const contributionId = entry.releaseContributionId ?? input.contributionId;
     if (!entry.occurrenceId) return null;
     const origin = readCurrentProjectedExecutableOrigin({ entry, source: input.source });
     if (!origin || !originServesPlugin(origin, entry.pluginId)) return null;

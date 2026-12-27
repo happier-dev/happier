@@ -391,6 +391,7 @@ export type PluginUiActionProjection = UnknownRecord & PluginProjectedActionV2 &
 
 /** One admitted Resource declaration carried without reinterpretation. */
 export type PluginUiResourceProjection = UnknownRecord & PluginProjectedResourceV2 & Readonly<{
+    releaseContributionId?: string;
     accountResourceDeclaration?: PluginDynamicResourceContributionV2;
 }>;
 
@@ -464,6 +465,7 @@ export type PluginUiComposerAttachmentProjection = Readonly<
 >;
 
 export type PluginUiConnectedAccountDescriptorProjection = Readonly<{
+    releaseContributionId?: string;
     id: string;
     pluginId: string;
     occurrenceId: string;
@@ -473,6 +475,7 @@ export type PluginUiConnectedAccountDescriptorProjection = Readonly<{
 }>;
 
 export type PluginUiAccountProviderParserProjection = Readonly<{
+    releaseContributionId?: string;
     id: string;
     pluginId: string;
     occurrenceId: string;
