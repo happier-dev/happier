@@ -62,7 +62,7 @@ async function unwrap(result: ActionExecuteResult): Promise<unknown> {
 }
 
 type OpenedAccountApiTokenSummaryV1 = Omit<AccountApiTokenSummaryV1, 'label'> & Readonly<{
-  label: string;
+  label: string | null;
 }>;
 
 async function accountContentPrivateKey(credentials: StoredCredentials): Promise<Uint8Array | null> {
@@ -70,25 +70,21 @@ async function accountContentPrivateKey(credentials: StoredCredentials): Promise
   return deriveCliPrivateLabelAccountKey(credentials.encryption);
 }
 
-async function openTokenLabels(
-  tokens: readonly AccountApiTokenSummaryV1[],
+async function openTokenLabel(
+  token: AccountApiTokenSummaryV1,
   credentials: StoredCredentials,
   accountContentEncryptionMode: AccountEncryptionCurrentnessResponse['mode'],
   options?: Readonly<{ recoveredAccountKey?: Uint8Array; history?: ResourceDataKeyHistory }>,
-): Promise<readonly OpenedAccountApiTokenSummaryV1[]> {
+): Promise<string | null> {
   const { openCliPrivateLabelForAccount } = await import('@/api/privateLabels');
-  return Promise.all(tokens.map(async (token) => {
-    const label = await openCliPrivateLabelForAccount({
-      binding: { entity: 'account_api_token', field: 'label', id: token.tokenId },
-      label: token.label,
-      readPolicy: { kind: 'account-owned', contentEncryptionMode: accountContentEncryptionMode },
-      encryption: credentials.encryption,
-      ...(options?.recoveredAccountKey ? { accountKey: options.recoveredAccountKey } : {}),
-      ...(options?.history ? { history: options.history } : {}),
-    });
-    if (!label) throw new ApiTokenCommandError('private_label_unavailable');
-    return { ...token, label };
-  }));
+  return openCliPrivateLabelForAccount({
+    binding: { entity: 'account_api_token', field: 'label', id: token.tokenId },
+    label: token.label,
+    readPolicy: { kind: 'account-owned', contentEncryptionMode: accountContentEncryptionMode },
+    encryption: credentials.encryption,
+    ...(options?.recoveredAccountKey ? { accountKey: options.recoveredAccountKey } : {}),
+    ...(options?.history ? { history: options.history } : {}),
+  });
 }
 
 function formatTokenAccess(
@@ -112,7 +108,7 @@ async function printTokenList(tokens: readonly OpenedAccountApiTokenSummaryV1[])
   const { isApiTokenGrantRestrictedV1 } = await import('@happier-dev/protocol/auth/apiTokenGrant');
   const rows = [
     ['Label', 'Token', 'Access', 'Expires'],
-    ...tokens.map((token) => [token.label.replace(/\s+/gu, ' '), token.tokenId,
+    ...tokens.map((token) => [token.label?.replace(/\s+/gu, ' ') ?? 'Label unavailable', token.tokenId,
       formatTokenAccess(token, isApiTokenGrantRestrictedV1), token.expiresAt ?? 'Never']),
   ];
   const widths = rows[0]!.map((_, index) => rows.reduce((width, row) => Math.max(width, row[index]!.length), 0));
@@ -491,10 +487,11 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
         ) {
           throw new ApiTokenCommandError('api_token_response_mismatch');
         }
-        const openedCreated = {
-          ...created,
-          apiToken: (await openTokenLabels([created.apiToken], credentials, author.currentness.mode, { recoveredAccountKey: prepared?.recoveredAccountKey }))[0]!,
-        };
+        const label = await openTokenLabel(created.apiToken, credentials, author.currentness.mode, {
+          recoveredAccountKey: prepared?.recoveredAccountKey,
+        });
+        if (!label) throw new ApiTokenCommandError('private_label_unavailable');
+        const openedCreated = { ...created, apiToken: { ...created.apiToken, label } };
         if (prepared) {
           const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
           data = { ...openedCreated, token: formatAccountApiTokenCredentialV1({
@@ -526,7 +523,10 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
       const { withCliReadRecoveryHistory } = await import('@/api/client/accountKvJsonTransport');
       openedListedTokens = await withCliReadRecoveryHistory({
         credentials, serverBaseUrl: serverUrl, admittedCurrentness: currentness, allowUnavailableHistory: true, signal,
-      }, history => openTokenLabels(listed.tokens, credentials, currentness.mode, { history }));
+      }, history => Promise.all(listed.tokens.map(async (token) => ({
+        ...token,
+        label: await openTokenLabel(token, credentials, currentness.mode, { history }),
+      }))));
       data = { ...listed, tokens: openedListedTokens };
     } else if (command === 'revoke') {
       const input = AccountApiTokensRevokeActionInputV1Schema.safeParse({ tokenId: readCommandPositionals(args, { startIndex: 1 })[0] });

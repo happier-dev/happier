@@ -388,6 +388,7 @@ describe('trusted auth api-tokens commands', () => {
     const requests: string[] = [];
     let currentnessReads = 0;
     const tokenId = '12345678-1234-4234-8234-123456789abc';
+    const unavailableTokenId = '22345678-1234-4234-8234-123456789abc';
     const baseSummary = {
       ...TOKEN_SCOPE_FIELDS,
       label: readPlainLabel('build'),
@@ -406,7 +407,11 @@ describe('trusted auth api-tokens commands', () => {
           { ...baseSummary, tokenId, hasUnattendedTeamAccess: false },
           {
             ...baseSummary,
-            tokenId: '22345678-1234-4234-8234-123456789abc',
+            tokenId: unavailableTokenId,
+            label: {
+              content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(7), 'base64') },
+              recipientEnvelope: null,
+            },
             displayPrefix: 'hap_v1_22345678',
             hasUnattendedTeamAccess: true,
             grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.transcript.get'] } },
@@ -415,7 +420,7 @@ describe('trusted auth api-tokens commands', () => {
       };
     });
     app.post('/v1/auth/api-tokens/revoke', async (request) => {
-      requests.push('revoke'); expect(request.body).toEqual({ tokenId }); return { revoked: true };
+      requests.push('revoke'); expect(request.body).toEqual({ tokenId: unavailableTokenId }); return { revoked: true };
     });
     app.post('/v1/auth/api-tokens/revoke-all', async () => { requests.push('revoke-all'); return { revokedCount: 1 }; });
     app.get('/v1/account/encryption/currentness', async () => {
@@ -434,14 +439,16 @@ describe('trusted auth api-tokens commands', () => {
     try {
       await writeCredentialsTokenOnly({ token: 'interactive' });
       await saveCliApprovalWaiver('account.apiTokens.revoke');
-      for (const command of [['list'], ['revoke', tokenId], ['revoke-all', '--yes']]) {
+      for (const command of [['list'], ['revoke', unavailableTokenId], ['revoke-all', '--yes']]) {
         output.lines.length = 0;
         await handleAuthCommand(['api-tokens', ...command, '--json']);
         const result = JSON.parse(output.text());
         expect(result.ok).toBe(true);
         if (command[0] === 'list') {
-          expect(result.data.tokens.map((item: { hasUnattendedTeamAccess: boolean }) => item.hasUnattendedTeamAccess))
-            .toEqual([false, true]);
+          expect(result.data.tokens).toMatchObject([
+            { tokenId, label: 'build', hasUnattendedTeamAccess: false },
+            { tokenId: unavailableTokenId, label: null, hasUnattendedTeamAccess: true },
+          ]);
         }
       }
       output.lines.length = 0;
@@ -449,6 +456,7 @@ describe('trusted auth api-tokens commands', () => {
       expect(output.text()).toContain('Access');
       expect(output.text()).toContain('Full access');
       expect(output.text()).toContain('Limited');
+      expect(output.text().split('\n').find((line) => line.includes(unavailableTokenId))).toMatch(/label unavailable/i);
       env.patch({ HAPPIER_TOKEN: `hap_v1_${tokenId}_${'A'.repeat(43)}` });
       for (const command of [['create', '--label', 'denied'], ['list'], ['revoke', tokenId], ['revoke-all']]) {
         output.lines.length = 0;
