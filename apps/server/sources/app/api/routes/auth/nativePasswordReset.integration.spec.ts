@@ -281,6 +281,14 @@ describe("native Plain password reset", () => {
             const pat = await auth.createApiToken({ accountId: prepared.account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(prepared.account.id, "Preserved by reset") });
             const first = await prepared.issue();
             const sibling = await prepared.issue();
+            const preview = (token: string) => prepared.app.inject({
+                method: "POST", url: "/v1/auth/password/reset/preview", payload: { v: 1, token },
+            });
+            for (const bearer of [first.rawBearer, sibling.rawBearer]) {
+                const response = await preview(bearer);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toEqual({ v: 1, valid: true });
+            }
             const outcomes = await Promise.all([prepared.submit(first.rawBearer), prepared.submit(sibling.rawBearer)]);
             expect(outcomes.map(({ statusCode }) => statusCode).sort()).toEqual([200, 400]);
             const response = outcomes.find(({ statusCode }) => statusCode === 200)!;
@@ -300,6 +308,11 @@ describe("native Plain password reset", () => {
             expect(prepared.disconnectAccountSockets).toHaveBeenCalledWith(prepared.account.id);
             const winningBearer = outcomes[0].statusCode === 200 ? first.rawBearer : sibling.rawBearer;
             expect(await inTx((tx) => readNativeAuthOneTimeOperation(tx, { purpose: "reset_plain_password", token: winningBearer }))).toBeNull();
+            for (const bearer of [first.rawBearer, sibling.rawBearer]) {
+                const response = await preview(bearer);
+                expect.soft(response.statusCode, response.body).toBe(200);
+                expect.soft(response.json()).toEqual({ v: 1, valid: false });
+            }
             expect((await prepared.submit(first.rawBearer)).statusCode).toBe(400);
             expect((await prepared.submit(sibling.rawBearer)).statusCode).toBe(400);
             expect(await db.account.findUniqueOrThrow({ where: { id: prepared.account.id } })).toMatchObject({

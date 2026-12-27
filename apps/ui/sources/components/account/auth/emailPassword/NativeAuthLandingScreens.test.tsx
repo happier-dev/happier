@@ -335,8 +335,7 @@ it('fails closed without a portable Home target and never previews the bearer ag
 it('fails a password-reset landing closed when the Home profile cannot be resolved', async () => {
     await mountReset(RESET, null); await waitForId('native-auth-reset-invalid'); expect(homes.requestsFor(RESET_PREVIEW)).toHaveLength(0);
 });
-it('asks for a fresh reset link when the password changed after the link was issued', async () => {
-    // An unused older link can still pass preview, then fail against the current password revision.
+it('asks for a fresh reset link when the password changes after the form opens', async () => {
     homes.answer(savedHomeProfileId, RESET_SUBMIT, { status: 400, body: { error: 'invalid_reset' } });
 
     await mountReset();
@@ -349,6 +348,7 @@ it('opens password reset recovery on the exact Home named by an expired link', a
     homes.answer(savedHomeProfileId, RESET_REQUEST, { body: { v: 1, accepted: true } });
     await mountReset();
     await waitForId('native-auth-reset-request-new-link');
+    expect(screen!.findByTestId('native-auth-reset-password')).toBeNull();
     expect(screen!.getTextContent()).toContain('Saved Home');
     await screen!.pressByTestIdAsync('native-auth-reset-request-new-link');
     await waitForId('email-password-request-reset');

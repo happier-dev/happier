@@ -229,6 +229,13 @@ export function registerNativeAuthEmailOperationRoutes(
             purpose: "reset_plain_password",
             token: request.body.token,
         });
-        return reply.send({ v: 1, valid: operation?.purpose === "reset_plain_password" });
+        if (operation?.purpose !== "reset_plain_password") {
+            return reply.send({ v: 1, valid: false });
+        }
+        const credential = await db.accountPasswordCredential.findUnique({
+            where: { accountId: operation.accountId },
+            select: { revision: true },
+        });
+        return reply.send({ v: 1, valid: credential?.revision === operation.credentialRevision });
     });
 }
