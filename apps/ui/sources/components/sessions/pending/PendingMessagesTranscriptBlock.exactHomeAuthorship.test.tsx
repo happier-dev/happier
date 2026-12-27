@@ -2,6 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionFixture, createSessionListRenderableSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { SessionMessageAccountActorV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
+import { CONTINUATION_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 import { t } from '@/text';
 
@@ -155,6 +156,52 @@ describe('pending queue authorship is decided by the exact Home', () => {
         }));
 
         await vi.waitFor(() => expect(screen.findByTestId('transcript-account-attribution:p2')?.props.children).toBe('Alice'));
+    });
+
+    it('shows a stopped person message without showing a stopped automatic continuation', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { fetchAndApplyPendingMessagesV2 } = await import('@/sync/engine/pending/pendingQueueV2');
+        const { PendingMessagesTranscriptBlock } = await import('./PendingMessagesTranscriptBlock');
+        const sessionId = 'stopped-continuation-history';
+        const continuationId = `${CONTINUATION_LOCAL_ID_PREFIX}pool-recovery`;
+        const personMessageId = 'stopped-follow-up';
+        const { serverId: _aliceHome, ...accountActor } = actor(homeA, 'alice', 'Alice');
+        storage.getState().applySessions([createSessionFixture({
+            id: sessionId, serverId: homeA, hasOtherNamedCollaborator: true,
+        })]);
+
+        await fetchAndApplyPendingMessagesV2({
+            sessionId,
+            encryption: null,
+            outboxScope: { serverId: homeA, accountId: 'alice' },
+            request: async (path) => {
+                if (!path.startsWith(`/v2/sessions/${sessionId}/pending?includeDiscarded=1`)) {
+                    return new Response(null, { status: 404 });
+                }
+                return Response.json({
+                    pendingVersion: 3,
+                    pending: [
+                        { localId: continuationId, text: 'Continue where you left off' },
+                        { localId: personMessageId, text: 'Follow up after the turn' },
+                    ].map(({ localId, text }, position) => ({
+                        localId, position, status: 'discarded', createdAt: 1, updatedAt: 2, discardedAt: 2,
+                        discardedReason: 'session_input_cancelled', messageRole: 'user', authorAccountId: 'alice', accountActor,
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } },
+                    })),
+                });
+            },
+        });
+
+        const queue = storage.getState().sessionPending[sessionId];
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId,
+            serverId: homeA,
+            pendingMessages: queue?.messages ?? [],
+            discardedMessages: queue?.discarded ?? [],
+        }));
+
+        expect(screen.findByTestId(`pendingMessages.discarded.row:${personMessageId}`)).not.toBeNull();
+        expect(screen.findByTestId(`pendingMessages.discarded.row:${continuationId}`)).toBeNull();
     });
 
     it.each([

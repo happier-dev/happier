@@ -53,7 +53,7 @@ import { ParticipantExecutionRunRecipientRoutingIdentityV1Schema, normalizeParti
 import { SessionExecutionRunPendingEnqueueRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { normalizePendingDeliveryStatusV1, parsePendingDeliveryStatusV1, shouldExposePendingDeliveryInDiscardedHistoryV1, PendingDeliveryRecoveryV1Schema, PendingDeliveryFailureV1Schema, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
-import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { isContinuationLocalId, readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { normalizePendingDeliveryBlockedReason, type PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { PendingRequestedActionV1Schema, PendingRequestedActionV1StoredSchema, PendingResetStartSetResultV1Schema, DEFAULT_PENDING_REQUESTED_ACTION_V1, type PendingRequestedActionV1, type PendingResetStartSetResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { AutonomousExchangeRootV1Schema } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
@@ -2363,7 +2363,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
     // Older servers may still return the original send-as-new row. It remains persisted only
     // for idempotent retry and late-settlement evidence, not as user-visible discarded work.
     const discarded = rows
-        .filter((r) => shouldExposePendingDeliveryInDiscardedHistoryV1(r.deliveryStatus))
+        .filter((r) => shouldExposePendingDeliveryInDiscardedHistoryV1(r.deliveryStatus) && !isContinuationLocalId(r.localId))
         // A withdrawn Session notice is nobody's lost message. Home still lists it: the Session's host reads its status.
         .filter((r) => !(r.discardedReason === 'session_input_cancelled'
             && r.localId.startsWith(SESSION_FOLLOW_INPUT_LOCAL_ID_PREFIX_V1)))

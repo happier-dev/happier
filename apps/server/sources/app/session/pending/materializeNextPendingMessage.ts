@@ -39,6 +39,7 @@ import { compareSessionMessageContentAndRole } from "@/app/session/sessionTransc
 import type { SessionReadyProjectionUpdate } from "@/app/session/sessionWriteService";
 import { logger } from "@/utils/logging/log";
 import {
+    holdsPendingQueuePosition,
     pendingFifoNeedsSuccessors,
     readBackgroundSteeringInvocation,
     readExactPendingProviderActions,
@@ -782,17 +783,36 @@ async function materializePendingTargetInTx(
                         });
                     }
                 }
-                const earliest = earliestExact ?? (explicitActionsOnly ? null : await tx.sessionPendingMessage.findFirst({
+                const readFifoPosition = () => tx.sessionPendingMessage.findFirst({
                     where: candidateScope, orderBy: { position: 'asc' }, select: { position: true },
-                }));
+                });
+                const earliest = earliestExact ?? (explicitActionsOnly ? null : await readFifoPosition());
                 // Keep the selector's existing tie order independent of the database collation.
                 pendingCandidates = earliest ? visibleCandidates(await tx.sessionPendingMessage.findMany({
                     where: { ...(earliestExact ? exactActionWhere : candidateScope), position: earliest.position },
                     select: pendingClaimCandidateSelect,
                 })) : [];
-                if (earliestExact && foregroundState === 'active_steerable'
-                    && pendingCandidates.some(row => row.deliveryBlockedReason === RETURNED_CONDITIONAL_STEER_REASON)) {
-                    // The returned steer holds later automatic steers. Still offer the next explicit action.
+                const blockedPredecessors = earliestExact && !explicitActionsOnly && (sessionBefore.pendingBlockedCount ?? 0) > 0
+                    ? visibleCandidates(await tx.sessionPendingMessage.findMany({
+                        where: { ...candidateScope, deliveryState: 'blocked', position: { lte: earliestExact.position } },
+                        select: pendingClaimCandidateSelect,
+                    })).filter(holdsPendingQueuePosition)
+                    : [];
+                if (earliestExact && blockedPredecessors.length > 0) {
+                    pendingCandidates.push(...blockedPredecessors);
+                    const fifo = await readFifoPosition();
+                    if (fifo && fifo.position <= earliestExact.position) {
+                        const seen = new Set(pendingCandidates.map(row => row.localId));
+                        const head = visibleCandidates(await tx.sessionPendingMessage.findMany({
+                            where: { ...candidateScope, position: fifo.position },
+                            select: pendingClaimCandidateSelect,
+                        }));
+                        pendingCandidates.push(...head.filter(row => !seen.has(row.localId)));
+                    }
+                }
+                if (earliestExact && (blockedPredecessors.length > 0 || (foregroundState === 'active_steerable'
+                    && pendingCandidates.some(row => row.deliveryBlockedReason === RETURNED_CONDITIONAL_STEER_REASON)))) {
+                    // A blocked predecessor or returned steer holds automatic delivery. Still offer the next explicit action.
                     const explicitWhere = makeExactActionWhere(readExactPendingProviderActions(foregroundState, true));
                     const explicit = await tx.sessionPendingMessage.findFirst({
                         where: { ...explicitWhere, position: { gt: earliestExact.position } },

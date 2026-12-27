@@ -112,6 +112,12 @@ function isAutonomousCheckInHold(row: PendingInvocationCandidate): boolean {
     return row.deliveryState === 'blocked' && row.deliveryBlockedReason === 'autonomous_check_in';
 }
 
+export function holdsPendingQueuePosition(row: PendingInvocationCandidate): boolean {
+    return row.deliveryState === 'blocked'
+        && row.deliveryBlockedReason !== 'team_access_removed'
+        && !isAutonomousCheckInHold(row);
+}
+
 function orderedPendingCandidates(rows: readonly PendingInvocationCandidate[]): PendingInvocationCandidate[] {
     // A final Team refusal stays visible for the original input without fencing fresh input after regrant.
     return rows.filter(row => row.deliveryState !== 'blocked'
@@ -220,12 +226,15 @@ export function selectPendingProviderInvocation(params: Readonly<{
         return { deferredReason: 'waiting_for_predecessor' };
     }
 
-    // Automatic claims remain FIFO. An explicit action instead targets its exact localId and may
-    // bypass ordinary or blocked predecessors; any unresolved delivering claim is rejoined before
-    // this selector and remains a hard predecessor above, except for the steer pipeline.
+    // A person's blocked input also holds later conditional steers.
+    // An explicit action can target its own localId past a blocked predecessor.
     let actions = readExactPendingProviderActions(params.foregroundState, params.explicitActionsOnly !== undefined);
     let waitingForReturnedSteer = false;
     for (const row of ordered) {
+        if (holdsPendingQueuePosition(row)) {
+            actions = actions.filter(({ action }) => action.kind !== steeringPolicyAction.kind);
+            continue;
+        }
         const exactAction = selectExactAction(row, actions);
         if (!exactAction) continue;
         if (steerPipelineOpen && exactAction.providerAction !== 'steer') break;
@@ -249,6 +258,7 @@ export function selectPendingProviderInvocation(params: Readonly<{
         : null;
     if (backgroundSteering) {
         for (const row of ordered) {
+            if (holdsPendingQueuePosition(row)) break;
             const exactAction = selectExactAction(row, [backgroundSteering]);
             if (exactAction) return exactAction;
         }

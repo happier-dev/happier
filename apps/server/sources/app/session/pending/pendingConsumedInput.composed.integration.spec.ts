@@ -119,7 +119,7 @@ describe('consumed ACP input → host turn → Pending', () => {
         vi.unstubAllEnvs();
     });
 
-    it.each(['same installation replacement', 'Home reload', 'overlapping sockets'] as const)(
+    it.each(['same installation replacement', 'Home reload', 'overlapping sockets', 'a blocked first input'] as const)(
         'takes the queued input and its follower after %s', async lifecycle => {
             harness.resetEnv();
             await getOrCreateServerIdentityId();
@@ -181,7 +181,7 @@ describe('consumed ACP input → host turn → Pending', () => {
                 const port = Number(new URL(origin).port);
                 await stopHome();
                 await startHome(port);
-            } else if (lifecycle !== 'overlapping sockets') {
+            } else if (lifecycle !== 'overlapping sockets' && lifecycle !== 'a blocked first input') {
                 await original.client.close();
                 clients.delete(original.client);
             }
@@ -213,6 +213,23 @@ describe('consumed ACP input → host turn → Pending', () => {
                 } finally {
                     homeLog.mockRestore();
                 }
+            }
+            if (lifecycle === 'a blocked first input') {
+                const [first, second] = ids;
+                expect(await claim(runner)).toMatchObject({ didMaterialize: true, message: { localId: first } });
+                const pendingUrl = `${origin}/v2/sessions/${session.id}/pending`;
+                const headers = { Authorization: `Bearer ${token}` };
+                const block = await axios.post(`${pendingUrl}/${first}/delivery/block`,
+                    { reason: 'delivery_outcome_uncertain' }, { headers });
+                expect(block.data).toMatchObject({ pendingCount: 2, pendingBlockedCount: 1 });
+                expect(await runner.socket.timeout(5_000).emitWithAck('pending-materialize-next', {
+                    sid: session.id, deliveryState: 'provider', deliveryTiming: 'after_foreground_ready',
+                    foregroundState: 'active_steerable',
+                })).toMatchObject({ ok: true, didMaterialize: false, deferredReason: 'waiting_for_predecessor' });
+                const dismissal = await axios.post(`${pendingUrl}/${first}/delivery/dismiss`, {}, { headers });
+                expect(dismissal.data).toMatchObject({ pendingCount: 1, pendingBlockedCount: 0 });
+                expect(await claim(runner)).toMatchObject({ didMaterialize: true, message: { localId: second } });
+                return;
             }
             for (const localId of ids) {
                 expect(await claim(runner)).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
