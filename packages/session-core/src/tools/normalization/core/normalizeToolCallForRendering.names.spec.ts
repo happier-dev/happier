@@ -30,14 +30,14 @@ describe('normalizeToolCallForRendering (names)', () => {
 
     it('projects the inline runner source and its completed and refused calls from the CLI receipt', () => {
         const code = 'await tools.search({ query: "issues" });\nawait mcp.issues.update();';
-        const refusalCause = { kind: 'access_denied' };
+        const refusalCause = { phase: 'dispatch', errorClass: 'Error', errorCode: 'permission_denied', httpStatus: 403 };
         const command = `happier tools run --agent-bridge --code '${code}'`;
         const result = JSON.stringify({
             ok: false,
             error: { code: 'permission_denied', message: 'Tool permission denied.', failureCause: refusalCause },
             calls: [
                 { operation: 'search', ok: true },
-                { operation: 'call', source: 'issues', tool: 'update', ok: false, errorCode: 'permission_denied' },
+                { operation: 'call', source: 'issues', tool: 'update', ok: false, errorCode: 'permission_denied', failureCause: refusalCause },
             ],
         });
         expect(normalizeToolCallForRendering(makeTool({ name: 'Bash', input: { command }, result }))).toMatchObject({

@@ -219,9 +219,8 @@ describe('agents package exports', () => {
     expect('resolveKimiSessionRuntimePreferences' in agents).toBe(false);
   });
 
-  it('does not expose Pi plugin-owned thinking helpers through the provider namespace', () => {
-    expect('providers' in agents).toBe(true);
-    expect('pi' in agents.providers).toBe(false);
+  it('keeps the removed provider namespace off the package root', () => {
+    expect('providers' in agents).toBe(false);
   });
 
   it('does not expose Kimi plugin-owned agent setting shims from the package root', () => {
