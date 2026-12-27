@@ -2865,6 +2865,16 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
           expect(readChildTool()?.tool).toMatchObject({ state: 'running', completedAt: null });
           expect(JSON.stringify(readChildTool()?.tool.result ?? null)).not.toContain('Async agent launched');
           expect(readChildTool()?.children).toContainEqual(expect.objectContaining({ kind: 'agent-text', text: 'I am checking the source.' }));
+          // The Agent's own result never repeats why its helper was cut off.
+          const cutOff = "API Error: Claude's response exceeded the 32000 output token maximum.";
+          await exec.emit({
+            type: 'assistant', uuid: 'child-cut-row', session_id: nativeSessionId, parent_tool_use_id: childToolId, error: 'max_output_tokens',
+            message: { id: 'child-cut', role: 'assistant', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: cutOff }] },
+          });
+          await vi.waitFor(async () => {
+            await readChild();
+            expect(readChildTool()?.children).toContainEqual(expect.objectContaining({ kind: 'agent-text', text: cutOff }));
+          });
         }
         await exec.emit({ type: 'system', subtype: 'task_notification', status: 'completed', task_id: nativeChildId,
           tool_use_id: childToolId, summary: 'Child result.', uuid: 'child-complete', session_id: nativeSessionId });

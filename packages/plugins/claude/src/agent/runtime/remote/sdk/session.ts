@@ -266,6 +266,16 @@ function isSdkSystemMessage(message: SDKMessage): message is SDKSystemMessage {
     return message.type === 'system';
 }
 
+function isSdkOutputLimitResult(message: SDKResultMessage): boolean {
+    if (message.subtype !== 'success') return false;
+    if (message.is_error !== true) return message.stop_reason === 'max_tokens';
+    // The SDK reflects the CLI's exhaustion of its own native continuation attempts.
+    return message.terminal_reason === 'api_error'
+        && message.stop_reason === 'stop_sequence'
+        && typeof message.result === 'string'
+        && /^API Error: Claude's response exceeded the [0-9]+ output token maximum\./u.test(message.result);
+}
+
 function isSdkAssistantMessage(message: unknown): message is SDKAssistantMessage {
     return isRecord(message) && message.type === 'assistant'
         && typeof message.message === 'object'
@@ -739,20 +749,6 @@ function mapSdkRuntimeEvent(params: Readonly<{
         // the schema's diagnostic if the local envelope is ever invalid.
         return event.sessionId && turnId !== '' && Number.isSafeInteger(event.emittedAtMs) && event.emittedAtMs >= 0
             ? event : ClaudeProviderEventSchema.parse(event);
-    }
-    if (isSdkResultMessage(params.message) && !params.turnId) return null;
-    if (isSdkResultMessage(params.message) && readClaudeAgentSdkResultFailureCode(params.message) === null) {
-        return ClaudeProviderEventSchema.parse({
-            sessionId: params.sessionId,
-            emittedAtMs: Date.now(),
-            kind: 'turn-complete',
-            turnId: params.turnId,
-            ...(params.message.stop_reason === 'max_tokens' ? { outputLimitReached: true } : {}),
-            summary: {
-                agentId: 'claude',
-                result: params.message.result ?? null,
-            },
-        });
     }
     return readClaudeProviderEvent(params.message);
 }
@@ -2021,6 +2017,7 @@ export function createClaudeAgentSdkTurnOperations(
         turnId: string | null;
         modelId: string | null;
         contextEvidence: ClaudeResultContextEvidence | null;
+        outputLimitReached: boolean;
     }>;
 
     function publishResultUsage(turn: ResultTurn, observedAtMs: number): void {
@@ -2044,7 +2041,8 @@ export function createClaudeAgentSdkTurnOperations(
     function publishResultEvidence(turn: ResultTurn, publishTranscript = true, emptyAnswerNotice = false): void {
         const observedAtMs = Date.now();
         publishResultUsage(turn, observedAtMs);
-        if (publishTranscript && (params.publishTranscriptMessages === true || params.publishSdkMessages === true)
+        if (publishTranscript && !(turn.outputLimitReached && turn.message.is_error === true)
+            && (params.publishTranscriptMessages === true || params.publishSdkMessages === true)
             && (!turn.publishedTranscriptText || turn.message.structured_output !== undefined)) {
             const resultTranscriptEvent = mapResultTranscriptEvent({
                 message: turn.message,
@@ -2069,11 +2067,14 @@ export function createClaudeAgentSdkTurnOperations(
         if (activeQuery === turn.turnQuery) activeQuery = null;
         releaseActiveTurn(turn.completion);
         publishSteerAvailability();
-        publishTerminal(mapSdkRuntimeEvent({
-            message: turn.message,
+        publishTerminal(ClaudeProviderEventSchema.parse({
             sessionId: readRuntimeEventSessionId(),
+            emittedAtMs: Date.now(),
+            kind: 'turn-complete',
             turnId: turn.turnId ?? 'claude-agent-sdk-turn',
-        })!);
+            ...(turn.outputLimitReached ? { outputLimitReached: true } : {}),
+            summary: { agentId: 'claude', result: turn.message.result ?? null },
+        }));
         reconcileProviderTaskRuntimeActivityForCurrentQuery('foreground-result');
         turn.completion.resolve();
     }
@@ -2632,6 +2633,9 @@ export function createClaudeAgentSdkTurnOperations(
                             ? allowance : null;
                     }
                 }
+                // This synthetic diagnostic precedes the authoritative result. A helper has no such result here.
+                if (isSdkAssistantMessage(message) && message.error === 'max_output_tokens'
+                    && isClaudePrimaryNativeActivity(message)) continue;
                 const nextProviderFailure: ClaudeProviderFailureEvidence | null = providerRetryAuthFailure
                     ? { ...providerRetryAuthFailure, preview: providerRetryAuthFailure.sanitizedPreview ?? null }
                     : readProviderFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
@@ -2656,8 +2660,11 @@ export function createClaudeAgentSdkTurnOperations(
                 if (isSessionNotice && !isReplayClaudeAgentSdkMessage(message)
                     && 'transcripts' in params.ctx.agentRuntime) {
                     let warning: string | null = null;
+                    // The result carries a blocked prompt's explanation on both surfaces.
+                    const blockedPrompt = isRecord(message.prompt_submit_outcome)
+                        && message.prompt_submit_outcome.kind === 'blocked_by_hook';
                     if (message.subtype === 'model_refusal_fallback'
-                        || (message.subtype === 'informational' && message.level === 'warning')) {
+                        || (message.subtype === 'informational' && message.level === 'warning' && !blockedPrompt)) {
                         warning = sanitizeProviderErrorPreview(message.content);
                     } else if (message.subtype === 'session_writes_lost' && Array.isArray(message.lost) && message.lost.includes('transcript')) {
                         warning = 'Claude could not save this conversation.';
@@ -2714,8 +2721,9 @@ export function createClaudeAgentSdkTurnOperations(
                         }
                     }
                 }
+                const outputLimitReached = isSdkResultMessage(message) && isSdkOutputLimitResult(message);
                 const isSuccessfulResultMessage = isSdkResultMessage(message)
-                    && readClaudeAgentSdkResultFailureCode(message) === null;
+                    && (outputLimitReached || readClaudeAgentSdkResultFailureCode(message) === null);
                 if (nextProviderFailure || (isSdkResultMessage(message) && !isSuccessfulResultMessage)) {
                     // Recovery needs the same persisted conversation proof as a
                     // successful turn. Drain pending native rows before failure
@@ -2913,6 +2921,7 @@ export function createClaudeAgentSdkTurnOperations(
                     turnId: settlement === 'foreign' ? null : turnId,
                     modelId: resultModelId,
                     contextEvidence: settlement === 'foreign' || activeQuery !== turnQuery ? null : contextEvidence,
+                    outputLimitReached,
                 };
                 answered = true;
                 if (
@@ -3108,6 +3117,7 @@ export function createClaudeAgentSdkTurnOperations(
         const usesConfiguredProvider = currentProviderModel !== undefined;
         const primaryFailure = readProviderFailureEvidence(message, null, usesConfiguredProvider)
             ?? (isSdkResultMessage(message)
+                && !isSdkOutputLimitResult(message)
                 && readClaudeAgentSdkResultFailureCode(message) !== null
                 && shouldSurfaceClaudeAgentSdkRuntimeFailure(message)
                 ? buildResultFailureEvidence(message, null, usesConfiguredProvider) : null);

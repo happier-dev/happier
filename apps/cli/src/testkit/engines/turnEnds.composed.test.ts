@@ -5,6 +5,7 @@ import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions
 
 import * as acp from './acp';
 import { withClaudeEngine } from './claude';
+import { withCodexEngine } from './codex';
 import { openSession, startRun } from './host';
 import { withOpenCodeEngine } from './opencode';
 import { withPiEngine } from './pi';
@@ -13,6 +14,11 @@ import type { SimulatedEngine, WithSimulatedEngine } from './types';
 
 const partial = 'Half an answ';
 const outputLimit = 'The agent stopped at its output limit.';
+const claudeLimitText = "API Error: Claude's response exceeded the 128000 output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.";
+const codexLimitError = {
+  message: 'Incomplete response returned, reason: max_output_tokens',
+  codexErrorInfo: 'other', additionalDetails: null, misalignment: null,
+};
 const waitForPrompt = (engine: SimulatedEngine, count = 1) =>
   vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(count), { timeout: 15_000 });
 const replayAcpLimit = async (engine: SimulatedEngine) => {
@@ -42,16 +48,41 @@ const engines: ReadonlyArray<{
   limit: (engine: SimulatedEngine) => Promise<void>;
   empty?: { replay: (engine: SimulatedEngine) => Promise<void>; reason: RegExp };
 }> = [
-  // Claude Agent SDK 0.3.337 SDKResultSuccess.stop_reason. An interim assistant stop can continue.
+  // Claude Code stream-json emits an assistant API error before its final result.
   { name: 'Claude', withEngine: withClaudeEngine, limit: engine => engine.vendor.replay!([
     {
       type: 'assistant', uuid: '$id', session_id: '$conversation', parent_tool_use_id: null,
-      message: { id: '$id', type: 'message', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'max_tokens',
+      message: { id: '$id', type: 'message', role: 'assistant', model: 'claude-opus-5-5', stop_reason: null,
         content: [{ type: 'text', text: partial }] },
     },
     {
-      type: 'result', uuid: '$id', session_id: '$conversation', subtype: 'success', is_error: false,
-      num_turns: 1, result: partial, stop_reason: 'max_tokens', terminal_reason: 'completed', permission_denials: [],
+      type: 'assistant', uuid: '$id', session_id: '$conversation', parent_tool_use_id: null, error: 'max_output_tokens',
+      message: { id: '$id', type: 'message', role: 'assistant', model: '<synthetic>', stop_reason: 'stop_sequence',
+        content: [{ type: 'text', text: claudeLimitText }] },
+    },
+    {
+      type: 'result', uuid: '$id', session_id: '$conversation', subtype: 'success', is_error: true,
+      num_turns: 4, result: claudeLimitText, stop_reason: 'stop_sequence', terminal_reason: 'api_error', permission_denials: [],
+    },
+  ]) },
+  { name: 'Codex', withEngine: withCodexEngine, limit: engine => engine.vendor.replay!([
+    {
+      method: 'item/agentMessage/delta',
+      params: { threadId: '$conversation', turnId: '$turn', itemId: 'msg_1', delta: partial },
+    },
+    {
+      method: 'item/completed',
+      params: { threadId: '$conversation', turnId: '$turn',
+        item: { type: 'agentMessage', id: 'msg_1', phase: null, text: partial } },
+    },
+    {
+      method: 'error',
+      params: { threadId: '$conversation', turnId: '$turn', error: codexLimitError, willRetry: false },
+    },
+    {
+      method: 'turn/completed',
+      params: { threadId: '$conversation', turn: { id: '$turn', items: [], itemsView: 'notLoaded',
+        status: 'failed', error: codexLimitError } },
     },
   ]) },
   { name: 'OpenCode', withEngine: withOpenCodeEngine, limit: async engine => {
@@ -72,9 +103,7 @@ const engines: ReadonlyArray<{
     ['Qwen', acp.withQwenEngine],
   ] as const).map(([name, withEngine]) => ({ name, withEngine, limit: replayAcpLimit })),
 ];
-// The Codex app-server TurnStatus has no output-limit terminal outcome.
 // The Muse relay's documented terminal result has no output-limit reason.
-it.skip('Codex — output limit never reported by the tested terminal protocol');
 it.skip('Muse — output limit never reported by the tested terminal protocol');
 
 const surfaces = [

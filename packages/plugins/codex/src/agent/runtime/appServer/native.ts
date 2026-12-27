@@ -478,6 +478,7 @@ function mapCodexAppServerEvent(event: CodexAppServerEvent): NativeSessionEventI
         kind: 'turn-complete',
         turnId: event.turnId,
         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
+        ...(event.lengthStop ? { lengthStop: event.lengthStop } : {}),
       };
     case 'turn-failed':
       return {

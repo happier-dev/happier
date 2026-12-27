@@ -143,6 +143,7 @@ import {
   isCodexAppServerContextWindowExhaustedError,
   isCodexAppServerWorkspaceRoutingUnauthorizedError,
 } from './turns/failure.js';
+import { readCodexAppServerErrorPayload } from './turns/errorPayload.js';
 import { createCodexAppServerAssistantReasoningProjector } from './projection/assistantReasoning.js';
 import {
   hasCodexAppServerCollaborationMode,
@@ -2100,7 +2101,13 @@ export function createCodexAppServerRuntime(
     });
   };
 
-  const finishPendingTurn = (status: 'completed' | 'interrupted', notificationParams: unknown): void => {
+  type LengthStop = Extract<CodexAppServerEventInput, { kind: 'turn-complete' }>['lengthStop'];
+
+  const finishPendingTurn = (
+    status: 'completed' | 'interrupted',
+    notificationParams: unknown,
+    lengthStop?: LengthStop,
+  ): void => {
     const activeTurn = pendingTurn;
     if (!activeTurn) return;
     const notificationThreadId = readThreadId(notificationParams) ?? activeTurn.threadId;
@@ -2155,8 +2162,9 @@ export function createCodexAppServerRuntime(
         kind: 'turn-complete',
         turnId: activeTurn.sessionTurnId,
         ...(agentTurnId ? { agentTurnId } : {}),
+        ...(lengthStop ? { lengthStop } : {}),
       });
-      void reactivateUsageLimitedGoalAfterSuccessfulTurn(activeTurn.threadId);
+      if (!lengthStop) void reactivateUsageLimitedGoalAfterSuccessfulTurn(activeTurn.threadId);
     }
     publishRollbackBoundaryForSettledTurn(activeTurn, agentTurnId ?? null);
     activeTurn.resolve();
@@ -2262,14 +2270,18 @@ export function createCodexAppServerRuntime(
     return true;
   };
 
-  const completePendingTurn = (status: 'completed' | 'interrupted', notificationParams: unknown): void => {
+  const completePendingTurn = (
+    status: 'completed' | 'interrupted',
+    notificationParams: unknown,
+    lengthStop?: LengthStop,
+  ): void => {
     if (!pendingTurn) return;
     if (!canSettleTerminalPendingTurn(notificationParams)) return;
     // Item notifications are the normal projection path, while the terminal
     // summary supplies the authoritative assistant item when those receipts are absent.
     if (status === 'completed') projectCompletedTurnSummaryItems(notificationParams);
     // Exact late tool results retain their original correlation independently.
-    finishPendingTurn(status, notificationParams);
+    finishPendingTurn(status, notificationParams, lengthStop);
   };
 
   const failPendingTurn = (error: Error, failure = createCodexAppServerTurnFailure({ value: error, providerConnectionId: params.initialProviderConnectionId })): void => {
@@ -2334,6 +2346,16 @@ export function createCodexAppServerRuntime(
   const handleTurnCompletedNotification = (notificationParams: unknown): void => {
     const outcome = readCodexTerminalOutcome('turn/completed', notificationParams);
     if (outcome === 'failed') {
+      if (readCodexAppServerErrorPayload(notificationParams)?.message === 'Incomplete response returned, reason: max_output_tokens') {
+        completePendingTurn('completed', notificationParams, {
+          code: 'codex_output_limit',
+          severity: 'error',
+          details: { failureCause: {
+            phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: 'max_output_tokens',
+          } },
+        });
+        return;
+      }
       if (!canSettleTerminalPendingTurn(notificationParams)) return;
       const failure = createErrorFromAppServerNotification(
         notificationParams,

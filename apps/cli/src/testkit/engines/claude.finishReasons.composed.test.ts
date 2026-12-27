@@ -42,22 +42,20 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
 
   // Claude Code 2.1.358 stream-json with a local Anthropic API stand-in. The CLI
   // writes a synthetic error row followed by a result with subtype "success".
-  it.each([
-    ['max_output_tokens', 'stop_sequence', "API Error: Claude's response exceeded the 32000 output token maximum."],
-    ['invalid_request', 'refusal', "API Error: Sonnet 4.5 can't help with this. Start a new session to continue."],
-  ])('shows the reason for %s and submits only once', (error, stopReason, message) => withClaudeEngine(async engine => {
+  it('shows the reason for a model refusal and submits only once', () => withClaudeEngine(async engine => {
     const conversation = await start(engine, 'First message');
+    const message = "API Error: Sonnet 4.5 can't help with this. Start a new session to continue.";
     try {
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       await engine.vendor.replay!([
         {
-          type: 'assistant', error, uuid: '$id', session_id: '$conversation', parent_tool_use_id: null,
-          message: { id: '$id', type: 'message', role: 'assistant', model: '<synthetic>', stop_reason: stopReason,
+          type: 'assistant', error: 'invalid_request', uuid: '$id', session_id: '$conversation', parent_tool_use_id: null,
+          message: { id: '$id', type: 'message', role: 'assistant', model: '<synthetic>', stop_reason: 'refusal',
             content: [{ type: 'text', text: message }] },
         },
         {
           type: 'result', uuid: '$id', session_id: '$conversation', subtype: 'success', is_error: true,
-          api_error_status: null, stop_reason: stopReason, terminal_reason: 'api_error', result: message,
+          api_error_status: null, stop_reason: 'refusal', terminal_reason: 'api_error', result: message,
         },
       ]);
       expect(await conversation.outcome()).toMatchObject({ status: 'failed' });
@@ -80,6 +78,37 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
       // A Run's text is its result; whoever reads it must not take our sentence for the Agent's answer.
       else expect(conversation.shown()).not.toContain(notice);
       expect(engine.vendor.prompts).toHaveLength(1);
+    } finally { await conversation.dispose(); }
+  }));
+
+  it('shows a prompt hook rejection once', () => withClaudeEngine(async engine => {
+    const conversation = await start(engine, 'First message');
+    const reason = 'Blocked by policy.';
+    const notice = `UserPromptSubmit operation blocked by hook:\n${reason}`;
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+      await engine.vendor.replay!([
+        {
+          type: 'system', subtype: 'informational', level: 'warning', content: notice,
+          prevent_continuation: true, prompt_submit_outcome: { kind: 'blocked_by_hook', prompt_kept: false, reason },
+          prompt_hook_notice: {
+            kind: 'blocked', event: 'UserPromptSubmit', reason_at: notice.indexOf(reason),
+            reason_end: notice.length, prompt_at: notice.length, content_length: notice.length,
+          },
+          uuid: '$id', session_id: '$conversation',
+        },
+        {
+          type: 'result', subtype: 'success', is_error: false, num_turns: 0, stop_reason: null,
+          result: notice, prompt_ending: { kind: 'blocked_by_hook' }, uuid: '$id', session_id: '$conversation',
+        },
+      ]);
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+      if ('readRun' in conversation) {
+        expect(conversation.readRun()?.inputTurns?.last?.result).toEqual({ kind: 'text', value: notice });
+      } else {
+        await vi.waitFor(() => expect(conversation.readAppTranscriptSources().rows
+          .filter(row => JSON.stringify(row.content).includes(reason))).toHaveLength(1));
+      }
     } finally { await conversation.dispose(); }
   }));
 
