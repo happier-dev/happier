@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
-import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol';
+import { ExecutionRunStartRequestSchema, ReviewStartInputSchema } from '@happier-dev/protocol';
+import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
@@ -21,6 +22,11 @@ import * as roborevModule from '../../../../../packages/plugins/review-panels/sr
 import * as clawpatchModule from '../../../../../packages/plugins/review-slices/src/index';
 import selectedReview from '../../../../../packages/plugins/review-panels/src/agent/reviews/fixtures/selected-review.json';
 import { ReviewProfile } from '@/agent/executionRuns/profiles/review/ReviewProfile';
+import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
+import { resolveExecutionRunRuntimeBackendTarget } from '@/agent/runtime/bridges/executionRun/backendTargets';
+import { applyExecutionRunAction } from '@/agent/runtime/bridges/executionRun/executionRunApplyAction';
+import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import type { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
 import { createExecutionRunDiagnosticError, projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
 import { createPluginFileSystemService } from '@/plugins/runtime/invocation/services/filesystem';
@@ -51,7 +57,9 @@ type Checkout = Readonly<{ root: string; tracked: string; base: string;
  */
 async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>>, arrange: (checkout: Checkout) => Promise<void>,
   readPullRequestComparisonPage?: ReadPullRequestComparisonPage,
-  vendor: Readonly<{ codeRabbitEvents?: readonly Readonly<Record<string, unknown>>[]; stderr?: (args: readonly string[]) => string | undefined; signedInAgents?: readonly string[]; options?: Readonly<Record<string, unknown>> }> = {}) {
+  vendor: Readonly<{ codeRabbitEvents?: readonly Readonly<Record<string, unknown>>[]; stderr?: (args: readonly string[]) => string | undefined;
+    signedInAgents?: readonly string[]; options?: Readonly<Record<string, unknown>>;
+    beforeNewRound?: (checkout: Checkout) => Promise<void> }> = {}) {
   return runWithScmAccountScope(`review-tool-${tool}`, () => runWithRealGitScmRuntime(async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: `review-tool-${tool}-` });
     const root = fixture.rootPath;
@@ -59,8 +67,9 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
     const captures = new Set<string>();
     const activation = await createPluginTestkit(TOOLS[tool]);
     try {
-      await arrange({ root, tracked: fixture.trackedPath, base: fixture.headCommit,
-        git: (...args) => runScmExecutable(root, 'git', args).trim(), write: (path, text) => writeFile(join(root, path), text) });
+      const checkout: Checkout = { root, tracked: fixture.trackedPath, base: fixture.headCommit,
+        git: (...args) => runScmExecutable(root, 'git', args).trim(), write: (path, text) => writeFile(join(root, path), text) };
+      await arrange(checkout);
       let request: ReturnType<typeof ExecutionRunStartRequestSchema.parse> | undefined;
       const records = createInMemoryReviewRecordPortV1();
       const executor = createActionExecutor({ reviewRecords: () => records,
@@ -84,6 +93,39 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
         reviewers: [{ kind: 'engine', engineId: tool,
           ...(tool === 'deepsec' ? { options: vendor.options ?? { confirmedCostWarning: true } } : {}) }] }, { surface: 'ui' });
       if (!started.ok || !request) throw new Error(JSON.stringify(started));
+      const { id } = TOOLS[tool].manifest;
+      let runId = 'review-run';
+      if (vendor.beforeNewRound) {
+        const firstInput = ReviewStartInputSchema.parse(request.intentInput);
+        const binding = ReviewRoundBindingV1Schema.parse(firstInput.reviewRound);
+        const backendTarget = request.backendTarget ? resolveExecutionRunRuntimeBackendTarget(request.backendTarget) : null;
+        if (!backendTarget || !firstInput.reviewReviewerId) throw new Error('Review start did not select a reviewer');
+        const retained: ExecutionRunState = { runId, callId: 'call', sidechainId: 'sidechain', sessionId: 'review-session', depth: 0,
+          intent: 'review', backendId: tool, backendTarget,
+          instructions: request.instructions ?? '', intentInput: firstInput, startedAtMs: 1, status: 'succeeded',
+          permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming',
+        };
+        await records.settle({ ...binding, outcome: 'completed', finishedAt: 2, runs: [],
+          reviewerOutcomes: [{ key: firstInput.reviewReviewerId, outcome: 'completed', reviewOutcome: 'complete',
+            materialization: { kind: 'complete' } }] });
+        await vendor.beforeNewRound(checkout);
+        const execute = Object.assign(async () => { throw new Error('Unexpected review comment request'); },
+          { createBatch: async () => { throw new Error('Unexpected review comment batch'); } });
+        const result = await applyExecutionRunAction({ runId, params: { actionId: 'review.new_round', input: {} },
+          runs: new Map([[runId, retained]]), controllers: new Map(), parentProvider: 'claude', voiceAgentManager: {} as VoiceAgentManager,
+          reviewComments: createReviewRunCommentService({ cwd: root, scope: { workspace: { machineId: 'review-machine', path: root } },
+            execute, reviewRecords: records }),
+          startRun: async input => {
+            request = ExecutionRunStartRequestSchema.parse({ ...request, intentInput: input.intentInput });
+            const nextInput = ReviewStartInputSchema.parse(request.intentInput);
+            if (nextInput.comparisonId) captures.add(nextInput.comparisonId);
+            runId = 'next-review-run';
+            return { runId, callId: 'next-call', sidechainId: 'next-sidechain' };
+          },
+        });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { runId: 'next-review-run',
+          reviewRound: { reviewId: binding.reviewId, roundOrdinal: 2 } } });
+      }
       const prepared = await ReviewProfile.prepareStartParams!({ request, cwd: root, sessionId: 'review-session',
         resolveReviewScmScope: input => resolveReviewScmScope({ ...input, registry }) });
 
@@ -130,10 +172,9 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
           agentCli: { checkReadiness: async () => ({ launchable: (vendor.signedInAgents ?? ['codex']).map(agentId => ({ agentId })) }) },
           systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'deepsec-cli' }, executablePath: '/native/deepsec' }) } },
       };
-      const { id } = TOOLS[tool].manifest;
       const agent = await activation.registration('agents', tool)!.factory!({
         plugin: { id, version: '0.0.0' }, agent: { id: tool }, signal });
-      const opened = await agent.executionRuns!.open({ kind: 'create', runId: 'review-run', cwd: root,
+      const opened = await agent.executionRuns!.open({ kind: 'create', runId, cwd: root,
         profile: { pluginId: id, localId: request.profileId?.split('/').at(-1) ?? 'review' },
         input: { text: request.instructions ?? '', structuredInput: projectNativeJsonValueForTransport(prepared?.intentInput) } }, {
         plugin: { id, version: '0.0.0' }, contribution: { id: tool, qualifiedId: `${id}/agents/${tool}` },
@@ -149,7 +190,7 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
       // The Run's own reading of the document, as the host does it once the reviewer completed.
       const document = events.flatMap(event => event.kind === 'output-delta' && event.channel === 'assistant' ? [event.text] : []).join('');
       const completion = terminal?.kind === 'run-complete' ? ReviewProfile.onBoundedComplete({ rawText: document, finishedAtMs: 2,
-        start: { runId: 'review-run', callId: 'call', sidechainId: 'sidechain', intent: 'review', backendId: tool,
+        start: { runId, callId: 'call', sidechainId: 'sidechain', intent: 'review', backendId: tool,
           backendTarget: { kind: 'agent', identity: { pluginId: id, localId: tool } }, startedAtMs: 1,
           intentInput: prepared?.intentInput } } as Parameters<typeof ReviewProfile.onBoundedComplete>[0]) : undefined;
       return { root, terminal, failure, completion, deepsecFiles, deepsecGuidance, commands,
@@ -167,6 +208,7 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
 
 /** The start sheet's subjects, exactly as its "What to review" field writes them. */
 const PENDING = { changeType: 'uncommitted' };
+const UNSTAGED = { changeType: 'uncommitted', source: { kind: 'workingTree', area: 'pending' } };
 const STAGED = { changeType: 'uncommitted', source: { kind: 'workingTree', area: 'included' } };
 const ALL = { changeType: 'all' };
 const branch = { changeType: 'committed', base: { kind: 'branch', baseBranch: 'review-base' } };
@@ -230,6 +272,37 @@ describe('review tools with the start sheet\'s subjects', () => {
     const mixed = await startReview(tool, STAGED, editCheckout);
     expect(mixed.failure).toMatch(/Choose Pending changes/);
     expect(mixed.reviewed).toBeUndefined();
+  }, 60_000);
+
+  it.each([
+    ['coderabbit', 'direct start'], ['roborev', 'direct start'], ['deepsec', 'direct start'],
+    ['coderabbit', 'New round'], ['roborev', 'New round'], ['deepsec', 'New round'],
+  ] as const)('keeps %s within the explicit unstaged-only scope on %s', async (tool, entryPoint) => {
+    const stage = async ({ git, write }: Checkout) => {
+      await write('staged.ts', 'staged fault\n');
+      git('add', '--', 'staged.ts');
+    };
+    let unstagedPath: string | undefined;
+    const result = await startReview(tool, UNSTAGED, async checkout => {
+      unstagedPath = checkout.tracked;
+      await checkout.write(checkout.tracked, 'unstaged fault\n');
+      if (entryPoint === 'direct start') await stage(checkout);
+    }, undefined, entryPoint === 'New round' ? { beforeNewRound: stage } : {});
+    if (tool === 'deepsec') {
+      expect(result.terminal).toMatchObject({ kind: 'run-complete' });
+      expect(result.deepsecFiles).toEqual([unstagedPath]);
+    } else {
+      expect(result.terminal).toMatchObject({ kind: 'run-failed' });
+      expect(result.failure).toContain(`${tool === 'coderabbit' ? 'CodeRabbit' : 'RoboRev'} reviews staged and unstaged changes together. Choose Pending changes, or another reviewer.`);
+      expect(result.reviewed).toBeUndefined();
+    }
+  }, 60_000);
+
+  it.each(['coderabbit', 'roborev'] as const)('reviews unstaged-only changes with %s when there are no staged changes', async tool => {
+    const result = await startReview(tool, UNSTAGED, async ({ tracked, write }) => {
+      await write(tracked, 'unstaged fault\n');
+    });
+    expect(result.terminal).toMatchObject({ kind: 'run-complete' });
   }, 60_000);
 
   it('reviews a branch while unrelated changes are uncommitted', async () => {

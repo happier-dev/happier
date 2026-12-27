@@ -75,10 +75,11 @@ export const ReviewScmScopeV1Schema = lazyZodSchema(() => z.looseObject({
     source: ScmComparisonSchema.shape.source, endpoints: ScmComparisonSchema.shape.endpoints })),
   revisionRange: z.optional(ScmRevisionRangeV1Schema),
   // Whether the files in the checkout are the ones this comparison ends with, for engines that read them there.
+  // `hasStagedChanges` covers the whole index, including files outside the selected range.
   // `hasTrackedChanges` covers the selected files only.
   checkout: z.optional(z.discriminatedUnion('status', [
     z.strictObject({ status: z.literal('mismatch') }),
-    z.strictObject({ status: z.literal('working_tree') }),
+    z.strictObject({ status: z.literal('working_tree'), hasStagedChanges: z.optional(z.boolean()) }),
     z.strictObject({ status: z.literal('committed'), baseOid: z.string().check(z.minLength(1)),
       hasTrackedChanges: z.boolean() }),
   ])),

@@ -2,6 +2,8 @@ import type { ReviewScmScopeV1, ReviewStartInput } from '@happier-dev/plugin-sdk
 
 import { CODERABBIT_REVIEW_SCOPES } from './profile.js';
 
+const MIXED_WORKING_TREE_SCOPE = 'CodeRabbit reviews staged and unstaged changes together. Choose Pending changes, or another reviewer.';
+
 export type CodeRabbitReviewScopePreflightResult =
   | Readonly<{ ok: true; eligibleFileCount: number; changeType: ReviewStartInput['changeType'];
       base: Readonly<{ kind: 'branch' | 'commit'; ref: string }> | null }>
@@ -21,7 +23,7 @@ function resolveCodeRabbitBaseRef(params: Readonly<{
 function describeCodeRabbitCheckoutMismatch(scope: ReviewScmScopeV1): string {
   const source = scope.comparison?.source;
   if (source?.kind === 'workingTree') return source.area === 'included'
-    ? 'CodeRabbit reviews staged and unstaged changes together. Choose Pending changes, or another reviewer.'
+    ? MIXED_WORKING_TREE_SCOPE
     : 'These files changed after the comparison was captured. Start the review again.';
   return 'CodeRabbit reviews the code that is checked out. Check out the commit you want reviewed, or choose another reviewer.';
 }
@@ -72,6 +74,10 @@ export function preflightCodeRabbitReviewScope(params: Readonly<{
     if (!checkout) return { ok: false, error: 'CodeRabbit could not read the checkout for this comparison.' };
     if (checkout.status === 'mismatch') return { ok: false, error: describeCodeRabbitCheckoutMismatch(scope) };
     if (checkout.status === 'working_tree') {
+      const source = scope.comparison?.source;
+      if (source?.kind === 'workingTree' && source.area === 'pending' && checkout.hasStagedChanges) {
+        return { ok: false, error: MIXED_WORKING_TREE_SCOPE };
+      }
       changeType = 'uncommitted';
       base = null;
     } else {

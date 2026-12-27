@@ -39,7 +39,7 @@ import type { ScmBackendRegistry } from '@/scm/registry';
 import { resolveCwd, describeScmGitIdentity } from '@/scm/runtime';
 import { createNonRepositoryScmSnapshotResponse, notRepositoryResponse, runScmRoute } from '@/scm/rpc/dispatch';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
-import { captureScmComparison, readCapturedScmComparison, readCapturedScmComparisonFile, readCapturedScmComparisonPage, readCurrentWholeWorkingTreeComparisonId } from '@/scm/comparisons/captureScmComparison';
+import { captureScmComparison, readCapturedScmComparison, readCapturedScmComparisonFile, readCapturedScmComparisonPage, readCurrentWholeWorkingTreeComparison } from '@/scm/comparisons/captureScmComparison';
 import { findCapturedComparisonFile, projectCapturedComparison, projectCapturedScmOutput } from '@/scm/comparisons/projectCapturedComparison';
 import type { ReadRepositoryCheckpointTranscriptPage } from '@/scm/checkpoints/readRepositoryCheckpointTranscriptPage';
 import { readPullRequestComparisonHead, type ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
@@ -460,8 +460,8 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                     }
                     const status = await selection.backend.statusSnapshot({ context, request });
                     if (!status.success || !request.worktreeComparison || context.detection.mode !== '.git') return status;
-                    const id = await readCurrentWholeWorkingTreeComparisonId({ cwd: context.cwd, registry: params.registry });
-                    return { ...status, worktreeComparisonMatches: id === request.worktreeComparison.id };
+                    const comparison = await readCurrentWholeWorkingTreeComparison({ cwd: context.cwd, registry: params.registry });
+                    return { ...status, worktreeComparisonMatches: comparison?.id === request.worktreeComparison.id };
                 },
             });
         }

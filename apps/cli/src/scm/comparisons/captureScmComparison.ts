@@ -551,11 +551,13 @@ async function readWorkingTreeComparisonBase(rootPath: string, captureTarget: ()
   const capturedTarget = await captureTarget();
   if (capturedTarget.success) {
     const { headOid, ref, baseTreeOid } = capturedTarget.target;
-    return { before: headOid ?? baseTreeOid, commitTarget: { headOid, ref } };
+    return { before: headOid ?? baseTreeOid, baseTreeOid, commitTarget: { headOid, ref } };
   }
   // Read-only evidence remains available without a commit-capable backend.
   const head = await runGitCheckpointCommand({ cwd: rootPath, args: ['rev-parse', '--verify', 'HEAD^{commit}'] });
-  return { before: head.success ? head.stdout.trim() : await emptyTree(rootPath), commitTarget: undefined };
+  if (head.success) return { before: head.stdout.trim(), commitTarget: undefined };
+  const baseTreeOid = await emptyTree(rootPath);
+  return { before: baseTreeOid, baseTreeOid, commitTarget: undefined };
 }
 
 async function readWorkingTreeComparisonIndex(rootPath: string): Promise<string> {
@@ -565,23 +567,31 @@ async function readWorkingTreeComparisonIndex(rootPath: string): Promise<string>
 }
 
 /**
- * The identity a comparison of this area has when it ends at the files in the checkout now, without enumerating
- * diffs or retaining a comparison. A staged comparison ends there only when nothing else is pending.
+ * The current checkout identity and index status, without enumerating diffs or retaining a comparison.
+ * A staged comparison ends in the checkout only when nothing else is pending.
  */
-export async function readCurrentWholeWorkingTreeComparisonId(input: Readonly<{
+export async function readCurrentWholeWorkingTreeComparison(input: Readonly<{
   cwd: string; area?: ScmDiffArea; registry?: ScmBackendRegistry;
-}>): Promise<string | undefined> {
+}>): Promise<Readonly<{ id: string; hasStagedChanges?: boolean }> | undefined> {
   const context = await resolveGitCheckpointBackendContext({ cwd: input.cwd });
   const rootPath = context?.detection.rootPath;
   if (!context || !rootPath) return undefined;
-  const { before, commitTarget } = await readWorkingTreeComparisonBase(rootPath, () =>
+  const { before, baseTreeOid, commitTarget } = await readWorkingTreeComparisonBase(rootPath, () =>
     captureScmComparisonCommitTarget({ cwd: rootPath, registry: input.registry }));
   if (commitTarget?.headOid === null) return undefined;
   const indexOid = await readWorkingTreeComparisonIndex(rootPath);
   const pending = await gitCheckpointAdapter.readTree(context);
   if (!pending.success) throw new Error(pending.error);
-  return buildScmComparisonIdentity({ source: { kind: 'workingTree', ...(input.area ? { area: input.area } : {}) },
+  let headTreeOid = baseTreeOid;
+  if (!headTreeOid && input.area === 'pending') {
+    // When commit-target capture is unavailable, compare two trees using the commit already read above.
+    const tree = await runGitCheckpointCommand({ cwd: rootPath,
+      args: ['--no-replace-objects', 'rev-parse', '--verify', '--end-of-options', `${before}^{tree}`] });
+    if (tree.success) headTreeOid = tree.stdout.trim() || undefined;
+  }
+  const id = buildScmComparisonIdentity({ source: { kind: 'workingTree', ...(input.area ? { area: input.area } : {}) },
     repositoryRootPath: rootPath, beforeOid: input.area === 'pending' ? indexOid : before, afterOid: pending.treeSha, indexOid });
+  return { id, ...(input.area === 'pending' && headTreeOid ? { hasStagedChanges: headTreeOid !== indexOid } : {}) };
 }
 
 export async function captureScmComparison(input: CaptureScmComparisonInput): Promise<CapturedScmComparison> {

@@ -4,7 +4,7 @@ import { hasConflictingReviewScope, ReviewStartInputSchema } from '@happier-dev/
 import { ScmComparisonSchema, ScmRevisionRangeV1Schema } from '@happier-dev/protocol/scm/comparison';
 import { resolveScmPullRequestReviewScope } from '@happier-dev/protocol/reviews/scmPullRequestScope';
 import { resolveReviewBaseRefV1, resolveReviewComparisonSourceV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
-import { captureScmComparison, readCurrentWholeWorkingTreeComparisonId } from '@/scm/comparisons/captureScmComparison';
+import { captureScmComparison, readCurrentWholeWorkingTreeComparison } from '@/scm/comparisons/captureScmComparison';
 import { PluginDaemonRuntimeUnavailableError } from '@/plugins/runtime/reload/runtimeLease';
 import type { ReviewBase, ReviewChangeType, ReviewScmScopePathV1, ReviewScmScopeV1, ScmWorkingEntry, ScmWorkingSnapshot } from '@happier-dev/protocol';
 
@@ -139,8 +139,11 @@ async function resolveReviewCheckout(
       if (!snapshot?.repo.isRepo || snapshot.repo.mode !== '.git' || !snapshot.branch.headOid) return scope;
       if (snapshot.repo.rootPath !== scope.repositoryRoot) return mismatch;
       if (workingTree) {
-        const id = await readCurrentWholeWorkingTreeComparisonId({ cwd: context.cwd, area: source.area, registry });
-        return id && id === comparison?.id ? { ...scope, checkout: { status: 'working_tree' } } : mismatch;
+        const current = await readCurrentWholeWorkingTreeComparison({ cwd: context.cwd, area: source.area, registry });
+        if (!current || current.id !== comparison?.id) return mismatch;
+        const { hasStagedChanges } = current;
+        return { ...scope, checkout: { status: 'working_tree',
+          ...(hasStagedChanges === undefined ? {} : { hasStagedChanges }) } };
       }
       if (headOid !== snapshot.branch.headOid) return mismatch;
       return { ...scope, checkout: { status: 'committed', baseOid,

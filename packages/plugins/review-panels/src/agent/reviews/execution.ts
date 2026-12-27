@@ -83,11 +83,15 @@ export function createRoborevExecutionRunFactory(): AgentExecutionRunRuntimeFact
           } };
           // Session and working-tree captures end in a tree. Native --sha ranges need commits, so only the
           // changes the checkout holds now can be reviewed, as --dirty.
-          const dirtyCheckout = comparison?.source.kind === 'workingTree' && scope?.checkout?.status === 'working_tree';
-          if (!dirtyCheckout && (comparison?.source.kind === 'workingTree' || comparison?.source.kind === 'session')) return { status: 'failed', diagnostic: {
-            code: 'roborev_scope_unsupported', severity: 'error', message: comparison.source.kind === 'session'
+          const source = comparison?.source;
+          const checkout = scope?.checkout;
+          const unstagedOnlyWithStagedChanges = source?.kind === 'workingTree' && source.area === 'pending'
+            && checkout?.status === 'working_tree' && checkout.hasStagedChanges === true;
+          const dirtyCheckout = source?.kind === 'workingTree' && checkout?.status === 'working_tree' && !unstagedOnlyWithStagedChanges;
+          if (!dirtyCheckout && (source?.kind === 'workingTree' || source?.kind === 'session')) return { status: 'failed', diagnostic: {
+            code: 'roborev_scope_unsupported', severity: 'error', message: source.kind === 'session'
               ? 'RoboRev cannot review a Session\'s changes. Choose Pending changes, or another reviewer.'
-              : comparison.source.area === 'included'
+              : source.area === 'included' || unstagedOnlyWithStagedChanges
                 ? 'RoboRev reviews staged and unstaged changes together. Choose Pending changes, or another reviewer.'
                 : 'These files changed after the comparison was captured. Start the review again.',
           } };
