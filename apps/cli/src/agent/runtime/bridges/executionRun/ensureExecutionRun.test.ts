@@ -128,7 +128,7 @@ describe('Voice execution-run resume launch custody', () => {
             },
         });
         const controllers = new Map<string, ExecutionRunController>();
-        let failCheckpoint = failFirstCheckpoint;
+        let failCheckpoint: boolean | undefined = failFirstCheckpoint;
         try {
             const resume = () => ensureExecutionRun({
                 runId: run.runId, params: { resume: true }, runs, controllers,
@@ -159,7 +159,7 @@ describe('Voice execution-run resume launch custody', () => {
                             accountSettings: options.accountSettings ? AccountSettingsSchema.parse(options.accountSettings) : options.accountSettings,
                             cwd: options.start?.cwd ?? '/repo', runId: run.runId, scope: 'session_owned',
                         },
-                        sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'] },
+                        sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
                         createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
                     });
                 },
