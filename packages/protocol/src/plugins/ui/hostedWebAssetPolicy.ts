@@ -140,6 +140,12 @@ function failure(code: HostedWebAssetPolicyFailureCode, status: number): HostedW
  * request-path, declaration, MIME, cache, and embedding decision.
  */
 export function resolveHostedWebAssetPolicy(input: HostedWebAssetPolicyInput): HostedWebAssetPolicyResult {
+  return prepareHostedWebAssetPolicy(input)?.resolve(input.requestPath)
+    ?? failure('invalid_request_path', 400);
+}
+
+/** Shares the canonical declared-file index across requests for one Artifact. */
+export function prepareHostedWebAssetPolicy(input: Omit<HostedWebAssetPolicyInput, 'requestPath'>) {
   const assetRootId = normalizeHostedWebAssetArtifactPath(input.assetRootId);
   const entryPath = normalizeHostedWebAssetArtifactPath(input.entryPath);
   if (
@@ -147,10 +153,34 @@ export function resolveHostedWebAssetPolicy(input: HostedWebAssetPolicyInput): H
     || entryPath === null
     || !isWithinHostedWebAssetRoot(assetRootId, entryPath)
   ) {
-    return failure('invalid_request_path', 400);
+    return null;
   }
 
-  const requestPath = normalizeHostedWebAssetRequestPath(input.requestPath);
+  let declaredFiles: ReadonlySet<string> | undefined;
+  const getDeclaredFiles = (): ReadonlySet<string> => declaredFiles ??= new Set(
+    input.files
+      .map(normalizeHostedWebAssetArtifactPath)
+      .filter((file): file is string => file !== null),
+  );
+  return {
+    assetRootId,
+    get declaredFiles() {
+      return getDeclaredFiles();
+    },
+    resolve: (requestPath: string) => resolvePreparedHostedWebAssetPolicy(
+      input, assetRootId, entryPath, getDeclaredFiles, requestPath,
+    ),
+  };
+}
+
+function resolvePreparedHostedWebAssetPolicy(
+  input: Omit<HostedWebAssetPolicyInput, 'requestPath'>,
+  assetRootId: string,
+  entryPath: string,
+  getDeclaredFiles: () => ReadonlySet<string>,
+  rawRequestPath: string,
+): HostedWebAssetPolicyResult {
+  const requestPath = normalizeHostedWebAssetRequestPath(rawRequestPath);
   if (!requestPath.ok) {
     return failure('invalid_request_path', 400);
   }
@@ -161,11 +191,7 @@ export function resolveHostedWebAssetPolicy(input: HostedWebAssetPolicyInput): H
   const requestedRelativePath = requestPath.path.length === 0
     ? entryPath
     : `${assetRootId}/${requestPath.path}`;
-  const declaredFiles = new Set(
-    input.files
-      .map((file) => normalizeHostedWebAssetArtifactPath(file))
-      .filter((file): file is string => file !== null),
-  );
+  const declaredFiles = getDeclaredFiles();
   const declared = declaredFiles.has(requestedRelativePath);
 
   let relativePath = requestedRelativePath;
