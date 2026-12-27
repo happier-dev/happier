@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { InstallableDependencyDescriptorSchema } from '@happier-dev/protocol/installables/descriptor';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 const roots: string[] = [];
 const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -47,9 +46,40 @@ function fixtureDescriptor(legacyExecutables?: readonly Readonly<{
 }
 
 describe('configured binary through the release source adapter', () => {
+  it('finds Codex ACP on the selected Windows Path', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-configured-windows-path-'));
+    roots.push(root);
+    const bin = join(root, 'system');
+    const override = join(root, 'override', 'codex-acp.exe');
+    await executable(join(bin, 'codex-acp.exe'));
+    await executable(override);
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'win32' });
+    vi.stubEnv('PATH', bin);
+    const { CODEX_ACP_INSTALLABLE_DESCRIPTOR } = await import('@happier-dev/plugins-codex/agent/installables/codexAcp');
+    const { getGitHubReleaseBinaryRuntimeInstallableAdapter } = await import('./githubReleaseBinary');
+    const adapter = await getGitHubReleaseBinaryRuntimeInstallableAdapter(CODEX_ACP_INSTALLABLE_DESCRIPTOR);
+    if (!adapter?.resolveLaunchCommand) throw new Error('Configured binary launch adapter is missing');
+
+    const selected = { HAPPIER_HOME_DIR: root, Path: bin };
+    const missing = { HAPPIER_HOME_DIR: root, Path: join(root, 'missing') };
+    await expect(adapter.detectLaunchResolution({ env: missing })).resolves.toMatchObject({
+      availability: { ok: false }, canAutoInstall: true,
+    });
+    await expect(adapter.resolveLaunchCommand({ env: { ...missing, HAPPIER_CODEX_ACP_BIN: override } })).resolves.toMatchObject({
+      ok: true, command: override, source: 'user_config',
+    });
+    await expect(adapter.detectLaunchResolution({ env: selected })).resolves.toMatchObject({
+      availability: { ok: true }, canAutoInstall: false,
+    });
+    await expect(adapter.resolveLaunchCommand({ env: selected })).resolves.toMatchObject({
+      ok: true, command: 'codex-acp', source: 'system',
+    });
+  });
+
   it('resolves relative overrides in each hosted Session directory', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-session-configured-binary-'));
     roots.push(root);
+    const { runAddedHostedSession } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
     const { getGitHubReleaseBinaryRuntimeInstallableAdapter } = await import('./githubReleaseBinary');
     const adapter = await getGitHubReleaseBinaryRuntimeInstallableAdapter(fixtureDescriptor());
     await Promise.all(['first', 'second'].map(async (name) => {
