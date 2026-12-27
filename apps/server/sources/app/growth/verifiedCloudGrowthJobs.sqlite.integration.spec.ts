@@ -96,7 +96,7 @@ it('reports readable Team publications on Cloud and Machine before and after the
                         }
                         if (action === 'artifact.create') {
                             const artifact = getActionSpec(action).inputSchema.parse(raw);
-                            if (!('body' in artifact) || typeof artifact.body !== 'string') throw new Error('Expected a Markdown artifact');
+                            if (typeof artifact !== 'object' || artifact === null || !('body' in artifact) || typeof artifact.body !== 'string') throw new Error('Expected a Markdown artifact');
                             markdown = artifact.body;
                             return { artifactId: randomUUID() };
                         }
