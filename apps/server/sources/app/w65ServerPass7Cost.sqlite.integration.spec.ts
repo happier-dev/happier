@@ -15,7 +15,7 @@ import { migrateDiscussionAccountEncryptionInTx } from "@/app/discussions/accoun
 import { setHomeRoleInTx } from "@/app/home/governance/homeGovernanceService";
 import { reconcileMachineRecoveryNoticeRequestsInTx } from "@/app/activity/remoteAlerts/submitMachineRemoteAlerts";
 import { readSessionAccessProjectionContextInTx } from "@/app/session/access/sessionAccess";
-import { readMachineAvailabilityStates } from "@/app/machines/machineStateGuards";
+import { readMachineAvailabilityStatesInTx } from "@/app/machines/machineStateGuards";
 import { readSessionMessagePageActivity } from "@/app/api/routes/session/readSessionMessagePageActivity";
 import {
     readStagedCollectionPreparationPluginIdsTx,
@@ -331,14 +331,15 @@ describe("W65-SERVER-P7 Scale-to-500k SQL N+1, Redundant Reads, SQLite P2029 & H
         expectPortableBindCeiling("readSessionAccessProjectionContextInTx(1,050 with match at end)");
         expect(matchedCtx).toEqual({});
 
-        // 4c: machineStateGuards.readMachineAvailabilityStates with 1,050 machineIds
+        // 4c: machineStateGuards.readMachineAvailabilityStatesInTx with 1,050 machineIds
         const liveMachineId = ids1050[1_049]!;
         await db.machine.create({
             data: { id: liveMachineId, accountId: account.id, metadata: "{}", active: true },
         });
         resetBindTracker();
-        const states = await readMachineAvailabilityStates({ accountId: account.id, machineIds: ids1050 });
-        expectPortableBindCeiling("readMachineAvailabilityStates(1,050 machineIds)");
+        const states = await inTx(tx => readMachineAvailabilityStatesInTx({ tx, accountId: account.id, machineIds: ids1050 }));
+        expectPortableBindCeiling("readMachineAvailabilityStatesInTx(1,050 machineIds)");
+        expect(states.size).toBe(ids1050.length);
         expect(states.get(liveMachineId)).toBe("available");
         expect(states.get(ids1050[0]!)).toBe("missing");
 
