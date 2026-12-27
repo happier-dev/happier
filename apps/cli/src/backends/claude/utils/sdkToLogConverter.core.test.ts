@@ -218,6 +218,81 @@ describe('SDKToLogConverter core conversion', () => {
   });
 
   describe('Result messages', () => {
+    it('uses completed root stream inputs after tools and compaction', () => {
+      const result: SDKResultMessage = {
+        type: 'result',
+        subtype: 'success',
+        num_turns: 2,
+        usage: { input_tokens: 60_000, output_tokens: 20 },
+        modelUsage: { 'claudex-haiku': { contextWindow: 872_000 } },
+        total_cost_usd: 0,
+        duration_ms: 200,
+        duration_api_ms: 100,
+        is_error: false,
+        session_id: 'result-session',
+      };
+      const zeroAssistant = {
+        type: 'assistant' as const,
+        message: { role: 'assistant' as const, content: [], usage: { input_tokens: 0, output_tokens: 0 } },
+      };
+      const completeRequest = (uncached: number, cacheRead: number, cacheWrite = 0) => {
+        converter.observeMainStreamEvent({ type: 'message_start', message: { usage: { input_tokens: 0 } } });
+        converter.convert(zeroAssistant);
+        converter.observeMainStreamEvent({
+          type: 'message_delta',
+          usage: { input_tokens: uncached, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheWrite },
+        });
+        converter.observeMainStreamEvent({ type: 'message_stop' });
+      };
+      const expectContext = (tokens: number) => expect(converter.convert(result)).toMatchObject({
+        message: { usage: { context_used_tokens: tokens, context_window_tokens: 872_000 } },
+      });
+
+      completeRequest(730, 0);
+      expectContext(730);
+      completeRequest(768, 0);
+      completeRequest(3_000, 10_000, 346);
+      expectContext(13_346);
+      converter.convert(zeroAssistant);
+      expectContext(13_346);
+
+      converter.observeMainStreamEvent({ type: 'message_start', message: { usage: { input_tokens: 720 } } });
+      converter.convert({
+        ...zeroAssistant,
+        message: { ...zeroAssistant.message, usage: { input_tokens: 720, output_tokens: 1 } },
+      });
+      expect(converter.convert({ ...result, subtype: 'error_during_execution', is_error: true })).toBeNull();
+      expectContext(13_346);
+
+      converter.convert({
+        type: 'system', subtype: 'compact_boundary', isReplay: true, compact_metadata: { post_tokens: 600 },
+      });
+      expectContext(13_346);
+      converter.convert({
+        ...zeroAssistant, is_replay: true,
+        message: { ...zeroAssistant.message, usage: { input_tokens: 810, output_tokens: 1 } },
+      });
+      expectContext(13_346);
+
+      converter.convert({
+        type: 'system', subtype: 'compact_boundary', session_id: 'compacted-session', compact_metadata: { post_tokens: 941 },
+      });
+      expectContext(941);
+      converter.observeMainStreamEvent({ type: 'message_start', message: { usage: { input_tokens: 1_617 } } });
+      converter.observeMainStreamEvent({ type: 'message_delta', usage: { output_tokens: 6 } });
+      converter.observeMainStreamEvent({ type: 'message_stop' });
+      expectContext(1_617);
+
+      completeRequest(740, 2_000);
+      converter.observeMainStreamEvent({ type: 'message_start', message: { usage: { input_tokens: 99_000 } } });
+      expect(converter.convert({ ...result, subtype: 'error_during_execution', is_error: true })).toMatchObject({
+        message: { usage: { input_tokens: 0, output_tokens: 0, context_only: true, context_used_tokens: 2_740 } },
+      });
+
+      converter.convert({ type: 'system', subtype: 'compact_boundary', compact_metadata: { pre_tokens: 2_740 } });
+      expect(converter.convert(result)).not.toHaveProperty('message.usage.context_used_tokens');
+    });
+
     it('converts successful result usage into assistant usage telemetry with the runtime context window', () => {
       const sdkMessage: SDKResultMessage = {
         type: 'result',

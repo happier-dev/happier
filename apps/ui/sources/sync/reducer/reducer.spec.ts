@@ -638,6 +638,32 @@ describe('reducer', () => {
             expect(reducer(createReducer(), [before, reset, after]).usage).toEqual(reducer(state, []).usage);
         });
 
+        it('preserves reported context when an accounting-only assistant row arrives', () => {
+            const state = createReducer();
+            const previous = normalizeRawMessage('completed', null, 1000, {
+                role: 'agent', content: { type: 'output', data: {
+                    uuid: 'completed', type: 'assistant', message: { role: 'assistant', content: [],
+                        usage: { input_tokens: 60_000, output_tokens: 20,
+                            context_used_tokens: 37_400, context_window_tokens: 200_000 } },
+                } },
+            });
+            const partial = normalizeRawMessage('partial', null, 2000, {
+                role: 'agent', content: { type: 'output', data: {
+                    uuid: 'partial', type: 'assistant', message: { role: 'assistant',
+                        content: [{ type: 'text', text: 'Partial reply' }],
+                        usage: { input_tokens: 720, output_tokens: 2, context_usage_scope: 'accounting_only' } },
+                } },
+            });
+            expect(previous).not.toBeNull();
+            expect(partial).not.toBeNull();
+            reducer(state, [previous!]);
+
+            expect(reducer(state, [partial!]).usage).toMatchObject({
+                inputTokens: 720, outputTokens: 2,
+                contextSize: 37_400, contextSizeIsReported: true, contextWindowTokens: 200_000,
+            });
+        });
+
         it('still derives contextSize from subsequent per-message usage after an earlier reported result', () => {
             const state = createReducer();
 
@@ -733,7 +759,7 @@ describe('reducer', () => {
             });
         });
 
-        it('resets usage when a structured context compaction completes', () => {
+        it.each([undefined, 941])('updates context at a structured compaction with post-compaction count %s', (postTokens) => {
             const state = createReducer();
 
             reducer(state, [
@@ -764,18 +790,19 @@ describe('reducer', () => {
                     content: {
                         type: 'context-compaction',
                         phase: 'completed',
-                        provider: 'codex',
+                        provider: 'claude',
+                        tokenCountAfter: postTokens,
                     },
                 },
             ]);
 
             expect(state.latestUsage).toEqual({
-                inputTokens: 0,
-                outputTokens: 0,
+                inputTokens: postTokens === undefined ? 0 : 900,
+                outputTokens: postTokens === undefined ? 0 : 300,
                 cacheCreation: 0,
-                cacheRead: 0,
-                contextSize: 0,
-                contextSizeIsReported: false,
+                cacheRead: postTokens === undefined ? 0 : 100,
+                contextSize: postTokens ?? 0,
+                contextSizeIsReported: postTokens !== undefined,
                 contextWindowTokens: 258_400,
                 timestamp: 2000,
             });

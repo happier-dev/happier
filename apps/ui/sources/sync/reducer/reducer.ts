@@ -709,7 +709,7 @@ function processUsageData(state: ReducerState, usage: UsageData, row: Transcript
     const reportedWindow = readContextWindowTokensFromUsage(usage);
     const reportedContext = readContextUsedTokensFromUsage(usage);
     const hasTotals = usage.context_only !== true;
-    const canDeriveContext = hasTotals && reportedWindow === null && usage.context_usage_scope !== 'turn_aggregate';
+    const canDeriveContext = hasTotals && reportedWindow === null && usage.context_usage_scope === undefined;
 
     // Transcript pages can arrive newest first. Only fields supplied by a
     // record advance their observation time.
