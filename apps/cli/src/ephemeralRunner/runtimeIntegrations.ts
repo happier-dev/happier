@@ -26,6 +26,7 @@ import { createScopedRuntimeActionSettingsProvider } from '@/settings/scopedRunt
 import { createDaemonMachineIrohRuntime } from '@/daemon/peer/iroh/daemonMachineIrohRuntime';
 import { createDaemonPluginChangeService } from '@/plugins/daemon/changeService';
 import { createDaemonNpmPluginChangePreparer } from '@/plugins/daemon/npmChangePreparer';
+import { createNpmRegistryHttpsClient } from '@/plugins/distribution/npm/httpsClient';
 import { createProviderBrokerMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
 import { resolveDaemonServiceIrohRelayConfig } from '@/daemon/service/resolveDaemonServiceIrohRelayConfig';
 import { createSessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
@@ -211,6 +212,7 @@ async function prepareReviewedRunnerPluginAcquisition(input: Readonly<{
     happyHomeDir: homeDirectory,
     runtimeLifecycle: RUNNER_INERT_PLUGIN_RUNTIME_LIFECYCLE,
     readRegistrySources: async () => sources,
+    createClient: options => createNpmRegistryHttpsClient({ ...options, signal }),
   });
   const changeService = createDaemonPluginChangeService({ prepare: request => prepareNpm(request) });
   let requested;
@@ -222,7 +224,7 @@ async function prepareReviewedRunnerPluginAcquisition(input: Readonly<{
       registryOrigin: distribution.registryOrigin,
       ...(registryProfileId ? { registryProfileId } : {}),
       expectedMarketplaceListing,
-    });
+    }, { signal });
   } catch (error) {
     await changeService.shutdown().catch(() => undefined);
     throw error;

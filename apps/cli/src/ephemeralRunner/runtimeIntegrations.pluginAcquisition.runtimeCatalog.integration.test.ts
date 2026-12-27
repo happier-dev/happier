@@ -6,9 +6,10 @@ import { createHash } from 'node:crypto';
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { runnerArtifactTargetForPlatform } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
 import { createPluginCompatibilityProjectionV1, PluginManifestV2Schema } from '@happier-dev/protocol';
 import { projectExpectedMarketplaceListing } from '@happier-dev/protocol/marketplace/internal';
@@ -18,7 +19,7 @@ import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const boundary = vi.hoisted(() => ({
-  client: null as null | { getJson: (...args: unknown[]) => Promise<unknown>; getBody: (...args: unknown[]) => Promise<unknown> },
+  client: null as null | Pick<import('@/plugins/distribution/npm/httpsClient').NpmRegistryHttpsClient, 'getJson' | 'getBody'>,
   snapshot: null as null | Awaited<ReturnType<typeof createSampleAgentNpmFixture>>['snapshot'],
   registryCalls: [] as string[],
   /** Authorization each registry client was created with; `null` is anonymous. */
@@ -34,7 +35,7 @@ vi.mock('@/auth/terminalAuthEnrollmentRuntime', () => ({
 
 vi.mock('@/plugins/distribution/npm/httpsClient', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/plugins/distribution/npm/httpsClient')>(),
-  createNpmRegistryHttpsClient: (options: Readonly<{ registryOrigin: string; authorizationHeader?: string }>) => {
+  createNpmRegistryHttpsClient: (options: Parameters<typeof import('@/plugins/distribution/npm/httpsClient').createNpmRegistryHttpsClient>[0]) => {
     boundary.registryCalls.push(options.registryOrigin);
     boundary.registryAuthorizations.push(options.authorizationHeader ?? null);
     if (!boundary.client) throw new Error('registry access not expected');
@@ -43,11 +44,17 @@ vi.mock('@/plugins/distribution/npm/httpsClient', async (importOriginal) => ({
       const refuse = async () => { throw new NpmRegistryHttpError(401); };
       return { getJson: refuse, getBody: refuse };
     }
-    return boundary.client;
+    const client = boundary.client;
+    return {
+      getJson: client.getJson,
+      getBody: (request: Parameters<typeof client.getBody>[0]) =>
+        client.getBody({ ...request, signal: request.signal ?? options.signal }),
+    };
   },
 }));
 
 import { NpmRegistryHttpError } from '@/plugins/distribution/npm/httpsClient';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createNpmRegistryProfileService } from '@/plugins/distribution/npm/profiles/service';
 import { createNpmRegistryProfileProbe } from '@/plugins/distribution/npm/profiles/probe';
 import { createTestNpmTarball, sriSha512 } from '@/plugins/distribution/testkit/npmTarball';
@@ -56,6 +63,10 @@ import { createPluginRegistryStateStore } from '@/plugins/store/registry/current
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 
 import { createProductionEphemeralRunnerApplication } from './runtimeIntegrations';
+import { readVerifiedEphemeralRunnerActivationFile } from './activationFile';
+import { createEphemeralRunnerController } from './controlPlane';
+import { createEphemeralRunnerNativeShellUi } from './endpointNativeShellUi';
+import { createEphemeralRunnerNativeShellStdioTransport } from './nativeShellStdioTransport';
 import packageJson from '../../package.json';
 
 const roots: string[] = [];
@@ -206,6 +217,94 @@ async function creatorCommitment(fixture: Awaited<ReturnType<typeof createSample
 }
 
 describe('Runner acquisition of an Agent from a creator-added marketplace source', () => {
+  it('cancels a held npm artifact request and settles Close without asking the shell for consent', async () => {
+    const fixture = await createSampleAgentNpmFixture();
+    boundary.snapshot = fixture.snapshot;
+    const artifactRequested = Promise.withResolvers<void>();
+    const artifactResponse = Promise.withResolvers<never>();
+    let downloadCancelled = false;
+    boundary.client = {
+      ...fixture.client,
+      async getBody({ signal }) {
+        signal?.addEventListener('abort', () => {
+          downloadCancelled = true;
+          artifactResponse.reject(signal.reason);
+        }, { once: true });
+        artifactRequested.resolve();
+        return artifactResponse.promise;
+      },
+    };
+    const commitment = await creatorCommitment(fixture);
+    const root = await mkdtemp(join(tmpdir(), 'runner-pkg1-close-'));
+    roots.push(root);
+    const activationFilePath = join(root, 'happier-runner.activation.json');
+    await writeActivationFile(activationFilePath, 47);
+    const app = await createProductionEphemeralRunnerApplication({ activationFilePath });
+    const activation = await readVerifiedEphemeralRunnerActivationFile(activationFilePath, { artifact: app.artifact });
+    const activationHome = await mkdtemp(join(root, 'activation-home-'));
+    const readable = new PassThrough();
+    const requests: string[] = [];
+    const transport = createEphemeralRunnerNativeShellStdioTransport({
+      readable,
+      write(line) {
+        const { request, requestId } = JSON.parse(line);
+        if (!request) return;
+        requests.push(request.type);
+        if (request.type === 'choose_directory') {
+          queueMicrotask(() => readable.write(JSON.stringify({
+            v: 1, requestId, response: { v: 1, type: 'directory_selected', directory: root },
+          }) + '\n'));
+        }
+      },
+    });
+    const controller = createEphemeralRunnerController({
+      activation,
+      home: activation.document.home,
+      localState: {
+        homeDirectory: activationHome, endpointHomeDirectory: root,
+        environment: {}, unsetEnvironmentVariables: [], async dispose() {},
+      },
+      installation: await readOrCreateInstallationIdentity(join(activationHome, 'installation.json')),
+      installationXWing: await createXWingDraft11Recipient(new Uint8Array(32).fill(47)),
+      ui: createEphemeralRunnerNativeShellUi(transport),
+      dependencies: {
+        ...app.dependencies,
+        // Home transport boundary. Plugin preparation and native prompts are real.
+        createConnection: async () => ({
+          claim: async ({ claim }) => claim,
+          reportProgress: async () => {},
+          storeEndpointFacts: async () => {},
+          waitForReview: async () => ({
+            manifest: { preparedAuthoring: { agentPluginDistribution: commitment } } as never,
+            authoringCommitment: activation.binding.authoringCommitment,
+            launchManifestCommitment: activation.binding.authoringCommitment,
+            directory: root,
+          }),
+          submitConsent: async () => { throw new Error('Unexpected consent'); },
+          submitReadiness: async () => { throw new Error('Unexpected readiness'); },
+          decline: async () => ({ status: 'declined' }),
+          onConnectionState: () => () => {},
+          close: async () => {},
+        }),
+      },
+    });
+
+    const running = controller.run();
+    try {
+      await artifactRequested.promise;
+      const closing = controller.requestClose();
+      expect(downloadCancelled).toBe(true);
+      await expect(closing).resolves.toBe('stopped');
+      await expect(running).resolves.toEqual({ status: 'cancelled' });
+      expect(requests).toEqual(['choose_directory']);
+    } finally {
+      // Release a regression at the network boundary so teardown also runs on RED.
+      artifactResponse.reject(new Error('Test released the held registry response'));
+      transport.dispose?.();
+      await running;
+    }
+  });
+
   it('installs the exact reviewed generation without persisting an activation source registry', async () => {
     const fixture = await createSampleAgentNpmFixture();
     boundary.client = fixture.client;

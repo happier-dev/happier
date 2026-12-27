@@ -112,6 +112,7 @@ export function createEphemeralRunnerNativeShellStdioTransport(input: Readonly<{
       return new Promise<EphemeralRunnerNativeShellResponse>((resolve, reject) => {
         if (disconnected) { reject(new Error('runner_native_shell_disconnected')); return; }
         const onAbort = () => { pending.delete(requestId); reject(new Error('runner_native_shell_request_aborted')); };
+        if (signal.aborted) { onAbort(); return; }
         signal.addEventListener('abort', onAbort, { once: true });
         pending.set(requestId, {
           resolve: (response) => { signal.removeEventListener('abort', onAbort); resolve(response); },
