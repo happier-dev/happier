@@ -233,7 +233,6 @@ export async function activateDevicesRole(ctx: DevicesRoleContext): Promise<Devi
       await retiringComputerRoutes?.dispose();
       await browserRoutePublication.dispose();
       runtimeActionRouteProviderTarget.setSimulatorPreviewRoutesProvider?.(null);
-      await browserRoutePublication.stopRecording();
       await simulatorPreviewRuntime.stop();
       guardBrowserResourceOwner = null;
       await iosSimulatorNativeSession?.stop().catch((error: unknown) => {

@@ -164,7 +164,6 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     publishBrowserAutomationRuntimeProvisioner: () => void;
     retire: () => void;
     dispose: () => Promise<void>;
-    stopRecording: () => Promise<void>;
     releaseBrowserForEndedRunner: (sessionId: string) => Promise<void>;
     endSimulatorRecordingsForStoppedSession: (sessionId: string) => Promise<void>;
     purgeBrowserStorageForSessionDeleted: (sessionId: string) => Promise<void>;
@@ -666,10 +665,6 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       })
     : null;
   let browserRecordingRuntime: BrowserRecordingDaemonRuntime | null = null;
-  let browserSidecarContextCaptureForRecording: BrowserSidecarContextCaptureSurface | null =
-    null;
-  let browserRecordingRuntimeHasCdpScreencast = false;
-  let browserRecordingCdpScreencastAvailable = false;
   let browserControlRoutesPublished = false;
   let browserContextRoutesPublished = false;
   let browserAutomationRoutesPublished = false;
@@ -826,8 +821,6 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
             });
             browserControlRoutesPublished = false;
           }
-          browserSidecarContextCaptureForRecording =
-            browserSidecarContextCapture ?? null;
         } else if (
           browserSidecarControlAdapterResult &&
           !browserSidecarControlAdapterResult.ok
@@ -1030,34 +1023,9 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         });
       }
       if (
-        browserRecordingRuntime &&
-        browserSidecarContextCaptureForRecording?.subscribeCdpEvents &&
-        !browserRecordingRuntimeHasCdpScreencast
-      ) {
-        await browserRecordingRuntime.stop();
-        browserRecordingRuntime = null;
-        params.onBrowserRecordingRuntimeReady?.(null);
-        browserRecordingRoutesPublished = false;
-        runtimeActionRouteProviderTarget.setBrowserRecordingRoutesProvider?.(
-          null,
-        );
-        runtimeActionRouteProviderTarget.setBrowserRecordingComposerAttachHandler?.(undefined);
-        browserRecordingRuntimeHasCdpScreencast = false;
-      }
-      if (
         browserDaemonFeatureGate.isEnabled('browser.recording') &&
         !browserRecordingRuntime
       ) {
-        const cdpScreencastTransport = browserSidecarContextCaptureForRecording?.subscribeCdpEvents
-          ? createBrowserRecordingCdpScreencastTransport({
-              producer: browserCdpScreencastProducer,
-              contextCapture: browserSidecarContextCaptureForRecording,
-              resolveInputControl: resolveBrowserInputControl,
-            })
-          : null;
-        browserRecordingCdpScreencastAvailable = Boolean(
-          cdpScreencastTransport,
-        );
         browserRecordingRuntime = createBrowserRecordingDaemonRuntime({
           workingDirectory: configuration.happyHomeDir,
           resolveInputControl: resolveBrowserInputControl,
@@ -1074,16 +1042,23 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
           ...(browserRecordingNativeViewCapture
             ? { nativeViewCapture: browserRecordingNativeViewCapture }
             : {}),
-          ...(cdpScreencastTransport
-            ? { cdpScreencast: { transport: cdpScreencastTransport } }
-            : {}),
+          cdpScreencast: {
+            transport: {
+              async start(input) {
+                const contextCapture = browserSidecarContextCapture;
+                if (!contextCapture) return null;
+                return createBrowserRecordingCdpScreencastTransport({
+                  producer: browserCdpScreencastProducer,
+                  contextCapture,
+                  resolveInputControl: resolveBrowserInputControl,
+                }).start(input);
+              },
+            },
+          },
           resolveStartContext: resolveBrowserRecordingStartContext,
         });
         if (browserLiveCaptureRegistration) browserRecordingRuntime.service.subscribeStorageChanges(browserLiveCaptureRegistration.recordingsChanged);
         params.onBrowserRecordingRuntimeReady?.(browserRecordingRuntime);
-        browserRecordingRuntimeHasCdpScreencast = Boolean(
-          cdpScreencastTransport,
-        );
       }
       publishBrowserRouteOwners();
     })().finally(() => {
@@ -1127,7 +1102,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     ((startInput) => resolveBrowserRecordingStartContextForProducers({
       hasLiveStreamCaptureRegistry: Boolean(params.liveStreamCaptureRegistry),
       hasNativeViewCapture: browserRecordingNativeViewCapture.isPlatformCaptureSupported?.() !== false,
-      hasCdpScreencast: browserRecordingCdpScreencastAvailable,
+      hasCdpScreencast: Boolean(browserSidecarContextCapture?.subscribeCdpEvents),
     })(startInput));
   // BRW-6 privacy: daemon-side owner of on-disk browser profile/partition purge. Subscribed
   // to the session-deleted signal (purges session profiles and cleanup-on-close ephemeral profiles) and the
@@ -1259,7 +1234,12 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
   };
   const retire = (): void => { controlRuntimeResourcesDisposed = true; };
   const dispose = async (): Promise<void> => {
-    await stopRecording();
+    const retiringRecording = browserRecordingRuntime;
+    browserRecordingRuntime = null;
+    runtimeActionRouteProviderTarget.setBrowserRecordingRoutesProvider?.(null);
+    runtimeActionRouteProviderTarget.setBrowserRecordingComposerAttachHandler?.(undefined);
+    params.onBrowserRecordingRuntimeReady?.(null);
+    await retiringRecording?.stop();
     if (browserControlRoutes) {
       runtimeActionRouteProviderTarget.setBrowserDaemonControlRoutesProvider?.(
         null,
@@ -1282,11 +1262,6 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     runtimeActionRouteProviderTarget.setDesignRenderRouteProvider?.(null);
     if (browserDiagnosticsActionRoutes) {
       runtimeActionRouteProviderTarget.setBrowserDiagnosticsActionRoutesProvider?.(
-        null,
-      );
-    }
-    if (browserRecordingRuntime) {
-      runtimeActionRouteProviderTarget.setBrowserRecordingRoutesProvider?.(
         null,
       );
     }
@@ -1321,16 +1296,10 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     browserProfilePasskeys = null;
     await disposeBrowserSidecarControlAdapter?.();
   };
-  const stopRecording = async (): Promise<void> => {
-    await browserRecordingRuntime?.stop();
-    browserRecordingRuntime = null;
-    runtimeActionRouteProviderTarget.setBrowserRecordingComposerAttachHandler?.(undefined);
-    params.onBrowserRecordingRuntimeReady?.(null);
-  };
   // Mounted views must be able to read and watch the broker while feature and Chromium setup is pending.
   params.onBrowserViewDiscoveryReady?.(browserViewDiscovery, extensionBridgeActionHandler ?? undefined);
   return { refreshBrowserRouteOwners, publishBrowserRouteOwners, publishBrowserAutomationRuntimeProvisioner,
-    retire, dispose, stopRecording, releaseBrowserForEndedRunner, endSimulatorRecordingsForStoppedSession,
+    retire, dispose, releaseBrowserForEndedRunner, endSimulatorRecordingsForStoppedSession,
     purgeBrowserStorageForSessionDeleted, purgeBrowserStorageForLogout,
     purgeBrowserStorageForRoleDeactivation };
 }
