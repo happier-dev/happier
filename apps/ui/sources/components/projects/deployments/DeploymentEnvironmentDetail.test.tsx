@@ -4098,6 +4098,8 @@ describe('Project deployments page', () => {
         expect(screen.getTextContent()).toContain('Stop and remove');
       } else {
         expect(screen.getTextContent()).not.toContain('Stop and remove');
+        // Unlinking keeps the Environment in its list; only Delete Environment takes it away.
+        expect(screen.getTextContent()).not.toContain('leaves this list');
       }
       await waitForHomeGovernance(() => {
         expect(screen.findByTestId('project-deployments.disposition.confirm')?.props.disabled).toBe(false);

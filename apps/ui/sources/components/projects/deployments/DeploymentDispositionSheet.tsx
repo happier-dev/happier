@@ -396,8 +396,11 @@ function DeploymentDispositionSheet(
     id: 'remove' as const,
     icon: 'trash' as const,
     // The sheet's title and button already name it; the tile says the choice (R14-D9).
-    title: t('common.delete'),
-    subtitle: t('projects.deployments.deleteIdleBody', { name: props.name }),
+    // Unlinking a place keeps the Environment in its list; only deleting takes it away.
+    title: target ? t('projects.deployments.unlinkConfirm', { machine: resourceName ?? machine }) : t('common.delete'),
+    subtitle: target ? joinHappierFacts(t('projects.deployments.factStops'),
+      t('projects.deployments.factStopsTargetValue', { name: props.name, machine }))
+      : t('projects.deployments.deleteIdleBody', { name: props.name }),
   }] : [];
   return (
     <ListPresentationProvider value="page" pageInsets="contained">
