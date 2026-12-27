@@ -6,6 +6,7 @@ import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
 import {
     AutomationSourceSelectorIdV1Schema,
     AutomationTriggerIdSchema,
@@ -874,6 +875,106 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             await expect(db.automationRun.count({ where: { automationId: fixture.automation.id } })).resolves.toBe(2);
             await expect(db.automationRun.count({ where: { automationId: other.automation.id } })).resolves.toBe(0);
         } finally {
+            await app.close();
+        }
+    });
+
+    it("asks for an event again while one of its matching Workflows waits for a free Run place", async () => {
+        const critical: AutomationEventFilterV1 = { v: 1, all: [{ field: "/data/severity", op: "eq", value: "critical" }] };
+        // Automation ids grow with creation, so a Workflow that filters the event out stands before and after the two that match.
+        const filteredBefore = await seedOfflineAutomationTriggerFixture(critical);
+        const first = await seedOfflineAutomationTriggerFixture(null, filteredBefore.account);
+        const second = await seedOfflineAutomationTriggerFixture(null, filteredBefore.account);
+        const filteredAfter = await seedOfflineAutomationTriggerFixture(critical, filteredBefore.account);
+        const accountId = filteredBefore.account.id;
+        const sourceIdentity = buildSep3415EventSourceIdentityV1({ serverId: "linear-server", eventName: "issues.opened" });
+        const endpointId = formatPluginWebhookEndpointIdV1(randomBytes(16));
+        const route = await db.pluginWebhookRoute.create({
+            data: { opaqueRouteId: `opaque_sep3415_${randomUUID()}`, routingKind: "accountEndpoint",
+                verifierKind: "standard_webhooks_v1", enabled: true, policyVersion: 1 },
+            select: { id: true, opaqueRouteId: true },
+        });
+        await db.pluginWebhookEndpoint.create({
+            data: {
+                id: endpointId, accountId, pluginId: "happier.mcp.events", webhookContributionId: "sep3415-standard-webhook",
+                handlerActionId: "happier.mcp.events/ingest", sourceInstanceId: sourceIdentity, setupKind: "accountEndpointV1",
+                routeId: route.id, routingKind: "accountEndpoint",
+                routingPolicy: { sep3415Subscription: {
+                    v: 1, subscriptionId: "sub_free_place", eventName: "issues.opened",
+                    callbackUrl: `https://home.happier.example/v1/plugins/webhooks/${route.opaqueRouteId}`,
+                    requiresMachineOnlySecret: false,
+                } },
+                enabled: true, revision: 1, targetMachineId: first.machineId,
+                targetMachineInstallationId: `inst_${randomUUID()}`, targetMaterializationId: `mat_${randomUUID()}`,
+                targetPluginVersion: "1.0.0",
+            },
+        });
+        await db.pluginWebhookRoute.update({ where: { id: route.id }, data: { accountEndpointId: endpointId } });
+        await createInitialPluginWebhookCredentialV1({
+            routeId: route.id, credentialVersionId: `cred_${randomUUID()}`, secret: SIGNING_SECRET,
+        });
+        await db.automationTrigger.updateMany({
+            where: { id: { in: [filteredBefore, first, second, filteredAfter].map(({ triggerId }) => triggerId) } },
+            data: { webhookEndpointId: endpointId },
+        });
+        const app = createAuthenticatedTestApp();
+        registerPluginWebhookIngressRoute(app as never, {
+            env: { HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" } as NodeJS.ProcessEnv,
+            processAdmission: createPluginWebhookProcessAdmissionV1({
+                maxRequests: 4, maxWorkingBytes: chargePluginWebhookWorkingBytesV1(4_096),
+            }),
+            distributedAdmission: { acquire: async () => ({ ok: true as const, release: async () => {} }) },
+        });
+        await app.ready();
+        const post = async (body: Buffer) => {
+            const webhookId = `msg_${randomUUID()}`;
+            const webhookTimestamp = String(Math.floor(Date.now() / 1_000));
+            return await app.inject({
+                method: "POST", url: `/v1/plugins/webhooks/${route.opaqueRouteId}`,
+                headers: {
+                    "content-type": "application/json", "content-length": String(body.byteLength), "webhook-id": webhookId,
+                    "webhook-timestamp": webhookTimestamp,
+                    "webhook-signature": signStandardWebhook({ webhookId, webhookTimestamp, rawBody: body }),
+                },
+                payload: body,
+            });
+        };
+        const eventBody = (id: string) => Buffer.from(JSON.stringify({ eventId: `evt_${id}`, name: "issues.opened",
+            timestamp: new Date().toISOString(), data: { severity: "low" }, cursor: `cursor_${id}` }));
+        const readCursor = async () => (await db.pluginWebhookEndpoint.findUniqueOrThrow({
+            where: { id: endpointId }, select: { routingPolicy: true },
+        })).routingPolicy;
+        const readRuns = async () => await db.automationRun.findMany({ where: { accountId }, select: { id: true, automationId: true } });
+        const savedPlansConfig = process.env.HAPPIER_PLANS__CONFIG;
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+        try {
+            // The Free plan runs three at once. The earlier event starts two and leaves one place.
+            expect((await post(eventBody("earlier"))).statusCode).toBe(202);
+            const earlierRuns = await readRuns();
+            expect(earlierRuns).toHaveLength(2);
+
+            const contested = eventBody("contested");
+            const refused = await post(contested);
+            expect(refused.statusCode, refused.body).toBe(429);
+            await expect(readCursor()).resolves.toHaveProperty("sep3415ReplayCursor", "cursor_earlier");
+            const afterRefusal = await readRuns();
+            expect(afterRefusal).toHaveLength(3);
+            const started = afterRefusal.find(({ id }) => !earlierRuns.some(run => run.id === id))!;
+
+            await db.automationRun.updateMany({
+                where: { id: { in: earlierRuns.map(({ id }) => id) } }, data: { state: "succeeded", finishedAt: new Date() },
+            });
+            const repeated = await post(contested);
+            expect(repeated.statusCode, repeated.body).toBe(202);
+            await expect(readCursor()).resolves.toHaveProperty("sep3415ReplayCursor", "cursor_contested");
+            const contestedRuns = (await readRuns()).filter(({ id }) => !earlierRuns.some(run => run.id === id));
+            expect(contestedRuns).toHaveLength(2);
+            expect(contestedRuns).toContainEqual(started);
+            expect(new Set(contestedRuns.map(({ automationId }) => automationId)))
+                .toEqual(new Set([first.automation.id, second.automation.id]));
+        } finally {
+            if (savedPlansConfig === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+            else process.env.HAPPIER_PLANS__CONFIG = savedPlansConfig;
             await app.close();
         }
     });

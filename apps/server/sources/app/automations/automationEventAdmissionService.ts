@@ -361,9 +361,15 @@ function refresh(reason: "definitionStale" | "observationTargetChanged"):
     return { kind: "refreshDefinition", reason, checkpointSafe: false };
 }
 
+/** The Account has no free Run place just now, or its limits can't be read. The same event may start its Run later. */
+function awaitsFreeRunPlace(reason: AutomationRunAdmissionIneligibleReason): boolean {
+    return reason === "concurrentRunLimitReached" || reason === "planConfigUnavailable";
+}
+
 function ineligibleAdmissionResult(
     reason: AutomationRunAdmissionIneligibleReason,
 ): AutomationEventAdmitItemResultV1 {
+    if (awaitsFreeRunPlace(reason)) return blocked("temporarilyUnavailable");
     if (reason === "triggerRevisionMismatch" || reason === "account_scoped_write_policy_changed") return refresh("definitionStale");
     if (reason === "triggerKindMismatch") return refresh("observationTargetChanged");
     if (reason === "noEnabledAssignment") return blocked("noEnabledAssignment");
@@ -1326,6 +1332,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
 
     let anyAdmitted = false;
     let firstIneligible: AutomationRunAdmissionIneligibleReason | null = null;
+    let waiting: AutomationRunAdmissionIneligibleReason | null = null;
     if (admissibleCandidates.length > 0) {
         await acquireWorkflowPublicationLocksInTx(tx, {
             accountId,
@@ -1372,6 +1379,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             collectTriggerRunDisposition(entries, candidate.item.trigger, admitted);
             if (admitted.kind === "ineligible") {
                 firstIneligible ??= admitted.reason;
+                if (awaitsFreeRunPlace(admitted.reason)) waiting ??= admitted.reason;
                 continue;
             }
             if (admitted.kind === "admitted") anyAdmitted = true;
@@ -1383,6 +1391,8 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
     await appendAutomationTriggerDispositionsInTx(tx, {
         accountId, observedAt: new Date(event.observationReceivedAt), entries, sourceMachineId: event.sourceMachineId,
     });
+    // One Workflow still waits for a place: ask for the event again. Its started siblings rejoin their Runs.
+    if (waiting !== null) return { kind: "ineligible", reason: waiting };
     if (runIds.length > 0 && firstOccurrenceKey !== null) {
         return {
             kind: anyAdmitted ? "admitted" : "rejoined",

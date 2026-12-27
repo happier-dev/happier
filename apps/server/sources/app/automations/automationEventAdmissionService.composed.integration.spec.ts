@@ -14,6 +14,7 @@ import { readIndexedBundledDeclarationManifest } from '../../../../cli/src/plugi
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
 import tweetnacl from "tweetnacl";
 import { createPluginHttpFixture } from "@happier-dev/plugin-sdk/testing";
 import { buildAutomationRunSummaryChangeEntityIdV1, buildAutomationTriggerDispositionChangeEntityIdV1, readWorkflowRunChangeHintV1 } from "@happier-dev/protocol/changes";
@@ -4163,6 +4164,70 @@ describe("Automation Event admission", () => {
             expect(counts).toEqual([]);
         } finally { stop(); }
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(retainedCount + 1);
+    });
+
+    it("holds the source position while one of two Workflows waits for a free Run place", async () => {
+        await seed();
+        await db.automationTrigger.create({
+            data: {
+                id: SECOND_TRIGGER_ID,
+                automationId: AUTOMATION_ID,
+                kind: "pluginEvent",
+                enabled: true,
+                revision: 1,
+                eventPluginId: PLUGIN_ID,
+                eventLocalId: EVENT_LOCAL_ID,
+                sourceSelectorId: SOURCE_SELECTOR_ID,
+                sourceContractVersion: 1,
+                observationTransport: "checkpointedPull",
+                watcherMachineId: MACHINE_ID,
+                watcherMachineInstallationId: MACHINE_INSTALLATION_ID,
+                watcherPluginId: PLUGIN_ID,
+                watcherMaterializationId: MATERIALIZATION_ID,
+                definitionEnvelope: triggerDefinitionEnvelope({
+                    triggerId: SECOND_TRIGGER_ID,
+                    sourceSelectorId: SOURCE_SELECTOR_ID,
+                }),
+            },
+        });
+        const savedPlansConfig = process.env.HAPPIER_PLANS__CONFIG;
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+        try {
+            // The Free plan runs three at once. Two earlier events leave one place.
+            for (const occurrenceId of ["earlier-1", "earlier-2"]) {
+                await expect(admitAutomationEventV1({ accountId: ACCOUNT_ID, caller, input: input({ occurrenceId }) }))
+                    .resolves.toMatchObject({ results: [{ kind: "admitted" }] });
+            }
+            const shared = {
+                ...input({ occurrenceId: "one-place-left" }),
+                definitions: [input().definitions[0]!, {
+                    automationId: AUTOMATION_ID,
+                    triggerId: SECOND_TRIGGER_ID,
+                    triggerRevision: 1,
+                    sourceSelectorId: SOURCE_SELECTOR_ID,
+                }],
+            };
+            const first = await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller, input: shared });
+            expect(first.results).toEqual([
+                { kind: "admitted", runId: expect.any(String), checkpointSafe: true },
+                { kind: "blocked", reason: "temporarilyUnavailable", checkpointSafe: false },
+            ]);
+            const startedRunId = (first.results[0] as { runId: string }).runId;
+
+            await db.automationRun.updateMany({
+                where: { accountId: ACCOUNT_ID, id: { not: startedRunId } },
+                data: { state: "succeeded", finishedAt: new Date() },
+            });
+            const repeated = await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller, input: shared });
+            expect(repeated.results).toEqual([
+                { kind: "rejoined", runId: startedRunId, checkpointSafe: true },
+                { kind: "admitted", runId: expect.any(String), checkpointSafe: true },
+            ]);
+            await expect(db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).resolves.toBe(4);
+        } finally {
+            if (savedPlansConfig === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+            else process.env.HAPPIER_PLANS__CONFIG = savedPlansConfig;
+        }
     });
 
     it("rejoins an admitted Event occurrence while admitting a new matching trigger", async () => {
