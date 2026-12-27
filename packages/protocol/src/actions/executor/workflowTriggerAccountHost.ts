@@ -78,6 +78,7 @@ import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealH
 import { sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import type { WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
 import { readTriggerTargetV1 } from '../../workflows/triggers/triggerTargetV1.js';
+import { readWorkflowTriggerSourceWatcherConflictV1 } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { readSavedCheckPresenceV1 } from '../../deployments/savedCheckPresenceV1.js';
 import {
   createWorkflowTriggerActions,
@@ -867,16 +868,11 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
       for (const existing of retained) {
         if (!sameSourcePlugin(existing.eventRef, candidate.eventRef)
           || existing.sourceInstanceId !== candidate.sourceInstanceId) continue;
-        const path = !pluginJsonValuesEqual(existing.sourceConfig, candidate.sourceConfig) ? '/trigger/sourceConfig'
-          : existing.watcher !== null && candidate.watcher !== null
-            && !arePluginMachineMaterializationRefsEqual(existing.watcher, candidate.watcher) ? '/trigger/observationTransport'
-          : null;
-        if (path) unavailable('invalid_input', { issues: [{
-          code: 'invalid_input', path, severity: 'error',
-          message: path === '/trigger/sourceConfig'
-            ? 'This source already has a different configuration. Edit the saved source to make this change.'
-            : 'This source already uses a different Machine. Edit the saved source to change its Machine.',
-        }] });
+        const issue = !pluginJsonValuesEqual(existing.sourceConfig, candidate.sourceConfig) ? {
+          code: 'invalid_input', path: '/trigger/sourceConfig', severity: 'error',
+          message: 'This source already has a different configuration. Edit the saved source to make this change.',
+        } : readWorkflowTriggerSourceWatcherConflictV1(existing.watcher, candidate.watcher);
+        if (issue) unavailable('invalid_input', { issues: [issue] });
       }
       // Compare the complete prospective set as well, without comparing a
       // replacement against its own old revision or ignoring retained siblings.

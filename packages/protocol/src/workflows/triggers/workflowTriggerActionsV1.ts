@@ -1,4 +1,6 @@
 import { MACHINE_REQUEST_REACHABILITY_FAILURE_CODES_V1 } from '../../machines/machineReachabilityV1.js';
+import { arePluginMachineMaterializationRefsEqual } from '../../machines/administration/pluginMachineExecutionOriginV1.js';
+import type { PluginMachineMaterializationRefV1 } from '../../plugins/availability/materializationRefV1.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResultV1Schema, ManagedSep3415WebhookSaveResultV1Schema } from '../../automations/automationEventSetupResultV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -678,6 +680,18 @@ export const WorkflowTriggerHealthSourceV1Schema = lazyZodSchema(() => z.strictO
   templateVersion: z.optional(z.number().check(z.int(), z.minimum(1))),
 }));
 export type WorkflowTriggerHealthSourceV1 = z.infer<typeof WorkflowTriggerHealthSourceV1Schema>;
+
+/** Source writers share the same refusal when the proposed watcher differs from the saved one. */
+export function readWorkflowTriggerSourceWatcherConflictV1(
+  saved: PluginMachineMaterializationRefV1 | null,
+  proposed: PluginMachineMaterializationRefV1 | null,
+) {
+  if (!saved || !proposed || arePluginMachineMaterializationRefsEqual(saved, proposed)) return null;
+  return {
+    code: 'invalid_input', path: '/trigger/observationTransport', severity: 'error',
+    message: 'This source already uses a different Machine. Edit the saved source to change its Machine.',
+  } as const;
+}
 /** A check the Account's Home runs for an Environment, as a computer would save it, with the Home's own last result. */
 export const WorkflowTriggerHomeHealthCheckV1Schema = lazyZodSchema(() => z.strictObject({
   automationId: asProtocolZod(AutomationIdV1Schema),

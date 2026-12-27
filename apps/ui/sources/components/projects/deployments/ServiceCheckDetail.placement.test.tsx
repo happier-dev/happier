@@ -12,6 +12,7 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { AutomationPluginEventDefinitionTriggerInputSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { HealthCheckSourceConfigV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH, BILLING_PLAN_CHANGE_PATH_V1, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import type { AlwaysOnPlacement } from '@happier-dev/plugin-ui/components';
@@ -302,6 +303,42 @@ async function mount(state: HomeState, savedAs: SavedAs = oneCheck, placementAns
 const h = 'projects.deployments.monitoring.homeCheck' as const;
 
 describe('Check from: where a saved check runs (Always-On monitor placement)', () => {
+  it('refuses to add a second check from another Machine and opens the saved source', async () => {
+    const view = await mount('yearly', { source: { subject: service, checks: [{ ...check,
+      config: { endpoint: 'http://127.0.0.1:8080/health', expectStatus: 200 } }] } });
+    const { AddCheckSetup } = await import('./AddCheckSetup');
+    const { PluginEventAutomationEditor } = await import('@/components/automations/editor/PluginEventAutomationEditor');
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const close = vi.fn();
+    const screen = await renderScreen(<AddCheckSetup lifetime={lifetime} onClose={close} testID="add-check" seed={{
+      eventRef: MACHINE_TRIGGER.eventRef, sourceInstanceId: MACHINE_TRIGGER.sourceInstanceId,
+      monitoringMachineId: observer.id, setupInput: { v: 1, subject: service }, newSourceSetup: true,
+    }} />);
+    try {
+      const setup = await vi.waitFor(() => screen.findByType(PluginEventAutomationEditor).props.newSourceSetup!);
+      const source = view.automations.rows.get(id)!;
+      const trigger = AutomationPluginEventDefinitionTriggerInputSchema.parse({
+        ...MACHINE_TRIGGER, enabled: true, sourceConfig: { v: 1, subject: service, checks: [...view.source()!.checks, otherCheck] },
+        observationTransport: { kind: 'checkpointedPull',
+          watcherMaterializationRef: { ...MACHINE_TRIGGER.observationTransport.watcherMaterializationRef, machineId: 'other-observer' } },
+      });
+      const observed: { refusal?: Awaited<ReturnType<typeof setup.onSettled>> } = {};
+      await act(async () => { observed.refusal = await setup.onSettled({ kind: 'configured', trigger,
+        observationOnly: { kind: 'observationOnly' } }); });
+      const { refusal } = observed;
+      if (!refusal) throw new Error('Add check accepted a different Machine for the saved source');
+      expect(view.automations.rows.get(id)).toEqual(source);
+      expect(refusal?.failure).toMatchObject({ errorCode: 'invalid_input', details: { issues: [{
+        path: '/trigger/observationTransport', message: expect.stringContaining('Edit the saved source to change its Machine'),
+      }] } });
+      await act(async () => refusal?.remedy?.onPress());
+      expect(close).toHaveBeenCalledOnce();
+      expect(routerMock.spies.push).toHaveBeenCalledWith(buildServiceCheckHref({ automationId: id, triggerId }));
+    } finally {
+      await screen.unmount();
+      await view.screen.unmount();
+    }
+  });
   it('moves a computer\'s only check to the Home, switches its source off, and opens the check there', async () => {
     const view = await mount('pro');
     try {
