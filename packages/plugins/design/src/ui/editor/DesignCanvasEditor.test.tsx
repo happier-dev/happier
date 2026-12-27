@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { addDesignGrading, DESIGN_NEUTRAL_LEVELS } from './designGrading.js';
-import { act, Profiler } from 'react';
+import { act, Profiler, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { openZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
 
 import {
@@ -1592,6 +1592,59 @@ describe('Studio canvas tools', () => {
     await act(async () => thread.querySelector<HTMLButtonElement>('.send')!.click());
     expect(onComment).toHaveBeenCalledWith({ frameId: 'pricing-page', nodeId: work.frames['pricing-page']!.layerTree.roots[0] }, 'More room here?', null);
     await editor.unmount();
+  });
+
+  it('reopens a reply drafted immediately after starting a comment under its saved thread', async () => {
+    const work = createPricingWork();
+    const discussion = { id: 'new-thread', where: 'Pricing', resolved: false, parent: null,
+      messages: [{ id: 'first', author: { name: 'Pat', initials: 'PA', color: '#446688' }, at: 'now', text: 'More space around the heading?' }] };
+    type Thread = NonNullable<DesignCanvasEditorProps['comments']>[number];
+    type Device = NonNullable<DesignCanvasEditorProps['commentDraftDevice']>;
+    const stored = new Map<string, Record<string, JsonValue>>();
+    const request: Device['request'] = async (input) => {
+      if (input.operation === 'update') stored.set(input.key, { ...stored.get(input.key), ...input.set });
+      return { status: 'ready', value: stored.get(input.key) ?? null };
+    };
+    function Editor() {
+      const [comments, setComments] = useState<readonly Thread[]>([]);
+      return <DesignCanvasEditor title="Pricing hero" work={work} chrome="studio" initialSelection={null}
+        onEdit={() => {}} readCode={async () => ''} comments={comments} onAskAgent={async () => undefined}
+        commentDraftDevice={{ request, key: 'pricing' }}
+        onComment={async (target) => {
+          setComments([{ ...discussion, ...target }]);
+          return { accepted: true, threadId: discussion.id };
+        }} />;
+    }
+
+    const editor = await mount({ work, chrome: 'studio' });
+    try {
+      await act(async () => editor.root.render(<Editor />));
+      const thread = () => editor.container.querySelector('.dce-thread')!;
+      const field = () => thread().querySelector('textarea')!;
+      const type = (value: string) => act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(), value);
+        field().dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const openFresh = async () => {
+        await act(async () => key({ key: 'c' }));
+        await act(async () => pressAt(editor.container.querySelector('.dce-canvas')!, 76, 134));
+      };
+      const close = () => act(async () => thread().querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+      await openFresh();
+      await act(async () => editor.button('Comment on design')!.click());
+      await type('More space around the heading?');
+      await act(async () => thread().querySelector<HTMLButtonElement>('.send')!.click());
+      expect(field().value).toBe('');
+      await type('Keep the smaller subtitle.');
+      await close();
+      await act(async () => [...editor.container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+        .find(tab => tab.textContent?.startsWith('Comments'))!.click());
+      await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-cm')!.click());
+      expect(field().value).toBe('Keep the smaller subtitle.');
+      await close();
+      await openFresh();
+      expect(field().value).toBe('');
+    } finally { await editor.unmount(); }
   });
 
   it('Text on an empty page makes the first frame with the text already in it', async () => {

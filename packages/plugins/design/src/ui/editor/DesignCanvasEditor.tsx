@@ -1663,7 +1663,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       canComment={Boolean(props.onComment)}
       expressionHost={props.expressionHost}
       itemEncryptionMode={props.commentItemEncryptionMode} accountEncryptionMode={props.commentAccountEncryptionMode}
-      draftDevice={props.commentDraftDevice && designFeedbackDraftTarget(props.commentDraftDevice, thread, thread.openingThreadId)}
+      draftDevice={props.commentDraftDevice && designFeedbackDraftTarget(props.commentDraftDevice, thread, thread.threadId)}
       onDraftChange={props.onCommentDraftChange}
       onReply={async (draft, itemEncryptionMode) => {
         const target = { frameId: thread.frameId, nodeId: thread.nodeId };
