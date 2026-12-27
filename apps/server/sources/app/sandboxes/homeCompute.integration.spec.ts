@@ -382,10 +382,10 @@ it('turns a computer off again when what paid for its start ran out meanwhile', 
 }, 90_000);
 
 it('counts a started computer towards what one person may have on at once', async () => {
-    const { web, press, signedIn, power, lease } = await openHome([entry('first')], { who: 'everyone', machinesAtOncePerPerson: 1 });
+    const { web, press, signedIn, power, lease, row } = await openHome([entry('first')], { who: 'everyone', machinesAtOncePerPerson: 1 });
     const { body: { machine: first } } = await press();
     await signedIn(first.id);
-    expect(await press()).toMatchObject({ status: 409, body: { code: 'spend_limit_reached' } });
+    expect(await press()).toMatchObject({ status: 409, body: { code: 'concurrent_computer_limit_reached' } });
     await power(first.id, 'stop');
     await vi.waitFor(async () => { expect(await lease(first.id)).toMatchObject({ status: 'hibernated' }); }, { timeout: 20_000 });
     const { body: { machine: second } } = await press();
@@ -393,6 +393,7 @@ it('counts a started computer towards what one person may have on at once', asyn
     await power(first.id, 'start');
     await worker.settled();
     expect((await lease(first.id)).status).toBe('hibernated');
+    expect((await row(first.id)).admittedInput).toMatchObject({ refusedStart: { errorCode: 'concurrent_computer_limit_reached' } });
     expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual(['paused', 'running']);
 }, 90_000);
 

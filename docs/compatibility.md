@@ -1967,6 +1967,13 @@ to the redacted shape when read, preserving the selection and preview target.
 
 ## Managed acquisition child refusals (unreleased 0.3)
 
+Home-funded cloud computer admission uses `concurrent_computer_limit_reached`
+when a person's reserved and running computers fill their at-once cap. The
+Home's provider and operator spend refusals keep `spend_limit_reached`. The
+HTTP status, lease state, and recorded Start refusal shape stay the same.
+Readers that validate the closed managed refusal enum need the matching 0.3
+Protocol. The App and CLI ship the accompanying copy.
+
 Current Action operation failures retain the child Action's optional `requestId`
 and canonical Session spawn error details alongside its existing effect evidence
 and failure cause. The operation's own request identity stays unchanged. Current

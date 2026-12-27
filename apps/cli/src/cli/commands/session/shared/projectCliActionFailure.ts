@@ -17,6 +17,7 @@ import { ActionInputIssueSchema } from '@happier-dev/protocol/actions/executor/a
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE } from '@happier-dev/protocol/machines/machineAccessV1';
+import { CONCURRENT_COMPUTER_LIMIT_REACHED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { SESSION_ROLE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { describeKeyHandoffRefusal } from '@/cli/actions/teamArtifactCustodyText';
@@ -108,6 +109,9 @@ export function resolveActionFailureMessage(
   if (errorCode === 'server_unreachable' && (!message || message === errorCode)) return 'Home could not be reached. Try again when Home is available.';
   if (errorCode === 'project_setup_step_failed' && (!message || message === errorCode)) return 'A project Setup step failed.';
   if (errorCode === 'home_mtls_mapping_review') return describeCertificateMappingReview(details) ?? message;
+  if (errorCode === CONCURRENT_COMPUTER_LIMIT_REACHED) {
+    return 'You’ve reached the limit for cloud computers running at the same time. Stop one and try again.';
+  }
   if (errorCode === 'session_crew_unavailable') return 'Could not change this Session’s Crew.';
   if (errorCode === SESSION_MODEL_CHOICE_BY_OWNER_V1) return SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1;
   if (errorCode === 'session_model_not_saved') return 'The Session uses this model until it ends, but the choice isn’t saved. Only the owner of the Session can save it.';

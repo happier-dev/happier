@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { CONCURRENT_COMPUTER_LIMIT_REACHED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
 import { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeSizes';
@@ -63,7 +64,8 @@ export function sandboxCredentialSource(funding: SandboxFunding | undefined): Sa
 }
 
 export class SandboxCreditError extends Error {
-    constructor(readonly code: 'acquisition_disabled' | 'insufficient_credits' | 'spend_limit_reached' | 'lease_unavailable' | 'plan_lapsed') {
+    constructor(readonly code: 'acquisition_disabled' | 'insufficient_credits' | 'spend_limit_reached'
+        | typeof CONCURRENT_COMPUTER_LIMIT_REACHED | 'lease_unavailable' | 'plan_lapsed') {
         super(code);
         this.name = 'SandboxCreditError';
     }
@@ -243,7 +245,7 @@ export async function reserveHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
     if (capacity !== undefined && await tx.hostedSandboxLease.count({
         where: { accountId: input.accountId, status: { in: ['reserved', 'running'] } },
     }) >= capacity) {
-        throw new SandboxCreditError('spend_limit_reached');
+        throw new SandboxCreditError(CONCURRENT_COMPUTER_LIMIT_REACHED);
     }
     const existing = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
     if (existing && (!input.allowReopenHibernated || existing.status !== 'hibernated' || existing.accountId !== input.accountId)) {

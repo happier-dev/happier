@@ -199,7 +199,7 @@ describe('workflowProblemPresentation', () => {
         'invalid_request', 'permission_denied', 'team_seat_required', 'account_mode_mismatch', 'acquisition_disabled',
         'preset_not_found', 'preset_archived', 'hosted_launch_requires_plain_preset', 'automation_rearm_required',
         'automation_resource_consent_required', 'credential_unavailable', 'terms_acceptance_required', 'no_trusted_machine_online',
-        'insufficient_credits', 'spend_limit_reached', 'plan_lapsed', 'lease_unavailable', 'provider_unavailable',
+        'insufficient_credits', 'spend_limit_reached', 'concurrent_computer_limit_reached', 'plan_lapsed', 'lease_unavailable', 'provider_unavailable',
         'broker_operation_unavailable',
         // Nothing the Run's Machine Pool could give it.
         'pool_no_available_machine', 'preset_limit_reached', 'controller_unavailable',

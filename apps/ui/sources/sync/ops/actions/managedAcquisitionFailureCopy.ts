@@ -1,7 +1,7 @@
 import { t } from '@/text';
 import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
 import { VERCEL_RESOURCE_STOPPED_CODE } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
+import { CONCURRENT_COMPUTER_LIMIT_REACHED, HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
 
 /**
@@ -28,6 +28,7 @@ export function describeManagedAcquisitionRefusal(code: string): string | null {
         case 'terms_acceptance_required': return t('session.startFailure.cause.terms_acceptance_required');
         case 'insufficient_credits': return t('session.startFailure.cause.insufficient_credits');
         case 'spend_limit_reached': return t('session.startFailure.cause.spend_limit_reached');
+        case CONCURRENT_COMPUTER_LIMIT_REACHED: return t('session.startFailure.cause.concurrent_computer_limit_reached');
         case 'plan_lapsed': return t('session.startFailure.cause.plan_lapsed');
         // Only for a person's own provider account: a Home keeps why its own refuses for its operator.
         case 'native_billing_required': return t('session.startFailure.cause.provider_bill_unpaid');

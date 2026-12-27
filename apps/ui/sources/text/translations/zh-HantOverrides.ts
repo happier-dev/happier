@@ -8672,6 +8672,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               terms_acceptance_required: "請接受 Happier Cloud 條款，然後再試一次。",
               insufficient_credits: "本月已沒有可用於這台雲端電腦的時數。下月初會有新的時數。",
               spend_limit_reached: "此 Home 已達到雲端電腦的使用上限。請稍後再試，或聯絡管理員。",
+              concurrent_computer_limit_reached: "你已達到可同時執行的雲端電腦數量上限。請停止一台後再試。",
               plan_lapsed: "為此雲端機器付費的方案已結束。請續訂後再試一次。",
               provider_bill_unpaid: "雲端供應商處的帳戶餘額不足或有未付帳單。請在供應商處檢查帳單，然後再試一次。",
               lease_unavailable: "為此雲端機器預留的時間在它準備好之前已用完。請再試一次。",

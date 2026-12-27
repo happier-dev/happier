@@ -5,6 +5,7 @@ export const MANAGED_POWER_REQUIRED = 'managed_power_required';
 /** Why `credential_unavailable`: the launch names no account for the provider that creates the computer. */
 export const CLOUD_ACCOUNT_NOT_CONNECTED = 'cloud_account_not_connected';
 export const HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET = 'hosted_launch_requires_plain_preset';
+export const CONCURRENT_COMPUTER_LIMIT_REACHED = 'concurrent_computer_limit_reached';
 
 export function readHostedPresetLaunchRefusalV1(mode: 'plain' | 'e2ee' | null) {
   return mode === 'e2ee' ? HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET : null;
@@ -21,7 +22,7 @@ export const ManagedRefusalCodeV1Schema = lazyDefinition(() => z.enum([
   'cloud_runs_required',
   'preset_not_found', 'preset_archived', 'preset_limit_reached', 'pool_no_available_machine', HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET,
   'enrollment_identity_review_required', 'enrollment_attendance_required', 'terms_acceptance_required', 'plan_lapsed',
-  'insufficient_credits', 'spend_limit_reached', 'lease_unavailable',
+  'insufficient_credits', 'spend_limit_reached', CONCURRENT_COMPUTER_LIMIT_REACHED, 'lease_unavailable',
   // Happier only works on this computer; it was made elsewhere and is changed and deleted there.
   'native_intent_unsupported',
   // The provider account's browser sign-in ran out and its provider refused to renew it: only its owner can sign in again.

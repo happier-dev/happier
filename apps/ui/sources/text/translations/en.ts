@@ -10949,6 +10949,7 @@ const enSession = {
       terms_acceptance_required: HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE,
       insufficient_credits: "There are no hours left for this cloud computer this month. New hours come at the start of next month.",
       spend_limit_reached: "This Home has reached its limit for cloud computers. Try again later or ask its admin.",
+      concurrent_computer_limit_reached: "You’ve reached the limit for cloud computers running at the same time. Stop one and try again.",
       plan_lapsed: "The plan that pays for this cloud computer has ended. Renew it, then try again.",
       provider_bill_unpaid: "The account at the cloud provider has no credit left or an unpaid bill. Check the billing there, then try again.",
       lease_unavailable: "The time reserved for this cloud computer ended before it was ready. Try again.",

@@ -99,6 +99,17 @@ it('guides only unfinished recipient enrollment to the existing recovery sign-in
   expect(project('encryption_inconsistent').message).not.toContain('happier auth recovery-key login');
 });
 
+it('preserves the concurrent computer refusal and tells the requester what to do', () => {
+  const errorCode = 'concurrent_computer_limit_reached';
+  const failure = normalizeActionExecuteResult({ ok: false, errorCode, error: errorCode });
+  if (failure.ok) throw new Error('Expected a refusal');
+  expect(projectCliActionFailure(failure)).toMatchObject({
+    code: errorCode,
+    message: expect.stringMatching(/running at the same time.*Stop one/),
+  });
+  expect(formatCliActionFailureText(undefined, failure)).toMatch(/running at the same time.*Stop one/);
+});
+
 describe('CLI Action failure presentation', () => {
   it('reports the Setup exit consistently for Start and Move', () => {
     const actionId = 'localServices.launcher.start';
