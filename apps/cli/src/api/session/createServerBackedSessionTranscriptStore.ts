@@ -5,6 +5,8 @@ import type {
     FileBackedTranscriptSubscriptionListener,
 } from './fileBackedTranscripts/store';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { TranscriptFollowChangeV1 } from '@happier-dev/protocol';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { readStreamSegmentMetaV1 } from '@happier-dev/session-core/reducer';
 import { observeSessionSocketEvents } from '@/session/transport/socket/sessionSocketAgentState';
@@ -45,26 +47,17 @@ export function createSettledTranscriptHistoryFollow() {
     const pending = new Set<string>();
     const revised = new Set<string>();
     let refreshPending = false;
-    let observation: ReturnType<ObserveChanges> | undefined;
-    let observationFailed: { error: unknown } | undefined;
-
     return {
+        onChange(change: TranscriptFollowChangeV1): void {
+            if (change.kind === 'revision') revised.add(change.messageId);
+            if (change.kind === 'reset' || change.kind === 'session') refreshPending = true;
+        },
         async selectItems(
             items: readonly HistoryFollowItem[],
-            observe: ObserveChanges,
             readRow: (id: string) => Promise<HistoryFollowItem | null>,
             readCutOffAnswers: () => Promise<ReturnType<typeof projectCutOffAnswers>>,
         ): Promise<readonly SessionTranscriptActionItem[]> {
-            if (observationFailed) {
-                const { error } = observationFailed;
-                observationFailed = undefined;
-                const failedObservation = observation;
-                observation = undefined;
-                await failedObservation?.dispose().catch(() => undefined);
-                throw error;
-            }
-            const refresh = refreshPending || (observation !== undefined
-                && items.some(({ deferredHistoryId }) => deferredHistoryId && !pending.has(deferredHistoryId)));
+            const refresh = refreshPending;
             const hints = [...revised];
             refreshPending = false;
             revised.clear();
@@ -107,18 +100,7 @@ export function createSettledTranscriptHistoryFollow() {
             }
             pending.clear();
             for (const id of nextPending) pending.add(id);
-            if (pending.size && !observation) {
-                observation = observe((change) => {
-                    if (change.kind === 'revision') revised.add(change.messageId);
-                    if (change.kind === 'reset' || change.kind === 'session') refreshPending = true;
-                }, (error) => { observationFailed = { error }; });
-                // A row may settle between its first read and socket readiness.
-                void observation.ready.then(() => { refreshPending = true; }, () => undefined);
-            }
             return settled;
-        },
-        async dispose(): Promise<void> {
-            await observation?.dispose();
         },
     };
 }
@@ -309,7 +291,7 @@ export function createServerBackedSessionTranscriptStore(
             const emittedCursor = cursorForLastEmittedItem(limited.items);
             return {
                 items: params.settledHistoryFollow && !openedProjection
-                    ? await params.settledHistoryFollow.selectItems(limited.items, store.observeChanges, async (id) => {
+                    ? await params.settledHistoryFollow.selectItems(limited.items, async (id) => {
                         const exact = await fetchEncryptedTranscriptMessagesPage({
                             token: params.token, sessionId: params.sessionId, messageId: id, limit: 1,
                             ...(signal ? { signal } : {}),
@@ -332,10 +314,14 @@ export function createServerBackedSessionTranscriptStore(
         getTailCursor: () => tailCursor,
         subscribe: (_listener?: FileBackedTranscriptSubscriptionListener<SessionTranscriptActionItem>) => () => undefined,
         observeChanges: (listener, onError) => {
+            const changed = (change: TranscriptFollowChangeV1) => {
+                params.settledHistoryFollow?.onChange(change);
+                listener(change);
+            };
             if (params.observeOutsideContent) {
-                const changed = () => listener({ kind: 'append' });
-                const stop = params.observeOutsideContent(changed);
-                changed(); // What came before this wait was accepted: its reader looks once more, now that nothing is missed.
+                const onContent = () => changed({ kind: 'append' });
+                const stop = params.observeOutsideContent(onContent);
+                onContent(); // Reconcile changes that arrived before the subscription started.
                 return { ready: Promise.resolve(), dispose: async () => { stop(); } };
             }
             // Capture the exact configured Home under the invocation's server scope.
@@ -345,18 +331,35 @@ export function createServerBackedSessionTranscriptStore(
             let rejectReady!: (error: unknown) => void;
             const ready = new Promise<void>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
             void ready.catch(() => undefined); // Retain failures until the Action awaits readiness.
-            const observation = observeSessionSocketEvents({ token: params.token, sessionId: params.sessionId, serverUrl }, {
+            const observation = observeSessionSocketEvents({ token: params.token, sessionId: params.sessionId, serverUrl,
+                ...(params.settledHistoryFollow ? { scope: 'user' as const } : {}),
+            }, {
                 onUpdate: (value) => {
                     const parsed = UpdateContainerSchema.safeParse(value);
                     if (!parsed.success) return;
                     const body = parsed.data.body;
-                    if (body.t === 'new-message' && body.sid === params.sessionId) listener({ kind: 'append' });
+                    if ((body.t === 'delete-session' && body.sid === params.sessionId)
+                        || (body.t === 'session-share-revoked' && body.sessionId === params.sessionId)) {
+                        onError(createActionExecuteFailureError({ ok: false, errorCode: 'session_not_found',
+                            error: 'This Session was deleted or you no longer have permission to read it.' }));
+                    } else if (body.t === 'new-message' && body.sid === params.sessionId) changed({ kind: 'append' });
                     else if (body.t === 'message-updated' && body.sid === params.sessionId) {
-                        listener({ kind: 'revision', messageId: body.message.id, seq: body.message.seq });
+                        changed({ kind: 'revision', messageId: body.message.id, seq: body.message.seq });
                     } else if ((body.t === 'update-session' && body.id === params.sessionId)
-                        || (body.t === 'pending-changed' && (body.sid ?? body.sessionId) === params.sessionId)) listener({ kind: 'session' });
+                        || (body.t === 'pending-changed' && (body.sid ?? body.sessionId) === params.sessionId)) changed({ kind: 'session' });
+                    else if (body.t === 'account-change' && body.changeKinds?.includes('session')
+                        && body.entityIds?.includes(params.sessionId)) {
+                        // Team and Group access changes wake the Account's Session projection.
+                        // The next transcript read gets the authoritative access result.
+                        changed({ kind: 'session' });
+                    }
                 },
-                onConnected: () => { if (connected) listener({ kind: 'reset' }); connected = true; resolveReady(); },
+                onConnected: () => {
+                    if (connected) changed({ kind: 'reset' });
+                    else params.settledHistoryFollow?.onChange({ kind: 'reset' });
+                    connected = true;
+                    resolveReady();
+                },
                 onError: (error) => { rejectReady(error); onError(error); },
             });
             return { ready, dispose: async () => {

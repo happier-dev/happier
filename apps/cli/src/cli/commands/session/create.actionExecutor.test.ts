@@ -454,7 +454,10 @@ describe('happier session create (action executor)', () => {
           v: 1,
           ok: false,
           kind: 'session_create',
-          error: { code: 'session_not_found', message: 'followed Session is gone' },
+          error: {
+            code: 'session_not_found',
+            message: 'This Session was deleted or you no longer have permission to read it.',
+          },
         },
       ]);
     } finally {

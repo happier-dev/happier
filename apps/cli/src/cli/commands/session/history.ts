@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
 
 import { cmd, fail, ok, yellow } from '@happier-dev/cli-common/output';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import type { StoredCredentials } from '@/persistence';
 import { invalidCommandArguments, readIntFlagValue, readFlagValue, hasFlag, hasFlagValue, readCommandPositionals } from '@/cli/commands/shared/argvFlags';
 import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { isNetworkConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
+import { retryHomeOperation } from '@/api/client/retryHomeOperation';
 import { normalizeTranscriptHistoryResult } from '@/session/services/transcript/transcriptHistoryRows';
 import {
   formatCliActionFailureText,
@@ -37,8 +39,8 @@ type SessionActionExecutor = Pick<ReturnType<typeof createCliActionExecutorFromC
 
 function throwNormalizedActionError(
   result: Extract<NormalizedCliActionExecuteResult, { ok: false }>,
+  message = result.errorMessage ?? result.errorCode,
 ): never {
-  const message = result.errorMessage ?? result.errorCode;
   if (result.failureCause || result.requestId || result.effectAttempted !== undefined) {
     throwCliActionFailure({ ...result, error: message }, formatCliActionFailureText(message, result));
   }
@@ -122,6 +124,8 @@ async function waitForHistoryFollowPoll(signal: AbortSignal | undefined): Promis
 function isHistoryHomeUnreachable(result: Extract<NormalizedCliActionExecuteResult, { ok: false }>): boolean {
   const cause = result.failureCause;
   if (result.errorCode === 'server_unreachable') return true;
+  const code = cause?.errorCode ?? result.errorCode;
+  if (code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE || code === RPC_ERROR_CODES.OUTCOME_UNKNOWN) return true;
   if (result.errorCode === 'target_unavailable' && !cause && result.details === undefined
     && (!result.errorMessage || result.errorMessage === result.errorCode)) return true;
   if (isNetworkConnectionErrorCode(result.errorCode)) return true;
@@ -154,38 +158,53 @@ async function followSessionHistory(params: Readonly<{
   let waitingForHome = false;
   let canRelease = true;
   const actionContext = { surface: 'cli', defaultSessionId: null } as const;
+  const retrySignal = params.signal ?? new AbortController().signal;
 
   async function read(
     action: 'transcript.follow' | 'session.status.get',
-    input: { sessionId: string; cursor?: string; leaseId?: string },
+    input: { sessionId: string; cursor?: string; leaseId?: string; waitForChanges?: true },
   ): Promise<Extract<NormalizedCliActionExecuteResult, { ok: true }> | null> {
-    while (!params.signal?.aborted) {
-      const result = await params.executor.execute(action, input, actionContext).then(
-        (value) => normalizeActionExecuteResult(value),
-        (error: unknown) => ({ ok: false as const, ...normalizeCliActionThrownError(error).failure }),
-      );
-      if (params.signal?.aborted) break;
-      if (result.ok) {
-        if (waitingForHome && !params.signal?.aborted) {
-          waitingForHome = false;
-          console.error('Home is back. Following session history.');
+    try {
+      return await retryHomeOperation({ signal: retrySignal, pollIntervalMs: SESSION_HISTORY_FOLLOW_POLL_MS }, async () => {
+        const result = await params.executor.execute(action, input, actionContext).then(
+          (value) => normalizeActionExecuteResult(value),
+          (error: unknown) => ({ ok: false as const, ...normalizeCliActionThrownError(error).failure }),
+        );
+        retrySignal.throwIfAborted();
+        if (result.ok) {
+          if (waitingForHome && !params.signal?.aborted) {
+            waitingForHome = false;
+            console.error('Home is back. Following session history.');
+          }
+          return result;
         }
-        return result;
-      }
-      if (!isHistoryHomeUnreachable(result)) {
-        // A revoked credential can no longer make an authenticated release.
-        if (result.errorCode === 'not_authenticated' || result.errorCode === 'provider_authorization_changed') {
-          canRelease = false;
+        const rateLimited = result.errorCode === 'rate_limited' || result.failureCause?.httpStatus === 429;
+        if (!rateLimited && !isHistoryHomeUnreachable(result)) {
+          const code = result.failureCause?.errorCode ?? result.errorCode;
+          const status = result.failureCause?.httpStatus;
+          if (code === 'session_not_found' || status === 404) {
+            throwNormalizedActionError(result, 'This Session was deleted or you no longer have permission to read it.');
+          }
+          if (status === 401 || status === 403 || code === RPC_ERROR_CODES.FORBIDDEN || code === 'not_authenticated' || code === 'provider_authorization_changed') {
+            canRelease = false;
+            throwNormalizedActionError(result, 'You no longer have permission to read this Session.');
+          }
+          throwNormalizedActionError(result);
         }
-        throwNormalizedActionError(result);
-      }
-      if (!waitingForHome) {
-        waitingForHome = true;
-        console.error('Waiting for Home to reconnect…');
-      }
-      await waitForHistoryFollowPoll(params.signal);
+        if (!waitingForHome) {
+          waitingForHome = true;
+          console.error('Waiting for Home to reconnect…');
+        }
+        const retryAfterMs = readRecord(result.details)?.retryAfterMs;
+        throw Object.assign(new Error('Home is temporarily unavailable.'), {
+          status: rateLimited ? 429 : 503,
+          ...(typeof retryAfterMs === 'number' ? { retryAfterMs } : {}),
+        });
+      });
+    } catch (error) {
+      if (!retrySignal.aborted) throw error;
+      return null;
     }
-    return null;
   }
 
   return await followTranscriptSourceWithFiniteActions({
@@ -193,7 +212,8 @@ async function followSessionHistory(params: Readonly<{
     leaseId,
     stopWhenInactive: params.stopWhenInactive,
     follow: async ({ cursor, leaseId: activeLeaseId }) => {
-      const result = await read('transcript.follow', { sessionId: params.sessionId, cursor, leaseId: activeLeaseId });
+      const result = await read('transcript.follow', { sessionId: params.sessionId, cursor, leaseId: activeLeaseId,
+        ...(!params.stopWhenInactive ? { waitForChanges: true } : {}) });
       return result ? readFollowPage(result.data) : { items: [], nextCursor: null, truncated: false };
     },
     release: async ({ leaseId: activeLeaseId }) => {
@@ -216,7 +236,7 @@ async function followSessionHistory(params: Readonly<{
       const result = await read('session.status.get', { sessionId: params.sessionId });
       return result !== null && isSessionActive(result.data);
     },
-    waitForNextPoll: async () => await waitForHistoryFollowPoll(params.signal),
+    waitForNextPoll: async () => { if (params.stopWhenInactive) await waitForHistoryFollowPoll(params.signal); },
     shouldContinue: () => !params.signal?.aborted,
     onItems: async (page) => {
       const result = normalizeTranscriptHistoryResult({
@@ -332,11 +352,9 @@ export async function cmdSessionHistory(
       executor,
       releaseExecutor: actionExecutor,
     }).finally(async () => {
-      for (const resource of [settledHistoryFollow, transcriptFollowLeaseRegistry]) {
-        await resource?.dispose().catch((error: unknown) => {
-          console.error('Could not close the session history update connection.', error);
-        });
-      }
+      await transcriptFollowLeaseRegistry?.dispose().catch((error: unknown) => {
+        console.error('Could not close the session history update connection.', error);
+      });
     });
     if (followResult.stopped === 'aborted') {
       if (jsonl) {

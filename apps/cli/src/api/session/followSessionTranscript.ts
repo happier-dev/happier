@@ -1,6 +1,7 @@
 import type { FileBackedTranscriptSessionStore } from './fileBackedTranscripts/store';
 import type { TranscriptFollowChangeV1, TranscriptOpenedAgentStateV1, TranscriptOpenedSharedMetadataV1 } from '@happier-dev/protocol';
 import { waitForChange } from '@/utils/async/waitForChange';
+import { isRetryableHomeOperationError } from '@/api/client/retryHomeOperation';
 import {
     normalizeBoundedInt,
     readOptionalString,
@@ -17,7 +18,10 @@ type SessionTranscriptFollowLease = Readonly<{
         ready: () => Promise<void>;
         wait: (signal?: AbortSignal) => Promise<void>;
         take: () => TranscriptFollowChangeV1[];
-        pending: () => boolean;
+        needsRead: () => boolean;
+        recordRead: (truncated: boolean) => void;
+        retryCursor: () => string | undefined;
+        retryRead: (cursor: string, changes: readonly TranscriptFollowChangeV1[]) => void;
     }>;
 }>;
 
@@ -275,20 +279,34 @@ async function followWaitingSessionTranscript<TItem>(params: FollowSessionTransc
         const wake = () => { for (const listener of waiters) listener(); };
         let released = false;
         let failure: unknown;
-        const subscription = params.store.observeChanges((change) => {
+        let needsRead = true;
+        let retryCursor: string | undefined;
+        const enqueue = (change: TranscriptFollowChangeV1) => {
             if (released) return;
             if (!pending.some((entry) => entry.kind === change.kind && (entry.kind !== 'revision'
                 || change.kind === 'revision' && entry.messageId === change.messageId))) pending.push(change);
             wake();
-        }, (error) => { failure = error; wake(); });
+        };
+        const subscription = params.store.observeChanges(enqueue, (error) => { failure = error; wake(); });
         lease = { ...identity, idleTtlMs: params.idleTtlMs,
             changes: { ready: () => subscription.ready,
-                pending: () => pending.length > 0,
+                needsRead: () => needsRead,
+                recordRead: (truncated) => { needsRead = truncated; retryCursor = undefined; },
+                retryCursor: () => retryCursor,
+                retryRead: (cursor, reported) => {
+                    needsRead = true;
+                    retryCursor = cursor;
+                    reported.forEach(enqueue);
+                },
                 take: () => pending.splice(0),
                 wait: (signal) => waitForChange({ signal,
                     subscribe: (listener) => { waiters.add(listener); return () => { waiters.delete(listener); }; },
                     hasChanged: () => released || failure !== undefined || pending.length > 0,
-                }).then(() => { if (failure !== undefined) throw failure; if (released) throw new Error('transcript_follow_released'); }),
+                }).then(() => {
+                    signal?.throwIfAborted();
+                    if (failure !== undefined) throw failure;
+                    if (released) throw new Error('transcript_follow_released');
+                }),
             },
             release: async () => { released = true; wake(); await subscription.dispose(); },
         };
@@ -301,35 +319,48 @@ async function followWaitingSessionTranscript<TItem>(params: FollowSessionTransc
     const resumeIdleExpiry = params.registry.suspendIdleExpiry(identity);
     const abort = () => { void params.registry.release(identity, lease).catch(() => undefined); };
     params.signal?.addEventListener('abort', abort, { once: true });
+    let retryableReadFailure = false;
     try {
         params.signal?.throwIfAborted();
         await changes.ready();
         params.signal?.throwIfAborted();
-        let readCursor = params.cursor;
+        let readCursor = params.cursor === 'tail' ? changes.retryCursor() ?? params.cursor : params.cursor;
+        const reported = changes.take();
         const read = () => params.store.readAfter({ ...params.input,
             cursor: readCursor,
             maxBytes: normalizeBoundedInt(params.input.maxBytes, 64 * 1024, 1024 * 1024),
             maxItems: normalizeBoundedInt(params.input.maxItems, 100, 500),
             ...(params.signal ? { signal: params.signal } : {}),
+        }).catch((error: unknown) => {
+            if (!params.signal?.aborted && isRetryableHomeOperationError(error)) {
+                changes.retryRead(readCursor, reported);
+                retryableReadFailure = true;
+            }
+            throw error;
         });
-        let page = await read();
-        // Only a tail baseline needs the store's observed tail. An empty read
-        // after an explicit cursor must retain that cursor, even if the store
-        // still remembers an older tail from the first follow call.
-        readCursor = page.nextCursor ?? (params.cursor === 'tail' ? params.store.getTailCursor() : null) ?? readCursor;
-        params.signal?.throwIfAborted();
-        if (!page.items.length && !page.truncated && !page.agentState && !page.sharedMetadata && !changes.pending()) {
+        if (!reported.length && !changes.needsRead()) {
             await changes.wait(params.signal);
+            reported.push(...changes.take());
+        }
+        let page = await read();
+        if (!reported.length && !page.items.length && !page.truncated && !page.agentState && !page.sharedMetadata) {
+            // Reconcile on first attachment. Later reads wait before asking the source again.
+            readCursor = page.nextCursor ?? (params.cursor === 'tail' ? params.store.getTailCursor() : null) ?? readCursor;
+            await changes.wait(params.signal);
+            reported.push(...changes.take());
             page = await read();
         }
         params.signal?.throwIfAborted();
+        changes.recordRead(page.truncated);
         return { ok: true as const, leaseId: params.leaseId, ...page,
-            nextCursor: page.nextCursor ?? (params.cursor === 'tail' ? params.store.getTailCursor() : params.cursor),
-            changes: changes.take(),
+            nextCursor: page.nextCursor ?? (readCursor === 'tail' ? params.store.getTailCursor() : readCursor),
+            changes: reported,
         };
     } catch (error) {
-        await params.registry.release(identity, lease);
-        params.signal?.throwIfAborted();
+        if (retryableReadFailure) throw error;
+        await params.registry.release(identity, lease).catch((releaseError: unknown) => {
+            console.error('Could not release the session transcript update connection.', releaseError);
+        });
         throw error;
     } finally {
         params.signal?.removeEventListener('abort', abort);

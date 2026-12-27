@@ -267,6 +267,14 @@ describe('fetchEncryptedTranscriptMessages', () => {
     });
   });
 
+  it('preserves the Home retry interval on a rate-limited transcript read', async () => {
+    vi.spyOn(axios, 'get').mockResolvedValueOnce({ status: 429, headers: { 'retry-after': '3' }, data: {} });
+    const { fetchEncryptedTranscriptMessagesPage } = await import('./fetchEncryptedTranscriptMessages');
+    const { classifyServerEndpointError } = await import('@/api/client/classifyServerEndpointError');
+    const request = fetchEncryptedTranscriptMessagesPage({ token: 't', sessionId: 'sess_1', limit: 10 });
+    await expect(request.catch(classifyServerEndpointError)).resolves.toMatchObject({ statusCode: 429, retryAfterMs: 3000 });
+  });
+
   it('throws a stable auth status error for terminal auth failures', async () => {
     vi.spyOn(axios, 'get').mockResolvedValueOnce({
       status: 401,

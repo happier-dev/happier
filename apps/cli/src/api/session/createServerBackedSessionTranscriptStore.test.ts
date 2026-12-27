@@ -64,11 +64,12 @@ describe('createServerBackedSessionTranscriptStore', () => {
     let ended = false;
     fetchEncryptedTranscriptMessagesPageMock.mockClear();
     const next = wait().finally(() => { ended = true; });
-    await vi.waitFor(() => expect(fetchEncryptedTranscriptMessagesPageMock).toHaveBeenCalled());
     await new Promise(resolve => setImmediate(resolve));
     expect(ended).toBe(false);
+    expect(fetchEncryptedTranscriptMessagesPageMock).not.toHaveBeenCalled();
     added();
     await expect(next).resolves.toMatchObject({ ok: true, items: [], changes: [{ kind: 'append' }] });
+    expect(fetchEncryptedTranscriptMessagesPageMock).toHaveBeenCalledTimes(1);
 
     // What comes while nobody waits is told at the next question.
     added();

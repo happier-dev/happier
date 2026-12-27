@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { SessionMessageContentSchema } from '@/api/types';
 import {
     followSessionTranscript,
@@ -191,12 +192,22 @@ export async function executeCliTranscriptAction(
         if (!registry) {
             return unsupported(params.actionId, 'transcript_follow_lease_registry_unavailable');
         }
-        const result = await followSessionTranscript({ store, registry, sessionId, input, signal: params.context?.signal });
+        const result = await followSessionTranscript({ store, registry, sessionId, input, signal: params.context?.signal }).catch((error: unknown) => {
+            const failure = classifyServerEndpointError(error);
+            if (failure.kind !== 'rate_limited') throw error;
+            return {
+                ok: false as const,
+                errorCode: failure.kind,
+                message: 'Home asked the follower to slow down.',
+                details: { retryAfterMs: failure.retryAfterMs },
+            };
+        });
         if (!result.ok) {
             return {
                 ok: false,
                 errorCode: result.errorCode,
                 error: result.message,
+                ...('details' in result ? { details: result.details } : {}),
             };
         }
         return { ok: true, result };
