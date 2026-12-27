@@ -56,7 +56,6 @@ export const happierNpmRegistryAdapterV1: RegistryFormatAdapterV1 = {
       items: entries.filter(entry => registryPluginSupportsKindV1(entry, req.kind)
         && (!req.contributionFamily || entry.summary.contributions.includes(req.contributionFamily)))
         .map(entry => registryPluginSummaryV1(req.source, entry)),
-      ...(req.kind === 'plugin' && !req.contributionFamily ? { total: search.total } : {}),
       nextCursor: returned > 0 && from + returned < search.total ? String(from + returned) : null };
   },
   async read(ctx, req) {

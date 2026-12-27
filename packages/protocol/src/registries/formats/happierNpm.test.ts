@@ -33,6 +33,8 @@ describe('happier npm real registry wiring', () => {
     expect(result.pages).toHaveLength(1);
     expect(result.pages[0]?.items).toMatchObject([{ kind: 'plugin', itemId: packageName, title: 'Community', version }]);
     expect(result.pages[0]?.nextCursor).not.toBeNull();
+    // npm counts every package it found, also those that are no plugin for Happier.
+    expect(result.pages[0]).not.toHaveProperty('total');
     expect(urls).toHaveLength(2);
     expect(new URL(urls[0]!).searchParams.get('text')).toBe('keywords:happier-plugin themes');
     await host.execute('registries.items.list', { kind: 'plugin', sourceIds: [COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1],
