@@ -297,7 +297,7 @@ describe('approval failure outcome', () => {
         const failure = readApprovalExecutionFailure(request);
         expect(failure).not.toBeNull();
         const outcome = presentApprovalFailureOutcome(request, failure!);
-        expect(outcome.reason).toBe(t('session.collaboration.discussion.postDenied'));
+        expect(outcome.reason).toBe(t('errors.permissionDenied'));
         expect(outcome.code).toBe(errorCode);
         expect(outcome.technicalDetails).toContainEqual(expect.objectContaining({ key: 'failure-code', value: errorCode }));
     });
