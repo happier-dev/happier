@@ -1,11 +1,7 @@
 import { log } from "@/utils/logging/log";
 import { FastifyError, type FastifyReply } from "fastify";
 import { Fastify } from "../types";
-import { readFile, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { resolveUiConfig } from "@/app/api/uiConfig";
 import { captureFastifyExceptionForSentry } from "@/app/monitoring/sentry";
-import { isServerApiRequestPath } from "./serverApiPath";
 import { redactPublicShareCapabilityUrl } from '@happier-dev/protocol/crypto/publicShareCapabilityUrl';
 import { redactHttpRequestUrlForLog } from "@/utils/logging/redactHttpRequestUrlForLog";
 import { InactiveAccountError } from "@/app/auth/accountStatus";
@@ -112,68 +108,8 @@ export function enableErrorHandlers(app: Fastify) {
         }
     });
 
-    const ui = resolveUiConfig(process.env);
-    const uiDirRaw = ui.dir ?? '';
-    const uiMountedAtRoot = ui.mountRoot;
-
-    let cachedIndexHtml: { html: string; mtimeMs: number } | null = null;
-    const rootDir = uiDirRaw ? resolve(uiDirRaw) : '';
-
-    async function serveSpaIndex(reply: any): Promise<any> {
-        if (!uiDirRaw) {
-            reply.header('cache-control', 'no-cache');
-            return reply.code(404).send({ error: 'Not found' });
-        }
-
-        const indexPath = join(rootDir, 'index.html');
-        try {
-            const st = await stat(indexPath);
-            const mtimeMs = typeof st.mtimeMs === 'number' ? st.mtimeMs : st.mtime.getTime();
-            if (!cachedIndexHtml || cachedIndexHtml.mtimeMs !== mtimeMs) {
-                cachedIndexHtml = {
-                    html: (await readFile(indexPath, 'utf-8')) + '\n<!-- Welcome to Happier Server! -->\n',
-                    mtimeMs,
-                };
-            }
-        } catch (err: any) {
-            if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
-                reply.header('cache-control', 'no-cache');
-                return reply.code(404).send({ error: 'Not found' });
-            }
-            throw err;
-        }
-        reply.header('content-type', 'text/html; charset=utf-8');
-        reply.header('cache-control', 'no-cache');
-        return reply.send(cachedIndexHtml.html);
-    }
-
-    // Catch-all route: in UI-root mode, SPA fallback for unknown GET routes.
-    // Otherwise keep strict 404 with extra logging.
+    // Whatever no route answers. The App's own pages are routes of enableServeUi.
     app.setNotFoundHandler(async (request, reply) => {
-        const url = request.url || '';
-
-        if (uiDirRaw && uiMountedAtRoot && request.method === 'GET') {
-            // Don't SPA-fallback for API and asset paths.
-            if (
-                isServerApiRequestPath(url) ||
-                url.startsWith('/files/') ||
-                url === '/files' ||
-                url.startsWith('/_expo/') ||
-                url.startsWith('/assets/') ||
-                url.startsWith('/.well-known/') ||
-                url === '/favicon.ico' ||
-                url === '/favicon-active.ico' ||
-                url === '/canvaskit.wasm' ||
-                url === '/metadata.json' ||
-                url === '/health' ||
-                url.startsWith('/metrics')
-            ) {
-                // Fall through to 404 logging below
-            } else {
-                return await serveSpaIndex(reply);
-            }
-        }
-
         // Never log full headers (Authorization/cookies/etc).
         const hasAuthorization = typeof request.headers.authorization === 'string' && request.headers.authorization.length > 0;
         const safeUrl = redactHttpRequestUrlForLog(request.url);
