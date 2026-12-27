@@ -1,9 +1,5 @@
 import * as React from 'react';
 
-import { Platform } from 'react-native';
-
-import { VoiceRuntimePlatformSchema } from '@happier-dev/protocol/voice/realtime/capabilities';
-
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
@@ -15,7 +11,6 @@ import { clearVoiceAutoTargetMachineChoice } from '@/voice/persistence/voiceAuto
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { resolveAccountVoiceCredentialSourceSelection } from '@/voice/credentials/accountVoiceCredential';
-import { resolveVoiceDictationExecutionMachineRequirement } from '@/voice/dictation/voiceDictationReadiness';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { projectVoiceProviderSettings, type VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import {
@@ -37,7 +32,7 @@ type VoiceExecutionMachineSectionProps = Readonly<{
   setVoice: (next: VoiceSettings) => void;
   popoverBoundaryRef?: React.RefObject<any> | null;
   registry?: VoiceProviderRegistry;
-  intent?: 'conversations' | 'dictation' | 'advanced';
+  intent?: 'conversations' | 'advanced';
   /**
    * `inline`: the Runs on row alone, in the selected service's place on the page. On Voice conversations it shows
    * only for External Realtime: Your own stack shows Runs on beside "On a machine" and "A Voice agent" (lab v12),
@@ -53,8 +48,7 @@ export function VoiceExecutionMachineSection(props: VoiceExecutionMachineSection
   const settingsScope = useAccountSettingsScope();
   const purposes = useConnectedAccountCatalog('purposes', settingsScope);
   const setting = props.intent === 'advanced'
-    ? VOICE_ADVANCED_SETTINGS.settings.executionMachine : props.intent === 'dictation'
-      ? VOICE_DICTATION_SETTINGS.settings.executionMachine : VOICE_CONVERSATIONS_SETTINGS.settings.executionMachine;
+    ? VOICE_ADVANCED_SETTINGS.settings.executionMachine : VOICE_CONVERSATIONS_SETTINGS.settings.executionMachine;
   const revealRequested = useSettingRevealRequested([setting]);
   const voice = props.voice;
   const registry = props.registry ?? defaultRegistry;
@@ -101,17 +95,8 @@ export function VoiceExecutionMachineSection(props: VoiceExecutionMachineSection
       )
       ?.includes('execution_machine') === true
     : false;
-  const parsedPlatform = VoiceRuntimePlatformSchema.safeParse(Platform.OS);
-  const dictationRequiresExecutionMachine = resolveVoiceDictationExecutionMachineRequirement({
-        registry,
-        settings: { voice },
-        platform: parsedPlatform.success ? parsedPlatform.data : 'unknown',
-      });
-  const requiresExecutionMachine = props.intent === 'dictation'
-    ? dictationRequiresExecutionMachine
-    : props.intent === 'advanced'
-      ? true // Advanced also owns speech-model management, independently of the selected service.
-      : conversationRequiresExecutionMachine;
+  // Advanced also owns speech-model management, independently of the selected service.
+  const requiresExecutionMachine = props.intent === 'advanced' || conversationRequiresExecutionMachine;
 
   if (!requiresExecutionMachine && !revealRequested) return null;
   if (props.presentation === 'inline' && props.intent === 'conversations'

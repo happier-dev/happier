@@ -306,9 +306,7 @@ describe('VoiceExecutionMachineSection', () => {
     },
   );
 
-  it.each(['dictation', 'advanced'] as const)(
-    'renders on the %s page for daemon-backed Dictation with a realtime conversation provider',
-    async (intent) => {
+  it('renders on the Advanced page for daemon-backed Dictation with a realtime conversation provider', async () => {
     const VoiceExecutionMachineSection = await loadSection();
     const voice = {
       ...voiceSettingsDefaults,
@@ -330,82 +328,12 @@ describe('VoiceExecutionMachineSection', () => {
       <VoiceExecutionMachineSection
         voice={voice}
         setVoice={() => {}}
-        intent={intent}
+        intent="advanced"
       />,
     );
 
-      expect(screen.findAll((node) => node.type === SessionMachineField)).toHaveLength(1);
-    },
-  );
-
-  it('stays hidden for device Dictation even when the conversation provider needs a machine', async () => {
-    const VoiceExecutionMachineSection = await loadSection();
-    const voice = {
-      ...localVoice('local_direct'),
-      dictation: {
-        ...voiceSettingsDefaults.dictation,
-        sttBinding: 'explicit' as const,
-        stt: {
-          ...voiceSettingsDefaults.dictation.stt,
-          provider: 'device' as const,
-        },
-      },
-    };
-    const screen = await renderSettingsView(
-      <VoiceExecutionMachineSection
-        voice={voice}
-        setVoice={() => {}}
-        intent="dictation"
-      />,
-    );
-
-    expect(screen.findAll((node) => node.type === SessionMachineField)).toHaveLength(0);
+    expect(screen.findAll((node) => node.type === SessionMachineField)).toHaveLength(1);
   });
-
-  it.each([
-    'happier.voice.google/gemini-stt',
-    'happier.voice.openai-compat/stt',
-  ] as const)(
-    'renders for the declared daemon-executed Dictation provider %s',
-    async (providerId) => {
-      const VoiceExecutionMachineSection = await loadSection();
-      const voice = {
-        ...voiceSettingsDefaults,
-        providers: providerId === 'happier.voice.openai-compat/stt'
-          ? {
-              ...voiceSettingsDefaults.providers,
-              [providerId]: {
-                schemaVersion: 2,
-                config: {
-                  baseUrl: 'https://speech.example.test/v1',
-                  insecureLocalOriginConsent: '',
-                  insecureLocalConsentMachineId: '',
-                  model: 'whisper-1',
-                  language: '',
-                },
-              },
-            }
-          : voiceSettingsDefaults.providers,
-        dictation: {
-          ...voiceSettingsDefaults.dictation,
-          sttBinding: 'explicit' as const,
-          stt: {
-            ...voiceSettingsDefaults.dictation.stt,
-            provider: providerId,
-          },
-        },
-      };
-      const screen = await renderSettingsView(
-        <VoiceExecutionMachineSection
-          voice={voice}
-          setVoice={() => {}}
-          intent="dictation"
-        />,
-      );
-
-      expect(screen.findAll((node) => node.type === SessionMachineField)).toHaveLength(1);
-    },
-  );
 
   it('exposes and updates the execution machine for an Agent-realtime declaration', async () => {
     const VoiceExecutionMachineSection = await loadSection();

@@ -108,6 +108,8 @@ export type VoiceCredentialItemStatus = Readonly<{
   usable: boolean;
   source: AccountVoiceCredentialSource | null;
   credentialIdentity: string | null;
+  /** Whether a usable key belongs to somebody else, so that only a Machine can use it. */
+  requiresMachine: boolean;
 }>;
 
 /** Trusted account-settings surface for one canonical SavedSecret slot binding. */
@@ -153,13 +155,16 @@ export const VoiceCredentialItem = React.memo(function VoiceCredentialItem(props
     : Object.freeze({ status: 'missing' as const, reference: null });
   const reference = credentialStatus.reference;
   const selectedSecretName = useSavedSecretCatalogName(reference?.secretId ?? null, expectedSettingsScope);
+  const requiresMachine = credentialStatus.status === 'ready'
+    && projectVoiceCredentialAccessReviewRequirement(credentialStatus.savedSecret) !== 'linked';
   const status = React.useMemo(() => ({
     status: credentialStatus.status,
     exists: reference !== null,
     usable: credentialStatus.status === 'ready',
     source: reference?.source ?? null,
     credentialIdentity: reference?.secretId ?? null,
-  }), [credentialStatus.status, reference?.secretId, reference?.source]);
+    requiresMachine,
+  }), [credentialStatus.status, reference?.secretId, reference?.source, requiresMachine]);
 
   React.useEffect(() => props.onStatusChanged?.(status), [props.onStatusChanged, status]);
 

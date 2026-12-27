@@ -8,7 +8,6 @@ import {
   resolveLocalVoiceAdapterSettingsFromVoice,
 } from '@/voice/local/localVoiceSettings';
 import {
-  projectVoiceProviderRequirements,
   projectVoiceReadinessRequirement,
   resolveVoiceRoleReadiness,
   type VoiceReadinessFact,
@@ -111,26 +110,6 @@ export function resolveVoiceDictationNativeLocalNeuralModelSelection(input: Read
     providerId: projection.providerId,
     packId: projection.nativeLocalNeuralPackId,
   });
-}
-
-/**
- * Sole Dictation projection for whether its selected STT path needs the shared
- * execution-machine setting. Provider declarations own static requirements;
- * Local Neural adds the canonical device/daemon execution policy.
- */
-export function resolveVoiceDictationExecutionMachineRequirement(input: Readonly<{
-  registry: VoiceProviderRegistry;
-  settings: any;
-  platform: VoiceRuntimePlatform | 'unknown';
-}>): boolean {
-  const projection = projectVoiceDictationProvider(input);
-  if (projection.usesDaemonLocalNeural) return true;
-  if (!projection.entry) return false;
-  if (projection.settingsProjection !== null && projection.settingsProjection.status !== 'ready') return false;
-  return projectVoiceProviderRequirements(
-    projection.entry,
-    projection.settingsProjection?.modeId ?? null,
-  )?.includes('execution_machine') === true;
 }
 
 /**

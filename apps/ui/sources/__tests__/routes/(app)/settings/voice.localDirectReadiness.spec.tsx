@@ -7,7 +7,7 @@ import { createMachineFixture, createRootLayoutFeaturesResponse, renderSettingsV
 import { createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
-import { createVoiceSettingsAccountTestHarness } from '@/voice/settings/panels/voiceSettingsAccountTestHarness';
+import { createVoiceSettingsAccountTestHarness, withVoiceSettingsCredentialResource } from '@/voice/settings/panels/voiceSettingsAccountTestHarness';
 import { storage } from '@/sync/domains/state/storage';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -130,6 +130,24 @@ async function configure(voice = createVoice(), options: { capped?: boolean; mac
 
 function render(screen: React.ReactElement) {
     return renderSettingsView(<InjectedAuthProvider credentials={account.credentials}>{screen}</InjectedAuthProvider>);
+}
+/** The Dictation page with this speech engine and, for a speech service, a key of the person's own or somebody else's. */
+async function renderDictationWith(speech: string, relationship: 'owner' | 'recipient' | null) {
+    const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
+    const { refreshSavedSecretCatalog } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
+    const voice = createVoice('happier.voice.elevenlabs/realtime-elevenlabs');
+    await configure(voiceSettingsParse({ ...voice, dictation: { ...voice.dictation, sttBinding: 'explicit',
+        stt: { ...readLocalDirectVoiceSettings(voice).stt, provider: speech } } }));
+    if (relationship) {
+        const entry = createDefaultVoiceProviderRegistry().get(speech);
+        if (entry?.kind !== 'voice.speech-engine.v1' || entry.declaration?.kind !== 'speech') throw new Error('expected_speech_service');
+        const settings = await withVoiceSettingsCredentialResource(account, { settings: account.settings,
+            declaration: entry.declaration, pluginId: entry.pluginId, resourceId: 'speech-key' });
+        account.replaceSettings(settings, { version: (storage.getState().settingsVersion ?? 0) + 1 });
+        account.resources.splice(0, 1, { ...account.resources[0]!, entry: { ...account.resources[0]!.entry, relationship } });
+        await refreshSavedSecretCatalog(account.scope);
+    }
+    return render(<VoiceDictationSettingsScreen />);
 }
 function catalogRequests() {
     return requests.filter(request => [RPC_METHODS.DAEMON_INFERENCE_MODELS_LIST, RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS]
@@ -258,6 +276,27 @@ describe('VoiceSettingsScreen local_direct daemon readiness', () => {
         await act(async () => chip!.props.onSelectMachine(storage.getState().machines['machine-1']));
         await vi.waitFor(() => expect(account.persistedSettings.voice.executionMachine).toMatchObject({ mode: 'fixed', machineId: 'machine-1' }));
         expect(account.writes.length).toBeGreaterThan(0);
+    });
+
+    it.each([
+        { name: 'a key somebody shared', speech: 'happier.voice.google/gemini-stt', relationship: 'recipient' },
+        { name: 'a shared key for a compatible service', speech: 'happier.voice.openai-compat/stt', relationship: 'recipient' },
+        { name: 'a speech model on a computer', speech: 'local_neural', relationship: null },
+    ] as const)('shows and changes the computer that does Dictation for $name', async ({ speech, relationship }) => {
+        const view = await renderDictationWith(speech, relationship);
+        const field = () => view.findAll(node => node.props?.testID === 'settings.voice.executionMachine.field'
+            && typeof node.props?.onSelectMachine === 'function');
+        await vi.waitFor(() => expect(field()).toHaveLength(1));
+        expect(field()[0]!.props.machineId).toBe('voice-runtime-machine');
+        await act(async () => field()[0]!.props.onSelectMachine(storage.getState().machines['machine-1']));
+        await vi.waitFor(() => expect(account.persistedSettings.voice.executionMachine).toMatchObject({ mode: 'fixed', machineId: 'machine-1' }));
+        await vi.waitFor(() => expect(field()[0]!.props.machineId).toBe('machine-1'));
+    });
+
+    it('asks for no computer when Dictation uses the person\'s own key', async () => {
+        const view = await renderDictationWith('happier.voice.google/gemini-stt', 'owner');
+        await vi.waitFor(() => expect(view.findAll(node => node.props?.itemTrigger?.detailFormatter?.() === 'speech-key').length).toBeGreaterThan(0));
+        expect(view.findByTestId('settings.voice.executionMachine.field')).toBeNull();
     });
 
     it('refreshes daemon catalog and diagnostics when the reactive execution machine hydrates', async () => {

@@ -50,6 +50,8 @@ import {
   type VoiceCredentialSourceFieldStatus,
 } from '../realtime/VoiceCredentialSourceField';
 import { VoiceProviderSettingsActions } from '../realtime/VoiceProviderSettingsActions';
+import { VoiceExecutionMachineInlineField } from '../VoiceExecutionMachineSection';
+import { useVoiceSttSettingRefs } from '@/voice/settings/useVoiceSttSettingRefs';
 import type { VoiceRemoteCatalogState } from '@/voice/settings/remoteCatalogState';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { useVoiceContributedSettingRefs } from '@/voice/settings/useVoiceContributedSettingRefs';
@@ -170,6 +172,8 @@ function BundledSpeechSettings(props: Readonly<{
   const { theme } = useUnistyles();
   const settingRef = useVoiceContributedSettingRefs(props.descriptor.providerId);
   const machine = useVoiceExecutionMachinePresentation();
+  const machineSetting = useVoiceSttSettingRefs().executionMachine;
+  const [keyRequiresMachine, setKeyRequiresMachine] = React.useState(false);
   const endpointScope = useAccountSettingsScope();
   const catalogActions = useMountedActionExecution(endpointScope);
   const endpointSettingsRef = React.useRef({ ...props, scope: endpointScope });
@@ -236,7 +240,9 @@ function BundledSpeechSettings(props: Readonly<{
   const onCredentialStatusChanged = React.useCallback((status: Readonly<{
     exists: boolean;
     credentialIdentity: string | null;
+    requiresMachine?: boolean;
   }> | null) => {
+    setKeyRequiresMachine(status?.requiresMachine === true);
     const nextIdentity = status?.credentialIdentity ?? null;
     const previousIdentity = credentialIdentityRef.current;
     credentialIdentityRef.current = nextIdentity;
@@ -316,6 +322,8 @@ function BundledSpeechSettings(props: Readonly<{
         onStatusChanged={onCredentialStatusChanged}
         onChanged={() => setCatalogRefreshRevision((current) => current + 1)}
       /> : null}
+      {keyRequiresMachine && selectedCredentialSource?.kind === 'savedSecret'
+        ? <VoiceExecutionMachineInlineField setting={machineSetting} /> : null}
       {props.descriptor.fields.map((field) => {
         if (props.hideLanguage && field.kind === 'language') return null;
         const rendered = (() => {

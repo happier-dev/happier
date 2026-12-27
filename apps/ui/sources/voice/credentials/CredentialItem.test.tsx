@@ -573,6 +573,6 @@ describe('VoiceCredentialItem', () => {
     const onStatusChanged = vi.fn();
     const screen = await render({ onStatusChanged });
     expect(screen.tree.findAll(node => node.props.title === 'API key' && typeof node.props.onPress === 'function')[0]?.props.subtitle).toBe(t('voice.readiness.credential_unknown'));
-    await waitForTestEvent(screen.subscribe, () => expect(onStatusChanged).toHaveBeenCalledWith({ status: 'unknown', exists: false, usable: false, source: null, credentialIdentity: null }));
+    await waitForTestEvent(screen.subscribe, () => expect(onStatusChanged).toHaveBeenCalledWith({ status: 'unknown', exists: false, usable: false, requiresMachine: false, source: null, credentialIdentity: null }));
   });
 });

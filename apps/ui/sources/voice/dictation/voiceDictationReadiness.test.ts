@@ -18,7 +18,6 @@ import { saveAndUseAccountVoiceCredential } from '@/voice/credentials/accountVoi
 import { resolveVoiceProviderLocalAvailability } from '@/voice/settings/voiceProviderLocalAvailability';
 
 import {
-  resolveVoiceDictationExecutionMachineRequirement,
   resolveVoiceDictationNativeLocalNeuralPackId,
   resolveVoiceDictationReadiness,
 } from './voiceDictationReadiness';
@@ -425,14 +424,9 @@ describe('resolveVoiceDictationReadiness', () => {
       providerId: SETTINGS_MODE_DICTATION_PROVIDER_ID,
       ...expected,
     });
-    expect(resolveVoiceDictationExecutionMachineRequirement({
-      registry: settingsModeRegistry,
-      platform: 'web',
-      settings,
-    })).toBe(false);
   });
 
-  it('carries a ready settings mode into Dictation readiness and its execution-machine selector', () => {
+  it('carries a ready settings mode into Dictation readiness', () => {
     const settings = settingsParse({
       voice: {
         providers: {
@@ -459,11 +453,6 @@ describe('resolveVoiceDictationReadiness', () => {
       status: 'ready',
       code: 'ready',
     });
-    expect(resolveVoiceDictationExecutionMachineRequirement({
-      registry: settingsModeRegistry,
-      platform: 'web',
-      settings,
-    })).toBe(true);
   });
 
   it.each(['auto', 'device'] as const)(
@@ -506,11 +495,6 @@ describe('resolveVoiceDictationReadiness', () => {
         code: 'model_unknown',
         recoveryAction: 'retry',
       });
-      expect(resolveVoiceDictationExecutionMachineRequirement({
-        registry,
-        platform: 'ios',
-        settings,
-      })).toBe(false);
     },
   );
 
