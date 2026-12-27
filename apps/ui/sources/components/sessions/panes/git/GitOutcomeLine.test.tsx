@@ -95,6 +95,17 @@ describe('GitOutcomeLine (Git lab C/S/SX)', () => {
         expect(screen.findAllHostsByTestId('session-git-outcome-undo')).toHaveLength(0);
     });
 
+    it('shows a completed commit and its cleanup warning without offering to commit again', async () => {
+        const screen = await render({
+            operation: { phase: 'succeeded', action: 'commit', id: 'c1', at: 1, message: 'Temporary index could not be removed.',
+                result: { sha: 'a'.repeat(40) }, outcome: { v: 1, kind: 'succeeded', nextActions: [] } },
+            recovery: { retry: vi.fn() },
+        });
+        expect(allText(screen)).toContain('aaaaaaa');
+        expect(allText(screen)).toContain('Temporary index could not be removed.');
+        expect(screen.findAllHostsByTestId('session-git-outcome-succeeded.action')).toHaveLength(0);
+    });
+
     it('says how much a landed push moved, from the facts captured when it started, then fades after 6 s', async () => {
         vi.useFakeTimers();
         const screen = await render({ operation: { phase: 'running', action: 'push', id: 'p1', at: 1 } });

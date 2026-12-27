@@ -394,7 +394,7 @@ function successCopy(
                 title: count > 0
                     ? t('sessionGitPane.flow.done.commitFiles', { count, formatted: formatExactCount(count) })
                     : t('sessionGitPane.flow.done.commit'),
-                detail: operation.result?.sha ? operation.result.sha.slice(0, 7) : null,
+                detail: [operation.result?.sha?.slice(0, 7), operation.message].filter(Boolean).join(' · ') || null,
             };
         }
         case 'push': {
