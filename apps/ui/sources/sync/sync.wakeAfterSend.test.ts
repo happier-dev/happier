@@ -684,7 +684,12 @@ describe('sync.sendMessage wake-after-send', () => {
             requestSignal = options?.signal;
             return new Promise((_resolve, reject) => requestSignal?.addEventListener('abort', () => reject(Object.assign(new Error('cancelled'), { name: 'AbortError' })), { once: true }));
         });
-        const request = vi.spyOn(apiSocket, 'request').mockImplementation(async (_path, init) => currentPendingEnqueueAck(init));
+        const originalRequest = apiSocket.request.bind(apiSocket);
+        const enqueue = vi.fn(currentPendingEnqueueAck);
+        vi.spyOn(apiSocket, 'request').mockImplementation(async (path, init) => {
+            if (path === `/v2/sessions/${sessionId}/pending` && init?.method === 'POST') return enqueue(init);
+            return originalRequest(path, init);
+        });
         const { sync } = await import('./sync');
         const input = { happierStructuredInputV1: { v: 1, composerAttachments: [attachment] } };
         const submit = sync.enqueuePendingMessage(sessionId, 'queue', undefined, input, { localId: 'cancelled-composer', signal: controller.signal });
@@ -693,11 +698,12 @@ describe('sync.sendMessage wake-after-send', () => {
         controller.abort();
         expect(requestSignal?.aborted).toBe(true);
         await expect(settlement).resolves.toMatchObject({ name: 'AbortError' });
-        expect(request).not.toHaveBeenCalled();
+        expect(enqueue).not.toHaveBeenCalled();
         rpc.mockImplementation(async (_id, method) => method === SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1
             ? { ok: true, text: 'queue', structuredInput: input.happierStructuredInputV1, stagedMediaHandles: [] } : { ok: true });
         await expect(sync.enqueuePendingMessage(sessionId, 'queue', undefined, input, { localId: 'cancelled-composer', signal: new AbortController().signal }))
             .resolves.toMatchObject({ accepted: true });
+        expect(enqueue).toHaveBeenCalledTimes(1);
     });
 
     it('retires background Composer settlement on a Home credential change while preserving accepted Pending custody', async () => {
