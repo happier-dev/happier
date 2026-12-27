@@ -72,6 +72,11 @@ function refuseNewCommits(code: ReviewNewRoundRefusalV1): never {
   throw new RpcError(code, code);
 }
 
+/** Reviewers of an empty comparison would report a passed Review of nothing. An unfinished list doesn't show that nothing changed. */
+export function isEmptyReviewComparisonV1(comparison: Pick<ScmComparison, 'inventory'>): boolean {
+  return comparison.inventory.state === 'complete' && comparison.inventory.files.length === 0;
+}
+
 /** Review admission carries a bounded index; file bodies stay pinned at the capture owner. */
 export function projectPreparedReviewComparisonV1(
   captured: Pick<Extract<ScmComparisonCaptureOutput, { success: true }>, 'comparison' | 'page'>,
@@ -164,6 +169,7 @@ export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: 
       comparison = captured.comparison;
     } else {
       comparison = await captureComparison(pullRequest ? { ...input, source: livePullRequestSource(pullRequest) } : input);
+      if (isEmptyReviewComparisonV1(comparison)) throw new RpcError('no_changes_in_scope', 'no_changes_in_scope');
     }
   }
   const { reviewRound } = await deps.reviewRecords.start({ reviewId: review.reviewId, title: review.title,
@@ -324,6 +330,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
       ({ comparison, scopeInventory } = captured);
     } else {
       comparison = await deps.captureComparison(comparisonCapture);
+      if (isNewRound && isEmptyReviewComparisonV1(comparison)) throw new RpcError('no_changes_in_scope', 'no_changes_in_scope');
     }
   }
   const scmReviewScope = comparison

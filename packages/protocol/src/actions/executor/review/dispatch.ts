@@ -38,7 +38,7 @@ import type { ScmComparison } from '../../../scm/comparison.js';
 import { isWorkspacePathWithinRootV1 } from '../../../workspaces/workspaceRefResolutionV1.js';
 import { ScmStatusSnapshotResponseSchema } from '../../../scm/index.js';
 import type { ReviewRoundStartV1 } from '../../../reviews/reviewArtifactV1.js';
-import { prepareReviewRoundV1, preparedReviewTitleV1, resolveReviewComparisonSourceV1 } from '../../../reviews/prepareReviewRoundV1.js';
+import { isEmptyReviewComparisonV1, prepareReviewRoundV1, preparedReviewTitleV1, resolveReviewComparisonSourceV1 } from '../../../reviews/prepareReviewRoundV1.js';
 import { dispatchReviewPublicationPreviewV1 } from './publicationPreview.js';
 import { collectReviewRoundOutcomes, dispatchReviewSettlementAction } from './settlement.js';
 import { invokeHostReviewedChildV1, readHostReviewedChildOperationV1 } from '../deploymentRoleChild.js';
@@ -573,8 +573,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           workflowComposition ? readReviewReviewerIdentitiesV1(reviewInput, ctx, executeHostChild) : undefined,
         ]);
         initialComparison = capturedComparison;
-        // Reviewers of an empty comparison would report a passed Review of nothing.
-        if (initialComparison?.inventory.state === 'complete' && initialComparison.inventory.files.length === 0) {
+        if (initialComparison && isEmptyReviewComparisonV1(initialComparison)) {
           return { ok: false, errorCode: 'no_changes_in_scope', error: 'There are no changes to review.', effectAttempted: false,
             details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
         }

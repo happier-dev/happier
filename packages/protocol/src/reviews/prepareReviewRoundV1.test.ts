@@ -6,6 +6,8 @@ import { ReviewStartInputSchema } from './reviewStart.js';
 import type { ScmComparison, ScmComparisonSource } from '../scm/comparison.js';
 
 const oid = (digit: string) => digit.repeat(40);
+const changedFile: ScmComparison['inventory']['files'][number] = { path: 'a.ts', changeKind: 'modified', binary: false, generated: false,
+  lockfile: false, evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] };
 const start = (input: Record<string, unknown>) =>
   ReviewStartInputSchema.parse({
     instructions: 'Review it.',
@@ -18,7 +20,7 @@ it('retains the captured PR head per round, including a person-only reround', as
   const source = { kind: 'pullRequest', locator: { providerId: 'github', repository: 'owner/repo', number: 17 } } as const;
   const cwd = '/repo';
   const comparison: ScmComparison = { id: 'a'.repeat(64), source, repository: { rootPath: cwd },
-    endpoints: { before: oid('1'), after: oid('2') }, inventory: { state: 'complete', files: [], reasons: [] } };
+    endpoints: { before: oid('1'), after: oid('2') }, inventory: { state: 'complete', files: [changedFile], reasons: [] } };
   const { reviewRound, updateHandle } = await prepareReviewRoundV1({
     reviewInput: start({}), comparison,
     reviewStart: { reviewId: 'pr', subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: [], initialState: 'completed',
@@ -39,6 +41,32 @@ it('retains the captured PR head per round, including a person-only reround', as
   expect(reopened?.rounds[1]).toMatchObject({ reviewedHead: oid('3') });
   expect(reopened?.rounds[2]).not.toHaveProperty('reviewedHead');
   expect(records.readMetadata('pr')?.subjectKind).toBe('pull_request');
+});
+
+it.each(['Agents', 'a person'])('starts no later round by %s when all changes are gone', async by => {
+  const records = createInMemoryReviewRecordPortV1();
+  const source = { kind: 'workingTree', area: 'pending' } as const;
+  const target = { kind: 'machine', machineId: 'machine' } as const;
+  const comparison = (state: ScmComparison['inventory']['state'], files: ScmComparison['inventory']['files']): ScmComparison => ({
+    id: 'a'.repeat(64), source, repository: { rootPath: '/repo' }, endpoints: {}, inventory: { state, files, reasons: [] } });
+  const reviewInput = start({ source });
+  const initial = comparison('complete', [changedFile]);
+  const { reviewRound } = await prepareReviewRoundV1({ reviewInput, comparison: initial,
+    reviewStart: { reviewId: 'gone', subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: by === 'Agents' ? ['codex'] : [],
+      initialState: 'completed', comparisonCapture: { target, input: { cwd: '/repo', source, comparisonId: initial.id } } },
+  }, { reviewRecords: records, startedAt: 1, captureComparison: async () => initial });
+  const again = async (captured: ScmComparison) => {
+    const deps = { reviewRecords: records, startedAt: 2, captureComparison: async () => captured };
+    return by === 'Agents'
+      ? await prepareReviewRoundV1({ reviewInput, reviewRound, previousRoundContext: {} }, { ...deps, cwd: '/repo', comparisonTarget: target })
+      : await prepareReviewHumanRoundV1((await records.read('gone'))!, deps);
+  };
+  await expect(again(comparison('complete', []))).rejects.toMatchObject({ rpcErrorCode: 'no_changes_in_scope' });
+  expect((await records.read('gone'))?.rounds).toHaveLength(1);
+  // A list that couldn't be read to its end says nothing about whether changes exist.
+  if (by === 'a person') await again(comparison('incomplete', []));
+  await again(initial);
+  expect((await records.read('gone'))?.rounds.length).toBe(by === 'Agents' ? 2 : 3);
 });
 
 it('says how to continue a Review that Agents took part in', async () => {
