@@ -3,6 +3,7 @@ import type {
   DaemonUsageLimitRecoveryFieldMutation,
   RegisteredSessionStateFieldMutationV1,
 } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
+import { deterministicStringify } from '@/utils/deterministicJson';
 import { splitDurableRegisteredSessionStateMetadata } from '@/agent/runtime/registry/pluginMetadataDurability';
 import { mergeUsageLimitRecoveryFieldIntoMetadata } from './mergeUsageLimitRecoveryFieldIntoMetadata';
 export { mergeUsageLimitRecoveryFieldIntoMetadata } from './mergeUsageLimitRecoveryFieldIntoMetadata';
@@ -47,6 +48,7 @@ export async function persistUsageLimitRecoveryFieldDurably(params: Readonly<{
   currentMetadata: Record<string, unknown>;
   nextMetadata: Record<string, unknown>;
   mode?: 'converge' | 'rearm' | 'explicit_rearm' | 'cancel';
+  retainPredecessor?: boolean;
   stageUsageLimitRecoveryMutation: StageUsageLimitRecoveryMutation;
 }>): Promise<Record<string, unknown>> {
   const durableCandidate = mergeUsageLimitRecoveryFieldIntoMetadata({
@@ -96,6 +98,11 @@ export async function persistUsageLimitRecoveryFieldDurably(params: Readonly<{
     throw new Error('invalid_daemon_usage_limit_recovery_mutation');
   }
 
-  await params.stageUsageLimitRecoveryMutation(mutation);
+  const previous = params.retainPredecessor && mutation.op.kind === 'set'
+    ? SessionStateUsageLimitRecoveryValueSchema.safeParse(params.currentMetadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY])
+    : null;
+  await params.stageUsageLimitRecoveryMutation(previous?.success && mutation.op.kind === 'set'
+    ? { ...mutation, op: { ...mutation.op, previousFingerprint: deterministicStringify(previous.data) } }
+    : mutation);
   return durableCandidate;
 }

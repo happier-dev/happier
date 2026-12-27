@@ -1550,10 +1550,11 @@ export async function bootstrapMachineSyncRuntime(
             readiness,
             customResumePrompt: (account?.settings ?? getActiveAccountSettingsSnapshot()?.settings)?.usageLimitRecoverySettingsV1?.customResumePrompt ?? null,
           }) : false,
-        scheduleInactiveSessionUsageLimitRecoveryCheck: async ({ sessionId, recovery, probeIfUnscheduled, runCheckNow }) => {
+        scheduleInactiveSessionUsageLimitRecoveryCheck: async ({ sessionId, recovery, previousFingerprint, probeIfUnscheduled, runCheckNow }) => {
           await inactiveUsageLimitRecoveryCheckOwner.schedule({
             sessionId,
             recovery,
+            previousFingerprint,
             probeIfUnscheduled,
             runCheckNow,
             scheduler: inactiveUsageLimitRecoveryScheduler,

@@ -1,3 +1,4 @@
+import { deterministicStringify } from '@/utils/deterministicJson';
 import { SessionUsageLimitRecoveryV1Schema, isPendingUsageLimitRecoveryStatus } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 
@@ -53,6 +54,14 @@ export function mergeUsageLimitRecoveryIntent(
     };
 }
 
+/** Whether nothing changed since the answer was authored. */
+export function matchesUsageLimitRecoveryPredecessor(
+    current: SessionUsageLimitRecoveryV1,
+    previousFingerprint: string,
+): boolean {
+    return deterministicStringify(current) === previousFingerprint;
+}
+
 /**
  * Arrival-time merge for an already allocated recovery lifecycle. A distinct
  * lifecycle may replace durable current state only when its creation epoch is
@@ -61,8 +70,10 @@ export function mergeUsageLimitRecoveryIntent(
 export function mergeUsageLimitRecoverySchedule(
     current: SessionUsageLimitRecoveryV1 | null,
     incoming: SessionUsageLimitRecoveryV1,
+    previousFingerprint?: string,
 ): SessionUsageLimitRecoveryV1 {
     if (!current) return incoming;
+    if (previousFingerprint !== undefined && matchesUsageLimitRecoveryPredecessor(current, previousFingerprint)) return incoming;
     return mergeUsageLimitRecoveryIntent(current, incoming) ?? current;
 }
 

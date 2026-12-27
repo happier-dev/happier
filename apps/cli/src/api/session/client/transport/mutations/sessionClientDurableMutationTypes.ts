@@ -156,6 +156,7 @@ export type RegisteredSessionStateFieldMutationV1 = Readonly<{
         kind: 'set';
         value: unknown;
         valueFingerprint?: string;
+        previousFingerprint?: string;
     }> | Readonly<{
         kind: 'clear';
         previousFingerprint?: string;

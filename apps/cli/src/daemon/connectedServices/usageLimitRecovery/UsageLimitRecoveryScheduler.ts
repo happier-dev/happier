@@ -196,12 +196,13 @@ export class UsageLimitRecoveryScheduler {
   async upsertScheduled(input: Readonly<{
     sessionId: string;
     intent: UsageLimitRecoveryIntent;
+    previousFingerprint?: string;
   }>): Promise<UsageLimitRecoveryIntent> {
     return await this.scheduler.upsertMerged({
       sessionId: input.sessionId,
       intent: input.intent,
       merge: (previous, next) => normalizeScheduledUsageLimitRecoveryIntent(
-        mergeUsageLimitRecoverySchedule(previous, next),
+        mergeUsageLimitRecoverySchedule(previous, next, input.previousFingerprint),
       ),
     });
   }

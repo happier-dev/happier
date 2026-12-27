@@ -1,3 +1,6 @@
+import { SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { createInactiveUsageLimitRecoveryCheckOwner } from '@/daemon/connectedServices/usageLimitRecovery/inactiveUsageLimitRecoveryCheckOwner';
+import { applyDaemonUsageLimitRecoveryMutation } from '@/daemon/connectedServices/usageLimitRecovery/applyDaemonUsageLimitRecoveryMutation';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
 
@@ -108,6 +111,61 @@ function createTemporaryThrottleIssue() {
 }
 
 describe('sessionUsageLimitRecoveryControlRouter', () => {
+  it.each([
+    { delay: 5_000, concurrent: null },
+    { delay: null, concurrent: null },
+    { delay: null, concurrent: 'cancelled' },
+    { delay: null, concurrent: 'rearmed' },
+    { delay: 120_000, concurrent: 'annotated' },
+  ] as const)('keeps fresh Check now timing only for its predecessor (%j)', async ({ delay, concurrent }) => {
+    const now = 1_700_000_100_000;
+    const issue = createUsageLimitIssue({ resetAtMs: now + 60_000 });
+    const armed = buildRecoveryIntentFromUsageLimitIssue({ issue, resumePromptMode: 'off' });
+    if (!armed) throw new Error('Expected a recoverable failure');
+    const before = { ...armed, status: 'waiting' as const };
+    const sessionId = 'sess_local_timing';
+    const metadata = createMetadata({ sessionUsageLimitRecoveryV1: before });
+    let stored = metadata;
+    let previousFingerprint: string | undefined;
+    const owner = createInactiveUsageLimitRecoveryCheckOwner();
+    const scheduler = owner.createScheduler({ nowMs: () => now });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      scheduler.load({ sessionId, intent: before });
+      const result = await routeSessionUsageLimitRecoveryCheckNow({
+        token: 'token', credentials: createCredentials(), sessionId,
+        rawSession: createRawSession({ id: sessionId, latestTurnStatus: 'failed', lastRuntimeIssue: issue }),
+        metadata, currentMachineId: 'machine-local', ctx: null, mode: 'plain',
+        stageUsageLimitRecoveryMutation: async mutation => {
+          if (concurrent) {
+            const replacement = concurrent === 'cancelled'
+              ? { ...before, status: 'cancelled' as const, nextCheckAtMs: null }
+              : concurrent === 'annotated' ? { ...before, maxAttempts: before.maxAttempts + 3 }
+                : { ...before, armedAtMs: before.armedAtMs + 1 };
+            stored = { ...stored, sessionUsageLimitRecoveryV1: replacement };
+            scheduler.load({ sessionId, intent: replacement });
+          }
+          stored = applyDaemonUsageLimitRecoveryMutation(stored, mutation);
+          if (mutation.op.kind === 'set') previousFingerprint = mutation.op.previousFingerprint;
+        },
+        request: { sessionId },
+        callLiveSessionRpc: async () => undefined,
+        resolveAdapter: async () => ({
+          checkNow: async () => ({ ok: true, status: 'waiting', ...(delay === null ? {} : { retryAfterMs: delay }) }),
+        }),
+      });
+      const revised = delay === null ? null : now + delay;
+      expect(result).toMatchObject({ ok: true, status: 'waiting', metadata: { sessionUsageLimitRecoveryV1: { nextCheckAtMs: revised } } });
+      const recovery = SessionUsageLimitRecoveryV1Schema.parse((result as { metadata: typeof metadata }).metadata.sessionUsageLimitRecoveryV1);
+      await owner.schedule({ sessionId, recovery, previousFingerprint, runCheckNow: async () => result, scheduler });
+      const expected = concurrent === 'cancelled' ? { status: 'cancelled', nextCheckAtMs: null }
+        : concurrent === 'rearmed' ? { status: 'waiting', armedAtMs: before.armedAtMs + 1, nextCheckAtMs: before.nextCheckAtMs }
+          : { status: 'waiting', resetAtMs: revised, nextCheckAtMs: revised };
+      expect.soft(stored.sessionUsageLimitRecoveryV1, 'durable write').toMatchObject(expected);
+      expect(scheduler.read(sessionId), 'scheduled intent').toMatchObject(expected);
+    } finally { scheduler.dispose(); clock.mockRestore(); }
+  });
+
   it('probes a due inactive wait and clears old timing when the blocking reset is now unknown', async () => {
     const issue = createUsageLimitIssue();
     const providerProbe = vi.fn(async () => ({ status: 'waiting' as const }));

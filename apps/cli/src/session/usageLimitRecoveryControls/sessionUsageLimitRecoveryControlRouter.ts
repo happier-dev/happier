@@ -214,6 +214,7 @@ function readUsageLimitRecoveryMetadataValue(metadata: Record<string, unknown>):
 async function applyAdapterMetadataResult(
   params: RouteSessionUsageLimitRecoveryControlParams,
   result: unknown,
+  retainPredecessor = false,
 ): Promise<unknown> {
   const nextMetadata = readMetadataResult(result);
   const usageLimitRecovery = nextMetadata ? readUsageLimitRecoveryMetadataValue(nextMetadata) : null;
@@ -222,7 +223,7 @@ async function applyAdapterMetadataResult(
     currentMetadata as SessionMetadata,
     'runtime.usageLimitRecovery',
     usageLimitRecovery,
-  ) as Record<string, unknown>);
+  ) as Record<string, unknown>, 'converge', retainPredecessor);
   return { ...(result as Record<string, unknown>), metadata };
 }
 
@@ -312,6 +313,7 @@ async function applyUsageLimitRecoveryMetadata(
   params: RouteSessionUsageLimitRecoveryControlParams,
   updater: (metadata: Record<string, unknown>) => Record<string, unknown>,
   mode: 'converge' | 'rearm' | 'explicit_rearm' | 'cancel' = 'converge',
+  retainPredecessor = false,
 ): Promise<Record<string, unknown> | null> {
   if (!params.credentials) return null;
   const currentMetadata = params.metadata ?? {};
@@ -322,6 +324,7 @@ async function applyUsageLimitRecoveryMetadata(
     currentMetadata,
     nextMetadata,
     mode,
+    retainPredecessor,
     stageUsageLimitRecoveryMutation: params.stageUsageLimitRecoveryMutation,
   });
 }
@@ -655,7 +658,7 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
             : waitingForProvider ? retryAtMs : retryAtMs ?? probeRecovery.nextCheckAtMs,
         } } }
       : { ...normalizedProbe, ...(resultMetadataFromProbe ? { metadata: resultMetadataFromProbe } : {}) };
-    const result = await applyAdapterMetadataResult(params, preparedResult);
+    const result = await applyAdapterMetadataResult(params, preparedResult, waitingForProvider);
     const resultMetadata = readMetadataResult(result);
     const normalizedResult = normalizeUsageLimitRecoveryOperationResult(result, { sessionId: params.sessionId });
     if (normalizedResult.ok && normalizedResult.status === 'ready' && params.resumeInactiveSessionWhenReady

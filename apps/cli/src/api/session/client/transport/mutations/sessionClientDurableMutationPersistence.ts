@@ -717,6 +717,9 @@ function parseRegisteredSessionStateFieldPayload(value: unknown, stored: boolean
         if (value.op.valueFingerprint !== undefined && typeof value.op.valueFingerprint !== 'string') {
             return null;
         }
+        if (value.op.previousFingerprint !== undefined
+            && (fieldId.data !== 'runtime.usageLimitRecovery' || value.source !== 'daemon'
+                || typeof value.op.previousFingerprint !== 'string')) return null;
         let storedValue = value.op.value;
         if (fieldId.data === 'intent.sessionRoles') {
             try {
@@ -736,6 +739,9 @@ function parseRegisteredSessionStateFieldPayload(value: unknown, stored: boolean
             value: parsedValue.value,
             ...(typeof value.op.valueFingerprint === 'string'
                 ? { valueFingerprint: value.op.valueFingerprint }
+                : {}),
+            ...(typeof value.op.previousFingerprint === 'string'
+                ? { previousFingerprint: value.op.previousFingerprint }
                 : {}),
         };
     }

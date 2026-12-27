@@ -2,6 +2,7 @@ import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1S
 
 import {
   hasSameUsageLimitRecoveryIdentity,
+  matchesUsageLimitRecoveryPredecessor,
   mergeUsageLimitRecoveryExplicitRearm,
   mergeUsageLimitRecoveryIntent,
   mergeUsageLimitRecoveryRearm,
@@ -29,6 +30,7 @@ export function mergeUsageLimitRecoveryFieldIntoMetadata(input: Readonly<{
   latestMetadata: Record<string, unknown>;
   /** Actual predecessor used to author the candidate; omit for an unbased projection. */
   baseMetadata?: Record<string, unknown>;
+  previousFingerprint?: string;
   candidateMetadata: Record<string, unknown>;
   mode?: 'converge' | 'rearm' | 'explicit_rearm' | 'cancel';
 }>): Record<string, unknown> {
@@ -58,9 +60,10 @@ export function mergeUsageLimitRecoveryFieldIntoMetadata(input: Readonly<{
   const base = SessionUsageLimitRecoveryV1Schema.safeParse(baseMetadata[key]);
   // A sequential owner transition applies as authored. Concurrent or unbased
   // projections converge below, preserving terminal and replacement state.
+  const predecessor = input.previousFingerprint ?? (base.success ? deterministicStringify(base.data) : undefined);
   if ((input.mode === undefined || input.mode === 'converge')
-    && latest.success && candidate.success && base.success
-    && deterministicStringify(latest.data) === deterministicStringify(base.data)) {
+    && latest.success && candidate.success && predecessor !== undefined
+    && matchesUsageLimitRecoveryPredecessor(latest.data, predecessor)) {
     return { ...input.latestMetadata, [key]: candidate.data };
   }
   if (input.mode === 'cancel') {

@@ -451,6 +451,7 @@ async function executeUsageLimitControl(params: Readonly<{
   result: ReturnType<typeof normalizeUsageLimitRecoveryOperationResult>;
   resolvedSessionId?: string;
   isSessionAccount?: boolean;
+  previousFingerprint?: string;
 }>> {
   const parsed = params.operation === 'enable'
     ? SessionUsageLimitWaitResumeEnableRequestV1Schema.safeParse(params.raw)
@@ -516,8 +517,10 @@ async function executeUsageLimitControl(params: Readonly<{
         sessionId: resolved.sessionId,
       }) };
     }
+    let previousFingerprint: string | undefined;
     const stageUsageLimitRecoveryMutation = async (mutation: DaemonUsageLimitRecoveryFieldMutation) => {
       await stageDaemonMutation({ mutation, rawSession: custody.rawSession });
+      if (params.operation === 'checkNow' && mutation.op.kind === 'set') previousFingerprint = mutation.op.previousFingerprint;
     };
     const acceptedRecovery = params.deps?.readInactiveSessionUsageLimitRecovery?.({ sessionId: resolved.sessionId });
     const metadata = resolved.metadata && acceptedRecovery
@@ -637,6 +640,7 @@ async function executeUsageLimitControl(params: Readonly<{
       result: normalizeUsageLimitRecoveryOperationResult(result, { sessionId: resolved.sessionId }),
       resolvedSessionId: resolved.sessionId,
       isSessionAccount: custody.isSessionAccount,
+      previousFingerprint,
     };
   }, result => ({ result: normalizeUsageLimitRecoveryOperationResult(result, { sessionId }) }));
 }
@@ -660,13 +664,14 @@ export function registerMachineSessionGoalRpcHandlers(params: Readonly<{
     return result;
   };
   const invokeUsageLimitControl = async (operation: UsageLimitOperation, raw: unknown, context?: RpcHandlerContext) => {
-    const { result, resolvedSessionId, isSessionAccount } = await executeUsageLimitControl({ operation, raw, deps: params.deps, context });
+    const { result, resolvedSessionId, isSessionAccount, previousFingerprint } = await executeUsageLimitControl({ operation, raw, deps: params.deps, context });
     const recovery = SessionUsageLimitRecoveryV1Schema.safeParse(result.metadata?.sessionUsageLimitRecoveryV1);
     if (resolvedSessionId && recovery.success && recovery.data.status === 'waiting') {
       try {
         await params.deps?.scheduleInactiveSessionUsageLimitRecoveryCheck?.({
           sessionId: resolvedSessionId,
           recovery: recovery.data,
+          previousFingerprint,
           runCheckNow: () => probeInactiveUsageLimitRecovery(resolvedSessionId, recovery.data.resumePromptMode, isSessionAccount),
         });
       } catch (error) {
