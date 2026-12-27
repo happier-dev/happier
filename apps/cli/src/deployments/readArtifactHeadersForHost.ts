@@ -23,15 +23,20 @@ export function createDeploymentArtifactHeaderReader(params: Readonly<{
       if (!headers) throw createActionExecuteFailureError({ ok: false, errorCode: 'project_requester_authority_unavailable', error: 'project_requester_authority_unavailable' });
       return headers;
     } : undefined;
-    const read = artifacts.createHeaderReader({ prepareRecipients: false, ...(context.signal ? { signal: context.signal } : {}),
-      ...(authorizationHeaders ? { authorizationHeaders } : {}) });
+    const distinctIds = [...new Set(artifactIds)];
     const result = await runWithServerHttpBaseUrl(http?.serverHttpBaseUrl ?? params.serverHttpBaseUrl, () =>
-      Promise.allSettled(artifactIds.map(async artifactId => {
-        const header = await read(artifactId);
-        return header?.bodyVersion === undefined ? null : { artifactId: header.artifactId, header: header.header,
-          revision: { headerVersion: header.headerVersion, bodyVersion: header.bodyVersion } };
-      })));
+      artifacts.readHeaders(distinctIds, { prepareRecipients: false, ...(context.signal ? { signal: context.signal } : {}),
+        ...(authorizationHeaders ? { authorizationHeaders } : {}) }));
     await params.assertCurrent(context);
-    return result;
+    const projected = result.map(item => {
+      if (item.status === 'rejected') return item;
+      const header = item.value;
+      return { status: 'fulfilled' as const, value: header?.bodyVersion === undefined ? null
+        : { artifactId: header.artifactId, header: header.header,
+          revision: { headerVersion: header.headerVersion, bodyVersion: header.bodyVersion } } };
+    });
+    if (distinctIds.length === artifactIds.length) return projected;
+    const byId = new Map(distinctIds.map((id, index) => [id, projected[index]!]));
+    return artifactIds.map(id => byId.get(id)!);
   };
 }
