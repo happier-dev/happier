@@ -250,6 +250,8 @@ function extractQuestionSummaries(
         ? 'multiple'
         : 'single';
     const freeform = asRecord(record?.freeform);
+    const presentationInitialValue = asRecord(record?.presentation)?.initialValue;
+    const freeformInitialValue = typeof presentationInitialValue === 'string' ? presentationInitialValue : freeform?.initialValue;
     const constraints = StructuredQuestionSelectionConstraintsV1Schema.safeParse({
       ...(record?.minSelections === undefined ? {} : { minSelections: record.minSelections }),
       ...(record?.maxSelections === undefined ? {} : { maxSelections: record.maxSelections }),
@@ -270,7 +272,7 @@ function extractQuestionSummaries(
       ...(firstString(freeform?.description) ? { freeformDescription: firstString(freeform?.description)! } : {}),
       ...(firstString(freeform?.placeholder) ? { freeformPlaceholder: firstString(freeform?.placeholder)! } : {}),
       ...(typeof freeform?.multiline === 'boolean' ? { freeformMultiline: freeform.multiline } : {}),
-      ...(typeof freeform?.initialValue === 'string' ? { freeformInitialValue: freeform.initialValue } : {}),
+      ...(typeof freeformInitialValue === 'string' ? { freeformInitialValue } : {}),
       ...(typeof freeform?.allowEmpty === 'boolean' ? { freeformAllowEmpty: freeform.allowEmpty } : {}),
     }));
   }

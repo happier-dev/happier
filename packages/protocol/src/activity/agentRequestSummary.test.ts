@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import { toStructuredQuestionPermissionInput } from '../plugins/interactions/transientV1.js';
+import { projectNotificationQuestion } from '../push/notificationQuestionActions.js';
+
 import {
   resolveAgentRequestKind,
   buildAgentRequestSemanticSummary,
@@ -98,6 +101,25 @@ describe('buildAgentRequestSemanticSummary', () => {
         { label: 'release', value: 'release', description: null },
       ],
     }]);
+  });
+
+  it.each([
+    { name: 'canonical prefill', canonical: true, initialValue: 'Keep my draft' },
+    { name: 'legacy prefill', canonical: false, initialValue: 'Keep my draft' },
+    { name: 'empty one-line question', canonical: true, initialValue: '' },
+  ])('uses the form or Reply for a $name', ({ canonical, initialValue }) => {
+    const toolInput = canonical
+      ? toStructuredQuestionPermissionInput({
+        questions: [{ id: 'notes', prompt: 'What should the release say?', type: 'text', required: true, initialValue }],
+      })
+      : { questions: [{ id: 'notes', question: 'What should the release say?', selection: 'text', freeform: { initialValue } }] };
+    const summary = buildAgentRequestSemanticSummary({ kind: 'user_action', toolName: 'AskUserQuestion', toolInput });
+    if (initialValue) {
+      expect.soft(summary.questions[0]?.freeformInitialValue).toBe(initialValue);
+      expect(projectNotificationQuestion(summary)).toBeNull();
+    } else {
+      expect(projectNotificationQuestion(summary)?.descriptor).toEqual({ kind: 'text', questionKey: 'notes', allowEmpty: false });
+    }
   });
 
   it('retains the live question answer semantics needed by a remote mediator', () => {
