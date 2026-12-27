@@ -8219,7 +8219,8 @@ describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
         await screen.unmount();
     });
 
-    it('re-runs the edited draft without saving and keeps the failed occurrence on its own workflow', async () => {
+    it.each(['empty prompt', 'missing input reference'] as const)(
+        'reveals an invalid %s before Debug re-runs the repaired draft', async (invalidEdit) => {
         await prepareRunAdmissionFixture();
         setEditorMachines([createMachineFixture({ id: 'machine-1', activeAt: Date.now() })]);
         const seedId = await storeDebugSeed();
@@ -8230,7 +8231,9 @@ describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
         const draft = editor.draftStore.get();
         const { updateWorkflowBlock } = await import('@happier-dev/protocol/workflows/workflowDefinitionEditV1');
         await act(async () => editor.onChange(updateWorkflowBlock(draft, 'analyze', (block) => block.kind === 'step'
-            ? { ...block, document: { ...block.document, text: '' } }
+            ? invalidEdit === 'empty prompt'
+                ? { ...block, document: { ...block.document, text: '' } }
+                : { ...block, input: [{ kind: 'input', name: 'removedInput' }] }
             : block)));
         expect(screen.findByTestId('workflow-editor-validity')).toBeNull();
         await screen.pressByTestIdAsync('workflow-editor-debug-rerun');
@@ -8259,6 +8262,30 @@ describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
         expect(readBodyProps()?.debugRun ?? null).toBeNull();
         expect(other.findByTestId('workflow-editor-debug-run-notice')).toBeNull();
         await other.unmount();
+    });
+
+    it('resends a retained Debug request even when the current draft has become invalid', async () => {
+        await prepareRunAdmissionFixture();
+        setEditorMachines([createMachineFixture({ id: 'machine-1', activeAt: Date.now() })]);
+        runStartSpy.mockRejectedValueOnce(new WorkflowActionError({
+            message: 'Lost reply', rawCode: 'workflow_outcome_unresolved',
+        }));
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved',
+            definitionId: SAVED_TRIGGER_WORKFLOW_ID, debugRunSeedId: await storeDebugSeed() }} />);
+        await vi.waitFor(() => expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'saved' }));
+        await screen.pressByTestIdAsync('workflow-editor-debug-rerun');
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-editor-debug-refusal')).not.toBeNull());
+        expect(runStartSpy).toHaveBeenCalledOnce();
+        const original = runStartSpy.mock.calls[0];
+        const editor = readBodyProps()!;
+        const { updateWorkflowBlock } = await import('@happier-dev/protocol/workflows/workflowDefinitionEditV1');
+        await act(async () => editor.onChange(updateWorkflowBlock(editor.draftStore.get(), 'analyze', (block) => block.kind === 'step'
+            ? { ...block, input: [{ kind: 'input', name: 'removedInput' }] }
+            : block)));
+        await screen.pressByTestIdAsync('workflow-editor-debug-rerun');
+        await vi.waitFor(() => expect(runStartSpy).toHaveBeenCalledTimes(2));
+        expect(runStartSpy.mock.calls[1]).toEqual(original);
+        await screen.unmount();
     });
 
     it('shows a typed replay refusal beside the retained failed occurrence', async () => {

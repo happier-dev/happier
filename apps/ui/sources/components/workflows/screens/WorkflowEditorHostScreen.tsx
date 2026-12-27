@@ -2528,7 +2528,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const retainedSource = rerunFromHere.retainedRequest?.input.source;
         const validation = retainedSource === undefined ? validateWorkflowEditorDraft(draft) : undefined;
         const definition = validation?.normalizedDefinition;
-        if (validation !== undefined && definition === undefined) {
+        if (validation !== undefined && (!validation.valid || definition === undefined)) {
             const issue = firstBlockingWorkflowIssue(validation);
             if (issue !== null) editorCommandsRef.current?.revealIssue(formatWorkflowIssueText(issue, draft));
             return;
