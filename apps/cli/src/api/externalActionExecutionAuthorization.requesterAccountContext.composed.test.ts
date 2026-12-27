@@ -4215,7 +4215,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           expect(control?.readReceived()).toBeUndefined();
           return;
         }
-        expect(result).toMatchObject({ ok: false, errorCode: 'not_authenticated' });
+        expect(result).toMatchObject({
+          ok: false,
+          errorCode: placement === 'account-default' ? 'invalid_token' : 'not_authenticated',
+        });
         const homeEvent = placement === 'session' ? 'session-access' : 'account-security';
         expect(events).toEqual(control ? ['local-daemon', homeEvent] : [homeEvent]);
         expect(target.readRetiredRequests()).toEqual([expect.objectContaining({ authorization: `Bearer ${token(control ? 'account' : 'terminal')}`,
