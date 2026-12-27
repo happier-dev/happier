@@ -486,4 +486,61 @@ describe("enableAuthentication (auth policy) (integration)", () => {
             },
         );
     });
+
+    it.each([
+        { name: "never checked before", stored: "unknown", offboarding: "1", strict: "0", outage: [503, "upstream_error"], announced: 0 },
+        { name: "never checked before, regular re-checks switched off", stored: "unknown", offboarding: "0", strict: "0", outage: [503, "upstream_error"], announced: 0 },
+        { name: "checked before, Home refuses while GitHub is unreachable", stored: "eligible", offboarding: "1", strict: "1", outage: [403, "not-eligible"], announced: 1 },
+        { name: "checked before, Home allows while GitHub is unreachable", stored: "eligible", offboarding: "1", strict: "0", outage: [200, undefined], announced: 0 },
+    ] as const)("keeps one answer about GitHub organization membership until GitHub answers ($name)", async ({ stored, offboarding, strict, outage, announced }) => {
+        harness.resetEnv({
+            AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: "0",
+            AUTH_REQUIRED_LOGIN_PROVIDERS: "github",
+            AUTH_GITHUB_ALLOWED_ORGS: "acme",
+            AUTH_GITHUB_ORG_MEMBERSHIP_SOURCE: "oauth_user_token",
+            AUTH_OFFBOARDING_ENABLED: offboarding,
+            AUTH_OFFBOARDING_INTERVAL_SECONDS: "86400",
+            AUTH_OFFBOARDING_STRICT: strict,
+        });
+        const account = await db.account.create({ data: { publicKey: `pk_outage_${stored}_${offboarding}_${strict}` } });
+        await db.accountIdentity.create({
+            data: {
+                accountId: account.id,
+                provider: "github",
+                providerUserId: "123",
+                providerLogin: "octocat",
+                profile: { id: 123, login: "octocat" },
+                token: encryptString(["user", account.id, "github", "token"], "user_tok"),
+                eligibilityStatus: stored,
+                eligibilityNextCheckAt: new Date(0),
+            },
+        });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        let reachable = false;
+
+        await withStubbedFetch(
+            async () => {
+                if (!reachable) throw new Error("network down");
+                return new Response(null, { status: 204 });
+            },
+            async () => {
+                await withAuthenticatedApp(async (app) => {
+                    const request = async () => {
+                        const response = await app.inject({
+                            method: "GET",
+                            url: "/private",
+                            headers: { authorization: `Bearer ${token}` },
+                        });
+                        return [response.statusCode, response.json().error];
+                    };
+                    const { seq } = await db.account.findUniqueOrThrow({ where: { id: account.id } });
+                    expect([await request(), await request()]).toEqual([outage, outage]);
+                    // Open Apps read again after an announced change, so the same answer isn't announced again.
+                    expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).seq - seq).toBe(announced);
+                    reachable = true;
+                    expect(await request()).toEqual([200, undefined]);
+                });
+            },
+        );
+    });
 });

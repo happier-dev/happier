@@ -14,6 +14,7 @@ vi.mock("octokit", () => ({
     Octokit: Object.assign(github.octokit, { defaults: github.defaults }),
 }));
 
+import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
 import { Context } from "@/context";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -160,6 +161,25 @@ describe("managed GitHub identity provider", () => {
                 },
             },
         })).resolves.not.toBeNull();
+
+        // A re-check GitHub couldn't answer refuses until it answers, not for the rest of the interval.
+        const check = (offboardingEnabled: boolean, now: Date) => module.identity!.enforceLoginEligibility!({
+            accountId: account.id,
+            env: process.env,
+            policy: resolveAuthPolicyFromEnv({
+                AUTH_OFFBOARDING_ENABLED: offboardingEnabled ? "1" : "0",
+                AUTH_OFFBOARDING_INTERVAL_SECONDS: "86400",
+            }),
+            now,
+        });
+        const unanswered = { ok: false, statusCode: 503, error: "upstream_error" };
+        github.installationRequest.mockRejectedValue(new Error("network down"));
+        expect(await check(true, new Date())).toEqual(unanswered);
+        expect(await check(true, new Date())).toEqual(unanswered);
+        expect(await check(false, new Date())).toEqual(unanswered);
+        github.installationRequest.mockReset()
+            .mockResolvedValueOnce({ data: { state: "active", role: "member", user: { id: 42 } } });
+        expect(await check(false, new Date())).toEqual({ ok: true });
     });
 
     it("resolves a live module only from verified canonical installation state and fingerprints every security owner", async () => {

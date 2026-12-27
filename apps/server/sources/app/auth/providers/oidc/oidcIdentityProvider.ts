@@ -165,6 +165,7 @@ export function createOidcIdentityProvider(
                     profile: true,
                     token: true,
                     eligibilityStatus: true,
+                    eligibilityReason: true,
                     eligibilityCheckedAt: true,
                     eligibilityNextCheckAt: true,
                 },
@@ -200,24 +201,36 @@ export function createOidcIdentityProvider(
                     || teamConnection.allow.groupsAll.length > 0
                 ));
 
-            const shouldRefresh =
+            const canRefresh =
                 Boolean(params.policy.offboarding.enabled) &&
                 Boolean(instance.storeRefreshToken) &&
-                Boolean(identity.token) &&
+                Boolean(identity.token);
+            const shouldRefresh = canRefresh &&
                 (!identity.eligibilityNextCheckAt || identity.eligibilityNextCheckAt.getTime() <= now.getTime());
 
-            if (!shouldRefresh) return { ok: true };
+            // The issuer couldn't be reached at the last check, which stays due until it answers. Not due here
+            // means another request is asking right now: strict mode doesn't admit before that answer.
+            const awaitingAnswer = canRefresh && restrictionsConfigured && params.policy.offboarding.strict &&
+                identity.eligibilityStatus === "unknown" &&
+                identity.eligibilityReason === "eligibility-check-upstream-error";
+
+            if (!shouldRefresh) {
+                return awaitingAnswer ? { ok: false, statusCode: 403, error: "not-eligible" } : { ok: true };
+            }
             // Every API node re-decides its connected Accounts on a sign-in policy change, and HTTP
             // checks race across nodes: only the claim winner presents the (possibly rotating) token.
             if (!await claimIdentityEligibilityCheck({
                 accountId, provider: providerId, identityId: identity.id,
                 readNextCheckAt: identity.eligibilityNextCheckAt,
                 readToken: new Uint8Array(identity.token!),
-                nextCheckAt: new Date(now.getTime() + params.policy.offboarding.intervalSeconds * 1000),
+                // Nobody is let in while an answer is awaited, so that claim lasts only as long as discovery, the
+                // refresh and UserInfo can take. If this server stops in between, the next request asks again.
+                nextCheckAt: new Date(now.getTime() + 1000 * (awaitingAnswer
+                    ? 3 * instance.httpTimeoutSeconds : params.policy.offboarding.intervalSeconds)),
             })) {
                 // Another checker owns this check; the winner may already have offboarded the Account
                 // (and then withdraws its live sockets cluster-wide, accountIdentityLifecycle).
-                return await readIdentityEligibilityStatus(identity.id) === "ineligible"
+                return awaitingAnswer || await readIdentityEligibilityStatus(identity.id) === "ineligible"
                     ? { ok: false, statusCode: 403, error: "not-eligible" }
                     : { ok: true };
             }
@@ -231,6 +244,7 @@ export function createOidcIdentityProvider(
              * `invalid_grant` and offboards a legitimate Account.
              */
             let rotatedTokenBytes: ReturnType<typeof encryptString> | null = null;
+            let answeredWithoutClaims = false;
 
             try {
                 const refreshToken = decryptString(
@@ -273,6 +287,7 @@ export function createOidcIdentityProvider(
                 }
 
                 if (!refreshedClaims && restrictionsConfigured && params.policy.offboarding.strict) {
+                    answeredWithoutClaims = true;
                     throw new Error("oidc_refresh_claims_missing");
                 }
             } catch (err) {
@@ -299,9 +314,11 @@ export function createOidcIdentityProvider(
                         data: {
                             ...(rotatedTokenBytes ? { token: rotatedTokenBytes } : {}),
                             eligibilityStatus: "unknown",
-                            eligibilityReason: "eligibility-refresh-error",
+                            eligibilityReason: answeredWithoutClaims
+                                ? "eligibility-refresh-error" : "eligibility-check-upstream-error",
                             eligibilityCheckedAt: now,
-                            eligibilityNextCheckAt: new Date(now.getTime() + params.policy.offboarding.intervalSeconds * 1000),
+                            eligibilityNextCheckAt: answeredWithoutClaims
+                                ? new Date(now.getTime() + params.policy.offboarding.intervalSeconds * 1000) : now,
                         },
                     });
                     return { ok: false, statusCode: 403, error: "not-eligible" };

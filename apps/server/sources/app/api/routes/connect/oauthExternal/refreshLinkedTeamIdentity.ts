@@ -5,9 +5,9 @@ import { inTx } from "@/storage/inTx";
 import { requireCurrentOAuthPendingRuntimeInTx } from "./oauthSecurityBinding";
 
 /**
- * A company sign-in for an Account that must continue with its own key ends here, without a
- * token. The provider has still just stated who the person is, so take over that statement
- * (and the Groups mapped from it) exactly as a sign-in that needs no key does.
+ * A sign-in for an Account that must continue with its own key ends here, without a token.
+ * The provider has still just stated who the person is, so take over that statement, its
+ * token and the Groups mapped from it, exactly as a sign-in that needs no key does.
  */
 export async function refreshLinkedTeamIdentity(input: Readonly<{
     accountId: string;
@@ -18,12 +18,11 @@ export async function refreshLinkedTeamIdentity(input: Readonly<{
 }>): Promise<"refreshed" | "not-eligible"> {
     const { accountId, bindingInput } = input;
     const { binding } = bindingInput;
-    if (binding?.purpose !== "team_admission" || !binding.connection) return "refreshed";
     let prepared: Awaited<ReturnType<typeof prepareExternalIdentityConnection>>;
     try {
         prepared = await prepareExternalIdentityConnection({
             providerId: bindingInput.providerId,
-            reference: binding.provider,
+            reference: binding?.provider,
             ctx: Context.create(accountId),
             profile: input.profile,
             accessToken: input.accessToken,
@@ -31,13 +30,16 @@ export async function refreshLinkedTeamIdentity(input: Readonly<{
             usernamePolicyEnv: bindingInput.env,
         });
     } catch (error) {
-        if (error instanceof Error && error.message === "not-eligible") return "not-eligible";
+        if (error instanceof Error && error.message === "not-eligible") {
+            // Outside a Team the caller's own answer stands: the identity wasn't changed.
+            return binding?.purpose === "team_admission" && binding.connection ? "not-eligible" : "refreshed";
+        }
         throw error;
     }
     await inTx(async (tx) => {
         await acquireTeamOAuthAdmissionAccountsInTx(tx, {
-            accountIds: [accountId], provider: binding.provider,
-            connection: binding.connection, admission: binding.admission, intent: "exclusive",
+            accountIds: [accountId], provider: binding?.provider,
+            connection: binding?.connection, admission: binding?.admission, intent: "exclusive",
         });
         await requireCurrentOAuthPendingRuntimeInTx(tx, bindingInput);
         await prepared.connectInTx(tx);

@@ -117,7 +117,7 @@ When membership-based allowlists are configured (GitHub org allowlists or OIDC a
 
 - `AUTH_OFFBOARDING_ENABLED`: defaults to `true` when any membership-based allowlist is configured; otherwise `false`.
 - `AUTH_OFFBOARDING_INTERVAL_SECONDS`: default `86400` (clamped to `60`–`86400`).
-- `AUTH_OFFBOARDING_STRICT` (default `false`): when `true`, the server fails closed if it cannot re-check eligibility due to upstream downtime.
+- `AUTH_OFFBOARDING_STRICT` (default `false`): when `true`, the server fails closed if it cannot re-check eligibility due to upstream downtime. It asks the provider again at the next request and admits the person as soon as the provider confirms them.
 
 ## Auth methods discovery
 

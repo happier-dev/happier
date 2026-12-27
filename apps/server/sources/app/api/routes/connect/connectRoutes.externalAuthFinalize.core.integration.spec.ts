@@ -1424,6 +1424,44 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
         await app.close();
     });
 
+    it("lets an organization member with their own key in after they sign in with GitHub again", async () => {
+        applyGithubExternalAuthFinalizeEnv(harness, {
+            AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: "0",
+            AUTH_REQUIRED_LOGIN_PROVIDERS: "github",
+            AUTH_GITHUB_ALLOWED_ORGS: "acme",
+            AUTH_GITHUB_ORG_MEMBERSHIP_SOURCE: "oauth_user_token",
+        });
+        vi.stubGlobal("fetch", async (_input: string | URL, init?: RequestInit) =>
+            new Response(null, { status: new Headers(init?.headers).get("authorization") === "Bearer fresh" ? 204 : 401 }));
+        const account = await db.account.create({ data: { publicKey: createAuthBody(41).publicKeyHex } });
+        await db.accountIdentity.create({ data: {
+            accountId: account.id, provider: "github", providerUserId: "123", providerLogin: "octocat", profile: { id: 123, login: "octocat" },
+            token: encryptString(["user", account.id, "github", "token"], "dead"), eligibilityStatus: "unknown",
+        } });
+        const app = createTestApp();
+        connectAuthExternalRoutes(app);
+        app.get("/private", { preHandler: app.authenticate }, async () => ({ ok: true }));
+        await app.ready();
+        const bearer = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const open = async () => (await app.inject({ method: "GET", url: "/private", headers: { authorization: `Bearer ${bearer}` } })).statusCode;
+        expect(await open()).not.toBe(200);
+
+        // This browser doesn't have the Account's key yet, so the sign-in ends with the known answer.
+        const { publicKeyHex, body } = createAuthBody(42);
+        const pending = "oauth_pending_keyedAgain";
+        const prefix = ["auth", "external", "github", "pending", pending, publicKeyHex];
+        await db.repeatKey.create({ data: { key: pending, expiresAt: new Date(Date.now() + 60_000), value: JSON.stringify({
+            flow: "auth", provider: "github", publicKeyHex,
+            profileEnc: privacyKit.encodeBase64(encryptString([...prefix, "profile"], JSON.stringify({ id: 123, login: "octocat", avatar_url: "", name: "Octo" }))),
+            accessTokenEnc: privacyKit.encodeBase64(encryptString(prefix, "fresh")),
+            suggestedUsername: "octocat", usernameRequired: false, usernameReason: null,
+        }) } });
+        const signedIn = await app.inject({ method: "POST", url: "/v1/auth/external/github/finalize", payload: { pending, ...await body(pending) } });
+        expect(signedIn.statusCode, signedIn.body).toBe(409);
+        expect(signedIn.json()).toEqual({ error: "provider-already-linked", provider: "github" });
+        expect(await open()).toBe(200);
+    });
+
     it("resets the account and migrates social relationships when reset=true and the provider identity is already linked", async () => {
         applyGithubExternalAuthFinalizeEnv(harness, {
             HAPPIER_FEATURE_AUTH_RECOVERY__PROVIDER_RESET_ENABLED: "1",

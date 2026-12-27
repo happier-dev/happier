@@ -306,6 +306,7 @@ describe("OIDC offboarding refresh (integration)", () => {
         const publicKey = privacyKit.encodeBase64(new Uint8Array(kp.publicKey));
         const app = createTestApp();
         connectRoutes(app as any);
+        app.get("/private", { preHandler: app.authenticate }, async () => ({ ok: true }));
         await app.ready();
 
         const paramsRes = await app.inject({
@@ -530,6 +531,56 @@ describe("OIDC offboarding refresh (integration)", () => {
         await app.close();
     });
 
+    it("keeps refusing in strict mode until the company sign-in answers the re-check, then admits at once", async () => {
+        applyOidcOffboardingEnv([{
+            id: "okta",
+            type: "oidc",
+            displayName: "Acme Okta",
+            issuer: oidcIssuer,
+            clientId: "oidc_client",
+            clientSecret: "oidc_secret",
+            redirectUrl: "https://api.example.test/v1/oauth/okta/callback",
+            storeRefreshToken: true,
+            scopes: "openid profile email offline_access",
+            allow: { groupsAny: ["eng"] },
+        }], "true");
+        enforceRefreshTokenRotation = true;
+        const { app, accountId } = await authenticateAccount(21);
+        const request = async () => {
+            const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+            return (await app.inject({ method: "GET", url: "/private", headers: { authorization: `Bearer ${token}` } })).statusCode;
+        };
+
+        refreshServerError = true;
+        await db.accountIdentity.updateMany({
+            where: { accountId, provider: "okta" },
+            data: { eligibilityNextCheckAt: new Date(0) },
+        });
+        expect(await request()).toBe(403);
+        const { seq } = await db.account.findUniqueOrThrow({ where: { id: accountId } });
+        expect(await request()).toBe(403);
+        // Open Apps read again after an announced change, so the same answer isn't announced again.
+        expect((await db.account.findUniqueOrThrow({ where: { id: accountId } })).seq).toBe(seq);
+
+        // Another node asks meanwhile: it doesn't admit before the answer and doesn't present the token twice.
+        refreshServerError = false;
+        refreshGrantCount = 0;
+        let release!: () => void;
+        const arrived = new Promise<void>(resolve => {
+            holdNextRefreshGrant = { arrived: resolve, release: new Promise<void>(done => { release = done; }) };
+        });
+        const answered = request();
+        await arrived;
+        invalidateLoginEligibilityPositiveCache();
+        const meanwhile = await request();
+        // Should this server stop now, somebody asks again after the provider's own timeouts, not the next day.
+        const { eligibilityNextCheckAt } = await db.accountIdentity.findFirstOrThrow({ where: { accountId, provider: "okta" } });
+        expect(eligibilityNextCheckAt!.getTime()).toBeLessThan(Date.now() + 5 * 60_000);
+        release();
+        expect([meanwhile, await answered, await request()]).toEqual([403, 200, 200]);
+        expect(refreshGrantCount).toBe(1);
+    });
+
     it("preserves best-effort compatibility when a refresh grant provides no current claims", async () => {
         applyOidcOffboardingEnv([{
             id: "okta",
@@ -710,6 +761,58 @@ describe("OIDC offboarding refresh (integration)", () => {
         expect(refreshGrantCount).toBe(1);
         await expect(storedEligibility()).resolves.toEqual({ eligibilityStatus: "eligible", eligibilityReason: null });
         await app.close();
+    });
+
+    it.each([
+        { mode: "strict", strict: "true", other: { ok: false, statusCode: 403, error: "not-eligible" } },
+        { mode: "best effort", strict: undefined, other: { ok: true } },
+    ])("asks once after a stored outage when two checks overlap, and answers the other one by the Home's mode ($mode)", async ({ strict, other }) => {
+        const providers = [{
+            id: "okta",
+            type: "oidc",
+            displayName: "Acme Okta",
+            issuer: oidcIssuer,
+            clientId: "oidc_client",
+            clientSecret: "oidc_secret",
+            redirectUrl: "https://api.example.test/v1/oauth/okta/callback",
+            storeRefreshToken: true,
+            scopes: "openid profile email offline_access",
+            allow: { groupsAny: ["eng"] },
+        }];
+        applyOidcOffboardingEnv(providers, "true");
+        enforceRefreshTokenRotation = true;
+        const { accountId } = await authenticateAccount(22);
+        const check = (readEnv = async () => process.env) => enforceLoginEligibility({ accountId, readEnv, now: new Date() });
+        await db.accountIdentity.updateMany({ where: { accountId, provider: "okta" }, data: { eligibilityNextCheckAt: new Date(0) } });
+        refreshServerError = true;
+        expect(await check()).toMatchObject({ ok: false });
+        refreshServerError = false;
+        applyOidcOffboardingEnv(providers, strict);
+
+        // Both read the due identity; the grant is held until the check that lost the claim has answered.
+        refreshGrantCount = 0;
+        let release!: () => void;
+        const arrived = new Promise<void>(resolve => {
+            holdNextRefreshGrant = { arrived: resolve, release: new Promise<void>(done => { release = done; }) };
+        });
+        // Each check stands for its own server: it starts once the other one can no longer share its answer.
+        let bothReading!: () => void;
+        const reading = new Promise<void>(resolve => { bothReading = resolve; });
+        let second!: ReturnType<typeof check>;
+        const first = check(async () => {
+            await new Promise(resolve => setImmediate(resolve));
+            invalidateLoginEligibilityPositiveCache();
+            second = check(async () => { bothReading(); return process.env; });
+            await reading;
+            return process.env;
+        });
+        await reading;
+        const checks = [first, second];
+        await arrived;
+        expect(await Promise.race(checks)).toEqual(other);
+        release();
+        expect(await Promise.all(checks)).toEqual(expect.arrayContaining([other, { ok: true }]));
+        expect(refreshGrantCount).toBe(1);
     });
 
     // The claim loser answers from the stored result while the winner still holds the grant, so a

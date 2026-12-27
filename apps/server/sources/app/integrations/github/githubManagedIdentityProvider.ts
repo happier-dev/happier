@@ -745,15 +745,14 @@ function createManagedGitHubIdentityProvider(
             if (!stored) {
                 return { ok: false, statusCode: 403, error: "provider-required", provider: input.providerId };
             }
-            const shouldCheck = policy.offboarding.enabled
+            // "unknown" means GitHub hasn't answered yet: ask again instead of waiting for the next scheduled check.
+            const shouldCheck = stored.eligibilityStatus === "unknown" || (policy.offboarding.enabled
                 ? !stored.eligibilityNextCheckAt || stored.eligibilityNextCheckAt <= now
-                : stored.eligibilityCheckedAt === null;
+                : stored.eligibilityCheckedAt === null);
             if (!shouldCheck) {
-                if (stored.eligibilityStatus === "eligible") return { ok: true };
-                if (stored.eligibilityStatus === "ineligible") {
-                    return { ok: false, statusCode: 403, error: "not-eligible" };
-                }
-                return { ok: false, statusCode: 503, error: "upstream_error" };
+                return stored.eligibilityStatus === "eligible"
+                    ? { ok: true }
+                    : { ok: false, statusCode: 403, error: "not-eligible" };
             }
             let profile: ReturnType<typeof parseManagedGitHubUserProfile>;
             try {

@@ -1,6 +1,6 @@
 import Fastify from "fastify";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { createHash } from "node:crypto";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { createHash, randomUUID } from "node:crypto";
 import { ZodTypeProvider } from "fastify-type-provider-zod";
 import * as privacyKit from "privacy-kit";
 
@@ -18,6 +18,9 @@ const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
 import { deleteAccountFixtures } from "@/testkit/deleteAccountFixtures";
 import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
+import { createTeamCredentialExternalApiKeyInTx, verifyTeamCredentialExternalApiKeyInTx } from "@/app/teams/credentials/externalApiKey";
+import { inTx } from "@/storage/inTx";
+import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 
@@ -42,12 +45,14 @@ describe("connectRoutes (external auth finalize keyless) (integration)", () => {
     }, 120_000);
     afterEach(async () => {
         await closeTrackedApps();
+        vi.unstubAllGlobals();
         harness.resetEnv();
         await db.userFeedItem.deleteMany();
         await db.userRelationship.deleteMany();
         await db.repeatKey.deleteMany();
         await db.uploadedFile.deleteMany();
         await db.accountIdentity.deleteMany();
+        await db.teamCredentialResource.deleteMany();
         await db.teamMembership.deleteMany();
         await db.teamIdentityConnection.deleteMany();
         await db.identityProviderInstance.deleteMany();
@@ -283,6 +288,99 @@ describe("connectRoutes (external auth finalize keyless) (integration)", () => {
         expect(pending).toBeNull();
 
         await app.close();
+    });
+
+    /** GitHub has linked this person before; `membership` answers for the organization by the token presented. */
+    async function returningGitHubMember(input: Readonly<{
+        encryptionMode: "plain" | "e2ee"; stored: "eligible" | "ineligible" | "unknown"; token: string | null; membership: (token: string | null) => number;
+    }>) {
+        harness.resetEnv({
+            GITHUB_CLIENT_ID: "test_client",
+            GITHUB_CLIENT_SECRET: "test_secret",
+            GITHUB_REDIRECT_URL: "https://home.example.test/v1/oauth/github/callback",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: "github",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
+            AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: "0",
+            AUTH_REQUIRED_LOGIN_PROVIDERS: "github",
+            AUTH_GITHUB_ALLOWED_ORGS: "acme",
+            AUTH_GITHUB_ORG_MEMBERSHIP_SOURCE: "oauth_user_token",
+        });
+        vi.stubGlobal("fetch", async (_input: string | URL, init?: RequestInit) =>
+            new Response(null, { status: input.membership(new Headers(init?.headers).get("authorization")) }));
+        const account = await db.account.create({ data: { encryptionMode: input.encryptionMode, publicKey: null } });
+        const identity = await db.accountIdentity.create({ data: {
+            accountId: account.id, provider: "github", providerUserId: "123", providerLogin: "octocat", profile: { id: 123, login: "octocat" },
+            token: input.token && encryptString(["user", account.id, "github", "token"], input.token),
+            eligibilityStatus: input.stored, eligibilityCheckedAt: new Date(), eligibilityNextCheckAt: new Date(Date.now() + 86_400_000),
+        } });
+        const app = createTestApp();
+        registerExternalAuthFinalizeKeylessRoute(app);
+        app.get("/private", { preHandler: app.authenticate }, async () => ({ ok: true }));
+        await app.ready();
+        const bearer = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const open = async () => (await app.inject({ method: "GET", url: "/private", headers: { authorization: `Bearer ${bearer}` } })).statusCode;
+        const signInAgain = async () => {
+            const pendingKey = "oauth_pending_keylessAgain";
+            const seal = (part: string, value: string) =>
+                privacyKit.encodeBase64(encryptString(["auth", "external", "github", "pending_keyless", pendingKey, part], value));
+            await db.repeatKey.create({ data: { key: pendingKey, expiresAt: new Date(Date.now() + 60_000), value: JSON.stringify({
+                flow: "auth", provider: "github", authMode: "keyless", proofHash: createHash("sha256").update("proof").digest("hex"),
+                profileEnc: seal("profile", JSON.stringify({ id: 123, login: "octocat", avatar_url: "", name: "Octo" })),
+                accessTokenEnc: seal("token", "fresh"), suggestedUsername: "octocat", usernameRequired: false, usernameReason: null,
+            }) } });
+            return await app.inject({ method: "POST", url: "/v1/auth/external/github/finalize-keyless", payload: { pending: pendingKey, proof: "proof" } });
+        };
+        return { account, identity, open, signInAgain };
+    }
+
+    it.each([
+        { name: "a token GitHub no longer accepts", stored: "unknown", token: "dead", encryptionMode: "plain" },
+        { name: "no token", stored: "ineligible", token: null, encryptionMode: "plain" },
+        { name: "a token GitHub no longer accepts, Account with its own key", stored: "unknown", token: "dead", encryptionMode: "e2ee" },
+    ] as const)("lets an organization member in after they sign in with GitHub again ($name)", async ({ stored, token, encryptionMode }) => {
+        const { open, signInAgain } = await returningGitHubMember({ stored, token, encryptionMode,
+            membership: presented => presented === "Bearer fresh" ? 204 : 401 });
+        expect(await open()).not.toBe(200);
+        const signedIn = await signInAgain();
+        expect(signedIn.statusCode, signedIn.body).toBe(encryptionMode === "plain" ? 200 : 409);
+        expect(await open()).toBe(200);
+    });
+
+    it("keeps somebody removed from the organization out, and their Team API key too, when they sign in with GitHub again", async () => {
+        const { account, identity, open, signInAgain } = await returningGitHubMember({ stored: "eligible", token: "old", encryptionMode: "plain",
+            membership: () => 404 });
+        const authentication = { env: process.env, authenticationAuthority: "present_user" as const, authenticationEvidence: [{
+            kind: "provider" as const, providerId: "github", identityId: identity.id,
+            runtimeFingerprint: (await resolveOAuthRuntimeById(process.env, "github"))!.reference.runtimeFingerprint,
+        }] };
+        const team = await db.team.create({ data: { name: "Acme", authenticationPolicy: {
+            v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "github" }] } } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "owner" } });
+        const custodian = await db.account.create({ data: { encryptionMode: "plain" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: "owner" } });
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: custodian.id, displayName: storedPlainPrivateLabel("Provider"),
+            disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed",
+            sourceBindingJson: JSON.stringify({ v: 1, kind: "provider_connection", connectionId: "removed-member",
+                connectionSecurityFingerprint: "connection-security:v1:removed-member", credentialSlotId: "apiKey" }),
+            allMembersDeliveryMode: "brokered",
+        } });
+        const key = await inTx(tx => createTeamCredentialExternalApiKeyInTx(tx, { actorAccountId: account.id, authentication,
+            resourceId: resource.id, teamMembershipId: membership.id, keyId: randomUUID(), label: plainPrivateLabel("Key"), expiresAt: null }));
+        if (!key.ok) throw new Error(key.error);
+        const useKey = async () => (await inTx(tx => verifyTeamCredentialExternalApiKeyInTx(tx, { token: key.token }))).ok;
+        expect(await useKey()).toBe(true);
+
+        // The next scheduled check finds that they left.
+        await db.accountIdentity.update({ where: { id: identity.id }, data: { eligibilityNextCheckAt: new Date(0), eligibilityCheckedAt: null } });
+        expect([await open(), await useKey()]).toEqual([403, false]);
+        await signInAgain();
+        expect(await useKey()).toBe(false);
+        expect([await open(), await useKey()]).toEqual([403, false]);
+        expect(await db.accountIdentity.findUnique({ where: { id: identity.id } })).toMatchObject({ eligibilityStatus: "ineligible" });
     });
 
     it("authenticates the exact plain Account that wins an external-identity provisioning race", async () => {

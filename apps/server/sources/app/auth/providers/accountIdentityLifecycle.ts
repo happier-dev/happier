@@ -72,7 +72,7 @@ export interface IdentityLinkIntent {
     };
     /** The Account avatar owner decides whether provider bytes may bootstrap it. */
     avatarBootstrap?: PreparedAccountAvatarBootstrap;
-    /** GitHub's existing same-subject reconnect is intentionally a no-op. */
+    /** GitHub's same-subject reconnect changes nothing a person sees; it only keeps the fresh token. */
     sameSubject?: 'unchanged';
     /** Only the authenticated provider-reset composition supplies this source. */
     transferFromAccountId?: string;
@@ -134,7 +134,7 @@ async function checkLink(reader: Pick<Tx, 'accountIdentity'>, intent: Pick<Ident
     if (collision && collision.accountId !== intent.transferFromAccountId) throw new ProviderAlreadyLinkedError();
     return await reader.accountIdentity.findFirst({
         where: { accountId: intent.accountId, provider: intent.provider },
-        select: { id: true, providerUserId: true, showOnProfile: true },
+        select: { id: true, providerUserId: true, showOnProfile: true, eligibilityStatus: true },
     });
 }
 
@@ -155,6 +155,12 @@ export async function linkIdentityInTx(tx: Tx, intent: IdentityLinkIntent): Prom
     const existing = await checkLink(tx, intent);
     if (existing?.providerUserId === intent.providerUserId && intent.sameSubject === 'unchanged') {
         intent.avatarBootstrap?.discardAfterCommitInTx(tx);
+        if (intent.token) {
+            // The stored token may be missing or no longer accepted, so a refusal that rested on it is due for a check
+            // with this one. Until the provider answers it stays a refusal, also for keys that only read this row.
+            await tx.accountIdentity.update({ where: { id: existing.id }, data: { token: intent.token,
+                ...(existing.eligibilityStatus === 'ineligible' ? { eligibilityCheckedAt: null, eligibilityNextCheckAt: null } : {}) } });
+        }
         return;
     }
     const account = await tx.account.findUnique({
@@ -516,12 +522,14 @@ export async function refreshIdentity(input: { accountId: string; provider: stri
         // ReadCommitted observes its committed lifetime after waiting; the exact
         // identity id prevents a delayed refresh from updating a replacement.
         await acquireAccountSessionOwnerMetadataFencesInTx(tx, [input.accountId], "exclusive");
-        const { count } = await tx.accountIdentity.updateMany({
-            where: { id: input.identityId, accountId: input.accountId, provider: input.provider }, data: input.data,
-        });
-        const scheduleOnly = Object.keys(input.data).every(field =>
-            field === 'eligibilityCheckedAt' || field === 'eligibilityNextCheckAt');
-        if (count && !scheduleOnly) await publishIdentityChange(tx, input.accountId);
+        const where = { id: input.identityId, accountId: input.accountId, provider: input.provider };
+        const before = await tx.accountIdentity.findFirst({ where,
+            select: { providerLogin: true, profile: true, scopes: true, eligibilityStatus: true } });
+        const { count } = await tx.accountIdentity.updateMany({ where, data: input.data });
+        // An open App reads again after an announcement, which can check again: the same answer isn't announced twice.
+        const changed = before !== null && (['providerLogin', 'profile', 'scopes', 'eligibilityStatus'] as const).some(field =>
+            input.data[field] !== undefined && !isDeepStrictEqual(before[field], JSON.parse(JSON.stringify(input.data[field]))));
+        if (count && changed) await publishIdentityChange(tx, input.accountId);
         // An offboarding verdict revokes sign-in like every other credential revocation: other API
         // nodes may have admitted (and cached) this Account from the stored result while this check ran.
         if (count && input.data.eligibilityStatus === "ineligible") {

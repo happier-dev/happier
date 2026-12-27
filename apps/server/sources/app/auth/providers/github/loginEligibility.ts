@@ -50,9 +50,10 @@ export async function enforceGitHubLoginEligibility(params: {
     }
 
     const now = params.now ?? new Date();
-    const shouldCheck = policy.offboarding.enabled
+    // "unknown" means GitHub hasn't answered yet: ask again instead of waiting for the next scheduled check.
+    const shouldCheck = identity.eligibilityStatus === "unknown" || (policy.offboarding.enabled
         ? !identity.eligibilityNextCheckAt || identity.eligibilityNextCheckAt.getTime() <= now.getTime()
-        : !identity.eligibilityCheckedAt;
+        : !identity.eligibilityCheckedAt);
 
     if (!shouldCheck) {
         if (identity.eligibilityStatus === "ineligible") {
