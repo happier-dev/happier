@@ -53,7 +53,7 @@ function readPreviewServing(receipt: Receipt, environment: Environment, link: Ru
         || link.activeDeploymentId !== receipt.id) return null;
     if (domains.some(domain => isReadyDeploymentPreviewDomainV1(domain, link))) return 'ready';
     return domains.some(domain => domain.environmentId === link.environmentId && domain.targetLinkId === link.id
-        && domain.deletedAtMs === undefined) ? 'pending' : 'domainless';
+        && domain.deletedAtMs === undefined && domain.state !== 'failed') ? 'pending' : 'domainless';
 }
 
 async function readReceiptEnvironment(

@@ -690,7 +690,7 @@ it('keeps standard companion receipts out of preview status on adoption and tear
     }
 });
 
-it('admits one distinct preview occurrence per publication milestone across deploy and teardown invalidations', async () => {
+it.each(['absent', 'failed'] as const)('admits one preview occurrence per milestone when the domain is %s', async initialDomain => {
     const h = fixture(undefined, DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1.localId, false, 'ownServer', false, undefined, true);
     const adapter = createDeploymentReceiptEventSourceAdapter(h.context.services.events.host, () => 1200);
     expect(adapter.decode(h.definition)).toMatchObject({ previewChildren: true });
@@ -704,7 +704,7 @@ it('admits one distinct preview occurrence per publication milestone across depl
             h.setDomain(revision);
             await h.previewReceiptChanged();
         }
-        h.setDomain(9, 'absent');
+        h.setDomain(9, initialDomain);
         h.setReceipt({ state: 'succeeded', revision: 9, settledAtMs: 1100 });
         await h.previewReceiptChanged();
         expect.soft(distinctOccurrences()).toBe(2);
