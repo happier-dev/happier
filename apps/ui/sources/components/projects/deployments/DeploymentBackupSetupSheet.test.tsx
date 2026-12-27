@@ -101,6 +101,19 @@ describe('Backup destination setup fields', () => {
             configuration: expect.objectContaining({ config: { layout: 'modern' }, retention }) }));
     });
 
+    it('names the computer that runs the setup, not the one that controls the Environment', async () => {
+        const base = environmentDetail();
+        const link = createDeploymentEnvironmentDetailV1().targetLinks[0]!.targetLink;
+        const detail = { ...base, environment: { ...base.environment, controllerMachineId: 'controller' },
+            runtimeTargetLink: { ...link, members: [{ ...link.members[0]!, machineId: 'runtime' }] } };
+        const screen = await renderScreen(<DeploymentBackupSetupSheet detail={detail} destination={destination}
+            sourceChoices={[{ kind: 'dump', sourceId: 'database', service: 'database', consistency: 'logical' }]}
+            machine="controller" machineName={id => `Computer ${id}`} review={{ pendingId: null, request() {}, open() {} }}
+            configure={vi.fn()} onChanged={() => {}} onClose={() => {}} testID="setup" />);
+        expect(screen.getTextContent()).toContain('Computer runtime');
+        expect(screen.getTextContent()).not.toContain('controller');
+    });
+
     it.each([null, { kind: 'cron' as const, scheduleExpr: '30 3 * * *', everyMs: null, timezone: 'Europe/Amsterdam' }])(
         'authors only the captured nonnull schedule after configuration settles (%j)', async schedule => {
             const detail = environmentDetail();

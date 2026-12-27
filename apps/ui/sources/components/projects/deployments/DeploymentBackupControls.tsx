@@ -20,7 +20,7 @@ import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { createDeploymentActions } from './deploymentActions';
 import { backupSourceTitle } from './databasePresentation';
-import { deploymentBackupTargetOperands, prepareDeploymentBackupConfigurationV1, selectDeploymentLocalBackupMachineV1 } from '@happier-dev/deployments';
+import { deploymentBackupTargetOperands, prepareDeploymentBackupConfigurationV1, selectDeploymentBackupConfigureMachineV1, selectDeploymentLocalBackupMachineV1 } from '@happier-dev/deployments';
 import type { DeploymentPreviewDataSelectionV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import { readDeploymentActionError, useDeploymentChangePress, type DeploymentBackupPress } from './deploymentActionOutcome';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -606,7 +606,8 @@ function useDeploymentBackupSetupOpener(props: DeploymentBackupSetupProps | null
           onSchedule: async (schedule: BackupSchedule) => {
             await props.actions.addBackupSchedule({ environment, controllerMachineId, schedule });
           },
-          onChanged: props.onChanged, machine: props.machineName(controllerMachineId) },
+          onChanged: props.onChanged, machine: props.machineName(controllerMachineId),
+          machineName: props.machineName },
         // The sheet keeps its height while fields fill and rows below it change (R14-D6).
         title: t('projects.deployments.settingsSections.setupSheetTitle'), testID: `${id}.modal`, scrollHost: 'body' });
       return { ok: true };
@@ -705,6 +706,8 @@ type BackupSetupMode = Readonly<{
   /** After the first Save: the schedule to add. One that exists uses what is saved now by itself. */
   onSchedule?: (schedule: BackupSchedule) => Promise<void>;
   onChanged: () => void;
+  /** Names the Machine that runs this setup, which the chosen sources decide. */
+  machineName?: (machineId: string) => string;
 }> | Readonly<{ mode: 'intent'; initialIntent?: PreviewDestinationIntent; onIntent: (intent: PreviewDestinationIntent) => void }>;
 
 /** One descriptor-driven draft: Configure applies it; preview authoring only returns intent. */
@@ -752,6 +755,8 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
   });
   const sources = React.useMemo(() => sourceChoices.filter(entry => sourceIds.includes(entry.sourceId)), [sourceChoices, sourceIds]);
   const managedSourceId = readDeploymentBackupManagedTargetLinkIdV1(sources);
+  const setupMachineId = selectDeploymentBackupConfigureMachineV1(props.detail, { intent: 'test', managedTargetLinkId: managedSourceId })?.machineId;
+  const machine = props.mode !== 'intent' && setupMachineId && props.machineName ? props.machineName(setupMachineId) : props.machine;
   const pathCapacity = useBackupPathCapacity(props.detail.environment.serverId,
     anotherMachine ? destinationSetup?.machineId
       : destination.definition.locality === 'local' ? selectDeploymentLocalBackupMachineV1(props.detail, sources)?.machineId : undefined,
@@ -929,7 +934,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
   const refused = change.outcome?.kind === 'refused' ? change.outcome : null;
   const failureDetails = refused?.failure?.details;
   const registryRecovery = refused ? readDeploymentRefusalRecovery(refused.code, failureDetails, undefined, undefined,
-    { failureCause: refused.failure?.failureCause, machine: props.machine }) : null;
+    { failureCause: refused.failure?.failureCause, machine }) : null;
   const openRegistry = props.mode !== 'intent' && registryRecovery?.nextAction.destination === 'registryCredentials'
     ? props.review.openRecovery : undefined;
   const receiverFailure = failureDetails && typeof failureDetails === 'object' && 'receiver' in failureDetails
@@ -942,7 +947,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
   const failedReceiverLabel = failedReceiver ? getMachineDisplayName(failedReceiver, receiverMachines) : receiverFailure?.machineId;
   return <ListPresentationProvider value="page" pageInsets="contained"><View testID={id} style={deploymentSheetStyles.body}>
     <Text style={deploymentSheetStyles.lead}>{intent ? t('projects.deployments.settingsSections.previewEditor.backupIntentBody')
-      : t('projects.deployments.settingsSections.setupSheetLead', { machine: props.machine })}</Text>
+      : t('projects.deployments.settingsSections.setupSheetLead', { machine })}</Text>
     {intent ? <FieldItem label={t('projects.deployments.settingsSections.previewEditor.backupPrefix')}>
       <FieldTextInput testID={`${id}.prefix`} value={prefix} onChangeText={setPrefix}
         accessibilityLabel={t('projects.deployments.settingsSections.previewEditor.backupPrefix')} />
@@ -983,10 +988,10 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
         a disk elsewhere keeps pointing to the Machine that owns it. */}
     {!result?.review?.capacity && (anotherMachine || (keepsOnDisk(destination)
       && (destination.definition.locality !== 'local' || (typeof fields.path === 'string' && fields.path.trim() !== '')))) ? <BackupPathCapacityReview
-      capacity={pathCapacity.capacity} machine={pathCapacity.machineName || props.machine} testID={id} /> : null}
+      capacity={pathCapacity.capacity} machine={pathCapacity.machineName || machine} testID={id} /> : null}
     {/* What Test found is the footer's; only the free space it read stays under the folder it is for. */}
     <DeploymentBackupConfigurationResult result={result?.kind === 'tested' ? null : result} testID={id}
-      machine={pathCapacity.machineName || props.machine}
+      machine={pathCapacity.machineName || machine}
       capacity={result?.review?.capacity} />
     {sourceChoices.length ? <ItemGroup title={t('projects.deployments.backupSources')}>
       {sourceChoices.map(choice => {
@@ -1035,7 +1040,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
         onPress: () => { onClose(); openRegistry('registryCredentials'); } } : undefined}
       diagnosticCode={refused.code} /> : null}
     {scheduleChange.outcome && props.mode !== 'intent' ? <DeployOutcomeBanner controller={scheduleChange.banner}
-      machine={props.machine} copy="setting" /> : null}
+      machine={machine} copy="setting" /> : null}
     {setChrome ? null : footer}
   </View></ListPresentationProvider>;
 }

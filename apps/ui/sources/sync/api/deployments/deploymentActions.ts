@@ -244,7 +244,9 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
     | 'deploymentBrokerCredential' | 'deploymentReadArtifactHeaders'> & Readonly<{
         readEnvironmentCreateController(input: AuthoredEnvironmentCreateInput, context: ActionExecutorContext):
             ReturnType<typeof resolveDeploymentPreviewExecutionMachineIdV1>;
-        readEnvironmentController(input: Readonly<{ serverId: string; environmentId: string }>, context: ActionExecutorContext):
+        /** The Machine that runs this Action for the Environment: its controller, or the backup Machine for a backup setup. */
+        readEnvironmentController(input: Readonly<{ serverId: string; environmentId: string }>, context: ActionExecutorContext,
+            action?: Readonly<{ actionId: string; input: unknown }>):
             Promise<Readonly<{ ok: true; machineId: string | null }> | ActionExecuteFailure>;
     }> {
     const failure = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
@@ -398,12 +400,13 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         return response.value;
     }
     const readEnvironmentController = async ({ serverId, environmentId }: Readonly<{ serverId: string; environmentId: string }>, context: ActionExecutorContext,
-        configure?: import('@happier-dev/protocol/deployments/deploymentBackupConfigureV1').DeploymentBackupConfigureInputV1) => {
+        action?: Readonly<{ actionId: string; input: unknown }>) => {
         const read = await storage('deployments.environments.get', { serverId, environmentId }, context);
         if (isDeploymentActionFailure(read)) return read;
         const current = DeploymentEnvironmentGetResultV1Schema.parse(read);
         if (!current.ok) return failure(current.error);
-        if (configure) return resolveDeploymentBackupConfigurePlacementV1(configure, current,
+        if (action?.actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1) return resolveDeploymentBackupConfigurePlacementV1(
+            DeploymentActionInputSchemasV1[DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1].parse(action.input), current,
             id => account.readArtifactContent(id, { signal: context.signal }));
         return { ok: true as const, machineId: current.environment.controllerMachineId };
     };
@@ -709,8 +712,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
                 }
             }
             const selected = await resolveDeploymentEnvironmentExecutionPlacementV1(actionId, effectInput, {
-                readEnvironmentController: address => readEnvironmentController(address, context,
-                    actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 ? DeploymentActionInputSchemasV1[actionId].parse(effectInput) : undefined),
+                readEnvironmentController: address => readEnvironmentController(address, context, { actionId, input: effectInput }),
                 knownControllerMachineId: controller ?? authoredDataSizeMachineId,
             });
             if (!selected.ok) return selected;

@@ -1623,7 +1623,8 @@ function deferActionPort<T>(create: () => T): () => T {
       if (!deploymentActionDeps) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
       const authoredDataSizeMachineId = resolveKnownDeploymentDataSizeMachineId(environmentControllerAction, input.data, args.context);
       const selected = await resolveDeploymentEnvironmentExecutionMachineIdV1(environmentControllerAction, input.data, {
-        readEnvironmentController: address => deploymentActionDeps.readEnvironmentController(address, args.context),
+        readEnvironmentController: address => deploymentActionDeps.readEnvironmentController(address, args.context,
+          { actionId: environmentControllerAction, input: input.data }),
         ...(authoredDataSizeMachineId ? { knownControllerMachineId: authoredDataSizeMachineId } : {}),
       });
       if (!selected.ok) return selected;
