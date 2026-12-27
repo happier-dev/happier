@@ -1178,6 +1178,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     shape: insertShape,
     toggle: () => { putToolDown(); setInsertPanel(current => current && !current.replace ? null : {}); },
   } : undefined;
+  const canReplaceImage = editable && Boolean(props.onInsertImage);
+  // The open replacement panel needs the same capability as the Inspector command.
+  if (insertPanel?.replace && !canReplaceImage) setInsertPanel(null);
   const replaceImage = (frameId: string, layerId: string) => {
     const frame = work.frames[frameId];
     if (!frame) return;
@@ -1564,7 +1567,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       selection={selection}
       onArrange={editable ? (arrange) => { onLayerCommand({ kind: 'arrange', arrange }); } : undefined}
       measure={measureLayers}
-      onReplaceImage={editable && props.onInsertImage ? replaceImage : undefined}
+      onReplaceImage={canReplaceImage ? replaceImage : undefined}
       removeBackground={editable && props.removeBackground ? props.removeBackground : undefined}
       tab={activeInspectorTab === 'export' ? 'code' : activeInspectorTab}
       exportFrame={inspectorTab === 'export'}

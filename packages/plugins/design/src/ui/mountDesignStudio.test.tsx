@@ -1608,6 +1608,58 @@ it.each(['full', 'scalar'] as const)('uses the checkout revision of a same-mode 
   expect(siblingLayer(reopened.root)?.textContent).toBe('Sibling after token');
 });
 
+it('keeps the checkout conflict and Refresh usable when a picked image is refused', async () => {
+  const original = createDesignPackageAssetV1('image/svg+xml', new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'));
+  const checkout = (headline: string, revision: number, hash: string) => {
+    const work = repoWork(headline, revision);
+    work.assets = [original.assetId];
+    const { layerTree } = work.frames[FRAME]!;
+    layerTree.roots.push('picture');
+    layerTree.nodes.picture = {
+      kind: 'element', namespace: 'html', tag: 'img', children: [],
+      attributes: { 'data-name': 'Cover photo' }, styles: {}, assetId: original.assetId,
+    };
+    return { ...repoOpen(work, hash), media: encodeDesignRepoActionMedia({ assets: [original], fontFaces: [] }) };
+  };
+  const bytes = decodeBase64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uQAAAAASUVORK5CYII=');
+  const file = new File([Uint8Array.from(bytes)], 'replacement.png', { type: 'image/png' });
+  Object.defineProperty(file, 'arrayBuffer', { value: async () => Uint8Array.from(bytes).buffer });
+  let head = checkout('Old headline', 58, '1');
+  let refused = false;
+  const { root } = await mountStudio({ subPath: REPO_PATH, width: 1440, actionFileUploads: true, async workAction(id, value, options) {
+    if (id === DESIGN_ACTION_IDS.read) return head;
+    if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
+    expect(options?.file).toBe(file);
+    expect(value).toMatchObject({ repoSaveBasis: repoBasis('1') });
+    refused = true;
+    throw new PluginError({ code: 'version_mismatch' });
+  } });
+  const selectImage = async () => {
+    const row = [...root.querySelectorAll<HTMLElement>('[role="treeitem"]')].find(item => item.textContent?.includes('Cover photo'));
+    expect(row, 'The checkout image appears in the layer tree').toBeDefined();
+    await act(async () => row!.click());
+  };
+  await selectImage();
+  await act(async () => button(root, 'Replace image').click());
+  const panel = await openInsertPanel(root, 'uploads');
+  const picker = panel.querySelector<HTMLInputElement>('input[type="file"][aria-label="Replace image file"]');
+  expect(picker).not.toBeNull();
+  head = checkout('Winner headline', 59, '2');
+  Object.defineProperty(picker!, 'files', { value: [file] });
+  await act(async () => picker!.dispatchEvent(new Event('change', { bubbles: true })));
+
+  expect(refused).toBe(true);
+  expect(root.querySelector('#work [role="alert"]')?.textContent).toContain('The checkout changed before this edit was saved.');
+  expect(root.querySelector('.dci')).toBeNull();
+  expect(button(root, 'Save copy to Happier Home').disabled).toBe(false);
+  await act(async () => button(root, 'Refresh').click());
+  expect(repoHeadline(root).textContent).toBe('Winner headline');
+  expect(root.querySelector('#work [role="alert"]')).toBeNull();
+  expect(root.querySelector('.dci')).toBeNull();
+  await selectImage();
+  expect(button(root, 'Replace image').disabled).toBe(false);
+});
+
 it('inserts a local image whose base64 would overflow the Action envelope into the selected checkout', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-upload-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
