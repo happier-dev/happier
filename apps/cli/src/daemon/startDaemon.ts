@@ -1,3 +1,4 @@
+import { canStartConfiguredTransitionTarget } from '@/session/agentTransition/canStartConfiguredTransitionTarget';
 import { observeTransitionTargetSpawn } from '@/session/agentTransition/failedFirstLaunch';
 import { fanoutRuntimeAuthUsageLimitRecovery } from './connectedServices/runtimeAuth/fanoutRuntimeAuthUsageLimitRecovery';
 import { createLocalServerStormTracker, createRuntimeAuthRecoveryLocalServerGate, shouldTreatRuntimeAuthRecoveryClassificationAsLocalServerFailure } from './serverWork/localServerStorm';
@@ -264,7 +265,10 @@ import { createDefaultTerminalHostRegistry } from '@/integrations/terminalHost/d
 import { resolveLiveRunnerSnapshotFingerprints } from './sessionRunnerRuntime/resolveLiveRunnerSnapshotFingerprints';
 import { buildHappySessionControlArgs } from './sessionSpawnArgs';
 import { serializeDaemonInitialGoalForEnv, HAPPIER_DAEMON_INITIAL_GOAL_ENV_KEY } from '@/agent/runtime/sessionInitialGoal';
-import { resolveExistingSessionAttachContext } from './sessionEncryption/resolveExistingSessionAttachContext';
+import {
+  resolveExistingSessionAttachContext,
+  type ExistingSessionAttachContext,
+} from './sessionEncryption/resolveExistingSessionAttachContext';
 import { resolveWaitForAuthConfig } from './startup/waitForAuthConfig';
 import { ensureSessionDirectory } from './startup/ensureSessionDirectory';
 import { isSameExistingDirectory } from '@/utils/path/normalizePathForComparison';
@@ -3532,7 +3536,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               if (backendDisabledError) return backendDisabledError;
 
               let sessionAttachPayload: import('@/agent/runtime/sessionAttachPayload').SessionAttachFilePayload | null = null;
-              let existingSessionPersistedMetadata: Record<string, unknown> | null = null;
+              let existingSessionContext: { session: ExistingSessionAttachContext; token: string } | undefined;
               if (normalizedExistingSessionId) {
                 if (existingSessionAttachPayload) {
                   sessionAttachPayload = existingSessionAttachPayload;
@@ -3553,7 +3557,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   }
 
                   sessionAttachPayload = attachContext.attachPayload;
-                  existingSessionPersistedMetadata = attachContext.metadata;
+                  existingSessionContext = { session: attachContext, token: tokenForFetch };
                   if (!effectiveResume) {
                     const derivedResume = typeof attachContext.vendorResumeId === 'string' ? attachContext.vendorResumeId.trim() : '';
                     if (derivedResume) {
@@ -3565,6 +3569,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 sessionAttachPayload = applyInitialTranscriptAfterSeqToAttachPayload(sessionAttachPayload, initialTranscriptAfterSeq);
               }
 
+              const existingSessionPersistedMetadata = existingSessionContext?.session.metadata ?? null;
               if (normalizedExistingSessionId) {
                 const requestExecutionAuthorization = normalizedOptions.executionAuthorization;
                 const runtimeSnapshot = resolveSessionRuntimeSnapshot({
@@ -3697,53 +3702,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 };
               }
 
-              // Configured ACP resume is catalog-declared policy plus ACP initialize negotiation.
-              // Never turn an inactive resume into a fresh provider session when either proof is absent.
-              if (backendTarget?.kind === 'configuredAcpBackend' && (effectiveResume || normalizedExistingSessionId)) {
-                const configuredBackend = launchAccountSettings
-                  ? resolveConfiguredAcpBackendFromAccountSettings(launchAccountSettings, backendTarget.backendId)
-                  : null;
-                const supportsConfiguredResume = Boolean(configuredBackend?.capabilities.supportsLoadSession);
-                if (!supportsConfiguredResume) {
-                  return {
-                    type: 'error',
-                    errorCode: SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
-                    errorMessage: `Resume is not supported for configured ACP backend '${backendTarget.backendId}'.`,
-                  };
-                }
-                if (normalizedExistingSessionId && !effectiveResume) {
-                  return {
-                    type: 'error',
-                    errorCode: SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
-                    errorMessage: `Configured ACP backend '${backendTarget.backendId}' cannot resume because its matching provider session ID is missing.`,
-                  };
-                }
-              } else if (effectiveResume) {
-                const vendorResumeSupport = await getVendorResumeSupport(
-                  catalogAgentId,
-                );
-                const ok = vendorResumeSupport(
-                  canonicalCodexBackendMode
-                    ? { codexBackendMode: canonicalCodexBackendMode }
-                    : { experimentalCodexAcp },
-                );
-                if (!ok) {
-                  const supportLevel = requireCatalogEntry(catalogAgentId).vendorResumeSupport;
-                  const qualifier = supportLevel === 'experimental' ? ' (experimental and not enabled)' : '';
-                  return {
-                    type: 'error',
-                    errorCode: SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
-                    errorMessage: `Resume is not supported for agent '${catalogAgentId}'${qualifier}.`,
-                  };
-                }
-              }
-              let directoryCreated = false;
-
-              const catalogEntry = requireCatalogEntry(catalogAgentId);
-              const daemonSpawnHooks = catalogEntry.getDaemonSpawnHooks
-                ? await catalogEntry.getDaemonSpawnHooks()
-                : null;
-
               let spawnResourceCleanupOnFailure: (() => void) | null = null;
               let spawnResourceCleanupOnExit: (() => void) | null = null;
               let spawnResourceCleanupArmed = false;
@@ -3759,17 +3717,77 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 }
               };
 
-              const ensuredDirectory = await ensureSessionDirectory({
-                directory: resolvedDirectory,
-                approvedNewDirectoryCreation,
-              });
-              if (!ensuredDirectory.ok) {
-                logger.debug(`[DAEMON RUN] Directory setup failed for ${resolvedDirectory}`, ensuredDirectory.response);
-                return ensuredDirectory.response;
-              }
-              directoryCreated = ensuredDirectory.directoryCreated;
-
               try {
+                // Configured ACP resume is catalog-declared policy plus ACP initialize negotiation.
+                // Never turn an inactive resume into a fresh provider session when either proof is absent.
+                const startsCommittedTransition = backendTarget?.kind === 'configuredAcpBackend'
+                  && !effectiveResume
+                  && existingSessionContext
+                  && normalizedOptions.executionAuthorization?.provenance === 'user_request'
+                  && await canStartConfiguredTransitionTarget({
+                    ...existingSessionContext,
+                    sessionId: normalizedExistingSessionId,
+                    requestId: normalizedOptions.executionAuthorization.requestId,
+                    backendTarget,
+                  });
+                if (
+                  backendTarget?.kind === 'configuredAcpBackend'
+                  && (effectiveResume || normalizedExistingSessionId)
+                  && !startsCommittedTransition
+                ) {
+                  const configuredBackend = launchAccountSettings
+                    ? resolveConfiguredAcpBackendFromAccountSettings(launchAccountSettings, backendTarget.backendId)
+                    : null;
+                  const supportsConfiguredResume = Boolean(configuredBackend?.capabilities.supportsLoadSession);
+                  if (!supportsConfiguredResume) {
+                    return {
+                      type: 'error',
+                      errorCode: SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
+                      errorMessage: `Resume is not supported for configured ACP backend '${backendTarget.backendId}'.`,
+                    };
+                  }
+                  if (normalizedExistingSessionId && !effectiveResume) {
+                    return {
+                      type: 'error',
+                      errorCode: SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
+                      errorMessage: `Configured ACP backend '${backendTarget.backendId}' cannot resume because its matching provider session ID is missing.`,
+                    };
+                  }
+                } else if (effectiveResume) {
+                  const vendorResumeSupport = await getVendorResumeSupport(
+                    catalogAgentId,
+                  );
+                  const ok = vendorResumeSupport(
+                    canonicalCodexBackendMode
+                      ? { codexBackendMode: canonicalCodexBackendMode }
+                      : { experimentalCodexAcp },
+                  );
+                  if (!ok) {
+                    const supportLevel = requireCatalogEntry(catalogAgentId).vendorResumeSupport;
+                    const qualifier = supportLevel === 'experimental' ? ' (experimental and not enabled)' : '';
+                    return {
+                      type: 'error',
+                      errorCode: SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
+                      errorMessage: `Resume is not supported for agent '${catalogAgentId}'${qualifier}.`,
+                    };
+                  }
+                }
+                let directoryCreated = false;
+
+                const catalogEntry = requireCatalogEntry(catalogAgentId);
+                const daemonSpawnHooks = catalogEntry.getDaemonSpawnHooks
+                  ? await catalogEntry.getDaemonSpawnHooks()
+                  : null;
+
+                const ensuredDirectory = await ensureSessionDirectory({
+                  directory: resolvedDirectory,
+                  approvedNewDirectoryCreation,
+                });
+                if (!ensuredDirectory.ok) {
+                  logger.debug(`[DAEMON RUN] Directory setup failed for ${resolvedDirectory}`, ensuredDirectory.response);
+                  return ensuredDirectory.response;
+                }
+                directoryCreated = ensuredDirectory.directoryCreated;
 
                 const cleanupSpawnResources = () => {
                   if (spawnResourceCleanupOnFailure && !spawnResourceCleanupArmed) {
