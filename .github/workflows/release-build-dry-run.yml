@@ -114,7 +114,7 @@ jobs:
         run: |
           set -euo pipefail
           for archive in dist/release-assets/cli/*-v"$CLI_VERSION"-"$CLI_TARGET".tar.gz; do
-            node --input-type=module -e '
+            node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e '
               import { smokeTestArchive } from "./scripts/pipeline/release/verify-artifacts.mjs";
               await smokeTestArchive({ archivePath: process.argv[1] });
             ' "$archive"

@@ -71,6 +71,8 @@ test('the weekly build does not compile the packages of the source Server during
     const at = steps.findIndex(({ run }) => run?.includes(generator));
     assert.ok(at > install && at < server, generator);
   }
+  // The start check reads cli-common, which that install does not build either.
+  assert.match(steps.find(({ run }) => run?.includes('smokeTestArchive')).run, /--conditions=happier-source --import \.\/packages\/cli-common\/registerSourceRuntime\.mjs/u);
 });
 
 test('Docker uses the dispatched SHA or the weekly v0.3 ref without a source-resolution job', () => {
