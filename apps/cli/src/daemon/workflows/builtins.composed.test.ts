@@ -868,7 +868,10 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     }
   });
   const participants = ['one', 'two'].map(sessionId => ({ kind: 'session' as const, session: { serverId: 'home', sessionId } }));
-  it('executes every captured role participant and preserves exact nested answer dependencies after a roster edit', async () => {
+  it.each([
+    { edit: 'reordering', otherSessionIds: ['three', 'one'] },
+    { edit: 'removing', otherSessionIds: ['one'] },
+  ])('reviews the exact second answer after $edit other captured participants', async ({ otherSessionIds }) => {
     const discussion = { serverId: 'home', discussionId: 'discussion' };
     const message = (id: string, seq: number, sessionId?: string, parent?: string) => DiscussionOpenedMessageV1Schema.parse({
       id, seq, discussionId: discussion.discussionId, localId: null, authorAccountId: null, accountActor: null,
@@ -878,27 +881,30 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       ...(parent ? { replyTarget: { kind: 'message', messageId: parent } } : {}),
     });
     const messages = [message('question', 1), message('one', 2, 'one', 'question'), message('two', 3, 'two', 'question'),
-      message('three', 4, 'three', 'question'), message('four', 5, 'four', 'question'), message('review', 6, 'reviewer', 'one'),
-      message('peer-review', 7, 'peer-reviewer', 'one'), message('contrast', 8, 'contraster', 'one')];
+      message('three', 4, 'three', 'question'), message('four', 5, 'four', 'question'), message('five', 6, 'five', 'question'),
+      message('review', 7, 'reviewer', 'two'), message('peer-review', 8, 'peer-reviewer', 'two'),
+      message('contrast', 9, 'contraster', 'two')];
     const draft = captureWorkflowDiscussionV1({ discussion, messageIds: messages.map(message => message.id), choices: [
-      { messageId: 'three', role: 'step', instruction: 'Consider the risks independently.' },
       { messageId: 'four', role: 'step', instruction: 'Consider the risks independently.' },
+      { messageId: 'five', role: 'step', instruction: 'Consider the risks independently.' },
       { messageId: 'contrast', role: 'step', instruction: 'Compare the exact supplied answer with the question.' },
     ] }, messages);
     expect(draft.status).toBe('ready');
     if (!draft.definition) throw new Error('missing_capture_definition');
-    const h = harness({ session: id => id === 'step_1' ? 'EXACT-ANSWER' : id === 'step_3' ? 'OTHER-ROLE-ANSWER' : 'REVIEW' });
-    expect(await h.run(draft.definition, { ...draft.inputs, participants: [...participants,
-      { kind: 'session', session: { serverId: 'home', sessionId: 'extra' } }] })).toMatchObject({ state: 'succeeded' });
-    expect(h.sessionInputs.filter(input => input.stepId === 'step_1').map(input => input.sessionId).sort())
-      .toEqual(['extra', 'one', 'two']);
-    expect(h.sessionInputs.filter(input => input.stepId === 'step_3')).toHaveLength(2);
-    const reviews = h.sessionInputs.filter(input => input.stepId === 'step_5');
-    expect(reviews).toHaveLength(2);
+    const h = harness({ session: id => id === 'step_2' ? 'EXACT-SECOND-ANSWER' : 'OTHER-ANSWER' });
+    expect(await h.run(draft.definition, { ...draft.inputs,
+      participants: otherSessionIds.map(sessionId => ({ kind: 'session', session: { serverId: 'home', sessionId } })),
+    })).toMatchObject({ state: 'succeeded' });
+    const reviews = h.sessionInputs.filter(input => ['reviewer', 'peer-reviewer', 'contraster'].includes(input.sessionId));
+    expect(reviews.map(input => input.sessionId).sort()).toEqual(['contraster', 'peer-reviewer', 'reviewer']);
     for (const reviewed of reviews) {
-      expect(reviewed.text).toContain('EXACT-ANSWER');
-      expect(reviewed.text).not.toContain('OTHER-ROLE-ANSWER');
+      expect(reviewed.text).toContain('EXACT-SECOND-ANSWER');
+      expect(reviewed.text).not.toContain('OTHER-ANSWER');
     }
+    expect(h.sessionInputs.filter(input => input.stepId === 'step_1').map(input => input.sessionId).sort())
+      .toEqual([...otherSessionIds].sort());
+    expect(h.sessionInputs.filter(input => input.stepId === 'step_2').map(input => input.sessionId)).toEqual(['two']);
+    expect(h.sessionInputs.filter(input => input.stepId === 'step_4')).toHaveLength(2);
   });
   it.each(['Code', 'Fixed Claude'] as const)('starts %s with the resolved model and source', async presetName => {
     const { DEFAULT_SESSION_PRESET_ID, readBuiltInSessionPreset } = await import('@happier-dev/protocol/profiles/visibilityV1');

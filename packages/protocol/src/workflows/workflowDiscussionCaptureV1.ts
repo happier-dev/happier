@@ -141,12 +141,12 @@ export function captureWorkflowDiscussionV1(request: WorkflowDefinitionCaptureRe
   let participantGroupIndex = 0;
   for (const level of levels) {
     const siblings = siblingsByLevel.get(level)!;
-    // The same authored role uses one roster. A parallel item body consumes
-    // every chosen participant, including a roster edited before a later run.
-    // Different instructions, dependencies or fixed/per-run choices remain distinct roles.
+    // Interchangeable replies can share an editable roster. A reply used as
+    // an exact dependency keeps its own participant and result.
     const rolesByKey = new Map<string, typeof siblings>();
     for (const step of siblings) {
-      const key = JSON.stringify([step.instruction, step.perRun, step.dependsOnMessageIds]);
+      const exactReply = executableDependencies.has(step.messageId) ? step.messageId : null;
+      const key = JSON.stringify([step.instruction, step.perRun, step.dependsOnMessageIds, exactReply]);
       const role = rolesByKey.get(key);
       if (role) role.push(step);
       else rolesByKey.set(key, [step]);
@@ -175,10 +175,10 @@ export function captureWorkflowDiscussionV1(request: WorkflowDefinitionCaptureRe
         return [ref.kind === 'result' && outerLevels ? { ...ref, producer: { ...ref.producer, scope: { kind: 'outer' as const, levels: outerLevels } } } : ref];
       });
       const roleId = parallel ? `role_${index}` : groupId;
-      role.forEach((member, memberIndex) => references.set(member.messageId, {
-        kind: 'result', producer: { blockId: parallel ? groupId : multiple ? roleId : id, scope: { kind: 'current' } },
-        path: [...(parallel ? [branchIndex, 'results', multiple ? roleId : id] : []), ...(multiple ? [memberIndex, 'results', id] : [])],
-      }));
+      if (!multiple) references.set(step.messageId, {
+        kind: 'result', producer: { blockId: parallel ? groupId : id, scope: { kind: 'current' } },
+        path: parallel ? [branchIndex, 'results', id] : [],
+      });
       const leaf: WorkflowStep = { kind: 'step', id, document: { text: step.instruction!, references: [], attachments: [] },
         execution: { participant: multiple ? { kind: 'item', field: 'value' } : { kind: 'input', name: participantName } }, input, result: { kind: 'text' } };
       return multiple ? { kind: 'loop', id: roleId, repetition: { kind: 'items', items: { kind: 'input', name: participantName },

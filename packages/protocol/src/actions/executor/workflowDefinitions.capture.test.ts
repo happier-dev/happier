@@ -157,19 +157,26 @@ describe('workflow.definition.capture through the public Action owner', () => {
       expect.objectContaining({ name: 'participant_1', required: false, default: { kind: 'session', session: { serverId: 'home', sessionId: 'answerer' } } }),
     ] } } });
   });
-  it('keeps independent answers parallel and binds a later review to only the selected answer', async () => {
-    const capture = harness([question, answer, message('other', 3, 'Other independent answer', 'other-answerer', 'question'),
-      message('review', 4, 'Review result', 'reviewer', 'answer')]);
-    const value = await capture({ discussion, messageIds: ['question', 'answer', 'other', 'review'] });
-    expect(value).toMatchObject({ ok: true, result: { definition: { blocks: [
-      { kind: 'loop', repetition: { kind: 'items', execution: 'parallel' } },
-      { kind: 'step', input: [{ kind: 'result', producer: { blockId: 'exchange_1' }, path: [0, 'results', 'step_1'] }] },
-    ] } } });
+  it('keeps an exact second answer separate from the interchangeable roster', async () => {
+    const capture = harness([question, answer, message('cited', 3, 'Cited answer', 'cited-answerer', 'question'),
+      message('other', 4, 'Other answer', 'other-answerer', 'question'), message('review', 5, 'Review result', 'reviewer', 'cited')]);
+    const value = await capture({ discussion, messageIds: ['question', 'answer', 'cited', 'other', 'review'] });
+    if (!value.ok) throw new Error(value.errorCode);
+    const draft = WorkflowDefinitionCaptureResultV1Schema.parse(value.result);
+    expect(draft.inputs).toMatchObject({ participant_2: { kind: 'session', session: { sessionId: 'cited-answerer' } },
+      participants: [{ session: { sessionId: 'answerer' } }, { session: { sessionId: 'other-answerer' } }] });
+    expect(draft.definition?.blocks).toMatchObject([
+      { kind: 'parallel', branches: [
+        { blocks: [{ kind: 'loop', repetition: { items: { kind: 'input', name: 'participants' } } }] },
+        { blocks: [{ kind: 'step', id: 'step_2', execution: { participant: { kind: 'input', name: 'participant_2' } } }] },
+      ] },
+      { kind: 'step', input: [{ kind: 'result', producer: { blockId: 'exchange_1' }, path: [1, 'results', 'step_2'] }] },
+    ]);
+    expect(validateWorkflowDefinition(draft.definition)).toMatchObject({ valid: true });
   });
   it.each([true, false])('folds independent answerers into one typed participants input (per run: %s)', async perRun => {
-    const capture = harness([question, answer, message('other', 3, 'Other answer', 'other-answerer', 'question'),
-      message('review', 4, 'Review result', 'reviewer', 'answer')]);
-    const value = await capture({ discussion, messageIds: ['question', 'answer', 'other', 'review'], choices: [
+    const capture = harness([question, answer, message('other', 3, 'Other answer', 'other-answerer', 'question')]);
+    const value = await capture({ discussion, messageIds: ['question', 'answer', 'other'], choices: [
       { messageId: 'answer', role: 'step', perRun }, { messageId: 'other', role: 'step', perRun },
     ] });
     if (!value.ok) throw new Error(value.errorCode);
@@ -179,7 +186,6 @@ describe('workflow.definition.capture through the public Action owner', () => {
       { name: 'question', valueType: 'string', required: true },
       { name: 'participants', valueType: 'json', multiple: true, required: perRun,
         inputType: { hostType: 'agentParticipant' }, ...(!perRun ? { default: participants } : {}) },
-      { name: 'participant_3', valueType: 'json', required: true, inputType: { hostType: 'agentParticipant' } },
     ]);
     expect(draft.inputs.participants).toEqual(participants);
     expect(draft.steps.filter(step => ['answer', 'other'].includes(step.messageId)).map(step => step.participantInputName))
