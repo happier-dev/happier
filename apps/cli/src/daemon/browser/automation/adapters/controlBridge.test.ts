@@ -365,6 +365,7 @@ function fakeContextCapture(
 type FakeBridgeElement = Readonly<{
   tagName: string;
   textContent: string;
+  innerText: string;
   children: readonly FakeBridgeElement[];
   getAttribute(name: string): string | null;
   getBoundingClientRect(): Readonly<{ left: number; top: number; width: number; height: number }>;
@@ -376,6 +377,8 @@ type FakeBridgeElement = Readonly<{
 function bridgeElement(input: Readonly<{
   tagName: string;
   textContent: string;
+  /** Rendered text; the same as textContent unless a child is hidden. */
+  innerText?: string;
   attributes?: Readonly<Record<string, string>>;
   rect: Readonly<{ left: number; top: number; width: number; height: number }>;
   children?: readonly FakeBridgeElement[];
@@ -383,6 +386,7 @@ function bridgeElement(input: Readonly<{
   return {
     tagName: input.tagName.toUpperCase(),
     textContent: input.textContent,
+    innerText: input.innerText ?? input.textContent,
     children: input.children ?? [],
     getAttribute(name) {
       return input.attributes?.[name] ?? null;
@@ -1862,18 +1866,20 @@ describe('control adapter automation transport bridge', () => {
   it.each<Readonly<{
     tagName: string;
     textContent: string;
+    innerText?: string;
     attributes: Readonly<Record<string, string>>;
     selector: string;
     label: string | undefined;
   }>>([
     { tagName: 'button', textContent: 'Submit', attributes: {}, selector: '#submit', label: 'Submit' },
+    { tagName: 'button', textContent: 'SaveDelete', innerText: 'Save', attributes: {}, selector: '#submit', label: 'Save' },
     { tagName: 'button', textContent: 'Continue', attributes: { 'aria-label': 'Sign in' }, selector: 'role=button[name="Sign in"]', label: 'Sign in' },
     { tagName: 'button', textContent: 'Open https://example.test/?token=private-value', attributes: {}, selector: '#submit', label: 'Open https://example.test/' },
     { tagName: 'input', textContent: 'password-value', attributes: { type: 'password', value: 'password-value' }, selector: '#submit', label: undefined },
     { tagName: 'textarea', textContent: 'typed-secret', attributes: {}, selector: '#submit', label: undefined },
     { tagName: 'div', textContent: 'typed-secret', attributes: { contenteditable: 'true' }, selector: '#submit', label: undefined },
-  ])('dispatches a click to CDP Input.dispatchMouseEvent at the resolved element center ($tagName, $selector)', async ({ tagName, textContent, attributes, selector, label }) => {
-    const element = bridgeElement({ tagName, textContent, attributes, rect: { left: 40, top: 20, width: 40, height: 40 } });
+  ])('dispatches a click to CDP Input.dispatchMouseEvent at the resolved element center ($tagName, $selector)', async ({ tagName, textContent, innerText, attributes, selector, label }) => {
+    const element = bridgeElement({ tagName, textContent, innerText, attributes, rect: { left: 40, top: 20, width: 40, height: 40 } });
     const documentValue = { querySelector: () => element, querySelectorAll: () => [element] };
     const targets: unknown[] = [];
     const { surface, calls } = fakeContextCapture((method, params) => {

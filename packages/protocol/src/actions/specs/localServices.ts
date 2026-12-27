@@ -90,7 +90,8 @@ export const LOCAL_SERVICE_DOMAIN_ACTION_RPC_BINDINGS = lazyActionSpecRecord(() 
   'localServices.inventory.refresh': { rpcMethod: RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_REFRESH,
     requestSchema: DaemonLocalServiceInventoryRefreshRequestV1Schema, snapshotResponseSchema: DaemonLocalServiceInventorySnapshotResponseV1Schema },
   'localServices.launcher.snapshot': { rpcMethod: RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT,
-    requestSchema: DaemonLocalServiceLauncherSnapshotRequestV1Schema, snapshotResponseSchema: DaemonLocalServiceLauncherSnapshotResponseV1Schema },
+    // The Start review is a private daemon read; this Action returns the snapshot only.
+    requestSchema: z.omit(DaemonLocalServiceLauncherSnapshotRequestV1Schema, { startReview: true }), snapshotResponseSchema: DaemonLocalServiceLauncherSnapshotResponseV1Schema },
   'localServices.launcher.openPreview': { rpcMethod: RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_OPEN_PREVIEW,
     requestSchema: DaemonLocalServiceLauncherLeafRequestV1Schema },
   'localServices.launcher.registerPreview': { rpcMethod: RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_REGISTER_PREVIEW,

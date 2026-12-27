@@ -70,6 +70,15 @@ describe('local-services runtime Action specs', () => {
       .toMatchObject({ success: true, data: { machineId: 'machine_1', sessionId: 'session_1', inventoryEntryId: 'inventory_1' } });
   });
 
+  it('keeps the private Start review out of the launcher snapshot operand', () => {
+    const id = 'localServices.launcher.snapshot';
+    const start = { machineId: 'machine_1', targetId: 'target_1' };
+    expect(parseLocalServiceDomainActionRpcRequest(id, { machineId: 'machine_1', scope: 'machine' }))
+      .toMatchObject({ success: true, data: { machineId: 'machine_1', scope: 'machine' } });
+    expect(parseLocalServiceDomainActionRpcRequest(id, { machineId: 'machine_1', startReview: { request: start, surface: 'cli' } }))
+      .toMatchObject({ success: false });
+  });
+
   it('advertises canonical public-preview operands to agents and MCP without losing service bindings or consent', () => {
     const serviceTarget = {
       kind: 'managed_service', managedServiceId: 'managed_1', machineId: 'machine_1', cwd: '/workspace/app',

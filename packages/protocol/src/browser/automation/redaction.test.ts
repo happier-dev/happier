@@ -176,6 +176,10 @@ describe('redactBrowserAutomationActionResultDetails — locator preservation st
     expect(result).not.toHaveProperty('locator');
     expect(serialized(result)).not.toContain(QUERY_TOKEN);
   });
+  it('preserves a locator for an element whose ID contains a slash', () => {
+    const details = { selector: '#billing\\/card', locator: { kind: 'css', value: '#billing\\/card' } };
+    expect(redactBrowserAutomationActionResultDetails(details)).toEqual(details);
+  });
   it('preserves bounded locator values but still strips URL-shaped values elsewhere', () => {
     const out = redactBrowserAutomationActionResultDetails({
       selector: 'role=button[name="Reset"]',

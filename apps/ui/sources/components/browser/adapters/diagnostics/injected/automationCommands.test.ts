@@ -202,8 +202,10 @@ describe('injected automation command router', () => {
         expect(result.data.elements).toHaveLength(40);
     });
     it('publishes normalized element geometry and its accessible label before completing a click', () => {
-        document.body.innerHTML = '<button id="go">Sign in</button>';
+        document.body.innerHTML = '<button id="go">Sign in<span hidden>Delete</span></button>';
         const button = document.querySelector('#go')!;
+        // jsdom has no layout, so it ships no innerText; a page renders only the visible label.
+        Object.defineProperty(button, 'innerText', { value: 'Sign in' });
         const spy = vi.spyOn(button, 'getBoundingClientRect').mockReturnValue({
             x: 100, y: 50, left: 100, top: 50, right: 300, bottom: 150, width: 200, height: 100, toJSON: () => ({}),
         });
