@@ -1071,14 +1071,18 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             },
                                         });
                                     } catch (error) {
-                                        try { await runToolBinding?.dispose(); }
-                                        catch { /* Preserve the context acquisition failure after cleanup was attempted. */ }
-                                        publications?.dispose();
-                                        try {
-                                            try { await disposeSourceFollow(); }
-                                            finally { await sessionOwners.dispose(); }
-                                        } finally {
-                                            await runPermissionScope?.dispose('Execution run context failed');
+                                        for (const dispose of [
+                                            () => runToolBinding?.dispose(),
+                                            () => publications?.dispose(),
+                                            disposeSourceFollow,
+                                            () => sessionOwners.dispose(),
+                                            () => runPermissionScope?.dispose('Execution run context failed'),
+                                        ]) {
+                                            try {
+                                                await dispose();
+                                            } catch (cleanupError) {
+                                                logger.warn('[NativeAgentRun] context cleanup failed', { error: cleanupError });
+                                            }
                                         }
                                         throw error;
                                     }

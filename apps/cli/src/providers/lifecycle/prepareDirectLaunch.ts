@@ -36,7 +36,7 @@ type CreateAuthorizationAttemptContext = Readonly<{
   agentId: string;
 }>;
 
-async function cleanupAfterRefusal(cleanup: ProviderLaunchCleanup | null): Promise<void> {
+export async function cleanupProviderLaunchAfterRefusal(cleanup: ProviderLaunchCleanup | null): Promise<void> {
   try {
     await cleanup?.();
   } catch (error) {
@@ -221,7 +221,7 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
       createAuthorizationAttempt: dependencies.createAuthorizationAttempt,
     }));
     if (!prepared.ok) {
-      await cleanupAfterRefusal(() => scope.release());
+      await cleanupProviderLaunchAfterRefusal(() => scope.release());
       return prepared;
     }
     if (prepared.kind === 'provider') {
@@ -238,7 +238,7 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
             revalidateBeforeCommit: attempt.revalidateBeforeCommit, cleanupOnExit: scope.transfer(),
           };
         }
-        await cleanupAfterRefusal(() => scope.release());
+        await cleanupProviderLaunchAfterRefusal(() => scope.release());
         return {
           ok: false,
           error: createProviderErrorV1('provider_managed_requires_daemon', {
@@ -260,12 +260,12 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
 
     if (prepared.kind === 'managedPurpose') {
       if (executionScope.kind !== 'session' && executionScope.kind !== 'execution_run') {
-        await cleanupAfterRefusal(() => scope.release());
+        await cleanupProviderLaunchAfterRefusal(() => scope.release());
         return { ok: false, error: createProviderErrorV1('provider_agent_runtime_unsupported') };
       }
       if (input.backgroundTaskDirect === true || (input.backgroundTaskDirect === 'voice_auto' && prepared.backgroundTaskRoute)) {
         const direct = await prepared.prepareBackgroundTask(executionScope, input.sessionConfigOptionOverrides);
-        if (!direct.ok) { await cleanupAfterRefusal(() => scope.release()); return direct; }
+        if (!direct.ok) { await cleanupProviderLaunchAfterRefusal(() => scope.release()); return direct; }
         scope.register(direct.cleanup);
         return { ok: true, kind: 'backgroundTask', generateBackgroundTaskText: direct.generateBackgroundTaskText,
           revalidateBeforeCommit: async signal => { signal?.throwIfAborted(); return { ok: true }; },
@@ -279,7 +279,7 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
           cleanupOnExit: scope.transfer() };
       }
       const materialized = await prepared.materialize(executionScope);
-      if (!materialized.ok) { await cleanupAfterRefusal(() => scope.release()); return materialized; }
+      if (!materialized.ok) { await cleanupProviderLaunchAfterRefusal(() => scope.release()); return materialized; }
       scope.register(materialized.cleanup);
       const redaction = createProviderRedactionLease({ values: materialized.additionalRedactionValues });
       scope.register(redaction.close);
@@ -300,7 +300,7 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
     // The existing Ollama Agent binding speaks its native protocol. Other
     // explicit Provider protocols need a declared Broker generation route.
     if (input.backgroundTaskDirect === true && !taskRoute && binding.endpoint.protocol !== 'ollama-native') {
-      await cleanupAfterRefusal(() => scope.release());
+      await cleanupProviderLaunchAfterRefusal(() => scope.release());
       return { ok: false, error: createProviderErrorV1('provider_incompatible_with_agent', {
         connectionId: attempt.authorization.ticket.connectionId, machineId: attempt.authorization.ticket.machineId,
       }) };
@@ -308,7 +308,7 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
     if (taskRoute && 'materializeAfterHooks' in attempt) {
       const request = attempt.backgroundTaskRequest;
       if (!request) {
-        await cleanupAfterRefusal(() => scope.release());
+        await cleanupProviderLaunchAfterRefusal(() => scope.release());
         return { ok: false, error: createProviderErrorV1('provider_incompatible_with_agent') };
       }
       scope.register(attempt.takeCleanupOnExit());
@@ -324,7 +324,7 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
     if ('materializeManagedEndpoint' in attempt) {
       if (!taskRoute) {
         const current = await trace('provider_before_effect', () => attempt.revalidateBeforeEffect());
-        if (!current.ok) { await cleanupAfterRefusal(() => scope.release()); return current; }
+        if (!current.ok) { await cleanupProviderLaunchAfterRefusal(() => scope.release()); return current; }
       }
       let endpointCleanupRegistered = false;
       const endpoint = await trace('managed_endpoint', () => dependencies.prepareManagedEndpoint!({
@@ -343,7 +343,7 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
             credentialHeader: transport.destination.name, credentialValue: renderProviderProbeCredential(credential, transport).value });
         }
         if (!request) {
-          await cleanupAfterRefusal(() => scope.release());
+          await cleanupProviderLaunchAfterRefusal(() => scope.release());
           return { ok: false, error: createProviderErrorV1('provider_endpoint_unavailable') };
         }
         const redaction = createProviderRedactionLease({ values: credential ? [credential] : [] });
@@ -364,7 +364,7 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
       materialized = await trace('provider_materialization', () => attempt.materializeAfterHooks());
     }
     if (!materialized.ok) {
-      await cleanupAfterRefusal(() => scope.release());
+      await cleanupProviderLaunchAfterRefusal(() => scope.release());
       return materialized;
     }
     const sanitizeDiagnosticText = materialized.redactionLease.snapshotRedactor();
@@ -372,11 +372,11 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
 
     if (revalidateManagedEndpoint) {
       const current = await trace('endpoint_currentness', () => revalidateManagedEndpoint!(input.signal));
-      if (!current.ok) { await cleanupAfterRefusal(() => scope.release()); return current; }
+      if (!current.ok) { await cleanupProviderLaunchAfterRefusal(() => scope.release()); return current; }
     }
     const commitAuthorization = await trace('provider_commit', () => attempt.revalidateBeforeCommit());
     if (!commitAuthorization.ok) {
-      await cleanupAfterRefusal(() => scope.release());
+      await cleanupProviderLaunchAfterRefusal(() => scope.release());
       return commitAuthorization;
     }
     scope.register(attempt.takeCleanupOnExit());
@@ -396,13 +396,13 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
       try {
         if (revalidateManagedEndpoint) {
           const current = await revalidateManagedEndpoint(signal ?? input.signal);
-          if (!current.ok) { await cleanupAfterRefusal(cleanupOnExit); return current; }
+          if (!current.ok) { await cleanupProviderLaunchAfterRefusal(cleanupOnExit); return current; }
         }
         const authorization = await attempt.revalidateBeforeCommit(signal);
-        if (!authorization.ok) await cleanupAfterRefusal(cleanupOnExit);
+        if (!authorization.ok) await cleanupProviderLaunchAfterRefusal(cleanupOnExit);
         return authorization;
       } catch (error) {
-        await cleanupAfterRefusal(cleanupOnExit);
+        await cleanupProviderLaunchAfterRefusal(cleanupOnExit);
         if (error instanceof ProviderOperationAbandonedError || error instanceof Error && error.name === 'AbortError') throw error;
         return {
           ok: false,
@@ -432,7 +432,7 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
       cleanupOnExit,
     };
   } catch (error) {
-    await cleanupAfterRefusal(() => scope.release());
+    await cleanupProviderLaunchAfterRefusal(() => scope.release());
     if (error instanceof ProviderOperationAbandonedError || error instanceof Error && error.name === 'AbortError') throw error;
     const providerError = ProviderErrorV1Schema.safeParse(error);
     if (!providerError.success) logProviderUnexpectedFailure('launch', error);

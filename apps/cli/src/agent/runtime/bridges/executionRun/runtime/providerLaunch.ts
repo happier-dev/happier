@@ -16,14 +16,13 @@ import { resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendT
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
-import { prepareDirectProviderLaunch, type DirectManagedProviderEndpointPreparer } from '@/providers/lifecycle/prepareDirectLaunch';
+import { cleanupProviderLaunchAfterRefusal, prepareDirectProviderLaunch, type DirectManagedProviderEndpointPreparer } from '@/providers/lifecycle/prepareDirectLaunch';
 import type { PrepareProviderLaunchInput } from '@/providers/lifecycle/prepareLaunch';
 import type { ManagedPurposeLaunchContext } from '@/providers/lifecycle/managedPurposeLaunch';
 import { createProviderLaunchResourceScope, type ProviderLaunchCleanup } from '@/providers/lifecycle/resourceScope';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
-import { logProviderUnexpectedFailure } from '@/providers/diagnostics';
 import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
 import type { ResolveManagedProviderPurposeBindingIntent } from '@/providers/managed/resolvePurposeBindingSnapshot';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -253,7 +252,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
             const request = teamBinding.backgroundTaskRequest;
             if (input.backgroundTaskDirect === true || (route && (request || input.teamCredentialModel?.deliveryMode === 'brokered'))) {
                 if (!route || !request) {
-                    try { await cleanupOnExit(); } catch (error) { logProviderUnexpectedFailure('launch', error); }
+                    await cleanupProviderLaunchAfterRefusal(cleanupOnExit);
                     throw createExecutionRunProviderRefusal(createProviderErrorV1(
                         route ? 'provider_endpoint_unavailable' : 'provider_incompatible_with_agent'));
                 }
@@ -342,7 +341,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
     const selection = input.selection;
     const connectionId = selection ? readSessionModelRefProviderConnectionId(selection) : null;
     if (!selection || connectionId === null) {
-        await direct.cleanupOnExit?.();
+        await cleanupProviderLaunchAfterRefusal(direct.cleanupOnExit);
         throw createExecutionRunProviderRefusal(createProviderErrorV1('provider_incompatible_with_agent'));
     }
 
@@ -353,7 +352,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
             materialization: direct.launchMaterialization,
         });
     } catch {
-        await direct.cleanupOnExit?.();
+        await cleanupProviderLaunchAfterRefusal(direct.cleanupOnExit);
         throw createExecutionRunProviderRefusal(createProviderErrorV1('provider_materialization_failed', {
             connectionId,
             ...(input.machineId ? { machineId: input.machineId } : {}),
@@ -363,7 +362,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
         projectedProviderBinding.connectionId !== connectionId
         || projectedProviderBinding.model.id !== selection.modelId
     ) {
-        await direct.cleanupOnExit?.();
+        await cleanupProviderLaunchAfterRefusal(direct.cleanupOnExit);
         throw createExecutionRunProviderRefusal(createProviderErrorV1('provider_authorization_changed', {
             connectionId,
             ...(input.machineId ? { machineId: input.machineId } : {}),

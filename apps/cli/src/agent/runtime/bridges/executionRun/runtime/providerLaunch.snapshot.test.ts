@@ -288,6 +288,30 @@ describe('execution-run pinned Provider preparation', () => {
         } finally { await fixture.cleanup(); }
     });
 
+    it('preserves the provider refusal when releasing the prepared endpoint fails', async () => {
+        const fixture = await createManagedRunLaunchFixture({ physicalGateway: true });
+        const cleanup = vi.fn(async () => { throw new Error('test endpoint release failed'); });
+        try {
+            const input = {
+                selection: { agentTargetKey: fixture.agentTargetKey, providerConnectionId: ProviderConnectionIdSchema.parse('run-gateway'), modelId: 'example' },
+                backendTarget: { kind: 'backend' as const, backendId: fixture.agentId },
+                agentId: fixture.agentId, runId: 'cleanup-refusal-run', machineId: fixture.machineId,
+                featureEnabled: true, happyHomeDir: fixture.happyHomeDir, accountSettingsSnapshot: fixture.snapshot,
+                runtimeRegistryLease: fixture.lease,
+                resolveManagedPurposeBindingIntent: fixture.gateway!.purposeBindingOwner.resolveBindingIntent,
+                prepareManagedEndpoint: async () => ({
+                    normalizedUrl: 'http://127.0.0.1:43129',
+                    downstreamBearer: 'pinned-consumer-token',
+                    revalidateBeforeCommit: async () => ({ ok: true as const }),
+                    cleanup,
+                }),
+                retainCleanup: () => { input.selection = { ...input.selection, modelId: 'changed-model' }; },
+            };
+            await expect(prepareExecutionRunProviderLaunch(input)).rejects.toMatchObject({ code: 'provider_authorization_changed' });
+            expect(cleanup).toHaveBeenCalledTimes(1);
+        } finally { await fixture.cleanup(); }
+    });
+
     it('keeps exact Agent and Account custody through the daemon adapter and retires prepared access after authority withdrawal', async () => {
         const fixture = await createManagedRunLaunchFixture({ physicalGateway: true });
         const resources = createProviderLaunchResourceScope();
