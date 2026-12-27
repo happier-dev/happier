@@ -164,6 +164,7 @@ if (witnessDir && axiosUrl) {
       : stack.includes('sessionMessageCatchUp.ts') ? 'host-transcript-catch-up'
       : exactOwner ? exactOwner
       : stack.includes('activatePendingInactiveSession.ts') ? 'activation-session-detail:unlocated'
+      : stack.includes('registerAcceptedSessionWorkspace.ts') ? 'project-registration'
       : stack.includes('memoryIndexer.ts') ? 'memory' : 'unknown';
     return callers.run({ owner, push }, () => original.call(this, config, ...args));
   };

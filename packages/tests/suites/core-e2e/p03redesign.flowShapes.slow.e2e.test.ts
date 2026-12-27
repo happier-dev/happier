@@ -309,7 +309,7 @@ function classifyF2SessionDetailReads(
     witnesses: readonly RequestWitness[],
 ) {
     const reads = {
-        s2LaunchOrUnclassified: [] as { caller: Caller; path: string; purpose: string | undefined }[],
+        s2LaunchOrUnclassified: [] as { caller: Caller; path: string; purpose: string | undefined; owner: string | undefined }[],
         s2InitialAccountViewRecovery: 0,
         s2ReadAgainAfterInitial: 0,
         s2ReadAgainAfterOwnWrites: 0,
@@ -329,12 +329,13 @@ function classifyF2SessionDetailReads(
         const exactSession = recorded.path.split('?')[0] === `/v2/sessions/${encodeURIComponent(sessionId)}`;
         const requestPurpose = recorded.headers['x-happier-request-purpose'];
         const purpose = typeof requestPurpose === 'string' ? requestPurpose : undefined;
+        const owner = findGetWitness(request, requests, witnesses)?.owner;
         if (exactSession && caller === 'daemon' && purpose === 'session-detail:memory-change') {
             reads.t7Memory++;
         } else if (exactSession && caller === 'host' && purpose === 'session-detail:initial-account-view-recovery') {
             reads.s2InitialAccountViewRecovery++;
             initialReadEndedAt = recorded.endedAtMs;
-        } else if (exactSession && caller === 'host' && findGetWitness(request, requests, witnesses)?.owner === 'workflow-origin') {
+        } else if (exactSession && caller === 'host' && owner === 'workflow-origin') {
             reads.t3Workflow++;
         } else if (exactSession && caller === 'host' && purpose === 'session-detail:explicit-drain' && reads.s2ReadAgainAfterInitial === 0
             && hostFeedReads.some(({ recorded: feed }) => initialReadEndedAt !== null && feed.endedAtMs !== null
@@ -352,7 +353,7 @@ function classifyF2SessionDetailReads(
             && hostFeedReads.some(({ recorded: feed }) => feed.endedAtMs !== null && feed.endedAtMs <= recorded.startedAtMs)) {
             reads.s2RunningSessionCatchUp++;
         } else {
-            reads.s2LaunchOrUnclassified.push({ caller, path: recorded.path, purpose });
+            reads.s2LaunchOrUnclassified.push({ caller, path: recorded.path, purpose, owner });
         }
     }
     return reads;
@@ -740,10 +741,11 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
     // ownership read and two Account mode reads, and up to two catch-up reads (one with a mode read) in the host. A write
     // that loses the version race is repeated after one more Session read and mode read; which side loses, and how often,
     // depends on timing. The host also reads once for a message that waited while the Agent's terminal started.
-    const isBackgroundStartRead = ({ caller, purpose }: ReturnType<typeof classifyF2SessionDetailReads>['s2LaunchOrUnclassified'][number]) =>
+    // Any other daemon read, such as one that a first message would wait for, belongs to the start itself.
+    const isBackgroundStartRead = ({ caller, purpose, owner }: ReturnType<typeof classifyF2SessionDetailReads>['s2LaunchOrUnclassified'][number]) =>
         purpose === 'session-detail:metadata-wait-catchup'
         || (caller === 'host' && (purpose === 'session-detail:explicit-drain' || purpose === 'session-detail:startup-drain'))
-        || (caller === 'daemon' && purpose === 'session-detail:session-control');
+        || (caller === 'daemon' && owner === 'project-registration');
     const countLostMetadataRaces = (writes: NonNullable<typeof f2>['writes']) =>
         writes.length - new Set(writes.map(({ version }) => version)).size;
 
@@ -796,6 +798,8 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
             hostMetadataWritesOverSix: Math.max(0, writes.filter((write) => write.caller === 'host').length - 6 - lostRaces),
             agentCliProbes: launches.filter((argv) => argv.includes('--help') || (argv[0] === 'auth' && argv[1] === 'status') || argv.includes('--version')).length,
             hostProcesses: newProcesses.filter((c) => c === 'host').length,
+            holderProcesses: newProcesses.filter((c) => c === 'holder').length,
+            agentProcesses: newProcesses.filter((c) => c === 'agent').length,
         }).toEqual({
             daemonSessionCreates: 1,
             runnerSessionCreates: 0,
@@ -808,6 +812,8 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
             hostMetadataWritesOverSix: 0,
             agentCliProbes: 0,
             hostProcesses: 0,
+            holderProcesses: 1,
+            agentProcesses: 1,
         });
     });
 
