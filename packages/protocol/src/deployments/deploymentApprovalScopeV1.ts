@@ -91,7 +91,8 @@ export function createDeploymentApprovalScopeResolverV1(
     if (isTelemetryCollectorDestructiveActionV1(actionId)) return resolveCollectorClearApprovalScope(read, actionId, input, context);
     if (isDatabaseActionIdV1(actionId)) return resolveDatabaseTargetApprovalScope(read, actionId, input, context);
     const target = readRecord(input);
-    const serverId = actionId === 'deployments.prepare' ? context.serverId : target.serverId;
+    // Prepare names its Home only in the checkout; the context's own id can be this computer's local name for it.
+    const serverId = actionId === 'deployments.prepare' ? readRecord(target.workspace).serverId : target.serverId;
     if (typeof serverId !== 'string') return failure('invalid_parameters');
     let environmentId = typeof target.environmentId === 'string' ? target.environmentId : undefined;
     if (actionId === 'deployments.environments.create') {
