@@ -476,6 +476,7 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     message: string;
     reset: string | null;
     recovery: string | null;
+    modelDetails?: ReturnType<typeof presentSessionRuntimeIssue>['technicalLines'];
 }> | null {
     if (!error) return null;
     const teamCredentialFailure = presentExecutionRunTeamCredentialFailure(error);
@@ -490,7 +491,10 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });
         const message = readExecutionRunIssueReason(issue, error.runtimeIssueV1)
             ?? issue.message ?? presentExecutionRunTurnFailure(error.runtimeIssueV1.failureCause);
-        if (message) return { message, reset: issue.reset, recovery: issue.recovery };
+        if (message) return {
+            message, reset: issue.reset, recovery: issue.recovery,
+            ...(issue.recoveryAction === 'choose_model' ? { modelDetails: issue.technicalLines } : {}),
+        };
     }
     return {
         message: presentSessionStartupFailureRecovery([error.code])?.message ?? presentSessionStartupFailureCause(error.code)

@@ -123,6 +123,7 @@ import { hasBrowserContextComposerAttachments } from '@/sync/domains/session/inp
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { useSessionRealtimeTranscriptConsumer } from '@/hooks/session/useSessionRealtimeTranscriptConsumer';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { presentExecutionRunFailure, presentExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SessionUsageLimitRecoveryBanner } from '@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -1161,9 +1162,16 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 {stoppedDetachedTurn ? <Text testID="session-run-details-turn-stopped" style={{ color: theme.colors.text.secondary }}>
                     {t('status.canceled')}
                 </Text> : null}
-                {turnFailure && !transcriptStatesFailure && !conversationStatesFailure ? <Text testID="session-run-details-turn-failure" accessibilityRole="alert" style={{ color: theme.colors.text.secondary }}>
-                    {[turnFailure.message, turnFailure.reset].filter(Boolean).join(' · ')}
-                </Text> : null}
+                {turnFailure && !transcriptStatesFailure && !conversationStatesFailure ? <>
+                    <Text testID="session-run-details-turn-failure" accessibilityRole="alert" style={{ color: theme.colors.text.secondary }}>
+                        {[turnFailure.message, turnFailure.reset].filter(Boolean).join(' · ')}
+                    </Text>
+                    {turnFailure.modelDetails?.length ? <TechnicalDetailsDisclosure
+                        testID="session-run-details-model-failure-details"
+                        title={t('approvals.technicalDetails')}
+                        lines={turnFailure.modelDetails}
+                    /> : null}
+                </> : null}
                 {turnFailure?.recovery ? <RoundButton testID="session-run-details-turn-failure-action" size="small" display="default"
                     title={turnFailure.recovery} onPress={() => {
                         props.onRequestClose?.();
