@@ -287,7 +287,7 @@ describe("session organization mutations on SQLite", () => {
                     orderEntries: [workspace, pinnedOrder], labels: [label],
                 });
                 expect(imported.statusCode, imported.body).toBe(200);
-                expect(imported.json()).toEqual({ imported: { pins: 1, folders: 1, tags: 1, orderEntries: 2, labels: 1 } });
+                expect(imported.json()).toEqual({ imported: { pins: 1, folders: 1, tags: 1, orderEntries: attempt === 0 ? 2 : 1, labels: 1 } });
             }
             const where = { accountId: account.id };
             expect((await db.sessionPin.findMany({ where })).map(pin => pin.sessionId)).toEqual([session!.id]);
@@ -296,6 +296,49 @@ describe("session organization mutations on SQLite", () => {
             expect(await db.sessionOrganizationFolder.count({ where })).toBe(1);
             expect(await db.sessionOrganizationOrderEntry.findMany({ where, select: { itemKey: true } })).toEqual([{ itemKey: workspace.itemKey }]);
             expect(await db.sessionOrganizationLabel.findMany({ where, select: { scopeKey: true } })).toEqual([{ scopeKey: label.scopeKey }]);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each(["workspace", "group"] as const)("imports only missing %s order entries after a Home reorder", async (scopeKind) => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const app = createAuthenticatedTestApp();
+        registerSessionOrganizationRoutes(app);
+        await app.ready();
+        const headers = { "x-test-user-id": account.id };
+        const scopeKey = "order-scope";
+        const entry = (itemKey: string, sortKey: string) => ({ itemKind: scopeKind, itemKey, sortKey });
+        const reorder = (entries: ReturnType<typeof entry>[]) => app.inject({
+            method: "PUT", url: "/v2/session-organization/order", headers, payload: { scopeKind, scopeKey, entries },
+        });
+        const importOrder = () => app.inject({
+            method: "POST", url: "/v2/session-organization/import", headers,
+            payload: { pins: [], folders: [], tags: [], tagAssignments: [], labels: [],
+                orderEntries: [entry("a", "legacy-a"), entry("b", "legacy-b")].map(row => ({ ...row, scopeKind, scopeKey })),
+            },
+        });
+        const readOrder = () => db.sessionOrganizationOrderEntry.findMany({
+            where: { accountId: account.id, scopeKind, scopeKey }, orderBy: { itemKey: "asc" },
+            select: { itemKind: true, itemKey: true, sortKey: true },
+        });
+        const checkpoint = () => db.sessionOrganizationCheckpoint.findUniqueOrThrow({ where: { accountId: account.id } });
+        try {
+            expect((await reorder([entry("a", "initial-a"), entry("c", "home-c")])).statusCode).toBe(200);
+            // Home edits A after the legacy plan was prepared and before import admission.
+            expect((await reorder([entry("a", "edited-a"), entry("c", "home-c")])).statusCode).toBe(200);
+            const first = await importOrder();
+            expect(first.statusCode, first.body).toBe(200);
+            const expected = [entry("a", "edited-a"), entry("b", "legacy-b"), entry("c", "home-c")];
+            expect(await readOrder()).toEqual(expected);
+            expect(first.json().imported.orderEntries).toBe(1);
+
+            const beforeRepeat = await checkpoint();
+            const repeat = await importOrder();
+            expect(repeat.statusCode, repeat.body).toBe(200);
+            expect(repeat.json().imported.orderEntries).toBe(0);
+            expect(await readOrder()).toEqual(expected);
+            expect(await checkpoint()).toEqual(beforeRepeat);
         } finally {
             await app.close();
         }

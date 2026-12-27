@@ -47,7 +47,7 @@ import {
 } from "./organizationSnapshot";
 import type { SessionFolderAssignmentRecord } from "./organizationQueries";
 import {
-    reorderSessionOrganizationInTx,
+    insertMissingSessionOrganizationOrderInTx,
     reorderSessionPinsInTx,
 } from "./organizationOrdering";
 import { validateSessionOrganizationSessionOrderItems } from "./organizationOrderValidation";
@@ -281,7 +281,7 @@ export async function importLegacySessionOrganization(params: Readonly<{
                     }
                     importedOrderEntries += result.orderEntries.length;
                 } else {
-                    const result = await reorderSessionOrganizationInTx(tx, {
+                    const result = await insertMissingSessionOrganizationOrderInTx(tx, {
                         accountId: params.accountId,
                         request: orderRequest,
                         authentication: params.authentication,
