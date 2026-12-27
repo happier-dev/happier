@@ -10,6 +10,7 @@ import { resolveMachineVitalsNextStepsV1, type MachineVitalsNavigationStepV1 } f
 import { machineVitalsStepTab } from '@/components/machines/page/machinePageHref';
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
 import { machineDiskName, readMachineDiskLabel } from '@/components/machines/storage/storageViewModel';
+import type { MachineResourceAvailability } from '@/sync/domains/machines/resources/useMachineResourceSummary';
 import { t } from '@/text';
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
@@ -324,4 +325,13 @@ export function describeMachineSentence(input: Readonly<{
         tone: input.attention.level === 'needs_you' ? 'needs_you' : 'look',
         nextRefreshAtMs: detail.nextRefreshAtMs,
     };
+}
+
+/** The quiet word where a Machine's readings would otherwise stand. */
+export function describeMissingMachineReadings(availability: MachineResourceAvailability | null, compact = true): string | null {
+    if (availability?.kind === 'unavailable') return t('common.unavailable');
+    if (availability?.kind !== 'not_reported') return null;
+    return availability.reason === 'older_happier'
+        ? t(compact ? 'machineSummary.olderHappierShort' : 'machineSummary.olderHappier')
+        : t('machineSummary.unsupported');
 }

@@ -56,7 +56,7 @@ import type { MachineAttentionEntry } from '@/components/machines/attention/coll
 import { useMachineAttention } from '@/sync/domains/machines/resources/useMachineAttention';
 import { MachinesNeedsYouList } from '@/components/machines/attention/MachinesNeedsYouList';
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
-import { describeFleetDescription, describeFleetTitle, describeMachineAttentionWord, describeMachineReasonDetail, selectHeadlineReason } from '@/components/machines/summary/machineResourceSentences';
+import { describeFleetDescription, describeFleetTitle, describeMachineAttentionWord, describeMachineReasonDetail, describeMissingMachineReadings, selectHeadlineReason } from '@/components/machines/summary/machineResourceSentences';
 import { MachineEnrollmentRecoveryLine, MachineListRowSummaryContent, useMachinePublishedHeadlineReason } from '@/components/machines/summary/MachineListRowSummary';
 import { MACHINE_CARD_METRICS_HEIGHT_PX, MachineCardBody } from './MachineCardBody';
 import { CloudComputerPowerProvider, useCloudComputerRowActions } from './cloudComputerPower';
@@ -834,14 +834,8 @@ const MachineIndexMeter = React.memo(function MachineIndexMeter(props: Readonly<
 function describeQuiet(item: MachineIndexItem, availability: MachineResourceAvailability | null, compact = false): string | null {
     if (item.reason) return item.reason;
     if (!item.online) return item.presence;
-    if (availability?.kind === 'unavailable') return t('common.unavailable');
     if (availability?.kind === 'monitoring_off') return t('machineVitals.monitoring.modes.off');
-    if (availability?.kind === 'not_reported') {
-        return availability.reason === 'older_happier'
-            ? t(compact ? 'machineSummary.olderHappierShort' : 'machineSummary.olderHappier')
-            : t('machineSummary.unsupported');
-    }
-    return null;
+    return describeMissingMachineReadings(availability, compact);
 }
 
 /** One metric's cell: its figure, an offline missing-value mark, or the first cell's online refusal. */

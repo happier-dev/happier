@@ -66,7 +66,7 @@ import type { MachineResourceKey } from '@/sync/domains/machines/resources/machi
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { describeFleetTitle } from '@/components/machines/summary/machineResourceSentences';
+import { describeFleetTitle, describeMissingMachineReadings } from '@/components/machines/summary/machineResourceSentences';
 
 import { machineHeaderOriginKey, setMachineHeaderOrigin } from '@/components/machines/page/machineHeaderOrigin';
 import { measureInWindow } from '@/components/ui/popover/measure';
@@ -547,11 +547,10 @@ const MachinesPopoverRow = React.memo(function MachinesPopoverRow(props: Readonl
     const nameRef = React.useRef<React.ComponentRef<typeof Text>>(null);
     const onPress = React.useCallback(() => onOpen(row, [markRef.current, nameRef.current]), [onOpen, row]);
     const availability = useMachineResourceSummary({ serverId: row.serverId, machineId });
+    const quietWord = describeMissingMachineReadings(availability);
     const columns = row.online && props.metrics.length > 0 ? (
-        availability?.kind === 'not_reported' ? (
-            <Text style={styles.why} numberOfLines={1}>{t(availability.reason === 'older_happier' ? 'machineSummary.olderHappierShort' : 'machineSummary.unsupported')}</Text>
-        ) : availability?.kind === 'unavailable' ? (
-            <Text style={styles.why} numberOfLines={1}>{t('common.unavailable')}</Text>
+        quietWord !== null ? (
+            <Text style={styles.why} numberOfLines={1}>{quietWord}</Text>
         ) : (
             <MachineSummaryStrip testID={`sidebar-machines-row.${row.serverId}.${id}.summary`}
                 availability={availability} style={props.style} metrics={props.metrics} layout="columns" />

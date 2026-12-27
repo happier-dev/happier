@@ -61,6 +61,7 @@ import { ManagedMachineReadApprovalNotice } from '../managed/ManagedMachineReadA
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { useMachineResourceFleetAttention } from '@/sync/domains/machines/resources/useMachineResourceFleetAttention';
+import { describeMissingMachineReadings } from '@/components/machines/summary/machineResourceSentences';
 import { MachineEnrollmentRecoveryLine, MachineListRowSummaryContent, useMachinePublishedHeadlineReason } from '@/components/machines/summary/MachineListRowSummary';
 import { MachineSummaryStrip } from '@/components/machines/summary/MachineSummaryStrip';
 import { useMachineSummarySettingValue } from '@/components/machines/summary/useMachineSummarySetting';
@@ -207,7 +208,8 @@ const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
     const headline = useMachinePublishedHeadlineReason(row.serverId, machineId);
     const markRef = React.useRef<View>(null);
     const hasReadings = measures.metrics.length > 0 && availability?.kind === 'reporting' && availability.summary !== null;
-    const hasResourceLine = headline !== null || availability?.kind === 'needs_recovery';
+    const quietWord = measures.metrics.length > 0 ? describeMissingMachineReadings(availability) : null;
+    const hasResourceLine = headline !== null || availability?.kind === 'needs_recovery' || quietWord !== null;
     return <WorkspaceDestinationRow href={props.href} entityTitle={row.title}>{actions => (
         rail ? (
             <Item
@@ -222,7 +224,7 @@ const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
                 detail={railWord ?? undefined}
                 subtitle={row.enrollmentRecovery ? <MachineEnrollmentRecoveryLine /> : machineId && (hasResourceLine || hasReadings) ? (<>
                     {hasResourceLine ? <MachineListRowSummaryContent publishedHeadline={headline} serverId={row.serverId}
-                        machineId={machineId} online quietWord={null} figure={false} availability={availability} /> : null}
+                        machineId={machineId} online quietWord={quietWord} figure={false} availability={availability} /> : null}
                     {hasReadings ? <MachineSummaryStrip availability={availability} metrics={measures.metrics} style={measures.style}
                         layout="labelled-columns" testID={`settings.machines.row.${row.serverId}.${machineId}.summary`} /> : null}
                 </>) : undefined}

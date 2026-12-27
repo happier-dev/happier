@@ -374,7 +374,7 @@ it('gives a phone index row the popover\'s aligned CPU, Memory and Disk columns,
   }
 });
 
-it('shows a first reading failure once in the phone row, wide table and card', async () => {
+it('shows a first reading failure once in the Machines column and each index layout until Retry succeeds', async () => {
   const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
   const { resolveMachineResourceKey } = await import('@/sync/domains/machines/resources/machineRpc');
   const ReactNative = await import('react-native');
@@ -403,6 +403,12 @@ it('shows a first reading failure once in the phone row, wide table and card', a
     ] }], { currentAccount: true });
     await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['cpu', 'memory', 'disk'], machinesIndexViewV1: 'list' }));
     const tree = await renderPage();
+    const { MachinesColumn } = await import('@/components/machines/collection/MachinesColumn');
+    const column = await renderScreen(<MachinesColumn />);
+    const columnRow = () => column.tree.findAll(node => node.props.testID === 'settings.machines.row.srv_a.no-reading'
+      && typeof node.type === 'string')[0];
+    const columnUnavailable = () => columnRow()?.findAll(node => typeof node.type === 'string'
+      && node.props.children === 'common.unavailable').length;
     const layoutAt = async (width: number) => act(async () => {
       const stage = tree.findAll(node => node.props?.testID === 'machines.index.collection:stage' && typeof node.props?.onLayout === 'function')[0]!;
       stage.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 844 } } });
@@ -428,6 +434,7 @@ it('shows a first reading failure once in the phone row, wide table and card', a
       });
     };
     await assertFailure('phone');
+    await waitForHomeGovernance(() => expect(columnUnavailable()).toBe(1));
     await layoutAt(1440);
     await assertFailure('table');
     await act(async () => storage.getState().applyLocalSettings({ machinesIndexViewV1: 'grid' }));
@@ -437,7 +444,11 @@ it('shows a first reading failure once in the phone row, wide table and card', a
     const retry = tree.findAll(node => node.props?.testID === 'machines.index.freshness.retry' && typeof node.props?.onPress === 'function')[0];
     expect(retry).toBeTruthy();
     await pressTestInstanceAsync(retry!);
-    await waitForHomeGovernance(() => expect(unavailable()).toBe(0));
+    await waitForHomeGovernance(() => {
+      expect(machineResourceStore.getState(keys[0]!).summary?.sampledAt).toBe(sampledAt);
+      expect(unavailable()).toBe(0);
+      expect(columnUnavailable()).toBe(0);
+    });
   } finally {
     dimensions.mockRestore();
     vitalsRpc.mockReset();
