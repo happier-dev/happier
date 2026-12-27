@@ -7,7 +7,8 @@ export const PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH = '/v4/connect/qualif
 export const CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT = 'scope_switch_requires_reconnect';
 export { ConnectedAccountAccessModeV1Schema, type ConnectedAccountAccessModeV1 } from './connectedAccountAccessModeV1.js';
 import { z } from '../zodRuntimePolicy.js';
-import { ManagedResourceDependencyV1Schema, ManagedResourceDispositionV1Schema } from '../machines/managed/managedDependencyV1.js';
+import { ManagedResourceDispositionV1Schema } from '../machines/managed/managedDependencyV1.js';
+import { ConnectedAccountManagedResourcesReviewRequiredSchema } from './connectedServiceErrors.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 import type { PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 
@@ -186,7 +187,7 @@ export const QualifiedConnectedAccountCredentialMutationSupersededV4Schema =
   }));
 
 export const QualifiedConnectedAccountCredentialErrorV4Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ error: z.literal('managed_resources_review_required'), resources: z.array(ManagedResourceDependencyV1Schema) }),
+  ConnectedAccountManagedResourcesReviewRequiredSchema,
   z.strictObject({ error: z.literal('invalid-params') }),
   z.strictObject({ error: z.literal('connect_credential_not_found') }),
   z.strictObject({

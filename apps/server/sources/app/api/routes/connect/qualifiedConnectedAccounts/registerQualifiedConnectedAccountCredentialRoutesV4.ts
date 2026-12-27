@@ -73,6 +73,7 @@ import {
 } from "../providerAccountUsage/types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { projectGroupPolicyForFeature } from './groupPolicyProjection';
+import { projectConnectedAccountCredentialDeleteResponse } from '../credentials/credentialDeleteResponse';
 import { projectQualifiedProviderAccountUsageHistoryPage, streamQualifiedProviderAccountUsageHistory } from './usageHistoryStream';
 
 const StructuredServiceQuerySchema = z.strictObject({
@@ -566,7 +567,6 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                 error: "connect_credential_referenced_by_group",
             });
         }
-        if (result.status === "managed_resources_review_required") return reply.code(409).send({ error: result.status, resources: [...result.resources] });
         if (result.status === "ready") return reply.send({ status: "ready" });
         if (result.status === "superseded") {
             return reply.code(409).send({
@@ -576,7 +576,8 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                 configurationRevision: result.configurationRevision,
             });
         }
-        return reply.send({ success: true });
+        const response = projectConnectedAccountCredentialDeleteResponse(result);
+        return reply.code(response.statusCode).send(response.body);
     });
 
     app.post("/v4/connect/qualified/credential/refresh-lease", {

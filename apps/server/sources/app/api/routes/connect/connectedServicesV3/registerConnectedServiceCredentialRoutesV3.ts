@@ -1,6 +1,6 @@
 import { z } from "zod/mini";
 import type { Fastify } from "../../../types";
-import { CONNECTED_SERVICE_ERROR_CODES } from '@happier-dev/protocol/connect/connectedServiceErrors';
+import { CONNECTED_SERVICE_ERROR_CODES, ConnectedAccountManagedResourcesReviewRequiredSchema } from '@happier-dev/protocol/connect/connectedServiceErrors';
 import { ConnectedServiceCredentialMutationSupersededV1Schema, ConnectedServiceCredentialHealthV1Schema, ConnectedServiceCredentialRecordV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { ConnectedServiceIdSchema, type ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
@@ -22,6 +22,7 @@ import {
     validateConnectedServiceCredentialMutationGuard,
 } from "../credentials/mutationGuardSchema";
 import { ConnectedServiceCredentialDeleteQuerySchema } from "../credentials/credentialDeleteQuerySchema";
+import { projectConnectedAccountCredentialDeleteResponse } from "../credentials/credentialDeleteResponse";
 import {
     deleteQualifiedConnectedServiceCredentialForStorageMode,
     readQualifiedConnectedServiceCredentialForLegacyProjection,
@@ -302,6 +303,7 @@ export function registerConnectedServiceCredentialRoutesV3(app: Fastify): void {
                 409: z.union([
                     z.object({ error: z.literal("connect_credential_referenced_by_group") }),
                     ConnectedServiceCredentialMutationSupersededV1Schema,
+                    ConnectedAccountManagedResourcesReviewRequiredSchema,
                 ]),
             },
         },
@@ -346,6 +348,7 @@ export function registerConnectedServiceCredentialRoutesV3(app: Fastify): void {
             });
         }
 
-        return reply.send({ success: true });
+        const response = projectConnectedAccountCredentialDeleteResponse(result);
+        return reply.code(response.statusCode).send(response.body);
     });
 }

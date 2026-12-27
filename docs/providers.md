@@ -3484,6 +3484,13 @@ also requires signing out at the provider. The descriptor does not declare remot
 revocation support, so this notice accompanies every removal. Successful local
 removal does not show a remote-sign-out alert.
 
+The retained V2 (E2EE) and V3 (plaintext) DELETE routes return the same
+`managed_resources_review_required` HTTP 409 and dependency list as V4 when
+managed resources still depend on the credential. The older 0.2 App treats the
+409 as a failed removal and keeps its local preferences. Its fallback message
+can say the account was already removed even though the credential remains.
+The current App can present the review for those dependencies.
+
 Removing an account also cleans up Saved Secrets created by its connect form.
 The Home records those resource IDs when it commits the secret and credential
 together. After revocation, the shared Action passes them to the Saved Secret

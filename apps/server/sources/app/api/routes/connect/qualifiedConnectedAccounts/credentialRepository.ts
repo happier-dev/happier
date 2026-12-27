@@ -165,8 +165,10 @@ export type QualifiedConnectedServiceCredentialDeleteResult =
         configurationRevision: string | null;
     }>;
 
-type QualifiedConnectedServiceCredentialDeleteStorageResult =
-    QualifiedConnectedServiceCredentialDeleteResult;
+type QualifiedConnectedServiceCredentialDeleteStorageResult = Exclude<
+    QualifiedConnectedServiceCredentialDeleteResult,
+    { status: "ready" }
+>;
 
 export type QualifiedConnectedAccountsAccountCleanupResult = Readonly<{
     deletedCredentialCount: number;
@@ -3376,7 +3378,7 @@ export function deleteQualifiedConnectedServiceCredential(
         expectedStorageMode: "plain" | "sealed";
         cleanupGroupReferences: boolean;
         emergencyRevoke?: boolean;
-        reviewOnly?: boolean;
+        reviewOnly?: false;
         managedResourceDispositions?: readonly ManagedResourceDispositionV1[];
     }>,
 ): Promise<QualifiedConnectedServiceCredentialDeleteStorageResult>;
@@ -3391,7 +3393,7 @@ export async function deleteQualifiedConnectedServiceCredential(
         reviewOnly?: boolean;
         managedResourceDispositions?: readonly ManagedResourceDispositionV1[];
     }>,
-): Promise<QualifiedConnectedServiceCredentialDeleteStorageResult> {
+): Promise<QualifiedConnectedServiceCredentialDeleteResult> {
     const ref = QualifiedConnectedAccountRefSchema.parse(params.ref);
     try {
         return await inTx(async (tx) => {
