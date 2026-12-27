@@ -741,8 +741,8 @@ describe('ProviderConnectionsSettingsScreen', () => {
         expect(picker.onClose).not.toHaveBeenCalled();
     });
 
-    it('shows a detected Provider before Connect and asks nothing after it', async () => {
-        // This case retains the Action's default person confirmation in beforeEach.
+    it.each([false, true])('shows a detected Provider before Connect and honors saved Ask (%s)', async requireApproval => {
+        if (requireApproval) await account.home.requireUiApproval(account.serverId, 'providers.connections.enable_detected');
         installBundledProviderDeclarationsRpcBoundary(providerHarness);
         const candidate = {
             v: 1 as const, machineId: machine.id, contributionKey: 'happier.provider.ollama/ollama', providerName: 'Ollama',
@@ -767,9 +767,14 @@ describe('ProviderConnectionsSettingsScreen', () => {
         const detail = picker.modal.findAllByType(Item).map(item => `${item.props.title} ${item.props.subtitle}`).join(' ');
         for (const model of models) expect(detail).toContain(model.name);
         await picker.modal.pressByTestIdAsync('providers.add:primary');
-        await vi.waitFor(() => expect(run).toHaveBeenCalledWith(
-            expect.objectContaining({ action: 'enableDetected', machineId: machine.id, candidateId: candidate.candidateId }), expect.any(String)));
-        expect(Modal.confirm).not.toHaveBeenCalled();
+        if (requireApproval) {
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledOnce());
+            expect(run).not.toHaveBeenCalled();
+        } else {
+            await vi.waitFor(() => expect(run).toHaveBeenCalledWith(
+                expect.objectContaining({ action: 'enableDetected', machineId: machine.id, candidateId: candidate.candidateId }), expect.any(String)));
+            expect(Modal.confirm).not.toHaveBeenCalled();
+        }
     });
 
     it('closes the Provider picker after successful detected Connect withdraws its found row', async () => {

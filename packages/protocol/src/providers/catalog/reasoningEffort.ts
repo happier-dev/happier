@@ -36,6 +36,21 @@ export function findReasoningEffortOption<Option extends Readonly<{ id?: unknown
     ?? options.find(option => option.category === 'thought_level' && option.type === 'select');
 }
 
+type ReasoningModelOptions = readonly Readonly<{ id: string; options?: readonly Readonly<{ value: string }>[] }>[];
+
+export function offersModelReasoningEffort(options: ReasoningModelOptions | null | undefined, value: unknown): boolean {
+  return options?.find(option => option.id === PROVIDER_REASONING_EFFORT_OPTION_ID)?.options?.some(offered => offered.value === value) === true;
+}
+
+/** An effort chosen for an earlier model only carries over if the newly selected model offers it. */
+export function isCarriedReasoningEffortUnavailable(
+  effort: Readonly<{ value: unknown; updatedAt: number }>,
+  modelChosenAt: number,
+  options: ReasoningModelOptions | null | undefined,
+): boolean {
+  return effort.value != null && effort.updatedAt < modelChosenAt && !offersModelReasoningEffort(options, effort.value);
+}
+
 /** Read the selected effort from the host's resolved configuration options. */
 export function readProviderReasoningEffortSelection(
   options: Readonly<Record<string, Readonly<{ value: unknown }>>> | undefined,

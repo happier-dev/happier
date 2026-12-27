@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import type { ProviderDiscoveryCandidateV1 } from '@happier-dev/protocol/providers/detection/v1';
 
 import { randomUUID } from '@/platform/randomUUID';
@@ -55,7 +56,9 @@ export function useProviderFoundContinuation(input: Readonly<{
         }
         const connectionId = candidate.connection.status === 'matched' ? candidate.connection.connectionId : `pc_${randomUUID()}`;
         const result = await mutation.run({ action: 'enableDetected', machineId, connectionId, candidateId,
-            displayName: null, savedSecretId: null }, providerCandidatePendingKey(candidate), { confirmed: true });
+            displayName: null, savedSecretId: null }, providerCandidatePendingKey(candidate), {
+            presentUserConfirmation: { actionId: PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1.enableDetected },
+        });
         if (result?.status === 'error' && result.error.code === 'provider_secret_missing') {
             if (candidate.connection.status === 'matched') input.openConnection(candidate.connection.connectionId);
             else openAuthoringDraft(null);

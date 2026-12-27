@@ -938,22 +938,25 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     }, [addressedScope]);
 
     const setConnectionEnabled = React.useCallback(async (next: boolean) => {
+        let confirmedGrantRemoval = false;
         if (!next) {
             if (!query.catalog) return;
             const affectedMachines = new Set(query.catalog.machineGrants
                 .filter(grant => grant.connectionId === props.connectionId)
                 .map(grant => grant.machineId));
-            const confirmed = await Modal.confirm(
-                t('settingsProvidersCollection.turnOffAccountScope', { count: affectedMachines.size }),
-                undefined,
-                { confirmText: t('common.disable'), destructive: true },
-            );
-            if (!confirmed) return;
+            if (affectedMachines.size > 0) {
+                confirmedGrantRemoval = await Modal.confirm(
+                    t('settingsProvidersCollection.turnOffAccountScope', { count: affectedMachines.size }),
+                    undefined,
+                    { confirmText: t('common.disable'), destructive: true },
+                );
+                if (!confirmedGrantRemoval) return;
+            }
         }
         invalidateProbe();
         await mutation.run(buildProviderConnectionEnableMutation({
             connectionId: props.connectionId, enabled: next, access: 'connection',
-        }), 'enable:connection', next ? undefined : { confirmed: true });
+        }), 'enable:connection', confirmedGrantRemoval ? { confirmed: true } : undefined);
     }, [invalidateProbe, mutation, props.connectionId, query.catalog]);
 
     const setAccountEnabled = React.useCallback(async (next: boolean) => {

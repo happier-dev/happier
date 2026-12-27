@@ -3,6 +3,8 @@ import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatal
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { getAgentStaticModels } from '@happier-dev/agents';
+import { resolveApplicableSessionConfigOptionOverridesFromMetadataSnapshot } from '@happier-dev/agent-session-host/nativeSessionConfiguration';
+import { buildInactiveSessionResumeSpawnOptions } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
 import * as persistence from '@/persistence';
 import type { AgentProviderBindingMaterializeInput } from '@happier-dev/plugin-sdk/agents/runtime';
 // Composed first-party test: exercise the native materializer, not a replacement
@@ -2312,16 +2314,27 @@ describe('provider spawn authorization resolver', () => {
     { requested: 'high', allowed: true, declared: true, sendsUnlisted: null },
     { requested: undefined, allowed: true, declared: false, sendsUnlisted: null },
     { requested: 'high', allowed: true, declared: false, sendsUnlisted: null, reopensSession: true as const },
-    { requested: 'ultra', allowed: false, declared: true, sendsUnlisted: null, reopensSession: true as const },
-  ])('admits explicit effort against the selected Provider model ($requested, declared=$declared, unlisted=$sendsUnlisted, reopens=$reopensSession)', ({ requested, allowed, declared, controls, agentValues, sendsUnlisted, reopensSession }) => {
+    { requested: 'ultra', allowed: false, declared: true, sendsUnlisted: null, reopensSession: true as const, modelChosenAt: 1 },
+    { requested: 'ultra', allowed: true, declared: true, sendsUnlisted: null, reopensSession: true as const, modelChosenAt: 2 },
+  ])('admits effort against the selected Provider model ($requested, declared=$declared, unlisted=$sendsUnlisted, reopens=$reopensSession, modelChosenAt=$modelChosenAt)', ({ requested, allowed, declared, controls, agentValues, sendsUnlisted, reopensSession, modelChosenAt }) => {
     const modelId = controls ? 'observed-model' : 'model-a';
     const settings = ProviderSettingsV1Schema.parse({ ...grantedSettings(), manualModelsByConnectionId: {
       [connectionId]: [{ id: 'model-a', addedAt: 1, ...(declared ? { reasoningEffortLevels: ['low', 'high'] } : {}) }],
     } });
     const prepare = vi.fn(() => ({ v: 1 as const, materialization: 'engineConfig' as const, adapterBindingKey: 'gateway' }));
+    const selection = { v: 1 as const, updatedAt: modelChosenAt ?? 1,
+      ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId } };
+    const effort = requested !== undefined ? { v: 1 as const, updatedAt: 1,
+      overrides: { reasoning_effort: { value: requested, updatedAt: 1 } } } : undefined;
+    const metadata = { machineId: 'machine-a', path: '/workspace/project', flavor: 'codex', codexSessionId: 'thread-1',
+      modelSelectionIntentV1: { v: 1, updatedAt: selection.updatedAt, selection: selection.ref },
+      sessionConfigOptionOverridesV1: effort };
+    const reopen = modelChosenAt === undefined ? undefined : buildInactiveSessionResumeSpawnOptions({
+      sessionId: 'stopped-session', rawSession: {}, metadata, incomingOptions: { sessionConfigOptionOverrides: effort },
+    });
+    if (modelChosenAt !== undefined) expect(reopen?.modelSelection).toEqual(selection);
     const result = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
-      selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex',
-        providerConnectionId: connectionId, modelId } },
+      selection: reopen?.modelSelection ?? selection,
       machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex',
       accountSettings: accountSettings(settings), providerSettings: settings, registry,
       dnsEvidenceByEndpointUrl: dns, lease: lease(prepare, true, 'restart_session', registry.providersByContributionKey,
@@ -2329,10 +2342,15 @@ describe('provider spawn authorization resolver', () => {
       ...(reopensSession ? { reopensSession } : {}),
       ...(controls ? { runtimeModelDescriptor: { id: modelId, name: modelId,
         capabilities: { reasoningControls: controls, toolRoundTrips: 'supported' as const } } } : {}),
-      ...(requested !== undefined ? { sessionConfigOptionOverrides: { v: 1 as const, updatedAt: 1,
-        overrides: { reasoning_effort: { value: requested, updatedAt: 1 } } } } : {}),
+      sessionConfigOptionOverrides: reopen ? reopen.sessionConfigOptionOverrides : effort,
     }));
     expect(result.ok).toBe(allowed);
+    if (result.ok && reopen) {
+      expect(resolveApplicableSessionConfigOptionOverridesFromMetadataSnapshot({
+        metadata, modelSelection: selection.ref,
+        providerModelOptions: result.authorization.binding.selection.model.modelOptions ?? null,
+      })).toEqual([]);
+    }
     if (!allowed) {
       expect(result).toMatchObject({ ok: false, error: {
         code: 'provider_model_config_option_unsupported', retryable: false, action: 'choose_model' } });
@@ -2375,10 +2393,11 @@ describe('provider spawn authorization resolver', () => {
   });
 
   it.each([
-    { toolRoundTrips: 'supported', experimental: false },
-    { toolRoundTrips: 'unsupported', experimental: false },
-    { toolRoundTrips: 'supported', experimental: true },
-  ] as const)('uses a cold managed family declaration ($toolRoundTrips, experimental=$experimental)', ({ toolRoundTrips, experimental }) => {
+    { toolRoundTrips: 'supported', experimental: false, effort: undefined },
+    { toolRoundTrips: 'unsupported', experimental: false, effort: undefined },
+    { toolRoundTrips: 'unsupported', experimental: false, effort: 'on' },
+    { toolRoundTrips: 'supported', experimental: true, effort: undefined },
+  ] as const)('uses a cold managed family declaration ($toolRoundTrips, experimental=$experimental, effort=$effort)', ({ toolRoundTrips, experimental, effort }) => {
     const familyDefinition = ProviderContributionV1Schema.parse({ ...managedContribution.definition,
       compatibilityOverrides: experimental ? managedContribution.definition.compatibilityOverrides?.map(override => ({
         ...override, status: 'experimental',
@@ -2406,6 +2425,7 @@ describe('provider spawn authorization resolver', () => {
       accountSettings: { providerSettingsV1: settings }, providerSettings: settings, registry: familyRegistry,
       dnsEvidenceByEndpointUrl: new Map(), lease: lease(), managedProviderRuntime: exactManagedProviderRuntime(),
       managedPurposeBindingSnapshot,
+      ...(effort ? { sessionConfigOptionOverrides: { v: 1, updatedAt: 1, overrides: { reasoning_effort: { value: effort, updatedAt: 1 } } } } : {}),
     }));
     expect(result, JSON.stringify(result)).toMatchObject(toolRoundTrips === 'supported' ? { ok: true }
       : { ok: false, error: { code: 'provider_incompatible_with_agent' } });

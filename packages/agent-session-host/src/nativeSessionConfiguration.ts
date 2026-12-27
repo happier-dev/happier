@@ -16,7 +16,7 @@ import {
 import { readAcpConfigOptionIntentFromMetadata, readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { readSessionModelSelectionIntentSourceV1, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import { isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
-import { findReasoningEffortOption, PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { findReasoningEffortOption, isCarriedReasoningEffortUnavailable, offersModelReasoningEffort, PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import {
@@ -76,7 +76,7 @@ export function applyNativeAgentConfigurationUpdate(
     // An effort chosen for the model before stays only where the next one offers it.
     const { [PROVIDER_REASONING_EFFORT_OPTION_ID]: _effort, ...otherOptions } = current.options;
     const options = nextModel && nextModel.id !== currentProviderBinding?.model.id && effort
-        && !offersReasoningEffort(nextModel.modelOptions, effort.value) ? otherOptions : current.options;
+        && !offersModelReasoningEffort(nextModel.modelOptions, effort.value) ? otherOptions : current.options;
     const workspaceWrites = update.workspaceWrites ?? (getWorkspaceWrites ? getWorkspaceWrites() : current.workspaceWrites);
     const intent = AgentSessionConfigurationSnapshotV1Schema.parse({
         ...(current.allowedTools === undefined ? {} : { allowedTools: current.allowedTools }),
@@ -149,10 +149,6 @@ type ConfigurationModelSelection = SessionModelRef | Pick<ProviderBoundModelRef,
 
 type ProviderModelOptions = readonly Readonly<{ id: string; options?: readonly Readonly<{ value: string }>[] }>[];
 
-function offersReasoningEffort(options: ProviderModelOptions | null | undefined, value: ConfigOptionValueId): boolean {
-  return options?.find(option => option.id === PROVIDER_REASONING_EFFORT_OPTION_ID)?.options?.some(offered => offered.value === value) === true;
-}
-
 /**
  * An effort chosen before the Session's Provider model belongs to the model before. It goes along only where
  * the new model offers it. Without that model's descriptor nothing is known, and the choice stays.
@@ -168,12 +164,13 @@ function isEffortOfEarlierProviderModel(
   const earlier = source.status === 'canonical' ? source.intent : null;
   const chosenAt = selected?.updatedAt ?? earlier?.updatedAt;
   const ref = selected?.ref ?? earlier?.selection;
-  if (!ref || chosenAt === undefined || candidate.updatedAt >= chosenAt) return false;
-  if (providerModelOptions !== undefined) return !offersReasoningEffort(providerModelOptions, candidate.valueId);
+  if (!ref || chosenAt === undefined) return false;
+  const effort = { value: candidate.valueId, updatedAt: candidate.updatedAt };
+  if (providerModelOptions !== undefined) return isCarriedReasoningEffortUnavailable(effort, chosenAt, providerModelOptions);
   const binding = metadata?.providerBindingV1 as SessionOwnerCompatibilityViewV1['providerBindingV1'] | undefined;
   const connectionId = 'source' in ref ? readSessionModelRefProviderConnectionId(ref) : ref.providerConnectionId;
   return binding?.model?.id === ref.modelId && binding.connectionId === connectionId
-    && !offersReasoningEffort(binding.model.modelOptions, candidate.valueId);
+    && isCarriedReasoningEffortUnavailable(effort, chosenAt, binding.model.modelOptions);
 }
 
 function normalizeValueId(raw: unknown): ConfigOptionValueId | undefined {

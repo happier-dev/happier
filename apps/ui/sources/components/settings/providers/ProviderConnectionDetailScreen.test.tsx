@@ -1093,7 +1093,8 @@ describe('ProviderConnectionDetailScreen', () => {
         }
         const turnOff = async () => { await act(async () => { screen.findByTestId('provider-connection-enabled')?.props.onValueChange(false); }); };
 
-        if (accountOn) {
+        const removesComputerGrants = accountOn && onMachines.length > 0;
+        if (removesComputerGrants) {
             confirm.mockResolvedValueOnce(false);
             await turnOff();
             expect(confirm).toHaveBeenCalledExactlyOnceWith('settingsProvidersCollection.turnOffAccountScope(count=' + onMachines.length + ')', undefined,
@@ -1111,7 +1112,7 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(stored.catalog.accountGrants).toEqual([]);
         expect(stored.catalog.machineGrants).toEqual(!accountOn
             ? catalog.machineGrants.filter(grant => grant.machineId !== selectedMachineId) : []);
-        expect(confirm).toHaveBeenCalledTimes(accountOn ? 1 : 0);
+        expect(confirm).toHaveBeenCalledTimes(removesComputerGrants ? 1 : 0);
 
         await waitForHomeGovernance(() => expect(screen.findByTestId('provider-connection-enabled')?.props).toMatchObject({ value: false, disabled: false }));
         await waitForHomeGovernance(() => expect(status() === 'settingsProvidersCollection.gateway.statusOff').toBe(left.length === 0));
@@ -3977,10 +3978,18 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(run).not.toHaveBeenCalled();
     });
 
-    it('turns the whole connection off from the header with one connection-scope disable', async () => {
+    it.each([
+        { hasMachineGrant: false, savedAsk: false },
+        { hasMachineGrant: true, savedAsk: false },
+        { hasMachineGrant: false, savedAsk: true },
+    ])('turns the whole connection off from the header (computer grant: $hasMachineGrant, saved Ask: $savedAsk)', async ({ hasMachineGrant, savedAsk }) => {
+        if (savedAsk) {
+            await account.home.requireUiApproval(account.serverId, 'providers.connections.enabled.set');
+            confirm.mockResolvedValueOnce(false);
+        }
         state.connection = connection({
             authorized: true,
-            grants: { accountEnabled: true, enabledMachineIds: ['machine-a'], effectiveState: 'valid' },
+            grants: { accountEnabled: true, enabledMachineIds: hasMachineGrant ? ['machine-a'] : [], effectiveState: 'valid' },
         });
         const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_a',
             source: { kind: 'contribution', contributionKey: 'acme.plugin/acme' }, role: 'default',
@@ -3991,7 +4000,7 @@ describe('ProviderConnectionDetailScreen', () => {
                 connections: [saved], accountGrants: [{ v: 1, connectionId: 'pc_a',
                     connectionSecurityFingerprint: 'retained-account-security', confirmedAt: 1 }],
                 machineGrants: [{ v: 1, connectionId: 'pc_a', machineId: 'machine-a',
-                    endpointSetFingerprint: 'retained-endpoints', connectionSecurityFingerprint: 'retained-machine-security', confirmedAt: 1 }],
+                    endpointSetFingerprint: 'retained-endpoints', connectionSecurityFingerprint: 'retained-machine-security', confirmedAt: 1 }].filter(() => hasMachineGrant),
             }) });
         const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');
         const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
@@ -4000,10 +4009,16 @@ describe('ProviderConnectionDetailScreen', () => {
 
         await act(async () => { await enabled?.props.onValueChange(false); });
 
-        await waitForHomeGovernance(() => expect(stored.writes).toBe(1));
-        expect(stored.writes).toBe(1);
-        expect(stored.catalog.accountGrants).toEqual([]);
-        expect(stored.catalog.machineGrants).toEqual([]);
+        if (savedAsk) {
+            await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledOnce());
+            expect(stored.writes).toBe(0);
+            expect(stored.catalog.accountGrants).toHaveLength(1);
+        } else {
+            await waitForHomeGovernance(() => expect(stored.writes).toBe(1));
+            expect(stored.catalog.accountGrants).toEqual([]);
+            expect(stored.catalog.machineGrants).toEqual([]);
+            expect(confirm).toHaveBeenCalledTimes(hasMachineGrant ? 1 : 0);
+        }
         expect(run).not.toHaveBeenCalled();
     });
 
