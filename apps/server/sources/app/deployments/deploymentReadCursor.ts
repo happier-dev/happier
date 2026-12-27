@@ -2,14 +2,17 @@ import { z } from 'zod/mini';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import type { DeploymentEnvironmentListInputV1, DeploymentTargetLinksListInputV1 } from '@happier-dev/protocol';
+import type { MachineDeploymentReferencesInputV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { deploymentFailure } from './deploymentAdmission';
 
 const sealed = z.strictObject({ t: z.literal('sealed_v1'), c: z.string().check(z.minLength(1)) });
-type DeploymentListCursorInput = DeploymentEnvironmentListInputV1 | DeploymentTargetLinksListInputV1 | Readonly<{
+type DeploymentListCursorInput = DeploymentEnvironmentListInputV1 | DeploymentTargetLinksListInputV1 | MachineDeploymentReferencesInputV1 | Readonly<{
     serverId: string; projectSourceId?: string; domainIds?: readonly string[]; cursor?: string; pageKind: 'domains' | 'data';
 }>;
-const path = (actorAccountId: string, input: DeploymentListCursorInput) => 'pageKind' in input ? [
+const path = (actorAccountId: string, input: DeploymentListCursorInput) => 'homeId' in input ? [
+    'deployments', 'machine-references', 'page', 'v1', JSON.stringify([actorAccountId, input.homeId, input.machineId]),
+] : 'pageKind' in input ? [
     'deployments', input.pageKind, 'page', 'v1', JSON.stringify([actorAccountId, input.serverId, input.projectSourceId ?? null,
         ...(input.domainIds === undefined ? [] : [[...new Set(input.domainIds)].sort()])]),
 ] : 'scope' in input ? [

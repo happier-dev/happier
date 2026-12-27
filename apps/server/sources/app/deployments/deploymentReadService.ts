@@ -165,16 +165,19 @@ function deploymentMachineReferenceWhere(machineId: string) {
 /** Machine removal reads only matching relational custody, including retained/tombstoned links. */
 export async function readDeploymentMachineReferencesInTx(tx: Tx, actorAccountId: string,
     input: MachineDeploymentReferencesInputV1, authentication: DeploymentAuthentication = {},
-): Promise<MachineDeploymentReferencesPageV1 | ReturnType<typeof deploymentFailure<'deployment_unavailable'>>> {
+): Promise<MachineDeploymentReferencesPageV1 | ReturnType<typeof deploymentFailure<'deployment_unavailable'>> | ReturnType<typeof refuseDeploymentReadCursor>> {
     if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) return deploymentFailure('deployment_unavailable', { phase: 'deployment.machine.references.server', causeKind: 'server_mismatch' });
     const access = await resolveEffectiveMachineAccessForMachinesInTx(tx, { accountIds: [actorAccountId], machineIds: [input.machineId] });
     if (!access.get(input.machineId)?.get(actorAccountId)) return deploymentFailure('deployment_unavailable', { phase: 'deployment.machine.references.access', causeKind: 'access_denied' });
+    let cursor: string | undefined;
+    try { cursor = openDeploymentReadCursor(actorAccountId, input); }
+    catch { return refuseDeploymentReadCursor(); }
     const limit = ARTIFACT_LIST_PAGE_MAX_ITEMS_V1;
     const capturedDomainEnvironmentIds = await readDeploymentDomainEnvironmentIdsForMachineInTx(tx, {
-        machineId: input.machineId, afterEnvironmentId: input.cursor, limit: limit + 1,
+        machineId: input.machineId, afterEnvironmentId: cursor, limit: limit + 1,
     });
     const rows = await tx.deploymentEnvironment.findMany({ where: {
-        ...(input.cursor ? { id: { gt: input.cursor } } : {}),
+        ...(cursor ? { id: { gt: cursor } } : {}),
         OR: [deploymentMachineReferenceWhere(input.machineId), { id: { in: capturedDomainEnvironmentIds } }],
     }, select: { id: true, projectSourceId: true, controllerMachineId: true, buildMachineId: true, edgeMachineId: true, telemetryMachineId: true,
         runtimeTargetLinkId: true, deployments: { where: { state: { in: deploymentInProgressStates() }, OR: [
@@ -209,10 +212,9 @@ export async function readDeploymentMachineReferencesInTx(tx: Tx, actorAccountId
             deploymentDomains: row.domains.flatMap(domain => projectDeploymentDomainMachineReferences(domain, input.machineId)),
             deploymentRoles: MachineDeploymentReferenceRoleV1Schema.options.filter(role => roles.has(role)) });
     }
+    const lastScanned = selected.at(-1);
     return { homeId: input.homeId, machineId: input.machineId, coverage, references,
-        // A cursor must not disclose an unreadable Environment id. If no
-        // admitted row can advance this page, coverage already records partial.
-        nextCursor: rows.length > limit ? references.at(-1)?.id ?? null : null };
+        nextCursor: rows.length > limit && lastScanned ? sealDeploymentReadCursor(actorAccountId, input, lastScanned.id) : null };
 }
 
 const PLAIN_DOMAIN_ORIGIN_CACHE_MAX_ENTRIES = 4_096;

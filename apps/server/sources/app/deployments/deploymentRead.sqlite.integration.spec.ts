@@ -4,6 +4,7 @@ import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/te
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { MachineDeploymentReferencesPageV1Schema, readMachineDeploymentReferencesV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { createDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
@@ -43,6 +44,72 @@ describe('deployment detail admission cost', () => {
             env: { HAPPIER_SERVER_IDENTITY_ID: serverId } });
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
+
+    it('continues past a full unreadable Machine reference page without disclosing hidden Environment ids', async () => {
+        const [reader, otherOwner] = await Promise.all([0, 1].map(() => db.account.create({ data: { encryptionMode: 'plain' } })));
+        const [visibleSource, hiddenSource] = await Promise.all([reader, otherOwner].map(owner => inTx(tx =>
+            createProjectSourceInTx(tx, owner.id, { serverId, requestKey: randomUUID(), name: 'Machine references' }))));
+        if (!visibleSource.ok || !hiddenSource.ok) throw new Error('Could not create Sources');
+        const [machine, peer] = await Promise.all(['Reference', 'Other'].map(host => db.machine.create({ data: {
+            id: randomUUID(), accountId: reader.id, installationId: randomUUID(),
+            metadata: encodePlainMachineStoredContent({ host, platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/tmp', happyHomeDir: '/tmp/happier' }),
+            dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+        } })));
+        const base = { protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+            contentHeaderVersion: 1, contentBodyVersion: 1 };
+        const hiddenIdPrefix = `a-private-${hiddenSource.source.id}-`;
+        // Retained custody can outlive the reader's access to its Source.
+        await db.deploymentEnvironment.createMany({ data: Array.from({ length: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 }, (_, index) => ({
+            ...base, id: `${hiddenIdPrefix}${String(index).padStart(4, '0')}`,
+            projectSourceId: hiddenSource.source.id, createdByAccountId: otherOwner.id,
+            controllerMachineId: machine.id, deletedAt: new Date(),
+        })) });
+        const visible = await db.deploymentEnvironment.create({ data: { ...base, id: `z-visible-${visibleSource.source.id}`,
+            projectSourceId: visibleSource.source.id, createdByAccountId: reader.id, controllerMachineId: peer.id } });
+        const target = await db.deploymentTargetLink.create({ data: { environmentId: visible.id,
+            role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', state: 'configured',
+            machineId: peer.id, createdByAccountId: reader.id, contentHeaderVersion: 1, contentBodyVersion: 1 } });
+        const domainId = randomUUID();
+        await db.deploymentDomain.create({ data: { id: domainId, environmentId: visible.id, targetLinkId: target.id,
+            state: 'removing', createdByAccountId: reader.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+            capturedPlacements: [{ desired: false, listener: 'privateOrigin',
+                installationPublicKey: privacyKit.encodeBase64(new Uint8Array(32)),
+                placement: { serverId, accountId: reader.id, environmentId: visible.id, targetLinkId: target.id, domainId,
+                    machineId: machine.id, installationId: machine.installationId!, nativeServer: 'private',
+                    actionOperationId: randomUUID(), requestId: randomUUID() },
+                content: { contentArtifactId: randomUUID(), contentHeaderVersion: 1, contentBodyVersion: 1 } }],
+        } });
+
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const read = (input: { homeId: string; machineId: string; cursor?: string }) => app.inject({ method: 'GET',
+                url: `/v1/deployments/machine-references?${new URLSearchParams(input)}`,
+                headers: { 'x-test-user-id': reader.id } });
+            const readPage = async (input: Parameters<typeof read>[0]) => {
+                const response = await read(input);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.body).not.toContain(hiddenIdPrefix);
+                expect(response.body).not.toContain(hiddenSource.source.id);
+                return MachineDeploymentReferencesPageV1Schema.parse(response.json());
+            };
+            const selection = { homeId: serverId, machineId: machine.id };
+            const first = await readPage(selection);
+            expect(first).toMatchObject({ coverage: 'partial', references: [], nextCursor: expect.any(String) });
+            const cursor = first.nextCursor!;
+            const envelope = JSON.parse(cursor);
+            expect(envelope).toEqual({ t: 'sealed_v1', c: expect.any(String) });
+            expect(Buffer.from(privacyKit.decodeBase64(envelope.c)).toString('utf8')).not.toContain(hiddenIdPrefix);
+            const wrongMachine = await read({ ...selection, machineId: peer.id, cursor });
+            expect(wrongMachine.statusCode).toBe(400);
+            expect(wrongMachine.json()).toMatchObject({ ok: false, error: 'deployment_invalid' });
+
+            // Services and the census both consume this reader over actual Home pages.
+            const references = await readMachineDeploymentReferencesV1(selection, input =>
+                input.cursor ? readPage(input) : Promise.resolve(first));
+            expect(references).toMatchObject({ coverage: 'partial', nextCursor: null,
+                references: [{ id: visible.id, deploymentRoles: ['retiring'] }] });
+        });
+    });
 
     it('shows a created Environment in the first Account inventory page without extra inventory reads', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
