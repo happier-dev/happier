@@ -48,6 +48,8 @@ export function PlanAddOns(props: Readonly<{
     voicePacks?: NonNullable<AccountPlanResponseV1['offers']>['voicePacks'];
     backupVault?: NonNullable<AccountPlanResponseV1['offers']>['backupVault'];
     backupVaultReplacement?: AccountPlanResponseV1['backupVaultReplacement'];
+    backupVaultSubscription?: AccountPlanResponseV1['backupVaultSubscription'];
+    onManageBackupVault?: () => void;
     onBackupVault: (offerId: string) => void;
 }>) {
     const router = useRouter();
@@ -61,6 +63,10 @@ export function PlanAddOns(props: Readonly<{
     const vaultNotice = replacement?.renewed
         ? t('planSurface.vaultRenewedNotice')
         : replacement ? t('planSurface.vaultRenewalNotice', { date: formatPlanDate(Date.parse(replacement.previousDeletedAt)) }) : null;
+    const subscription = props.backupVaultSubscription;
+    const vaultPeriod = subscription?.endsAt != null && subscription.renews !== undefined
+        ? t(subscription.renews ? 'planSurface.planRenewsOn' : 'planSurface.planEndsLine', { date: formatPlanDate(subscription.endsAt) })
+        : null;
     const rows: AddOnRow[] = [
         ...(props.showSupporter ? [{
             id: 'supporter',
@@ -76,7 +82,10 @@ export function PlanAddOns(props: Readonly<{
         ...(voicePack ? [{ id: 'voice', icon: 'microphone' as const, title: t('planSurface.addOnVoiceTitle'), subtitle: t('planSurface.addOnVoiceBody'), detail: formatMinorAmount(voicePack.amountMinor, voicePack.currency), onPress: () => showHappierVoiceMinutesSheet() }] : []),
         ...(web ? [{
             id: 'vault', icon: 'archive' as const, title: t('planSurface.addOnVaultTitle'),
-            subtitle: vaultNotice ?? t('planSurface.addOnVaultBody'), wrapSubtitle: vaultNotice !== null,
+            subtitle: subscription
+                ? [formatStorageBytes(subscription.storageBytes), vaultPeriod, vaultNotice].filter(Boolean).join(' · ')
+                : vaultNotice ?? t('planSurface.addOnVaultBody'),
+            wrapSubtitle: vaultNotice !== null,
             onPress: null,
         }] : []),
         ...(web ? props.backupVault?.map((offer): AddOnRow => ({
@@ -93,7 +102,12 @@ export function PlanAddOns(props: Readonly<{
     ];
     return (
         <ItemGroup title={t('planSurface.addOnsTitle')} testID="plan-add-ons">
-            {rows.map((row) => <AddOnItem key={row.id} row={row} />)}
+            {rows.flatMap((row) => [
+                <AddOnItem key={row.id} row={row} />,
+                ...(row.id === 'vault' && props.onManageBackupVault ? [
+                    <Item key="manage-vault" title={t('planSurface.manageBilling')} testID="plan-manage-vault" onPress={props.onManageBackupVault} />,
+                ] : []),
+            ])}
         </ItemGroup>
     );
 }

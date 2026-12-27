@@ -455,7 +455,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     inputHints: {
       description: 'Open the billing portal on this device. The provider asks for an email code.',
       title: 'Manage billing',
-      fields: [{ path: 'target', title: 'Target', widget: 'text' }],
+      fields: [{ path: 'target', title: 'Target', description: 'Choose app_store, play, or polar. Omit to use the Account’s default.', widget: 'text' }],
     },
   },
   {

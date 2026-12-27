@@ -1,5 +1,5 @@
 import { normalizePlanBillingSource, readPlanStoreProductId, type BillingCheckoutReceiptV1, type NativeReferralOfferV1,
-    resolveAccountPlanStandingV1, type AccountPlanResponseV1, type PlanDefinitionV1, type PlanPriceV1, type SupporterOfferV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+    resolveAccountPlanStandingV1, SupporterGitHubCompletionV1Schema, type AccountPlanResponseV1, type PlanDefinitionV1, type PlanPriceV1, type SupporterOfferV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { isSupporterPurchaseKind, SupporterCodeV1Schema, type SupporterCodeStatusV1 } from '@happier-dev/protocol/plans/supporterV1';
 import { HAPPIER_CLOUD_ORIGIN, isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { Platform } from 'react-native';
@@ -450,9 +450,15 @@ export async function openSupporterGitHubClaim(accountId: string, publishGitHubL
 }
 
 /** GitHub sent the person back with `?github=<completion>`; only the proof that started the claim can apply it. */
-export async function completeSupporterGitHubClaim(accountId: string, completion: string): Promise<boolean> {
+export async function completeSupporterGitHubClaim(accountId: string, completion: string) {
     const completed = await postSupporterGitHub(accountId, '/v1/supporter/github/complete', { pending: completion });
-    return completed?.response.ok ?? false;
+    if (!completed?.response.ok) return 'failed';
+    try {
+        const { linked } = SupporterGitHubCompletionV1Schema.parse(await completed.response.json());
+        return completed.current() ? linked : 'failed';
+    } catch {
+        return 'failed';
+    }
 }
 
 export type BillingManageOpenResult = 'opened' | 'failed'
@@ -469,11 +475,12 @@ function resolveBillingManageTarget(source: string | null): 'app_store' | 'play'
     return supportsHostedCheckout() ? 'polar' : null;
 }
 
-export function readPersonalWebSubscriptions(data: AccountPlanResponseV1 | null): readonly PersonalSubscription[] {
-    return supportsHostedCheckout() ? data?.personalSubscriptions?.filter(plan => plan.source === 'polar') ?? [] : [];
+export function readWebManageSubscriptions(data: AccountPlanResponseV1 | null): readonly PersonalSubscription[] {
+    return supportsHostedCheckout() ? data?.personalSubscriptions ?? [] : [];
 }
 
-export function readAccountPlanManageSource(data: AccountPlanResponseV1): 'app_store' | 'play' | 'polar' | null {
+export function readAccountPlanManageSource(data: AccountPlanResponseV1, target?: string): PersonalSubscription['source'] | null {
+    if (target === 'app_store' || target === 'play' || target === 'polar') return target;
     const { plan } = data;
     const source = normalizePlanBillingSource(plan?.source ?? null);
     if (plan?.via === 'account' && source === 'polar' && supportsHostedCheckout()) return source;
@@ -483,7 +490,8 @@ export function readAccountPlanManageSource(data: AccountPlanResponseV1): 'app_s
     if (preferred && resolveBillingManageTarget(preferred.source)) return preferred.source;
     // Preserve the portal for an ended or overdue plan that still appears in the personal Plan record.
     if (plan?.via === 'account' && (source === 'app_store' || source === 'play') && resolveBillingManageTarget(source)) return source;
-    return readPersonalWebSubscriptions(data).length ? 'polar' : null;
+    return supportsHostedCheckout() && (data.backupVaultSubscription || readWebManageSubscriptions(data).some(plan => plan.source === 'polar'))
+        ? 'polar' : null;
 }
 
 /** Opens the billing provider's portal: a signed-in session where the server issues one, else the public email-code portal. */

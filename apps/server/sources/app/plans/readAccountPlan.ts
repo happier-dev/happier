@@ -21,7 +21,8 @@ import { resolveHostedVoicePackOffers } from "@/app/voice/hostedVoiceQuota";
 import { resolvePublishedHomeDisplayName } from "@/app/teams/invitations/joinScreenHome";
 
 import { resolveLimitTable, UNLIMITED_ACCOUNT_LIMITS, withTeamAnalyticsPoolLimit } from "./accountLimits";
-import { backupVaultCheckoutOfferId, readBackupVaultCheckoutCatalog } from "./backupVaultConfig";
+import { readAccountBackupVaultInTx } from "./accountPlanAddOns";
+import { backupVaultCheckoutOfferId, readBackupVaultCheckoutCatalog, readBackupVaultConfig } from "./backupVaultConfig";
 import { DEFAULT_SUPPORTER_PORTAL_URL, defaultSupporterOffer } from "./plansConfig";
 import { selectHostedTeamSeatPrice } from "./teamSeatPrice";
 import { readAccountQuotaSnapshotInTx } from './planQuotaSnapshot';
@@ -127,6 +128,10 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const vault = params.bits.plans ? readBackupVaultCheckoutCatalog(params.env) : null;
     const vaultConfig = vault?.ok ? vault.config : null;
     const vaultRegion = readBackupVaultB2Config(params.env)?.region;
+    const vaultBillingConfig = params.bits.plans ? readBackupVaultConfig(params.env) : null;
+    const paidVault = vaultBillingConfig?.ok && vaultBillingConfig.config
+        ? await readAccountBackupVaultInTx(tx, params.accountId, vaultBillingConfig.config)
+        : null;
     const showAlwaysOnOffer = table.ok && hasConfiguredAlwaysOnOffer(table) && (table.plans.size === 0 || params.bits.plans);
     const showIncludedMonitors = params.bits.plans && (resolved.limits.includedServerMonitors ?? 0) > 0;
     // Both usage and the offer consume the active enrollment projection.
@@ -233,6 +238,9 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         supporterRing: account.supporterRing,
         contributor: contributor ? toContributorPass(contributor) : null,
         walletAvailable: { apple: wallet.apple !== null, google: wallet.google !== null },
+        ...(paidVault && { backupVaultSubscription: {
+            storageBytes: paidVault.storageBytes, renews: paidVault.renews, endsAt: paidVault.endsAt,
+        } }),
         ...(backupVaultReplacement && { backupVaultReplacement }),
         offers: {
             deploymentCredentialCustody: readDeploymentCredentialCustody(),

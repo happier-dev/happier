@@ -297,9 +297,9 @@ export function registerPolarSessions(
         const requestEnv = env ?? await readRequestHomeEnv(request);
         const { offerId, interval = "month" } = request.body;
         // Polar holds the change; a failed re-read is logged there, settled by the next one, and never reported as a failed change.
-        const settled = async (status: "changed" | "unchanged") => {
+        const settled = async (status: "changed" | "unchanged", vaultChange?: "resumed" | "scheduled") => {
             await reconcilePlanChange(request.userId, request);
-            return reply.send({ status });
+            return reply.send({ status, ...(vaultChange && { vaultChange }) });
         };
         if (!isServerFeatureEnabledForRequest("plans", requestEnv)) return unavailable();
         try {
@@ -314,11 +314,12 @@ export function registerPolarSessions(
                 if (existing.tier.id === vault.tier.id) {
                     if (existing.subscription.cancel_at_period_end !== true) return await settled("unchanged");
                     await polar.resumeSubscription(existing.subscription.id);
-                    return await settled("changed");
+                    return await settled("changed", "resumed");
                 }
+                const smaller = vault.tier.storageBytes < existing.tier.storageBytes;
                 await switchPolarSubscriptionProduct(polar, request.userId, existing.subscription, vault.tier.polarProductId,
-                    vault.tier.storageBytes < existing.tier.storageBytes ? "next_period" : "invoice");
-                return await settled("changed");
+                    smaller ? "next_period" : "invoice");
+                return await settled("changed", smaller ? "scheduled" : undefined);
             }
             const config = readPlansConfig(requestEnv);
             if (!config.ok) return reply.code(503).send({ error: "provider_unavailable" });

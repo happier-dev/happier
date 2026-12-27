@@ -58,11 +58,11 @@ import { fetchAccountPlanCheckoutPrice, fetchAccountPlanSwitchEstimate, fetchAcc
 import { setClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
-import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { getAccountPlanEntry, refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { hasSupporterPack, hasSupporterPerks, shouldEnableSupporterRingForPurchase } from '@/sync/domains/plans/supporterPerks';
 import { settleFirstSupporterRing } from '@/sync/domains/purchases/settleFirstSupporterRing';
 import { useAccountSupporterRingVisible } from '@/sync/domains/plans/useAccountSupporterRingVisible';
-import { canApplySupporterCode, canPurchasePlanHere, completeSupporterGitHubClaim, readAccountPlanManageSource, readNativePlanPrice, readNativeStorePlans, readPersonalWebSubscriptions, resolvePlanReturnUrl, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
+import { canApplySupporterCode, canPurchasePlanHere, completeSupporterGitHubClaim, readAccountPlanManageSource, readNativePlanPrice, readNativeStorePlans, readWebManageSubscriptions, resolvePlanReturnUrl, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
@@ -308,13 +308,20 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const checkAgainFromSheet = useEventCallback(checkAgain);
     const sheetCheckout = React.useMemo(() => ({ checkAgain: checkAgainFromSheet, cancel: clearPendingCheckout }), [checkAgainFromSheet, clearPendingCheckout]);
 
-    const manageSource = paidPlans && data ? readAccountPlanManageSource(data) : null;
     const effectiveWebPlan = projectedPlan?.via === 'account' && projectedPlan.source === 'polar' ? projectedPlan : null;
-    const personalWebSubscriptions = paidPlans ? readPersonalWebSubscriptions(data) : [];
-    const manage = React.useCallback(async (subscription?: ReturnType<typeof readPersonalWebSubscriptions>[number]) => {
+    const webSubscriptions = paidPlans ? readWebManageSubscriptions(data) : [];
+    // A Vault without another web plan is managed on its own row.
+    const vaultManagesPolar = Boolean(data?.backupVaultSubscription) && hostedCheckout
+        && !effectiveWebPlan && !webSubscriptions.some(plan => plan.source === 'polar');
+    const defaultManageSource = paidPlans && data ? readAccountPlanManageSource(data) : null;
+    const manageSource = vaultManagesPolar && defaultManageSource === 'polar' ? null : defaultManageSource;
+    const manage = React.useCallback(async (
+        target?: NonNullable<typeof manageSource>,
+        subscription?: ReturnType<typeof readWebManageSubscriptions>[number],
+    ) => {
         const scope = captureActiveServerAccountScopeLifetime();
         setInlineError(null);
-        const result = await actions.execute(BILLING_MANAGE_OPEN_ACTION_ID_V1, subscription ? { target: 'polar' } : {}, { surface: 'ui' });
+        const result = await actions.execute(BILLING_MANAGE_OPEN_ACTION_ID_V1, target ? { target } : {}, { surface: 'ui' });
         if (result.ok) return;
         const noCustomer = result.errorCode === 'billing_portal_customer_not_found';
         // A web subscription missing a signed-in portal can still be cancelled using the Account's reference.
@@ -370,7 +377,11 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
     // A GitHub claim opened from this page finishes in the browser; the page waits for its pass like a checkout.
     const [githubClaimPending, setGithubClaimPending] = React.useState(false);
-    const markGitHubClaimOpened = React.useCallback(() => setGithubClaimPending(true), []);
+    const [githubReturnNotice, setGitHubReturnNotice] = React.useState<string>();
+    const markGitHubClaimOpened = React.useCallback(() => {
+        setGitHubReturnNotice(undefined);
+        setGithubClaimPending(true);
+    }, []);
     const contributorNumber = data?.contributor?.number ?? null;
     const supporterNumber = data?.supporter.active ? data.supporter.number : null;
     React.useEffect(() => {
@@ -423,17 +434,39 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     }, [awaitingGitHub, checkAgain, checkCheckout, checking, focused, pendingPlan, publishedPlan]);
 
     // GitHub's way back lands on this page; once the plan is known, finish the claim with this Account's proof and check once.
-    const checkedGitHubReturn = React.useRef(false);
+    const checkedGitHubReturn = React.useRef<string>();
     const planKnown = Boolean(data);
     const githubCompletion = props.githubCompletion;
     React.useEffect(() => {
-        if (!githubCompletion || !planKnown || checkedGitHubReturn.current) return;
+        if (!githubCompletion || !planKnown) return;
         // The Account whose page this is, like every other Account-bound call here; the profile may load later.
         const scope = captureActiveServerAccountScopeLifetime();
         if (!scope?.isCurrent()) return;
-        checkedGitHubReturn.current = true;
-        void completeSupporterGitHubClaim(scope.scope.accountId, githubCompletion).then(() => checkAgain());
-    }, [checkAgain, githubCompletion, planKnown]);
+        const key = JSON.stringify([scope.scope.serverId, scope.scope.accountId, githubCompletion]);
+        if (checkedGitHubReturn.current === key) return;
+        checkedGitHubReturn.current = key;
+        setGitHubReturnNotice(undefined);
+        void (async () => {
+            const linked = await completeSupporterGitHubClaim(scope.scope.accountId, githubCompletion);
+            if (!scope.isCurrent() || checkedGitHubReturn.current !== key) return;
+            await checkAgainFromSheet();
+            if (!scope.isCurrent() || checkedGitHubReturn.current !== key) return;
+            setGithubClaimPending(false);
+            if (linked === 'none') setGitHubReturnNotice(t('planSurface.githubClaimNoMatch'));
+            if (linked === 'failed') {
+                // A lost answer after a successful link shows up as a new pass in the refreshed plan.
+                const refreshed = getAccountPlanEntry().data;
+                const newContributor = refreshed?.contributor && refreshed.contributor.number !== contributorNumber;
+                const newSupporter = refreshed?.supporter.active && refreshed.supporter.number !== supporterNumber;
+                if (!newContributor && !newSupporter) {
+                    setGitHubReturnNotice(t('planSurface.checkFailed'));
+                    return;
+                }
+            }
+            // An answered completion is spent; a page reload must not send it again.
+            router.setParams({ github: undefined });
+        })();
+    }, [checkAgainFromSheet, contributorNumber, githubCompletion, planKnown, router, supporterNumber]);
 
     const setRing = React.useCallback(async (visible: boolean) => {
         setInlineError(null);
@@ -451,8 +484,11 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const manageablePlan = manageSource !== null;
     const managesEffectivePlan = manageablePlan && projectedPlan?.via === 'account'
         && manageSource === normalizePlanBillingSource(projectedPlan.source);
-    const hasSeparateWebRows = personalWebSubscriptions.length > 0;
-    const managesInHeader = manageablePlan && !(hasSeparateWebRows && manageSource === 'polar' && !effectiveWebPlan);
+    // Each web subscription keeps its row; every Store opens one page for all its subscriptions, and the member card has the effective one.
+    const personalManageRows = webSubscriptions.filter((plan, index) => plan.source === 'polar'
+        || (!(managesEffectivePlan && plan.source === manageSource)
+            && webSubscriptions.findIndex(other => other.source === plan.source) === index));
+    const managesInHeader = manageablePlan && (managesEffectivePlan || !personalManageRows.some(plan => plan.source === manageSource));
     let overdueNotice: string | null = null;
     if (currentPlan?.overdue) {
         if (currentPlan.via === 'team') {
@@ -467,6 +503,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         && (accountBilling || Boolean(data.offers?.portalUrl));
     const alwaysOn = data?.offers?.alwaysOn;
     const manageableExtras = hostedCheckout && accountBilling
+        && !effectiveWebPlan && !vaultManagesPolar && !webSubscriptions.some(plan => plan.source === 'polar')
         && ((alwaysOn?.managedServers.addOnUnits ?? 0) > 0 || (alwaysOn?.serverMonitors.addOnUnits ?? 0) > 0);
     const hero = paidPlans ? (
         <SettingsPageHeader
@@ -486,8 +523,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     {overdueNotice ? <Text style={styles.overdue}>{overdueNotice}</Text> : null}
                 </View>
             ) : undefined}
-            primaryAction={managesInHeader || manageableSupporter || (manageableExtras && !hasSeparateWebRows) ? {
-                title: t('planSurface.manageBilling'), presentation: 'secondary', onPress: () => void manage(), testID: 'plan-manage-billing',
+            primaryAction={managesInHeader || manageableSupporter || manageableExtras ? {
+                title: t('planSurface.manageBilling'), presentation: 'secondary',
+                // A Store plan has its own control on the page, so extras billed on the web lead here.
+                onPress: () => void manage(manageableExtras && (currentPlan || !managesInHeader) ? 'polar' : manageSource ?? 'polar'), testID: 'plan-manage-billing',
             } : undefined}
         />
     ) : (
@@ -655,7 +694,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             display="secondary"
             leading={<Icon name="arrow-square-out" size={16} color={theme.colors.text.primary} />}
             title={t('planSurface.manage')}
-            action={() => manage()}
+            action={() => manage(manageSource ?? 'polar')}
             testID="plan-manage"
         />
     );
@@ -665,9 +704,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
             <AccountPlanRefreshNotice status={entry.status} readAtMs={entry.readAtMs} />
 
-            {hasSeparateWebRows ? (
+            {personalManageRows.length > 0 ? (
                 <ItemGroup header="none">
-                    {personalWebSubscriptions.map((subscription, index) => (
+                    {personalManageRows.map((subscription, index) => (
                         <Item
                             key={index}
                             title={t('planSurface.manageBilling')}
@@ -679,8 +718,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                                     ? null
                                     : formatPlanPeriod({ ...subscription, via: 'account', graceEndsAt: null }, []),
                             ].filter(Boolean).join(' · ')}
-                            onPress={() => void manage(subscription)}
-                            testID={'plan-manage-personal-web-' + subscription.id}
+                            onPress={() => void manage(subscription.source, subscription)}
+                            testID={`plan-manage-personal-${subscription.source === 'polar' ? 'web' : subscription.source}-${subscription.id}`}
                         />
                     ))}
                 </ItemGroup>
@@ -741,6 +780,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     voicePacks={offers?.voicePacks}
                     backupVault={accountBilling ? offers?.backupVault : undefined}
                     backupVaultReplacement={accountBilling ? data.backupVaultReplacement : undefined}
+                    backupVaultSubscription={data.backupVaultSubscription}
+                    onManageBackupVault={vaultManagesPolar ? () => void manage('polar') : undefined}
                     onBackupVault={(offerId) => {
                         const scope = captureActiveServerAccountScopeLifetime();
                         const offer = offers?.backupVault?.find(item => item.offerId === offerId);
@@ -748,19 +789,30 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                         const context = { surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId } as const;
                         setInlineError(null);
                         void actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId, interval: 'month' }, context).then(async (checkout) => {
-                            let result = checkout;
-                            if (!checkout.ok && checkout.errorCode === 'polar_subscription_active') {
+                            if (!scope.isCurrent() || checkout.ok) return;
+                            if (checkout.errorCode === 'polar_subscription_active') {
                                 const amount = formatMinorAmount(offer.amountMinor, offer.currency);
                                 const confirmed = await Modal.confirm(
                                     t('planSurface.addOnVaultTitle'),
                                     `${formatStorageBytes(offer.storageBytes)} · ${amount} ${t('planSurface.perMonthShort')}\n${t('planSurface.vaultChangeNote')}`,
                                 );
                                 if (!confirmed || !scope.isCurrent()) return;
-                                result = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, { offerId }, context);
+                                const result = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, { offerId }, context);
+                                if (!scope.isCurrent()) return;
+                                if (!result.ok) {
+                                    setInlineError(formatPlanCheckoutActionError(result.errorCode));
+                                    return;
+                                }
+                                const change = BillingPlanChangeResultV1Schema.parse(result.result);
+                                const message = change.vaultChange === 'resumed' ? 'vaultChangeResumed'
+                                    : change.vaultChange === 'scheduled' ? 'vaultChangeScheduled'
+                                    : change.status === 'unchanged' ? 'vaultChangeUnchanged' : 'vaultChangeChanged';
+                                Modal.alert(t('planSurface.addOnVaultTitle'), t(`planSurface.${message}`));
+                                return;
                             }
-                            if (!result.ok) setInlineError(formatPlanCheckoutActionError(result.errorCode));
+                            setInlineError(formatPlanCheckoutActionError(checkout.errorCode));
                         }).catch(() => {
-                            setInlineError(t('planSurface.checkoutOpenFailed'));
+                            if (scope.isCurrent()) setInlineError(t('planSurface.checkoutOpenFailed'));
                         });
                     }}
                 />
@@ -954,7 +1006,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             {props.supporter && Platform.OS === 'web' ? (
                 <AlreadySupporterGroup
                     onPasteCode={canApplySupporterCode(entry.data) && !isSupporter ? showPasteSupporterCodeModal : null}
-                    showGitHub={!isSupporter || !contributorIdentity}
+                    showGitHub={Boolean(githubReturnNotice) || !isSupporter || !contributorIdentity}
+                    githubReturnNotice={githubReturnNotice}
                     onGitHubOpened={markGitHubClaimOpened}
                     pending={githubClaimPending ? (
                         <PendingCheckoutLine checking={checking} onCheckAgain={checkAgain} onCancel={() => setGithubClaimPending(false)} />
@@ -1052,6 +1105,7 @@ function AlreadySupporterGroup(props: Readonly<{
     onPasteCode: (() => void) | null;
     showGitHub: boolean;
     onGitHubOpened: () => void;
+    githubReturnNotice?: string;
     pending: React.ReactNode;
 }>) {
     const { onGitHubOpened } = props;
@@ -1087,7 +1141,7 @@ function AlreadySupporterGroup(props: Readonly<{
                 <Item
                     testID="plan-already-github"
                     title={t('planSurface.claimGitHubSponsor')}
-                    subtitle={githubFailed ? t('planSurface.checkFailed') : undefined}
+                    subtitle={githubFailed ? t('planSurface.checkFailed') : props.githubReturnNotice}
                     icon={<Icon name="github-logo" size={22} color={theme.colors.text.secondary} />}
                     showChevron={false}
                     rightElement={<Icon name="arrow-square-out" size={16} color={theme.colors.text.secondary} />}

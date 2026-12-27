@@ -1,3 +1,4 @@
+import { SupporterGitHubCompletionV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
 import type { FastifyReply } from "fastify";
 import { z } from "zod/mini";
 
@@ -142,7 +143,7 @@ export function registerSupporterGitHubStart(app: Fastify, env: NodeJS.ProcessEn
     app.post("/v1/supporter/github/complete", {
         config: { rateLimit: resolveApiHotEndpointRateLimit(env, "supporter.lookup") },
         schema: { body: completeRequestSchema, response: {
-            200: z.strictObject({ linked: z.enum(["sponsor", "supporter", "contributor", "none"]) }),
+            200: SupporterGitHubCompletionV1Schema,
             404: z.strictObject({ error: z.literal("not_found") }),
         } },
     }, async (request, reply) => {

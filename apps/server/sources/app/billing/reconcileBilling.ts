@@ -124,7 +124,9 @@ export function readPolarBackupVaultSubscription(
         const { tier, productId } = verified;
         if (!best || tier.storageBytes > best.storageBytes) {
             best = { productId, subscriptionId: subscription.id,
-                tierId: tier.id, storageBytes: tier.storageBytes };
+                tierId: tier.id, storageBytes: tier.storageBytes,
+                renews: subscription.cancel_at_period_end !== true,
+                endsAt: toDate(subscription.current_period_end)?.getTime() ?? null };
         }
     }
     return best;

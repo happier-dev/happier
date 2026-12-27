@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BACKUP_VAULT_CHECKOUT_EMAIL_PATH, type AccountPlanResponseV1, type PlanDefinitionV1 } from '@happier-dev/protocol';
 import { SESSION_RETENTION_SUMMARY_PATH_V1 } from '@happier-dev/protocol/retention/sessionRetentionSummaryV1';
-import { BILLING_PLAN_CANCEL_PATH_V1, SERVER_MONITOR_ADD_ON_PACK_SIZE } from '@happier-dev/protocol/plans/accountPlanV1';
+import { BILLING_PLAN_CANCEL_PATH_V1, BILLING_PLAN_CHANGE_PATH_V1, SERVER_MONITOR_ADD_ON_PACK_SIZE } from '@happier-dev/protocol/plans/accountPlanV1';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { AccountAvatar } from '@/components/account/AccountAvatar';
@@ -644,6 +644,100 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
+    it.each(['play', 'polar', 'vault'] as const)('opens both billed destinations on the web with %s and App Store', async (second) => {
+        const accountId = 'multiple-bills';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({
+            name: 'Billing Home', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        const features = publishPlansFeatures(serverId, true);
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        const plan = freeOnCloud([]);
+        const period = { endsAt: Date.now() + 86_400_000, renews: true, overdue: false };
+        plan.plan = { ...period, id: 'pro', name: 'Pro', via: 'account', source: second === 'polar' ? 'polar' : 'app_store', graceEndsAt: null };
+        plan.personalSubscriptions = [
+            { ...period, id: 'plus', name: 'Plus', source: 'app_store' },
+            ...(second === 'vault' ? [] : [{ ...period, id: 'entry', name: 'Entry', source: second }]),
+        ];
+        plan.offers = { ...plan.offers!, billingReference: 'account' };
+        homes.answer(serverId, 'GET /v1/account/plan', { body: {
+            ...plan,
+            ...(second === 'vault' ? { backupVaultSubscription: { storageBytes: 100_000_000_000, endsAt: period.endsAt, renews: true } } : {}),
+        } });
+        const portal = 'https://billing.example.test/personal-portal';
+        homes.answer(serverId, 'POST /v1/billing/portal', { body: { url: portal } });
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('plan-member-name')).toBeTruthy());
+            openBrowser.mockClear();
+            await screen.pressByTestIdAsync(second === 'polar' ? 'plan-manage-personal-app_store-plus' : 'plan-manage');
+            await vi.waitFor(() => expect(openBrowser).toHaveBeenLastCalledWith('https://apps.apple.com/account/subscriptions'));
+            await screen.pressByTestIdAsync(second === 'play' ? 'plan-manage-personal-play-entry' : second === 'vault' ? 'plan-manage-vault' : 'plan-manage');
+            await vi.waitFor(() => expect(openBrowser).toHaveBeenLastCalledWith(
+                second === 'play' ? 'https://play.google.com/store/account/subscriptions' : portal,
+            ));
+            expect(openBrowser).toHaveBeenCalledTimes(2);
+            if (second === 'vault') expect(screen.getTextContent())
+                .toContain(t('planSurface.planRenewsOn', { date: formatPlanDate(period.endsAt) }));
+        } finally {
+            await screen.unmount();
+            binding.dispose();
+            await homes.reset();
+        }
+    });
+
+    it.each([
+        [{ status: 'changed' }, 'vaultChangeChanged'],
+        [{ status: 'unchanged' }, 'vaultChangeUnchanged'],
+        [{ status: 'changed', vaultChange: 'resumed' }, 'vaultChangeResumed'],
+        [{ status: 'changed', vaultChange: 'scheduled' }, 'vaultChangeScheduled'],
+    ] as const)('leads a Vault-only payer to web billing and says what a new size did: %j', async (answer, copy) => {
+        const accountId = 'vault-only';
+        const offerId = 'backup_vault:vault_100gb';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({
+            name: 'Billing Home', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        const features = publishPlansFeatures(serverId, true);
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        const free = freeOnCloud([]);
+        homes.answer(serverId, '/v1/account/plan', { body: {
+            ...free,
+            backupVaultSubscription: { storageBytes: 500_000_000_000, endsAt: Date.now() + 86_400_000, renews: false },
+            offers: { ...free.offers!, billingReference: 'account',
+                backupVault: [{ offerId, storageBytes: 100_000_000_000, amountMinor: 600, currency: 'usd', region: 'eu-central-003' }] },
+        } });
+        const portal = 'https://billing.example.test/personal-portal';
+        homes.answer(serverId, 'POST /v1/billing/portal', { body: { url: portal } });
+        homes.answer(serverId, 'POST /v1/billing/checkout', { status: 409, body: { error: 'polar_subscription_active' } });
+        homes.answer(serverId, `POST ${BILLING_PLAN_CHANGE_PATH_V1}`, { body: answer });
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('plan-manage-vault')).toBeTruthy());
+            expect(screen.findByTestId('plan-manage-billing')).toBeNull();
+            openBrowser.mockClear();
+            await screen.pressByTestIdAsync('plan-manage-vault');
+            await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledExactlyOnceWith(portal));
+            modal.confirm!.mockResolvedValueOnce(true);
+            modal.alert!.mockClear();
+            await screen.pressByTestIdAsync(`plan-add-on-${offerId}`);
+            await vi.waitFor(() => expect(modal.alert!.mock.calls)
+                .toEqual([[t('planSurface.addOnVaultTitle'), t(`planSurface.${copy}`)]]));
+        } finally {
+            await screen.unmount();
+            binding.dispose();
+            await homes.reset();
+        }
+    });
+
     it('opens the selected Backup Vault offer from the account catalog in the browser', async () => {
         const checkoutProducts: unknown[] = [];
         const cloud = freeOnCloud([{ id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] }]);
@@ -673,6 +767,7 @@ describe('PlanSupporterScreen', () => {
             const rowId = 'plan-add-on-backup_vault:vault_500gb';
             await vi.waitFor(() => expect(screen.findByTestId(rowId)).toBeTruthy());
             expect(screen.findByTestId('plan-add-on-vault')?.props.onPress).toBeUndefined();
+            expect(screen.findByTestId('plan-manage-vault')).toBeNull();
             expect(screen.findByTestId('plan-star-github')).toBeNull();
             expect(texts(screen.root)).toContain(`Your earlier Vault was deleted on ${formatPlanDate(Date.parse(previousDeletedAt))}. Renewing starts a new, empty Vault.`);
             expect(texts(screen.root)).toContain('Backblaze B2, eu-central-003');

@@ -57,6 +57,11 @@ export type BillingPlanChangeInputV1 = z.infer<typeof BillingPlanChangeInputV1Sc
 
 export const BillingPlanChangeResultV1Schema = lazyZodSchema(() => z.strictObject({
   status: z.enum(['changed', 'unchanged']),
+  vaultChange: z.optional(z.enum(['resumed', 'scheduled'])),
+}));
+
+export const SupporterGitHubCompletionV1Schema = lazyZodSchema(() => z.object({
+  linked: z.enum(['sponsor', 'supporter', 'contributor', 'none']),
 }));
 
 /** Ends the signed-in Account's own web plan at the end of its paid period. */
@@ -644,6 +649,12 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
   discordAvailable: z.optional(z.boolean()),
   /** Configuration of each Wallet issuer on this server. */
   walletAvailable: z.optional(z.object({ apple: z.boolean(), google: z.boolean() })),
+  /** The Account's verified Polar Backup Vault subscription, independent of its effective plan and available offers. */
+  backupVaultSubscription: z.optional(z.object({
+    storageBytes: z.int().check(z.positive()),
+    renews: z.optional(z.boolean()),
+    endsAt: z.optional(z.nullable(z.int())),
+  })),
   /** A previous repository was retired at the start of irreversible Vault deletion. */
   backupVaultReplacement: z.optional(z.object({
     previousDeletedAt: z.iso.datetime(),
