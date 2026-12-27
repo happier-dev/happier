@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { sealMachineLiveStreamEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
 import { renderHook, flushHookEffects } from '@/dev/testkit';
+import { answerDesktopHttpFetch, createDesktopHostInternals } from '@/dev/testkit/harness/desktopHttpHost';
 import { installSocketIoClientFactoryBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 
@@ -19,15 +20,31 @@ import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionO
 const boundary = await installSessionOpsNetworkBoundary();
 const physicalClients: Socket[] = [];
 const protectedAddress = 'https://protected-viewer.example.test';
-const certificate = vi.hoisted(() => ({ bindingId: 'original' }));
+const certificate = vi.hoisted(() => ({
+    bindingId: 'original',
+    desktop: false,
+    current: '',
+    open: new Map<string, string>(),
+    handle: '',
+    nextHandle: 0,
+}));
 vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
     homeClientCertificateNative: {
         prepareBinding: async (origin: string) => origin === protectedAddress
             ? { status: 'ready', bindingId: certificate.bindingId }
             : { status: 'unbound' },
-        startEndpoint: async (_origin: string, bindingId: string) => ({ handle: bindingId, capability: bindingId, port: 0, direct: true }),
-        stopEndpoint: async () => {},
+        startEndpoint: async (_origin: string, bindingId: string) => {
+            if (!certificate.desktop) return { handle: bindingId, capability: bindingId, port: 0, direct: true };
+            const handle = String(++certificate.nextHandle);
+            certificate.handle = handle;
+            certificate.open.set(handle, certificate.current);
+            return { handle, port: 0, host: true };
+        },
+        stopEndpoint: async (handle: string) => { certificate.open.delete(handle); },
         isEndpointListening: async () => true,
+        async retireUpstreamConnections(handles: readonly string[]) {
+            return handles.filter(handle => certificate.open.has(handle) && certificate.open.get(handle) !== certificate.current);
+        },
         commitTrial: async () => {
             const previousBindingId = certificate.bindingId;
             certificate.bindingId = 'replacement';
@@ -39,11 +56,25 @@ const protectedDials: string[] = [];
 const { io: dialSocket } = await vi.importActual<typeof import('socket.io-client')>('socket.io-client');
 installSocketIoClientFactoryBoundary((...args) => {
     const isProtected = typeof args[0] === 'string' && new URL(args[0]).origin === protectedAddress;
-    if (isProtected) {
-        const headers = args[1]?.extraHeaders as Record<string, string> | undefined;
-        protectedDials.push(headers?.['x-happier-home-client-certificate-admission'] ?? '');
+    const options = args[1];
+    const desktop = isProtected && certificate.desktop;
+    const admission = desktop ? certificate.open.get(certificate.handle)
+        : options?.extraHeaders?.['x-happier-home-client-certificate-admission'];
+    if (isProtected) protectedDials.push(String(admission ?? ''));
+    const socket = isProtected ? dialSocket(home.serverUrl, options) : dialSocket(...args);
+    if (desktop) {
+        // Stand in for the native network dial, after the SDK prepares its desktop transport.
+        // Keep the actual Engine.IO socket, relay listener and disconnect lifecycle.
+        const connect = socket.connect.bind(socket);
+        socket.connect = () => {
+            socket.io.opts.transports = ['websocket'] as typeof socket.io.opts.transports;
+            socket.io.opts.extraHeaders = {
+                ...socket.io.opts.extraHeaders,
+                'x-happier-home-client-certificate-admission': admission ?? '',
+            };
+            return connect();
+        };
     }
-    const socket = isProtected ? dialSocket(home.serverUrl, args[1]) : dialSocket(...args);
     physicalClients.push(socket);
     return socket;
 });
@@ -84,6 +115,11 @@ afterEach(async () => {
     await serverScopedRpcSocketPool.stopAll();
     for (const socket of physicalClients.splice(0)) socket.disconnect();
     await resetServerReachabilitySupervisors();
+    vi.unstubAllGlobals();
+    certificate.desktop = false;
+    certificate.bindingId = 'original';
+    certificate.open.clear();
+    protectedDials.length = 0;
     live.clear(); admissions.length = 0;
 });
 afterAll(async () => {
@@ -222,7 +258,9 @@ describe('mounted shared live-stream socket (real reconnect)', () => {
     });
 });
 
-it('resumes frames on a held secondary Home after certificate replacement and keeps an unrelated stream', async () => {
+it.each(['choice', 'desktop renewal'] as const)(
+    'resumes frames on a held secondary Home after certificate %s and keeps an unrelated stream',
+    async change => {
     const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
     const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
@@ -232,11 +270,28 @@ it('resumes frames on a held secondary Home after certificate replacement and ke
     const secondary = await boundary.addHome(protectedAddress, 'account-protected');
     const focused = await boundary.addHome('https://focused-viewer.example.test', 'account-focused');
     await setActiveServerId(focused.id);
+    const admissionHeader = 'x-happier-home-client-certificate-admission';
+    const desktop = change === 'desktop renewal';
+    certificate.desktop = desktop;
+    certificate.current = 'original';
+    if (desktop) {
+        const host = createDesktopHostInternals(call => {
+            if (call.command === 'desktop_http_cancel') return null;
+            return answerDesktopHttpFetch(call, (url, init) => {
+                const { certificateLease } = call.args.clientConfig as { certificateLease: string };
+                const headers = new Headers(init?.headers);
+                headers.set(admissionHeader, certificate.open.get(certificateLease) ?? '');
+                const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : init?.body;
+                return boundary.request(url, { ...init, headers, body });
+            });
+        });
+        vi.stubGlobal('__TAURI_INTERNALS__', host.internals);
+    }
     boundary.setHttpResponder(async (input, init) => {
         const url = new URL(String(input));
         if (url.origin !== protectedAddress) return null;
         if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
-        if (new Headers(init?.headers).get('x-happier-home-client-certificate-admission') !== certificate.bindingId) {
+        if (new Headers(init?.headers).get(admissionHeader) !== (desktop ? certificate.current : certificate.bindingId)) {
             return new Response('No required SSL certificate was sent', { status: 400 });
         }
         if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({});
@@ -257,8 +312,13 @@ it('resumes frames on a held secondary Home after certificate replacement and ke
         await frame(unchanged.streamId);
         expect(protectedDials).toEqual(['original']);
         await act(async () => {
-            await expect(commitVerifiedHomeClientCertificate(protectedAddress,
-                createHomeCertificateAttempt(protectedAddress, 'trial'))).resolves.toBeNull();
+            if (desktop) {
+                certificate.current = 'replacement';
+                io.sockets.sockets.get(before.socketId)!.conn.close();
+            } else {
+                await expect(commitVerifiedHomeClientCertificate(protectedAddress,
+                    createHomeCertificateAttempt(protectedAddress, 'trial'))).resolves.toBeNull();
+            }
         });
         await vi.waitFor(async () => {
             await flushHookEffects();
@@ -273,6 +333,18 @@ it('resumes frames on a held secondary Home after certificate replacement and ke
         expect(other.getCurrent().socketId).toBe(unchanged.socketId);
         expect(other.getCurrent().streamId).toBe(unchanged.streamId);
         expect(admissions).toHaveLength(3);
+        if (desktop) {
+            await act(async () => { io.sockets.sockets.get(after.socketId)!.conn.close(); });
+            await vi.waitFor(async () => {
+                await flushHookEffects();
+                expect(viewer.getCurrent().socketId).not.toBe(after.socketId);
+                expect(live.get(viewer.getCurrent().streamId)).toBe(viewer.getCurrent().socketId);
+                expect(admissions).toHaveLength(4);
+            });
+            expect(protectedDials).toEqual(['original', 'replacement']);
+            await frame(viewer.getCurrent().streamId);
+            expect(viewer.getCurrent().player?.phase).toBe('playing');
+        }
         await frame(unchanged.streamId);
     } finally {
         await viewer.unmount();

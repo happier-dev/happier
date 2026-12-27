@@ -661,6 +661,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
                 if (entry.cancelLiveRecovery) return;
                 const controller = new AbortController();
                 const recovery = createSocketConnectionSupervisor({
+                    certificateEndpoint: entry.certificateEndpoint,
                     // The supervisor schedules retries. The pool owns dialing,
                     // session admission, and the socket/carrier lifetime.
                     createTransport: () => ({
