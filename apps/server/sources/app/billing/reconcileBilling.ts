@@ -62,17 +62,19 @@ const pendingByRef = new Map<string, Promise<Readonly<{ changed: boolean }>>>();
 
 export { clearBillingReconcileEpochInTx } from "./reconcileEpoch";
 
-/** Apply a provider-confirmed decrease and supersede any older provider snapshot. */
-export async function applyConfirmedPolarAddOnDecreaseInTx(tx: Tx, input: Readonly<{
+/** Apply a provider-confirmed resize and supersede any older provider snapshot. */
+export async function applyConfirmedPolarAddOnResizeInTx(tx: Tx, input: Readonly<{
     accountId: string;
     addOns: NonNullable<PlansConfigV1["alwaysOn"]>;
     addOn: AlwaysOnAddOnV1;
     units: number;
+    onlyDecrease: boolean;
 }>): Promise<void> {
-    const { accountId, addOns, addOn, units } = input;
+    const { accountId, addOns, addOn, units, onlyDecrease } = input;
     await supersedeBillingReconcileEpochInTx(tx, accountId);
     const readback = await readAccountPlanAddOnsInTx(tx, accountId, addOns);
-    if (units >= (readback[addOn]?.units ?? 0)) return;
+    const verifiedUnits = readback[addOn]?.units ?? 0;
+    if (units === verifiedUnits || (onlyDecrease && units > verifiedUnits)) return;
     const changed = await writeVerifiedAccountPlanAddOnsInTx(tx, accountId, {
         ...readback, [addOn]: units === 0 ? null : { productId: addOns[addOn].polarProductId, units },
     });

@@ -216,15 +216,21 @@ export function OfferSheet(props: OfferSheetProps) {
         }
     }, [actions, amountMinor, belowMinimum, checkoutAvailable, confirmFirstSupport, enableRingByDefault, hosted, interval, joined, onClose, scope]);
 
+    const { allowCodePaste } = props;
     const checkAgain = React.useCallback(async () => {
-        if (step !== 'pending' || busy || !scope?.isCurrent()) return;
-        const checkout = pendingCheckout.current;
+        const checkingSavedCode = step === 'choose' && allowCodePaste;
+        if ((!checkingSavedCode && step !== 'pending') || busy || !scope?.isCurrent()) return;
+        const pending = pendingCheckout.current;
+        const checkout = checkingSavedCode
+            ? { acceptsSupporterCode: true, joinedAtStart: joined, enableRingByDefault, scope }
+            : pending;
         setBusy(true);
         setError(null);
         try {
-            const result = await checkCheckoutReceipt(actions, checkout, () => checkout === pendingCheckout.current);
+            const result = await checkCheckoutReceipt(actions, checkout, () => pending === pendingCheckout.current);
             if (checkout && result.status === 'settled') {
                 pendingCheckout.current = null;
+                setStep('pending');
                 // Someone who already supports is thanked again, with the ring left as they set it.
                 if (checkout.joinedAtStart) setConfirmedFirstSupport({ returning: true });
                 else confirmFirstSupport(checkout.scope, checkout.enableRingByDefault);
@@ -238,7 +244,7 @@ export function OfferSheet(props: OfferSheetProps) {
         } finally {
             setBusy(false);
         }
-    }, [actions, busy, confirmFirstSupport, scope, step]);
+    }, [actions, allowCodePaste, busy, confirmFirstSupport, enableRingByDefault, joined, scope, step]);
 
     // The Home records the payment while this sheet waits: becoming a Supporter is the sign to read this checkout's receipt.
     const seenJoined = React.useRef(joined);
@@ -447,8 +453,12 @@ export function OfferSheet(props: OfferSheetProps) {
                     ) : (
                         <View style={styles.alreadyLine} testID="supporter-offer-footer">
                             <Text variant="meta" style={styles.secondary}>{t('planSurface.alreadySupporter')}</Text>
-                            {props.allowCodePaste ? (
-                                <TextLinkButton size="meta" tone="strong" label={t('planSurface.pasteCodeShort')} onPress={() => setCodeOpen(true)} testID="supporter-code-open" />
+                            {allowCodePaste ? (
+                                <>
+                                    <TextLinkButton size="meta" tone="strong" label={t('planSurface.pasteCodeShort')} onPress={() => setCodeOpen(true)} testID="supporter-code-open" />
+                                    <Text variant="meta" style={styles.secondary} accessible={false} aria-hidden>·</Text>
+                                    <TextLinkButton size="meta" tone="strong" label={t('planSurface.checkAgain')} disabled={busy} onPress={() => void checkAgain()} testID="supporter-offer-check-again" />
+                                </>
                             ) : null}
                             {props.allowCodePaste && hosted ? (
                                 <Text variant="meta" style={styles.secondary} accessible={false} aria-hidden>·</Text>

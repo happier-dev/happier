@@ -290,6 +290,37 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     expect(view.actionRequests()).toEqual([]);
   });
 
+  it.each([
+    { redemption: false, notice: 'alwaysOnLookAfter.capacityUpdating' },
+    { redemption: true, notice: 'alwaysOnLookAfter.checkoutOpened' },
+  ] as const)('reports the native Always-On outcome (redemption=$redemption)', async ({ redemption, notice }) => {
+    const view = await mountNativePlan();
+    const openURL = vi.spyOn(Linking, 'openURL').mockResolvedValue(true);
+    homes.answer(view.serverId, `POST ${NATIVE_REFERRAL_OFFER_PATH}`, {
+      body: redemption ? { kind: 'apple_offer_code', appId: '123456789', code: 'FIXTURECODE' } : { kind: 'none' },
+    });
+    homes.answer(view.serverId, 'POST /v1/billing/refresh', { body: { ok: true } });
+    storeSdk.getProducts.mockResolvedValue([{ identifier: view.productId, currencyCode: 'CAD', price: 24, priceString: 'CA$24.00' }]);
+    storeSdk.purchaseStoreProduct.mockResolvedValueOnce({ customerInfo: {
+      originalAppUserId: 'alice', activeSubscriptions: [view.productId], managementURL: null, entitlements: { all: {} },
+      requestDate: '2026-01-01T00:00:00Z',
+    } });
+
+    await view.choose({ kind: 'home' });
+    await act(async () => view.apply().props.onPress());
+    await view.settle(() => expect(view.text('plan-upgrade-prices')).toContain('CA$24.00'));
+    await view.screen.pressByTestIdAsync('plan-upgrade-confirm');
+    await view.settle(() => expect(view.notice()).toBe(t(notice, { home: 'Fathom Cloud' })));
+    if (redemption) {
+      expect(openURL).toHaveBeenCalledWith('https://apps.apple.com/redeem?ctx=offercodes&id=123456789&code=FIXTURECODE');
+      expect(storeSdk.purchaseStoreProduct).not.toHaveBeenCalled();
+    } else {
+      expect(storeSdk.purchaseStoreProduct).toHaveBeenCalledOnce();
+      expect(openURL).not.toHaveBeenCalled();
+    }
+    expect(view.actionRequests()).toEqual([]);
+  });
+
   it('shows that the native Always-On offer is full when Plan review opens', async () => {
     const view = await mountNativePlan(true);
 

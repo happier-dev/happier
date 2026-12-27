@@ -19,7 +19,7 @@ import { log } from '@/utils/logging/log';
 
 import { readPolarAddOnEffect, type ObservedAlwaysOnAddOnChanges } from './polarAddOnSnapshot';
 import { PolarRequestError, type PolarClient, type PolarSubscription } from './polarClient';
-import { applyConfirmedPolarAddOnDecreaseInTx, readPolarAddOnSubscription } from './reconcileBilling';
+import { applyConfirmedPolarAddOnResizeInTx, readPolarAddOnSubscription } from './reconcileBilling';
 
 type PolarAddOnClient = Pick<PolarClient, 'listSubscriptionsForRef' | 'revokeSubscription'> & Readonly<{
     changeSubscriptionUnits?: (id: string, units: number) => Promise<{ units: number }>;
@@ -111,12 +111,19 @@ export async function admitPolarAddOnChange(input: Readonly<{
 }
 
 /** Only provider-confirmed facts can replace the verified grant; pending capacity ends in that write. */
-async function settleChange(change: PendingAlwaysOnAddOnChange, addOns: AddOnConfig | undefined, units: number) {
+async function settleChange(
+    change: PendingAlwaysOnAddOnChange,
+    addOns: AddOnConfig | undefined,
+    units: number | undefined,
+    onlyDecrease = false,
+) {
     await underCapacityLock(change.accountId, async tx => {
         const removed = await tx.alwaysOnAddOnChange.deleteMany({ where: { id: change.id } });
         if (removed.count === 0) return;
-        if (change.effect.lowering && addOns?.[change.addOn].polarProductId === change.productId) {
-            await applyConfirmedPolarAddOnDecreaseInTx(tx, { accountId: change.accountId, addOn: change.addOn, addOns, units });
+        if (units !== undefined && addOns?.[change.addOn].polarProductId === change.productId) {
+            await applyConfirmedPolarAddOnResizeInTx(tx, {
+                accountId: change.accountId, addOn: change.addOn, addOns, units, onlyDecrease,
+            });
         }
     });
 }
@@ -129,11 +136,11 @@ export async function completePolarAddOnChange(input: Readonly<{
 }>): Promise<'pending' | 'updated' | 'rejected'> {
     const { addOns, change, polar, subscriptions } = input;
     const facts = readPolarAddOnEffect(change, subscriptions);
-    const { primaryId, patchPrimary } = change.effect;
+    const { primaryId, patchPrimary, lowering } = change.effect;
     if (facts.primaryGone) {
         const remaining = readPolarAddOnSubscription(subscriptions, change.productId);
         if (remaining === null) return 'pending';
-        await settleChange(change, addOns, remaining?.units ?? 0);
+        await settleChange(change, addOns, lowering ? remaining?.units ?? 0 : undefined, true);
         return 'rejected';
     }
     if (!facts.unitsConfirmed) {
@@ -171,7 +178,9 @@ export async function completePolarAddOnChange(input: Readonly<{
     // and its verified capacity survives settlement of the original subscriptions.
     const affectedIds = new Set([primaryId, ...change.effect.revoke]);
     const remaining = readPolarAddOnSubscription(latest.filter(subscription => !affectedIds.has(subscription.id)), change.productId);
-    await settleChange(change, addOns, change.units + (remaining?.units ?? 0));
+    // Lapsed-plan cleanup revokes old subscriptions without issuing new grants.
+    const confirmedUnits = lowering || change.units > 0 ? change.units + (remaining?.units ?? 0) : undefined;
+    await settleChange(change, addOns, confirmedUnits);
     return 'updated';
 }
 

@@ -144,7 +144,7 @@ describe('OfferSheet', () => {
         }
     });
 
-    it('confirms the detached checkout only after Check again writes proof for the opened code', async () => {
+    it.each([false, true])('confirms the detached checkout from saved proof (reopened=%s)', async (reopened) => {
         const facts = { number: 42, kind: 'supporter_once', grantedAt: 1000, recurringActive: false, revokedAt: null } as const;
         const pending = { number: null, kind: null, grantedAt: null, recurringActive: false, revokedAt: null };
         let record: { code: string; facts?: SupporterRecordFactsV1 } | null = null;
@@ -167,12 +167,16 @@ describe('OfferSheet', () => {
             provedCode && (input as { code: string }).code === provedCode ? { body: lookupFacts } : { status: 404, body: { error: 'not_found' } },
         });
         const close = vi.fn();
-        const screen = await renderScreen(<ModalChromeHost>{setChrome => (
+        const openSheet = () => renderScreen(<ModalChromeHost>{setChrome => (
             <OfferSheet setChrome={setChrome} offer={offer} scope={captureActiveServerAccountScopeLifetime()} initialInterval="once" onClose={close}
-                allowCodePaste={false} prefilledCode={null} />
+                allowCodePaste={reopened} prefilledCode={null} />
         )}</ModalChromeHost>);
+        let screen = await openSheet();
         const writeCount = () => homes.requestsFor('/v1/account/supporter').filter(request => request.method === 'PUT').length;
-        const checkAgain = () => screen.root.find((node) => node.props.testID === 'supporter-check-again' && typeof node.props.action === 'function').props.action();
+        const checkAgainId = reopened ? 'supporter-offer-check-again' : 'supporter-check-again';
+        const checkAgain = () => reopened
+            ? screen.pressByTestIdAsync(checkAgainId)
+            : screen.root.find((node) => node.props.testID === checkAgainId && typeof node.props.action === 'function').props.action();
         try {
             expect(homes.requestsFor('/v1/supporter/lookup')).toHaveLength(0);
             const checkout = screen.root.find((node) => node.props.testID === 'supporter-checkout-cta' && typeof node.props.onPress === 'function');
@@ -183,16 +187,23 @@ describe('OfferSheet', () => {
             const checkoutCode = new URL(opened[0]).searchParams.get('reference_id');
             expect(SupporterCodeV1Schema.safeParse(checkoutCode).success).toBe(true);
             expect(writeCount()).toBe(1);
+            if (reopened) {
+                await screen.unmount();
+                screen = await openSheet();
+                expect(screen.findByTestId('supporter-choose')).toBeTruthy();
+                expect(screen.findByTestId('supporter-check-again')).toBeFalsy();
+                expect(screen.findByTestId('supporter-offer-footer')).toBeTruthy();
+            }
             await act(async () => checkAgain());
             expect(homes.requestsFor('/v1/supporter/lookup')).toHaveLength(1);
             expect(writeCount()).toBe(1);
-            expect(screen.findByTestId('supporter-check-again')).toBeTruthy();
+            expect(screen.findByTestId(checkAgainId)).toBeTruthy();
 
             provedCode = checkoutCode;
             lookupFacts = { ...facts, kind: 'github_sponsor' };
             await act(async () => checkAgain());
             expect(writeCount()).toBe(2);
-            expect(screen.findByTestId('supporter-check-again')).toBeTruthy();
+            expect(screen.findByTestId(checkAgainId)).toBeTruthy();
             expect(screen.findByTestId('supporter-thanks')).toBeFalsy();
             expect(close).not.toHaveBeenCalled();
 
@@ -205,7 +216,8 @@ describe('OfferSheet', () => {
             ]);
             expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(0);
             expect(Boolean(screen.findByTestId('supporter-thanks') || close.mock.calls.length)).toBe(true);
-            expect(screen.findByTestId('supporter-check-again')).toBeFalsy();
+            expect(screen.findByTestId(checkAgainId)).toBeFalsy();
+            expect(opened).toHaveLength(1);
         } finally {
             await screen.unmount();
         }

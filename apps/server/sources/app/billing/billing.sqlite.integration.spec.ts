@@ -921,10 +921,10 @@ describe("Polar billing end to end on a real database", () => {
             expect(changed.statusCode, changed.body).toBe(200);
             expect(changed.json()).toEqual({ ok: true, kind: "updated", units: 1 });
             expect(polar.state.unitMutations).toEqual([{ method: "PATCH", id: managed.id, body: { units: 1 } }]);
-            expect((await enroll(3)).json()).toMatchObject({ error: "managed_server_limit", included: 3, current: 3 });
-            expect((await update(true)).statusCode).toBe(200);
+            // Confirmed capacity must be usable by the first enrollment, even before Polar's webhook.
             const admitted = await enroll(3);
             expect(admitted.statusCode, admitted.body).toBe(200);
+            expect((await update(true)).statusCode).toBe(200);
             const linked = await place(3);
             expect(linked.statusCode, linked.body).toBe(200);
             expect(await db.accountChange.count({ where: {
@@ -1083,6 +1083,14 @@ describe("Polar billing end to end on a real database", () => {
             expect((await update(true)).statusCode).toBe(200);
             expect((await monitor(randomUUID())).statusCode).toBe(200);
 
+            // Fill the included check and the first 25-check pack before buying more capacity.
+            for (let placed = 2; placed < 26; placed++) {
+                expect((await monitor(randomUUID())).statusCode).toBe(200);
+            }
+            expect((await monitor(randomUUID())).json()).toMatchObject({
+                error: 'server_monitor_limit', included: 1, current: 26,
+            });
+
             // A provider read that started before the newer resize cannot charge for another pack after it settles.
             let captured!: () => void;
             let release!: () => void;
@@ -1095,7 +1103,24 @@ describe("Polar billing end to end on a real database", () => {
                 await Promise.race([atRead, older.then(response => {
                     throw new Error(`Resize settled before its provider read: ${response.statusCode}`);
                 })]);
-                expect((await resize("serverMonitors", 2)).json()).toEqual({ ok: true, kind: "updated", units: 2 });
+                let capturedWebhook!: () => void;
+                let releaseWebhook!: () => void;
+                const atWebhookRead = new Promise<void>(resolve => { capturedWebhook = resolve; });
+                const webhookReleased = new Promise<void>(resolve => { releaseWebhook = resolve; });
+                holdSubscriptionRead = async () => { capturedWebhook(); await webhookReleased; };
+                const staleWebhook = update(true);
+                try {
+                    await Promise.race([atWebhookRead, staleWebhook.then(response => {
+                        throw new Error(`Webhook settled before its provider read: ${response.statusCode}`);
+                    })]);
+                    expect((await resize("serverMonitors", 2)).json()).toEqual({ ok: true, kind: "updated", units: 2 });
+                    const firstPlacement = await monitor(randomUUID());
+                    expect(firstPlacement.statusCode, firstPlacement.body).toBe(200);
+                } finally {
+                    releaseWebhook();
+                    expect((await staleWebhook).statusCode).toBe(200);
+                }
+                expect((await readPlan()).offers?.alwaysOn?.serverMonitors.addOnUnits).toBe(2);
             } finally {
                 release();
                 await older;
@@ -1104,6 +1129,19 @@ describe("Polar billing end to end on a real database", () => {
             expect(polar.state.unitMutations.slice(mutationsBefore)).toEqual([
                 { method: "PATCH", id: replacementMonitorPack.id, body: { units: 2 } },
             ]);
+            const afterIncrease = await db.accountChange.count({ where: { accountId } });
+            expect((await update(true)).statusCode).toBe(200);
+            expect(await db.accountChange.count({ where: { accountId } })).toBe(afterIncrease);
+            expect(polar.state.unitMutations).toHaveLength(mutationsBefore + 1);
+
+            refuseNextPatch = true;
+            expect((await resize("serverMonitors", 3)).json()).toEqual({ ok: false, error: "provider_unavailable" });
+            expect((await readPlan()).offers?.alwaysOn?.serverMonitors.addOnUnits).toBe(2);
+            loseNextPatch = true;
+            expect((await resize("serverMonitors", 3)).json()).toEqual({ ok: false, error: "add_on_change_pending" });
+            expect((await readPlan()).offers?.alwaysOn?.serverMonitors.addOnUnits).toBe(2);
+            expect(await db.accountChange.count({ where: { accountId } })).toBe(afterIncrease);
+            expect(polar.state.unitMutations).toHaveLength(mutationsBefore + 1);
         } finally {
             await app.close();
         }

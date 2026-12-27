@@ -12,7 +12,7 @@ import {
     HomeMonitorPlacementSetResultV1Schema,
 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { HealthCheckDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
-import { AlwaysOnAddOnSetResultV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema, resolveAccountPlanStandingV1, type AlwaysOnAddOnV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { AlwaysOnAddOnSetResultV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema, BillingCheckoutOpenResultV1Schema, resolveAccountPlanStandingV1, type AlwaysOnAddOnV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { resolveCloudCheckUsage, resolveManagedServerBilling, type AlwaysOnOffer } from '@happier-dev/plugin-ui/components';
 
 import { showPlanUpgradeSheet } from '@/components/plans/offer/PlanUpgradeSheet';
@@ -33,10 +33,9 @@ import { HAPPIER_CLOUD_TERMS_VERSION, type HostedTermsAcceptance } from '@happie
 import { tLoose } from '@/text';
 
 /**
- * What one Always-On change ("Looked after by", or where a check runs) did. `checkout` means a purchase page opened:
- * the Home takes it on once that purchase lands and the person asks again (only the Home's signed webhook raises
- * capacity). `checkoutUnavailable` means this app cannot sell it here (the phone apps never open an outside purchase
- * page, App Store 3.1.1(a)); `capacityPending` means the added server is bought but the Home has not counted it yet.
+ * What one Always-On change ("Looked after by", or where a check runs) did. `checkout` means there is a checkout
+ * or store redemption to finish. `checkoutUnavailable` means this app cannot sell it here.
+ * `capacityPending` means the purchase completed and the Home still needs to count the capacity.
  * `needsMachine` means no computer is left here to take a check back from the Home;
  * `homeUnsupported` means the check is not one the Home can run; `runsInBoth` means a move added the check at its new
  * place and could not take it out of the old one: the same move again finishes it.
@@ -142,7 +141,12 @@ async function openAlwaysOnPlanCheckout(scope: ServerAccountScope, offer: Always
                         ? await execute.confirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, { offerId: definition.id }, context)
                         : await execute.confirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { ...checkoutInput, expectedStorePrice }, context);
                     if (!result.ok) return planCheckoutReviewFailure(result.errorCode, result.details);
-                    resolve(hosted ? { kind: 'planChangePending' } : CHECKOUT);
+                    if (hosted) {
+                        resolve({ kind: 'planChangePending' });
+                    } else {
+                        const opened = BillingCheckoutOpenResultV1Schema.parse(result.result);
+                        resolve(opened.storePurchaseCompleted ? CAPACITY_PENDING : CHECKOUT);
+                    }
                     return hosted ? 'changed' : 'opened';
                 },
             }, { onDismissRequest: cancel, onHostUnmount: cancel });
@@ -238,7 +242,7 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
             // The enrollment holds either way; an unsaved alert is said beside it and its own switch retries it.
             return alert.ok ? DONE : { kind: 'done', offlineAlertUnsaved: true };
         }
-        // The subscription grew, but the Home raises capacity only once its signed webhook lands: a press, not a limit.
+        // Older Homes may still wait for the webhook before making confirmed capacity available.
         return addedServer && set.failure.code === 'managed_server_limit' ? CAPACITY_PENDING : refused(set.failure);
     } catch (error) {
         if (isTeamActionApprovalPendingError(error)) return APPROVAL_PENDING;
