@@ -289,11 +289,10 @@ export function externalSessionTranscriptRefreshBindingsEqualV1(
 export function decideExternalSessionTranscriptRefreshApplicationV1(
   expectedBindingInput: ExternalSessionTranscriptRefreshBindingV1,
   requestCursorInput: ExternalSessionRefreshCursorV1,
-  responseInput: ExternalSessionTranscriptRefreshReadAfterResponseV1,
+  response: ExternalSessionTranscriptRefreshReadAfterResponseV1,
 ): ExternalSessionTranscriptRefreshApplicationDecisionV1 {
   const expectedBinding = ExternalSessionTranscriptRefreshBindingV1Schema.parse(expectedBindingInput);
   const requestCursor = ExternalSessionRefreshCursorV1Schema.parse(requestCursorInput);
-  const response = ExternalSessionTranscriptRefreshReadAfterResponseV1Schema.parse(responseInput);
 
   if (!externalSessionTranscriptRefreshBindingsEqualV1(expectedBinding, response.binding)) {
     return Object.freeze({

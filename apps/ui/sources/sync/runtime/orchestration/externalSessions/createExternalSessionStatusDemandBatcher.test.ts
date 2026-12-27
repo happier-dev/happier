@@ -7,30 +7,12 @@ describe('createExternalSessionStatusDemandBatcher', () => {
         const emit = vi.fn();
         const batcher = createExternalSessionStatusDemandBatcher({ emit });
 
-        batcher.replace({
-            loaded: [
-                {
-                    sessionId: 'session-1',
-                    machineId: 'machine-1',
-                    linkGeneration: 'generation-1',
-                },
-                {
-                    sessionId: 'session-2',
-                    machineId: 'machine-1',
-                    linkGeneration: 'generation-1',
-                },
-            ],
-            visible: [{
-                sessionId: 'session-2',
-                machineId: 'machine-1',
-                linkGeneration: 'generation-1',
-            }],
-            open: [{
-                sessionId: 'session-2',
-                machineId: 'machine-1',
-                linkGeneration: 'generation-1',
-            }],
-        });
+        batcher.replace([
+            { sessionId: 'session-1', machineId: 'machine-1', linkGeneration: 'generation-1', demand: 'loaded' },
+            { sessionId: 'session-2', machineId: 'machine-1', linkGeneration: 'generation-1', demand: 'loaded' },
+            { sessionId: 'session-2', machineId: 'machine-1', linkGeneration: 'generation-1', demand: 'visible' },
+            { sessionId: 'session-2', machineId: 'machine-1', linkGeneration: 'generation-1', demand: 'open' },
+        ]);
 
         expect(emit).toHaveBeenCalledTimes(1);
         expect(emit).toHaveBeenCalledWith('external-session-status-demand-v1', {
@@ -53,11 +35,7 @@ describe('createExternalSessionStatusDemandBatcher', () => {
             ],
         });
 
-        batcher.replace({
-            loaded: [],
-            visible: [],
-            open: [],
-        });
+        batcher.replace([]);
         expect(emit).toHaveBeenCalledTimes(2);
         expect(emit.mock.calls[1]?.[1]).toMatchObject({ revision: 2, entries: [] });
     });
@@ -69,25 +47,23 @@ describe('createExternalSessionStatusDemandBatcher', () => {
             sessionId: 'session-1',
             machineId: 'machine-1',
             linkGeneration: 'generation-1',
+            demand: 'loaded' as const,
         }];
 
-        batcher.replace({ loaded, visible: [], open: [] });
-        batcher.replace({ loaded, visible: [], open: [] });
+        batcher.replace(loaded);
+        batcher.replace(loaded);
         expect(emit).toHaveBeenCalledTimes(1);
 
         batcher.resend();
         expect(emit).toHaveBeenCalledTimes(2);
         expect(emit.mock.calls[1]?.[1]).toMatchObject({ revision: 2 });
 
-        expect(() => batcher.replace({
-            loaded: Array.from({ length: 257 }, (_, index) => ({
-                sessionId: `session-${index}`,
-                machineId: 'machine-1',
-                linkGeneration: 'generation-1',
-            })),
-            visible: [],
-            open: [],
-        })).toThrow();
+        expect(() => batcher.replace(Array.from({ length: 257 }, (_, index) => ({
+            sessionId: `session-${index}`,
+            machineId: 'machine-1',
+            linkGeneration: 'generation-1',
+            demand: 'loaded' as const,
+        })))).toThrow();
         expect(emit).toHaveBeenCalledTimes(2);
     });
 
@@ -95,18 +71,14 @@ describe('createExternalSessionStatusDemandBatcher', () => {
         const emit = vi.fn();
         const batcher = createExternalSessionStatusDemandBatcher({ emit });
 
-        batcher.replace({ loaded: [], visible: [], open: [] });
+        batcher.replace([]);
         batcher.resend();
         expect(emit).toHaveBeenCalledTimes(0);
 
-        batcher.replace({
-            loaded: [],
-            visible: [{ sessionId: 'session-1', machineId: 'machine-1', linkGeneration: 'gen-1' }],
-            open: [],
-        });
+        batcher.replace([{ sessionId: 'session-1', machineId: 'machine-1', linkGeneration: 'gen-1', demand: 'visible' }]);
         expect(emit).toHaveBeenCalledTimes(1);
 
-        batcher.replace({ loaded: [], visible: [], open: [] });
+        batcher.replace([]);
         expect(emit).toHaveBeenCalledTimes(2);
         expect(emit.mock.calls[1]?.[1]).toMatchObject({ revision: 2, entries: [] });
     });
