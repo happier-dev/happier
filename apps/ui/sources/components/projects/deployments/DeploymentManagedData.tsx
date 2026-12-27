@@ -8,6 +8,7 @@ import { isRecord } from '@happier-dev/protocol/common/records';
 import { environmentSecretBindingIdentityV1, type EnvironmentVariableBindingInputV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { DeploymentBindingReplacementChoices } from './DeploymentBindingReplacementChoices';
+import type { DeploymentManagedDataAdoptionV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
@@ -49,10 +50,15 @@ import { useManagedDataForm } from './useManagedDataForm';
 import { omitBlankSoftwareInputs } from '@/components/store/StoreSoftwareInputs';
 
 export type DeploymentManagedDataInput = Readonly<{
-  detail: DeploymentEnvironmentReadDetailV1;
+  detail: Readonly<{
+    environment: Pick<DeploymentEnvironmentReadDetailV1['environment'], 'id' | 'serverId' | 'revision' | 'controllerMachineId'>;
+    content?: Pick<NonNullable<DeploymentEnvironmentReadDetailV1['content']>, 'bindings'> | null;
+  }>;
   lifetime: ServerAccountScopeLifetime;
   actions: Pick<ReturnType<typeof createDeploymentActions>, 'inspectPlatformTarget' | 'link' | 'setBindings'>;
   linked?: DeploymentEnvironmentReadDetailV1['targetLinks'][number];
+  initialAdoption?: DeploymentManagedDataAdoptionV1;
+  onLinked?: () => void;
   onApproval: (artifactId: string) => void;
 }>;
 
@@ -64,20 +70,23 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
   const shouldContinue = useMountedShouldContinue();
   const targets = React.useMemo(() => state.status === 'ready' ? managedDataTargets(state.declarations) : [], [state]);
   const linkedSource = props.linked?.targetLink.source;
-  const linkedKey = linkedSource?.kind === 'plugin' ? `${linkedSource.contribution.pluginId}/${linkedSource.contribution.localId}` : null;
-  const [targetKey, setTargetKey] = React.useState<string | null>(linkedKey);
-  const target = targets.find(entry => entry.key === targetKey) ?? (linkedKey ? null : targets[0]) ?? null;
+  const fixedContribution = props.initialAdoption?.contribution ?? (linkedSource?.kind === 'plugin' ? linkedSource.contribution : null);
+  const fixedKey = fixedContribution ? buildQualifiedPluginContributionKey(fixedContribution) : null;
+  const [targetKey, setTargetKey] = React.useState<string | null>(fixedKey);
+  const target = targets.find(entry => entry.key === targetKey) ?? (fixedKey ? null : targets[0]) ?? null;
   const operations = target?.operations.filter(entry => (props.linked || entry.role.startsWith('projects.')) && isPersonManagedDataOperation(entry)) ?? [];
-  const [selectedRole, setRole] = React.useState<string | null>(null);
+  const [selectedRole, setRole] = React.useState<string | null>(props.initialAdoption ? 'projects.link' : null);
   // Adding a database starts from creating one; reading the provider's projects is the way to link an existing one.
-  const operation = operations.find(entry => entry.role === selectedRole)
-    ?? (props.linked ? undefined : operations.find(entry => entry.role === 'projects.provision')) ?? operations[0] ?? null;
-  const { account, setAccount, setValues, seeded } = useManagedDataForm(operation, props.lifetime);
+  const defaultOperation = props.linked ? operations[0] : operations.find(entry => entry.role === 'projects.provision') ?? operations[0];
+  const operation = operations.find(entry => entry.role === selectedRole) ?? (props.initialAdoption ? null : defaultOperation) ?? null;
+  const [results, setResults] = React.useState<Readonly<Record<string, Result>>>({});
+  const adoption = readManagedDataAdoptionReceipt(props.initialAdoption?.receipt ?? results['projects.provision']?.value);
+  const { account, setAccount, setValues, seeded } = useManagedDataForm(operation, props.lifetime,
+    props.initialAdoption && adoption ? { account: props.initialAdoption.credentialRef, values: adoption.scope } : undefined);
   // A fresh Account has no account for this provider yet: the one shared Connect flow adds the first (as platform-link).
-  const firstConnection = useFirstConnection(props.lifetime, props.linked ? null : operation?.credential?.service ?? null,
+  const firstConnection = useFirstConnection(props.lifetime, props.linked || props.initialAdoption ? null : operation?.credential?.service ?? null,
     connected => { setAccount(connected); reset(); });
   const needsConnect = account === null && firstConnection.missing;
-  const [results, setResults] = React.useState<Readonly<Record<string, Result>>>({});
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<ActionExecuteFailure | null>(null);
   const [bound, setBound] = React.useState(false);
@@ -86,7 +95,6 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
   const [cursors, setCursors] = React.useState<readonly string[]>([]);
   const [fieldCursors, setFieldCursors] = React.useState<Readonly<Record<string, readonly string[]>>>({});
   const [requestKey, setRequestKey] = React.useState(randomUUID);
-  const adoption = readManagedDataAdoptionReceipt(results['projects.provision']?.value);
   const result = operation ? results[operation.role] : undefined;
   const value = result?.value;
   const saved = isRecord(value) && isRecord(value.connectionSave) ? value.connectionSave : value;
@@ -134,7 +142,10 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
     setValues(createdScope ? { ...patched.values, ...next } : patched.values);
     setError(null); setBound(false); setReplace([]); setCursors([]); setFieldCursors({});
     if (adoption) {
-      setResults(current => ({ 'projects.provision': current['projects.provision']! }));
+      setResults(current => {
+        const provision = current['projects.provision'];
+        return provision ? { 'projects.provision': provision } : {};
+      });
       return;
     }
     // Creation options stay read until one of their own operands changes; uncertain effects and saved halves remain visible.
@@ -189,7 +200,10 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
       const response = await props.actions.link(buildPlatformTargetLinkInput({
         target: { pluginId: target.pluginId, targetId: target.target.id, targetKind: target.target.targetKind },
         environment: props.detail.environment, provider, role: 'data', title: serviceName }), { confirmed: true });
-      if (response.ok) props.onClose(); else setError(isActionExecuteFailure(response)
+      if (response.ok) {
+        props.onClose();
+        props.onLinked?.();
+      } else setError(isActionExecuteFailure(response)
         ? response : { ok: false, errorCode: response.error, error: response.error, details: response });
     } catch (failure) {
       const outcome = readDeploymentActionError(failure);

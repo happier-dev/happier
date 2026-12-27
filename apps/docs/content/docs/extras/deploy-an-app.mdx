@@ -921,6 +921,15 @@ copy before creating it. If that point is unavailable, choose another backup
 or continue without attaching one. If the backup list fails, you can retry it.
 The original database and its storage stay in place.
 
+### Create a Railway database when duplicating an Environment
+
+In 0.3 development builds, if you choose to create an empty Railway database
+in a copy, Railway can accept creation before the service is available. Once the
+copy is saved, select **Choose a database service**. The picker shows the
+workflow ID and the Railway project and environment from the creation request.
+Select **Refresh services** if the database is still starting. Choose the
+service, then select **Link this database** to attach it to the copy.
+
 ### Restore PostgreSQL when duplicating an Environment
 
 In 0.3 development builds, use **Duplicate** within the same Project and select

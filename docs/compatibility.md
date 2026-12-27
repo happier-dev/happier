@@ -14495,6 +14495,14 @@ readers accept those reviews. Omission retains the earlier review shape. The
 review carries no resolved values or host paths, and persisted records and
 ordinary Deploy keep their existing contracts.
 
+An unreleased 0.3 Duplicate Environment Action can return `adoption_required`
+with `dataAdoption` in the partial result after Railway accepts database
+creation. The receipt carries the workflow ID and destination scope. The
+client opens the existing service picker for the copied Environment, and a
+person chooses which service to link. The new field is understood by 0.3 readers that include the updated Protocol
+schema. A result without a receipt keeps the previous wire shape. No persisted
+record changes shape.
+
 In unreleased 0.3, a V1 Happier app catalog entry can carry `unlisted: true`
 beside `itemId` and `app`. The catalog list omits the entry. Exact reads use
 the same descriptor content digest and installed source reference. Older

@@ -34,7 +34,9 @@ const savedDataTargetReadInput = z.object(DeploymentTargetDataInputV1Schema.shap
 const savedDatabaseReferenceInput = z.object(DeploymentTargetRoleInputSchemasV1['connectionSecret.reference'].shape);
 
 /** The host admits this recorded link custody; the UI never substitutes the viewer or changes its purpose. */
-export function buildPreviewBranchReadInput(detail: DeploymentEnvironmentReadDetailV1, target: LinkedTarget, role?: 'connectionSecret.reference') {
+export function buildPreviewBranchReadInput(detail: Readonly<{
+  environment: Pick<DeploymentEnvironmentReadDetailV1['environment'], 'id' | 'serverId' | 'revision'>;
+}>, target: LinkedTarget, role?: 'connectionSecret.reference') {
   const credentialPrincipal = target.content?.credentialPrincipal;
   if (credentialPrincipal?.kind !== 'account' || credentialPrincipal.target.kind !== 'account') return null;
   const schema = role === 'connectionSecret.reference' ? savedDatabaseReferenceInput : savedDataTargetReadInput;

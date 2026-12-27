@@ -896,7 +896,7 @@ describe('Environment draft Machine Home', () => {
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
-  it.each(['partial', 'confirmed', 'refused', 'pinned-volume', 'host-bind', 'host-variable', 'repository'] as const)('settles a reviewed copy (%s)', async outcome => {
+  it.each(['partial', 'adoption', 'confirmed', 'refused', 'pinned-volume', 'host-bind', 'host-variable', 'repository'] as const)('settles a reviewed copy (%s)', async outcome => {
     const { ActionConfirmationReviewFacts } = await import('@/components/approvals/ActionConfirmationReview');
     const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
     const { createDeploymentSecretVariableBindingV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
@@ -911,8 +911,12 @@ describe('Environment draft Machine Home', () => {
       { purpose: 'variable', name: 'PUBLIC', phase: 'runtime', source: { kind: 'value', value: 'visible' } },
     ] }, targetLinks: [...base.targetLinks, { targetLink: createDeploymentTargetLinkHeaderV1({
       id: 'source-data', role: 'data', targetKind: 'database',
-      source: { kind: 'plugin', contribution: { pluginId: 'database', localId: 'database' } },
+      source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.railway-data', localId: 'postgresql' } },
       machines: [], members: [], machineId: 'runtime', installationId: 'runtime-installation' }), content: {} }] });
+    const dataAdoption = { contribution: { pluginId: 'happier.deploy.railway-data', localId: 'postgresql' },
+      credentialRef: { service: { pluginId: 'happier.machine.railway', localId: 'railway-account' }, accountId: 'railway-connection' },
+      receipt: { status: 'adoption_required', workflowId: 'railway-workflow', workspaceId: 'railway-workspace',
+        providerAccountId: 'railway-project', railwayEnvironmentId: 'railway-environment' } };
     let authored: unknown;
     const saved: unknown[] = [];
     let creates = 0;
@@ -943,7 +947,7 @@ describe('Environment draft Machine Home', () => {
                   omitted: [], ...(outcome === 'host-variable' ? { storageNotices: [{ service: 'db', setting: 'DATA_DIR' }] } : {}) } } });
             return preview;
           }
-          if (outcome !== 'partial') {
+          if (outcome !== 'partial' && outcome !== 'adoption') {
             if (!transport.invocation.presentUserConfirmation) {
               return { errorCode: 'action_interactive_review_required',
                 details: { review: { actionArgs: input, preview: { summary: 'Set the copied bindings' } }, reviewDigest: 'R'.repeat(43) } };
@@ -954,11 +958,16 @@ describe('Environment draft Machine Home', () => {
             return { ok: true, environmentId: 'copied-environment', revision: 1 };
           }
           creates++;
+          if (outcome === 'adoption') return { kind: 'partial', phase: 'target', errorCode: 'adoption_required',
+            environmentId: 'copied-environment', revision: 1, savedSecrets: [], unattemptedRestores: ['db'], dataAdoption };
           const partial = DeploymentTemplateInstantiationPartialV1Schema.parse({ kind: 'partial', phase: 'bindings',
             errorCode: 'action_forbidden', environmentId: 'copied-environment', revision: 1, savedSecrets: [],
             unattemptedRestores: ['db'] });
           return partial;
         }, failure: result => {
+          if (outcome === 'adoption' && result && typeof result === 'object' && 'dataAdoption' in result) {
+            return { errorCode: 'adoption_required', error: 'adoption_required', details: result };
+          }
           const partial = DeploymentTemplateInstantiationPartialV1Schema.safeParse(result);
           if (partial.success) return { errorCode: partial.data.errorCode, error: partial.data.errorCode, details: partial.data };
           if (result && typeof result === 'object' && 'errorCode' in result && typeof result.errorCode === 'string')
@@ -1006,7 +1015,7 @@ describe('Environment draft Machine Home', () => {
       expect([formStyle].flat(4).some((style: unknown) => (style as { display?: string } | null)?.display === 'none')).toBe(true);
       expect(header().props.primaryAction.title).toBe('Create copy');
       await act(async () => header().props.primaryAction.onPress());
-      if (outcome !== 'partial') {
+      if (outcome !== 'partial' && outcome !== 'adoption') {
         // The review was the question: Create copy answers it, and no second one with the Action's raw input follows.
         if (outcome === 'confirmed' || outcome === 'host-variable' || outcome === 'repository') {
           await waitForHomeGovernance(() => expect(saved).toEqual([['copied-environment', { projectSourceId: 'source-app' }]]));
@@ -1025,11 +1034,29 @@ describe('Environment draft Machine Home', () => {
       await waitForHomeGovernance(() => expect(creates, 'controller created exactly one copy').toBe(1));
       await waitForHomeGovernance(async () => { await act(async () => {});
         expect(header().props.primaryAction.loading, 'copy settled with recovery').toBe(false); });
-      expect(screen.findByTestId('project-deployments.draft.progress')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.draft.progress'), screen.getTextContent()).not.toBeNull();
       expect(screen.getTextContent()).toContain('Restore skipped for db.');
       // What already exists is named by its name, never its id (DESIGN-ACCEPT-WIZARD-1201 #13).
       expect(screen.getTextContent()).not.toContain('copied-environment');
       expect(header().props.cancelAction.testID).not.toBe('project-deployments.draft.back');
+      if (outcome === 'adoption') {
+        expect(header().props.primaryAction.title).toBe('Choose a database service');
+        const { Modal } = await import('@/modal');
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('managed-adoption-sheet');
+        try {
+          await act(async () => header().props.primaryAction.onPress());
+          await waitForHomeGovernance(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({
+            chrome: expect.objectContaining({ testID: 'project-deployments.managed.modal' }),
+            props: expect.objectContaining({ initialAdoption: dataAdoption, detail: { environment: {
+              id: 'copied-environment', revision: 1, serverId: account.accountLifetime.scope.serverId, controllerMachineId: 'runtime',
+            } } }),
+          })));
+          expect(creates).toBe(1);
+          expect(saved).toEqual([]);
+          await screen.unmount();
+        } finally { show.mockRestore(); }
+        return;
+      }
       await act(async () => header().props.primaryAction.onPress());
       expect(saved).toEqual([['copied-environment', { projectSourceId: 'source-app', tab: 'variables' }]]);
       expect(creates).toBe(1);

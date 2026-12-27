@@ -1,4 +1,7 @@
 import { RegistryAppMappingV1Schema } from '../registries/registryAppMappingV1.js';
+import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readRecord } from '../inputs/inputRecords.js';
@@ -215,11 +218,30 @@ export function areDeploymentTemplateReviewFactsEqualV1(left: unknown, right: un
 }
 const savedSecrets = lazyZodSchema(() => z.array(z.strictObject({ name: id, phase: z.enum(['build', 'runtime']),
   source: DeploymentSecretBindingSourceV1Schema })));
+/** The provider accepted creation and will expose the new service for the person to adopt. */
+export const DeploymentManagedDataAdoptionReceiptV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('adoption_required'),
+  workflowId: z.string().check(z.minLength(1)),
+  providerAccountId: z.string().check(z.minLength(1)),
+  railwayEnvironmentId: z.string().check(z.minLength(1)),
+  workspaceId: z.string().check(z.minLength(1)),
+  projectName: z.optional(z.string().check(z.minLength(1))),
+  environmentName: z.optional(z.string().check(z.minLength(1))),
+}));
+
+export const DeploymentManagedDataAdoptionV1Schema = lazyZodSchema(() => z.strictObject({
+  contribution: asProtocolZod(PluginContributionIdentityV1Schema),
+  credentialRef: asProtocolZod(QualifiedConnectedAccountRefSchema),
+  receipt: DeploymentManagedDataAdoptionReceiptV1Schema,
+}));
+export type DeploymentManagedDataAdoptionV1 = z.infer<typeof DeploymentManagedDataAdoptionV1Schema>;
+
 export const DeploymentTemplateInstantiationPartialV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('partial'), environmentId: z.optional(id), revision: z.optional(revision),
   projectSourceId: z.optional(id),
   targetLinkId: z.optional(id), definition: z.optional(storedPin), savedSecrets,
   unattemptedRestores: z.optional(z.array(id)),
+  dataAdoption: z.optional(DeploymentManagedDataAdoptionV1Schema),
   phase: z.enum(['generation', 'repository', 'environment', 'target', 'bindings', 'metadata', 'domains', 'deploy']), errorCode: id,
   repositoryChange: z.optional(ScmRepositoryFilesPullRequestResultV1Schema),
   requiredFact: z.optional(z.string()), remedy: z.optional(z.string()),

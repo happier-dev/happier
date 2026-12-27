@@ -339,12 +339,13 @@ it('reviews native creation options, retains an ambiguous create and continues t
   } finally { await screen.unmount(); await installed.dispose(); account.dispose(); await homes.reset(); }
 });
 
-it('shows creation destination names while handing adoption the exact coordinates', async () => {
+it.each(['create', 'duplicate'] as const)('hands adoption the exact service scope after %s', async entry => {
   const pluginId = 'com.example.workflow-database';
   const service = { pluginId: 'com.example.workflow-account', localId: 'account' };
   const execution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } } as const;
   const string = { type: 'string', minLength: 1 } as const;
   const scope = { workspaceId: 'workspace-id', providerAccountId: 'project-id', railwayEnvironmentId: 'preview-id' };
+  const receipt = { status: 'adoption_required' as const, workflowId: 'workflow-123', ...scope, projectName: 'Shipping project', environmentName: 'Preview branch' };
   const scopeFields = [
     { path: 'workspaceId', title: 'Workspace', widget: 'text', required: true },
     { path: 'providerAccountId', title: 'Project', widget: 'text', required: true },
@@ -399,11 +400,13 @@ it('shows creation destination names while handing adoption the exact coordinate
     actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required', execute: raw => {
       const invocation = getActionSpec('action.invoke').inputSchema.parse(raw);
       calls.push({ action: invocation.action.localId, input: invocation.input });
-      if (invocation.action.localId === 'create') return { status: 'adoption_required', workflowId: 'workflow-123', ...scope, projectName: 'Shipping project', environmentName: 'Preview branch' };
+      if (invocation.action.localId === 'create') return receipt;
       return { engine: 'postgresql', providerIdentity, providerEnvironment };
     } });
   const onClose = vi.fn();
   const screen = await renderScreen(<DeploymentManagedDataSheet detail={readDetail(detail)} lifetime={account.accountLifetime}
+    initialAdoption={entry === 'duplicate' ? { contribution: { pluginId, localId: 'database' },
+      credentialRef: { service, accountId: 'management-token' }, receipt } : undefined}
     actions={createDeploymentActions(account.accountLifetime, detail.environment.projectSourceId)} onApproval={() => {}} onClose={onClose} />);
   try {
     const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
@@ -412,14 +415,18 @@ it('shows creation destination names while handing adoption the exact coordinate
     const run = () => screen.findAllByType(RoundButton).find(node => node.props.testID === 'managed-data.run');
     const link = () => screen.findAllByType(RoundButton).find(node => node.props.testID === 'managed-data.link');
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(run()).toBeDefined(); });
-    await act(async () => screen.findByType(ConnectedAccountPurposeTargetChooser).props.onChange({ kind: 'account', account: { service, accountId: 'management-token' } }));
-    for (const [path, value] of Object.entries(scope)) await act(async () => field(path)!.props.onPatch({ [path]: value }));
-    expect(run()!.props.disabled).toBe(false);
-    await act(async () => run()!.props.onPress());
-    await waitForHomeGovernance(async () => { await act(async () => {});
-      expect(calls).toEqual([expect.objectContaining({ action: 'create', input: expect.objectContaining(scope) })]);
-      expect(run()!.props.loading).toBe(false);
-    });
+    if (entry === 'create') {
+      await act(async () => screen.findByType(ConnectedAccountPurposeTargetChooser).props.onChange({ kind: 'account', account: { service, accountId: 'management-token' } }));
+      for (const [path, value] of Object.entries(scope)) await act(async () => field(path)!.props.onPatch({ [path]: value }));
+      expect(run()!.props.disabled).toBe(false);
+      await act(async () => run()!.props.onPress());
+      await waitForHomeGovernance(async () => { await act(async () => {});
+        expect(calls).toEqual([expect.objectContaining({ action: 'create', input: expect.objectContaining(scope) })]);
+        expect(run()!.props.loading).toBe(false);
+      });
+    } else {
+      expect(calls).toEqual([]);
+    }
     expect(links).toEqual([]);
     expect(link()).toBeUndefined();
     expect(screen.getTextContent()).toContain('workflow-123');
@@ -435,7 +442,7 @@ it('shows creation destination names while handing adoption the exact coordinate
     await act(async () => run()!.props.onPress());
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(link()).toBeDefined(); });
     expect(calls).toEqual([
-      expect.objectContaining({ action: 'create', input: expect.objectContaining(scope) }),
+      ...(entry === 'create' ? [expect.objectContaining({ action: 'create', input: expect.objectContaining(scope) })] : []),
       expect.objectContaining({ action: 'inspect', input: expect.objectContaining({ ...scope, serviceId: 'database-new' }) }),
     ]);
     expect(links).toEqual([]);

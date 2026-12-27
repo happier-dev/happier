@@ -1,3 +1,4 @@
+import { DeploymentManagedDataAdoptionReceiptV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import { readDeploymentTargetActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
 import { DeploymentTargetPreparationBaseV1Schema, DeploymentTargetLinkProviderContentV1Schema,
@@ -73,14 +74,11 @@ export function managedDataResultRows(value: unknown, provider: string): readonl
 }
 
 export function readManagedDataAdoptionReceipt(value: unknown) {
-  if (!isRecord(value) || value.status !== 'adoption_required') return null;
-  const { workflowId, workspaceId, providerAccountId, railwayEnvironmentId, projectName, environmentName } = value;
-  if (typeof workflowId !== 'string' || !workflowId || typeof providerAccountId !== 'string' || !providerAccountId
-    || typeof railwayEnvironmentId !== 'string' || !railwayEnvironmentId) return null;
-  return { workflowId, scope: { providerAccountId, railwayEnvironmentId,
-    ...(typeof workspaceId === 'string' && workspaceId ? { workspaceId } : {}) },
-    projectName: typeof projectName === 'string' && projectName ? projectName : null,
-    environmentName: typeof environmentName === 'string' && environmentName ? environmentName : null };
+  const parsed = DeploymentManagedDataAdoptionReceiptV1Schema.safeParse(value);
+  if (!parsed.success) return null;
+  const { workflowId, workspaceId, providerAccountId, railwayEnvironmentId, projectName, environmentName } = parsed.data;
+  return { workflowId, scope: { providerAccountId, railwayEnvironmentId, workspaceId },
+    projectName: projectName ?? null, environmentName: environmentName ?? null };
 }
 
 /** Only actual provider identities can be linked; ambiguous provision results remain recovery. */

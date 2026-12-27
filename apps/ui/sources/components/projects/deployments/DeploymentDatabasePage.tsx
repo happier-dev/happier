@@ -875,7 +875,8 @@ type AddSheetProps = DeploymentAddSheetInput & CustomModalInjectedProps & Readon
 }>;
 export function showManagedDataSheet(input: DeploymentManagedDataInput): void {
   showDeploymentSheet({ component: DeploymentManagedDataSheet, props: input,
-    title: t(input.linked ? 'projects.deployments.managedData.manage' : 'projects.deployments.managedData.title'),
+    title: t(input.initialAdoption ? 'projects.deployments.managedData.providerReferenceChoose'
+      : input.linked ? 'projects.deployments.managedData.manage' : 'projects.deployments.managedData.title'),
     testID: 'project-deployments.managed.modal' });
 }
 

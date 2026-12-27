@@ -7,6 +7,7 @@ import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { nativeSelectorSchema, resultSchema as supabaseDataResultSchema } from '../../../../packages/plugins/deployment-supabase/src/data/schemas';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol';
+import type { PluginJsonSchema } from '@happier-dev/protocol/plugins/actions/v2';
 import type { StoredCredentials } from '@/persistence';
 
 export async function installCopyDataProvider(input: Readonly<{
@@ -14,6 +15,7 @@ export async function installCopyDataProvider(input: Readonly<{
     serverId: string;
     serverHttpBaseUrl: string;
     machineId: string;
+    adoptionResultSchema?: PluginJsonSchema;
     happyHomeDir?: string;
     controller?: Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['controller'];
 }>) {
@@ -50,7 +52,7 @@ export async function installCopyDataProvider(input: Readonly<{
                     confirmation: { title: 'Create the selected database?' },
                     connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'manage' }],
                     inputSchema: deploymentTargetRoleWithNativeSelectorV1(DeploymentTargetPreparationBaseV1ProtocolSchema.jsonSchema, nativeSelectorSchema),
-                    resultSchema: supabaseDataResultSchema('projects-provision'),
+                    resultSchema: input.adoptionResultSchema ?? supabaseDataResultSchema('projects-provision'),
                 }],
                 deploymentTargets: [{ id: 'database', role: 'data', title: 'Database', icon: 'database', targetKind: 'postgres',
                     targetSchema: { type: 'object', properties: {}, additionalProperties: false },

@@ -988,6 +988,16 @@ export const DeploymentEnvironmentDraft = React.memo(
     };
     const recoveryRevision = partial?.revision;
     const recoveryLifetime = props.lifetime;
+    const dataAdoption = partial?.dataAdoption;
+    const openDataAdoption = dataAdoption && recoveryEnvironmentId && recoveryRevision !== undefined && recoveryLifetime && actions
+      ? async () => {
+        const { showManagedDataSheet } = await import('./DeploymentDatabasePage');
+        showManagedDataSheet({ initialAdoption: dataAdoption, lifetime: recoveryLifetime, actions, onApproval: onApprovalRequested,
+          detail: { environment: { id: recoveryEnvironmentId, revision: recoveryRevision,
+            serverId: recoveryLifetime.scope.serverId, controllerMachineId: homeDeploys ? null : chosen?.id ?? null } },
+          onLinked: () => openSavedEnvironment(recoveryEnvironmentId, recoveryProjectSourceId),
+        });
+      } : null;
     const openPlatformRecovery = linkRecovery && recoveryEnvironmentId && recoveryProjectSourceId
       && recoveryRevision !== undefined && recoveryLifetime && actions ? () => {
         showDeploymentPlatformTargetSheet({
@@ -1045,7 +1055,8 @@ export const DeploymentEnvironmentDraft = React.memo(
         return;
       }
       if (!retryLink && partialEnvironment && partial) {
-        if (openPlatformRecovery) openPlatformRecovery();
+        if (openDataAdoption) await openDataAdoption();
+        else if (openPlatformRecovery) openPlatformRecovery();
         else if (recoveryEnvironmentId) openSavedEnvironment(recoveryEnvironmentId, recoveryProjectSourceId, deploymentPartialRecoveryTab(partial));
         return;
       }
@@ -1527,7 +1538,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       setTargetKey(next);
     };
 
-    const saveTitle = openPlatformRecovery ? t('projects.deployments.platformLink.finishLinking')
+    const saveTitle = openDataAdoption ? t('projects.deployments.managedData.providerReferenceChoose')
+        : openPlatformRecovery ? t('projects.deployments.platformLink.finishLinking')
         : createOutcomeUnknown || recoveryEnvironmentId
         ? recoveryProjectSourceId && recoveryEnvironmentId ? t('projects.deployments.openEnvironment') : t('projects.deployments.createOutcomeCheck')
         : props.copyFrom
@@ -1977,7 +1989,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     // Create saved the Environment, then the platform refused its resource (journey-deploy revFail after a partial
     // Create): the stepped Review keeps its plan and says what exists, row by row, instead of the generic progress list.
     const platformRefusal = stepped && onPlatform && platformTarget && partial?.phase === 'target'
-      && refusal?.kind === 'refused' ? refusal : null;
+      && refusal?.kind === 'refused' && !dataAdoption ? refusal : null;
     // Create and link-existing refusals are named by what was asked of the platform (taken name, already linked).
     const platformRefusalCopy = platformRefusal && platformTarget ? describeDeploymentPlatformRefusal({
       platform: platformTarget.title, resource: platformProvider?.kind === 'existing' ? 'existing' : platformSetup?.kind === 'addBuild' ? 'addBuild' : 'create',

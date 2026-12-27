@@ -189,7 +189,9 @@ export function DeploymentPartialProgress(props: Readonly<{
   // producer made (a branch, a pull request, saved variables) stays listed under it.
   const saved = progress.environmentId
     ? t('projects.deployments.deployEnvironmentSaved', { name: props.environmentTitle ?? t('projects.deployments.newEnvironment') }) : null;
-  const remedy = props.remedy ?? registry?.remedy ?? outcome.reason ?? null;
+  const adoption = progress.dataAdoption !== undefined;
+  const remedy = adoption ? [t('projects.deployments.managedData.adoptionBody'), progress.remedy].filter(Boolean).join(' ')
+    : props.remedy ?? registry?.remedy ?? outcome.reason ?? null;
   const skippedRestores = progress.unattemptedRestores?.length
     ? t('projects.deployments.copy.restoreSkipped', { names: progress.unattemptedRestores.join(', ') }) : null;
   const made = [
@@ -207,7 +209,7 @@ export function DeploymentPartialProgress(props: Readonly<{
       onPress: () => props.onOpenRecovery?.(registry.nextAction.destination) } : undefined;
   // One stop look (R5 E7): the shared state line stands unboxed, as name taken and Git access do; only what the producer
   // made is a sheet of rows under it.
-  const stopped = t(progress.phase === 'domains' ? 'projects.deployments.domainChangeFailedTitle'
+  const stopped = t(adoption ? 'projects.deployments.managedData.adoptionTitle' : progress.phase === 'domains' ? 'projects.deployments.domainChangeFailedTitle'
     : progress.phase === 'deploy' ? 'projects.deployments.deployFailedTitle'
     : progress.phase === 'environment' ? 'projects.deployments.createFailedTitle'
     : 'projects.deployments.settingChangeFailedTitle');
@@ -215,10 +217,10 @@ export function DeploymentPartialProgress(props: Readonly<{
   // The sheet's title already says the deploy failed: the line gives its reason only. Another failed step names itself.
   const told = props.framedInModal && progress.phase === 'deploy' && reason ? { title: reason } : { title: stopped, reason };
   return <View testID={testID} style={styles.stop}>
-    <SurfaceStateCard testID={`${testID}.failed`} size="line" kind="error" {...told}
+    {adoption ? <SurfaceStateCard size="line" kind="empty" {...told} /> : <SurfaceStateCard testID={`${testID}.failed`} size="line" kind="error" {...told}
       diagnosticCode={props.failure.errorCode ?? null}
       diagnosticDetail={outcome.technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n') || null}
-      {...(nextStep ? { action: nextStep } : {})} />
+      {...(nextStep ? { action: nextStep } : {})} />}
     {made.length > 0 ? <ItemGroup header="none">{made}</ItemGroup> : null}
   </View>;
 }

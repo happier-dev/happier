@@ -3,6 +3,7 @@ import { projectDeploymentException } from './deploymentFailure';
 import type { DeploymentEnvironmentCreateInputV1, ActionExecutorContext, ActionExecuteFailure } from '@happier-dev/protocol';
 import { DeploymentTargetLinkResultV1Schema, type DeploymentTemplateInstantiationPartialV1Schema }
     from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentManagedDataAdoptionV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { DeploymentSecretBindingSourceV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetProviderIdentityV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -43,7 +44,7 @@ export async function copyEnvironmentDataForHost(request: Readonly<{
     const savedSecrets: PartialResult['savedSecrets'] = [];
     let continuation: PartialResult['continuation'];
     let createdResource: string | undefined;
-    const partial = (cause: string | ActionExecuteFailure): ActionExecuteFailure => {
+    const partial = (cause: string | ActionExecuteFailure, dataAdoption?: PartialResult['dataAdoption']): ActionExecuteFailure => {
         const errorCode = typeof cause === 'string' ? cause : cause.errorCode;
         const inherited = typeof cause === 'string' ? undefined
             : projectDeploymentFailureRecoveryV1(isRecord(cause.details) ? cause.details : {}, cause.errorCode);
@@ -52,9 +53,10 @@ export async function copyEnvironmentDataForHost(request: Readonly<{
             details: { kind: 'partial', phase: 'target', environmentId, revision, errorCode, savedSecrets,
                 ...(continuation ? { continuation } : {}),
                 ...(inherited ? { requiredFact: inherited.requiredFact } : {}),
+                ...(dataAdoption ? { dataAdoption } : {}),
                 ...(pending.length ? { requiredFact: [inherited?.requiredFact, ...pending].filter(Boolean).join(', '), remedy:
                     `${inherited ? `${inherited.remedy} ` : ''}Open the Environment Overview and add/manage a managed database. ${createdResource ? `Inspect the provider and link the resource already created: ${createdResource}. ` : ''}Explicitly create/configure the listed unattempted resources. Do not replay Duplicate.` }
-                    : { remedy: `${inherited ? `${inherited.remedy} ` : ''}Open the Environment Overview and add/manage a managed database. ${createdResource ? `Inspect the provider and link the resource already created: ${createdResource}.` : 'Inspect the provider outcome before choosing an existing resource.'} Do not replay Duplicate.` }),
+                    : dataAdoption ? {} : { remedy: `${inherited ? `${inherited.remedy} ` : ''}Open the Environment Overview and add/manage a managed database. ${createdResource ? `Inspect the provider and link the resource already created: ${createdResource}.` : 'Inspect the provider outcome before choosing an existing resource.'} Do not replay Duplicate.` }),
             } satisfies PartialResult };
     };
     try {
@@ -77,6 +79,12 @@ export async function copyEnvironmentDataForHost(request: Readonly<{
                 const identity = DeploymentTargetProviderIdentityV1Schema.safeParse(created.result.providerIdentity);
                 if (identity.success) createdResource = `${identity.data.providerAccountId}/${identity.data.providerResourceId}`;
                 return partial(typeof created.result.code === 'string' ? created.result.code : created.result.status);
+            }
+            if (created.result.status === 'adoption_required') {
+                const adoption = DeploymentManagedDataAdoptionV1Schema.safeParse({ contribution: row.contribution,
+                    credentialRef: row.provision.input.credentialRef, receipt: created.result });
+                return adoption.success ? partial(adoption.data.receipt.status, adoption.data)
+                    : partial(deploymentOutputValidationFailure('deployments.copy.data.provision', undefined, adoption.error));
             }
             const provider = DeploymentTargetLinkProviderContentV1Schema.safeParse({
                 credentialPrincipal: row.provision.input.credentialPrincipal,
