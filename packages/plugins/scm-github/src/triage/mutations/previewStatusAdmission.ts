@@ -131,18 +131,18 @@ export async function readGithubPreviewDeployment(request: Pick<Request, 'server
   if (!isOwnServerPreviewTargetV1(templateLink))
     return { kind: 'refused', reason: 'provider_native_preview' };
 
-  const { targetUrl, deployedSha: servingSha, machineId, health, services } = provenance;
+  const { targetUrl, domainless, deployedSha: servingSha, machineId, health, services } = provenance;
   return { kind: 'deployment' as const, environment, deployment: current, provenance, servingSha,
-    state: projectDeploymentPreviewStateV1(current, targetUrl), targetUrl, ...controller,
+    state: projectDeploymentPreviewStateV1(current, targetUrl, domainless), targetUrl, ...controller,
     activeDeploymentId: child.targetLinks.find(value => value.id === current.targetLinkId)?.activeDeploymentId,
     ...(machineId ? { machineId } : {}), ...(health ? { health } : {}), ...(services?.length ? { services } : {}) };
 }
 
-/** A failed deploy leaves the one before it running. The same private projection says which commit that is, and where. */
+/** A deploy that failed or still runs leaves the one before it running. The same private projection says which commit that is, and where. */
 export async function readGithubStillServingPreview(preview: Extract<PreviewDeployment, { kind: 'deployment' }>,
   context: GithubTriageInvocationContext): Promise<Readonly<{ sha: string; targetUrl: string }> | null> {
   const { activeDeploymentId, deployment, environment } = preview;
-  if (preview.state !== 'failed' || deployment.operation === 'teardown' || !activeDeploymentId || activeDeploymentId === deployment.id) return null;
+  if (preview.state !== 'failed' && preview.state !== 'deploying' || deployment.operation === 'teardown' || !activeDeploymentId || activeDeploymentId === deployment.id) return null;
   const receipt = await context.services.actions.execute('deployments.receipts.get', { serverId: environment.serverId,
     environmentId: environment.id, deploymentId: activeDeploymentId, projection: 'previewStatus' }, { signal: context.signal });
   if (isPluginActionApprovalRequestCreated(receipt) || !receipt.ok || !receipt.previewStatus?.targetUrl) return null;

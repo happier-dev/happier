@@ -31,7 +31,7 @@ export type PullRequestPreviewChild<Failure = unknown> = Environment & (
       servingSha: string;
       state: PreviewState;
       targetUrl: string | null;
-      /** The commit an earlier deployment still serves after this one failed, and its address. */
+      /** The commit that is live while the newest one isn't, and its address. */
       serving?: Readonly<{ sha: string; targetUrl: string }>;
       machineId?: string;
       machineName?: string;
@@ -198,11 +198,13 @@ function previewReason<Failure>(
       'A deployer approves {sha} before it deploys.',
       { sha: shortSha(child.servingSha) },
     );
+  if (phase === 'ready' && child.targetUrl === null)
+    return text('preview.ready.noDomain', 'This preview has no domain, so there is no address to open.');
   if (phase === 'outdated')
     return text(
       'preview.outdated.reason',
       '{serving} is live. The newest push, {head}, hasn’t deployed yet.',
-      { serving: shortSha(child.servingSha), head: shortSha(headSha) },
+      { serving: shortSha(child.serving?.sha ?? child.servingSha), head: shortSha(headSha) },
     );
   return null;
 }
@@ -341,7 +343,7 @@ function previewRows<Failure, Child extends PullRequestPreviewChild<Failure>>({
   const url = readyChild ? readyChild.targetUrl : null;
   const cleanup = needsCleanup(child, closed);
   const phase = childPhase(child);
-  const serving = previewChild.kind === 'preview' && phase === 'failed' ? previewChild.serving : undefined;
+  const serving = previewChild.kind === 'preview' && phase !== 'ready' ? previewChild.serving : undefined;
   const removedReason = phase === 'removed' && pullRequest
     ? text('preview.removed.reason', 'Removed when #{number} closed', { number: pullRequest.number }) : null;
   const reason = removedReason ?? previewReason(text, child, headSha, closed, describeFailure);

@@ -52,10 +52,11 @@ export function isReadyDeploymentPreviewDomainV1(
         && domain.state === 'active' && domain.deletedAtMs === undefined;
 }
 
-export function projectDeploymentPreviewStateV1(deployment: Pick<DeploymentReceiptHeaderV1, 'operation' | 'state'>, targetUrl: string | null) {
+export function projectDeploymentPreviewStateV1(deployment: Pick<DeploymentReceiptHeaderV1, 'operation' | 'state'>,
+  targetUrl: string | null, domainless?: true) {
   if (deployment.operation === 'teardown' && deployment.state === 'succeeded') return 'removed';
   if (deployment.state === 'failed' || deployment.state === 'cancelled') return 'failed';
-  return deploymentSettledReceiptStateV1(deployment.state) === 'succeeded' && targetUrl !== null ? 'ready' : 'deploying';
+  return deploymentSettledReceiptStateV1(deployment.state) === 'succeeded' && (targetUrl !== null || domainless) ? 'ready' : 'deploying';
 }
 
 /** The current deployment facts which can produce a repository commit status. */
@@ -63,9 +64,8 @@ export function projectDeploymentPreviewPublicationStatusV1(
   deployment: Pick<DeploymentReceiptHeaderV1, 'operation' | 'state'>,
   targetUrl: string | null, domainless?: true,
 ): 'pending' | 'ready' | 'failed' | 'removed' | null {
-  const state = projectDeploymentPreviewStateV1(deployment, targetUrl);
+  const state = projectDeploymentPreviewStateV1(deployment, targetUrl, domainless);
   const deployed = deploymentSettledReceiptStateV1(deployment.state) === 'succeeded';
-  if (state === 'deploying' && deployed && domainless) return 'ready';
   if (state !== 'deploying') return state;
   return deployment.operation !== 'teardown'
     && (deploymentInProgressStates().includes(deployment.state) || deployed) ? 'pending' : null;

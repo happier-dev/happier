@@ -208,6 +208,8 @@ export async function readDeploymentPreviewStatusForHost(
             }
             cursor = page.nextCursor ?? undefined;
         } while (targetUrl === null && cursor !== undefined);
+        // A missing address is the choice of the template, or a domain that was refused or isn't there yet.
+        if (domainless) domainless = !(await host.readEnvironment(preview.templateEnvironmentId)).content.previewTemplate?.domain;
     }
     const runtimeFacts = projectPreviewRuntimeFacts(link, receiptContent);
     return DeploymentReceiptGetResultV1Schema.parse({ ...detail, previewStatus: {

@@ -489,6 +489,31 @@ describe('the PR Overview Preview step', () => {
     expect(requests.filter(request => request.method === 'POST' && request.url.includes('/statuses'))).toHaveLength(0);
   });
 
+  it('keeps the address of the earlier commit while the new one deploys', async () => {
+    const servingSha = 'a1b2c3d4'.repeat(5);
+    const { detail, agentRead } = await mountOverview({ operation: 'deploy', receiptState: 'running', stillServingSha: servingSha });
+    await vi.waitFor(() => detail.getByText('pr-1284.example.test'));
+    await detail.getByText(`Deploying ${SHA}`);
+    await detail.getByText('a1b2c3d is still live');
+    expect(await agentRead()).toMatchObject({ kind: 'preview', previews: [{ state: 'deploying', targetUrl: null,
+      serving: { sha: servingSha, targetUrl: 'https://pr-1284.example.test/' } }] });
+  });
+
+  it('keeps the address of the live commit while a newer push has no deploy yet', async () => {
+    const { detail, agentRead } = await mountOverview({ operation: 'deploy', domainState: 'active', headSha: ADVANCED_HEAD });
+    await vi.waitFor(() => detail.getByText('pr-1284.example.test'));
+    await detail.getByText(`${OBSERVED_HEAD.slice(0, 7)} is live. The newest push, ${ADVANCED_HEAD.slice(0, 7)}, hasn’t deployed yet.`);
+    expect(await agentRead()).toMatchObject({ kind: 'preview', previews: [{ state: 'outdated', targetUrl: null,
+      serving: { sha: OBSERVED_HEAD, targetUrl: 'https://pr-1284.example.test/' } }] });
+  });
+
+  it('says a preview without a domain is deployed', async () => {
+    const { detail, agentRead } = await mountOverview({ operation: 'deploy' });
+    await vi.waitFor(() => detail.getByText(`Deployed ${SHA}`));
+    await detail.getByText('This preview has no domain, so there is no address to open.');
+    expect(await agentRead()).toMatchObject({ kind: 'preview', previews: [{ state: 'ready', targetUrl: null }] });
+  });
+
   it('says a preview cleaned up after the pull request is removed', async () => {
     const { detail, agentRead } = await mountOverview({});
     await vi.waitFor(() => detail.getByText('Removed'));

@@ -62,7 +62,9 @@ export async function readGithubPreview(input: unknown, context: GithubTriageInv
         }
         const { operation } = preview.deployment;
         const { state, targetUrl } = applyDeploymentPreviewHeadV1({ ...preview, operation }, headSha);
-        const serving = await readGithubStillServingPreview(preview, context);
+        // Until the newest push deploys, the commit that is live keeps its address.
+        const serving = state === 'outdated' && preview.targetUrl !== null
+          ? { sha: preview.servingSha, targetUrl: preview.targetUrl } : await readGithubStillServingPreview(preview, context);
         const stalePublication = deploymentPreviewHeadNeedsRedeployV1(preview.servingSha, headSha);
         const status = stalePublication ? null : readGithubPreviewPublicationStatus(preview);
         let publication;

@@ -218,7 +218,8 @@ describe('readDeploymentPreviewStatusForHost runtime facts', () => {
                 services: ['web', 'worker', 'postgres'],
             },
         });
-        expect(readEnvironment).toHaveBeenCalledTimes(1);
+        // Only a preview without a domain row asks its template whether that was the choice.
+        expect(readEnvironment.mock.calls).toEqual([['env-preview'], ['env-template']]);
         expect(open).toHaveBeenCalledTimes(1);
         expect(listDomains).toHaveBeenCalledTimes(1);
     });
@@ -238,6 +239,24 @@ describe('readDeploymentPreviewStatusForHost runtime facts', () => {
             } as never,
         );
         expect(result).toMatchObject({ ok: true, previewStatus: { deployedSha: SHA, domainless: true } });
+    });
+
+    it('keeps a preview pending while the domain its template chose is missing', async () => {
+        const detail = makeReceiptDetail();
+        if (!detail.ok) throw new Error('Expected ok receipt');
+        const template = { ...makeOpenedEnvironment(), content: { previewTemplate: {
+            domain: { domainId: 'template-domain', templateSlug: 'app', hostnamePattern: 'pr-{number}.example.test' } } } };
+        const result = await readDeploymentPreviewStatusForHost(
+            { serverId: 'srv-1', deploymentId: 'dep-1', environmentId: 'env-preview' }, detail, context,
+            {
+                readEnvironment: async (environmentId: string) => environmentId === 'env-preview' ? makeOpenedEnvironment() : template,
+                open: async () => makeReceiptArtifact(),
+                listDomains: async () => ({ ok: true as const, environmentId: 'env-preview', revision: 1, domains: [], nextCursor: null }),
+                assertCurrent: async () => undefined,
+            } as never,
+        );
+        if (!('ok' in result) || !result.ok || !result.previewStatus) throw new Error('Expected previewStatus');
+        expect(projectDeploymentPreviewPublicationStatusV1(result.deployment, result.previewStatus.targetUrl, result.previewStatus.domainless)).toBe('pending');
     });
 
     it('keeps a preview pending while only its database runs', async () => {
