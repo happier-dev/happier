@@ -792,7 +792,7 @@ export async function publishManagedRunWakeInTx(tx: Tx, input: Readonly<{
     const targets = await resolveManagedWakeTargetsInTx(tx, run.assignments.map(({ machineId }) => ({
         actorAccountId: run.accountId, machineId,
         origin: { kind: 'workflow-assignment', runId: run.id, revision: run.revision, assignment: { machineId } },
-    })));
+    })), input.admittedWakeBindings);
     for (const { target, controllerAccountId } of targets) {
         if (!target.controller) {
             await publishManagedWakeChangeInTx(tx, target, run.accountId);
