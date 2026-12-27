@@ -5,6 +5,7 @@ import type { WorkflowDefinitionV1} from '@happier-dev/protocol/workflows/workfl
 import type { WorkflowMaterializedLeafV1} from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowInvocationPathV1, WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { resolveWorkflowAcceptedStepSelectionV1, WorkflowStepSelectionErrorV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 
 import { useWorkflowAuthoringComposerCustody } from '@/components/sessions/authoring/authoringComposerCustody';
@@ -181,7 +182,9 @@ export function WorkflowRunSteps(props: Readonly<{
     [props.flowProjection, props.flowRunStates, reusedNodes]);
     const acceptedByBlockId = React.useMemo(() => new Map(props.materializedLeaves
         ?.filter(leaf => leaf.sourceKey === sourceKey).map(leaf => [leaf.blockId, leaf])), [props.materializedLeaves, sourceKey]);
-    const blocksById = React.useMemo(() => new Map(walkWorkflowBlocks(draft.blocks).map((block) => [block.id, block])), [draft.blocks]);
+    const blocksById = React.useMemo(() => new Map(
+        walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(props.definition)).map((block) => [block.id, block]),
+    ), [props.definition]);
     const blockIds = React.useMemo(() => [...blocksById.keys()], [blocksById]);
     const custody = useWorkflowAuthoringComposerCustody({ draftId: draft.draftId, blockIds });
     const validation = EMPTY_WORKFLOW_VALIDATION;

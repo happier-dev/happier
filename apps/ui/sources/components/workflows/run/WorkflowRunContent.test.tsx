@@ -1,3 +1,5 @@
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -1042,6 +1044,83 @@ describe('WorkflowRunContent', () => {
     });
     expect(screen.findByTestId('workflow-run-failed-step-title')?.props.children).toBe('Publish summary');
     expect(screen.getTextContent()).toContain('workflows.run.failureHandlerRan');
+  });
+
+  it('R67B1 shows the failed Agent step in the failure list with its Run status', async () => {
+    const root = createWorkflowInvocationIndexFixture({ id: 'root', lifecycle: 'failed' });
+    const body = createWorkflowInvocationIndexFixture({ id: 'main', parentRecordId: root.id, memberOrdinal: '0',
+      sequence: '1', lifecycle: 'failed' });
+    const handler = createWorkflowInvocationIndexFixture({ id: 'handler', parentRecordId: root.id, memberOrdinal: '1',
+      sequence: '2', lifecycle: 'failed' });
+    const onSelectInvocation = vi.fn();
+    const screen = await renderContent({
+      view: 'steps', onSelectInvocation,
+      run: createWorkflowRunSummaryFixture({ state: 'failed' }),
+      definition: createWorkflowDefinitionFixture({
+        blocks: [{ kind: 'action', id: 'publish', actionId: 'notifications.notify_me', input: {} }],
+        onRunFailure: [{ kind: 'step', id: 'report', name: 'Report the failure',
+          document: { text: 'Write the incident note.', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+      }),
+      invocations: [root, body, handler],
+    });
+    const occurrence = 'workflow-run-steps-occurrence-handler';
+    expect(screen.findByTestId(occurrence) !== null).toBe(true);
+    expect(screen.findAllByType(WorkflowLifecycleStatus).some(status =>
+      status.props.lifecycle === 'failed' && status.props.blockKind === 'step')).toBe(true);
+    await screen.pressByTestIdAsync(occurrence);
+    expect(onSelectInvocation).toHaveBeenCalledWith(handler.id);
+  });
+
+  const question = 'Was the rollout verified?';
+  const wait: WorkflowBlock = { kind: 'wait', id: 'finish', document: { text: question, references: [], attachments: [] } };
+  const setup = {
+    kind: 'action', id: 'setup', actionId: MACHINE_SETUP_APPLY_ACTION_ID_V1, input: {
+      targets: { kind: 'literal', value: [{ recipePlans: [{ plan: { steps: [
+        { kind: 'package', state: 'present', packages: [{ name: 'ripgrep' }] },
+      ] } }] }] },
+    },
+  } satisfies WorkflowBlock;
+
+  it('R67B1 counts a final Wait in the outcome of an otherwise setup-only Run', async () => {
+    const setupOnly = createWorkflowDefinitionFixture({ blocks: [setup] });
+    const root = createWorkflowInvocationIndexFixture({ id: 'root', lifecycle: 'completed' });
+    const install = createWorkflowInvocationIndexFixture({ id: 'install', parentRecordId: root.id, memberOrdinal: '0',
+      sequence: '1', lifecycle: 'completed' });
+    const finalWait = createWorkflowInvocationIndexFixture({ id: 'final-wait', parentRecordId: root.id, memberOrdinal: '1',
+      sequence: '2', lifecycle: 'completed' });
+    const run = createWorkflowRunSummaryFixture({ state: 'succeeded', stepProgress: { completed: 1, total: 1, skipped: 0 } });
+    const screen = await renderContent({ definition: setupOnly, run, invocations: [root, install] });
+    expect(screen.getTextContent()).toContain('workflows.run.setupInstalledSentence');
+    await screen.update(<WorkflowRunContent {...screen.contentProps} definition={{ ...setupOnly, alwaysAtEnd: [wait] }}
+      run={{ ...run, stepProgress: { completed: 2, total: 2, skipped: 0 } }} invocations={[root, install, finalWait]} />);
+    expect(screen.getTextContent()).not.toContain('workflows.run.setupInstalledSentence');
+    expect(screen.getTextContent()).toContain('workflows.run.completedCount');
+  });
+
+  it.each(['wait', 'setup', 'review'] as const)('R67B1 opens the authored %s detail in Always at the end', async (kind) => {
+    const review = { kind: 'action', id: 'finish', actionId: 'review.start', input: {} } as const;
+    const block = kind === 'wait' ? wait : kind === 'setup' ? setup : review;
+    const root = createWorkflowInvocationIndexFixture({ id: 'root', lifecycle: 'completed' });
+    const body = createWorkflowInvocationIndexFixture({ id: 'main', parentRecordId: root.id, memberOrdinal: '0',
+      sequence: '1', lifecycle: 'completed' });
+    const handler = createWorkflowInvocationIndexFixture({ id: 'handler', parentRecordId: root.id, memberOrdinal: '1',
+      sequence: '2', lifecycle: 'completed' });
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+      blockKind: block.kind, attempt: handler.attempt, logicalInvocationRecordId: handler.id,
+      invocationPath: { blockId: block.id, scope: [] }, result: 'Finished' });
+    const screen = await renderContent({
+      definition: createWorkflowDefinitionFixture({
+        blocks: [{ kind: 'action', id: 'publish', actionId: 'notifications.notify_me', input: {} }],
+        alwaysAtEnd: [block],
+      }),
+      run: createWorkflowRunSummaryFixture({ state: 'succeeded' }),
+      invocations: [root, body, handler], selectedInvocationId: handler.id, selectedInvocationProgress: progress,
+      invocationProgressById: new Map([[handler.id, progress]]),
+      ...(kind === 'review' ? { resultReview: { reviewId: 'review-49c7', isResult: true } } : {}),
+    });
+    if (kind === 'wait') expect(screen.getTextContent()).toContain(question);
+    if (kind === 'setup') expect(screen.findByTestId('workflow-run-setup-outcome')).toBeTruthy();
+    if (kind === 'review') expect(screen.findByTestId('workflow-run-invocation-result') === null).toBe(true);
   });
 
   it.each(['failed', 'cancelled'] as const)('shows a typed Always failure beside a %s Run outcome', async state => {

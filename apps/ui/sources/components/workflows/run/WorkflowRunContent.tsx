@@ -39,7 +39,7 @@ import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
-import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { formatWorkflowInvocationElapsedLabel } from '@/components/workflows/presentation/workflowUsagePresentation';
 import { resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
@@ -1152,7 +1152,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // A Run made only of Machine setup steps says what they installed instead of counting steps.
     const runSetupOutcome = React.useMemo(() => {
         if (props.definition === null) return null;
-        const leaves = walkWorkflowBlocks(props.definition.blocks).filter((block) => block.kind === 'action'
+        const leaves = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(props.definition)).filter((block) => block.kind === 'action'
             || block.kind === 'step' || block.kind === 'wait' || block.kind === 'workflow');
         return leaves.every((block) => block.kind === 'action')
             ? describeWorkflowSetupOutcome({ blocks: leaves.flatMap((block) => (block.kind === 'action' ? [block] : [])),
@@ -1986,7 +1986,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         // workflows may reuse block ids; an unscoped id must not name a role.
         for (const coordinate of entry?.occurrence ?? []) {
             if (coordinate.kind !== 'workflow') continue;
-            const call = definition === null ? undefined : walkWorkflowBlocks(definition.blocks)
+            const call = definition === null ? undefined : walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))
                 .find((block) => block.id === coordinate.blockId && block.kind === 'workflow');
             if (call?.kind !== 'workflow') { definition = null; break; }
             sourceKey = call.workflowRef;
@@ -1995,7 +1995,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         const leaf = definition === null || entry === undefined ? undefined
             : props.materializedLeaves?.find((candidate) => candidate.sourceKey === sourceKey && candidate.blockId === entry.blockId);
         const block = definition === null || entry === undefined ? undefined
-            : walkWorkflowBlocks(definition.blocks).find((candidate) => candidate.id === entry.blockId);
+            : walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).find((candidate) => candidate.id === entry.blockId);
         // Every accepted leaf carries the resolved default Agent; only an Agent step runs it.
         const agentTarget = leaf?.kind === 'step' ? leaf.selection.agentTarget : null;
         const targetKey = agentTarget == null ? null : resolveBackendTargetKeyV2(agentTarget);

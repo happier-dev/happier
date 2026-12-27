@@ -280,7 +280,8 @@ vi.mock('react-native-unistyles', async () => {
 });
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key) => key });
+    return createTextModuleMock({ translate: (key, params) =>
+        key === 'workflows.start.agentForStep' ? `${key}: ${params?.step}` : key });
 });
 // DOM layer/focus SDK adapters stay outside the real Modal custody owner.
 vi.mock('@/utils/web/radixCjs', async () =>
@@ -2502,24 +2503,50 @@ describe('WorkflowRunScreen', () => {
         expect(screen.findByTestId(`workflow-run-publication-request-${other.id}.open`)).toBeNull();
     });
 
-    it.each(['target_unavailable', 'agent_signed_out'])('reviews a new Run with one explicit engine replacement after %s', async code => {
+    it.each([
+        { code: 'target_unavailable', placement: 'main' },
+        { code: 'agent_signed_out', placement: 'main' },
+        { code: 'target_unavailable', placement: 'failure handler' },
+        { code: 'target_unavailable', placement: 'child in Always at the end' },
+    ])('R67B1 reviews a new Run with one explicit engine replacement ($code, $placement)', async ({ code, placement }) => {
+        const handler = placement === 'failure handler';
+        const nested = placement === 'child in Always at the end';
+        const workflowRef = 'builtin:child-review';
         restoreRunPopoverGlobals = withPopoverWebGlobals({ frameScheduler: globalThis.requestAnimationFrame });
         routeState.invocationId = '44444444-4444-4444-8444-444444444444';
         const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', lifecycle: 'failed' });
-        const step = createWorkflowInvocationIndexFixture({ id: '44444444-4444-4444-8444-444444444444', parentRecordId: '33333333-3333-4333-8333-333333333333', lifecycle: 'failed' });
+        const main = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333334',
+            parentRecordId: root.id, memberOrdinal: '0', sequence: '1', lifecycle: 'failed' });
+        const call = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333335',
+            parentRecordId: root.id, memberOrdinal: '1', sequence: '2', lifecycle: 'failed' });
+        const step = createWorkflowInvocationIndexFixture({ id: '44444444-4444-4444-8444-444444444444',
+            parentRecordId: nested ? call.id : root.id, memberOrdinal: handler ? '1' : '0',
+            sequence: nested ? '3' : handler ? '2' : '1', lifecycle: 'failed' });
+        const stepName = 'Analyze the repository';
+        const analyzed = { ...DEFINITION.blocks[0]!, name: stepName };
+        const called = createWorkflowDefinitionFixture({ blocks: [analyzed] });
+        const definition = (handler || nested) ? createWorkflowDefinitionFixture({
+            blocks: [{ ...DEFINITION.blocks[0]!, id: 'first' }],
+            ...(handler ? { onRunFailure: [analyzed] } : {
+                alwaysAtEnd: [{ kind: 'workflow', id: 'child-call', workflowRef, input: {} }],
+            }),
+        }) : called;
+        const invocationPath = { blockId: 'analyze', scope: nested ? [{ kind: 'workflow', blockId: 'child-call' }] : [] };
         const invocation = { index: step, parentRevision: 1,
-            progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'analyze', scope: [] },
+            progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', invocationPath,
                 attempt: '0', logicalInvocationRecordId: step.id,
                 blockKind: 'step', reason: code === 'target_unavailable' ? { code }
                     : { code: 'spawn_failed', failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: code, httpStatus: null } } }) };
         detailActions.getInvocation.mockResolvedValue({ invocation });
         const originalAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
-        const admitted = await materializeWorkflowAcceptedSnapshotV1({ definition: DEFINITION, admission: { kind: 'user' },
-            ingressContext: { agentTarget: originalAgent }, effects: { resolveTargetAvailability: async () => true },
+        const admitted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
+            ingressContext: { agentTarget: originalAgent }, effects: { resolveTargetAvailability: async () => true,
+                readWorkflowDefinition: async () => ({ definition: called, sourceKey: workflowRef, version: 1 }) },
             context: { ...ACCEPTED_CONTEXT, authorization: { principal: { kind: 'host' } } } });
         if (!admitted.ok) throw new Error(`Original engine admission failed: ${admitted.error.code}`);
         const screen = await renderRunScreen({ run: createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' }),
-            acceptedSnapshot: admitted.snapshot, invocations: [root, step], invocationDetails: [invocation] });
+            acceptedSnapshot: admitted.snapshot, invocations: nested ? [root, main, call, step] : handler ? [root, main, step] : [root, step],
+            invocationDetails: [invocation] });
         await act(async () => readContentProps()?.onSelectInvocation('44444444-4444-4444-8444-444444444444'));
         await act(async () => {});
         expect(readContentProps()?.selectedInvocationProgress).toMatchObject({ blockKind: 'step', reason: {
@@ -2538,20 +2565,26 @@ describe('WorkflowRunScreen', () => {
             modelSelection,
         }));
         expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false);
+        const admission = createDeferred<WorkflowRunStartResultV1>();
+        startResponse.mockImplementationOnce(async () => admission.promise);
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
         await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
         const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
         expect(request.source).toMatchObject({ kind: 'inline', replay: { runId: '11111111-1111-4111-8111-111111111111', agentOverride: {
-            sourceKey: '$root', blockId: 'analyze', agentTarget: {
+            sourceKey: nested ? workflowRef : '$root', blockId: 'analyze', agentTarget: {
                 kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
             }, modelSelection,
         } } });
         expect(request.executionTarget).toEqual(ACCEPTED_CONTEXT.executionTarget);
         expect(detailActions.retryInvocation).not.toHaveBeenCalled();
-        expect(admitted.snapshot.materializedLeaves).toEqual([expect.objectContaining({
-            blockId: 'analyze', selection: expect.objectContaining({ agentTarget: originalAgent }),
+        expect(admitted.snapshot.materializedLeaves.filter(leaf => leaf.kind === 'step' && leaf.blockId === 'analyze')).toEqual([expect.objectContaining({
+            sourceKey: nested ? workflowRef : '$root', blockId: 'analyze',
+            selection: expect.objectContaining({ agentTarget: originalAgent }),
         })]);
         expect(request.runId).not.toBe('11111111-1111-4111-8111-111111111111');
+        expect(screen.findByTestId('workflow-run-another-agent-chip')?.props.accessibilityLabel).toContain(stepName);
+        admission.resolve({ admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId }) });
+        await act(async () => {});
     });
 
     const sourceArtifactId = '1d7ade5a-0ab4-4fca-b38d-e20261c5beaf';

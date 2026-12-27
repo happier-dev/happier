@@ -368,11 +368,11 @@ function projectWorkflowRunStepNamesV1(snapshot: WorkflowRunAcceptedContentV1): 
       }
       if (block.kind === 'workflow' && !refs.has(block.workflowRef)) {
         const child = snapshot.frozenChildren[block.workflowRef];
-        if (child) visit(child.blocks, [...chain, block.id], new Set([...refs, block.workflowRef]));
+        if (child) visit(workflowDefinitionInvocationBlocksV1(child), [...chain, block.id], new Set([...refs, block.workflowRef]));
       }
     }
   };
-  visit(snapshot.definition.blocks, [], new Set());
+  visit(workflowDefinitionInvocationBlocksV1(snapshot.definition), [], new Set());
   return { steps, lanes };
 }
 

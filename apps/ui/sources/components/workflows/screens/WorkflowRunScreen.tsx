@@ -41,7 +41,7 @@ import { createWorkflowRunUsageAccumulatorV1 } from '@happier-dev/protocol/workf
 import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ClipboardWriteResultSchema } from '@happier-dev/protocol/actions/clipboardActionFamily';
-import { WorkflowResultContractSchema } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowResultContractSchema, workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { parseWorkflowDefinitionRefV1, resolveBuiltinWorkflowDefinitionV1, prepareWorkflowRunStartV1 } from '@happier-dev/protocol/workflows';
 import { readWorkflowPlanResult } from '@/sync/domains/workflows/workflowPlanReview';
 import { canStartRunningWorkflowRunAgain, canStartWorkflowAnotherRound, canStartWorkflowRunAgain } from '@/components/workflows/presentation/workflowLifecyclePresentation';
@@ -332,7 +332,9 @@ function describeReplayOverrideStep(
     override: Pick<WorkflowReplayAgentOverrideV1, 'sourceKey' | 'blockId'>,
 ): string {
     const owner = override.sourceKey === '$root' ? definition : acceptedContext?.frozenChildren[override.sourceKey] ?? null;
-    const block = owner ? walkWorkflowBlocks(owner.blocks).find((candidate) => candidate.id === override.blockId) : undefined;
+    const block = owner
+        ? walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(owner)).find((candidate) => candidate.id === override.blockId)
+        : undefined;
     return block ? workflowBlockReferenceLabel(block) : override.blockId;
 }
 
@@ -2383,7 +2385,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         let sourceKey: WorkflowReplayAgentOverrideV1['sourceKey'] = '$root';
         for (const scope of selectedProgress.invocationPath.scope) {
             if (scope.kind !== 'workflow') continue;
-            const owner = walkWorkflowBlocks(definition.blocks).find((candidate) => candidate.id === scope.blockId);
+            const owner = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).find((candidate) => candidate.id === scope.blockId);
             if (owner?.kind !== 'workflow') return;
             const child = visibleAcceptedContext.frozenChildren[owner.workflowRef];
             if (!child) return;
@@ -2394,7 +2396,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         const leaf = visibleAcceptedContext.materializedLeaves.find((candidate) => candidate.sourceKey === sourceKey
             && candidate.blockId === blockId && candidate.kind === 'step');
         if (!leaf) return;
-        const block = walkWorkflowBlocks(definition.blocks).find((candidate) => candidate.id === blockId);
+        const block = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).find((candidate) => candidate.id === blockId);
         if (block?.kind !== 'step') return;
         setRunAgainValues(prepareWorkflowRunStartV1({ definition: visibleDefinition,
             acceptedContext: visibleAcceptedContext }).inputs ?? {});

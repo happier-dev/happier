@@ -4153,16 +4153,25 @@ definition:
     { nested: false, waitOnly: false, carrier: 'summary' },
     { nested: true, waitOnly: false, carrier: 'summary' },
     { nested: false, waitOnly: true, carrier: 'summary' },
-  ] as const)('projects held step identity independently of its authored label ($nested, $waitOnly, $carrier)', async ({ nested, waitOnly, carrier }) => {
+    { nested: true, waitOnly: false, carrier: 'snapshot', endLists: true },
+    { nested: true, waitOnly: false, carrier: 'summary', endLists: true },
+  ] as const)('projects held step identity independently of its authored label ($nested, $waitOnly, $carrier, $endLists)', async test => {
+    const { nested, waitOnly, carrier } = test;
+    const endLists = 'endLists' in test;
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     const childResult = validateWorkflowDefinition({ version: 1, defaults: {}, blocks: waitOnly ? [{ kind: 'wait', id: 'review',
       document: { text: 'Review it', references: [], attachments: [] }, result: { kind: 'text' } }] : [{ kind: 'parallel', id: 'lanes', failurePolicy: 'collect_outcomes',
       branches: [{ id: 'changelog', name: 'Changelog', blocks: [{ kind: 'wait', id: 'review', name: 'Review the changelog',
         document: { text: 'Review it', references: [], attachments: [] }, result: { kind: 'text' } }] }] }] });
     if (!childResult.normalizedDefinition) throw new Error(JSON.stringify(childResult.issues));
-    const child = childResult.normalizedDefinition;
+    const prelude = { kind: 'wait', id: 'prelude', document: { text: 'Ready?', references: [], attachments: [] } } as const;
+    const child = endLists
+      ? { ...childResult.normalizedDefinition, blocks: [prelude], alwaysAtEnd: childResult.normalizedDefinition.blocks }
+      : childResult.normalizedDefinition;
+    const call = { kind: 'workflow', id: 'child', workflowRef: 'builtin:child', input: {} } as const;
     const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ ...acceptedSnapshotResult.snapshot,
-      definition: nested ? { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'workflow', id: 'child', workflowRef: 'builtin:child', input: {} }] } : child,
+      definition: nested ? { version: 1, inputs: [], defaults: {},
+        ...(endLists ? { blocks: [prelude], alwaysAtEnd: [call] } : { blocks: [call] }) } : child,
       frozenChildren: nested ? { 'builtin:child': child } : {},
     });
     const snapshot = runSnapshot();
@@ -4569,8 +4578,17 @@ definition:
     await expect(owner.execute({ actionId: 'workflow.run.get', input: { runId }, context: {} })).rejects.toBe(error);
   });
 
-  it.each(['root', 'nested'] as const)('hydrates exact transcript references in the lean batch using authored %s step numbering', async placement => {
+  it.each(['root', 'nested', 'handler'] as const)('hydrates exact transcript references in the lean batch using authored %s step numbering', async placement => {
     const snapshot = runSnapshot();
+    if (placement === 'handler') {
+      if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+      const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ ...acceptedSnapshotResult.snapshot,
+        definition: { ...definition, blocks: [{ ...definition.blocks[0]!, id: 'prelude' }], onRunFailure: definition.blocks },
+      });
+      snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId }, acceptedSnapshot: accepted,
+      }));
+    }
     if (placement === 'nested') {
       if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
       const parentDefinition = { ...definition, blocks: [
@@ -4618,7 +4636,8 @@ definition:
     } }));
     const input = { runIds: [runId], invocationProvenance: [{ runId, invocationRecordIds: [id] }] };
     const result = await owner.execute({ actionId: 'workflow.run.list', input, context: {} });
-    expect(result).toMatchObject({ invocationProvenance: [{ index, stepOrdinal: '1', notificationCondition: 'suppressed' }] });
+    expect(result).toMatchObject({ invocationProvenance: [{ index, stepOrdinal: placement === 'handler' ? '2' : '1',
+      notificationCondition: 'suppressed' }] });
     expect(result).toHaveProperty('invocationProvenance.length', 1);
     expect(requests).toEqual([input]);
   });

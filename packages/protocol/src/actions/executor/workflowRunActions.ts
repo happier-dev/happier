@@ -1108,14 +1108,17 @@ function authoredStepContext(
   let laneLabel: string | undefined;
   for (const scope of path.scope) {
     if (!definition) break;
-    const block: WorkflowBlock | undefined = walkWorkflowBlocks(definition.blocks).find(block => block.id === scope.blockId);
+    const block: WorkflowBlock | undefined = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))
+      .find(block => block.id === scope.blockId);
     if (scope.kind === 'workflow') {
       definition = block?.kind === 'workflow' ? frozenChildren[block.workflowRef] : undefined;
     } else if (scope.kind === 'branch' && block?.kind === 'parallel') {
       laneLabel = block.branches.find(branch => branch.id === scope.branchId)?.name?.trim() || laneLabel;
     }
   }
-  return { definition, laneLabel, block: definition ? walkWorkflowBlocks(definition.blocks).find(block => block.id === path.blockId) : undefined };
+  return { definition, laneLabel, block: definition
+    ? walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).find(block => block.id === path.blockId)
+    : undefined };
 }
 
 /** `authoredStepContext`'s answer from a display summary's step names (same keys as its writer). */
@@ -4343,7 +4346,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                     }
                     if (!isRequested) continue;
                     const { definition } = authoredStepContext(openProgram(), progress.content.invocationPath);
-                    const stepOrdinal = definition ? workflowBlockOrdinalV1(definition.blocks, progress.content.invocationPath.blockId) : null;
+                    const stepOrdinal = definition ? workflowBlockOrdinalV1(
+                      workflowDefinitionInvocationBlocksV1(definition), progress.content.invocationPath.blockId,
+                    ) : null;
                     if (stepOrdinal) rowInvocationProvenance.push({ index, stepOrdinal,
                       ...(resultProvenance?.[index.id] ? { notificationCondition: resultProvenance[index.id]!.notificationCondition } : {}) });
                   }
