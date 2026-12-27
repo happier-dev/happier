@@ -1252,6 +1252,29 @@ describe('Inbox work items', () => {
             .toEqual(['third', 'second', 'first']);
     });
 
+    it('groups Project Script retries while leaving another Script in the Inbox', () => {
+        const store = createActionOperationStore();
+        const selectors = createActionOperationSelectors();
+        const workspace: WorkspaceAddressV1 = { serverId: SERVER_ID, machineId: 'machine-a', workspaceId: 'workspace', rootPath: '/repo' };
+        const script = (id: string, name: string, settledAt: number) => failure(id, settledAt, {
+            actionId: 'projects.script.run',
+            domainRef: { kind: 'projectCommand', purpose: 'script', serverId: SERVER_ID, machineId: 'machine-a',
+                workspaceRefId: 'workspace', cwd: '/repo', sourceWorkspace: workspace,
+                script: { name, source: { kind: 'command', command: name } } },
+        });
+        const rows = () => selectors.selectInbox(store.getSnapshot())
+            .map(entry => [entry.operation.snapshot.operationId, entry.attempts?.length]);
+        merge(store, [script('build-first', 'build', 200), script('lint', 'lint', 300), script('build-retry', 'build', 400)]);
+        expect(rows()).toEqual([['build-retry', 2], ['lint', 1]]);
+        expect(selectors.selectInboxSummary(store.getSnapshot()).count).toBe(2);
+
+        for (const attempt of selectors.selectFailedAttempts(store.getSnapshot(), operationAddress('build-retry'))) {
+            store.dismissOperation(operationAddress(attempt.snapshot.operationId));
+        }
+        expect(rows()).toEqual([['lint', 1]]);
+        expect(selectors.selectInboxSummary(store.getSnapshot()).count).toBe(1);
+    });
+
     it('keeps one row per deployed Environment, until a later deploy of that Environment succeeds', () => {
         const store = createActionOperationStore();
         const selectors = createActionOperationSelectors();

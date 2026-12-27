@@ -3,7 +3,8 @@ import { SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/acti
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readActionOperationInterventionV1, readActionOperationTaskQuestionV1, type ActionOperationSudoQuestionV1,
     type ActionOperationTaskQuestionV1 } from '@happier-dev/protocol/actions/operations/taskQuestionV1';
-import { isSameInputOptionValue } from '@happier-dev/protocol/inputs';
+import { inputOptionValueKey } from '@happier-dev/protocol/inputs';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { MachineSetupApplyResultV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
@@ -134,7 +135,11 @@ function isAnsweredByLaterSuccess(snapshot: ActionOperationSnapshotV1): boolean 
  */
 export function readActionOperationWorkItemKey(operation: Pick<ActionOperationProjection, 'serverId' | 'snapshot'>): string {
     const { snapshot } = operation;
-    return `${encodeWorkItemKeyPart(operation.serverId)}|${encodeWorkItemKeyPart(snapshot.scope.accountId)}|${encodeWorkItemKeyPart(snapshot.scope.machineId)}|${encodeWorkItemKeyPart(snapshot.scope.sessionId)}|${encodeWorkItemKeyPart(snapshot.actionId)}|${encodeWorkItemKeyPart(snapshot.originRunId)}|${encodeWorkItemKeyPart(readActionOperationEnvironmentId(snapshot))}`;
+    const script = readProjectScriptSelectionKey(snapshot);
+    const workspace = script === null ? null : readProjectOperationWorkspace(operation, snapshot.scope.accountId);
+    const scriptKey = workspace ? projectOperationWorkspaceKey(workspace) : null;
+    const identity = scriptKey === null ? '' : `|${encodeWorkItemKeyPart(scriptKey)}|${encodeWorkItemKeyPart(script)}`;
+    return `${encodeWorkItemKeyPart(operation.serverId)}|${encodeWorkItemKeyPart(snapshot.scope.accountId)}|${encodeWorkItemKeyPart(snapshot.scope.machineId)}|${encodeWorkItemKeyPart(snapshot.scope.sessionId)}|${encodeWorkItemKeyPart(snapshot.actionId)}|${encodeWorkItemKeyPart(snapshot.originRunId)}|${encodeWorkItemKeyPart(readActionOperationEnvironmentId(snapshot))}${identity}`;
 }
 
 export type ActionOperationActivitySummary = Readonly<{
@@ -196,6 +201,18 @@ function readProjectOperationWorkspace(operation: QualifiedActionOperation, acco
     if (snapshot.scope.accountId !== accountId || attachment?.kind !== 'projectCommand') return null;
     const source = attachment.sourceWorkspace;
     return source?.serverId === operation.serverId ? source : null;
+}
+
+function projectScriptSelectionKey(selection: ActionOperationProjectScriptQuery['selection']): string {
+    return selection.kind === 'named' ? `name:${selection.name}` : `source:${inputOptionValueKey(selection.source)}`;
+}
+
+function readProjectScriptSelectionKey(snapshot: ActionOperationSnapshotV1): string | null {
+    if (snapshot.actionId !== PROJECT_SCRIPT_RUN_ACTION_ID_V1 || snapshot.domainRef?.kind !== 'projectCommand') return null;
+    const script = snapshot.domainRef.script;
+    if (!script) return null;
+    if (script.name !== undefined) return projectScriptSelectionKey({ kind: 'named', name: script.name });
+    return script.source.kind === 'command' ? null : projectScriptSelectionKey({ kind: 'native', source: script.source });
 }
 
 function isProjectSetupReviewHeld(snapshot: ActionOperationSnapshotV1): boolean {
@@ -630,17 +647,13 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         return selected;
     };
 
-    const selectForProjectScript = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectScriptQuery) => selectProjectOperation(state, query, snapshot => {
-        const attachment = snapshot.domainRef;
-        if (snapshot.actionId !== 'projects.script.run' || attachment?.kind !== 'projectCommand' || !attachment.script) return false;
-        return query.selection.kind === 'named'
-            ? attachment.script.name === query.selection.name
-            : attachment.script.name === undefined && attachment.script.source.kind !== 'command'
-                && isSameInputOptionValue(attachment.script.source, query.selection.source);
-    });
+    const selectForProjectScript = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectScriptQuery) => {
+        const key = projectScriptSelectionKey(query.selection);
+        return selectProjectOperation(state, query, snapshot => readProjectScriptSelectionKey(snapshot) === key);
+    };
 
     const selectLatestProjectScript = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery) => selectProjectOperation(state, query, snapshot => (
-        snapshot.actionId === 'projects.script.run' && snapshot.domainRef?.kind === 'projectCommand' && snapshot.domainRef.script !== undefined
+        snapshot.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1 && snapshot.domainRef?.kind === 'projectCommand' && snapshot.domainRef.script !== undefined
     ), (a, b) => b.snapshot.createdAt - a.snapshot.createdAt);
 
     const selectForProjectSetup = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery) => {
