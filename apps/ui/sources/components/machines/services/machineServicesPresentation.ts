@@ -11,13 +11,15 @@ import type { MachineServicesReadError } from './useMachineServices';
 export function machineServiceReadFreshness(input: Readonly<{
   online: boolean | null;
   error: MachineServicesReadError | null | undefined;
+  snapshotOnly?: boolean;
   offlineReason: string;
-}>): Readonly<{ reason: string; retryable: boolean }> | null {
-  if (input.online === false) return { reason: input.offlineReason, retryable: false };
-  if (!input.error) return null;
+}>): Readonly<{ reason: string; retryable: boolean; tone: 'neutral' | 'warning' }> | null {
+  if (input.online === false) return { reason: input.offlineReason, retryable: false, tone: 'warning' };
+  if (!input.error) return input.snapshotOnly ? { reason: '', retryable: false, tone: 'neutral' } : null;
   return {
     reason: resolveActionExecutionErrorMessage(input.error, t('machineDetailPage.security.staleFailed'), { safeToRetry: true, closedCodesOnly: true }),
     retryable: input.error.retryable !== false && !describeActionExecutionPrerequisite(input.error.code),
+    tone: 'warning',
   };
 }
 

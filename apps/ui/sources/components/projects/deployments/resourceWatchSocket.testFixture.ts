@@ -48,15 +48,15 @@ export function installHostResourceWatchSocket(input: ResourceWatchFixture | Sel
             const subscriptionId = continuation.params.subscriptionId;
             const requestId = packet.requestId;
             deliver?.({ requestId, selectedSocketId: 'daemon-socket' });
-            const publish = (result: unknown) => deliver?.({ requestId, senderSocketId: 'daemon-socket', callId: 'a'.repeat(32),
-                params: protectedRequest ? protectedRequest.encodeResult(result) : {
+            const encode = (result: unknown) => protectedRequest ? protectedRequest.encodeResult(result) : {
                     v: 1, actionId: watch.actionId, requestId: envelope.requestId, execution: { ok: true, result },
-                } });
+                };
+            const publish = (result: unknown) => deliver?.({ requestId, senderSocketId: 'daemon-socket', callId: 'a'.repeat(32),
+                params: encode(result) });
             const publishEvent = (event: PluginUiResourceSubscriptionEventV1) => publish({ ok: true, status: 'event', event });
             onDisconnect = watch.onDisconnect;
             if (watch.openFailure) {
-                publish({ ok: false, code: watch.openFailure, reason: 'unavailable' });
-                return { ok: true };
+                return { ok: true, result: encode({ ok: false, code: watch.openFailure, reason: 'unavailable' }) };
             }
             const baseline = watch.baseline?.();
             if (baseline) publishEvent({ version: 1, subscriptionId, kind: 'pages', pages: baseline });

@@ -14,6 +14,7 @@ export type MachineServicesListState = Readonly<{
   rows: readonly MachineServiceRowV1[] | null;
   unavailable: ManagedServiceUnavailableReasonV1 | null;
   readAt: number | null;
+  snapshotOnly: boolean;
   pending: boolean;
   error: MachineServicesReadError | null;
 }>;

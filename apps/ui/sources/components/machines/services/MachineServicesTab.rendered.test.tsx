@@ -136,7 +136,7 @@ function answerAction(actionId: string, read: (envelope: Envelope, request: Requ
 
 /** Emulate the daemon's Resource wire; the production Resource store owns demand and refresh. */
 function answerResource<T>(initial: T, actionId: 'machines.services.list' | 'machines.services.logs.read' = 'machines.services.list',
-    select: (value: T, reference: PluginUiHostReadReferenceV1) => T = value => value) {
+    select: (value: T, reference: PluginUiHostReadReferenceV1) => T = value => value, openFailure?: string) {
     let value = initial;
     let failureCode: string | null = null;
     const deliver = new Set<() => void>();
@@ -159,7 +159,7 @@ function answerResource<T>(initial: T, actionId: 'machines.services.list' | 'mac
     });
     resourceWatches.set(actionId, reference => {
         let invalidate: (() => void) | undefined;
-        return { actionId, digest: () => content(reference).digest,
+        return { actionId, digest: () => content(reference).digest, openFailure,
             onOpen(watch) {
                 invalidate = () => watch.invalidate(failureCode ? `sha256:${'0'.repeat(64)}` : content(reference).digest);
                 deliver.add(invalidate);
@@ -1349,9 +1349,7 @@ describe('MachineServicesTab rendered production wiring', () => {
         expect(screen.findHostByTestId('machine-service-usage-history')).not.toBeNull();
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-usage-history-error')).not.toBeNull());
         failed = false;
-        const failure = screen.findHostByTestId('machine-service-usage-history-error');
-        if (!failure) throw new Error('Expected retained history failure');
-        const retry = failure.findAll(node => typeof node.props.onPress === 'function')[0];
+        const retry = screen.findHostByTestId('machine-service-usage-history-error-action');
         if (!retry) throw new Error('Expected history Retry');
         await act(async () => retry.props.onPress());
         await vi.waitFor(() => expect(machineResourceStore.getHistory(key).status).toBe('ready'));
@@ -1375,6 +1373,7 @@ describe('MachineServicesTab rendered production wiring', () => {
         const text = card.findAll(node => typeof node.children?.[0] === 'string').map(node => node.children.join('')).join(' ');
         expect(text).toContain(t('errors.permissionDenied'));
         expect(text).not.toContain(t('common.requestFailed'));
+        expect(screen.findHostByTestId('machine-service-usage-history-error-action')).toBeNull();
     });
 
     it('heads a service page with its kind by name and keeps ⋯ among the head actions (D5-4)', async () => {
@@ -1437,6 +1436,21 @@ describe('MachineServicesTab rendered production wiring', () => {
         expect(screen.getTextContent()).toContain('Retained');
         expect(screen.getTextContent()).toContain(t('machineDetailPage.security.staleFailed'));
         expect(screen.getTextContent()).not.toContain(t('machineServices.staleService', { machine: machineName }));
+    });
+
+    it('shows when a shared deployed service was read when its live watch is unavailable', async () => {
+        await shareWith('use');
+        const row = service('Web', { authority: 'project', lifecyclePurpose: 'deployment', environmentId: 'env' });
+        const value = MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] });
+        const resource = answerResource(value, 'machines.services.list', current => current, 'admission_unavailable');
+        machineTransport.rpc.mockImplementation(async () => ({ kind: 'service', service: row }));
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        await vi.waitFor(() => {
+            expect(resource.reads).toBeGreaterThan(0);
+            expect(screen.findHostByTestId('machine-service-page')).not.toBeNull();
+            expect(screen.findHostByTestId('machine-service-snapshot'), screen.getTextContent()).not.toBeNull();
+        });
+        expect(screen.findHostByTestId('machine-service-stale')).toBeNull();
     });
 
     it.each([false, true])('presents a refused online grantee read without a false offline warning (retained=%s)', async retained => {

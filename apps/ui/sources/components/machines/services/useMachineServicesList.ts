@@ -51,6 +51,9 @@ export function useAdmittedMachineServicesList(input: ListQuery | null, lifetime
             : value.services;
     }, [value, reuseUnfiltered, environmentId]);
     const readAt = React.useMemo(() => value ? Date.now() : null, [value]);
+    // The live watch needs additional access. A successful finite read still supplies current rows.
+    const snapshotOnly = value?.kind === 'snapshot' && resource?.freshness === 'fresh'
+        && resource.subscription !== 'live' && resource.error?.code === 'admission_unavailable';
     return {
         rows,
         firstInventoryCount: value?.firstInventoryCount ?? null,
@@ -59,9 +62,10 @@ export function useAdmittedMachineServicesList(input: ListQuery | null, lifetime
         unavailable: value?.kind === 'unavailable' ? value.reason
             : active && !lifetime && !resolving ? 'admission_unavailable' : null,
         readAt,
+        snapshotOnly,
         pending: active && (resolving || lifetime !== null && (!resource || resource.pending !== 'idle'
             || resource.value === undefined && resource.error === undefined)),
-        error: resource?.error ? { ...resource.error, code: resource.error.code ?? 'action_failed' } : null,
+        error: !snapshotOnly && resource?.error ? { ...resource.error, code: resource.error.code ?? 'action_failed' } : null,
         refresh: resource?.refresh ?? (() => Promise.resolve()),
     };
 }

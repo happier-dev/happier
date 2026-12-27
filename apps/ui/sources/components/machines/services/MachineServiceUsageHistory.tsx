@@ -15,7 +15,7 @@ import {
 import { formatVitalsPercent, resolveVitalsAxis, vitalsAreaWash } from '@/components/machines/vitals/vitalsFormat';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeActionExecutionPrerequisite, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useMachineServiceUsageHistory } from '@/sync/domains/machines/resources/useMachineVitalsHistory';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
@@ -52,6 +52,8 @@ export const MachineServiceUsageHistory = React.memo(function MachineServiceUsag
   const failure = usage.status === 'error' && usage.failure?.errorCode
     ? presentActionExecutionFailure({ ...usage.failure, errorCode: usage.failure.errorCode }, t('common.requestFailed'), { closedCodesOnly: true })
     : null;
+  const accessRefused = usage.status === 'error'
+    && describeActionExecutionPrerequisite(usage.failure?.errorCode)?.recovery === 'access';
   // The range picker shows with a history to draw; a service with none says so in one line, without a picker over nothing.
   return (
     <>
@@ -78,9 +80,10 @@ export const MachineServiceUsageHistory = React.memo(function MachineServiceUsag
       ) : null}
       {usage.status === 'error' ? (
         <ItemGroup header="none" surface="none">
-          <SurfaceStateCard testID="machine-service-usage-history-error" size="line" kind="error"
+          <SurfaceStateCard testID="machine-service-usage-history-error" size="line" kind={accessRefused ? 'unavailable' : 'error'}
             title={failure?.reason ?? t('common.requestFailed')}
-            action={{ label: t('common.retry'), onPress: usage.retry }} />
+            diagnosticCode={usage.failure?.errorCode}
+            action={accessRefused ? undefined : { label: t('common.retry'), onPress: usage.retry }} />
         </ItemGroup>
       ) : timeline && charts || usage.status === 'loading' ? null : (
         // An older Machine, or one that kept no minute for this service in the range: said, never drawn empty.

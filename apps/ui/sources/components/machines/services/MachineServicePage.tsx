@@ -86,6 +86,7 @@ export function MachineServicePage(
     /** The Machine's presence: while it isn't answering the page is what it last reported, and offers no control. */
     online: boolean | null;
     readAt: number | null;
+    snapshotOnly?: boolean;
     refreshing: boolean;
     onRetry: () => void;
     active: boolean;
@@ -94,7 +95,7 @@ export function MachineServicePage(
 ) {
   const { service, machineName } = props;
   const freshness = machineServiceReadFreshness({ online: props.online, error: props.listError,
-    offlineReason: t('machineServices.staleService', { machine: machineName }) });
+    snapshotOnly: props.snapshotOnly, offlineReason: t('machineServices.staleService', { machine: machineName }) });
   const back = {
     label: t('machineServices.back'),
     onPress: props.onBack,
@@ -141,9 +142,9 @@ export function MachineServicePage(
       offline={props.online === false}
       stale={freshness ? (
         <SurfaceFreshnessLine
-          testID="machine-service-stale"
+          testID={freshness.tone === 'neutral' ? 'machine-service-snapshot' : 'machine-service-stale'}
           asOf={props.readAt}
-          tone="warning"
+          tone={freshness.tone}
           reason={freshness.reason}
           busy={props.refreshing}
           action={freshness.retryable ? { label: t('common.retry'), onPress: props.onRetry } : undefined}

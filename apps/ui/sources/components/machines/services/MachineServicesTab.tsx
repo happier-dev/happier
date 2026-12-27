@@ -109,6 +109,7 @@ function MachineServicesTabBody(props: MachinePageTabBodyProps) {
         listError={list.error}
         online={props.online}
         readAt={list.readAt}
+        snapshotOnly={list.snapshotOnly}
         refreshing={list.pending}
         onRetry={() => { void list.refresh(); }}
         active={presented}
@@ -302,12 +303,12 @@ function MachineServicesList(
   // Retained rows outlive a failed read. Only the Machine page's presence says it stopped answering;
   // a refused read keeps its own reason and recovery.
   const freshness = machineServiceReadFreshness({ online: props.online, error: list.error,
-    offlineReason: t('machineServices.stale', { machine: machineName }) });
+    snapshotOnly: list.snapshotOnly, offlineReason: t('machineServices.stale', { machine: machineName }) });
   const stale = list.rows && freshness ? (
     <SurfaceFreshnessLine
-      testID="machine-services-stale"
+      testID={freshness.tone === 'neutral' ? 'machine-services-snapshot' : 'machine-services-stale'}
       asOf={list.readAt}
-      tone="warning"
+      tone={freshness.tone}
       reason={freshness.reason}
       busy={list.pending}
       action={freshness.retryable ? { label: t('common.retry'), onPress: () => { void list.refresh(); } } : undefined}
