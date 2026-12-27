@@ -17,7 +17,7 @@ import type { RpcAckResponseEmitter } from '@/app/api/socket/rpc/_types';
 type MachineCustody = Readonly<{ machineId: string;
     expectedCustodianAccountId: string; expectedInstallationId: string }>;
 type CustodyLoss = MachineCustody & Readonly<{ subjectAccountId: string }>;
-/** What the person still may on that computer. Only a class of 'full' lets their sign-in stay there. */
+/** What the person still may on that computer. Only Full keeps the ordinary bearer. */
 type RemainingAccess = Readonly<{ role: MachineAccessRoleV1 | null; accessClass: MachineAccessClassV1 | null }>;
 type CurrentCustodyAdmission = Extract<MachineAdmission, { kind: 'admitted' }>;
 
@@ -94,23 +94,26 @@ async function readRemainingAccessInTx(tx: Tx, machineId: string, accountIds: re
 const keepsEverything = (access: RemainingAccess) => access.role === 'manage' && access.accessClass === 'full';
 
 /**
- * Ends the one sign-in this Home made for the person's work on that computer, so no copy of it works any more.
- * Their other sign-ins stay, and so does this one when their access is Full again.
+ * Ends the person's work bearer below Full. Restricted keeps the existing Sessions revocable
+ * from the same sign-in list, and complete access loss ends those scopes too.
  */
 export async function endSignInWithoutFullMachineAccess(input: Readonly<{ machineId: string; subjectAccountId: string }>,
     options?: Readonly<{ computerReturned: true }>): Promise<boolean> {
     try {
         await endAccountSignIn(input.subjectAccountId, async tx => {
             const { accessClass } = (await readRemainingAccessInTx(tx, input.machineId, [input.subjectAccountId])).get(input.subjectAccountId)!;
-            const signInId = accessClass === 'full' ? null : await findOtherComputerSignInInTx(tx, input.subjectAccountId, input.machineId);
+            if (accessClass === 'full') return null;
+            if (accessClass === null) return { machineId: input.machineId };
+            const signInId = await findOtherComputerSignInInTx(tx, input.subjectAccountId, input.machineId);
+            if (signInId === null) return null;
             // The computer coming back changes nobody's access. Work started with Restricted access stands on this sign-in, but
             // brought the computer no copy, so no connection was ever made with it: that work goes on.
-            if (signInId !== null && accessClass === 'restricted' && options?.computerReturned && (await tx.accountSignIn.findUniqueOrThrow({
+            if (options?.computerReturned && (await tx.accountSignIn.findUniqueOrThrow({
                 where: { id: signInId }, select: { lastSeenAt: true } })).lastSeenAt === null) return null;
-            if (signInId !== null && accessClass === 'restricted') await noteRestrictedSchedulesInTx(tx,
+            await noteRestrictedSchedulesInTx(tx,
                 { accountId: input.subjectAccountId, machineId: input.machineId, signInId });
-            return signInId;
-        }, { accessWithdrawal: true });
+            return { machineId: input.machineId, retainRestrictedSignInId: signInId };
+        });
         return true;
     } catch {
         log({ module: 'machine-access', level: 'warn', machineId: input.machineId, subjectAccountId: input.subjectAccountId },

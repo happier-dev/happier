@@ -5354,12 +5354,15 @@ describe("external Action execution authorization", () => {
             const { sealSessionDataKeyBundleV0, sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
             const { sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
             const { registerTeamCredentialResourceRoutes } = await import('@/app/teams/credentials/registerTeamCredentialResourceRoutes');
+            const { sessionPendingRoutes } = await import('../session/pendingRoutes');
             const teamsEnv = { HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1' };
             for (const [name, value] of Object.entries(teamsEnv)) vi.stubEnv(name, value);
             const signingRoot = resolveServerFeaturesForGating(harness.envBase).capabilities.machines.peerMediation.grantSigningKeys[0];
             if (!signingRoot) throw new Error('Expected the Home to sign route grants');
-            const shared = await sharedFullMachine(custodianMode, 'account', 'view', { configure: routes =>
-                registerTeamCredentialResourceRoutes(routes, { ...process.env, ...teamsEnv }) });
+            const shared = await sharedFullMachine(custodianMode, 'account', 'view', { configure: routes => {
+                registerTeamCredentialResourceRoutes(routes, { ...process.env, ...teamsEnv });
+                sessionPendingRoutes(routes);
+            } });
             const { app, fixture, requester, classic, machineId, installationId, homeId } = shared;
             try {
                 // Homes don't offer the Restricted choice yet, so the row is lowered directly.
@@ -5667,25 +5670,69 @@ describe("external Action execution authorization", () => {
                 expect((await app.inject({ method: 'GET', url: `/v1/access-keys/${sessionId}/${machineId}`,
                     headers: { authorization: `Bearer ${other}` } })).statusCode).toBe(404);
 
+                const { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1,
+                    AccountSignInsListOutputSchema } = await import('@happier-dev/protocol/auth/accountSignIns');
+                const { resolveRestrictedSessionSocketAdmission, isRestrictedSessionSocketAdmissionCurrent } =
+                    await import('@/app/api/socket/restrictedSocketAdmission');
+                const credential = await auth.verifyToken(installedBearer);
+                if (!credential) throw new Error('Expected the installed sign-in');
+                const socketPath = bindRestrictedSessionSocketSigningPathV1(sessionId);
+                const connect = () => resolveRestrictedSessionSocketAdmission({ credential, clientType: 'session-scoped', sessionId, machineId,
+                    proof: machineHeaders({ authorizationToken: authorization.token, effectActionId: spawnAction, method: 'GET',
+                        path: socketPath, privateKey: fixture.keyPair.secretKey }) });
+                const workSignInId = (await auth.verifyExternalActionExecutionAuthorizationClaims(authorization.token))?.requesterSignInId;
+                if (!workSignInId) throw new Error('Expected the start to carry a work sign-in');
+                const person = await auth.createToken(requester.accountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                const headers = { authorization: `Bearer ${person}` };
+                const revokeWork = async () => {
+                    const list = await app.inject({ method: 'POST', url: ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, headers, payload: {} });
+                    expect(list.statusCode).toBe(200);
+                    const listed = AccountSignInsListOutputSchema.parse(list.json()).signIns.filter(row => row.machineId === machineId);
+                    expect(listed).toHaveLength(1);
+                    const ended = await app.inject({ method: 'POST', url: ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1,
+                        headers, payload: { signInId: listed[0]!.id } });
+                    expect(ended.statusCode).toBe(200);
+                };
+                const signOutBeforeLowering = accessClass === 'full' && custodianMode === 'classic E2EE' && installedSignInKind === 'terminal';
+                const socketBefore = await connect();
+                expect(socketBefore).not.toBeNull();
+                if (signOutBeforeLowering) await revokeWork();
                 if (accessClass === 'full') {
-                    const workSignInId = (await auth.verifyExternalActionExecutionAuthorizationClaims(authorization.token))?.requesterSignInId;
-                    if (!workSignInId) throw new Error('Expected the Full start to carry a work sign-in');
-                    const { revokeAccountSignInInTx } = await import('@/app/auth/accountSignIns');
-                    expect(await inTx(tx => revokeAccountSignInInTx(tx, requester.accountId, workSignInId))).toBe(true);
-                    expect((await signedByMachine('GET', detailPath)).statusCode).toBe(403);
-
-                    const grantWhere = { machineId, accountId: requester.accountId };
-                    await db.machineGrant.updateMany({ where: grantWhere, data: { accessClass: 'restricted' } });
-                    const reopened = await signedByMachine('GET', detailPath);
-                    expect(reopened.statusCode, reopened.body).toBe(200);
-                    expect(reopened.json()).toMatchObject({ session: { id: sessionId } });
-                    expect(await readTeam()).toMatchObject({ ok: true, grants: expect.arrayContaining([typedGrant, skillsGrant]) });
-                    expect((await createOnMachine()).statusCode).toBe(403);
-                    expect((await signedByMachine('GET', `/v2/sessions/${othersSession.id}`)).statusCode).toBe(403);
-
-                    await db.machineGrant.deleteMany({ where: grantWhere });
-                    expect((await signedByMachine('GET', detailPath)).statusCode).toBe(403);
+                    expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: fixture.account.id, machineId,
+                        principal: { kind: 'account', accountId: requester.accountId }, level: 'view', accessClass: 'restricted' })))
+                        .toMatchObject({ kind: 'saved' });
+                    await vi.waitFor(async () => expect(await db.accountSignIn.count({ where: { id: workSignInId, kind: 'terminal' } })).toBe(0));
+                    if (!signOutBeforeLowering) {
+                        const reopened = await signedByMachine('GET', detailPath);
+                        expect(reopened.statusCode).toBe(200);
+                        expect(reopened.json()).toMatchObject({ session: { id: sessionId } });
+                        expect(await readTeam()).toMatchObject({ ok: true, grants: expect.arrayContaining([typedGrant, skillsGrant]) });
+                        expect((await createOnMachine()).statusCode).toBe(403);
+                        expect((await signedByMachine('GET', `/v2/sessions/${othersSession.id}`)).statusCode).toBe(403);
+                    }
                 }
+                if (!signOutBeforeLowering) await revokeWork();
+                const refused = await signedByMachine('GET', detailPath);
+                expect(refused.statusCode).toBe(403);
+                expect(refused.json()).toMatchObject({ error: 'credential_scope_denied' });
+                expect(await readTeam()).toMatchObject({ error: 'credential_scope_denied' });
+                expect(await connect()).toBeNull();
+                if (socketBefore) expect(await isRestrictedSessionSocketAdmissionCurrent(socketBefore)).toBe(false);
+
+                await db.machine.update({ where: { id: machineId }, data: { operationProtocolCapabilities: {
+                    requesterExecutionIsolation: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1, 2] },
+                } } });
+                const localId = crypto.randomUUID();
+                const queued = await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/pending`,
+                    headers: { ...currentAccountStoredContentCompatibilityHeaders, ...headers },
+                    payload: { localId, targetMachineId: machineId, resumeWhenAvailable: true, messageRole: 'user',
+                        ciphertext: encodeBase64(await sealSessionDataKeyBundleV0({ role: 'user',
+                            content: { type: 'text', text: 'continue' } }, dataKey)),
+                        requestedAction: { v: 1, kind: 'send_now' } } });
+                expect(queued.statusCode, queued.body).toBe(200);
+                expect((await signedByMachine('GET', detailPath)).statusCode).toBe(200);
+                expect(await connect()).not.toBeNull();
+                expect((await createOnMachine()).statusCode).toBe(403);
             } finally { await app.close(); }
         });
 

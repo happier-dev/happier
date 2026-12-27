@@ -252,7 +252,7 @@ import { db } from "@/storage/db";
 import { readManagedCredentialDeliveryAuthorityInTx, readManagedCredentialDeliverySubmittedAuthorityInTx } from '@/app/machines/managed/credentialDeliveryAdmission';
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { enforceLoginEligibility } from "./enforceLoginEligibility";
-import { hasOtherComputerSignIn } from "./accountSignIns";
+import { hasOtherComputerSignIn, readRestrictedSessionSignInInTx } from "./accountSignIns";
 import { narrowCredentialAuthority } from './effectiveCredentialAuthority';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 export { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -1540,31 +1540,32 @@ type SignedExecutionCurrentness = Readonly<{
     onApiTokenNotCurrent?: () => void;
 }>;
 
-async function readResumedSpawnCredentialInTx(reader: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
-    retainedRestrictedSession?: true): Promise<{ signInId?: string } | null> {
+async function isResumedSpawnCredentialCurrentInTx(reader: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
+    startSignInId: string, retainedRestrictedSession?: true): Promise<boolean> {
     if (!('authentication' in binding) || binding.authentication.kind !== 'account' || binding.actionId !== 'session.spawn_new'
         || binding.accountId === binding.custodianAccountId
         || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
         || binding.sessionActionOrigin || binding.sessionActionSource || binding.workflowActionOrigin || binding.enrolledWorkflowRunStep
         || binding.managedContinuation || binding.managedAdmission || binding.handoffContinuation
         || binding.nativeCredentialSpawnChild || binding.movesSession
-        || (binding.accountEncryptionMode !== 'plain' && !binding.restrictedSessionSpawnCodec)) return null;
+        || (binding.accountEncryptionMode !== 'plain' && !binding.restrictedSessionSpawnCodec)) return false;
     const session = await reader.session.findUnique({
         where: { accountId_tag: { accountId: binding.accountId, tag: deriveRestrictedSpawnSessionCreationTagV1(binding) } },
         select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true, encryptionMode: true },
     });
-    if (!session || session.encryptionMode !== binding.accountEncryptionMode) return null;
+    if (!session || session.encryptionMode !== binding.accountEncryptionMode) return false;
     const place = await readCurrentCommittedSessionInputMachineTargetForSessionInTx(reader, session);
     if (!place || place.homeId !== binding.serverIdentityId || place.machineId !== binding.machineId
-        || place.installationId !== binding.installationId) return null;
-    // This Session's installed runtime can use its existing placement under Restricted access.
+        || place.installationId !== binding.installationId) return false;
     if (retainedRestrictedSession && binding.restrictedTarget
         && await resolveEffectiveMachineAccessClassInTx(reader, { machineId: place.machineId, actorAccountId: place.accountId }) === 'restricted') {
-        return {};
+        return readRestrictedSessionSignInInTx(reader, place, startSignInId,
+            binding.authentication.tokenEpoch, binding.accountEncryptionMode);
     }
-    if (binding.accountEncryptionMode !== 'e2ee' || !await hasFullGuestSignInAccessInTx(reader, place)) return null;
+    if (binding.accountEncryptionMode !== 'e2ee' || !await hasFullGuestSignInAccessInTx(reader, place)) return false;
     const signInId = await readSessionRequesterSignInGrantIdInTx(reader, place);
-    return signInId ? { signInId } : null;
+    return signInId !== null && Boolean(await auth.isSignedCredentialCurrent(reader, { accountId: binding.accountId,
+        tokenEpoch: binding.authentication.tokenEpoch, expectedAccountMode: binding.accountEncryptionMode, signInId }));
 }
 
 async function readCurrentExternalActionPrincipal(
@@ -1632,10 +1633,9 @@ async function readCurrentExternalActionPrincipal(
             expectedAccountMode: binding.accountEncryptionMode,
             signInId: currentness?.requesterSignInId,
         };
-        if (!await auth.isSignedCredentialCurrent(reader, credential)) {
-            const resumed = credential.signInId && await readResumedSpawnCredentialInTx(reader, binding, currentness?.retainedRestrictedSession);
-            if (!resumed || !await auth.isSignedCredentialCurrent(reader, { ...credential, signInId: resumed.signInId })) return null;
-        }
+        if (!await auth.isSignedCredentialCurrent(reader, credential)
+            && !(credential.signInId && await isResumedSpawnCredentialCurrentInTx(reader, binding, credential.signInId,
+                currentness?.retainedRestrictedSession))) return null;
         const authority = readExternalActionBindingAuthority(binding);
         const base = { accountId: binding.accountId, authentication: binding.authentication,
             ...(binding.authentication.evidence ? { authenticationEvidence: binding.authentication.evidence } : {}) };

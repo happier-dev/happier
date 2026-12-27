@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { OTHER_COMPUTER_SIGN_IN_METHOD_V1, type AccountSignIn, type LegacySignInsStatus } from "@happier-dev/protocol/auth/accountSignIns";
 import { ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
 import type { AccountStatusV1 } from "@happier-dev/protocol/home/governance";
 import type { MachineAccessClassV1 } from "@happier-dev/protocol/machines/machineAccessV1";
+import type { SessionInputMachineTargetV1 } from "@happier-dev/protocol/sessions/messages/sessionInputAdmission";
 
 import { db, getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/db";
 import { afterTx, inReadSnapshot, type Tx } from "@/storage/inTx";
@@ -9,9 +11,14 @@ import { log } from "@/utils/logging/log";
 import { markAccountPushRegistrationsChanged } from "@/app/activity/markAccountPushRegistrationsChanged";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { resolveJoinedMachineDriveReach } from "@/app/machines/machineDriveReach";
+import { isSignedCredentialRecordCurrent } from "./signedCredentialCurrentness";
 
 type AccountSignInKind = AccountSignIn["kind"];
 type SignInTimestamp = Date | string | number | bigint;
+const RESTRICTED_SESSION_SIGN_IN = "restricted_session";
+const OTHER_COMPUTER_METHOD_PREFIX = `${OTHER_COMPUTER_SIGN_IN_METHOD_V1}:`;
+const otherComputerSignInMethod = (machineId: string) => `${OTHER_COMPUTER_METHOD_PREFIX}${machineId}`;
+const otherComputerSignInKinds = ["terminal", RESTRICTED_SESSION_SIGN_IN];
 
 function accountSignInTimestampMs(value: SignInTimestamp): number {
     return new Date(typeof value === "bigint" ? Number(value) : value).getTime();
@@ -75,12 +82,11 @@ export async function createAccountSignInInTx(tx: Tx, input: Readonly<{
 
 /** The other computer named by a sign-in when a person ends it. */
 export async function readSignedInOtherComputerIdInTx(tx: Tx, accountId: string, signInId: string): Promise<string | null> {
-    const signIn = await tx.accountSignIn.findFirst({ where: { id: signInId, accountId, kind: 'terminal' }, select: { method: true } });
+    const signIn = await tx.accountSignIn.findFirst({ where: { id: signInId, accountId, kind: { in: otherComputerSignInKinds } },
+        select: { method: true } });
     const listed = signIn && readListedSignInMethod({ method: signIn.method, machineId: null });
     return listed?.method === OTHER_COMPUTER_SIGN_IN_METHOD_V1 ? listed.machineId : null;
 }
-
-const OTHER_COMPUTER_METHOD_PREFIX = `${OTHER_COMPUTER_SIGN_IN_METHOD_V1}:`;
 
 /**
  * The one sign-in this Account has on another person's computer. Every start there reuses it, so the
@@ -88,17 +94,17 @@ const OTHER_COMPUTER_METHOD_PREFIX = `${OTHER_COMPUTER_SIGN_IN_METHOD_V1}:`;
  */
 export async function ensureOtherComputerSignInInTx(tx: Tx, accountId: string, machineId: string): Promise<string> {
     return await findOtherComputerSignInInTx(tx, accountId, machineId)
-        ?? await createAccountSignInInTx(tx, { accountId, kind: "terminal", method: `${OTHER_COMPUTER_METHOD_PREFIX}${machineId}` });
+        ?? await createAccountSignInInTx(tx, { accountId, kind: "terminal", method: otherComputerSignInMethod(machineId) });
 }
 
 export async function findOtherComputerSignInInTx(tx: Tx, accountId: string, machineId: string): Promise<string | null> {
-    return (await tx.accountSignIn.findFirst({ where: { accountId, kind: "terminal", method: `${OTHER_COMPUTER_METHOD_PREFIX}${machineId}` },
+    return (await tx.accountSignIn.findFirst({ where: { accountId, kind: "terminal", method: otherComputerSignInMethod(machineId) },
         select: { id: true } }))?.id ?? null;
 }
 
 /** Whether that sign-in, made for work that began at `workBeganAt`, still stands. One made later belongs to later work. */
 export async function hasOtherComputerSignIn(reader: Pick<Tx, "accountSignIn">, accountId: string, machineId: string, workBeganAt: Date): Promise<boolean> {
-    return await reader.accountSignIn.findFirst({ where: { accountId, kind: "terminal", method: `${OTHER_COMPUTER_METHOD_PREFIX}${machineId}`,
+    return await reader.accountSignIn.findFirst({ where: { accountId, kind: "terminal", method: otherComputerSignInMethod(machineId),
         createdAt: { lte: workBeganAt } }, select: { id: true } }) !== null;
 }
 
@@ -144,10 +150,71 @@ export async function retireSignInBoundStateInTx(tx: Tx, accountId: string, scop
 export async function revokeAccountSignInInTx(tx: Tx, accountId: string, id: string): Promise<boolean> {
     const removed = await tx.accountSignIn.deleteMany({ where: { id, accountId } });
     if (removed.count !== 1) return false;
+    await retireAccountSignInCredentialInTx(tx, accountId, id);
+    return true;
+}
+
+async function retireAccountSignInCredentialInTx(tx: Tx, accountId: string, id: string): Promise<void> {
     await tx.machine.updateMany({ where: { accountId, signInId: id, revokedAt: null }, data: { signInId: null } });
     await retireSignInBoundStateInTx(tx, accountId, { signInId: id });
     await markAccountChanged(tx, { accountId, kind: "account", entityId: ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 });
+}
+
+/** Loss of Full access ends the bearer and keeps its existing Sessions on the sign-in. */
+export async function restrictOtherComputerSignInInTx(tx: Tx, accountId: string, machineId: string, id: string): Promise<boolean> {
+    const narrowed = await tx.accountSignIn.updateMany({
+        where: { id, accountId, kind: "terminal", method: otherComputerSignInMethod(machineId) },
+        data: { kind: RESTRICTED_SESSION_SIGN_IN },
+    });
+    if (narrowed.count !== 1) return false;
+    await retireAccountSignInCredentialInTx(tx, accountId, id);
     return true;
+}
+
+export async function revokeOtherComputerSignInsInTx(tx: Tx, accountId: string, machineId: string): Promise<string[]> {
+    const where = { accountId, method: otherComputerSignInMethod(machineId), kind: { in: otherComputerSignInKinds } };
+    const signIns = await tx.accountSignIn.findMany({ where, select: { id: true, kind: true } });
+    if (!signIns.length) return [];
+    await tx.accountSignIn.deleteMany({ where });
+    for (const { id, kind } of signIns) {
+        if (kind === "terminal") await retireAccountSignInCredentialInTx(tx, accountId, id);
+    }
+    if (!signIns.some(({ kind }) => kind === "terminal")) {
+        await markAccountChanged(tx, { accountId, kind: "account", entityId: ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 });
+    }
+    return signIns.map(({ id }) => id);
+}
+
+/** The revocation room and storage key for the sign-in an owner restores with input to this Session. */
+export function restrictedSessionSignInId(target: SessionInputMachineTargetV1): string {
+    const { homeId, accountId, sessionId, machineId, installationId } = target;
+    const digest = createHash("sha256").update(JSON.stringify([homeId, accountId, sessionId, machineId, installationId])).digest("hex");
+    return `restricted-session:${digest}`;
+}
+
+export async function readRestrictedSessionSignInInTx(tx: Tx, target: SessionInputMachineTargetV1,
+    startSignInId: string, startEpoch: number, expectedAccountMode: "plain" | "e2ee" | undefined): Promise<boolean> {
+    const exactId = restrictedSessionSignInId(target);
+    const rows = await tx.accountSignIn.findMany({
+        where: { id: { in: [startSignInId, exactId] }, accountId: target.accountId,
+            method: otherComputerSignInMethod(target.machineId), kind: RESTRICTED_SESSION_SIGN_IN },
+        select: { id: true, account: { select: { tokenEpoch: true, status: true, encryptionMode: true } } },
+    });
+    return rows.some(({ id, account }) => isSignedCredentialRecordCurrent({
+        tokenEpoch: id === exactId ? account.tokenEpoch : startEpoch, expectedAccountMode,
+    }, account));
+}
+
+/** The pending-input transaction has locked the Session and admitted this exact owner and placement. */
+export async function restoreRestrictedSessionSignInInTx(tx: Tx, target: SessionInputMachineTargetV1,
+    inputEpoch: number | undefined): Promise<void> {
+    const id = restrictedSessionSignInId(target);
+    if (await tx.accountSignIn.findUnique({ where: { id }, select: { id: true } })) return;
+    const account = await tx.account.findUnique({ where: { id: target.accountId }, select: { tokenEpoch: true, status: true } });
+    if (!isSignedCredentialRecordCurrent({ tokenEpoch: inputEpoch }, account)) return;
+    await tx.accountSignIn.create({ data: { id, accountId: target.accountId, kind: RESTRICTED_SESSION_SIGN_IN,
+        method: otherComputerSignInMethod(target.machineId) } });
+    await markAccountChanged(tx, { accountId: target.accountId, kind: "account", entityId: ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 });
 }
 
 export async function listAccountSignIns(
@@ -196,15 +263,24 @@ export async function listAccountSignIns(
     const legacySignIns = account.legacySignInsRevoked ? "none" : currentSignInId ? "possible" : "sign_in_required";
     const currentIndex = rows.findIndex(row => row.id === currentSignInId);
     if (currentIndex > 0) rows.unshift(...rows.splice(currentIndex, 1));
-    const signIns = rows.flatMap(row => row.id === null ? [] : [{
-        id: row.id,
-        kind: row.kind as AccountSignInKind,
-        ...readListedSignInMethod(row),
-        label: row.label,
-        createdAt: accountSignInTimestampMs(row.createdAt),
-        lastSeenAt: row.lastSeenAt === null ? null : accountSignInTimestampMs(row.lastSeenAt),
-        current: row.id === currentSignInId,
-    }]);
+    const listedComputers = new Set<string>();
+    const signIns = rows.flatMap(row => {
+        if (row.id === null) return [];
+        const method = readListedSignInMethod(row);
+        if (method.method === OTHER_COMPUTER_SIGN_IN_METHOD_V1 && method.machineId !== null) {
+            if (listedComputers.has(method.machineId)) return [];
+            listedComputers.add(method.machineId);
+        }
+        return [{
+            id: row.id,
+            kind: (row.kind === RESTRICTED_SESSION_SIGN_IN ? "terminal" : row.kind) as AccountSignInKind,
+            ...method,
+            label: row.label,
+            createdAt: accountSignInTimestampMs(row.createdAt),
+            lastSeenAt: row.lastSeenAt === null ? null : accountSignInTimestampMs(row.lastSeenAt),
+            current: row.id === currentSignInId,
+        }];
+    });
     return {
         signIns,
         legacySignIns,
@@ -237,7 +313,7 @@ const PG_READ_SIGNED_ACCOUNT_SIGN_IN_SQL =
     + 'FROM "AccountSignIn" s '
     + 'INNER JOIN "Account" a ON a.id = s."accountId" '
     + 'LEFT JOIN "Machine" m ON m."signInId" = s.id AND m."accountId" = s."accountId" '
-    + 'WHERE s.id = $1 AND s."accountId" = $2';
+    + `WHERE s.id = $1 AND s."accountId" = $2 AND s.kind <> '${RESTRICTED_SESSION_SIGN_IN}'`;
 
 export async function readSignedAccountSignIn(
     reader: Pick<Tx, "$queryRaw">,
@@ -263,7 +339,7 @@ export async function readSignedAccountSignIn(
             FROM ${identifier("AccountSignIn")} s
             INNER JOIN ${identifier("Account")} a ON a.id = s.${identifier("accountId")}
             LEFT JOIN ${identifier("Machine")} m ON m.${identifier("signInId")} = s.id AND m.${identifier("accountId")} = s.${identifier("accountId")}
-            WHERE s.id = ${signInId} AND s.${identifier("accountId")} = ${accountId}
+            WHERE s.id = ${signInId} AND s.${identifier("accountId")} = ${accountId} AND s.kind <> ${RESTRICTED_SESSION_SIGN_IN}
         `);
     }
     if (!row) return null;

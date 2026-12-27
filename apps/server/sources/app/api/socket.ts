@@ -1,6 +1,6 @@
 import { inTx } from "@/storage/inTx";
 import { publishAccountEncryptionCurrentnessToSocket } from '@/app/encryption/accountEncryptionCurrentness';
-import { linkLegacyPairingToMachineInTx, readLegacyPairingId, recordAccountSignInLastSeen } from "@/app/auth/accountSignIns";
+import { linkLegacyPairingToMachineInTx, readLegacyPairingId, recordAccountSignInLastSeen, restrictedSessionSignInId } from "@/app/auth/accountSignIns";
 import { sanitizeDeviceLabel } from '@happier-dev/protocol/auth/deviceLabel';
 import { SOCKET_PING_INTERVAL_MS, SOCKET_PING_TIMEOUT_MS } from '@happier-dev/protocol/actions/externalActionLimits';
 import { onShutdown } from "@/utils/process/shutdown";
@@ -1030,8 +1030,9 @@ export function startSocket(app: Fastify, options: Readonly<{
                 revocationRooms.push(getSignInRevocationSocketRoom(credentialAccountId, socket.data.signInId));
             }
             if (handshakeEphemeralRunnerAdmission?.kind === "restricted-session" && handshakeEphemeralRunnerAdmission.requesterSignInId) {
-                revocationRooms.push(getSignInRevocationSocketRoom(handshakeEphemeralRunnerAdmission.binding.accountId,
-                    handshakeEphemeralRunnerAdmission.requesterSignInId));
+                const { requesterSignInId, sessionId, scope } = handshakeEphemeralRunnerAdmission;
+                revocationRooms.push(getSignInRevocationSocketRoom(scope.accountId, requesterSignInId),
+                    getSignInRevocationSocketRoom(scope.accountId, restrictedSessionSignInId({ ...scope, sessionId })));
             }
             if (socket.data.signedCredential?.legacySignIn) {
                 revocationRooms.push(getLegacySignInRevocationSocketRoom(userId));

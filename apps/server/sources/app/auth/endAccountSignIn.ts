@@ -3,21 +3,34 @@ import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/complete
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { inTx, type Tx } from "@/storage/inTx";
 import { clearRequesterSignInRenewalInTx } from '@/app/session/secretGrants/requesterSignInRenewal';
-import { readSignedInOtherComputerIdInTx, revokeAccountSignInInTx } from "./accountSignIns";
+import { readSignedInOtherComputerIdInTx, restrictOtherComputerSignInInTx,
+    revokeAccountSignInInTx, revokeOtherComputerSignInsInTx } from "./accountSignIns";
 
-/** Ends the one sign-in of this Account that `select` still names inside the transaction, with its open connections. */
-export async function endAccountSignIn(accountId: string, select: (tx: Tx) => Promise<string | null>,
-    options?: Readonly<{ accessWithdrawal: true }>): Promise<boolean> {
-    const endedId = await inTx(async tx => {
+type SignInEnd = string | Readonly<{ machineId: string; retainRestrictedSignInId?: string }>;
+
+/** Ending an other-computer sign-in ends all of the Account's sign-in scopes on that computer. */
+export async function endAccountSignIn(accountId: string, select: (tx: Tx) => Promise<SignInEnd | null>): Promise<boolean> {
+    const endedIds = await inTx(async tx => {
         await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
-        const signInId = await select(tx);
-        if (signInId === null) return null;
-        const machineId = options?.accessWithdrawal ? null : await readSignedInOtherComputerIdInTx(tx, accountId, signInId);
-        if (!await revokeAccountSignInInTx(tx, accountId, signInId)) return null;
-        if (machineId) await clearRequesterSignInRenewalInTx(tx, new Map([[accountId, [machineId]]]));
+        const ending = await select(tx);
+        if (ending === null) return [];
+        const machineId = typeof ending === "string"
+            ? await readSignedInOtherComputerIdInTx(tx, accountId, ending) : ending.machineId;
+        const narrowed = typeof ending === "object" ? ending.retainRestrictedSignInId : undefined;
+        if (narrowed && machineId) {
+            if (!await restrictOtherComputerSignInInTx(tx, accountId, machineId, narrowed)) return [];
+            await completeAccountContentRootUpgradeInTx(tx, accountId);
+            return [narrowed];
+        }
+        const revoked = machineId ? await revokeOtherComputerSignInsInTx(tx, accountId, machineId)
+            : typeof ending === "string" && await revokeAccountSignInInTx(tx, accountId, ending) ? [ending] : [];
+        if (revoked.length === 0) return revoked;
+        if (machineId && typeof ending === "string") {
+            await clearRequesterSignInRenewalInTx(tx, new Map([[accountId, [machineId]]]));
+        }
         await completeAccountContentRootUpgradeInTx(tx, accountId);
-        return signInId;
+        return revoked;
     });
-    if (endedId !== null) eventRouter.disconnectSignInSockets(accountId, endedId);
-    return endedId !== null;
+    for (const id of endedIds) eventRouter.disconnectSignInSockets(accountId, id);
+    return endedIds.length > 0;
 }

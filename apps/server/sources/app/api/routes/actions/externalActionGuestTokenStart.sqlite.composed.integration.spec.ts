@@ -794,7 +794,9 @@ it('reopens the exact plain guest Session born under Restricted after Full is lo
 
         await setAccess('full');
         await setAccess('restricted');
-        await vi.waitFor(async () => expect(await db.accountSignIn.findUnique({ where: { id: workSignInId } })).toBeNull());
+        await vi.waitFor(async () => expect(await db.accountSignIn.findFirst({
+            where: { id: workSignInId, kind: 'terminal' },
+        })).toBeNull());
         const reopened = await read(sessionId);
         expect(reopened.statusCode, reopened.body).toBe(200);
         expect(reopened.json()).toMatchObject({ session: { id: sessionId } });

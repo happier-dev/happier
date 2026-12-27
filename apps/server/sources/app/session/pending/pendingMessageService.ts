@@ -3,6 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { buildSessionSpawnInitialInputLocalIdV1 } from "@happier-dev/protocol/sessions/messages/spawnedFirstTurn";
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX } from "@happier-dev/protocol/approvals/approvalRequestV1";
+import { restoreRestrictedSessionSignInInTx } from '@/app/auth/accountSignIns';
+import { resolveEffectiveMachineAccessClassInTx } from '@/app/machines/machineAccess';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { readOwnSessionContentRootTargetInTx } from '@/app/session/create/readOwnSessionContentRootTargetInTx';
 import { hasProtectedSessionOwnerEnvelopeInTx } from '@/app/session/encryption/sessionDataKeyEnvelopePersistence';
@@ -1383,6 +1385,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             const requiresMachineTarget = usesSessionRunner && !usesHomeRunner;
             // The target this transaction admitted under the census lock of its controllers.
             let transactionAdmittedTarget: SessionInputMachineTargetV1 | undefined;
+            let foreignCommittedTarget = false;
             let targetIsStarting = false;
             let validatedTargetMachineId: string | null = null;
             // The computer the Session runs on hears it too: its own owner took the access away.
@@ -1528,6 +1531,8 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     });
                 }
                 transactionAdmittedTarget = admittedTarget;
+                foreignCommittedTarget = committedTarget !== undefined && admittedTarget === committedTarget
+                    && targetAccess.machine.accountId !== session.accountId;
                 targetIsStarting = startingTarget;
                 validatedTargetMachineId = targetMachineId;
             }
@@ -2250,6 +2255,14 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             // carries the foreign-source hold when custody remains blocked.
             if (replyProgress?.discussion && (!replyProgress.workflow || foreignDiscussionHold)) {
                 await markDiscussionReadersChangedInTx({ tx, discussionId: replyProgress.discussion.discussionId });
+            }
+            if (admission.kind === 'account' && inputAdmissionReceipt.issuer === 'authenticatedAccount'
+                && inputAdmissionReceipt.sessionRelationship === 'owner' && inputAdmissionReceipt.verifiedPresentUser
+                && messageRole === 'user' && targetExecutionRunId === null && requestedAction.kind !== 'reset_start'
+                && !eventKind && !foreignDiscussionHold && foreignCommittedTarget && transactionAdmittedTarget
+                && await resolveEffectiveMachineAccessClassInTx(tx, { actorAccountId: session.accountId,
+                    machineId: transactionAdmittedTarget.machineId }) === 'restricted') {
+                await restoreRestrictedSessionSignInInTx(tx, transactionAdmittedTarget, admission.authentication.tokenEpoch);
             }
             // The App starts a stopped Session itself only while its computer looks connected. One that is still starting
             // doesn't yet, so the message of a person who didn't ask to wait asks for the start here.

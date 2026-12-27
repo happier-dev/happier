@@ -528,9 +528,12 @@ sign-in instead.
 
 After a downgrade to Restricted, the same signed start can prove the retained
 Session to its installation. The Home checks the current Account and its epoch,
-the Restricted grant, and the original Session's committed placement. The ended
-work sign-in stays retired. The installation can use the same scoped Session
-routes as a Session that started under Restricted access.
+the Restricted grant, the requester's narrowed work sign-in, and the Session's
+committed placement. The installation can use the same scoped Session routes as
+a Session that started under Restricted access. The requester can still end the
+computer's work sign-in from Signed-in devices. That sign-out or Sign out
+everywhere withdraws the Session scope. Starting new work or sending a message
+to that Session on the Restricted computer grants scope for that Session again.
 
 In 0.3 development, when Full access returns after Restricted, the person's App learns it
 through the Account change feed or when the signed-in App next opens. It renews a stopped
