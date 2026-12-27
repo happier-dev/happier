@@ -57,6 +57,10 @@ describe('Run recovery turn identity', () => {
             releasePreparation.resolve();
             await new Promise<void>(resolve => setImmediate(resolve));
             expect(events.filter(event => event.kind === 'turn-cancelled')).toEqual([expect.objectContaining({ turnId: 'outer' })]);
+            expect(events.slice(-2)).toEqual([
+                expect.objectContaining({ kind: 'turn-cancelled', turnId: 'outer' }),
+                expect.objectContaining({ kind: 'runtime-ended', retryable: true }),
+            ]);
             expect(openSession).not.toHaveBeenCalled();
             expect(resumed.send).not.toHaveBeenCalled();
         } finally {

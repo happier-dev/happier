@@ -322,7 +322,11 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
                     const attempt = recovery;
                     recovery = null;
                     attempt.abort(new Error('Execution Run recovery cancelled'));
-                    settle({ kind: 'turn-cancelled', turnId: nativeTurnId!, cause: input.reason === 'user' ? 'user' : 'hostShutdown', sequence: 0, sessionId: request.sessionId, emittedAtMs: Date.now() });
+                    const emittedAtMs = Date.now();
+                    settle({ kind: 'turn-cancelled', turnId: nativeTurnId!, cause: input.reason === 'user' ? 'user' : 'hostShutdown', sequence: 0, sessionId: request.sessionId, emittedAtMs });
+                    if (!admittedSource) {
+                        publish({ kind: 'runtime-ended', cause: 'processExited', retryable: true, sequence: 0, sessionId: request.sessionId, emittedAtMs });
+                    }
                     return { status: 'requested' as const, turnId: input.turnId };
                 }
                 const turnId = activeInput?.delivery.turnId === input.turnId ? nativeTurnId! : input.turnId;

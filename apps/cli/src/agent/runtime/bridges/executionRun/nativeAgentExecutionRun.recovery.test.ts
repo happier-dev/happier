@@ -104,11 +104,12 @@ describe('native Session Run recovery before terminalization', () => {
                 ...(behavior.agentEnvironment ? { agentEnvironment: behavior.agentEnvironment } : {}),
             }),
         };
-        const host = createNativeAgentSessionInteractionHostRuntime({ ...common,
+        const createHost = () => createNativeAgentSessionInteractionHostRuntime({ ...common,
             sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true, configuration: true } });
+        const host = createHost();
         const messages: AgentMessage[] = [];
         host.subscribeMessages(message => messages.push(message));
-        return { host, opens, sends, messages, disposals, nativeListeners };
+        return { host, createHost, opens, sends, messages, disposals, nativeListeners };
     }
 
     it('keeps partial work and resumes the same native conversation with continuation only', async () => {
@@ -183,6 +184,38 @@ describe('native Session Run recovery before terminalization', () => {
             expect(f.opens).toHaveLength(1);
             expect(f.messages.some(message => message.type === 'status' && message.status === 'error')).toBe(false);
         } finally { await f.host.dispose(); }
+    });
+
+    it('sends from an explicit Resume after Stop retires the original carrier', async () => {
+        const preparing = Promise.withResolvers<void>();
+        const prepared = Promise.withResolvers<void>();
+        const f = fixture(async () => ({ status: 'continue', input: 'Automatic continuation', async prepareResume() {
+            preparing.resolve();
+            await prepared.promise;
+            return undefined;
+        } }));
+        const resumed = f.createHost();
+        try {
+            const { runtimeId } = await f.host.provisionRuntime({ initialPrompt: 'Start working' });
+            await preparing.promise;
+            const stoppedTurn = f.host.waitForTurnCompletion?.().catch(() => undefined);
+            await f.host.cancel(runtimeId);
+            await stoppedTurn;
+            prepared.resolve();
+            await expect(f.host.canContinueAfterCancellation?.()).resolves.toBe(false);
+            expect(f.opens).toHaveLength(1);
+            await f.host.dispose();
+
+            const explicit = await resumed.provisionRuntime({ resumeRuntimeId: 'vendor-original' });
+            await resumed.deliverInput(explicit.runtimeId, { text: 'Send after Resume' }, { localId: 'after-resume' });
+            await resumed.waitForTurnCompletion?.();
+            expect(f.opens).toMatchObject([{ kind: 'create' }, { kind: 'resume', providerSessionId: 'vendor-original' }]);
+            expect(f.sends.map(send => send.input.text)).toEqual(['Start working', 'Send after Resume']);
+        } finally {
+            prepared.resolve();
+            await f.host.dispose();
+            await resumed.dispose();
+        }
     });
 
     it('retains ordinary terminal failure when the shared policy refuses recovery', async () => {
