@@ -224,6 +224,7 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   readChild?: (ref: string) => WorkflowDefinitionV1 | undefined;
 }> | Readonly<{
   acceptedStarts: readonly MaterializedWorkflowLeafV1[];
+  override?: ResolveWorkflowStepSelectionV1Input;
 }>)): WorkflowSignInNeeds {
   const agentTargets = new Map<string, AgentExecutionTargetV1>();
   const connectedServices: ConnectedServiceBindingsV2[] = [];
@@ -255,16 +256,15 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
       addModel(facts.modelSelection);
       addAccounts(facts.connectedServices);
     }
-    return needs;
+    if (!input.override) return needs;
   }
 
-  const root = readWorkflowRunDefinitionChoicesV1(input);
-  if (!root) return needs;
   const profiles = new Map(input.launchProfiles?.map(profile => [profile.id, projectSessionStartPresetV1(profile)]));
-  const roleSelection = (definition: WorkflowDefinitionV1) => ({
-    ...readRequesterWorkflowRoleSelectionV1(input.roles), workflowRoles: definition.roles, runOverrides: input.request.roleOverrides,
+  const roleSelection = (definition?: WorkflowDefinitionV1) => ({
+    ...readRequesterWorkflowRoleSelectionV1(input.roles), workflowRoles: definition?.roles,
+    runOverrides: 'request' in input ? input.request.roleOverrides : undefined,
   });
-  const addStart = (definition: WorkflowDefinitionV1, start: Readonly<{
+  const addStart = (definition: WorkflowDefinitionV1 | undefined, start: Readonly<{
     agentTarget?: unknown; modelSelection?: unknown; connectedServices?: unknown; profileId?: unknown; roleId?: string;
     presetFallback?: Readonly<{ agentTargetKey: string; modelSelection?: SessionModelSelection }>;
   }>, selectedRoleId?: string) => {
@@ -292,12 +292,12 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
     }
   };
 
-  const addParticipant = (definition: WorkflowDefinitionV1, participant: NonNullable<ReturnType<typeof normalizeAuthoredExecutableParticipantSelectionV1>>) => {
+  const addParticipant = (definition: WorkflowDefinitionV1 | undefined, participant: NonNullable<ReturnType<typeof normalizeAuthoredExecutableParticipantSelectionV1>>) => {
     if (participant.kind === 'model') addStart(definition, participant.launch);
     if (participant.kind === 'agent') addStart(definition, participant.choice.kind === 'role' ? { roleId: participant.choice.roleId }
       : { profileId: participant.choice.presetId, presetFallback: participant.presetEngineFallback });
   };
-  visitWorkflowDefinitionStartChoicesV1({ ...root, read: input.readChild ?? root.read }, (definition, choice) => {
+  const collect = (definition: WorkflowDefinitionV1 | undefined, choice: WorkflowStartChoice) => {
     if (choice.kind === 'participant') return addParticipant(definition, choice.participant);
     try {
       const engine = resolveWorkflowEngineSelectionV1(choice.selection);
@@ -335,7 +335,13 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
       if (!(error instanceof WorkflowStepSelectionErrorV1)) throw error;
       // A choice that only exists when the step runs keeps the receiver's existing refusal.
     }
-  });
+  };
+  if ('acceptedStarts' in input) {
+    if (input.override) collect(undefined, { kind: 'step', selection: input.override });
+  } else {
+    const root = readWorkflowRunDefinitionChoicesV1(input);
+    if (root) visitWorkflowDefinitionStartChoicesV1({ ...root, read: input.readChild ?? root.read }, collect);
+  }
   return needs;
 }
 

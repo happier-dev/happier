@@ -1,3 +1,5 @@
+import { readWorkflowRunSignInNeedsV1 } from '../../workflows/workflowRunLaunchProfilesV1.js';
+import { projectRequesterRolesV1, readRequesterRoleSourcesV1, readRequesterWorkflowRoleSelectionV1 } from '../../prompts/roles/requesterRolesV1.js';
 import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructionsV1.js';
 import { describe, expect, it, vi } from 'vitest';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
@@ -32,7 +34,7 @@ import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema, Workflo
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '../../account/settings/sessionAgentStartAllowListsV1.js';
-import { createWorkflowAccountRunActionOwner, prepareWorkflowApprovedOperation, prepareWorkflowApprovedOperationSnapshot, type WorkflowAccountRunActionDeps, type WorkflowCombinedRunStartV1 } from './workflowRunActions.js';
+import { createWorkflowAccountRunActionOwner, prepareOwnedWorkflowReplaySourceV1, prepareWorkflowApprovedOperation, prepareWorkflowApprovedOperationSnapshot, type WorkflowAccountRunActionDeps, type WorkflowCombinedRunStartV1 } from './workflowRunActions.js';
 import { createWorkflowActionExecutor, normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
 import { createWorkflowDefinitionActions } from './workflowDefinitions.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
@@ -335,6 +337,63 @@ async function currentE2eeRunAccountFixture() {
       bindingFingerprint: recipient.bindingFingerprint },
   }) };
 }
+
+it.each(['Agent', 'personal Role', 'personal Role in a nested Workflow'] as const)(
+  'sends the accepted sign-ins for a Workflow replay with another %s', async choice => {
+  const { encryption, census } = await currentE2eeRunAccountFixture();
+  const key = await prepareWorkflowRunDataKeyV1({ accountId: census.ownerAccountId, encryption, census, randomBytes });
+  const engine = (id: string, providerConnectionId: string) => ({
+    agentTarget: { kind: 'agent' as const, identity: { pluginId: `happier.agent.${id}`, localId: id } },
+    modelSelection: { v: 1 as const, updatedAt: 1, ref: { agentTargetKey: `agent:happier.agent.${id}/${id}`, modelId: 'default', providerConnectionId } },
+  });
+  const roleId = 'personal-reviewer';
+  const replacement = engine('claude', 'replacement');
+  const roleSources = readRequesterRoleSourcesV1({ changes: { status: 'ready', overrides: {} }, leftOut: [],
+    own: { status: 'ready', entries: [{ roleId, role: { name: 'Personal reviewer', instructions: roleInstructionsFromTextV1('Review'),
+      enabled: true, engine: replacement.modelSelection.ref, runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off' } }] } });
+  const nested = choice === 'personal Role in a nested Workflow';
+  const work = { kind: 'step', id: 'work', document: { text: 'Work' }, execution: engine('codex', 'authored') };
+  const roles = [{ roleId, engine: engine('codex', 'workflow-pin').modelSelection.ref }];
+  const child = { version: 1, defaults: {}, roles, blocks: [work] };
+  const childRef = 'builtin:child';
+  const definition = { version: 1, defaults: {}, ...(nested ? {} : { roles }), blocks: [
+    nested ? { kind: 'workflow', id: 'nested', workflowRef: childRef, input: {} } : work,
+    { kind: 'step', id: 'keep', document: { text: 'Keep' }, execution: engine('codex', 'untouched') },
+  ] };
+  const options = { definition, admission: { kind: 'user' as const }, effects: { resolveTargetAvailability: async () => true,
+      readWorkflowDefinition: async () => ({ definition: child, sourceKey: childRef }) },
+    context: { source: { kind: 'inline' as const }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' as const },
+      workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+      origin: { kind: 'direct' as const }, authorization: { principal: { kind: 'host' as const } } } };
+  const original = await materializeWorkflowAcceptedSnapshotV1(options);
+  if (!original.ok || key.runCrypto.mode !== 'e2ee') throw new Error(JSON.stringify(original));
+  const agentOverride = { sourceKey: nested ? childRef : '$root', blockId: 'work', ...(choice === 'Agent' ? replacement : { roleId }) };
+  const ownRoles = (roleIds: ReadonlySet<string>) => projectRequesterRolesV1({ roleIds, inventory: roleSources,
+    overrides: { status: 'ready', overrides: {} } });
+  const replay = await materializeWorkflowAcceptedSnapshotV1({ ...options, replay: { snapshot: original.snapshot, agentOverride },
+    roleSelection: readRequesterWorkflowRoleSelectionV1(ownRoles(new Set([roleId]))) });
+  if (!replay.ok) throw new Error(JSON.stringify(replay.error));
+  const stored = runSnapshot();
+  const ownKey = key.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
+  stored.keyCensus = { ...census, dataEncryptionKey: ownKey, callerDataEncryptionKey: ownKey };
+  stored.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+    ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.ownerAccountId, runId },
+    acceptedSnapshot: original.snapshot,
+  }));
+  const sent = await prepareOwnedWorkflowReplaySourceV1({ accountId: census.ownerAccountId, runId, targetMachineId: 'machine-a',
+    request: { source: { kind: 'inline', definition, replay: { runId, agentOverride } } },
+    storage: { execute: async () => stored }, encryption,
+    openOwnerKey: async () => key.runCrypto.mode === 'e2ee' ? key.runCrypto.runDataKey : null,
+  });
+  const expected = readWorkflowRunSignInNeedsV1({ acceptedStarts: replay.agentStartLeaves });
+  expect(expected.providerConnectionIds).toEqual(new Set(['replacement', 'untouched']));
+  if (!sent?.signInChoices) throw new Error('Expected the replay start choices');
+  const { roleIds } = readWorkflowRunSignInNeedsV1(sent.signInChoices);
+  expect(roleIds).toEqual(new Set(choice === 'Agent' ? [] : [roleId]));
+  const needs = readWorkflowRunSignInNeedsV1({ ...sent.signInChoices, roles: ownRoles(roleIds) });
+  expect(needs.providerConnectionIds).toEqual(expected.providerConnectionIds);
+  expect(needs.agentTargets).toEqual(expected.agentTargets);
+});
 
 async function currentRunAccountFixture(mode: 'plain' | 'e2ee') {
   if (mode === 'e2ee') return currentE2eeRunAccountFixture();

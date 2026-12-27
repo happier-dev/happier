@@ -1531,11 +1531,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     // A step starts when this device is no longer there, so its Roles and connected accounts go with the start.
                     const { readWorkflowRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                     const selectedProfiles = [...launchProfiles.values()];
-                    const choices = { ...sources, request: startRequest, launchProfiles: selectedProfiles };
-                    const frozenNeeds = replaySource?.signInNeeds;
-                    const roleIds = (frozenNeeds ?? readWorkflowRunSignInNeedsV1(choices)).roleIds;
+                    const choices = { ...(replaySource?.signInChoices ?? { ...sources, request: startRequest }), launchProfiles: selectedProfiles };
+                    const { roleIds } = readWorkflowRunSignInNeedsV1(choices);
                     const roles = await readUiRequesterRoles(account, params.signal, roleIds);
-                    const needs = frozenNeeds ?? readWorkflowRunSignInNeedsV1({ ...choices, roles });
+                    const needs = readWorkflowRunSignInNeedsV1({ ...choices, roles });
                     const lentSignIns = !replay || replaySource
                         ? await readWorkflowRunSignInsInContext(account, needs,
                             { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal)
