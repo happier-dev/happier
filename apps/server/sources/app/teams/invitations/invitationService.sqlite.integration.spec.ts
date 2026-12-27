@@ -13,6 +13,7 @@ import {
     resolveTeamInvitationAuthEntryContextInTx,
     revokeTeamInvitationForActorInTx,
 } from "./invitationService";
+import { resolveTeamInvitationMailboxVerificationAdmissionInTx } from "./freshAccountAdmission";
 import { digestTeamInvitationToken, mintTeamInvitationToken } from "./token";
 
 const HOME = { serverId: "home-1", displayName: "Acme Home", storageMode: "plain", hosting: null } as const;
@@ -490,6 +491,32 @@ describe("Team invitation service authority (SQLite integration)", () => {
         const unchanged = await db.teamInvitation.findUniqueOrThrow({ where: { id: created.value.invitation.id } });
         expect(unchanged.acceptedAt).toBeNull();
         expect(unchanged.revokedAt).toBeNull();
+    });
+
+    it("reads a transferable invitation once for its mailbox proof", async () => {
+        const f = await teamWith("owner");
+        const created = await create(f.team.id, f.actor.id);
+        if (!created.ok || !created.value.token) throw new Error("expected success");
+        const { token, invitation } = created.value;
+        const resolve = () => inTx(async (tx) => {
+            const reads = vi.spyOn(tx.teamInvitation, "findUnique");
+            try {
+                return { admission: await resolveTeamInvitationMailboxVerificationAdmissionInTx(tx, { token }), reads: reads.mock.calls.length };
+            } finally {
+                reads.mockRestore();
+            }
+        });
+
+        expect(await resolve()).toEqual({
+            admission: {
+                invitationId: invitation.id,
+                teamId: f.team.id,
+                tokenHash: Buffer.from(digestTeamInvitationToken(token)).toString("hex"),
+            },
+            reads: 1,
+        });
+        await db.teamInvitation.update({ where: { id: invitation.id }, data: { acceptedAt: new Date() } });
+        expect((await resolve()).admission).toBeNull();
     });
 
     it("names the inviter with the one display label, never an actor identity", async () => {

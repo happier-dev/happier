@@ -639,7 +639,8 @@ async function readTeamInvitationOfferTeamInTx(
     return { outcome: 'ok', team };
 }
 
-async function readActiveTeamInvitationContextInTx(
+/** The one decision whether a presented invitation can be used now, with the record it was decided on. */
+export async function readActiveTeamInvitationContextInTx(
     tx: Tx,
     token: unknown,
 ): Promise<Readonly<{ outcome: 'ok'; context: ActiveTeamInvitationContext }> | Extract<TeamInvitationPreviewResultV1, { outcome: 'unavailable' }>> {
