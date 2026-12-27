@@ -22863,6 +22863,7 @@ settingsSession: {
           },
           writableSource: ({ service, target }: { service: string; target: string }) => `${service} может записывать в ${target}, часть релиза`,
           concurrentWriters: ({ service, target, count }: { service: string; target: string; count: number }) => `Копии ${service} (${count}) вместе записывают в ${target}`,
+          automaticRecoveryUnavailable: "Если это развёртывание не удастся, текущую версию нельзя будет восстановить автоматически.",
           rolloutTitle: "Как выкатывается",
           promotion: "Продвижение",
           promotionImages: "Продвигает уже собранные образы исходной среды.",

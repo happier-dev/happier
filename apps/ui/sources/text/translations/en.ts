@@ -25351,6 +25351,7 @@ const enProjects = {
         },
         writableSource: ({ service, target }: { service: string; target: string }) => `${service} can write to ${target}, which is part of the release`,
         concurrentWriters: ({ service, target, count }: { service: string; target: string; count: number }) => `${count} copies of ${service} write to ${target} together`,
+        automaticRecoveryUnavailable: "If this deploy fails, the present version can't be put back automatically.",
         rolloutTitle: "How it rolls out",
         promotion: "Promotion",
         promotionImages: "Promotes the images already built for the source environment.",

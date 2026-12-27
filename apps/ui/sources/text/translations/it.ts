@@ -22920,6 +22920,7 @@ settingsSession: {
           },
           writableSource: ({ service, target }: { service: string; target: string }) => `${service} può scrivere in ${target}, che fa parte della release`,
           concurrentWriters: ({ service, target, count }: { service: string; target: string; count: number }) => `${count} copie di ${service} scrivono insieme in ${target}`,
+          automaticRecoveryUnavailable: "Se questa distribuzione non riesce, la versione attuale non potrà essere ripristinata automaticamente.",
           rolloutTitle: "Come viene rilasciato",
           promotion: "Promozione",
           promotionImages: "Promuove le immagini già create dell’ambiente di origine.",

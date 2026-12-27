@@ -16644,6 +16644,7 @@ settingsSession: {
             targetLinkShareDescription: "訪客可以檢視此連結的資料庫與紀錄（包含重新連結或搬移後），但無法編輯。",
             promotion: deploymentPromotionTranslations['zh-Hant'],
             review: {
+                automaticRecoveryUnavailable: "如果這次部署失敗，將無法自動還原目前的版本。",
                 promotionRebuild: "重新建置所選版本。",
                 decisionChangeRecovery: ({ environment }: { environment: string }) => `變更${environment}的復原方式`,
                 approveChangeRecovery: "變更復原方式",

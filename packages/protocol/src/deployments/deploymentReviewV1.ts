@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
 import { DeploymentTemplateV1Schema } from '../plugins/contributions/deploymentTemplates.js';
 import { DeploymentReviewServiceV1Schema } from '../local/services/nativeRuntimeFactsV1.js';
 import { DeploymentIngressV1Schema, DeploymentOnFailureV1Schema, DeploymentRailpackOverridesV1Schema, EnvironmentVariableBindingV1Schema } from './storedAppInputV1.js';
@@ -118,6 +119,8 @@ const machineReview = {
   referenceChanges: z.optional(z.array(z.strictObject({ name: z.string(), phase: EnvironmentVariableBindingV1Schema.shape.phase,
     route: DeploymentReferenceAddressV1Schema.shape.route }))),
   onFailure: z.optional(DeploymentOnFailureV1Schema),
+  /** The receiving Machine's typed refusal to recreate the serving release. The candidate can still deploy. */
+  automaticRecoveryUnavailable: z.optional(ActionExecuteFailureSchema),
   /** A recreate replaces an existing serving generation; no estimated duration. */
   downtime: z.optional(z.literal('stopThenStart')),
   /** Configured retention policy, not an observed kept count or disk measurement. */

@@ -13,7 +13,8 @@ import { join } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DeploymentOwnServerContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkLineageV1, environmentSecretBindingIdentityV1, hasNativeDeploymentCommitStartedV1, isDeploymentSettledV1, OWN_SERVER_DATABASE_RESTORE_STEP_ID_V1 } from '@happier-dev/deployments/contracts/v1';
 import { projectDeploymentReceiptFactsV1, readDeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/deployments';
-import { DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
+import { DeploymentMissingRequiredSecretsV1Schema, DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
+import { createDeploymentServingReleaseVariablesRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import type { DeploymentEnvironmentDetailV1, OwnServerDeploymentInputBasisV1, OwnServerDeploymentRuntimeProjectionV1, DeploymentMachineResultV1 } from '@happier-dev/deployments/contracts/v1';
 import { requireOpenedDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from '../../readEnvironmentForHost';
 import { isJsonObject, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -166,6 +167,23 @@ const failureCode = (error: unknown, aborted: boolean) => {
     const code = codeOf(error);
     return code === 'outcome_unknown' || isProjectNativeProcessUncertain(error) ? code : aborted ? 'cancelled' : code;
 };
+type DeploymentBindings = NonNullable<DeploymentEnvironmentDetailV1['content']>['bindings'];
+function changedServingRuntimeSecrets(servingBindings: DeploymentBindings, savedBindings: DeploymentBindings) {
+    const saved = selectEnvironmentVariableBindingsForPhaseV1(savedBindings, 'runtime');
+    return selectEnvironmentVariableBindingsForPhaseV1(servingBindings, 'runtime').filter(binding =>
+        binding.source.kind === 'secret' && !saved.some(candidate =>
+            candidate.name === binding.name && isDeepStrictEqual(candidate.source, binding.source)));
+}
+
+function readServingVariablesRefusal(error: unknown, changedSecrets: DeploymentBindings) {
+    if (!(error instanceof PluginError) || error.code !== 'secret_missing') return undefined;
+    const missing = DeploymentMissingRequiredSecretsV1Schema.safeParse(error.details);
+    if (missing.success && missing.data.missingRequiredSecretNames.length && missing.data.missingRequiredSecretNames.every(name =>
+        changedSecrets.some(binding => binding.purpose === 'variable' && binding.name === name))) {
+        return createDeploymentServingReleaseVariablesRefusalV1();
+    }
+    return undefined;
+}
 const backupFailureOutcome = (error: unknown, code = codeOf(error)): Parameters<ReturnType<typeof createBackupSettlementNotices>>[0]['outcome'] => {
     return code === 'outcome_unknown' || isProjectNativeProcessUncertain(error) ? 'outcome_unknown'
         : code === 'cancelled' ? 'cancelled' : 'failed';
@@ -492,6 +510,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     prepare: async ({ phase }: Readonly<{ phase: 'build' | 'runtime' }>) => secretMaterial = await prepareEnvironmentSecretBindingsForLaunch({ ...runtime.secrets,
                         environmentId: environment.environment.id, machineId: host.machineId, installationId: source.installationId,
                         phase, requirements: manifest?.status === 'valid' ? manifest.manifest.environmentVariables : [],
+                        ...(request.materialization.kind === 'restoration' ? { useRecordedRuntimeVariables: true } : {}),
                         bindings: environment.content.bindings, railpack: railpack !== undefined, assertCurrent }, custody),
                 });
                 const referenceAddresses: NonNullable<NonNullable<OwnServerDeploymentReceipt['content']['ownServer']>['referenceAddresses']> = [];
@@ -603,6 +622,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         copySource?: Readonly<{ environment: OpenedDeploymentEnvironmentDetailV1; targetLinkId: string; receipt: OwnServerDeploymentReceipt }>;
         operationKind?: OwnServerBackupRequestForHost['actionId'] | 'deployments.backups.restore';
         operationId?: string;
+        volumeRestore?: true;
         backupDelivery?: ReturnType<typeof readEnvironmentAlertDeliveryForHost>;
         context?: MachineNativeEffectContext; onStopPending?: () => void;
         onIncumbentServicesChanged?(services: readonly string[]): Promise<void>;
@@ -634,7 +654,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         let generation = input.generation;
         let copySecrets: Awaited<ReturnType<NonNullable<OwnServerDeploymentRuntimeAcquisition['acquireCopySourceSecrets']>>> | undefined;
         try {
-            const render = await project.render({ signal: input.context?.operation.signal ?? input.snapshot.signal });
+            const render = await project.render({ signal: input.context?.operation.signal ?? input.snapshot.signal }).catch((error: unknown) => {
+                const refusal = input.volumeRestore && readServingVariablesRefusal(error,
+                    changedServingRuntimeSecrets(generationBasis.bindings, input.snapshot.environment.content.bindings));
+                throw refusal ? createActionExecuteFailureError(refusal) : error;
+            });
             const run = async (context: MachineNativeEffectContext) => {
                 const observed = await project.observeActivated({ render, signal: context.operation.signal, purpose: 'retire' });
                 if (observed.kind !== 'active') refuse(observed.kind === 'unknown' ? 'outcome_unknown' : 'deployment_generation_required');
@@ -1027,9 +1051,12 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 contentArtifactId: generation.deployment.contentArtifactId,
                 contentHeaderVersion: generation.deployment.contentHeaderVersion, contentBodyVersion: generation.deployment.contentBodyVersion },
             materialization: { kind: 'restoration', deploymentId: generationId, sourceDeploymentId: generationId } };
+        const volumeRestore = input.mode === 'confirm' && request.prepared?.prepared.destination.adapter === 'volume-v1'
+            || input.mode === 'prepare' && (input.destination?.kind === 'volume' || backup?.target.adapter === 'volume-v1');
         const execute = (backupDelivery: ReturnType<typeof readEnvironmentAlertDeliveryForHost>) => withNativeRestoreRuntime<Exclude<OwnServerRestoreResultForHost, { evidence: unknown }>>({ request: runtimeRequest, backupDelivery,
             snapshot: { ...snapshot, content: generation.content, deployment: generation.deployment },
             generation, installationId: input.installationId,
+            ...(volumeRestore ? { volumeRestore: true as const } : {}),
             ...(copy && copySourceEnvironment && captureReceipt ? {
                 copySource: { environment: copySourceEnvironment, targetLinkId: copy.targetLinkId, receipt: captureReceipt },
             } : {}),
@@ -1269,8 +1296,24 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     archives: content.ownServer?.imageArchives });
             // The rendered address is the host's own; what the app got is known only from the serving release.
             const servingReferences = servingReceipt?.content.ownServer?.referenceAddresses;
+            const servingBindings = servingReceipt?.content.ownServer?.approvedInputBasis?.bindings;
+            const changedSecrets = servingBindings && content.onFailure === 'rollbackAll'
+                ? changedServingRuntimeSecrets(servingBindings, snapshot.environment.content.bindings) : [];
+            let automaticRecoveryUnavailable: ReturnType<typeof createDeploymentServingReleaseVariablesRefusalV1> | undefined;
+            if (changedSecrets.length) {
+                try {
+                    const observed = await prepareEnvironmentSecretBindingsForLaunch({ ...prepared.runtime.secrets,
+                        phase: 'runtime', bindings: changedSecrets, environmentId: snapshot.environment.environment.id,
+                        machineId: host.machineId, installationId: prepared.source.installationId, assertCurrent: prepared.assertCurrent });
+                    observed.dispose();
+                } catch (error) {
+                    automaticRecoveryUnavailable = readServingVariablesRefusal(error, changedSecrets);
+                    if (!automaticRecoveryUnavailable) throw error;
+                }
+            }
             const reviewedEffect = projectOwnServerDeploymentReview({
                 machineId: host.machineId, environment: snapshot.environment, inputBasis, servingReceipt,
+                automaticRecoveryUnavailable,
                 ...(prepared.runtime.deferredTelemetryCollectorMachineId
                     ? { deferredTelemetryCollectorMachineId: prepared.runtime.deferredTelemetryCollectorMachineId } : {}),
                 ...(servingReferences?.length && prepared.runtime.observeServiceReferences
@@ -1568,7 +1611,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 environmentId: receipt.deployment.environmentId });
             try {
                 if (input.phase !== 'activate') await prepared.stageOutput?.beginStep({ stepId: input.phase });
-                const rendered = await prepared.project.render({ signal: snapshot.signal });
+                const rendered = await prepared.project.render({ signal: snapshot.signal }).catch((error: unknown) => {
+                    const refusal = restored && selectedBasis && readServingVariablesRefusal(error,
+                        changedServingRuntimeSecrets(selectedBasis.bindings, snapshot.environment.content.bindings));
+                    throw refusal ? createActionExecuteFailureError(refusal) : error;
+                });
                 const expected = parentApproval.runtimeProjections?.find(value => value.machineId === host.machineId
                     && value.installationId === input.installationId);
                 if (!restored) {

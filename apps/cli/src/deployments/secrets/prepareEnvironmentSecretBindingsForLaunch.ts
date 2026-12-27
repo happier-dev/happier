@@ -54,6 +54,8 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
     /** The installation's `machine-secret-grant` X-Wing seed; the caller zeroes it. */
     installationXWingSeed: Uint8Array;
     phase?: 'build' | 'runtime';
+    /** Runtime definitions from an admitted serving receipt. Secret contents still require current grants. */
+    useRecordedRuntimeVariables?: true;
     /** From the admitted source intent for a deployment phase. */
     railpack?: boolean;
     /** Host-owned names for the selected Railpack build arguments. */
@@ -226,25 +228,28 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
             }
         } else {
             if (binding.purpose !== 'variable') return missing();
-            const subjectBase = { ...base, kind: 'environmentValues' as const };
-            const subject = binding.grantRef
-                ? { ...subjectBase, binding: { purpose: 'variable' as const, phase: binding.phase, grantRef: binding.grantRef } }
-                : { ...subjectBase, binding: { purpose: 'variable' as const, phase: binding.phase, name: binding.name } };
-            const grant = grants.get(machineSecretGrantSubjectKey(subject));
-            if (!grant) return missing();
-            const opened = await custody.open(grant);
-            if (!opened || opened.kind !== 'environmentValues'
-                || !isDeepStrictEqual(opened.binding, { purpose: 'variable', phase: binding.phase,
-                    name: binding.name, ...(binding.grantRef ? { grantRef: binding.grantRef } : {}) })
-                || !isDeepStrictEqual(opened.definition, binding.source)) return missing();
-            const resolved = opened.definition.kind === 'value' ? opened.definition.value
-                : input.resolveNonSecret ? await input.resolveNonSecret(opened.definition) : missing();
+            const definition = binding.source;
+            if (!input.useRecordedRuntimeVariables || input.phase !== 'runtime' || definition.kind === 'deploymentFact') {
+                const subjectBase = { ...base, kind: 'environmentValues' as const };
+                const subject = binding.grantRef
+                    ? { ...subjectBase, binding: { purpose: 'variable' as const, phase: binding.phase, grantRef: binding.grantRef } }
+                    : { ...subjectBase, binding: { purpose: 'variable' as const, phase: binding.phase, name: binding.name } };
+                const grant = grants.get(machineSecretGrantSubjectKey(subject));
+                if (!grant) return missing();
+                const opened = await custody.open(grant);
+                if (!opened || opened.kind !== 'environmentValues'
+                    || !isDeepStrictEqual(opened.binding, { purpose: 'variable', phase: binding.phase,
+                        name: binding.name, ...(binding.grantRef ? { grantRef: binding.grantRef } : {}) })
+                    || !isDeepStrictEqual(opened.definition, definition)) return missing();
+            }
+            const resolved = definition.kind === 'value' ? definition.value
+                : input.resolveNonSecret ? await input.resolveNonSecret(definition) : missing();
             const value = typeof resolved === 'string' ? resolved : resolved.value;
             values.set(binding, value);
-            if (backupConfigRequested) definitions.set(environmentSecretBindingIdentityV1(binding), { name: opened.binding.name, value });
-            if (opened.definition.kind === 'reference') referenceAddresses.push({
-                machineId: input.machineId, installationId: input.installationId, phase: opened.binding.phase,
-                name: opened.binding.name, source: opened.definition, address: value,
+            if (backupConfigRequested) definitions.set(environmentSecretBindingIdentityV1(binding), { name: binding.name, value });
+            if (definition.kind === 'reference') referenceAddresses.push({
+                machineId: input.machineId, installationId: input.installationId, phase: binding.phase,
+                name: binding.name, source: definition, address: value,
                 ...(typeof resolved === 'string' ? {} : { route: resolved.route }),
             });
         }

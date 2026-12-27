@@ -5,6 +5,7 @@ import { act } from 'react-test-renderer';
 import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { createDeploymentServingReleaseVariablesRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -614,17 +615,18 @@ it.each([false, true])('presents name-only Compose use warnings from the host re
 
 it('asks in place about every point the review flags, in the same words and order (SEC-BATCH-AK K4)', async () => {
   const review = { ...machineReview,
+    automaticRecoveryUnavailable: createDeploymentServingReleaseVariablesRefusalV1(),
     variableUseWarnings: [{ kind: 'unusedBinding' as const, name: 'LOG_LEVEL' },
       ...['DB_PASSWORD', 'SMTP_HOST', 'S3_BUCKET'].map(name => ({ kind: 'unboundVariable' as const, name }))],
     referenceChanges: [{ name: 'DATABASE_URL', phase: 'runtime' as const, route: { kind: 'iroh' as const, observedPath: 'relay' as const } }],
     storage: { warnings: [{ kind: 'writable_source' as const, service: 'web', target: '/srv' }] },
   };
-  const approval = { review, promotion: null };
+  const approval = readDeploymentReviewApproval({ preview: { deploymentReview: review } })!;
   const items = describeDeploymentMachineReviewItems(approval).filter(item => item.tone === 'warning');
   // Access to the Machine leads; variables are one item per kind however many there are, with their names under it.
   expect(items.map(item => item.id.replace(/^0\./u, ''))).toEqual(['risk.privileged', 'risk.docker_socket', 'storage.0',
-    'variable.unboundVariable', 'variable.unusedBinding', 'reference.runtime.DATABASE_URL']);
-  expect(items[3]!.detail).toContain('DB_PASSWORD, SMTP_HOST, S3_BUCKET');
+    'automaticRecoveryUnavailable', 'variable.unboundVariable', 'variable.unusedBinding', 'reference.runtime.DATABASE_URL']);
+  expect(items[4]!.detail).toContain('DB_PASSWORD, SMTP_HOST, S3_BUCKET');
   const asked = items.map(item => item.title);
   const screen = await renderScreen(<DeploymentReviewApprovalFacts approval={approval} serverId={getActiveServerSnapshot().serverId} testID="facts" />);
   // The ask keeps a fact and its dot on one line; the callout lets them wrap.

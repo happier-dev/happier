@@ -23015,6 +23015,7 @@ settingsSession: {
           },
           writableSource: ({ service, target }: { service: string; target: string }) => `${service} pode gravar em ${target}, que faz parte da versão`,
           concurrentWriters: ({ service, target, count }: { service: string; target: string; count: number }) => `${count} cópias de ${service} gravam juntas em ${target}`,
+          automaticRecoveryUnavailable: "Se esta implantação falhar, a versão atual não poderá ser restaurada automaticamente.",
           rolloutTitle: "Como é implantado",
           promotion: "Promoção",
           promotionImages: "Promove as imagens já criadas do ambiente de origem.",

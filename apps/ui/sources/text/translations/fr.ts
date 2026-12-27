@@ -22797,6 +22797,7 @@ settingsSession: {
           },
           writableSource: ({ service, target }: { service: string; target: string }) => `${service} peut écrire dans ${target}, qui fait partie de la version`,
           concurrentWriters: ({ service, target, count }: { service: string; target: string; count: number }) => `${count} copies de ${service} écrivent ensemble dans ${target}`,
+          automaticRecoveryUnavailable: "Si ce déploiement échoue, la version actuelle ne pourra pas être rétablie automatiquement.",
           rolloutTitle: "Comment cela se déploie",
           promotion: "Promotion",
           promotionImages: "Promeut les images déjà construites de l’environnement source.",

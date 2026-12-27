@@ -22915,6 +22915,7 @@ settingsSession: {
           },
           writableSource: ({ service, target }: { service: string; target: string }) => `${service} puede escribir en ${target}, que forma parte de la versión`,
           concurrentWriters: ({ service, target, count }: { service: string; target: string; count: number }) => `${count} copias de ${service} escriben juntas en ${target}`,
+          automaticRecoveryUnavailable: "Si falla este despliegue, no se podrá restaurar automáticamente la versión actual.",
           rolloutTitle: "Cómo se despliega",
           promotion: "Promoción",
           promotionImages: "Promueve las imágenes ya construidas del entorno de origen.",

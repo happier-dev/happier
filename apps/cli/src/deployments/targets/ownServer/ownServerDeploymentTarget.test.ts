@@ -388,6 +388,8 @@ describe('own-server target at the Action host boundary', () => {
         { scenario: 'standalone_public_restore_legacy_vault_over_quota' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_volume_upload_activation_failure' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_volume_upload_activation_failure_superseded' as const, sourceKind: 'repository' as const },
+        { scenario: 'standalone_public_restore_volume_after_edit' as const, sourceKind: 'repository' as const },
+        { scenario: 'public_backup_verify_after_edit' as const, sourceKind: 'repository' as const },
     ]) it.skipIf(scenario === 'public_restore_drill' && !nativePostgresqlAvailable)(
         `native deployment admission, finite execution and retained C1 observation: ${scenario}`, trackNativeScenario(scenario, async ({ task }) => {
         const startedAt = Date.now();
@@ -556,7 +558,8 @@ describe('own-server target at the Action host boundary', () => {
                 health: [{ service: 'app', participates: false }] },
         });
         delete environment.targetLinks[0].targetLink.activeDeploymentId;
-        if (scenario.startsWith('adopted_')) environment.targetLinks[0].content = { nativeOrigin: {
+        const repositoryVolumeRestore = scenario === 'standalone_public_restore_volume' || scenario === 'standalone_public_restore_volume_after_edit';
+        if (scenario.startsWith('adopted_') || repositoryVolumeRestore) environment.targetLinks[0].content = { nativeOrigin: {
             projectName: 'preexisting-compose-project',
             dockerEndpoint: scenario === 'adopted_origin_changed' ? 'another-docker-engine' : 's0-docker-engine', workingDirectory: repository,
             capture: { installationId: scenario === 'adopted_installation_changed' ? 'retired-installation' : 'installation-a' },
@@ -618,6 +621,21 @@ describe('own-server target at the Action host boundary', () => {
             installationId: 'installation-a', environmentId: environment.environment.id, resourceId: 'review-secret', resourceRevision: 1 },
             installationXWingPublicKey, content: { kind: 'secret', value: 'review-secret-value-sentinel' } });
         let runtimeGrants = [secretGrant];
+        const saveAppSecretChange = async (change: 'replace' | 'remove') => {
+            runtimeGrants = runtimeGrants.filter(grant => grant.kind !== 'secret' || grant.resourceId !== 'review-secret');
+            environment.content.bindings = environment.content.bindings.filter(binding =>
+                binding.purpose !== 'variable' || binding.name !== secretBinding.name);
+            if (change === 'replace') {
+                environment.content.bindings.push(createDeploymentSecretVariableBindingV1({
+                    name: secretBinding.name, phase: 'runtime', resourceId: 'review-secret', resourceRevision: 2,
+                }));
+                runtimeGrants.push(await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer,
+                    subject: { v: 1, kind: 'secret', machineId: 'machine-a', installationId: 'installation-a',
+                        environmentId: environment.environment.id, resourceId: 'review-secret', resourceRevision: 2 },
+                    installationXWingPublicKey, content: { kind: 'secret', value: 'replacement-value-sentinel' } }));
+            }
+            environment.environment.revision++;
+        };
         if (telemetry) {
             for (const [name, value] of Object.entries({ OTEL_TRACES_SAMPLER: 'parentbased_traceidratio', OTEL_TRACES_SAMPLER_ARG: '0.25' })) {
                 const definition = { kind: 'value' as const, value };
@@ -1982,6 +2000,20 @@ describe('own-server target at the Action host boundary', () => {
                     const captured = DeploymentBackupRunResultV1Schema.parse(run.result);
                     const manifest = captured.manifests[0];
                     if (!manifest) throw new Error('Expected exact native snapshot evidence');
+                    if (scenario === 'public_backup_verify_after_edit') {
+                        for (const change of ['replace', 'remove'] as const) {
+                            await saveAppSecretChange(change);
+                            const verifiedAfterEdit = await executor.execute('deployments.backups.verify',
+                                buildDeploymentBackupActionInputV1('deployments.backups.verify', { ...targetInput,
+                                    expectedRevision: environment.environment.revision, backupOperationId: captured.operationId,
+                                    snapshotId: manifest.snapshot.snapshotId, level: 'manifestReadBack' }),
+                                { ...actionContext, actionRequestId: `public-backup-verify-after-${change}` });
+                            expect(verifiedAfterEdit, JSON.stringify(verifiedAfterEdit)).toMatchObject({
+                                ok: true, result: { kind: 'verified', verified: true, backupOperationId: captured.operationId,
+                                    snapshotId: manifest.snapshot.snapshotId } });
+                        }
+                        return;
+                    }
                     if (retainedBackupTransport) {
                         // Actual installed Open and P42 supplied the backup helper's transport.
                         // Inspect the OS boundary, then exercise the retained restore owner;
@@ -4209,7 +4241,7 @@ describe('own-server target at the Action host boundary', () => {
                     consistency: 'running' as const,
                 };
                 let nativeSnapshots = 0;
-                if (scenario === 'standalone_public_restore_volume') {
+                if (repositoryVolumeRestore) {
                     // Backup was configured after the serving release. Native
                     // service inputs stay retained; safety uses today's backup.
                     serving.content.ownServer!.approvedInputBasis.bindings = serving.content.ownServer!.approvedInputBasis.bindings
@@ -4249,6 +4281,29 @@ describe('own-server target at the Action host boundary', () => {
                         safetyBackup: { kind: 'verified', manifests: [expect.objectContaining({ configRevision: 2 })] }, repository: volumeCapture.repository,
                     }, configuration: volumeCapture.configuration });
                     if (prepared.kind !== 'prepared' || !('configuration' in prepared)) throw new Error('Expected recorded volume preparation');
+                    const projectName = 'preexisting-compose-project';
+                    const incumbent = await docker.readContainerIds(projectName);
+                    if (scenario === 'standalone_public_restore_volume_after_edit') {
+                        expect(incumbent.length).toBeGreaterThan(0);
+                        for (const change of ['replace', 'remove'] as const) {
+                            await saveAppSecretChange(change);
+                            const beforeRestore = await readFile(boundary.eventsFile, 'utf8');
+                            const currentInput = { ...input, expectedRevision: environment.environment.revision };
+                            const expectedRefusal = { errorCode: 'required_fact_unavailable',
+                                details: { requiredFact: 'servingReleaseVariables' } };
+                            await expect(target.restore({ input: currentInput,
+                                context: { ...context, operationAcceptance: { operationId: `volume-prepare-${change}`, accept() {} } },
+                                backup: { manifest: volumeCapture.source, capture: volumeCapture } }))
+                                .rejects.toMatchObject(expectedRefusal);
+                            await expect(target.restore({ input: { ...currentInput,
+                                mode: 'confirm', prepareOperationId: 'volume-prepare' }, prepared,
+                                context: { ...context, operationAcceptance: { operationId: `volume-confirm-${change}`, accept() {} } } }))
+                                .rejects.toMatchObject(expectedRefusal);
+                            expect(await readFile(boundary.eventsFile, 'utf8')).toBe(beforeRestore);
+                            expect(await docker.readContainerIds(projectName)).toEqual(incumbent);
+                        }
+                        return;
+                    }
                     expect(await target.restore({ input: { ...input, mode: 'confirm', prepareOperationId: 'volume-prepare' }, prepared,
                         context: { ...context, operationAcceptance: { operationId: 'volume-confirm', accept() {} } } }))
                         .toMatchObject({ kind: 'restored', verified: true });

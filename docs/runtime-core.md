@@ -3198,6 +3198,12 @@ native-effect admission before any native effect. This is a fresh review of the
 current generation, not a permanent pin to the containers observed at import.
 The retained receipt preserves the physical identity for ordinary recovery.
 
+Own-server recovery uses the serving receipt's recorded runtime values and
+service reference definitions when recreating that release. A secret still
+requires a current grant for its recorded revision. The pre-deploy review warns
+when a changed or removed secret prevents automatic recreation of the serving
+release after a failed deploy.
+
 The existing Machine Service list/detail row projects retained native
 `configuration.ports` alongside the canonical health freshness. It derives the
 port shape from the native facts schema and excludes mount paths; detail reads

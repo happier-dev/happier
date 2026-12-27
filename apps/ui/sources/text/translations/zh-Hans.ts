@@ -22544,6 +22544,7 @@ settingsSession: {
           },
           writableSource: ({ service, target }: { service: string; target: string }) => `${service} 可写入 ${target}，它属于发布版本的一部分`,
           concurrentWriters: ({ service, target, count }: { service: string; target: string; count: number }) => `${service} 的 ${count} 个副本会同时写入 ${target}`,
+          automaticRecoveryUnavailable: "如果此次部署失败，当前版本将无法自动恢复。",
           rolloutTitle: "发布方式",
           promotion: "晋升",
           promotionImages: "晋升源环境中已构建的镜像。",

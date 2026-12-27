@@ -23025,6 +23025,7 @@ settingsSession: {
               },
               writableSource: ({ service, target }: { service: string; target: string }) => `${service} kann in ${target} schreiben, das Teil des Release ist`,
               concurrentWriters: ({ service, target, count }: { service: string; target: string; count: number }) => `${count} Kopien von ${service} schreiben gemeinsam in ${target}`,
+              automaticRecoveryUnavailable: "Wenn diese Bereitstellung fehlschlägt, kann die aktuelle Version nicht automatisch wiederhergestellt werden.",
               rolloutTitle: "Wie es ausgerollt wird",
               promotion: "Promotion",
               promotionImages: "Übernimmt die bereits gebauten Images der Quellumgebung.",

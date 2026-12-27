@@ -727,6 +727,8 @@ function describeMachineReviewWarnings(review: DeploymentMachineReviewV1): reado
         : t('projects.deployments.review.concurrentWriters', { service: warning.service, target: warning.target, count: warning.replicas ?? 2 }),
       detail: t(`newApp.deploy.askRemedy.${warning.kind}`),
     })),
+    ...(review.automaticRecoveryUnavailable ? [{ id: 'automaticRecoveryUnavailable', glyph: 'key' as const,
+      subject: null, names: null, detail: null, fact: t('projects.deployments.review.automaticRecoveryUnavailable') }] : []),
     // One line per kind however many variables it covers, so a long file never pushes the points above it away.
     ...(['unboundVariable', 'unusedBinding'] as const).flatMap((kind): MachineReviewWarning[] => {
       const names = (review.variableUseWarnings ?? []).filter(warning => warning.kind === kind).map(warning => warning.name);

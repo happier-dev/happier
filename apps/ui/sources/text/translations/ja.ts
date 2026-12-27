@@ -22833,6 +22833,7 @@ settingsSession: {
           },
           writableSource: ({ service, target }: { service: string; target: string }) => `${service} はリリースの一部である ${target} に書き込めます`,
           concurrentWriters: ({ service, target, count }: { service: string; target: string; count: number }) => `${service} の ${count} 個のコピーが ${target} に同時に書き込みます`,
+          automaticRecoveryUnavailable: "このデプロイに失敗した場合、現在のバージョンに自動では戻せません。",
           rolloutTitle: "展開の方法",
           promotion: "プロモーション",
           promotionImages: "元の環境で作成済みのイメージを昇格します。",

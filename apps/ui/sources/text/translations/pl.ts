@@ -22733,6 +22733,7 @@ settingsSession: {
           },
           writableSource: ({ service, target }: { service: string; target: string }) => `${service} może zapisywać w ${target}, które jest częścią wydania`,
           concurrentWriters: ({ service, target, count }: { service: string; target: string; count: number }) => `Kopie ${service} (${count}) zapisują razem w ${target}`,
+          automaticRecoveryUnavailable: "Jeśli wdrożenie się nie powiedzie, nie będzie można automatycznie przywrócić obecnej wersji.",
           rolloutTitle: "Jak jest wdrażane",
           promotion: "Promocja",
           promotionImages: "Promuje obrazy już zbudowane dla środowiska źródłowego.",
