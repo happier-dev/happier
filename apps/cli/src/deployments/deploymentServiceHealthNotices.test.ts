@@ -533,10 +533,10 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
     });
 
     it.each([
-        { down: 'stopped', closes: true, services: ['db'], names: 'db', restart: 'Restart service' },
-        { down: undefined, closes: false, services: ['db'], names: 'db', restart: 'Restart service' },
-        { down: 'stopped', closes: true, services: ['db', 'page'], names: 'db, page', restart: 'Restart db' },
-    ] as const)('writes one Environment alert that names a stopped service and closes it when the service runs again only after a stop ($down, $names)', async ({ down, closes, services, names, restart }) => {
+        { down: 'stopped', closes: true, services: ['db'], names: 'db', restarts: ['Restart service'] },
+        { down: undefined, closes: false, services: ['db'], names: 'db', restarts: ['Restart service'] },
+        { down: 'stopped', closes: true, services: ['db', 'page'], names: 'db, page', restarts: ['Restart db', 'Restart page'] },
+    ] as const)('writes one Environment alert that names a stopped service and closes it when the service runs again only after a stop ($down, $names)', async ({ down, closes, services, names, restarts }) => {
         const http = createHttpHarness(accountId);
         const environment = createDeploymentEnvironmentDetailV1();
         const targetLink = environment.targetLinks[0]!.targetLink;
@@ -566,13 +566,29 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             await attachment.settled();
             expect(phases()).toEqual(['open']);
             expect(http.readStoredHeaders()[0]).toMatchObject({ title: `Field Guide ${environment.content!.name}: ${names} ${down === 'stopped' ? 'stopped' : 'needs attention'}`,
-                recoveryChoices: [{ actionId: 'deployments.restart', label: restart }] });
+                recoveryChoices: restarts.map(label => ({ actionId: 'deployments.restart', label })) });
             expect(http.readStoredTexts()[0]).toContain(down === 'stopped' ? 'db stopped on Production server.'
                 : 'db runs on Production server, but its health check fails.');
 
             if (services.length > 1) {
+                const [noticeId] = http.stored.keys();
+                const openedWrites = http.counts.artifactWrites;
+                harness.setHealth(harness.handles[1]!, 'up');
+                health.adopt(database('down', down, 3, ['db']));
+                await attachment.settled();
+                expect(http.readStoredHeaders()[0]).toMatchObject({
+                    title: `Field Guide ${environment.content!.name}: db stopped`,
+                    healthPhase: 'open',
+                });
+                expect([...http.stored.keys()]).toEqual([noticeId]);
+                expect(http.counts.artifactWrites).toBe(openedWrites + 1);
+                health.adopt(database('down', down, 4, ['db']));
+                await attachment.settled();
+                expect(http.counts.artifactWrites).toBe(openedWrites + 1);
+
                 harness.setHealth(harness.handles[0]!, 'unknown', 'running_unverified');
-                health.adopt(database('down', down, 3, ['page']));
+                harness.setHealth(harness.handles[1]!, 'down', down);
+                health.adopt(database('down', down, 5, ['page']));
                 await attachment.settled();
                 expect(health.snapshot().status).toBe('down');
                 expect(http.readStoredHeaders()[0]).toMatchObject({
@@ -582,7 +598,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             }
 
             for (const handle of harness.handles) harness.setHealth(handle, 'unknown', 'running_unverified');
-            health.adopt(database('unknown', 'running_unverified', 4));
+            health.adopt(database('unknown', 'running_unverified', 6));
             await attachment.settled();
             expect(phases()).toEqual([closes ? 'recovered' : 'open']);
         } finally {
@@ -811,7 +827,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
         }
     });
 
-    it('stops native workload receipt streaming at the first needed receipt on healthy boot and loads rollback history lazily on outage', async () => {
+    it.each([true, false])('loads rollback history lazily and fills only the available restart slots (rollback: %s)', async hasRollback => {
         const http = createHttpHarness(accountId);
         const environment = createDeploymentEnvironmentDetailV1();
         environment.environment.controllerMachineId = 'machine-a';
@@ -820,6 +836,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
         targetLink.members = [{ ...member, state: 'active' }];
         targetLink.machines = ['machine-a'];
 
+        const serviceNames = ['web', 'jobs', 'db', 'mail'];
         const makeReceipt = (index: number) => {
             const id = `release-${index}`;
             const receipt = createDeploymentReceiptDetailV1({
@@ -829,10 +846,14 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
                         environmentId: environment.environment.id,
                         targetLinkId: targetLink.id,
                         state: 'succeeded',
+                        requestedAtMs: 1000 - index,
                     }),
                     contentArtifactId: `artifact-${id}`,
                 },
             });
+            if (hasRollback && index > 1 && receipt.content.sourceIntent.kind === 'repository') {
+                receipt.content.sourceIntent.sha = 'b'.repeat(40);
+            }
             receipt.content.machineResults = [{
                 ...member,
                 steps: [],
@@ -852,7 +873,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
                     configInputDigests: [],
                     physicalProjectName: 'test-compose',
                     toolVersion: '2.40.1',
-                    services: ['web'],
+                    services: serviceNames,
                     profiles: [],
                     members: [member],
                     bindings: [],
@@ -869,9 +890,9 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             environmentId: environment.environment.id,
             machineId: 'machine-a',
             serverId: environment.environment.serverId,
-            serviceNames: ['web'],
+            serviceNames,
         });
-        (harness.handles[0] as { deploymentId: string }).deploymentId = allReceipts[0]!.deployment.id;
+        for (const handle of harness.handles) (handle as { deploymentId: string }).deploymentId = allReceipts[0]!.deployment.id;
 
         let receiptsConsumedOnBoot = 0;
         let totalReceiptsConsumed = 0;
@@ -909,11 +930,22 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             expect(receiptsConsumedOnBoot, 'healthy boot must stop at the 1st needed receipt instead of draining all 15').toBe(1);
 
             // Outage resumes the single admitted receipt stream without reopening native.receipts.
-            harness.setHealth(harness.handles[0]!, 'down');
+            for (const handle of harness.handles) harness.setHealth(handle, 'down');
             await attachment.settled();
             expect(receiptStreamCalls, 'outage reuses the single admitted receipt stream').toBe(1);
             expect(totalReceiptsConsumed, 'outage drains remaining receipts once without re-reading the first').toBe(allReceipts.length);
-            expect(http.readStoredHeaders()).toEqual([expect.objectContaining({ title: `Field Guide ${environment.content!.name}: web needs attention` })]);
+            expect(http.readStoredHeaders()).toEqual([expect.objectContaining({
+                recoveryChoices: [
+                    expect.objectContaining({ actionId: 'deployments.restart', label: 'Restart web',
+                        input: expect.objectContaining({ service: expect.objectContaining({ composeService: 'web' }) }) }),
+                    expect.objectContaining({ actionId: 'deployments.restart', label: 'Restart jobs',
+                        input: expect.objectContaining({ service: expect.objectContaining({ composeService: 'jobs' }) }) }),
+                    hasRollback
+                        ? expect.objectContaining({ actionId: 'deployments.rollback', input: expect.objectContaining({ deploymentId: 'release-2' }) })
+                        : expect.objectContaining({ actionId: 'deployments.restart', label: 'Restart db',
+                            input: expect.objectContaining({ service: expect.objectContaining({ composeService: 'db' }) }) }),
+                ],
+            })]);
         } finally {
             attachment.dispose();
             http.restore();

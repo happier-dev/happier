@@ -203,6 +203,7 @@ export function projectDeploymentHealthFactsV1({ environment, targetLink, observ
     previous?: DeploymentEnvironmentHealthAggregateV1): Readonly<{
         aggregate: DeploymentEnvironmentHealthAggregateV1;
         leadingCause: DeploymentHealthLeadingCauseV1 | null;
+        affectedServices: readonly ServiceCause[];
     }> {
     const targetLinkId = targetLink?.id ?? null;
     if ((targetLink && targetLink.environmentId !== environment.id) || targetLinkId !== (environment.runtimeTargetLinkId ?? null)) {
@@ -343,12 +344,25 @@ export function projectDeploymentHealthFactsV1({ environment, targetLink, observ
     } satisfies DeploymentEnvironmentHealthAggregateV1;
     // The workload's own admitted service evidence leads before a saved endpoint check.
     let service: Readonly<{ cause: ServiceCause; priority: number }> | undefined;
+    const affectedServices: ServiceCause[] = [];
     for (const member of members) {
-        for (const { evidence, cause } of current.get(key(member.machineId, 'runtime'))?.evidence ?? []) {
+        const runtime = current.get(key(member.machineId, 'runtime'));
+        const workload = runtime?.observation;
+        if (workload && 'services' in workload) {
+            for (const item of workload.services) {
+                if (!item.observation || item.observation.expectedDown === 'stop') continue;
+                const cause = deploymentHealthServiceCauseV1(member.machineId, {
+                    ...item.observation, serviceId: item.serviceId, ...(item.name === undefined ? {} : { name: item.name }),
+                });
+                if (cause) affectedServices.push(cause);
+            }
+        }
+        for (const { evidence, cause } of runtime?.evidence ?? []) {
             if (!cause) continue;
             const priority = evidence.expectedDown ? rank.degraded : evidenceRank(evidence);
             if (!service || priority > service.priority) service = { cause, priority };
         }
     }
-    return { aggregate, leadingCause: service?.cause ?? deploymentHealthSavedCheckCauseV1(aggregate) };
+    affectedServices.sort((a, b) => a.machineId.localeCompare(b.machineId) || a.serviceId.localeCompare(b.serviceId));
+    return { aggregate, leadingCause: service?.cause ?? deploymentHealthSavedCheckCauseV1(aggregate), affectedServices };
 }

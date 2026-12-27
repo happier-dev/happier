@@ -377,18 +377,23 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
         return row ? [row] : [];
     });
     const recoveryChoices = async (environment: DeploymentEnvironmentDetailV1, rows: readonly MachineServiceRowV1[]) => {
-        const choices: AccountNoticeRecoveryChoiceV1[] = [];
-        const row = rows.find(row => row.capabilities.restart && row.deployment && row.generation);
-        const deployment = row?.deployment;
-        const targetLinkId = environment.environment.runtimeTargetLinkId;
-        if (row?.generation && deployment && targetLinkId) choices.push({ actionId: 'deployments.restart',
-            // One press restarts one service: with several down the button names it.
-            label: rows.length > 1 ? `Restart ${deployment.service.composeService}` : 'Restart service',
-            input: { serverId: input.serverId, environmentId: deployment.service.environmentId,
-                deploymentId: deployment.deploymentId, targetLinkId, machineId: deployment.service.machineId,
-                installationId: deployment.installationId, service: deployment.service, expectedGeneration: row.generation } });
         const history = await readLazyReceiptHistory(environment);
         const rollback = deploymentNoticeRollbackChoice(environment, input.recoveryReceipt, history);
+        const choices: AccountNoticeRecoveryChoiceV1[] = [];
+        const targetLinkId = environment.environment.runtimeTargetLinkId;
+        const offered = new Set<string>();
+        for (const { capabilities, deployment, generation } of rows) {
+            // A notice holds three choices, and the rollback keeps its place among them.
+            if (choices.length === (rollback ? 2 : 3)) break;
+            if (!targetLinkId || !capabilities.restart || !deployment || !generation || offered.has(deployment.service.composeService)) continue;
+            offered.add(deployment.service.composeService);
+            choices.push({ actionId: 'deployments.restart',
+                // One press restarts one service: with several down each button names its own.
+                label: rows.length > 1 ? `Restart ${deployment.service.composeService}` : 'Restart service',
+                input: { serverId: input.serverId, environmentId: deployment.service.environmentId,
+                    deploymentId: deployment.deploymentId, targetLinkId, machineId: deployment.service.machineId,
+                    installationId: deployment.installationId, service: deployment.service, expectedGeneration: generation } });
+        }
         if (rollback) choices.push(rollback);
         return choices.length ? { recoveryChoices: choices } : {};
     };
