@@ -1401,7 +1401,7 @@ describe("Polar billing end to end on a real database", () => {
             expect(response.statusCode).toBe(200);
             expect(AccountPlanResponseV1Schema.parse(response.json())).toMatchObject({
                 plan: { id: "pro", via: "team", source: "team" },
-                personalStorePlans: expect.arrayContaining([{ id: "plus", source: "play", endsAt: plusEnd.getTime() }]),
+                personalSubscriptions: expect.arrayContaining([expect.objectContaining({ id: "plus", source: "play", endsAt: plusEnd.getTime() })]),
             });
         } finally { await app.close(); }
     });
@@ -1611,6 +1611,135 @@ describe("Polar billing end to end on a real database", () => {
         expect(await db.planSubscriberPeriod.findMany({ where: { subjectId: accountId } })).toMatchObject([{ endedMonth: month }]);
     });
 
+    it("keeps personal Polar billing visible when a stronger Team supplies the plan", async () => {
+        const polar = createFakePolar();
+        const { accountId } = await createAccountWithSessions(0);
+        const entryProduct = randomUUID();
+        const proProduct = randomUUID();
+        const endsAt = new Date(Date.now() + 30 * DAY_MS);
+        const plusStoreProduct = PLUS.prices[0].storeProductId;
+        let hasStore = false;
+        const app = await buildApp({
+            ...CLOUD_ENV, REVENUECAT_SECRET_KEY: "fixture",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 0, supporter: null, teams: { freeSeats: 2, limitsFromPlanId: "plus", seatPrices: [] },
+                plans: [{ ...ENTRY, prices: [{ ...ENTRY.prices[0], polarProductId: entryProduct }] }, PLUS, {
+                    ...PLUS, id: "pro", name: "Happier Pro", prices: [{ interval: "month", currency: "usd", amountMinor: 1900, polarProductId: proProduct }],
+                }],
+            }),
+        }, (input, init) => new URL(String(input)).hostname === "api.revenuecat.com"
+            ? Promise.resolve(Response.json({ subscriber: {
+                entitlements: hasStore ? { plus: { product_identifier: plusStoreProduct } } : {},
+                subscriptions: hasStore ? { [plusStoreProduct]: {
+                    purchase_date: new Date(Date.now() - DAY_MS).toISOString(),
+                    expires_date: endsAt.toISOString(), store: "app_store", is_sandbox: false,
+                } } : {},
+                non_subscriptions: {},
+            } }))
+            : polar.fetchImpl(input, init));
+        const headers = { "x-test-user-id": accountId };
+        const readPlan = async () => {
+            const providerCalls = polar.state.calls;
+            const response = await app.inject({ url: "/v1/account/plan", headers });
+            expect(response.statusCode).toBe(200);
+            expect(polar.state.calls).toBe(providerCalls);
+            return AccountPlanResponseV1Schema.parse(response.json());
+        };
+        const refresh = async () => {
+            const response = await app.inject({ method: "POST", url: "/v1/billing/refresh", headers });
+            expect(response.statusCode).toBe(200);
+        };
+        const paid = subscription(accountId, ENTRY.id, { product_id: entryProduct, current_period_end: endsAt.toISOString() });
+        try {
+            polar.state.customers.push({ externalId: accountId });
+            polar.state.subscriptions.push(paid);
+
+            const lateEnd = Date.now() - DAY_MS;
+            Object.assign(paid, {
+                status: "past_due", current_period_end: new Date(lateEnd).toISOString(), cancel_at_period_end: true,
+            });
+            await refresh();
+            const late = await readPlan();
+            expect(late.plan).toBeNull();
+            expect.soft(late.personalSubscriptions).toEqual([
+                { id: "entry", name: ENTRY.name, source: "polar", endsAt: lateEnd, renews: false, overdue: true },
+            ]);
+            Object.assign(paid, {
+                status: "active", current_period_end: endsAt.toISOString(), cancel_at_period_end: false,
+            });
+            await refresh();
+            const ownOnly = await readPlan();
+            expect(ownOnly.plan).toMatchObject({ id: "entry", via: "account", source: "polar", renews: true });
+            expect.soft(ownOnly.personalSubscriptions ?? []).toEqual([]);
+
+            hasStore = true;
+            paid.status = "past_due";
+            paid.current_period_end = null;
+            await refresh();
+            expect.soft(await readPlan()).toMatchObject({
+                plan: { id: "plus", via: "account", source: "app_store" },
+                personalSubscriptions: expect.arrayContaining([expect.objectContaining({
+                    id: "entry", source: "polar", overdue: true, endsAt: null, renews: true,
+                })]),
+            });
+            hasStore = false;
+            paid.current_period_end = endsAt.toISOString();
+            await db.planGrant.create({ data: { accountId, planId: "entry", startsAt: new Date(), source: "manual" } });
+            await refresh();
+            expect(await readPlan()).toMatchObject({
+                plan: { id: "entry", via: "account", source: "manual" },
+                personalSubscriptions: [expect.objectContaining({ id: "entry", source: "polar", overdue: true })],
+            });
+            paid.status = "active";
+            await refresh();
+
+            const team = await db.team.create({ data: { name: "Fixture Team", paidSeats: 1, planEndsAt: endsAt } });
+            await db.teamMembership.create({ data: { accountId, teamId: team.id, role: "member", status: "active" } });
+            const portal = await app.inject({ method: "POST", url: "/v1/billing/portal", headers });
+            expect(portal.statusCode).toBe(200);
+            expect(portal.json()).toEqual({ url: `https://polar.sh/portal/${accountId}` });
+
+            expect(await readPlan()).toMatchObject({
+                plan: { id: "plus", via: "team", source: "team" },
+                personalSubscriptions: [{ id: "entry", name: ENTRY.name, source: "polar", endsAt: endsAt.getTime(), renews: true }],
+            });
+            const secondCheckout = await app.inject({
+                method: "POST", url: "/v1/billing/checkout", headers,
+                payload: { product: "plan:pro:month", returnUrl: "https://app.happier.dev/settings/plan" },
+            });
+            expect(secondCheckout.statusCode, secondCheckout.body).toBe(409);
+            expect(secondCheckout.json()).toEqual({ error: "polar_subscription_active" });
+
+            paid.cancel_at_period_end = true;
+            await refresh();
+            expect(await readPlan()).toMatchObject({
+                plan: { id: "plus", via: "team" },
+                personalSubscriptions: [{ id: "entry", name: ENTRY.name, source: "polar", endsAt: endsAt.getTime(), renews: false }],
+            });
+
+            const pro = subscription(accountId, "pro", { product_id: proProduct });
+            const secondEntry = subscription(accountId, ENTRY.id, { product_id: entryProduct });
+            polar.state.subscriptions.push(pro, secondEntry);
+            await refresh();
+            const ownPro = await readPlan();
+            expect(ownPro.plan).toMatchObject({ id: "pro", via: "account", source: "polar" });
+            expect.soft(ownPro.personalSubscriptions?.map(({ id }) => id)).toEqual(["entry", "entry"]);
+
+            const ended = new Date(Date.now() - DAY_MS).toISOString();
+            for (const contract of [paid, pro, secondEntry]) {
+                Object.assign(contract, { status: "canceled", ended_at: ended, current_period_end: ended });
+            }
+            await refresh();
+            const teamOnly = await readPlan();
+            expect(teamOnly.plan).toMatchObject({ id: "plus", via: "team" });
+            expect(teamOnly.personalSubscriptions ?? []).toEqual([]);
+
+            await db.planGrant.create({ data: { accountId, planId: "pro", startsAt: new Date(), source: "manual" } });
+            await refresh();
+            expect(await readPlan()).toMatchObject({ plan: { id: "pro", source: "manual" }, personalSubscriptions: [] });
+        } finally { await app.close(); }
+    });
+
     it("checks a new hosted checkout back into the paid plan and keeps access until the canceled period ends", async () => {
         const polar = createFakePolar();
         const productId = randomUUID();
@@ -1684,6 +1813,9 @@ describe("Polar billing end to end on a real database", () => {
         const erasedAccountId = `erased-${randomUUID()}`;
         const fake = createFakePolar();
         const productId = randomUUID();
+        const teamEndsAt = new Date(Date.now() + 30 * DAY_MS);
+        const team = await db.team.create({ data: { name: "Paid fixture Team", paidSeats: 1, planEndsAt: teamEndsAt } });
+        await db.teamMembership.create({ data: { accountId: second.id, teamId: team.id, role: "member", status: "active" } });
         // The first Account to pay kept the email's customer; the second paid with the same email later.
         const shared = { product_id: productId, customer_id: "cus_shared", customer: { external_id: first.id } };
         const firstPlan = subscription(first.id, PLUS.id, shared);
@@ -1696,15 +1828,15 @@ describe("Polar billing end to end on a real database", () => {
         fake.state.customers.push({ externalId: first.id }, { externalId: erasedAccountId });
         const app = await buildApp({
             ...CLOUD_ENV,
-            HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, supporter: null, teams: null, plans: [
-                { ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId: productId }] },
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, supporter: null, teams: { freeSeats: 2, limitsFromPlanId: "pro", seatPrices: [] }, plans: [
+                { ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId: productId }] }, { ...PLUS, id: "pro", name: "Pro" },
             ] }),
         }, fake.fetchImpl);
         const post = (accountId: string, url: string, payload: object = {}) =>
             app.inject({ method: "POST", url, headers: { "x-test-user-id": accountId }, payload });
         const readPlan = async (accountId: string) => AccountPlanResponseV1Schema.parse((await app.inject({
             method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": accountId },
-        })).json()).plan;
+        })).json());
         try {
             for (const { id } of [first, second, returning]) {
                 const refresh = await post(id, "/v1/billing/refresh");
@@ -1727,14 +1859,17 @@ describe("Polar billing end to end on a real database", () => {
             expect(fake.state.unitMutations).toEqual([{ method: "PATCH", id: secondPlan.id, body: { cancel_at_period_end: true } }]);
             expect(secondPlan).toMatchObject({ status: "active", cancel_at_period_end: true });
             expect(firstPlan).toMatchObject({ status: "active", cancel_at_period_end: false });
-            expect(await readPlan(second.id)).toMatchObject({ id: PLUS.id, source: "polar", renews: false });
-            expect(await readPlan(first.id)).toMatchObject({ id: PLUS.id, source: "polar", renews: true });
+            expect(await readPlan(second.id)).toMatchObject({
+                plan: { id: "pro", via: "team", source: "team" },
+                personalSubscriptions: [expect.objectContaining({ id: PLUS.id, source: "polar", renews: false })],
+            });
+            expect((await readPlan(first.id)).plan).toMatchObject({ id: PLUS.id, source: "polar", renews: true });
 
             expect((await post(returning.id, "/v1/billing/portal")).statusCode).toBe(404);
             const returned = await post(returning.id, BILLING_PLAN_CANCEL_PATH_V1);
             expect(returned.statusCode, returned.body).toBe(200);
             expect(returnedPlan).toMatchObject({ status: "active", cancel_at_period_end: true });
-            expect(await readPlan(returning.id)).toMatchObject({ id: PLUS.id, renews: false });
+            expect((await readPlan(returning.id)).plan).toMatchObject({ id: PLUS.id, renews: false });
 
             const none = await post(stranger.id, BILLING_PLAN_CANCEL_PATH_V1);
             expect(none.statusCode).toBe(404);

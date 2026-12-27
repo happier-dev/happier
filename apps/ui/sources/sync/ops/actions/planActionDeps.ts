@@ -194,12 +194,11 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                 throw error;
             }
         }),
-        [BILLING_MANAGE_OPEN_ACTION_ID_V1]: async () => {
+        [BILLING_MANAGE_OPEN_ACTION_ID_V1]: async ({ input }) => {
             const plan = await readFocusedPlan();
             if (!plan) return refusal('plans_unavailable');
-            const result = await openBillingManage(plan.offers?.portalUrl ?? null, {
-                accountId: account.accountId, source: readAccountPlanManageSource(plan),
-            });
+            const source = input.target === 'polar' ? 'polar' : readAccountPlanManageSource(plan);
+            const result = await openBillingManage(plan.offers?.portalUrl ?? null, { accountId: account.accountId, source });
             if (result === 'opened') return opened;
             return refusal(result === 'customer_not_found' ? 'billing_portal_customer_not_found' : 'billing_manage_open_failed');
         },

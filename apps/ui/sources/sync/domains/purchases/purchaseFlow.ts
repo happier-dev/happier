@@ -227,10 +227,14 @@ export function canPurchasePlanHere(plan: PlanDefinitionV1, interval: PlanPriceV
     return store !== null && getNativeStoreBillingReference() === 'account' && Boolean(price && (readPlanStoreProductId(price, store) || price.storeOfferingId));
 }
 
-type PersonalStorePlan = NonNullable<AccountPlanResponseV1['personalStorePlans']>[number];
+type PersonalSubscription = NonNullable<AccountPlanResponseV1['personalSubscriptions']>[number];
+type PersonalStorePlan = Pick<PersonalSubscription, 'id' | 'endsAt'> & { source: 'app_store' | 'play' };
 
 function readPersonalStorePlans(data: AccountPlanResponseV1): readonly PersonalStorePlan[] {
-    if (data.personalStorePlans) return data.personalStorePlans;
+    if (data.personalSubscriptions) {
+        return data.personalSubscriptions.filter((plan): plan is PersonalSubscription & PersonalStorePlan =>
+            plan.source === 'app_store' || plan.source === 'play');
+    }
     // Older Homes publish the Store contract only when it supplies the effective Plan.
     const { plan } = data;
     const source = normalizePlanBillingSource(plan?.source ?? null);
@@ -457,6 +461,10 @@ function resolveBillingManageTarget(source: string | null): 'app_store' | 'play'
     return supportsHostedCheckout() ? 'polar' : null;
 }
 
+export function readPersonalWebSubscriptions(data: AccountPlanResponseV1 | null): readonly PersonalSubscription[] {
+    return supportsHostedCheckout() ? data?.personalSubscriptions?.filter(plan => plan.source === 'polar') ?? [] : [];
+}
+
 export function readAccountPlanManageSource(data: AccountPlanResponseV1): 'app_store' | 'play' | 'polar' | null {
     const { plan } = data;
     const source = normalizePlanBillingSource(plan?.source ?? null);
@@ -466,8 +474,8 @@ export function readAccountPlanManageSource(data: AccountPlanResponseV1): 'app_s
     const preferred = personalPlans.find(plan => plan.source === (store ?? source)) ?? personalPlans[0];
     if (preferred && resolveBillingManageTarget(preferred.source)) return preferred.source;
     // Preserve the portal for an ended or overdue plan that still appears in the personal Plan record.
-    return plan?.via === 'account' && (source === 'app_store' || source === 'play') && resolveBillingManageTarget(source)
-        ? source : null;
+    if (plan?.via === 'account' && (source === 'app_store' || source === 'play') && resolveBillingManageTarget(source)) return source;
+    return readPersonalWebSubscriptions(data).length ? 'polar' : null;
 }
 
 /** Opens the billing provider's portal: a signed-in session where the server issues one, else the public email-code portal. */

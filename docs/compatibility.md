@@ -14154,11 +14154,13 @@ delivery intent because older strict request and response readers reject it.
 ## SDK protocol evolution
 
 In unreleased 0.3, the open `GET /v1/account/plan` response can include
-`personalStorePlans` for current personal App Store and Google Play periods.
-The effective `plan` still supplies the Account's limits. Older clients drop the
-new field. With an older Home, the App can use the effective personal Store
-plan when present. Plan checkout continues to use the existing pending receipt
-until the exact Polar subscription appears.
+`personalSubscriptions` with personal App Store, Google Play and web billing
+details, omitting the web subscription already displayed as the effective plan.
+The effective `plan` supplies the Account's limits, including when a
+Team provides them. This field replaces `personalStorePlans` in matching 0.3
+Home and App builds. With a Home that omits the list, the App can use the
+effective personal Store plan when present. Plan checkout continues to use the
+existing pending receipt until the exact Polar subscription appears.
 
 In unreleased 0.3, a host-declarative ACP Agent can add the optional
 `requestErrorUsageLimit` manifest rule. It passes exact vendor request failures

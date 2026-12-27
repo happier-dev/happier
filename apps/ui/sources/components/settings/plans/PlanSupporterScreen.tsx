@@ -7,7 +7,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CANCEL_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
-import { BillingCheckoutOpenResultV1Schema, BillingPlanChangeResultV1Schema, BillingRestoreResultV1Schema, resolveAccountPlanStandingV1, withoutHostedVoiceAllowance, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { BillingCheckoutOpenResultV1Schema, BillingPlanChangeResultV1Schema, BillingRestoreResultV1Schema, normalizePlanBillingSource, resolveAccountPlanStandingV1, withoutHostedVoiceAllowance, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planCheckoutReviewFailure, planColumnInterval, planShortName, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
@@ -62,7 +62,7 @@ import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/syn
 import { hasSupporterPack, hasSupporterPerks, shouldEnableSupporterRingForPurchase } from '@/sync/domains/plans/supporterPerks';
 import { settleFirstSupporterRing } from '@/sync/domains/purchases/settleFirstSupporterRing';
 import { useAccountSupporterRingVisible } from '@/sync/domains/plans/useAccountSupporterRingVisible';
-import { canApplySupporterCode, canPurchasePlanHere, completeSupporterGitHubClaim, readAccountPlanManageSource, readNativePlanPrice, readNativeStorePlans, resolvePlanReturnUrl, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
+import { canApplySupporterCode, canPurchasePlanHere, completeSupporterGitHubClaim, readAccountPlanManageSource, readNativePlanPrice, readNativeStorePlans, readPersonalWebSubscriptions, resolvePlanReturnUrl, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
@@ -308,17 +308,18 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const checkAgainFromSheet = useEventCallback(checkAgain);
     const sheetCheckout = React.useMemo(() => ({ checkAgain: checkAgainFromSheet, cancel: clearPendingCheckout }), [checkAgainFromSheet, clearPendingCheckout]);
 
-    // A live web plan whose signed-in portal cannot open for this Account (it paid with an email Polar keeps
-    // for another Account) can still end here, through its own Account's reference.
-    const cancellablePlan = projectedPlan?.source === 'polar' && projectedPlan.via === 'account'
-        && projectedPlan.renews && projectedPlan.graceEndsAt === null ? projectedPlan : null;
-    const manage = React.useCallback(async () => {
+    const manageSource = paidPlans && data ? readAccountPlanManageSource(data) : null;
+    const effectiveWebPlan = projectedPlan?.via === 'account' && projectedPlan.source === 'polar' ? projectedPlan : null;
+    const personalWebSubscriptions = paidPlans ? readPersonalWebSubscriptions(data) : [];
+    const manage = React.useCallback(async (subscription?: ReturnType<typeof readPersonalWebSubscriptions>[number]) => {
         const scope = captureActiveServerAccountScopeLifetime();
         setInlineError(null);
-        const result = await actions.execute(BILLING_MANAGE_OPEN_ACTION_ID_V1, {}, { surface: 'ui' });
+        const result = await actions.execute(BILLING_MANAGE_OPEN_ACTION_ID_V1, subscription ? { target: 'polar' } : {}, { surface: 'ui' });
         if (result.ok) return;
         const noCustomer = result.errorCode === 'billing_portal_customer_not_found';
-        if (!noCustomer || !cancellablePlan || !scope?.isCurrent()) {
+        // A web subscription missing a signed-in portal can still be cancelled using the Account's reference.
+        const cancellablePlan = subscription ?? (effectiveWebPlan?.graceEndsAt === null ? effectiveWebPlan : null);
+        if (!noCustomer || !cancellablePlan?.renews || !scope?.isCurrent()) {
             setInlineError(t(noCustomer ? 'planSurface.manageNoBillingPage' : 'planSurface.manageOpenFailed'));
             return;
         }
@@ -338,7 +339,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             return;
         }
         await refreshAccountPlan();
-    }, [actions, cancellablePlan]);
+    }, [actions, effectiveWebPlan]);
 
     // Restore is the `billing.restore` Action, so the control says the same typed outcome the CLI and agents get.
     const restore = React.useCallback(async () => {
@@ -448,8 +449,11 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const currentPlan = planStanding.state === 'current' ? planStanding.plan : null;
     const planPeriod = data?.plan ? formatPlanPeriod(data.plan, data.offers?.plans.find((plan) => plan.id === planId)?.prices ?? []) : null;
     // Its receipts and payment details stay with the billing provider after a plan ends.
-    const manageablePlan = paidPlans && data !== null && readAccountPlanManageSource(data) !== null;
-    const managesEffectivePlan = manageablePlan && projectedPlan?.via === 'account';
+    const manageablePlan = manageSource !== null;
+    const managesEffectivePlan = manageablePlan && projectedPlan?.via === 'account'
+        && manageSource === normalizePlanBillingSource(projectedPlan.source);
+    const hasSeparateWebRows = personalWebSubscriptions.length > 0;
+    const managesInHeader = manageablePlan && !(hasSeparateWebRows && manageSource === 'polar' && !effectiveWebPlan);
     let overdueNotice: string | null = null;
     if (currentPlan?.overdue) {
         if (currentPlan.via === 'team') {
@@ -483,8 +487,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     {overdueNotice ? <Text style={styles.overdue}>{overdueNotice}</Text> : null}
                 </View>
             ) : undefined}
-            primaryAction={manageablePlan || manageableSupporter || manageableExtras ? {
-                title: t('planSurface.manageBilling'), presentation: 'secondary', onPress: manage, testID: 'plan-manage-billing',
+            primaryAction={managesInHeader || manageableSupporter || (manageableExtras && !hasSeparateWebRows) ? {
+                title: t('planSurface.manageBilling'), presentation: 'secondary', onPress: () => void manage(), testID: 'plan-manage-billing',
             } : undefined}
         />
     ) : (
@@ -652,7 +656,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             display="secondary"
             leading={<Icon name="arrow-square-out" size={16} color={theme.colors.text.primary} />}
             title={t('planSurface.manage')}
-            action={manage}
+            action={() => manage()}
             testID="plan-manage"
         />
     );
@@ -661,6 +665,27 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             <View onLayout={onLayout}>{hero}</View>
 
             <AccountPlanRefreshNotice status={entry.status} readAtMs={entry.readAtMs} />
+
+            {hasSeparateWebRows ? (
+                <ItemGroup header="none">
+                    {personalWebSubscriptions.map((subscription, index) => (
+                        <Item
+                            key={index}
+                            title={t('planSurface.manageBilling')}
+                            subtitle={[
+                                subscription.name,
+                                billedByLabel(subscription.source),
+                                subscription.overdue ? t('planSurface.overdue') : null,
+                                subscription.overdue && subscription.renews
+                                    ? null
+                                    : formatPlanPeriod({ ...subscription, via: 'account', graceEndsAt: null }, []),
+                            ].filter(Boolean).join(' · ')}
+                            onPress={() => void manage(subscription)}
+                            testID={'plan-manage-personal-web-' + subscription.id}
+                        />
+                    ))}
+                </ItemGroup>
+            ) : null}
 
             {paidPlans ? <PlanQuotaSection data={data} /> : null}
 

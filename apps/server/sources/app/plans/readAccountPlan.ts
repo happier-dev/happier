@@ -147,16 +147,28 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         }) : null;
     const availability = params.bits.plans ? await readSubscriberOffersInTx(tx, config, now, params.accountId) : null;
     const showsPolarContract = !team && account.planSource === "polar" && resolved.plan !== null;
-    const planCandidates = params.bits.plans && (revenueCat || showsPolarContract)
+    const planCandidates = params.bits.plans
         ? await readProviderPlanCandidatesInTx(tx, params.accountId, now, {
             ...account, planVoiceBillingBlocked: account.planVoiceBillingBlocked ?? false,
         }) : null;
-    const personalStorePlans = revenueCat ? planCandidates?.candidates.flatMap(candidate => isLiveProductionStorePlan(candidate, now)
-        ? [{ id: candidate.planId, source: candidate.source, endsAt: candidate.endsAt?.getTime() ?? null }]
-        : []) : undefined;
-    const polarPlan = showsPolarContract && planCandidates?.verified ? planCandidates.candidates.find(candidate =>
+    const effectivePolarContract = showsPolarContract ? planCandidates?.candidates.find(candidate =>
         candidate.source === "polar" && candidate.planId === resolved.plan?.id
         && (candidate.endsAt?.getTime() ?? null) === endsAt) : undefined;
+    const personalSubscriptions = planCandidates?.candidates.flatMap(candidate => {
+        if (candidate.source === "polar") {
+            const periodEnded = candidate.endsAt !== null && candidate.endsAt <= now;
+            if (candidate === effectivePolarContract || (periodEnded && !candidate.renews && !candidate.voiceBillingBlocked)) return [];
+        } else if (!revenueCat || !isLiveProductionStorePlan(candidate, now)) {
+            return [];
+        }
+        const { planId: id, source, renews } = candidate;
+        const endsAt = candidate.endsAt?.getTime() ?? null;
+        return [{
+            id, name: table.ok ? table.plans.get(id)?.name ?? id : id, source, endsAt, renews,
+            overdue: candidate.voiceBillingBlocked || (renews && endsAt !== null && endsAt < now.getTime()),
+        }];
+    });
+    const polarPlan = planCandidates?.verified ? effectivePolarContract : undefined;
     const usesPublicSupporterCheckout = params.bits.supporter && table.ok && config === null && billingReference === "supporter_code";
     const plans = params.bits.plans ? config?.plans.map((plan) => ({
         id: plan.id,
@@ -195,7 +207,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
                     && (endsAt < now.getTime() || (team ?? account).planVoiceBillingBlocked === true),
             }
             : null,
-        ...(personalStorePlans && { personalStorePlans }),
+        ...(personalSubscriptions && { personalSubscriptions }),
         limits: table.ok ? {
             ...withAlwaysOnLimits(resolved.limits, alwaysOnCapacity),
             artifactStorageBytes: artifactUsage?.limitBytes ?? null,

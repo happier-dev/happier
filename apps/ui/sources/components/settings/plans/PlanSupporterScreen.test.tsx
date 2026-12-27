@@ -2228,11 +2228,15 @@ describe('PlanSupporterScreen', () => {
 
     it.each([
         { source: 'team', ownBilling: 'none' },
+        { source: 'team', ownBilling: 'personal-web' },
         { source: 'team', ownBilling: 'extra' },
         { source: 'team', ownBilling: 'supporter' },
         { source: 'manual', ownBilling: 'none' },
+        { source: 'manual', ownBilling: 'past-due-web' },
+        { source: 'polar', ownBilling: 'additional-web' },
         { source: 'polar', ownBilling: 'plan' },
         { source: 'app_store', ownBilling: 'plan' },
+        { source: 'app_store', ownBilling: 'personal-web' },
         { source: 'play', ownBilling: 'plan' },
     ] as const)('offers billing controls for $source with $ownBilling', async ({ source, ownBilling }) => {
         const accountId = 'portal-controls-account';
@@ -2257,15 +2261,39 @@ describe('PlanSupporterScreen', () => {
                 managedServers: { active: 3, included: 2, addOnUnits: 1, unitPriceCents: 400 },
                 serverMonitors: { active: 0, included: 3, addOnUnits: 0, addOnPackSize: SERVER_MONITOR_ADD_ON_PACK_SIZE, packPriceCents: 200 } },
         };
+        const endsAt = Date.now() + 172_800_000;
+        const hiddenWeb = ownBilling === 'personal-web' || ownBilling === 'past-due-web' || ownBilling === 'additional-web';
+        const pastDue = ownBilling === 'past-due-web';
+        if (hiddenWeb) member.personalSubscriptions = [
+            { id: 'entry', name: 'Happier Entry', source: 'polar', endsAt, renews: pastDue, overdue: pastDue },
+        ];
+        if (ownBilling === 'additional-web') member.personalSubscriptions?.push(
+            { id: 'pro', name: 'Happier Pro', source: 'polar', endsAt, renews: true, overdue: false },
+        );
         homes.answer(serverId, '/v1/account/plan', { body: member });
         const signedIn = 'https://billing.example.test/personal-portal';
         homes.answer(serverId, 'POST /v1/billing/portal', { body: { url: signedIn } });
         const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
         try {
             await vi.waitFor(() => expect(screen.findByTestId('plan-member-name')).toBeTruthy());
-            expect(Boolean(screen.findByTestId('plan-ladder-move-free'))).toBe(ownBilling === 'plan');
-            expect(Boolean(screen.findByTestId('plan-manage-billing'))).toBe(ownBilling !== 'none');
-            expect(Boolean(screen.findByTestId('plan-manage'))).toBe(ownBilling === 'plan');
+            const managesEffective = ownBilling === 'plan' || ownBilling === 'additional-web' || source === 'app_store';
+            expect(Boolean(screen.findByTestId('plan-ladder-move-free'))).toBe(managesEffective);
+            expect(Boolean(screen.findByTestId('plan-manage-billing'))).toBe(managesEffective || ownBilling === 'extra' || ownBilling === 'supporter');
+            expect(Boolean(screen.findByTestId('plan-manage'))).toBe(managesEffective);
+            if (hiddenWeb) {
+                const shown = screen.getTextContent();
+                expect(shown).toContain(t('planSurface.youreOn', { plan: 'Plus' }));
+                expect(shown).toContain('Happier Entry');
+                expect(shown).toContain(t('planSurface.billedByWeb'));
+                expect(shown).toContain(pastDue ? t('planSurface.overdue') : t('planSurface.planEndsLine', { date: formatPlanDate(endsAt) }));
+                if (ownBilling === 'additional-web') {
+                    expect(shown).toContain('Happier Pro');
+                    expect(shown).toContain(t('planSurface.planRenewsOn', { date: formatPlanDate(endsAt) }));
+                }
+                openBrowser.mockClear();
+                await screen.pressByTestIdAsync('plan-manage-personal-web-entry');
+                await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledExactlyOnceWith(signedIn));
+            }
             if (ownBilling === 'extra' || ownBilling === 'supporter') {
                 openBrowser.mockClear();
                 await screen.pressByTestIdAsync('plan-manage-billing');
@@ -2328,13 +2356,20 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
-    it("offers to end the Account's own web plan when the signed-in portal has no customer for it, and nothing else", async () => {
+    it.each(['effective', 'hidden'] as const)("offers to end the %s own web plan when the signed-in portal has no customer", async (visibility) => {
+        const hidden = visibility === 'hidden';
+        const manageRow = hidden ? 'plan-manage-personal-web-entry' : 'plan-manage';
+        const endsAt = Date.UTC(2027, 0, 12);
         const member: AccountPlanResponseV1 = {
             ...freeOnCloud([{ id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] }]),
             plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 0, 12), renews: true, graceEndsAt: null, overdue: false },
         };
         let cancelled = false;
         const accountId = 'second-payer-account';
+        if (hidden) {
+            member.plan = { ...member.plan!, via: 'team', source: 'team' };
+            member.personalSubscriptions = [{ id: 'entry', name: 'Entry', source: 'polar', endsAt, renews: true, overdue: false }];
+        }
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
         const serverId = await homes.addHome({
@@ -2346,7 +2381,9 @@ describe('PlanSupporterScreen', () => {
         homes.answer(serverId, '/v1/features', { body: features });
         homes.answer(serverId, '/v1/features/authenticated', { body: features });
         homes.answer(serverId, '/v1/account/plan', { select: () => ({
-            body: cancelled ? { ...member, plan: { ...member.plan!, renews: false } } : member,
+            body: !cancelled ? member : hidden
+                ? { ...member, personalSubscriptions: [{ ...member.personalSubscriptions![0]!, renews: false }] }
+                : { ...member, plan: { ...member.plan!, renews: false } },
         }) });
         homes.answer(serverId, `POST ${BILLING_PLAN_CANCEL_PATH_V1}`, { select: () => {
             cancelled = true;
@@ -2361,7 +2398,7 @@ describe('PlanSupporterScreen', () => {
 
             // Any other portal failure keeps the billing-page line and offers no cancellation.
             homes.answer(serverId, 'POST /v1/billing/portal', { status: 503, body: { error: 'provider_unavailable' } });
-            await screen.pressByTestIdAsync('plan-manage');
+            await screen.pressByTestIdAsync(manageRow);
             await vi.waitFor(() => expect(texts(screen.root)).toContain(t('planSurface.manageOpenFailed')));
             expect(screen.findHostByTestId('plan-inline-error')?.props).toMatchObject({
                 accessibilityRole: 'alert',
@@ -2371,22 +2408,26 @@ describe('PlanSupporterScreen', () => {
 
             homes.answer(serverId, 'POST /v1/billing/portal', { status: 404, body: { error: 'customer_not_found' } });
             modal.confirm!.mockResolvedValueOnce(false);
-            await screen.pressByTestIdAsync('plan-manage');
+            await screen.pressByTestIdAsync(manageRow);
             await vi.waitFor(() => expect(modal.confirm).toHaveBeenCalledTimes(1));
-            expect(modal.confirm).toHaveBeenCalledWith(t('planSurface.cancelPlanTitle', { plan: 'Plus' }),
+            expect(modal.confirm).toHaveBeenCalledWith(t('planSurface.cancelPlanTitle', { plan: hidden ? 'Entry' : 'Plus' }),
                 `${t('planSurface.cancelPlanBody')}\n\n${t('planSurface.planEndsLine', { date: formatPlanDate(Date.UTC(2027, 0, 12)) })}`,
                 expect.objectContaining({ confirmText: t('planSurface.cancelPlan'), destructive: true }));
             await flush();
             expect(cancels()).toHaveLength(0);
 
             modal.confirm!.mockResolvedValueOnce(true);
-            await screen.pressByTestIdAsync('plan-manage');
-            await vi.waitFor(() => expect(getAccountPlanEntry().data?.plan?.renews).toBe(false));
+            await screen.pressByTestIdAsync(manageRow);
+            await vi.waitFor(() => {
+                const current = getAccountPlanEntry().data;
+                expect(hidden ? current?.personalSubscriptions?.[0]?.renews : current?.plan?.renews).toBe(false);
+                if (hidden) expect(current?.plan).toMatchObject({ via: 'team', renews: true });
+            });
             expect(cancels()).toEqual([expect.objectContaining({ serverId, method: 'POST', input: {} })]);
             expect(texts(screen.root)).not.toContain(t('planSurface.manageOpenFailed'));
 
             // With nothing left to cancel, the same refusal says why instead of inviting another try.
-            await screen.pressByTestIdAsync('plan-manage');
+            await screen.pressByTestIdAsync(manageRow);
             expect(texts(screen.root)).toContain(t('planSurface.manageNoBillingPage'));
             expect(texts(screen.root)).not.toContain(t('planSurface.manageOpenFailed'));
             expect(modal.confirm).toHaveBeenCalledTimes(2);
