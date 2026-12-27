@@ -228,6 +228,32 @@ describe('browser analytics', () => {
     } finally { client.dispose(); vi.unstubAllGlobals(); }
   });
 
+  it('keeps the visits a browser refuses while the page is leaving and sends them when it stays', async () => {
+    const { window } = browser();
+    const received: string[] = [];
+    const receive = (body: string) => received.push(...(JSON.parse(body) as { events: { name: string }[] }).events.map(event => event.name));
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => { receive(String(init?.body)); return new Response(); });
+    // All waiting beacons of a page share one budget of 64 KiB.
+    let budget = 64 * 1024;
+    vi.stubGlobal('navigator', { ...globalThis.navigator, sendBeacon: (_url: string, body: string) => {
+      if (Buffer.byteLength(body) > budget) return false;
+      budget -= Buffer.byteLength(body);
+      receive(body);
+      return true;
+    } });
+    const client = createAnalyticsClient({ ...options, fetch, captureWebVitals: false });
+    try {
+      const names = Array.from({ length: 34 }, (_, index) => `last-${index}`);
+      for (const name of names) client.capture(name, Object.fromEntries(Array.from({ length: 5 }, (_, key) => [`note${key}`, 'a'.repeat(450)])));
+      window.dispatchEvent(new Event('pagehide'));
+      const leaving = [...received];
+      expect(leaving.length).toBeGreaterThan(20);
+      expect(leaving.length).toBeLessThan(names.length);
+      // The timer sends the rest without another visit.
+      await vi.waitFor(() => expect([...received].sort()).toEqual([...names].sort()), { timeout: 3000 });
+    } finally { client.dispose(); vi.unstubAllGlobals(); }
+  });
+
   it('preserves the five campaign parameters and sends the document referrer only with the entry pageview', async () => {
     const { events, fetch, location } = browser();
     const client = createAnalyticsClient({ ...options, fetch });

@@ -246,7 +246,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
   }
 
   /** Take the next events that fit one request, at most 3 bytes per character. A single event always goes. */
-  function takeBatch(maxBytes: number): AnalyticsEventPayload[] {
+  function takeBatch(maxBytes: number): typeof queue {
     let characters = '{"events":[]}'.length;
     let count = 0;
     while (count < queue.length && count < batchSize) {
@@ -284,14 +284,21 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
       return;
     }
     const beaconUrl = buildPublicWriteUrl(options.url, options.key);
+    const refused: typeof queue = [];
     while (queue.length) {
       const batch = takeBatch(MAX_UNLOAD_BYTES);
+      let accepted = false;
       try {
-        beacon(beaconUrl, JSON.stringify({ events: batch }));
+        accepted = beacon(beaconUrl, JSON.stringify({ events: batch }));
       } catch {
         // Best-effort unload delivery.
       }
+      if (!accepted) refused.push(...batch);
     }
+    // The browser's budget for all waiting beacons was used up. A page that stays sends the rest itself.
+    if (!refused.length) return;
+    queue.push(...refused);
+    timer = setTimeout(() => { void flush(); }, flushDelayMs);
   }
 
   function enqueue(
