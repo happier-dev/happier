@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   SESSION_WORKFLOW_RUN_SNAPSHOT_PROJECTION_VERSION,
+  type SessionActivityHeadlineBundleV1,
   type SessionWorkflowRunSnapshotV1,
 } from '@happier-dev/plugin-sdk/sessions/work-state';
 
@@ -216,6 +217,71 @@ describe('createCoalescedWorkflowActivityPublisher', () => {
     scheduler.dispose();
     await vi.advanceTimersByTimeAsync(30000);
     expect(records.filter((record) => record.runId === 'a')).toHaveLength(5);
+  });
+
+  it.each(['complete', 'active', 'original active'] as const)('settles a delayed completion write against the latest %s snapshot after another run publishes', async (latest) => {
+    const active = runSnapshot('a');
+    const complete = { ...runSnapshot('a', 'complete'), updatedAt: 2000, completedAgents: 1 };
+    const snapshots = new Map([['a', active]]);
+    const stored = new Map<string, SessionWorkflowRunSnapshotV1>();
+    const commitRecord = vi.fn(async (snapshot: SessionWorkflowRunSnapshotV1) => {
+      stored.set(snapshot.runId, snapshot);
+    });
+    const headlines: SessionWorkflowRunSnapshotV1['status'][] = [];
+    const writeHeadlines = vi.fn((bundle: SessionActivityHeadlineBundleV1) => {
+      const run = [...bundle.workflow.activeRuns, ...(bundle.workflow.recentRuns ?? [])]
+        .find((headline) => headline.runId === 'a');
+      if (run) headlines.push(run.status);
+    });
+    const publisher = createWorkflowActivityPublisher({ backendId: 'claude', commitRecord, writeHeadlines });
+    const scheduler = createCoalescedWorkflowActivityPublisher({ publisher, getSnapshots: () => snapshots });
+    const notify = (runId: string, terminal = false) => scheduler.notify({
+      changedRunIds: [runId], startedRunIds: terminal ? [] : [runId],
+      terminalRunIds: terminal ? [runId] : [], statusChangedRunIds: [],
+    });
+
+    try {
+      notify('a');
+      await scheduler.flush();
+      expect(stored.get('a')).toMatchObject({ status: 'active', recordRevision: '1' });
+
+      notify('a');
+      await scheduler.flush();
+      expect(commitRecord).toHaveBeenCalledTimes(1);
+      expect(writeHeadlines).toHaveBeenCalledTimes(1);
+
+      commitRecord.mockRejectedValueOnce(httpFailure(500, 'Unavailable'));
+      snapshots.set('a', complete);
+      notify('a', true);
+      await scheduler.flush();
+
+      snapshots.set('b', runSnapshot('b'));
+      notify('b');
+      await scheduler.flush();
+      expect(commitRecord).toHaveBeenCalledTimes(3);
+      expect(stored.get('b')).toMatchObject({ status: 'active', recordRevision: '1' });
+      expect(headlines.at(-1)).toBe('complete');
+      expect(stored.get('a')).toMatchObject({ status: 'active', recordRevision: '1' });
+
+      if (latest === 'active') snapshots.set('a', { ...active, updatedAt: 3000 });
+      if (latest === 'original active') snapshots.set('a', active);
+      await vi.advanceTimersByTimeAsync(500);
+      const needsWrite = latest === 'complete';
+      const latestStatus = needsWrite ? 'complete' : 'active';
+      expect(stored.get('a')).toMatchObject({
+        status: latestStatus,
+        recordRevision: needsWrite ? '2' : '1',
+      });
+      expect(headlines.at(-1)).toBe(latestStatus);
+      expect(commitRecord).toHaveBeenCalledTimes(needsWrite ? 4 : 3);
+
+      notify('a');
+      notify('b');
+      await scheduler.flush();
+      expect(commitRecord).toHaveBeenCalledTimes(needsWrite ? 4 : 3);
+    } finally {
+      scheduler.dispose();
+    }
   });
 
   it('flush leaves failed durable writes on the delayed retry path instead of retrying in a tight loop', async () => {

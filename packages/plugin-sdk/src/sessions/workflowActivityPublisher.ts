@@ -29,9 +29,9 @@ export type WorkflowActivityPublisher = Readonly<{
 }>;
 
 type CommittedRunState = Readonly<{
-  sourceSnapshot: SessionWorkflowRunSnapshotV1;
+  recordSourceSnapshot: SessionWorkflowRunSnapshotV1;
   snapshot: SessionWorkflowRunSnapshotV1;
-  display: SessionWorkflowRunSnapshotV1;
+  displaySourceSnapshot: SessionWorkflowRunSnapshotV1;
   headline: SessionWorkflowRunHeadlineV1;
   entries: readonly SessionAgentActivityEntryV1[];
 }>;
@@ -133,9 +133,9 @@ export function createWorkflowActivityPublisher(params: Readonly<{
     seededRunIds.add(runId);
     if (!snapshot) return;
     committedByRun.set(runId, {
-      sourceSnapshot: snapshot,
+      recordSourceSnapshot: snapshot,
       snapshot,
-      display: snapshot,
+      displaySourceSnapshot: snapshot,
       headline: buildRunHeadline(snapshot, now()),
       entries: projectWorkflowRunAgentActivityEntries(snapshot),
     });
@@ -159,14 +159,15 @@ export function createWorkflowActivityPublisher(params: Readonly<{
         continue;
       }
       const committed = committedByRun.get(runId);
-      if (committed && committed.sourceSnapshot === snapshot) continue;
-      const materialChange = isWorkflowRunSnapshotMaterialChange(committed?.snapshot, snapshot);
+      const recordSourceMatches = committed?.recordSourceSnapshot === snapshot;
+      if (recordSourceMatches && committed?.displaySourceSnapshot === snapshot) continue;
+      const materialChange = !recordSourceMatches && isWorkflowRunSnapshotMaterialChange(committed?.snapshot, snapshot);
       if (!materialChange && committed) {
         const display = { ...snapshot, recordRevision: committed.snapshot.recordRevision };
         committedByRun.set(runId, {
-          sourceSnapshot: snapshot,
+          recordSourceSnapshot: snapshot,
           snapshot: committed.snapshot,
-          display,
+          displaySourceSnapshot: snapshot,
           headline: buildRunHeadline(display, committed.headline.recordUpdatedAt),
           entries: projectWorkflowRunAgentActivityEntries(display),
         });
@@ -180,9 +181,9 @@ export function createWorkflowActivityPublisher(params: Readonly<{
       try {
         await params.commitRecord(snapshotToCommit);
         committedByRun.set(runId, {
-          sourceSnapshot: snapshot,
+          recordSourceSnapshot: snapshot,
           snapshot: snapshotToCommit,
-          display: snapshotToCommit,
+          displaySourceSnapshot: snapshot,
           headline: buildRunHeadline(snapshotToCommit, now()),
           entries: projectWorkflowRunAgentActivityEntries(snapshotToCommit),
         });
@@ -203,12 +204,11 @@ export function createWorkflowActivityPublisher(params: Readonly<{
     for (const [runId, snapshot] of input.snapshots) {
       if (changed.has(runId)) continue;
       const committed = committedByRun.get(runId);
-      if (!committed || committed.sourceSnapshot === snapshot) continue;
+      if (!committed || committed.displaySourceSnapshot === snapshot) continue;
       const display = { ...snapshot, recordRevision: committed.snapshot.recordRevision };
       committedByRun.set(runId, {
-        sourceSnapshot: snapshot,
-        snapshot: committed.snapshot,
-        display,
+        ...committed,
+        displaySourceSnapshot: snapshot,
         headline: buildRunHeadline(display, committed.headline.recordUpdatedAt),
         entries: projectWorkflowRunAgentActivityEntries(display),
       });
