@@ -7,11 +7,11 @@ import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defin
     type GrowthGscRowV1, type GrowthGscWindow, type GrowthRow } from '@happier-dev/plugin-sdk/protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabaseReadTransaction, type DaemonDatabaseTransaction } from '@happier-dev/plugin-sdk/storage';
 import { bingAccountRef, fetchBing } from './bing.js';
-import { listCloudHistory, transferPrefix, type CloudHistoryReader } from './crawlRepository.js';
+import { listCloudHistory, seoHistoryRowId, transferPrefix, type CloudHistoryReader } from './crawlRepository.js';
 import { collectPages, insertSeoRows, openSeoDatabase, readJsonPage } from './database.js';
 import { projectKeywordTracking, type KeywordTracking } from './keywordSearchEvidence.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
-import { httpUrl, readHistoryPlacement, readSite, text, writeSiteHistory, type Site } from './sites.js';
+import { httpUrl, readHistoryPlacement, readSite, readSiteAndPlacement, text, writeSiteHistory, type Site } from './sites.js';
 
 const closed = { policy: 'closed' } as const;
 const source = defineProtocolUnion([defineProtocolLiteral('gsc'), defineProtocolLiteral('bing')]);
@@ -87,26 +87,70 @@ export async function gscStorageProperty(db: DaemonDatabaseReadTransaction, site
     return row?.property ?? property;
 }
 
+type BingObservation = Awaited<ReturnType<typeof fetchBing>>;
+
+function bingReplacementWindows({ dimensions }: BingObservation) {
+    // Successful syncs also remove legacy observations that dropped Bing's dates.
+    const windows = new Map<string, Set<string>>([['', new Set(['query', 'page'])]]);
+    for (const { dimension, windowStart } of dimensions) {
+        const observed = windows.get(windowStart) ?? new Set<string>();
+        observed.add(dimension);
+        windows.set(windowStart, observed);
+    }
+    return windows;
+}
+
+export function projectHostedBingObservation(siteId: string, observation: BingObservation, syncedAt: number) {
+    const { property, daily, dimensions } = observation;
+    const common = { site_id: siteId, source: 'bing', property, synced_at: syncedAt };
+    const rows: GrowthRow[] = daily.map(row => ({ kind: 'seoHistory',
+        id: seoHistoryRowId('search_daily', siteId, 'bing', property, row.date),
+        value: { table: 'search_daily', row: { ...common, ...row } },
+    }));
+    for (const { dimension, key, windowStart, windowEnd, incomplete, ...metrics } of dimensions) {
+        rows.push({ kind: 'seoHistory',
+            id: seoHistoryRowId('search_dimensions', siteId, 'bing', property, dimension, key, windowStart, windowEnd),
+            value: { table: 'search_dimensions', row: { ...common, ...metrics, dimension, key,
+                window_start: windowStart, window_end: windowEnd, incomplete: Number(incomplete) } },
+        });
+    }
+    const windows = bingReplacementWindows(observation);
+    return {
+        rows, idPrefix: transferPrefix('search_dimensions', siteId, 'bing', property),
+        replaces(row: JsonValue) {
+            if (!row || typeof row !== 'object' || !('dimension' in row) || !('window_start' in row) || !('window_end' in row)) return false;
+            const { dimension, window_start: start, window_end: end } = row;
+            return typeof dimension === 'string' && typeof start === 'string' && end === start
+                && windows.get(start)?.has(dimension) === true;
+        },
+    };
+}
+
 export async function syncBing(input: ReturnType<typeof searchSyncInput.parse>,
     context: PluginInvocationContext, publish: (id: string) => void) {
-    const { value: site } = await readSite(input.siteId, context, true);
-    const observation = await fetchBing(site, input.bingAccount, context);
-    const db = await openSeoDatabase(context);
-    const { signal } = context;
-    const scope = { siteId: site.id, source: input.source, property: observation.property };
-    const windows = new Map<string, Set<string>>();
-    for (const { dimension, windowStart } of observation.dimensions) {
-        const dimensions = windows.get(windowStart) ?? new Set<string>();
-        dimensions.add(dimension);
-        windows.set(windowStart, dimensions);
+    const { site, service, placement } = await readSiteAndPlacement(input.siteId, context);
+    if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
+    const cloud = placement?.placement.kind === 'cloud';
+    if (!cloud && context.chosenMachine?.machineId !== site.homeMachineId) {
+        throw new PluginError({ code: 'seo_history_machine_unavailable', details: { homeMachineId: site.homeMachineId } });
     }
-    await writeSiteHistory(site.id, context, () => db.transaction(async tx => {
-        // A successful sync replaces the old observations that dropped Bing's dates.
-        await replaceSearchWindow(tx, scope, ['query', 'page'], '', '', signal);
-        for (const [date, dimensions] of windows) await replaceSearchWindow(tx, scope, [...dimensions], date, date, signal);
-        await storeSearchRows(tx, scope, observation.daily, observation.dimensions, signal);
-    }, { signal }));
-    publish(site.id);
+    if (cloud && !service.writeBingObservation) throw new PluginError({ code: 'growth_placement_unavailable' });
+    const observation = await fetchBing(site, input.bingAccount, context);
+    const { signal } = context;
+    if (cloud) {
+        const result = await service.writeBingObservation!(site.id, placement.revision, observation, { signal });
+        if (!result.ok) throw new PluginError({ code: result.error });
+    } else {
+        const db = await openSeoDatabase(context);
+        const scope = { siteId: site.id, source: input.source, property: observation.property };
+        await writeSiteHistory(site.id, context, () => db.transaction(async tx => {
+            for (const [day, dimensions] of bingReplacementWindows(observation)) {
+                await replaceSearchWindow(tx, scope, [...dimensions], day, day, signal);
+            }
+            await storeSearchRows(tx, scope, observation.daily, observation.dimensions, signal);
+        }, { signal }));
+        publish(site.id);
+    }
     return { source: input.source, dailyRows: observation.daily.length, dimensionRows: observation.dimensions.length };
 }
 
@@ -157,6 +201,16 @@ export function readNativeGscPageWindow(service: CloudHistoryReader, siteId: str
     return listNativeGscRows(service, siteId, 'gscDimension', signal, growthGscDimensionRowPrefix(property, 'page', window));
 }
 
+export async function readNativeGscQueryPages(service: CloudHistoryReader, siteId: string, property: string, signal: AbortSignal) {
+    const state = await readNativeGscSyncState(service, siteId, property, signal);
+    const window = growthGscWindowV1Schema.safeParse(state && typeof state === 'object' && 'queryPageWindow' in state
+        ? state.queryPageWindow : undefined);
+    if (!window.success) return null;
+    const rows = await listNativeGscRows(service, siteId, 'gscDimension', signal,
+        growthGscDimensionRowPrefix(property, 'query_page', window.data));
+    return rows.flatMap(row => row.kind === 'gscDimension' && row.value.dimension === 'query_page' ? [row.value] : []);
+}
+
 async function readNativeReportDimensions(service: CloudHistoryReader, site: Pick<Site, 'id' | 'gscProperty'>, signal: AbortSignal) {
     const property = site.gscProperty;
     const window = property ? await readNativeGscWindow(service, site.id, property, signal) : null;
@@ -186,9 +240,9 @@ function mergeCloudSearchDimensions(imported: readonly SearchDimension[], window
         if (!isSupersededByNativeGscWindow(row, window)) rows.set(dimensionKey(row), row);
     }
     for (const item of native) {
-        if (item.kind !== 'gscDimension' || item.value.property !== property) continue;
+        if (item.kind !== 'gscDimension' || item.value.property !== property || item.value.dimension === 'query_page') continue;
         const { property: _property, syncedAt: _syncedAt, ...row } = item.value;
-        const dimension = { ...row, incomplete: false };
+        const dimension = { ...row, incomplete: row.incomplete ?? false };
         rows.set(dimensionKey(dimension), dimension);
     }
     return [...rows.values()];

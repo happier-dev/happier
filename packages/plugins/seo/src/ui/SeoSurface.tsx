@@ -839,7 +839,7 @@ export function SeoSiteSurface(
             }
             onOpenPage={(url) => void hostApi.openExternalLink(url)}
             referrals={growthTab === 'referrals' ? (
-              <SeoSiteReferrals site={site} now={now} report={report} syncedAt={syncedAt} onAgent={openAgent}
+              <SeoSiteReferrals site={site} now={now} report={report} searchRevision={cloud ? homeRevision : syncedAt} onAgent={openAgent}
                 onChooseGoal={() => setSiteForm('edit')} />
             ) : null}
             playbooks={{

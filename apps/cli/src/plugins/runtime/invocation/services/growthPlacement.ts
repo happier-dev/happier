@@ -8,7 +8,7 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecr
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { growthIndexNowResultSchema, growthPlacementAdmissionRefusalSchema, growthPlacementRecordSchema, growthPlacementResultSchema, growthPlacementWriteResultSchema,
     growthSiteEraseResultSchema, growthSiteRowsCountSchema, growthSiteRowsPageSchema, growthSpeedRefusalSchema, growthSpeedResultSchema,
-    type GrowthIndexNowRetryInput, type GrowthPlacementDestination, type GrowthPlacementTransfer, type GrowthRow,
+    type GrowthBingObservation, type GrowthIndexNowRetryInput, type GrowthPlacementDestination, type GrowthPlacementTransfer, type GrowthRow,
     type GrowthSiteRowsSelection, type GrowthSpeedInput } from '@happier-dev/protocol/growth/growthPlacementV1';
 
 export type GrowthPlacementAccount = Pick<SavedSecretOperationContextV1, 'credentials' | 'serverHttpBaseUrl' | 'isCurrent'>;
@@ -78,6 +78,13 @@ export function bindGrowthPlacement(seed: PluginInvocationServicesSeed): PluginS
         const parsed = growthPlacementWriteResultSchema.safeParse(await postPlacement(siteId, '/cloud-import-page',
             { revision, rows }, options?.signal ?? seed.signal));
         if (!parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
+        return parsed.data;
+    }, async writeBingObservation(siteId: string, revision: number, observation: GrowthBingObservation, options?: { signal?: AbortSignal }) {
+        assertMayUseAccount(seed);
+        const { status, data } = await request('post', siteId, '/placement/bing-observation', options?.signal ?? seed.signal,
+            { revision, observation });
+        const parsed = growthPlacementWriteResultSchema.safeParse(data);
+        if (!parsed.success || status !== (parsed.data.ok ? 200 : 409)) throw unavailable();
         return parsed.data;
     }, async finishCloudImport(siteId: string, revision: number, options?: { signal?: AbortSignal }) {
         const parsed = growthPlacementWriteResultSchema.safeParse(await postPlacement(siteId, '/cloud-import-finish',

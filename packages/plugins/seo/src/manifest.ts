@@ -63,7 +63,7 @@ const actions = {
         confirmation: { title: { key: 'bundledPlugins.seo.text.syncBingWebmaster', fallback: 'Sync Bing Webmaster' }, body: { key: 'bundledPlugins.seo.text.readSitePerformanceAndUpdateLocalSearch', fallback: 'Read site performance and update local search history.' } },
         hostAccess: [BING_PURPOSE, 'bing-api'],
         connectedAccountPurposeBindings: [{ path: 'bingAccount', purpose: BING_PURPOSE }],
-        run: trackMachineHistoryAction((input: ReturnType<typeof searchSyncInput.parse>, context: PluginInvocationContext) => syncBing(input, context, publish)) },
+        run: trackHistoryAction((input: ReturnType<typeof searchSyncInput.parse>, context: PluginInvocationContext) => syncBing(input, context, publish)) },
     [ids.searchReport]: accountDefinition.actions[ids.searchReport],
     [ids.searchReportLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Read local search performance', inputSchema: searchReportInput,
         resultSchema: searchReportResult, run: trackMachineHistoryAction(reportSearchPerformance) },

@@ -2,8 +2,9 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { crawlSite as crawlHtml } from './crawler.js';
 import { httpUrl } from './sites.js';
 
+export { projectHostedBingObservation } from './searchPerformance.js';
 export { auditCrawl } from './audit.js';
-export { fetchHostedGscSync, hostedGscSyncSnapshotSchema, projectSearchDecayNotice, readHostedGscDeployDays,
+export { fetchHostedGscSync, hostedGscSyncSnapshotSchema, projectSearchDecayNotice, queryPageDimensions, readHostedGscDeployDays,
     readHostedGscSyncBasis, type HostedGscSyncBasis } from './gsc.js';
 export { exchangeGscServiceAccountToken, parseHostedGscServiceAccount, parseHostedGscCredential,
     invokeHostedGscCredential } from './gscAccount.js';

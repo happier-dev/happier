@@ -135,6 +135,19 @@ export const growthSiteRowSelectionSchema = z.strictObject({
 export type GrowthSiteRowsSelection = Readonly<{ take: number; afterId?: string; idPrefix?: string }>
     | Readonly<{ ids: readonly string[] }>;
 export const growthSiteRowsCountSchema = z.object({ count: z.number().int().nonnegative() });
+const bingMetrics = {
+    clicks: z.number(), impressions: z.number(), ctr: z.number().nullable(), position: z.number().nullable(),
+};
+export const growthBingObservationSchema = z.strictObject({
+    property: z.url({ protocol: /^https?$/ }),
+    daily: z.array(z.strictObject({ date: z.iso.date(), ...bingMetrics })),
+    dimensions: z.array(z.strictObject({
+        dimension: z.enum(['query', 'page']), key: z.string().min(1), incomplete: z.literal(true),
+        windowStart: z.iso.date(), windowEnd: z.iso.date(), ...bingMetrics,
+    }).refine(row => row.windowStart === row.windowEnd)),
+});
+export type GrowthBingObservation = z.infer<typeof growthBingObservationSchema>;
+
 export const growthCloudImportPageSchema = z.strictObject({
     revision: growthPlacementRevisionSchema,
     rows: z.array(growthRowSchema),

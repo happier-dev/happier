@@ -254,7 +254,9 @@ describe('private Search Console credential enrollment', () => {
             const id = new Headers(init?.headers).get('authorization')?.slice(7) ?? '';
             if (id !== 'a' && id !== 'b') throw new Error('Unrecognized fixture credential');
             queries.set(id, (queries.get(id) ?? 0) + 1);
-            return Response.json({ rows: [] });
+            const { dimensions } = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array));
+            return Response.json({ rows: dimensions.length === 2 ? [{ keys: ['growth', `https://${id}.example.test/guide`],
+                clicks: 3, impressions: 9, ctr: 1 / 3, position: 2 }] : [] });
         };
         let closeBroker: (() => Promise<void>) | undefined;
         const seeds: Uint8Array[] = [];
@@ -299,15 +301,21 @@ describe('private Search Console credential enrollment', () => {
                 return {
                     withdraw: () => effect('gsc.withdraw'),
                     sync: () => effect('gsc.sync', { connectedAccountId, property }),
-                    run: (scheduledFor: number) => broker.app.inject({ method: 'POST', url: PRIVATE_BROKER_GSC_RUN_PATH, headers,
+                    run: (scheduledFor: number, includeQueryPages = false) => broker.app.inject({ method: 'POST',
+                        url: PRIVATE_BROKER_GSC_RUN_PATH, headers, ...(includeQueryPages ? { query: { includeQueryPages: '1' } } : {}),
                         payload: { ...scope, homeId, accountId, resourceId: binding.resourceId, resourceRevision: 1,
                             connectedAccountId, property, scheduledFor, leaseExpiresAt: Date.now() + 30_000 } }),
                 };
             }
             const a = await enroll('a', 'home-a', 'account-a');
             const b = await enroll('b', home, account);
-            expect((await a.run(time)).statusCode).toBe(200);
-            expect((await b.run(time)).statusCode).toBe(200);
+            const basic = await a.run(time);
+            expect(basic.statusCode).toBe(200);
+            expect(basic.json().snapshot).not.toHaveProperty('queryPages');
+            const attached = await b.run(time, true);
+            expect(attached.statusCode).toBe(200);
+            expect(attached.json().snapshot.queryPages).toEqual([{ keys: ['growth', 'https://b.example.test/guide'],
+                clicks: 3, impressions: 9, ctr: 1 / 3, position: 2 }]);
             expect(queries.get('a')).toBeGreaterThan(0);
             expect(queries.get('b')).toBeGreaterThan(0);
             const queriesBeforeWithdrawal = queries.get('a');

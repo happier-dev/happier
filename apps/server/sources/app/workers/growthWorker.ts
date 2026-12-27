@@ -572,7 +572,7 @@ async function executeGscSync(claim: GscSyncClaim, env: NodeJS.ProcessEnv, signa
     if (!reservation.ok) return reservation;
     try {
         signal.throwIfAborted();
-        const { readHostedGscSyncBasis } = await import('@happier-dev/plugins-seo/hosted');
+        const { queryPageDimensions, readHostedGscSyncBasis } = await import('@happier-dev/plugins-seo/hosted');
         const basis = await readHostedGscSyncBasis({ listSiteRows: store.listSiteRows }, siteId, gscProperty, Date.now(), signal);
         const result = grant
             ? await runHomeGscSync(entry, parsed.data, target.connectedAccountId, grant.value, attempt.runId, env, signal, basis)
@@ -589,6 +589,8 @@ async function executeGscSync(claim: GscSyncClaim, env: NodeJS.ProcessEnv, signa
                 ...value.queries.map(({ keys, ...metrics }) => ({ dimension: 'query' as const, key: keys[0]!, ...metrics })),
                 ...value.pages.map(({ keys, ...metrics }) => ({ dimension: 'page' as const, key: keys[0]!, ...metrics })),
             ],
+            queryPages: value.queryPages === undefined ? undefined
+                : queryPageDimensions(value.queryPages, value.windowStart, value.windowEnd),
             deployPages: value.deployPages?.map(({ windowStart, windowEnd, pages }) => ({
                 window: { windowStart, windowEnd }, pages: pages.map(({ keys, ...metrics }) => ({ key: keys[0]!, ...metrics })),
             })),
@@ -687,7 +689,9 @@ async function runBrokerGscSync(claim: GscSyncClaim, target: GscTarget, env: Nod
         ...(deployDays.length ? { deployDays, coveredDeployPageStarts } : {}),
     });
     if (!input.success) return { ok: false, error: 'gsc_rearm_required' };
-    const answer = await submitPrivateBrokerRequest(PRIVATE_BROKER_GSC_RUN_PATH, input.data, PrivateGscSyncResultSchema, signal);
+    // Older brokers accept the same strict body and ignore the optional query parameter.
+    const query = new URLSearchParams({ includeQueryPages: '1' });
+    const answer = await submitPrivateBrokerRequest(PRIVATE_BROKER_GSC_RUN_PATH, input.data, PrivateGscSyncResultSchema, signal, undefined, query);
     return answer.ok ? { ok: true, value: answer.snapshot }
         : { ok: false, error: answer.errorCode ?? 'broker_operation_unavailable' };
 }

@@ -138,7 +138,7 @@ export async function fetchBing(site: Site, selection: ReturnType<typeof bingAcc
             const date = readDate(rawDate);
             if (typeof key !== 'string' || !key || !date) throw new PluginError({ code: 'invalid_provider_response' });
             // Bing supplies a date label for each top-row observation. It supplies no requested coverage window.
-            return { dimension, key, windowStart: date, windowEnd: date, incomplete: true, ...readMetricRow(row) };
+            return { dimension, key, windowStart: date, windowEnd: date, incomplete: true as const, ...readMetricRow(row) };
         })),
     };
 }

@@ -8,7 +8,7 @@ import { CRITICAL_NOTIFICATION } from './history.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, gscAccountRef } from './gscContract.js';
 import { collectPages, GSC_DAILY_SQL, GSC_DEPLOYS_SQL, GSC_DIMENSION_SQL, GSC_LATEST_FINAL_SQL, GSC_UNOBSERVED_SQL, openSeoDatabase, readJsonPage } from './database.js';
 import { keywordCannibalization, trackedKeywords } from './keywords.js';
-import { gscStorageProperty, readCloudSearchHistory, readNativeGscPageWindow, readNativeGscSyncState, readTransferredGscCutoff, readTransferredSearchDimensions, replaceSearchWindow, storeSearchRows } from './searchPerformance.js';
+import { gscStorageProperty, readCloudSearchHistory, readNativeGscPageWindow, readNativeGscQueryPages, readNativeGscSyncState, readTransferredGscCutoff, readTransferredSearchDimensions, replaceSearchWindow, storeSearchRows } from './searchPerformance.js';
 import { noindex } from './robots.js';
 import { httpUrl, readHistoryPlacement, readSite, sites, text, writeSiteHistory, type Site } from './sites.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
@@ -164,12 +164,14 @@ function createSearchClient(property: string, headers: Readonly<Record<string, s
 const closedSnapshot = { policy: 'closed' } as const;
 const snapshotNumber = defineProtocolNumber();
 const snapshotDay = defineProtocolString({ pattern: '^\\d{4}-\\d{2}-\\d{2}$' });
+const snapshotMetrics = {
+    clicks: snapshotNumber, impressions: snapshotNumber, ctr: snapshotNumber, position: snapshotNumber,
+};
 const snapshotRow = defineProtocolObject({
-    keys: defineProtocolArray(defineProtocolString(), { minItems: 1, maxItems: 1 }),
-    clicks: snapshotNumber,
-    impressions: snapshotNumber,
-    ctr: snapshotNumber,
-    position: snapshotNumber,
+    ...snapshotMetrics, keys: defineProtocolArray(defineProtocolString(), { minItems: 1, maxItems: 1 }),
+}, closedSnapshot);
+const snapshotQueryPage = defineProtocolObject({
+    ...snapshotMetrics, keys: defineProtocolArray(defineProtocolString(), { minItems: 2, maxItems: 2 }),
 }, closedSnapshot);
 const snapshotDecay = defineProtocolUnion([
     defineProtocolObject({ kind: defineProtocolLiteral('declined'), previousClicks: snapshotNumber,
@@ -179,11 +181,12 @@ const snapshotDecay = defineProtocolUnion([
 ]);
 const snapshotRows = defineProtocolArray(snapshotRow);
 
-/** The one-dimensional finalized Search Console snapshot exchanged with the private hosted reader. */
+/** The finalized Search Console snapshot exchanged with the private hosted reader. */
 export const hostedGscSyncSnapshotSchema = defineProtocolObject({
     daily: snapshotRows,
     queries: snapshotRows,
     pages: snapshotRows,
+    queryPages: defineProtocolArray(snapshotQueryPage).optional(),
     latestFinalDate: defineProtocolUnion([snapshotDay, defineProtocolLiteral(null)]),
     windowStart: snapshotDay,
     windowEnd: snapshotDay,
@@ -305,16 +308,16 @@ export async function readHostedGscSyncBasis(history: CloudHistoryReader, siteId
 
 export function fetchHostedGscSync(input: {
     gscProperty: string; latestFinalDate?: string; accessToken: string; deployDays?: readonly string[];
-    coveredDeployPageStarts?: readonly string[]; http: Parameters<typeof createSearchClient>[2]; signal: AbortSignal;
+    coveredDeployPageStarts?: readonly string[]; includeQueryPages?: boolean; http: Parameters<typeof createSearchClient>[2]; signal: AbortSignal;
 }) {
-    const { latestFinalDate, gscProperty, accessToken, http, signal, deployDays, coveredDeployPageStarts } = input;
+    const { latestFinalDate, gscProperty, accessToken, http, signal, deployDays, coveredDeployPageStarts, includeQueryPages } = input;
     if (!gscProperty.trim() || (latestFinalDate !== undefined
         && (!/^\d{4}-\d{2}-\d{2}$/.test(latestFinalDate) || !Number.isFinite(Date.parse(latestFinalDate))
             || date(Date.parse(latestFinalDate)) !== latestFinalDate))) {
         throw new PluginError({ code: 'invalid_input' });
     }
     return fetchSearchRows(createSearchClient(gscProperty, { authorization: `Bearer ${accessToken}` }, http, signal),
-        latestFinalDate ?? null, Date.now(), signal, { deployDays, coveredDeployPageStarts });
+        latestFinalDate ?? null, Date.now(), signal, { deployDays, coveredDeployPageStarts, includeQueryPages });
 }
 
 export async function syncSearch(input: ReturnType<typeof gscSyncInput.parse>, context: PluginInvocationContext, publish: (siteId: string) => void): Promise<JsonValue> {
@@ -518,7 +521,7 @@ function reportFilters(deviceInput: string | undefined, countryInput: string | u
     ];
 }
 
-function queryPageDimensions(rows: readonly SearchRow[], windowStart: string, windowEnd: string) {
+export function queryPageDimensions(rows: readonly SearchRow[], windowStart: string, windowEnd: string) {
     return rows.map(({ keys, ...row }) => ({ ...row, dimension: 'query_page' as const,
         key: JSON.stringify(keys), windowStart, windowEnd, incomplete: rows.length === SEARCH_ANALYTICS_ROW_LIMIT }));
 }
@@ -563,7 +566,9 @@ async function retainedKeywordFindings(site: Site, rows: { key: string; impressi
 }
 
 export async function readCloudCannibalization(site: Site, service: CloudHistoryReader, context: PluginAccountActionContext) {
-    if (!site.gscProperty) return [];
+    if (!site.gscProperty || !site.keywordAttachments?.length) return [];
+    const native = await readNativeGscQueryPages(service, site.id, site.gscProperty, context.signal);
+    if (native) return retainedKeywordFindings(site, native, context);
     const rows = await listCloudHistory(service, site.id, 'seoHistory', context.signal,
         transferPrefix('search_dimensions', site.id, 'gsc', site.gscProperty, 'query_page'));
     let latest = '';

@@ -79,7 +79,7 @@ function nativeRow(item: GrowthRow, siteId: string): { table: SeoHistoryTable; r
             site_id: siteId, source: 'gsc', property: value.property, dimension: value.dimension,
             key: value.key, clicks: value.clicks, impressions: value.impressions, ctr: value.ctr,
             position: value.position, window_start: value.windowStart, window_end: value.windowEnd,
-            incomplete: 0, synced_at: syncedAt,
+            incomplete: value.incomplete ? 1 : 0, synced_at: syncedAt,
         } };
     }
     return null;

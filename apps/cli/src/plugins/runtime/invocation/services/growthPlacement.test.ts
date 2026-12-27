@@ -73,6 +73,12 @@ describe('Home placement host binding', () => {
                 .resolves.toEqual({ ok: false, error: 'placement_conflict' });
             expect(post).toHaveBeenLastCalledWith('https://requester-home.example/v1/growth/sites/site-one/placement/cloud-import-page',
                 { revision: 4, rows: [] }, expect.objectContaining({ headers: { authorization: 'Bearer requester-token' }, signal }));
+            const observation = { property: 'https://example.test/', daily: [], dimensions: [] };
+            post.mockResolvedValueOnce({ status: 200, data: { ok: true } });
+            await expect(available.growthPlacement?.writeBingObservation?.('site-one', 3, observation, { signal }))
+                .resolves.toEqual({ ok: true });
+            expect(post).toHaveBeenLastCalledWith('https://requester-home.example/v1/growth/sites/site-one/placement/bing-observation',
+                { revision: 3, observation }, expect.objectContaining({ headers: { authorization: 'Bearer requester-token' }, signal }));
             post.mockResolvedValueOnce({ status: 403, data: { ok: false, error: 'terms_acceptance_required' } });
             await expect(available.growthPlacement?.move('site-one', 3, { kind: 'cloud' }, undefined, { signal }))
                 .rejects.toMatchObject({ code: 'terms_acceptance_required' });

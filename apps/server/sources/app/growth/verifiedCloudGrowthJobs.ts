@@ -169,7 +169,7 @@ const verifiedCloud = {
             basis: import('@happier-dev/plugins-seo/hosted').HostedGscSyncBasis) {
             const { fetchHostedGscSync } = await import('@happier-dev/plugins-seo/hosted');
             const { createFetchPluginHttpRuntime } = await import('@happier-dev/cli-common/plugins/http');
-            return fetchHostedGscSync({ gscProperty: job.gscProperty, accessToken, ...basis,
+            return fetchHostedGscSync({ gscProperty: job.gscProperty, accessToken, ...basis, includeQueryPages: true,
                 http: createFetchPluginHttpRuntime(globalThis.fetch), signal });
         },
     },

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { optional } from 'zod/mini';
 import { HostedTermsAcceptanceSchema } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
-import { growthCloudImportPageSchema, growthIndexNowResultSchema, growthIndexNowRetryInputSchema, growthPlacementAdmissionRefusalSchema, growthPlacementRevisionSchema,
+import { growthBingObservationSchema, growthCloudImportPageSchema, growthIndexNowResultSchema, growthIndexNowRetryInputSchema, growthPlacementAdmissionRefusalSchema, growthPlacementRevisionSchema,
     growthPlacementWriteResultSchema, growthRowKindSchema, growthSeoCrawlAdmissionSchema, growthSiteEraseResultSchema,
     growthSiteRowSelectionSchema, growthSiteRowsCountSchema, growthSiteRowsPageSchema, growthSpeedInputSchema, growthSpeedRefusalSchema, growthSpeedResultSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
 
@@ -158,6 +158,18 @@ export function growthPlacementRoutes(app: Fastify): void {
         return reply.code(200).send({ count });
     });
 
+    app.post('/v1/growth/sites/:siteId/placement/bing-observation', {
+        preHandler: app.authenticate,
+        schema: {
+            params: z.strictObject({ siteId: z.string().min(1) }),
+            body: z.strictObject({ revision: growthPlacementRevisionSchema, observation: growthBingObservationSchema }),
+            response: { 200: growthPlacementWriteResultSchema.options[0], 409: growthPlacementWriteResultSchema.options[1] },
+        },
+    }, async (request, reply) => {
+        const result = await createHostedGrowthStore(request.userId).writeBingObservation(
+            request.params.siteId, request.body.revision, request.body.observation);
+        return reply.code(result.ok ? 200 : 409).send(result);
+    });
     app.post('/v1/growth/sites/:siteId/placement/cloud-import-page', {
         preHandler: app.authenticate,
         schema: {

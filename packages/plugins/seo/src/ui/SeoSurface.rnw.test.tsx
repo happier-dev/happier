@@ -2387,28 +2387,46 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     if (outcome === 'refused') await settle(mounted, 'bing_access_denied');
   });
 
-  it('updates open Referrals when a Bing sync settles', async () => {
+  it.each(['machine', 'cloud'] as const)('updates open Referrals when a Bing sync settles on %s', async (placement) => {
     const boundary = handlers(false, []);
     const site = { ...SITES[0]!, bingProperty: SITES[0]!.baseUrl, bingConnectedAccountId: 'bing-account' };
     let clicks = 3;
     let content = history;
-    mounted = await mountSeo(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />, {
+    let change: (() => void) | undefined;
+    const surface: typeof renderSeoSurface = context => cloneElement(
+      renderSeoSurface(context) as unknown as ReactElement<{ dataClient?: unknown }>, {
+        dataClient: { async watchAccountData(_selection: unknown, notify: () => void) {
+          change = notify;
+          return { dispose() {} };
+        } },
+      }) as ReturnType<typeof renderSeoSurface>;
+    mounted = await mountSeoSurface(surface, {
       ...boundary,
       readResource: () => content,
       watchResource: () => ({ digest: content.digest }),
       executeAction: async (call) => {
-        if ((call.action as { localId?: string }).localId !== SEO_ACTION_IDS.searchReport) return boundary.executeAction(call);
+        const { localId } = call.action as { localId?: string };
+        if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [site] });
+        if (localId === SEO_ACTION_IDS.sitePlacement) return json({ placement: { revision: 1,
+          placement: placement === 'cloud' ? { kind: 'cloud' } : { kind: 'machine', machineId: site.homeMachineId } } });
+        if (localId === SEO_ACTION_IDS.crawlsList && placement === 'cloud') return json({ items: CRAWLS, searchSyncedAt: null });
+        if (localId !== SEO_ACTION_IDS.searchReport) return boundary.executeAction(call);
         return json({ source: 'bing', property: site.bingProperty, dimensions: [],
           daily: [{ date: '2026-12-02', clicks, impressions: 19, ctr: 0, position: 4 }] });
       },
-    });
+    }, { siteId: site.id });
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
     await vi.waitFor(() => expect(mounted!.byTestId('seo-referrals-organic')?.textContent).toContain('Bing3'));
     clicks = 8;
-    content = { ...history, digest: `sha256:${'d'.repeat(64)}`,
-      bytes: new TextEncoder().encode(JSON.stringify({ items: CRAWLS, searchSyncedAt: NOW + 1 })) };
-    await act(async () => mounted!.kit.invalidateResource(SEO_HISTORY_RESOURCE, content.digest));
+    if (placement === 'cloud') {
+      expect(change).toBeTypeOf('function');
+      await act(async () => change?.());
+    } else {
+      content = { ...history, digest: `sha256:${'d'.repeat(64)}`,
+        bytes: new TextEncoder().encode(JSON.stringify({ items: CRAWLS, searchSyncedAt: NOW + 1 })) };
+      await act(async () => mounted!.kit.invalidateResource(SEO_HISTORY_RESOURCE, content.digest));
+    }
     await vi.waitFor(() => expect(mounted!.byTestId('seo-referrals-organic')?.textContent).toContain('Bing8'));
   });
 

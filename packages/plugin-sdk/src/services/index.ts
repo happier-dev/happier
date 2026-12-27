@@ -4,7 +4,7 @@ import type { DatabaseTargetsListResultV1, DatabaseWorktreeTargetV1 } from '../d
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { PluginMediaSourceSearchInputV1, PluginMediaSourceSearchResultV1,
     PluginMediaSourceAcquireInputV1, PluginMediaSourceAcquireResultV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
-import type { GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacementResult,
+import type { GrowthBingObservation, GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacementResult,
     GrowthPlacementTransfer, GrowthPlacementWriteResult, GrowthRow,
     GrowthIndexNowResult, GrowthIndexNowRetryInput, GrowthSeoCrawlResponse, GrowthSiteEraseResult,
     GrowthSiteRowsSelection, GrowthSpeedInput, GrowthSpeedResult } from '@happier-dev/protocol/growth/growthPlacementV1';
@@ -446,6 +446,8 @@ export type GrowthPlacementService = Readonly<{
     move(siteId: string, revision: number, destination: GrowthPlacementDestination, transfer?: GrowthPlacementTransfer,
         options?: Readonly<{ signal?: AbortSignal; termsAcceptance?: HostedTermsAcceptance }>): Promise<GrowthPlacementResult>;
     importCloudPage(siteId: string, revision: number, rows: readonly GrowthRow[],
+        options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthPlacementWriteResult>;
+    writeBingObservation?(siteId: string, revision: number, observation: GrowthBingObservation,
         options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthPlacementWriteResult>;
     finishCloudImport(siteId: string, revision: number,
         options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthPlacementWriteResult>;

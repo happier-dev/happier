@@ -30,6 +30,7 @@ import {
     growthPlacementSchema,
     growthPlacementTransferSchema,
     growthRowSchema,
+    type GrowthBingObservation,
     type GrowthPlacement,
     type GrowthPlacementDestination,
     type GrowthRow,
@@ -65,7 +66,9 @@ export type GscSnapshot = Readonly<{
     latestFinalDate: string | null;
     syncedAt: number;
     daily: readonly Omit<GscDayValue, 'property' | 'syncedAt'>[];
-    dimensions: readonly Omit<GscDimensionValue, 'property' | 'syncedAt' | keyof GrowthGscWindow>[];
+    dimensions: readonly (Omit<GscDimensionValue, 'property' | 'dimension' | 'syncedAt' | keyof GrowthGscWindow>
+        & { dimension: 'query' | 'page' })[];
+    queryPages?: readonly Omit<GscDimensionValue, 'property' | 'dimension' | 'syncedAt' | keyof GrowthGscWindow>[];
     deployPages?: readonly Readonly<{
         window: GrowthGscWindow;
         pages: readonly Omit<GscDimensionValue, 'dimension' | 'property' | 'syncedAt' | keyof GrowthGscWindow>[];
@@ -98,6 +101,7 @@ export interface GrowthStore {
     finishMove(siteId: string, revision: number): Promise<PlacementResult>;
     moveSitePlacement(input: MoveSitePlacementInput): Promise<PlacementResult>;
     writeSiteRows(siteId: string, revision: number, rows: readonly GrowthRow[]): Promise<WriteResult>;
+    writeBingObservation(siteId: string, revision: number, observation: GrowthBingObservation): Promise<WriteResult>;
     writeCrawlRowsInTx(tx: Tx, siteId: string, revision: number, crawlId: string, rows: readonly GrowthRow[]): Promise<WriteResult>;
     compareAndSetSeoReceiptInTx(tx: Tx, siteId: string, revision: number,
         expected: GrowthRow | null, next: Extract<GrowthRow, { kind: 'seoHistory' }>): Promise<boolean>;
@@ -574,6 +578,46 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         return { ok: true };
     };
 
+    async function writeSiteRows(siteId: string, revision: number, rows: readonly GrowthRow[],
+        replacement?: { idPrefix: string; replaces(row: Extract<GrowthRow, { kind: 'seoHistory' }>['value']['row']): boolean }): Promise<WriteResult> {
+        return inTx(async tx => {
+            const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
+            if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return conflict;
+            const incoming = new Map(rows.map(row => {
+                const prepared = prepareRow(siteId, row);
+                return [prepared.key, prepared] as const;
+            }));
+            const retainedKeys = new Set(incoming.keys());
+            await runBatches(portableQueryChunks({ values: [...retainedKeys], bindingsPerValue: 1, fixedBindings: 1 }), async keys => {
+                const stored = await tx.userKVStore.findMany({ where: { accountId, key: { in: [...keys] } },
+                    select: { key: true, value: true } });
+                for (const record of stored) {
+                    if (isDeepStrictEqual(decodeHistoryRow(record), incoming.get(record.key)?.row)) incoming.delete(record.key);
+                }
+            });
+            let removed = 0;
+            if (replacement) {
+                const stored = await tx.userKVStore.findMany({ where: { accountId,
+                    key: { startsWith: historyKindPrefix(siteId, 'seoHistory') + encodeId(replacement.idPrefix) },
+                }, select: { key: true, value: true } });
+                const obsolete = stored.filter(record => {
+                    // Prepared rows that matched a stored value were already removed from incoming.
+                    if (retainedKeys.has(record.key)) return false;
+                    const row = decodeHistoryRow(record);
+                    return row.kind === 'seoHistory' && replacement.replaces(row.value.row);
+                }).map(record => record.key);
+                removed = obsolete.length;
+                await runBatches(portableQueryChunks({ values: obsolete, bindingsPerValue: 1, fixedBindings: 1 }),
+                    keys => tx.userKVStore.deleteMany({ where: { accountId, key: { in: [...keys] } } }));
+            }
+            if (incoming.size) {
+                await upsertRows(tx, [...incoming.values()].map(encryptRow));
+            }
+            if (incoming.size || removed) await signalGrowthHistoryChanged(tx, accountId, SEO_PLUGIN_ID);
+            return { ok: true };
+        });
+    }
+
     return {
         async createScheduledSocialPost(value) {
             try {
@@ -707,26 +751,12 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             if (!moving.placement.imported) return moving;
             return finishMove(siteId, moving.revision);
         },
-        writeSiteRows: (siteId, revision, rows) => inTx(async tx => {
-            const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
-            if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return conflict;
-            const incoming = new Map(rows.map(row => {
-                const prepared = prepareRow(siteId, row);
-                return [prepared.key, prepared] as const;
-            }));
-            await runBatches(portableQueryChunks({ values: [...incoming.keys()], bindingsPerValue: 1, fixedBindings: 1 }), async keys => {
-                const stored = await tx.userKVStore.findMany({ where: { accountId, key: { in: [...keys] } },
-                    select: { key: true, value: true } });
-                for (const record of stored) {
-                    if (isDeepStrictEqual(decodeHistoryRow(record), incoming.get(record.key)?.row)) incoming.delete(record.key);
-                }
-            });
-            if (incoming.size) {
-                await upsertRows(tx, [...incoming.values()].map(encryptRow));
-                await signalGrowthHistoryChanged(tx, accountId, SEO_PLUGIN_ID);
-            }
-            return { ok: true };
-        }),
+        writeSiteRows,
+        async writeBingObservation(siteId, revision, observation) {
+            const { projectHostedBingObservation } = await import('@happier-dev/plugins-seo/hosted');
+            const batch = projectHostedBingObservation(siteId, observation, Date.now());
+            return writeSiteRows(siteId, revision, batch.rows, batch);
+        },
         writeCrawlRowsInTx,
         async compareAndSetSeoReceiptInTx(tx, siteId, revision, expected, next) {
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
@@ -737,11 +767,12 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             return true;
         },
         readSiteRow: (siteId, kind, id) => readSiteRowIn(db, siteId, kind, id),
-        writeGscSnapshotInTx: async (tx, siteId, revision, { property, window, latestFinalDate, syncedAt, daily, dimensions, deployPages = [] }) => {
+        writeGscSnapshotInTx: async (tx, siteId, revision, { property, window, latestFinalDate, syncedAt, daily, dimensions, queryPages, deployPages = [] }) => {
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
             if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return conflict;
             const stateRowId = growthGscSyncStateRowId(property);
-            const state = prepareRow(siteId, { kind: 'site', id: stateRowId, value: { property, latestFinalDate, syncedAt, ...window } });
+            const stateRow = { kind: 'site' as const, id: stateRowId, value: { property, latestFinalDate, syncedAt, ...window } };
+            const stateKey = prepareRow(siteId, stateRow).key;
             const observationPrefixes = {
                 query: growthGscDimensionRowPrefix(property, 'query', window),
                 page: growthGscDimensionRowPrefix(property, 'page', window),
@@ -749,16 +780,23 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             const prepareDimension = (prefix: string, value: GscDimensionValue) => prepareRow(siteId, {
                 kind: 'gscDimension', id: growthGscDimensionRowId(prefix, value.key), value,
             });
-            const prepared = [state, ...daily.map(value => prepareRow(siteId, {
+            const prepared = daily.map(value => prepareRow(siteId, {
                 kind: 'gscDay', id: `${property}:${value.date}`, value: { ...value, property, syncedAt },
-            }))];
+            }));
             const existing = new Map<string, GrowthRow>();
-            await runBatches(portableQueryChunks({ values: prepared.map(({ key }) => key), bindingsPerValue: 1, fixedBindings: 1 }), async keys => {
+            await runBatches(portableQueryChunks({ values: [stateKey, ...prepared.map(({ key }) => key)], bindingsPerValue: 1, fixedBindings: 1 }), async keys => {
                 const found = await tx.userKVStore.findMany({ where: { accountId, key: { in: [...keys] } },
                     select: { key: true, value: true } });
                 for (const stored of found) existing.set(stored.key, decodeHistoryRow(stored));
             });
-            const previousWindow = growthGscWindowV1Schema.safeParse(existing.get(state.key)?.value);
+            const previousState = existing.get(stateKey)?.value;
+            const previousWindow = growthGscWindowV1Schema.safeParse(previousState);
+            const previousQueryPageWindow = growthGscWindowV1Schema.safeParse(previousState && typeof previousState === 'object'
+                && 'queryPageWindow' in previousState ? previousState.queryPageWindow : undefined);
+            const queryPageWindow = queryPages === undefined
+                ? (previousQueryPageWindow.success ? previousQueryPageWindow.data : undefined) : window;
+            const state = prepareRow(siteId, { ...stateRow, value: { ...stateRow.value, ...(queryPageWindow ? { queryPageWindow } : {}) } });
+            prepared.push(state);
             const dimensionKey = (prefix: string) => `${historyPrefix(siteId)}gscDimension/${encodeId(prefix)}`;
             const deployWindows = deployPages.map(observation => ({
                 ...observation, prefix: growthGscDimensionRowPrefix(property, 'page', observation.window),
@@ -769,6 +807,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                     ? growthGscDimensionRowPrefix(property, 'page', previousWindow.data)
                     : growthGscLegacyDimensionRowPrefix(property),
             ]);
+            if (queryPages !== undefined) prefixes.add(growthGscDimensionRowPrefix(property, 'query_page'));
             const previousDimensions = await tx.userKVStore.findMany({ where: { accountId,
                 OR: [...prefixes].map(prefix => ({ key: { startsWith: dimensionKey(prefix) } })),
             }, select: { key: true, value: true } });
@@ -792,6 +831,11 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             prepared.push(...dimensions.map(value => prepareDimension(
                 observationPrefixes[value.dimension], { ...value, property, syncedAt, ...window },
             )));
+            if (queryPages !== undefined) {
+                const prefix = growthGscDimensionRowPrefix(property, 'query_page', window);
+                for (const value of queryPages) prepared.push(prepareDimension(prefix,
+                    { ...value, dimension: 'query_page', property, syncedAt, ...window }));
+            }
             for (const { prefix, window: period, pages } of deployWindows) {
                 for (const value of pages) prepared.push(prepareDimension(prefix,
                     { ...value, dimension: 'page', property, syncedAt, ...period }));

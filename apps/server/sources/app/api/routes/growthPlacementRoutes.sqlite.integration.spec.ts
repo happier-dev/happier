@@ -11,8 +11,13 @@ import { getActionSpec, SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOpt
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import * as seo from '@happier-dev/plugins-seo';
+import { cloudCrawlRows, createCrawlRecord } from '@happier-dev/plugins-seo/hosted';
+import { growthGscRowV1Schema } from '@happier-dev/protocol/growth/gscRowsV1';
 import * as social from '@happier-dev/plugins-social';
 import { sites } from '../../../../../../packages/plugins/seo/src/sites';
+import { activate as activateBing, bingAccount } from '../../../../../../packages/plugins/seo/src/bing';
+import { activateAccount } from '../../../../../../packages/plugins/seo/src/accountRuntime';
+import { keywordLists } from '../../../../../../packages/plugins/seo/src/keywords';
 import { scheduledPosts } from '../../../../../../packages/plugins/social/src/postRecords';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
@@ -73,6 +78,61 @@ afterAll(async () => {
     await app.close();
     registerAuthEmailApplicationLinkTarget(null);
     await harness?.close();
+});
+
+it('atomically replaces Bing observations for only the caller’s settled Cloud site', async () => {
+    const makeAccount = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const [owner, neighbor] = await Promise.all([makeAccount(), makeAccount()]);
+    const token = (id: string) => createAccountTokenForTests(id, { kind: 'account', authority: 'present_user' });
+    const [ownerToken, neighborToken] = await Promise.all([token(owner.id), token(neighbor.id)]);
+    const store = createHostedGrowthStore(owner.id);
+    const siteId = randomUUID();
+    await store.createPlacement(siteId, { kind: 'cloud' });
+    const machineSite = randomUUID();
+    await store.createPlacement(machineSite, { kind: 'machine', machineId: 'old-history-machine' });
+    const metrics = { clicks: 4, impressions: 12, ctr: null, position: null };
+    const date = '2026-12-24';
+    const dimension = { dimension: 'query', key: 'initial', windowStart: date, windowEnd: date, incomplete: true, ...metrics };
+    const observation = { property: 'https://example.com/', daily: [{ date, ...metrics }], dimensions: [dimension] };
+    const post = (body: unknown, target = siteId, bearer = ownerToken) => app.inject({
+        method: 'POST', url: `/v1/growth/sites/${target}/placement/bing-observation`,
+        headers: { authorization: `Bearer ${bearer}` }, payload: body as Record<string, unknown>,
+    });
+    const payload = { revision: 1, observation };
+    expect((await post(payload)).statusCode).toBe(200);
+    expect((await post(payload)).statusCode).toBe(200);
+    expect((await post(payload, siteId, neighborToken)).statusCode).toBe(409);
+    expect((await post(payload, machineSite)).statusCode).toBe(409);
+    expect((await post({ ...payload, revision: 2 })).statusCode).toBe(409);
+    expect((await post({ ...payload, observation: { ...observation, dimensions: [{ ...dimension, dimension: 'query_page' }] } })).statusCode).toBe(400);
+    const rows = () => store.listSiteRows(siteId, 'seoHistory', { take: 10 });
+    expect(await rows()).toHaveLength(2);
+    expect((await post({ ...payload, observation: { ...observation, dimensions: [{ ...dimension, key: 'replacement' }] } })).statusCode).toBe(200);
+    expect(await rows()).toMatchObject([
+        { value: { row: { source: 'bing', clicks: 4 } } },
+        { value: { row: { source: 'bing', key: 'replacement' } } },
+    ]);
+    const prior = await rows();
+    let deleted = false;
+    const stop = observeSqliteRequests({
+        after(request) {
+            if (request.model === 'UserKVStore' && request.action === 'deleteMany') deleted = true;
+        },
+        before(request) {
+            if (deleted && request.action === 'executeRaw' && request.rawSql?.includes('UserKVStore'))
+                throw new Error('fixture Bing batch failure');
+        },
+    });
+    try {
+        expect((await post({ ...payload, observation: { ...observation, dimensions: [{ ...dimension, key: 'failed' }] } })).statusCode).toBe(500);
+        expect(deleted).toBe(true);
+    } finally { stop(); }
+    expect(await rows()).toEqual(prior);
+    const moving = await store.beginMove(siteId, 1, { kind: 'machine', machineId: 'old-history-machine' });
+    expect(moving).toMatchObject({ ok: true, placement: { kind: 'moving' } });
+    if (!moving.ok) throw new Error('Expected moving placement');
+    expect((await post({ ...payload, revision: moving.revision })).statusCode).toBe(409);
+    expect(await rows()).toHaveLength(2);
 });
 
 it('meters hosted CrUX by the admitted requester across two executors and leaves the teammate capacity', async () => {
@@ -315,7 +375,8 @@ it('syncs Cloud Search Console through the admitted worker, reads stored rows, a
         }
         return Response.json({ rows: dimensions[0] === 'date'
             ? [{ keys: [today], clicks: 4, impressions: 10, ctr: 0.4, position: 2 }]
-            : [{ keys: [dimensions[0] === 'query' ? `happier-${tokenExchanges}` : `https://example.com/${tokenExchanges}`], clicks: 4,
+            : [{ keys: (dimensions as string[]).map(dimension => dimension === 'query'
+                ? `happier-${tokenExchanges}` : `https://example.com/${tokenExchanges}`), clicks: 4,
                 impressions: 10, ctr: 0.4, position: 2 }] });
     });
     vi.stubGlobal('fetch', provider);
@@ -338,18 +399,18 @@ it('syncs Cloud Search Console through the admitted worker, reads stored rows, a
         const dimensions = () => app.inject({ method: 'GET',
             url: `/v1/growth/sites/${siteId}/rows?kind=gscDimension&take=10`,
             headers: { authorization: `Bearer ${token}` } });
-        expect((await dimensions()).json().rows).toHaveLength(2);
+        expect((await dimensions()).json().rows).toHaveLength(3);
         expect(await sync(siteId, owner.id)).toEqual({ state: 'succeeded', errorCode: null });
         const refreshed = (await dimensions()).json().rows;
-        expect(refreshed).toHaveLength(2);
+        expect(refreshed).toHaveLength(3);
         expect(refreshed).toEqual(expect.arrayContaining([
             expect.objectContaining({ value: expect.objectContaining({ key: 'happier-2' }) }),
         ]));
         expect(await sync(siteId, owner.id, { ...body, gscProperty: 'sc-domain:other.example' }))
             .toEqual({ state: 'succeeded', errorCode: null });
-        expect((await dimensions()).json().rows).toHaveLength(4);
+        expect((await dimensions()).json().rows).toHaveLength(6);
         expect(await sync(siteId, owner.id)).toEqual({ state: 'succeeded', errorCode: null });
-        expect((await dimensions()).json().rows).toHaveLength(4);
+        expect((await dimensions()).json().rows).toHaveLength(6);
         expect((await read(strangerToken)).statusCode).toBe(409);
         // The person replaces the key. The schedule still names the revision it was saved with.
         const updateSecret = (expectedRevision: number, content: Record<string, unknown>) => app.inject({
@@ -448,12 +509,45 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
     harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: HAPPIER_CLOUD_ORIGIN, HAPPIER_GSC_OAUTH_WEB_CLIENT: JSON.stringify(client) });
     const store = createHostedGrowthStore(owner.id);
     const collection = createInMemoryAccountCollection({ definition: sites, pluginId: seo.manifest.id }).collection;
-    const seoHost = await createPluginTestkit({ manifest: seo.manifest, module: seo, services: {
-        storage: { account: { collection: () => collection } },
-        growthPlacement: { read: store.readPlacement },
+    const keywords = createInMemoryAccountCollection({ definition: keywordLists, pluginId: seo.manifest.id }).collection;
+    let bridgeFailure: unknown;
+    const seoHost = await createPluginTestkit({ manifest: seo.manifest, module: { activate: seo.activate, activateAccount(api, target) {
+        const bing = bingAccount.declaration.authentication.account;
+        if (target?.artifactId === bing.artifactId && target.exportName === bing.exportName) return activateBing(api);
+        return activateAccount(api, target);
+    } },
+        resolveCurrentPluginMaterializationRef: () => null, services: {
+        storage: { account: { collection: (definition: { id: string }) => definition.id === sites.id ? collection : keywords } },
+        growthPlacement: { read: store.readPlacement, listSiteRows: async (target: string, kind: string, page: { take: number; idPrefix?: string; afterId?: string }) => {
+            const query = new URLSearchParams({ kind, take: String(page.take) });
+            if (page.idPrefix) query.set('idPrefix', page.idPrefix);
+            if (page.afterId) query.set('afterId', page.afterId);
+            const response = await app.inject({ method: 'GET', url: `/v1/growth/sites/${target}/rows?${query}`,
+                headers: { authorization: `Bearer ${token}` } });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json().rows;
+        } },
         actions: { async execute(action: string, input: unknown) {
-            expect(action).toBe('workflow.trigger.add');
-            return submitGrowthSchedule(token, input);
+            try {
+                if (action === 'workflow.trigger.add') return await submitGrowthSchedule(token, input);
+                expect(action).toBe('workflow.trigger.remove');
+                const removed = getActionSpec('workflow.trigger.remove').inputSchema.parse(input);
+                const row = await db.automation.findUniqueOrThrow({ where: { id: removed.automationId }, include: { triggers: true } });
+                expect(row.triggers).toMatchObject([{ id: removed.triggerId }]);
+                const [trigger] = row.triggers;
+                // The Workflow Action retires Cloud triggers through whole-set reconciliation.
+                const response = await app.inject({ method: 'PUT', url: `/v3/automations/${row.id}`,
+                    headers: { authorization: `Bearer ${token}` },
+                    payload: { name: row.name, description: row.description, enabled: row.enabled,
+                        expectedTemplateVersion: row.templateVersion, assignments: [], triggers: [],
+                        removedTriggers: [{ triggerId: trigger.id, expectedRevision: trigger.revision }] },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return { set: { automationId: row.id, revision: response.json().templateVersion } };
+            } catch (error) {
+                bridgeFailure = error;
+                throw error;
+            }
         } },
     } as unknown as PluginInvocationContext['services'] });
     const siteSettings = { displayName: 'Growth site', baseUrl: 'https://example.com', homeMachineId: 'offline-site-machine',
@@ -483,6 +577,8 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
         }),
     } });
     const today = new Date().toISOString().slice(0, 10);
+    const tomorrow = new Date(Date.parse(today) + 86_400_000).toISOString().slice(0, 10);
+    let jointPages = ['one', 'two'];
     const provider = vi.fn<typeof fetch>(async (url, init) => {
         if (String(url) === 'https://oauth2.googleapis.com/token') {
             const form = Object.fromEntries(new URLSearchParams(init?.body as string));
@@ -495,7 +591,10 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
         }
         expect(new Headers(init?.headers).get('authorization')).toBe('Bearer hosted-access');
         const { dimensions } = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array));
-        return Response.json({ rows: [{ keys: [dimensions[0] === 'date' ? today : 'growth'],
+        if (dimensions.length === 2) return Response.json({ rows: jointPages.map(page => ({
+            keys: ['growth', `https://example.com/${page}`], clicks: 1, impressions: 24, ctr: 1 / 24, position: 2,
+        })) });
+        return Response.json({ rows: [{ keys: [dimensions[0] === 'date' ? (jointPages.length === 2 ? today : tomorrow) : 'growth'],
             clicks: 1, impressions: 2, ctr: 0.5, position: 1 }] });
     });
     vi.stubGlobal('fetch', provider);
@@ -534,9 +633,15 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
         const saved = await seoHost.invokeAction(seo.SEO_ACTION_IDS.siteSave, {
             ...siteSettings, id: siteId, gscProperty: 'sc-domain:example.com', gscConnectedAccountId: ref.accountId,
             cloudGscSecret: secret, syncGscDaily: true,
-        }, invoke) as { site: { workflowTriggers: { gsc: { automationId: string; triggerId: string } } } };
+        }, invoke) as { site: { workflowTriggers: { daily: { automationId: string; triggerId: string } } } };
         expect(saved.site).toMatchObject({ cloudGscSecret: secret, syncGscDaily: true });
-        const { automationId, triggerId } = Object.values(saved.site.workflowTriggers)[0]!;
+        const original = saved.site.workflowTriggers.daily;
+        await seoHost.invokeAction(seo.SEO_ACTION_IDS.keywordsSave, {
+            name: 'Tracked', siteId, terms: [{ id: 'term', keyword: 'growth', priority: 1, source: 'manual' }],
+        }, invoke).catch(error => { throw bridgeFailure ?? new Error(error.code, { cause: error }); });
+        // Saving keywords leaves the consented daily sync alone.
+        expect((await collection.get(siteId))!.value.workflowTriggers!.daily).toEqual(original);
+        const { automationId, triggerId } = original;
         const due = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
         expect(due).toMatchObject({ scheduleKind: 'interval', enabled: true, automationId });
         expect(due.nextRunAt).toBeInstanceOf(Date);
@@ -551,6 +656,34 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
         expect(await store.listSiteRows(siteId, 'gscDay', { take: 10 })).toMatchObject([{
             value: { clicks: 1 },
         }]);
+        const jointDimensions = async () => (await store.listSiteRows(siteId, 'gscDimension', { take: 20 }))
+            .map(row => growthGscRowV1Schema.parse(row))
+            .flatMap(row => row.kind === 'gscDimension' && row.value.dimension === 'query_page' ? [row.value] : []);
+        expect(await jointDimensions()).toHaveLength(2);
+        const crawl = createCrawlRecord('stored-crawl', { trigger: 'manual', environmentId: null, deploymentId: null,
+            receiptRevision: null, deploymentObservedAt: null, commitSha: null, servingUrl: siteSettings.baseUrl,
+            startedAt: Date.now(), finishedAt: Date.now() }, {
+            state: 'succeeded', failureCode: null, discovery: 'links', sitemapStatus: 'absent', truncated: false, pages: [], links: new Map(),
+            robots: { status: 'absent', bots: [] }, llms: { experimental: true, status: 'absent', brokenLinks: [] },
+        });
+        expect(await store.writeSiteRows(siteId, 1, cloudCrawlRows(crawl))).toEqual({ ok: true });
+        const audit = () => seoHost.invokeAction(seo.SEO_ACTION_IDS.audit, { siteId }, invoke);
+        await expect(audit()).resolves.toMatchObject({ findings: expect.arrayContaining([expect.objectContaining({
+            code: 'gsc_keyword_cannibalization',
+            urls: expect.arrayContaining(['https://example.com/one', 'https://example.com/two']),
+        })]) });
+        jointPages = ['two'];
+        const following = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+        vi.setSystemTime(following.nextRunAt!.getTime() + 1);
+        expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+        await vi.waitFor(async () => {
+            const runs = await db.automationRun.findMany({ where: { automationId }, select: { state: true } });
+            expect(runs).toEqual([{ state: 'succeeded' }, { state: 'succeeded' }]);
+        }, { timeout: 10_000 });
+        expect(await jointDimensions()).toMatchObject([{ key: JSON.stringify(['growth', 'https://example.com/two']), windowEnd: tomorrow }]);
+        await expect(audit()).resolves.toMatchObject({ findings: expect.not.arrayContaining([
+            expect.objectContaining({ code: 'gsc_keyword_cannibalization' }),
+        ]) });
     } finally {
         await worker.stop();
         vi.useRealTimers();

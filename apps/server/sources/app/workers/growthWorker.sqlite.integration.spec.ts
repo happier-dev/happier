@@ -580,9 +580,10 @@ describe('Growth worker SQLite execution', () => {
                     return Response.json({ access_token: 'fixture-access', token_type: 'Bearer', expires_in: 3600 });
                 }
                 if (url.pathname.endsWith('/searchAnalytics/query')) {
-                    const { dimensions: [dimension], startDate, endDate, dataState } =
+                    const { dimensions: [dimension, joined], startDate, endDate, dataState } =
                         JSON.parse(new TextDecoder().decode(init?.body as Uint8Array));
                     expect(dataState).toBe('final');
+                    if (joined) return Response.json({ rows: [] });
                     searchReads.push({ dimension, startDate, endDate });
                     const row = (key: string, clicks: number, position: number) =>
                         ({ keys: [key], clicks, impressions: 100, ctr: clicks / 100, position });
@@ -1106,27 +1107,32 @@ describe('Growth worker SQLite execution', () => {
             .toMatchObject({ state: 'failed', errorCode: 'bucket_limit_exceeded' });
     });
 
-    it('releases the unspent crawl reservation and refuses private, loopback and rebound addresses', async () => {
+    it('releases the unspent crawl reservation, refuses private addresses and keeps the first checked address after a rebind', async () => {
         const owner = await account('pro');
         const { siteId } = await cloudSite(owner.id);
         const dnsAll: { lookup: (host: string, options: { all: true }) => Promise<LookupAddress[]> } = dns;
-        const lookup = vi.spyOn(dnsAll, 'lookup')
-            .mockImplementationOnce(async () => [{ address: '93.184.216.34', family: 4 }])
-            .mockImplementation(async () => [{ address: '127.0.0.1', family: 4 }]);
+        const lookup = vi.spyOn(dnsAll, 'lookup').mockImplementation(async () => [{ address: '127.0.0.1', family: 4 }]);
         const network = siteNetwork(() => ({ status: 404 }));
-        for (const baseUrl of ['http://10.0.0.1', 'http://[::1]', 'http://growth.example']) {
+        const crawl = async (baseUrl: string) => {
             const automation = await savedSeoAutomation(owner.id, seoTarget(siteId, baseUrl, 2));
-            const run = await startSeoRun(owner.id, automation.id);
-            expect(await waitSeoRun(run.id)).toMatchObject({ state: 'failed', errorCode: 'site_address_disallowed' });
+            return waitSeoRun((await startSeoRun(owner.id, automation.id)).id);
+        };
+        for (const baseUrl of ['http://10.0.0.1', 'http://[::1]', 'http://private.example']) {
+            expect(await crawl(baseUrl)).toMatchObject({ state: 'failed', errorCode: 'site_address_disallowed' });
             expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 0 });
         }
-        expect(lookup).toHaveBeenCalledTimes(2);
-        expect(network).toHaveBeenCalledTimes(1);
-        const [requestOptions] = network.mock.calls[0]! as unknown as [http.RequestOptions];
-        const connected = vi.fn();
-        requestOptions.lookup?.('growth.example', { all: false }, connected);
-        expect(connected).toHaveBeenCalledWith(null, '93.184.216.34', 4);
-        expect(lookup).toHaveBeenCalledTimes(2);
+        expect(network).not.toHaveBeenCalled();
+        lookup.mockClear();
+        lookup.mockImplementationOnce(async () => [{ address: '93.184.216.34', family: 4 }]);
+        expect(await crawl('http://growth.example')).toMatchObject({ state: 'succeeded' });
+        expect(lookup).toHaveBeenCalledTimes(1);
+        expect(network.mock.calls.length).toBeGreaterThan(1);
+        for (const call of network.mock.calls) {
+            const [requestOptions] = call as unknown as [http.RequestOptions];
+            const connected = vi.fn();
+            requestOptions.lookup?.('growth.example', { all: false }, connected);
+            expect(connected).toHaveBeenCalledWith(null, '93.184.216.34', 4);
+        }
     });
 
     it('aborts in-flight crawl IO on shutdown and retains the Run reservation for replacement', async () => {
@@ -1221,9 +1227,9 @@ describe('Growth worker SQLite execution', () => {
                 expect(body.endDate >= body.startDate).toBe(true);
                 if (body.startDate > nextFinalDate) return new Response(JSON.stringify({ rows: [] }), { status: 200 });
             }
-            const key = body.dimensions[0] === 'date' ? body.startDate
-                : body.dimensions[0] === 'query' ? 'happier' : 'https://example.com/';
-            return new Response(JSON.stringify({ rows: [{ keys: [key], clicks: 2, impressions: 10,
+            const keys = body.dimensions.map(dimension => dimension === 'date' ? body.startDate
+                : dimension === 'query' ? 'happier' : 'https://example.com/');
+            return new Response(JSON.stringify({ rows: [{ keys, clicks: 2, impressions: 10,
                 ctr: 0.2, position: 3 }] }), { status: 200 });
         });
         const due = new Date(Date.now() - 1_000);
@@ -1296,19 +1302,19 @@ describe('Growth worker SQLite execution', () => {
             select: { accountId: true, kind: true } }).then(rows => rows.filter(row =>
                 decodeArtifactKindV1(row.kind).kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1).map(row => row.accountId));
         await vi.waitFor(async () => expect(await notices()).toEqual([requester.id]));
-        expect(fetch).toHaveBeenCalledTimes(5);
+        expect(fetch).toHaveBeenCalledTimes(6);
         const refused = await create('Foreign GSC', foreignSecret);
         expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
         await vi.waitFor(async () => expect(await db.automationRun.findFirstOrThrow({ where: { automationId: refused.id },
             select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'binding_not_found' }), { timeout: 3_000 });
-        expect(fetch).toHaveBeenCalledTimes(5);
+        expect(fetch).toHaveBeenCalledTimes(6);
         const legacyOAuth = await secret(requester.id, JSON.stringify({ type: 'oauth',
             clientId: 'gsc-client', refreshToken: 'legacy-refresh' }));
         const legacyRun = await create('Legacy standalone OAuth', legacyOAuth);
         expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
         await vi.waitFor(async () => expect(await db.automationRun.findFirstOrThrow({ where: { automationId: legacyRun.id },
             select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'reauth_required' }), { timeout: 3_000 });
-        expect(fetch).toHaveBeenCalledTimes(5);
+        expect(fetch).toHaveBeenCalledTimes(6);
         const ref = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'gsc-one' };
         const created = await mutateQualifiedConnectedServiceCredential({ accountId: requester.id, ref,
             expectedCredentialRevision: null, authenticationModeId: 'oauth',
@@ -1433,9 +1439,13 @@ describe('Growth worker SQLite execution', () => {
                     expect(decodeURIComponent(url.pathname)).toContain('/sites/sc-domain:example.com/searchAnalytics/query');
                     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-bearer');
                     expect(init?.body).toBeInstanceOf(Uint8Array);
-                    const { dimensions: [dimension], startDate, endDate } = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)) as {
-                        dimensions: [string]; startDate: string; endDate: string;
+                    const { dimensions: [dimension, joined], startDate, endDate } = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)) as {
+                        dimensions: [string, string?]; startDate: string; endDate: string;
                     };
+                    if (joined) {
+                        return Response.json({ rows: [{ keys: ['guide', 'https://example.com/guide'],
+                            clicks: 1, impressions: 10, ctr: 0.1, position: 7 }] });
+                    }
                     queries.push(dimension);
                     if (dimension === 'page' && Date.parse(endDate) - Date.parse(startDate) === 6 * 86_400_000) {
                         deployPageStarts.push(startDate);
@@ -1479,7 +1489,7 @@ describe('Growth worker SQLite execution', () => {
                 expect(url.pathname).toBe('/v1/private/growth/search-console/run');
                 const body = JSON.parse(String(init?.body));
                 requests.push(body);
-                const result = await broker.app.inject({ method: 'POST', url: url.pathname, payload: JSON.stringify(body),
+                const result = await broker.app.inject({ method: 'POST', url: url.pathname + url.search, payload: JSON.stringify(body),
                     headers: Object.fromEntries(new Headers(init?.headers)) });
                 return new Response(result.body, { status: result.statusCode });
             });

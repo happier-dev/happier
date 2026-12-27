@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { projectHostedBingObservation } from './hosted.js';
 import { measureHostedSpeed } from './hostedSpeed.js';
 import type { LookupAddress, LookupAllOptions } from 'node:dns';
 import dns from 'node:dns/promises';
@@ -1409,6 +1410,42 @@ it('keeps Bing observation dates source-specific and inspects the exact URL incl
         ] });
     expect(execute).not.toHaveBeenCalled();
     expect(vendorRequest).toHaveBeenCalledTimes(10);
+});
+
+it('moves Bing history to Cloud and syncs a new day through the selected account with the history Machine offline', async () => {
+    const baseUrl = 'https://bing-move.example';
+    const { cloud, rows, placementService } = movableHistoryFixture();
+    const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'bing' }, accountId: 'bing-account' };
+    let day = 23;
+    const vendorRequest = vi.fn<HttpService['request']>(async ({ url }) => {
+        const dim = url.includes('GetPageStats') ? `${baseUrl}/guide` : 'growth';
+        const Date = `2026-12-${day}`;
+        return webResponse(url, JSON.stringify({ d: [{ Date, Query: dim, Clicks: day - 20, Impressions: 40 }] }));
+    });
+    const writeBingObservation = vi.fn<NonNullable<GrowthPlacementService['writeBingObservation']>>(async (id, revision, observation) => {
+        expect(await placementService.read(id)).toEqual({ revision, placement: cloud });
+        rows.push(...projectHostedBingObservation(id, observation, Date.now()).rows);
+        return { ok: true };
+    });
+    const { site, action, mountedAction, host } = await hostFixture(baseUrl, { vendorRequest,
+        growthPlacementService: { ...placementService, writeBingObservation },
+        siteOptions: { bingProperty: `${baseUrl}/`, bingConnectedAccountId: connectedAccount.accountId } });
+    const sync = { siteId: site.id, source: 'bing', bingAccount: connectedAccount } as const;
+    await action(SEO_ACTION_IDS.searchSync, sync);
+    await expect(mountedAction(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud }))
+        .resolves.toMatchObject({ placement: cloud, revision: 3 });
+    day = 24;
+    vendorRequest.mockClear();
+    const otherMachine = { ...placement, surface: 'ui' as const,
+        chosenMachine: { machineId: 'connected-account-host', installationId: 'fixture' } };
+    await expect(host.invokeAction(SEO_ACTION_IDS.searchSync, sync, otherMachine))
+        .resolves.toEqual({ source: 'bing', dailyRows: 1, dimensionRows: 2 });
+    expect(vendorRequest.mock.calls.map(([{ url }]) => new URL(url).pathname.split('/').at(-1)).sort())
+        .toEqual(['GetPageStats', 'GetQueryStats', 'GetRankAndTrafficStats']);
+    expect(writeBingObservation).toHaveBeenCalledOnce();
+    await expect(host.invokeAction(SEO_ACTION_IDS.searchReport, { siteId: site.id, source: 'bing' }, {
+        surface: 'ui', requesterAccount: placement.requesterAccount,
+    })).resolves.toMatchObject({ daily: [{ date: '2026-12-23', clicks: 3 }, { date: '2026-12-24', clicks: 4 }] });
 });
 
 it('preserves older search observations while adding provider identity', async () => {

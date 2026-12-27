@@ -102,7 +102,7 @@ export async function createPrivateGscOAuth(
     async function sync(scope: z.output<typeof PrivateBrokerCredentialBindingV1Schema>,
         property: string, latestFinalDate: string | undefined, signal: AbortSignal,
         envelope: NonNullable<Awaited<ReturnType<typeof store.consume>>>['envelope'],
-        windows?: Pick<Parameters<typeof fetchHostedGscSync>[0], 'deployDays' | 'coveredDeployPageStarts'>) {
+        windows?: Pick<Parameters<typeof fetchHostedGscSync>[0], 'deployDays' | 'coveredDeployPageStarts' | 'includeQueryPages'>) {
         const value = await readCredential(scope, envelope);
         if (!value || !envelope) return brokerFailure('reconnect_required');
         const { refreshToken } = value;
@@ -132,6 +132,7 @@ export async function createPrivateGscOAuth(
             if (input.homeId !== authenticatedHome(request)) {
                 return reply.code(403).send(brokerUnavailable());
             }
+            const includeQueryPages = (request.query as { includeQueryPages?: unknown })?.includeQueryPages === '1';
             const stored = await store.readStandingSchedule(input).catch(() => null);
             if (stored === null) return reply.code(503).send(brokerUncertain());
             const consent = PrivateGscArmConsentSchema.safeParse(stored?.arm);
@@ -153,7 +154,7 @@ export async function createPrivateGscOAuth(
                     request: { ...scope, operationId: derivePrivateBrokerOccurrenceIdV1('private-gsc-occurrence-v1', arm.homeId, arm.accountId, arm.triggerId, scheduledFor) },
                     digest: stored.digest, standing: { ...scope, digest: stored.digest, needsCredential: true },
                     run: envelope => sync(arm, arm.property, latestFinalDate, controller.signal, envelope,
-                        { deployDays, coveredDeployPageStarts }),
+                        { deployDays, coveredDeployPageStarts, includeQueryPages }),
                 });
                 return reply.code(result.ok ? 200 : 409).send(result);
             } finally {
