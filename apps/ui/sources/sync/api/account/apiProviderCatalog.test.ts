@@ -291,6 +291,20 @@ describe('Provider catalog captured Account HTTP', () => {
         expect(getProviderCatalogSnapshot(scope)).toMatchObject({ status: 'ready', revision: 1 });
         expect(getStorage().getState().settingsVersion).toBe(7);
         expect(settingsWrites).toBe(0);
+        const writeAccount = await captureLazyActionAccountContext(home.id);
+        const previousEndpointStatus = getStorage().getState().endpointStatus;
+        try {
+            await expect(writeProviderCatalogInContext({ ...writeAccount, request: (path, init, options) => {
+                if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 && init?.method === 'POST') {
+                    getStorage().setState({ endpointStatus: 'offline' });
+                }
+                return writeAccount.request(path, init, options);
+            } }, { catalog, expectedRevision: 1 })).rejects.toMatchObject({ code: 'endpoint_offline', message: 'server_unreachable' });
+            expect(rowWrites).toBe(1);
+        } finally {
+            getStorage().setState({ endpointStatus: previousEndpointStatus });
+            writeAccount.dispose();
+        }
         unknownOutcome = true;
         await expect(writeProviderCatalog(scope, { catalog, expectedRevision: 1 })).rejects.toMatchObject({ code: 'outcome_unknown' });
         expect(rowWrites).toBe(2);

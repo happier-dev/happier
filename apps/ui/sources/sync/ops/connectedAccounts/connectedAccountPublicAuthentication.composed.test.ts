@@ -1576,6 +1576,7 @@ it.each([
     const saved: { current: ReturnType<typeof QualifiedConnectedAccountCredentialSnapshotV4Schema.parse> | null } = { current: null };
     const { QualifiedProviderAccountUsageWriteV4Schema } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4');
     const usageWrites: ReturnType<typeof QualifiedProviderAccountUsageWriteV4Schema.parse>[] = [];
+    let loseUsageAnswer = false;
     let vendorBegins = 0;
     let vendorPolls = 0;
     let credentialWrites = 0;
@@ -1650,6 +1651,7 @@ it.each([
             }
             if (method === 'POST' && request.pathname === '/v4/connect/qualified/provider-account-usage') {
                 usageWrites.push(QualifiedProviderAccountUsageWriteV4Schema.parse(await new Response(init?.body).json()));
+                if (loseUsageAnswer) throw new TypeError('network disconnected after recording usage');
                 return Response.json({ success: true, source: { status: 'linked' } });
             }
             return homes.request(input, init);
@@ -1794,6 +1796,24 @@ it.each([
             } });
         } else {
             expect(write).toMatchObject({ payloadMode: 'sealed_account_scoped_v1' });
+        }
+        if (mode === 'plain' && surface === 'ui') {
+            const { publishQualifiedAccountQuotaObservation } = await import('@/sync/api/account/apiProviderAccountUsage');
+            const { getStorage } = await import('@/sync/domains/state/storage');
+            const previousEndpointStatus = getStorage().getState().endpointStatus;
+            const onTransportIssued = vi.fn();
+            try {
+                await expect(publishQualifiedAccountQuotaObservation({ ...fresh, request: (path, init, options) => {
+                    getStorage().setState({ endpointStatus: 'offline' });
+                    return fresh.request(path, init, options);
+                } }, write, { onTransportIssued })).rejects.toMatchObject({ code: 'endpoint_offline', message: 'server_unreachable' });
+                expect(onTransportIssued).not.toHaveBeenCalled();
+                expect(usageWrites).toHaveLength(1);
+            } finally { getStorage().setState({ endpointStatus: previousEndpointStatus }); }
+            loseUsageAnswer = true;
+            const lost = await executor().execute('connectedServices.quota.refresh', { account: reopened.ref, scope: 'account' }, context);
+            expect(lost).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+            expect(usageWrites).toHaveLength(2);
         }
         expect(machinePaths.slice(machineReadsBeforeQuota)).toEqual([]);
         expect(machineRpcs).toBe(0);

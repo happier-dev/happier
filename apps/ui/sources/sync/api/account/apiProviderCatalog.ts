@@ -333,12 +333,16 @@ export async function writeProviderCatalogInContext(context: LazyActionAccountCo
     const cacheScope = resolveProviderConnectionsConditionalScope(context);
     invalidateConditionalHttpCacheForScope(cacheScope);
     let response: Response;
+    let issued = false;
     try {
         response = await context.request(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(mutation), signal,
-        }, { retry: 'none' });
-    } catch (error) { throw new ProviderCatalogOperationError(classifyHttpMutationRequestFailure({ error, issued: true, signal }), error); }
-    finally { invalidateConditionalHttpCacheForScope(cacheScope); }
+        }, { retry: 'none', onIssued: () => { issued = true; } });
+    } catch (error) {
+        const disposition = classifyHttpMutationRequestFailure({ error, issued, signal });
+        if (disposition === 'not_dispatched') throw error;
+        throw new ProviderCatalogOperationError(disposition, error);
+    } finally { invalidateConditionalHttpCacheForScope(cacheScope); }
     const payload: unknown = await response.json().catch(() => null);
     if (response.status === 503 && payload && typeof payload === 'object'
         && 'error' in payload && (payload.error === 'database_transaction_conflict_exhausted'

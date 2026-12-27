@@ -64,11 +64,10 @@ export async function publishQualifiedAccountQuotaObservation(
     options.signal?.throwIfAborted();
     account.assertCurrent();
     const body = QualifiedProviderAccountUsageWriteV4Schema.parse(write);
-    options.onTransportIssued?.();
     const response = await account.request('/v4/connect/qualified/provider-account-usage', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body), signal: options.signal,
-    });
+    }, { onIssued: options.onTransportIssued });
     if (!response.ok) await throwConnectedServiceApiError(response);
     return QualifiedProviderAccountUsageWriteSuccessV4Schema.parse(await response.json());
 }
