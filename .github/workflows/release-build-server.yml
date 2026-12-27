@@ -207,12 +207,12 @@ jobs:
           PACKAGED_PAYLOAD_PATH="${EXTRACT_DIR}/happier-server-v${RELEASE_VERSION}-${SERVER_TARGET}"
           PACKAGED_IROH_ROOT="${PACKAGED_PAYLOAD_PATH}/node_modules/@happier-dev/iroh-native"
           test -f "${PACKAGED_IROH_ROOT}/native/happier-iroh-native-lifecycle.${IROH_ADDON_TARGET}.node"
-          node "${PACKAGED_IROH_ROOT}/scripts/generate-native-release-evidence.mjs" \
+          node "${GITHUB_WORKSPACE}/packages/iroh-native/scripts/generate-native-release-evidence.mjs" \
             --manifest-path "${GITHUB_WORKSPACE}/packages/iroh-native/rust/Cargo.toml" \
             --output-dir "${PACKAGED_IROH_ROOT}/release-evidence" \
             --check
-          node "${PACKAGED_IROH_ROOT}/scripts/verify-node-addon-load.mjs" --package-root "$PACKAGED_IROH_ROOT"
-          bun "${PACKAGED_IROH_ROOT}/scripts/verify-node-addon-load.mjs" --package-root "$PACKAGED_IROH_ROOT"
+          node "${GITHUB_WORKSPACE}/packages/iroh-native/scripts/verify-node-addon-load.mjs" --package-root "$PACKAGED_IROH_ROOT"
+          bun "${GITHUB_WORKSPACE}/packages/iroh-native/scripts/verify-node-addon-load.mjs" --package-root "$PACKAGED_IROH_ROOT"
           PACKAGED_IROH_SMOKE="${PACKAGED_PAYLOAD_PATH}/iroh-native-server-compiled-smoke${IROH_SMOKE_SUFFIX}"
           cp "${GITHUB_WORKSPACE}/dist/iroh-native-server-compiled-smoke${IROH_SMOKE_SUFFIX}" "$PACKAGED_IROH_SMOKE"
           "$PACKAGED_IROH_SMOKE"

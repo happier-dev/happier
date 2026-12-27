@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 const repoRoot = new URL('../../', import.meta.url);
@@ -127,7 +127,6 @@ test('server release builds and loads one native Iroh leaf on each supported tar
   assert.match(workflow, /--targets "\$SERVER_TARGET"/u);
   assert.match(workflow, /PACKAGED_IROH_ROOT="\$\{PACKAGED_PAYLOAD_PATH\}\/node_modules\/@happier-dev\/iroh-native"/u);
   assert.match(workflow, /happier-iroh-native-lifecycle\.\$\{IROH_ADDON_TARGET\}\.node/u);
-  assert.match(workflow, /bun "\$\{PACKAGED_IROH_ROOT\}\/scripts\/verify-node-addon-load\.mjs" --package-root "\$PACKAGED_IROH_ROOT"/u);
   assert.match(workflow, /bun build --compile --target "\$BUN_TARGET"/u);
   assert.match(workflow, /"\$PACKAGED_IROH_SMOKE"/u);
   assert.match(builder, /includeIrohNativeReleaseEvidence:\s*true/u);
@@ -136,6 +135,26 @@ test('server release builds and loads one native Iroh leaf on each supported tar
     /generate-native-release-evidence\.mjs[\s\S]*?--output-dir "\$\{PACKAGED_IROH_ROOT\}\/release-evidence"[\s\S]*?--check/u,
   );
   assert.doesNotMatch(workflow, /--targets[^\n]*musl/u);
+});
+
+test('both release jobs check the unpacked archive with scripts that exist in the checkout', async () => {
+  // The archives carry the addon and its notices, never the package's own scripts.
+  for (const [file, stepName] of [
+    ['release.yml', 'Run retained conformance harness against the packaged wrapper'],
+    ['release-build-server.yml', 'Verify extracted server archive loads its packaged Iroh addon'],
+  ]) {
+    const workflow = await read(`.github/workflows/${file}`);
+    const step = workflow.split(`      - name: ${stepName}\n`)[1]?.split('\n      - name: ')[0];
+    assert.ok(step, `${file} has the unpacked archive check`);
+    const calls = [...step.matchAll(/^ +(node|bun) "([^"]*)\/packages\/iroh-native\/scripts\/([^"]+)"/gmu)];
+    assert.deepEqual(calls.map(([, runtime, root, script]) => [runtime, root, script]), [
+      ['node', '${GITHUB_WORKSPACE}', 'generate-native-release-evidence.mjs'],
+      ['node', '${GITHUB_WORKSPACE}', 'verify-node-addon-load.mjs'],
+      ['bun', '${GITHUB_WORKSPACE}', 'verify-node-addon-load.mjs'],
+    ], file);
+    assert.equal(step.match(/verify-node-addon-load\.mjs" --package-root "\$PACKAGED_IROH_ROOT"/gu)?.length, 2, file);
+    for (const [, , , script] of calls) await access(new URL(`packages/iroh-native/scripts/${script}`, repoRoot));
+  }
 });
 
 test('Linux releases load the packaged addon on the oldest supported C library', async () => {
