@@ -20868,6 +20868,10 @@ other people who have access both before and after it. A person whose role
 decreases remains in the retained audience. The Home derives both projections
 from its effective audience facts; clients display them without inferring access
 from local grants. Current clients accept omission of either enriched field.
+Names cover people the caller can already see: everybody for who may inspect the
+item's audience, otherwise people of folders the caller can open. The same request
+adds `losesAccess`, which is also true when nobody is named. Older strict 0.3
+readers reject that field, so upgrade the Home and Protocol readers together.
 ## Native Agent rollback scope (unreleased 0.3)
 
 The existing `session.rollback` Action and v1 Session RPC accept an optional

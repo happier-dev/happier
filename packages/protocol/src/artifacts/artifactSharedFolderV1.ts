@@ -95,6 +95,8 @@ export const ArtifactSharedFolderPlacementPreviewV1Schema = lazyZodSchema(() => 
   accessGained,
   accessWaiting,
   insideOthersFolder,
+  /** Also true when the people who lose access are not named to this caller. */
+  losesAccess: z.optional(z.boolean()),
   accessLost: z.array(placementAudience),
   accessRetained: z.optional(z.array(placementAudience)),
   accessDowngraded: z.optional(z.array(z.extend(placementAudience, {

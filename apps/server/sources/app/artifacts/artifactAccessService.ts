@@ -118,7 +118,7 @@ function resolveArtifactAccessFromFacts(row: ArtifactAccessFacts, actorAccountId
 }
 
 /** One inspection decision for grants, census, selected-detail reads and envelope commits. */
-function mayInspectArtifactAudience(kind: string | null, access: ArtifactAccess): boolean {
+export function mayInspectArtifactAudience(kind: string | null, access: ArtifactAccess): boolean {
     if (access.owner.kind === 'team') return access.canManageGrants;
     return access.level === 'owner' || getArtifactGrantInspectionPolicyV1(decodeArtifactKindV1(kind).kindHint) === 'all';
 }

@@ -19,7 +19,7 @@ import { mayManageResourceGrants, projectResourceGrantRows, resourceGrantCallerT
 import { afterTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
-import { acquireArtifactPublicationLocksInTx } from './artifactAccessService';
+import { acquireArtifactPublicationLocksInTx, mayInspectArtifactAudience, type ArtifactAccess } from './artifactAccessService';
 import { artifactOrdinarySqlPredicate, artifactVisibleWhere } from './artifactClassification';
 import { artifactKindAllowsFolderInheritance } from './artifactFolderKindPolicy';
 import { artifactAccessFactsSelect, artifactAccessSqlPredicate, artifactFactsAllowForeignWrites, artifactGrantFacts, qualifyArtifactTeamOwnerRowsInTx, resolveArtifactAccessFromFacts, resolveArtifactInheritedAudienceAccessFromFacts, withArtifactAccessFactsInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
@@ -337,6 +337,22 @@ async function admitArtifactSharedFolderMoveInTx(tx: Tx, input: FolderMove): Pro
     return { ok: true, value: { source: openSource, next, access, destination, fullSource: source } };
 }
 
+/**
+ * Accounts the caller can already see through folder grant reads. A private Team roster
+ * or a folder the caller cannot open can affect access without disclosing its members.
+ */
+function accountsReadableInFolders(paths: readonly (ArtifactSharedFolderPath | undefined)[], actorAccountId: string): ReadonlySet<string> {
+    const visible = new Set<string>();
+    for (const path of paths) {
+        for (const [index, folder] of path?.entries() ?? []) {
+            if (!resolveArtifactSharedFolderAccess([folder, ...path!.slice(index + 1)], actorAccountId)) continue;
+            visible.add(folder.accountId);
+            for (const { accountId } of projectResourceGrantRows(folder.grants).accountGrants) visible.add(accountId);
+        }
+    }
+    return visible;
+}
+
 export async function previewArtifactSharedFolderMoveInTx(tx: Tx, input: FolderMove) {
     const admitted = await admitArtifactSharedFolderMoveInTx(tx, input);
     if (!admitted.ok) return admitted;
@@ -344,18 +360,8 @@ export async function previewArtifactSharedFolderMoveInTx(tx: Tx, input: FolderM
     const fullNext: ArtifactSharedFolderPath = [fullSource[0], ...(destination ?? [])];
     const beforeLevels = resolveResourceGrantAudienceLevelsFromFacts(artifactSharedFolderGrantFacts(fullSource));
     const afterLevels = resolveResourceGrantAudienceLevelsFromFacts(artifactSharedFolderGrantFacts(fullNext));
-    // Name accounts the caller can already see through folder grant reads. A private Team roster
-    // or an ancestor the caller cannot open can affect access without disclosing its members.
-    const visible = new Set<string>();
-    for (const path of [source, next]) {
-        for (const [index, folder] of path.entries()) {
-            const readable = index === 0 || resolveArtifactSharedFolderAccess([folder, ...path.slice(index + 1)], input.actorAccountId);
-            if (!readable) continue;
-            visible.add(folder.accountId);
-            for (const { accountId } of projectResourceGrantRows(folder.grants).accountGrants) visible.add(accountId);
-        }
-    }
-    const change = await projectFolderAccessChangeInTx(tx, beforeLevels, afterLevels, true, visible);
+    const change = await projectFolderAccessChangeInTx(tx, beforeLevels, afterLevels, true,
+        accountsReadableInFolders([source, next], input.actorAccountId));
     const projectedParentId = projectFolder(source, access, input.actorAccountId).parentId;
     return { ok: true as const, value: {
         ...change,
@@ -509,7 +515,7 @@ export async function readArtifactSharedFolderPlacementInTx(tx: Tx, input: Folde
 }
 
 async function admitArtifactPlacementInTx(tx: Tx, input: FolderActor & Readonly<{ artifactId: string; folderId: string | null }>): Promise<FolderResult<{
-    before: PlacementFacts; after: PlacementFacts;
+    before: PlacementFacts; after: PlacementFacts; access: ArtifactAccess;
 }>> {
     const row = await readPlacementArtifactInTx(tx, input);
     const access = row && resolveArtifactAccessFromFacts(row, input.actorAccountId);
@@ -527,7 +533,7 @@ async function admitArtifactPlacementInTx(tx: Tx, input: FolderActor & Readonly<
         return { ok: false, error: 'artifact_folder_access_forbidden' };
     }
     const before: PlacementFacts = { ...row, accountId: row.accountId };
-    return { ok: true, value: { before, after: { ...before, sharedFolderId: input.folderId, folderPath,
+    return { ok: true, value: { access, before, after: { ...before, sharedFolderId: input.folderId, folderPath,
         teamCredentialsRefused: new Map([...before.teamCredentialsRefused, ...refused]) } } };
 }
 
@@ -566,15 +572,18 @@ async function projectFolderAccessChangeInTx(
 export async function previewArtifactSharedFolderPlacementInTx(tx: Tx, input: FolderActor & Readonly<{ artifactId: string; folderId: string | null; includeAccessDowngrade?: boolean }>) {
     const decision = await admitArtifactPlacementInTx(tx, input);
     if (!decision.ok) return decision;
-    const { before, after } = decision.value;
-    const { losesAccess: _losesAccess, ...change } = await projectFolderAccessChangeInTx(tx,
+    const { before, after, access } = decision.value;
+    const { losesAccess, ...change } = await projectFolderAccessChangeInTx(tx,
         resolveResourceGrantAudienceLevelsFromFacts(artifactGrantFacts(before)),
         resolveResourceGrantAudienceLevelsFromFacts(artifactGrantFacts(after)),
-        input.includeAccessDowngrade === true);
+        input.includeAccessDowngrade === true,
+        // Who may inspect the item's people sees all of them; anybody else only those of folders they can open.
+        mayInspectArtifactAudience(before.kind, access) ? undefined : accountsReadableInFolders([before, after]
+            .map(row => row.folderPath && withoutRefusedFolderGrants(row.folderPath, row.teamCredentialsRefused)), input.actorAccountId));
     return { ok: true as const, value: {
         currentFolderId: projectPlacement(before, input.actorAccountId).folder?.id ?? null,
         ...change,
-        ...(input.includeAccessDowngrade ? tellOthersFolder(after.folderPath, input.actorAccountId) : {}),
+        ...(input.includeAccessDowngrade ? { losesAccess, ...tellOthersFolder(after.folderPath, input.actorAccountId) } : {}),
     } };
 }
 

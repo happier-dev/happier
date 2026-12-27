@@ -8,6 +8,7 @@ import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1, LAUNCH_P
 import type { ArtifactAccessRecipientCensusResponseV1, ArtifactRecipientKeyEnvelopeCommitResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { readArtifactAudienceFactsV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { BOT_TEMPLATE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { runArtifactRecipientKeyPreparationV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { ArtifactSharedFolderPlacementPreviewV1Schema, type ArtifactSharedFolderKeyPreparationV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
@@ -304,6 +305,38 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             expect((await request(owner, 'DELETE', `/v1/artifact-folders/${root}/access/grants`, { principal: teamPrincipal })).statusCode).toBe(200);
             await expectRefusedEverywhere(reader);
             expect(await reviewList(reader)).toMatchObject({ items: [] });
+        });
+    });
+
+    it('names nobody from a folder the mover cannot open, and still says that somebody loses access', async () => {
+        const [owner, admin, reader] = await Promise.all(Array.from({ length: 3 }, () => db.account.create({ data: { encryptionMode: 'plain' } })));
+        const folder = await db.artifactSharedFolder.create({ data: { accountId: owner!.id, name: 'Drafts' } });
+        await db.artifactSharedFolderGrant.create({ data: { folderId: folder.id, principalKind: 'account', accountId: reader!.id,
+            accessLevel: 'view', createdByAccountId: owner!.id } });
+        const kind = BOT_TEMPLATE_ARTIFACT_KIND_V1;
+        const plain = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+        const template = await db.artifact.create({ data: { id: randomUUID(), accountId: owner!.id, sharedFolderId: folder.id,
+            kind: deriveArtifactStoredKindV1({ kind }), header: plain({ kind, title: 'Template' }), body: plain({ body: 'Template' }),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 1 } });
+        await db.artifactGrant.create({ data: { artifactId: template.id, principalKind: 'account', accountId: admin!.id,
+            accessLevel: 'admin', createdByAccountId: owner!.id } });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const preview = async (actor: { id: string }) => {
+                const response = await app.inject({ method: 'POST', url: `/v1/artifacts/${template.id}/folder/preview?includeAccessDowngrade=1`,
+                    headers: { 'x-test-user-id': actor.id, 'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) },
+                    payload: { folderId: null } });
+                expect(response.statusCode, response.body).toBe(200);
+                return ArtifactSharedFolderPlacementPreviewV1Schema.parse(response.json());
+            };
+            const hidden = await preview(admin!);
+            expect(hidden).toMatchObject({ currentFolderId: null, losesAccess: true, accessLost: [] });
+            expect(JSON.stringify(hidden)).not.toContain(reader!.id);
+            const named = { losesAccess: true, accessLost: [{ accountId: reader!.id, displayName: null }] };
+            expect(await preview(owner!)).toMatchObject(named);
+            // Somebody who can open the folder already sees who is in it.
+            await db.artifactSharedFolderGrant.create({ data: { folderId: folder.id, principalKind: 'account', accountId: admin!.id,
+                accessLevel: 'view', createdByAccountId: owner!.id } });
+            expect(await preview(admin!)).toMatchObject({ currentFolderId: folder.id, ...named });
         });
     });
 
