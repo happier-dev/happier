@@ -415,10 +415,26 @@ describe("Design collaboration", () => {
             const data = Buffer.from(replacement.blob.content.v, 'base64');
             const metadata = { kind: 'canvas-proposal-accept', artifactId, proposalRef, blobId: replacement.blob.blobId,
                 t: 'plain', sizeBytes: data.length, expectedRevision: revision, preparation: accept.preparation };
-            const response = await app.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
+            const upload = () => app.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
                 headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
                 payload: Buffer.concat([Buffer.from(JSON.stringify(metadata) + '\n'), data]),
             });
+            // The limit drops while the bytes are stored, and the refused upload can't be deleted at once.
+            const write = privateFiles.writePrivateFile;
+            const storing = vi.spyOn(privateFiles, 'writePrivateFile').mockImplementationOnce(async (key, content) => {
+                await write(key, content);
+                vi.stubEnv('HAPPIER_ARTIFACT_DOCUMENT_LIMIT_BYTES', '1');
+            });
+            const deletion = vi.spyOn(privateFiles, 'deletePrivateFile').mockRejectedValueOnce(new Error('Storage unavailable'));
+            try {
+                const refused = await upload();
+                expect(refused.statusCode, refused.body).toBe(413);
+            } finally { storing.mockRestore(); deletion.mockRestore(); vi.unstubAllEnvs(); }
+            expect(await db.artifact.findUnique({ where: { id: artifactId } })).toMatchObject({ bodyVersion: 1, currentBlobId: initial.blob.blobId });
+            expect(await db.discussionMessage.findUnique({ where: { id: proposalRef.messageId } }))
+                .toMatchObject({ docEditProposalDispositionV1: { state: 'open' } });
+            expect(await db.uploadedFile.count({ where: { accountId: owner.id } })).toBe(1);
+            const response = await upload();
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toMatchObject({ proposalRef, docEditProposalDispositionV1: {
                 state: 'accepted', acceptedRevision: { bodyVersion: 2 },

@@ -3,6 +3,7 @@ import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { assertPrivateStorageAvailable, deletePrivateFile, writePrivateFile } from '@/storage/blob/files';
+import { log } from '@/utils/logging/log';
 import type { PrivateFileWrite } from './privateFiles';
 
 // Existing Artifact prefix bytes are retained: they already identify physical
@@ -181,6 +182,15 @@ export async function discardAccountPrivateFileCandidate(input: Readonly<{
     await deleteAccountPrivateFileUpload({ id: custody.id, accountId: input.accountId, path: custody.path });
 }
 
+/** Discard after a refusal that is already the result: cleanup custody retries the file, so a failure here is only logged. */
+export async function discardAfterRefusal(discard: () => Promise<void>): Promise<void> {
+    try { await discard(); }
+    catch (error) {
+        log({ module: 'private-files', level: 'warn', errorName: error instanceof Error ? error.name : undefined },
+            'A refused upload stays in cleanup custody');
+    }
+}
+
 /** Capture before external IO; a failed write retains exact private cleanup custody. */
 export async function writeAccountPrivateFileCandidate(input: Readonly<{
     accountId: string; path: string; writingReuseKey: string; rejectedReuseKey: string; bytes: PrivateFileWrite;
@@ -191,5 +201,8 @@ export async function writeAccountPrivateFileCandidate(input: Readonly<{
     }));
     if (!captured) throw new Error('Private upload Account is unavailable');
     try { await writePrivateFile(input.path, input.bytes); }
-    catch (error) { await discardAccountPrivateFileCandidate(input); throw error; }
+    catch (error) {
+        await discardAfterRefusal(() => discardAccountPrivateFileCandidate(input));
+        throw error;
+    }
 }

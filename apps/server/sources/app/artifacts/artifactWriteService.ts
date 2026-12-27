@@ -28,6 +28,7 @@ import { prismaRuntime, isPrismaErrorCode } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readArtifactStorageEnv } from '@/app/features/catalog/readFeatureEnv';
 import { deletePrivateFile, PrivateStorageUnavailableError } from '@/storage/blob/files';
+import { discardAfterRefusal } from '@/storage/privateFiles/accountPrivateFileCustody';
 import { tryDeriveArtifactStoredKindV1, ArtifactStoredKindV1Schema, decodeArtifactKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, getArtifactContentDeliveryPolicyV1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, isDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -1028,7 +1029,7 @@ export async function createArtifact(params: {
         if (isTransactionStorageError(error) || error instanceof PrivateStorageUnavailableError) throw error;
         return { ok: false, error: "internal" };
     } finally {
-        if (!admitted) await discardArtifactBlobCandidate(preparedBlob);
+        if (!admitted) await discardAfterRefusal(() => discardArtifactBlobCandidate(preparedBlob));
     }
 }
 
@@ -1597,7 +1598,7 @@ export async function updateArtifact(params: {
         if (isTransactionStorageError(error) || error instanceof PrivateStorageUnavailableError) throw error;
         return { ok: false, error: "internal" };
     } finally {
-        if (!admitted) await discardArtifactBlobCandidate(preparedBlob);
+        if (!admitted) await discardAfterRefusal(() => discardArtifactBlobCandidate(preparedBlob));
     }
 }
 

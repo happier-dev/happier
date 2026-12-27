@@ -606,7 +606,9 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
             });
             const deletion = vi.spyOn(privateFiles, 'deletePrivateFile').mockRejectedValueOnce(new Error('Storage unavailable'));
             try {
-                expect((await app.inject({ method: 'POST', url: '/v1/artifacts/content/binary', headers: headers(owner.id), payload })).statusCode).toBe(500);
+                const refused = await app.inject({ method: 'POST', url: '/v1/artifacts/content/binary', headers: headers(owner.id), payload });
+                expect(refused.statusCode, refused.body).toBe(413);
+                expect(refused.json()).toMatchObject({ budget: 'document', limitBytes: 1 });
                 expect(await db.artifact.findUnique({ where: { id } })).toBeNull();
                 expect(await db.artifactBlob.findUnique({ where: { id: blobId } })).toBeNull();
                 const custody = await db.uploadedFile.findMany({ where: { accountId: owner.id } });

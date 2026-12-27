@@ -383,7 +383,7 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
         const deletion = vi.spyOn(files, 'deletePrivateFile').mockRejectedValueOnce(new Error('Deletion unavailable'));
         try {
             await expect(stageArtifactBlobAccountEncryptionConversion({ accountId: owner.id, artifactId: artifact.id,
-                blobId: blobs[0]!.blobId, content: { t: 'plain', v: 'AP8M' } })).rejects.toThrow();
+                blobId: blobs[0]!.blobId, content: { t: 'plain', v: 'AP8M' } })).rejects.toThrow('Write acknowledgement lost');
         } finally { upload.mockRestore(); deletion.mockRestore(); }
         const custody = await db.uploadedFile.findMany({ where: { accountId: owner.id } });
         expect(custody).toHaveLength(1);

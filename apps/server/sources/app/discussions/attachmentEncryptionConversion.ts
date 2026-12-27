@@ -5,7 +5,7 @@ import { db } from '@/storage/db';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { PrivateBinaryContentInput } from '@/storage/privateFiles/privateBinaryContent';
 import { inTx } from '@/storage/inTx';
-import { discussionAttachmentConversionUploadPrefix } from '@/storage/privateFiles/accountPrivateFileCustody';
+import { discardAfterRefusal, discussionAttachmentConversionUploadPrefix } from '@/storage/privateFiles/accountPrivateFileCustody';
 import { preparePrivateBinaryConversion, type PreparedPrivateBinaryConversion } from '@/storage/privateFiles/privateBinaryConversion';
 import { prepareDiscussionAttachmentWrite, openDiscussionAttachmentBytes, completeDiscussionAttachmentCandidateCustodyInTx,
     discardDiscussionAttachmentCandidate, discussionAttachmentCandidateStorageKey, discussionAttachmentRejectedUploadReuseKey,
@@ -41,7 +41,10 @@ export async function stageDiscussionAttachmentAccountEncryptionConversion(input
             }
             await completeDiscussionAttachmentCandidateCustodyInTx(tx, candidate, discussionConversionAttachmentCustody(candidate.row));
         });
-    } catch (error) { await discardDiscussionAttachmentCandidate(candidate); throw error; }
+    } catch (error) {
+        await discardAfterRefusal(() => discardDiscussionAttachmentCandidate(candidate));
+        throw error;
+    }
     return { t: input.content.t, uploadId: candidate.row.storageKey.split('/').at(-1)!, contentSha256: candidate.contentSha256 };
 }
 

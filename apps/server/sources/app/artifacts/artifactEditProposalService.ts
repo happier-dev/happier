@@ -15,6 +15,7 @@ import { acquireDiscussionMutationAccountsInTx, resolveDiscussionAudienceInTx, r
 import { discoverArtifactEditProposalSourceInTx, readArtifactEditProposalInTx, setDocEditProposalDispositionInTx, type StoredArtifactEditProposal, type StoredDocEditProposal } from '@/app/discussions/docEditProposals';
 import type { DiscussionFailureCode } from '@/app/discussions/serviceTypes';
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
+import { discardAfterRefusal } from '@/storage/privateFiles/accountPrivateFileCustody';
 import { acquireArtifactPublicationLocksInTx, projectPlainArtifactContent, readArtifactForCallerInTx, resolveArtifactAccessInTx, type ArtifactForCaller } from './artifactAccessService';
 import { captureArtifactOrphanBlobsInTx, cleanupArtifactOrphanBlobsAfterCommit, cleanupRejectedArtifactBlobUploads, discardArtifactBlobCandidate,
     prepareArtifactBlobWrite, type ArtifactBlobWriteInput, type PreparedArtifactBlobWrite } from './artifactBlobService';
@@ -189,7 +190,7 @@ export async function decideArtifactEditProposal(input: ArtifactEditProposalDeci
         await cleanupArtifactOrphanBlobsAfterCommit(ref.artifactId, obsolete);
         return result;
     } finally {
-        if (!committed) await discardArtifactBlobCandidate(preparedBlob);
+        if (!committed) await discardAfterRefusal(() => discardArtifactBlobCandidate(preparedBlob));
     }
 }
 

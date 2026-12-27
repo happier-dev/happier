@@ -16,7 +16,7 @@ import { ArtifactCreateIdConflictError, createArtifactTx, deleteArtifact, update
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { isPrismaErrorCode } from '@/storage/prisma';
-import { log } from '@/utils/logging/log';
+import { discardAfterRefusal } from '@/storage/privateFiles/accountPrivateFileCustody';
 import { projectStoredContentPublicShare, updateAdmittedArtifactPublicShareInTx, writeNewCloudDesignPublicShareInTx } from './storedContentPublicShare';
 import { resolveStoredContentPublicShareSubjectOrigin } from './storedContentPublicShareOrigin';
 
@@ -103,15 +103,6 @@ async function preparePublicationBlob(input: PublicationAddress, blob: BlobInput
     }));
 }
 
-async function discardPublicationBlob(prepared: PreparedArtifactBlobWrite | undefined) {
-    try {
-        await discardArtifactBlobCandidate(prepared);
-    } catch (error) {
-        log({ module: 'cloud-design-publication', level: 'warn', errorName: error instanceof Error ? error.name : undefined },
-            'Rejected preview upload remains in Artifact custody');
-    }
-}
-
 export async function getCloudDesignPublication(input: PublicationAddress & Readonly<{
     configEnv: NodeJS.ProcessEnv; includeBody?: boolean; previewBodyVersion?: number;
 }>) {
@@ -186,7 +177,7 @@ export async function publishCloudDesignPreview(input: PublicationContext, reque
         }
         throw error;
     } finally {
-        if (!admittedBlob) await discardPublicationBlob(preparedBlob);
+        if (!admittedBlob) await discardAfterRefusal(() => discardArtifactBlobCandidate(preparedBlob));
     }
 }
 
@@ -235,7 +226,7 @@ export async function updateCloudDesignPublication(input: PublicationContext & {
         if (error instanceof PublicationRefused) return error.result;
         throw error;
     } finally {
-        if (!admittedBlob) await discardPublicationBlob(preparedBlob);
+        if (!admittedBlob) await discardAfterRefusal(() => discardArtifactBlobCandidate(preparedBlob));
     }
 }
 

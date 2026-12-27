@@ -2,6 +2,7 @@ import type { AccountEncryptionMigrateArtifactsDirective } from '@happier-dev/pr
 import type { ArtifactBlobAccountEncryptionStageV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { discardAfterRefusal } from '@/storage/privateFiles/accountPrivateFileCustody';
 import { artifactBlobCandidateStorageKey as artifactConversionBlobKey, artifactBlobConversionUploadPrefix, artifactBlobRejectedUploadReuseKey, completeArtifactBlobCandidateCustodyInTx, openArtifactBlobBytes, prepareArtifactBlobWrite, discardArtifactBlobCandidate, type ArtifactBlobRow, type PreparedArtifactBlobWrite } from './artifactBlobService';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { preparePrivateBinaryConversion } from '@/storage/privateFiles/privateBinaryConversion';
@@ -39,7 +40,10 @@ export async function stageArtifactBlobAccountEncryptionConversion(input: Readon
             }
             await completeArtifactBlobCandidateCustodyInTx(tx, candidate, artifactConversionBlobCustody(candidate.row));
         });
-    } catch (error) { await discardArtifactBlobCandidate(candidate); throw error; }
+    } catch (error) {
+        await discardAfterRefusal(() => discardArtifactBlobCandidate(candidate));
+        throw error;
+    }
     return { t: input.content.t, uploadId: candidate.row.storageKey.split('/').at(-1)!, contentSha256: candidate.contentSha256 };
 }
 
