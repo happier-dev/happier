@@ -179,6 +179,8 @@ describe('workflowProblemPresentation', () => {
         ['project_files_copy_unavailable', 'workflows.problem.projectFilesCopyUnavailable'],
         ['project_files_copy_source_offline', 'workflows.problem.projectFilesCopySourceOffline'],
         ['project_files_copy_source_unreadable', 'workflows.problem.projectFilesCopySourceUnreadable'],
+        ['machines_unreachable', 'workspaceSync.error.machinesUnreachable'],
+        ['machines_unreachable_no_relay', 'workspaceSync.error.machinesUnreachableNoRelay'],
         ['ACP_CATALOG_UNAVAILABLE', 'settings.acpCatalogUnavailable'],
         ['agent_isolation_unavailable', 'errors.agentIsolationUnavailable'],
         ['ssh_host_key_changed', 'settings.accessEndpoints.limitation.host-key-mismatch'],
@@ -409,6 +411,8 @@ describe('workflowProblemPresentation', () => {
         ['project_files_copy_unavailable', 'workflows.problem.projectFilesCopyUnavailable'],
         ['project_files_copy_source_offline', 'workflows.problem.projectFilesCopySourceOffline'],
         ['project_files_copy_source_unreadable', 'workflows.problem.projectFilesCopySourceUnreadable'],
+        ['machines_unreachable', 'workspaceSync.error.machinesUnreachable'],
+        ['machines_unreachable_no_relay', 'workspaceSync.error.machinesUnreachableNoRelay'],
         ['agent_isolation_unavailable', 'errors.agentIsolationUnavailable'],
     ])('explains the precise workspace preparation refusal %s without retry', (errorCode, message) => {
         const failure = WorkflowActionFailureV1Schema.parse({ ok: false, errorCode: 'target_unavailable',

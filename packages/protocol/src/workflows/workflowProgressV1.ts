@@ -1152,7 +1152,15 @@ const workflowProjectFilesCopyProblemCopy = {
   [WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1]: WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_PROBLEM_COPY_V1,
   [WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1]: WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_PROBLEM_COPY_V1,
   [WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_V1]: WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_PROBLEM_COPY_V1,
-};
+  machines_unreachable: {
+    key: 'workspaceSync.error.machinesUnreachable',
+    text: 'These machines can’t reach each other, even through this Home’s relay. Check that no firewall or VPN blocks either one, then try again.',
+  },
+  machines_unreachable_no_relay: {
+    key: 'workspaceSync.error.machinesUnreachableNoRelay',
+    text: 'These machines can’t reach each other. Connect both to the same network, or ask the person who runs this Home to allow a relay. Then try again.',
+  },
+} as const;
 
 export function readWorkflowProjectFilesCopyProblemCopyV1(code: string | undefined) {
   return isWorkflowProjectFilesCopyRefusalV1(code) ? workflowProjectFilesCopyProblemCopy[code] : undefined;

@@ -178,6 +178,8 @@ export const WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1 = [
   WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1,
   WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1,
   WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_V1,
+  'machines_unreachable',
+  'machines_unreachable_no_relay',
 ] as const;
 type WorkflowProjectFilesCopyRefusalV1 = typeof WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1[number];
 

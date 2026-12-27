@@ -92,7 +92,6 @@ export function createScheduledProjectWorkspaceCopy(input: Readonly<{
     } catch (error) {
       signal?.throwIfAborted();
       const code = readActionErrorCodeV1(error) ?? undefined;
-      // The Run keeps only the plain refusal; this file is where somebody finds out what broke.
       logger.warnLocalFile('[Workflow] Project files copy failed', { runId: claim.runId, sourceMachineId: source.machineId,
         errorName: error instanceof Error ? error.name : typeof error, ...(code ? { errorCode: code } : {}) });
       if (code === 'automation_rearm_required' || isWorkflowProjectFilesCopyRefusalV1(code)) {

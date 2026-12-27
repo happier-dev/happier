@@ -129,15 +129,20 @@ it('ends the Run with the Home\'s own reason when the Home refuses the start', a
   expect(home.attempt).toBe(1);
 });
 
-it('reports an unresolved Copy once to the Home as a content-free refusal', async () => {
-  const reason = 'project_files_copy_unavailable';
+it.each([
+  'project_files_copy_unavailable',
+  'project_files_copy_source_offline',
+  'project_files_copy_source_unreadable',
+  'machines_unreachable',
+  'machines_unreachable_no_relay',
+])('reports Copy once failure %s to the Home as a content-free refusal', async (reason) => {
   const { home, failRun } = await createComputer(async () => ({ state: 'failed', reason, admission: 'refused' }));
   expect(home).toMatchObject({ state: 'failed', attempt: 1 });
   expect(failRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ errorCode: reason, errorDetailEnvelope: null, attempt: 1 }));
 });
 
 it('records the refused start on a Home that only accepts the earlier reason codes', async () => {
-  const reason = 'project_files_copy_unavailable';
+  const reason = 'machines_unreachable';
   const refused = { state: 'failed', reason, admission: 'refused' };
   const { home, failRun, results } = await createComputer(async () => refused, undefined, code => code === 'target_unavailable');
   expect(home).toMatchObject({ state: 'failed', attempt: 1 });
