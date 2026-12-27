@@ -416,7 +416,8 @@ export type DeploymentDraftFrame = Readonly<{
 }>;
 export type DeploymentDraftStepsHost = Readonly<{
   onFrame: (frame: DeploymentDraftFrame) => void;
-  onExit: () => void;
+  /** Back from Where: `kept` when the entered values may return with the same source, never for an unconfirmed Create. */
+  onExit: (kept: boolean) => void;
   footerLogOutlet?: HappierNodeOutlet;
 }>;
 
@@ -1654,7 +1655,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       setConfigureVisited(true);
       setFormStep('configure');
     });
-    const exitUnconfirmedDraft = props.steps?.onExit ?? props.onDiscard;
+    const exitUnconfirmedDraft = () => { if (props.steps) props.steps.onExit(false); else props.onDiscard(); };
     // A failed or canceled first deploy leads back to Setup on the Environment it saved. A resource the platform already
     // made waits for its own link first.
     const failedSavedDeploy = draftStep === 'deploying'
@@ -1693,7 +1694,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         setFormStep('where');
         return;
       }
-      if (draftStep === 'where') { props.steps?.onExit(); return; }
+      if (draftStep === 'where') { props.steps?.onExit(true); return; }
       if (createOutcomeUnknown) exitUnconfirmedDraft();
       else if (partialEnvironment) props.onDiscard();
       else if (stepReview) answerStepConfirmation(false);

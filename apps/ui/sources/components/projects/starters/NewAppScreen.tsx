@@ -39,6 +39,7 @@ import {
   type NewAppSessionDraftDoor as Door,
 } from './newAppDraftSession';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { PageFrame } from '@/components/ui/layout/PageFrame';
@@ -335,9 +336,12 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       ? { kind: 'catalogApp', app: incomingSuggestionRoute.app, targetId: incomingSuggestionRoute.targetId }
       : null);
   const [deployFrame, setDeployFrame] = React.useState<DeploymentDraftFrame | null>(null);
-  const leaveDeploy = React.useCallback(() => {
+  const [deployGeneration, setDeployGeneration] = React.useState(0);
+  // Back to the source step keeps the draft mounted out of sight, so choosing the same source again continues with every
+  // entered value; its last frame is what says there is one.
+  const leaveDeploy = React.useCallback((kept: boolean) => {
     setStep(deploySource?.kind === 'catalogApp' && deploySource.targetId ? 'auto' : 'start');
-    setDeployFrame(null);
+    if (!kept) setDeployFrame(null);
   }, [deploySource]);
   const [footerLogOutlet] = React.useState(createHappierNodeOutlet);
   const deploySteps = React.useMemo(() => ({
@@ -346,10 +350,13 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     ...(dialog ? { footerLogOutlet } : {}),
   }), [dialog, footerLogOutlet, leaveDeploy]);
   const startDeploy = React.useCallback((next: NewAppDeploySource) => {
-    setDeploySource(next);
-    setDeployFrame(null);
+    if (deployFrame === null || retainDeep(deploySource, next) !== deploySource) {
+      setDeploySource(next);
+      setDeployFrame(null);
+      setDeployGeneration((current) => current + 1);
+    }
     setStep('deploy');
-  }, []);
+  }, [deployFrame, deploySource]);
   const chooseCode = React.useCallback((next: Pick<ProjectSourceV1, 'id' | 'name'> | null) => {
     userInteractedRef.current = true;
     setCodeSource(next);
@@ -825,7 +832,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       // With nowhere to go back to, a page's arrow leaves: what was saved or started stays.
       if (deployFrame?.canGoBack === false) close();
       else if (deployFrame) deployFrame.back();
-      else leaveDeploy();
+      else leaveDeploy(false);
     }
     // A setup chosen from the suggestions goes back to those cards, kept; a starter picked by hand, to the source step.
     else if (step === 'describe') setStep(suggestion ? 'auto' : 'start');
@@ -1213,15 +1220,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       : name && handoffPhase === 'deploying' ? t('newApp.deploy.liveDeploying', { name }) : t('newApp.title'));
     // A Compose, image or catalog run has no branch to say in its lead, so its head says what went where instead (R5 D3).
     const bandSubtitle = runHead?.lead ?? deployFrame?.route ?? '';
-    body = (
-      <View testID="newApp.deploy">
-        {header(deployHandedOff ? bandTitle : title, deployHandedOff ? bandSubtitle : heroDescription)}
-        <React.Suspense fallback={<SurfaceStateCard kind="loading" layout="inline" title={t('common.loading')} />}>
-          <NewAppDeploySteps serverId={lifetime.scope.serverId} lifetime={lifetime} source={deploySource} machine={scopedMachine}
-            projectSourceId={props.projectSourceId ?? null} phone={phone} steps={deploySteps} setupActive={deployStep === 'configure'} onLeave={stepAside} />
-        </React.Suspense>
-      </View>
-    );
+    body = header(deployHandedOff ? bandTitle : title, deployHandedOff ? bandSubtitle : heroDescription);
   } else if (step === 'auto') {
     const recommending = auto.view.kind === 'recommendations';
     const chosenCard = auto.view.kind === 'recommendations' ? auto.view.cards.find((card) => card.id === auto.chosenCardId) ?? null : null;
@@ -1452,6 +1451,22 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     );
   }
 
+  const deployShown = step === 'deploy';
+  if (deploySource && lifetime && (deployShown || deployFrame !== null)) {
+    body = (
+      <>
+        {deployShown ? null : body}
+        <View key="deploy" testID={deployShown ? 'newApp.deploy' : undefined} style={deployShown ? undefined : styles.deployKept}>
+          {deployShown ? body : null}
+          <React.Suspense fallback={<SurfaceStateCard kind="loading" layout="inline" title={t('common.loading')} />}>
+            <NewAppDeploySteps key={deployGeneration} serverId={lifetime.scope.serverId} lifetime={lifetime} source={deploySource} machine={scopedMachine}
+              projectSourceId={props.projectSourceId ?? null} phone={phone} steps={deploySteps} setupActive={deployStep === 'configure'} onLeave={stepAside} />
+          </React.Suspense>
+        </View>
+      </>
+    );
+  }
+
   const settledHeading = heading as Readonly<{ title: string; description: string }> | null;
   // Each step, and each settled phase of Describe your app, is its own screen. The starter step holds the card's full
   // bound from its first frame, so its sections settle inside it (PAGE-ACCEPT-176 R8-D8). The source step fits its
@@ -1481,7 +1496,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   }>({ scopeKey: draftScopeKey, skipSave: false, query, codeSource, door });
   latestSessionDraftRef.current = {
     scopeKey: draftScopeKey,
-    skipSave: deployHandedOff || Boolean(deployFrame?.savedNote) || create?.kind === 'projectReady',
+    skipSave: deployHandedOff || (deployStep !== null && Boolean(deployFrame?.savedNote)) || create?.kind === 'projectReady',
     query,
     codeSource,
     door,
@@ -1769,6 +1784,7 @@ function NewAppStepHeading(props: Readonly<{ title: string; description: string 
 const styles = StyleSheet.create((theme) => ({
   stepHeading: { gap: theme.space.s4 },
   root: { flex: 1 },
+  deployKept: { display: 'none' },
   list: { flex: 1 },
   // The line stands on the section titles' edge, as the lab's callout does.
   haveCode: {

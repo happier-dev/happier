@@ -313,6 +313,8 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
         expect(deployed).toEqual([]);
         await act(async () => frame().back());
         expect(onExit).toHaveBeenCalledOnce();
+        // Never kept for the same source: it would come back with the unconfirmed Create.
+        expect(onExit).toHaveBeenCalledWith(false);
         expect(saved).toEqual([]);
         // R20-D8: the dialog steps aside for another destination, then its entry opens it again. The writing stays;
         // the unconfirmed Create does not, so the person presses again instead of facing a stale result.

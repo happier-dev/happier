@@ -210,6 +210,55 @@ describe('Deploy an app’s ask in its own sheet (NewAppScreen in the modal card
     } finally { account.dispose(); storage.setState(previous); Object.assign(viewport, { width: 1440, height: 900 }); }
   });
 
+  it('keeps what was entered in Setup when Back goes to the source step, until another source is chosen', async () => {
+    const homeId = `srv_${'8'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Back keeps', serverUrl: 'https://new-app-back-keeps.test',
+      accountId: 'alice', serverIdentityId: homeId, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+      homes.answer(serverId, `GET ${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`, { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) });
+      await publishMachineInventoryForTest(account.accountLifetime.scope,
+        [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+      const config = { id: 'new-app', type: 'custom' as const, component: NewAppScreen, props: {}, ...newAppDialogPresentation() };
+      const screen = await renderScreen(<CustomModal visible onClose={() => {}} config={config as never} />);
+      const shown = (id: string) => screen.findByTestId(id);
+      const field = (id: string) => screen.findAllByType(FieldTextInput).find(node => node.props.testID === id)!;
+      const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+      const type = (id: string, value: string) => act(async () => { field(id).props.onChangeText(value); });
+      const toSetup = async () => {
+        await screen.pressByTestIdAsync('newApp.continue');
+        await settle(() => expect(shown('project-deployments.draft.continue')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('project-deployments.draft.continue');
+        await settle(() => expect(shown('project-deployments.draft.project.newName')).not.toBeNull());
+      };
+      const toSource = async () => {
+        await screen.pressByTestIdAsync('newApp.back');
+        await settle(() => expect(shown('project-deployments.draft.continue')).not.toBeNull());
+        await screen.pressByTestIdAsync('newApp.back');
+        await settle(() => expect(shown('newApp.continue')).not.toBeNull());
+      };
+      await settle(() => expect(shown('newApp.built.compose'), screen.getTextContent()).not.toBeNull());
+      await screen.pressByTestIdAsync('newApp.built.compose');
+      await toSetup();
+      const compose = 'services:\n  web:\n    image: nginx\n';
+      await type('project-deployments.draft.project.newName', 'storefront');
+      await type('project-deployments.draft.composeDocument', compose);
+      await toSource();
+      await toSetup();
+      expect(field('project-deployments.draft.project.newName').props.value).toBe('storefront');
+      expect(field('project-deployments.draft.composeDocument').props.value).toBe(compose);
+      // Another source is another app: it starts empty.
+      await toSource();
+      await screen.pressByTestIdAsync('newApp.built.image');
+      await toSetup();
+      expect(field('project-deployments.draft.project.newName').props.value).toBe('');
+      expect(field('project-deployments.draft.imageName').props.value).toBe('');
+      await screen.unmount();
+    } finally { account.dispose(); storage.setState(previous); }
+  });
+
   // Finding 87: Back led to Where ("Nothing is created yet") and its Continue straight to the same error again.
   it('goes Back from a failed first deploy to Setup, changes the saved Environment there and deploys that one again', async () => {
     const homeId = `srv_${'6'.repeat(32)}`;
