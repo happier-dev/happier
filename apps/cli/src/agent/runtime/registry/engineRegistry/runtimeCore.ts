@@ -1,9 +1,6 @@
 import type { AgentConversationOpener, AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import type {
-    ResolvedAgentRuntimeContribution,
-} from '@/plugins/projection/registry/types';
 import {
     readAgentExecutionRunCapabilities,
     readAgentPrimaryRuntime,
@@ -109,10 +106,6 @@ export function resolveSessionOwnedRunToolPolicy(params: Readonly<{
         unlistedTools: options.start?.unlistedTools,
         ...(Object.hasOwn(options, 'causalPermissionAuthority') ? { causalPermissionAuthority: options.causalPermissionAuthority } : {}),
     };
-}
-
-export function shouldNormalizeManifestOnlyAcpBackend(backend: ResolvedAgentRuntimeContribution): boolean {
-    return backend.runtimeKind === 'acp';
 }
 
 export async function resolveBackendRuntimeCore(params: Readonly<{

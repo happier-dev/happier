@@ -574,7 +574,7 @@ import {
 import { persistProtectedRunnerOwnerMetadata } from '../agentRuntime/persistProtectedRunnerNativeSessionIdentity';
 import { authorizeRunnerAgentNewTurn, authorizeRunnerAgentTurnAdmission, type RunnerSessionBrokeredTeamEndpoint } from '../agentRuntime/runnerAgentTurnAdmission';
 import { attestRetainedAgentForVoice, createRunnerAgentDaemonFacetService } from '../agentRuntime/runnerAgentDaemonFacetService';
-import { projectRunnerDaemonPluginServicesFailure, projectRunnerDaemonPluginServicesFailureDiagnostic } from '../agentRuntime/runnerDaemonPluginServicesHost';
+import { projectRunnerDaemonPluginServiceOperationFailure, projectRunnerDaemonPluginServicesFailure, projectRunnerDaemonPluginServicesFailureDiagnostic } from '../agentRuntime/runnerDaemonPluginServicesHost';
 
 import { authorizeTrackedRunnerAgentDaemonServiceOperation } from '../agentRuntime/authorizeTrackedRunnerAgentDaemonServiceOperation';
 import { RunnerAgentDaemonFacetOperationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonFacetProtocol';
@@ -16005,11 +16005,7 @@ export async function startDaemonSessionControlRuntime(
                 }),
               };
             } catch (error) {
-              const operation = pluginServiceOperation.data;
-              const failure = projectRunnerDaemonPluginServicesFailure(error,
-                operation.kind === 'plugin_services.prepare_v1' ? 'dispatch' : undefined,
-                operation.kind === 'plugin_services.prepare_v1' && operation.providerTransition
-                  ? { preserveProviderError: true } : undefined);
+              const failure = projectRunnerDaemonPluginServiceOperationFailure(error, pluginServiceOperation.data);
               if (failure.cause) {
                 logger.warnLocalFile(JSON.stringify({
                   kind: pluginServiceOperation.data.kind === 'plugin_services.prepare_v1'

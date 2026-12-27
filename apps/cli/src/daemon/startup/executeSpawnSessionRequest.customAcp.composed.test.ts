@@ -4687,7 +4687,12 @@ describe('Custom ACP fresh daemon launch composition', () => {
   it('carries each qualified definition through execution surfaces and bootstrap into its exact spawn specification', async () => {
     installPlainLaunchHomeBoundary();
     for (const definitionId of ['alpha', 'beta']) {
-      let reachedLaunch = false;
+      const accountReads = vi.mocked(axios.get);
+      accountReads.mockClear();
+      const catalogReadCount = () => accountReads.mock.calls.filter(([url]) =>
+        new URL(String(url)).pathname === '/v1/account/entity-rows/acp').length;
+      const observations: { beforePresentation?: number; afterPresentation?: number; output?: string } = {};
+      await writeFile(join(storage.home, `${definitionId}.mjs`), 'process.stdout.write(process.env.DF38_SELECTION ?? "");');
       const result = await executeSpawnSessionRequest(params(definitionId, async () => {
         const bootstrapDir = join(configuration.happyHomeDir, 'tmp', 'runner-agent-session-bootstraps');
         const files = await readdir(bootstrapDir);
@@ -4695,23 +4700,30 @@ describe('Custom ACP fresh daemon launch composition', () => {
         const bootstrap = AgentRuntimeRunnerBootstrapV1Schema.parse(JSON.parse(await readFile(join(bootstrapDir, files[0]!), 'utf8')));
         const descriptor = RuntimeDescriptorV1Schema.parse(bootstrap.launch?.runtimeDescriptorV1);
         expect(descriptor.agent.definitionId).toBe(definitionId);
+        observations.beforePresentation = catalogReadCount();
         const selectedTarget = AgentExecutionTargetV1Schema.parse({ kind: 'agent',
           identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId });
         expect(await resolveTrackedSessionTerminalPresentation({ trackingKey: legacyPidSessionTrackingKey(process.pid), startedBy: 'daemon', pid: process.pid,
           spawnOptions: { directory: storage.home, agentTarget: selectedTarget,
             backendTarget: projectResolvedAgentBackendTarget(selectedTarget, descriptor.agentId),
             runtimeDescriptorV1: descriptor } }, 'plain')).toEqual({ kind: 'none' });
+        observations.afterPresentation = catalogReadCount();
         const launch = await resolveAccountConfiguredAcpLaunchForAgent({ identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1,
           startupRuntimeDescriptorV1: descriptor });
-        expect(await launch?.resolveHostLaunch({ cwd: storage.home })).toMatchObject({
-          command: process.execPath, args: [`${definitionId}.mjs`], env: { DF38_SELECTION: definitionId } });
-        reachedLaunch = true;
-        // The production pre-launch custody hook refuses physical execution;
-        // the test observes the real spec without launching another daemon.
+        const command = await launch?.resolveHostLaunch({ cwd: storage.home });
+        if (!command) throw new Error('Expected the admitted executable');
+        expect(command).toMatchObject({ command: process.execPath, args: [`${definitionId}.mjs`], env: { DF38_SELECTION: definitionId } });
+        observations.output = execFileSync(command.command, command.args, {
+          cwd: storage.home, env: { DF38_SELECTION: command.env?.DF38_SELECTION }, encoding: 'utf8',
+        });
         return false;
       }));
-      expect({ reachedLaunch, result }, JSON.stringify(result)).toMatchObject({ reachedLaunch: true,
-        result: { type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE' } });
+      expect(result).toMatchObject({ type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE' });
+      // Admission and executable validation can open the selected definition.
+      expect(observations.beforePresentation).toBeGreaterThanOrEqual(1);
+      expect(observations.beforePresentation).toBeLessThanOrEqual(2);
+      expect(observations.afterPresentation).toBe(observations.beforePresentation);
+      expect(observations.output).toBe(definitionId);
     }
   });
 

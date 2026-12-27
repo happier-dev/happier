@@ -162,6 +162,17 @@ export function projectRunnerDaemonPluginServicesFailure(
     };
 }
 
+export function projectRunnerDaemonPluginServiceOperationFailure(
+    error: unknown,
+    operation: RunnerDaemonPluginServiceOperationV1,
+): Extract<AgentRuntimeDaemonServiceResponseV1, { ok: false }>['error'] {
+    const preparing = operation.kind === 'plugin_services.prepare_v1';
+    return projectRunnerDaemonPluginServicesFailure(error, preparing ? 'dispatch' : undefined, {
+        preserveProviderError: operation.kind === 'plugin_services.managed_provider.start_v1'
+            || (preparing && Boolean(operation.providerTransition)),
+    });
+}
+
 export function createRunnerDaemonPluginServicesPreparationError(
     error: unknown,
     stage: RunnerDaemonPluginServicesPreparationCauseV1['stage'],

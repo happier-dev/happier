@@ -8,6 +8,7 @@ import { createMissingCliEngineAdapter } from '../createCliRuntimeCore';
 import { resolvePluginBackendSurfaceHandlers } from '../resolvePluginBackendSurfaceHandlers';
 import {
     createEmptyBackendExecutionSurfaces,
+    type BackendExecutionSurfaces,
     type EngineAdapterResolution,
     type EngineResolutionDiagnostic,
 } from '../engineRegistryTypes';
@@ -103,7 +104,7 @@ export async function preloadEngineRuntimeCore(): Promise<void> {
     await import('./runtimeCore');
 }
 
-export async function resolveEngineAdapterResolutionFromRegistry(params: Readonly<{
+type EngineRegistryResolutionInput = Readonly<{
     backendId: string;
     agentTarget?: ResolveEngineRegistryParams['agentTarget'];
     startupRuntimeDescriptorV1?: ResolveEngineRegistryParams['startupRuntimeDescriptorV1'];
@@ -122,7 +123,26 @@ export async function resolveEngineAdapterResolutionFromRegistry(params: Readonl
         ResolveEngineRegistryParams['runnerAgentSessionRuntimeSource'];
     prepareTeamCredentialProviderBinding?:
         ResolveEngineRegistryParams['prepareTeamCredentialProviderBinding'];
-}>): Promise<EngineAdapterResolution | null> {
+}>;
+
+export async function resolveEngineAdapterResolutionFromRegistry(
+    params: EngineRegistryResolutionInput,
+): Promise<EngineAdapterResolution | null> {
+    return await resolveFromRegistry(params, 'adapter');
+}
+
+export async function resolveEngineExecutionSurfacesFromRegistry(
+    params: EngineRegistryResolutionInput,
+): Promise<BackendExecutionSurfaces | null> {
+    return await resolveFromRegistry(params, 'surfaces');
+}
+
+function resolveFromRegistry(params: EngineRegistryResolutionInput, mode: 'adapter'): Promise<EngineAdapterResolution | null>;
+function resolveFromRegistry(params: EngineRegistryResolutionInput, mode: 'surfaces'): Promise<BackendExecutionSurfaces | null>;
+async function resolveFromRegistry(
+    params: EngineRegistryResolutionInput,
+    mode: 'adapter' | 'surfaces',
+): Promise<EngineAdapterResolution | BackendExecutionSurfaces | null> {
     const matchingRunnerSource =
         params.runnerAgentSessionRuntimeSource?.identity.backendId
                 === params.backendId
@@ -225,6 +245,7 @@ export async function resolveEngineAdapterResolutionFromRegistry(params: Readonl
 
     const runtimeRegistry = params.runtimeRegistry;
     if (!runtimeRegistry && !runnerRuntimeSource) {
+        if (mode === 'surfaces') return createEmptyBackendExecutionSurfaces();
         return {
             backendId: backend.id,
             agentId: agent.id,
@@ -244,10 +265,6 @@ export async function resolveEngineAdapterResolutionFromRegistry(params: Readonl
         };
     }
 
-    const {
-        resolveBackendRuntimeCore,
-        shouldNormalizeManifestOnlyAcpBackend,
-    } = await import('./runtimeCore');
     const engineEntry = runtimeRegistry
         ? readRuntimeRegistryBackendEngineEntry(runtimeRegistry, backend)
         : undefined;
@@ -264,7 +281,7 @@ export async function resolveEngineAdapterResolutionFromRegistry(params: Readonl
         backend,
         agent,
         engineEntry,
-        manifestOnlyPluginRuntime: shouldNormalizeManifestOnlyAcpBackend(backend),
+        manifestOnlyPluginRuntime: backend.runtimeKind === 'acp',
         runnerAgentSessionRuntimeSource: runnerRuntimeSource !== null,
     });
     const leasedRuntime = shouldLeaseDaemonRuntime
@@ -311,6 +328,9 @@ export async function resolveEngineAdapterResolutionFromRegistry(params: Readonl
         ...engineSurfaces,
         externalSession: registeredAgentSurfaces.externalSession,
     };
+    if (mode === 'surfaces') return executionSurfaces;
+
+    const { resolveBackendRuntimeCore } = await import('./runtimeCore');
     const admittedConfiguredAcp = runnerRuntimeSource?.startupConfiguredAcp;
     const configuredLaunch = !agent.identity || !isCustomAcpAgentContributionIdentityV1(agent.identity)
         ? null
@@ -335,7 +355,7 @@ export async function resolveEngineAdapterResolutionFromRegistry(params: Readonl
             agentTarget: params.agentTarget,
             startupRuntimeDescriptorV1,
             savedSecretOperationContext: params.savedSecretOperationContext,
-            // The daemon's own resolution of a start that brought its definition (spawn surfaces, terminal presentation).
+            // A restricted start can supply the definition admitted with its request.
             suppliedDefinition: params.suppliedAcpDefinition,
         });
     const engineAdapter = await resolveBackendRuntimeCore({

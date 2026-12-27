@@ -60,12 +60,14 @@ import {
 import {
     createRunnerDaemonPluginServicesHost,
     createRunnerDaemonPluginServicesPreparationError,
+    projectRunnerDaemonPluginServiceOperationFailure,
     projectRunnerDaemonPluginServicesFailure,
     projectRunnerDaemonPluginServicesFailureDiagnostic,
     type RunnerDaemonCurrentGlobalExternalSessionsOwner,
     type RunnerDaemonCurrentGlobalMcpOwner,
 } from './runnerDaemonPluginServicesHost';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createConfiguredPluginExternalSessionsAdapter } from '@/session/external/configuredSourceMaterializer';
 import { createServer, request as requestHttp, type Server } from 'node:http';
 import { createRunnerManagedProviderConsumerAccess } from '@/agent/runtime/session/process/runnerManagedProviderConsumerAccess';
@@ -1081,6 +1083,8 @@ describe('runner daemon PluginServices host', () => {
         let failUpstream = false;
         let hangUpstream = false;
         let upstreamStatus = 200;
+        const poolResetAtMs = Date.parse('2030-01-02T03:04:05Z');
+        let poolExhausted = false;
         let observeHangingRequest = () => {};
         const outageReports: string[] = [];
         let activeTurnId: string | null = null;
@@ -1133,7 +1137,15 @@ describe('runner daemon PluginServices host', () => {
                         currentGlobalMcp: unavailable.mcp, currentGlobalExternalSessions: unavailable.sessions.external,
                         managedProvider: {
                             bootstrap, connectedAccounts: unavailable.connectedAccounts, isCurrent: () => current,
-                            readSupervisionLaunchAuthority: () => null, start() {},
+                            readSupervisionLaunchAuthority: () => null,
+                            start() {
+                                if (poolExhausted) {
+                                    throw createRunnerDaemonPluginServicesPreparationError(
+                                        createProviderErrorV1('provider_endpoint_rate_limited', { usageLimitResetAtMs: poolResetAtMs }),
+                                        'managed_provider', { preserveProviderError: true },
+                                    );
+                                }
+                            },
                             materializeAgentBinding({ endpointUrl, credentialPlaceholder }) { materializations += 1; return { v: 1, kind: 'spawnEnv', env: [
                                 { name: 'PROVIDER_URL', value: endpointUrl, source: 'provider' },
                                 { name: 'PROVIDER_TOKEN', value: credentialPlaceholder, source: 'provider' },
@@ -1154,14 +1166,13 @@ describe('runner daemon PluginServices host', () => {
         const daemon = createServer(async (request, response) => {
             const chunks: Buffer[] = [];
             for await (const chunk of request) chunks.push(Buffer.from(chunk));
+            const envelope = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString()));
+            const operation = RunnerDaemonPluginServiceOperationV1Schema.parse(envelope.operation);
             try {
-                const envelope = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString()));
-                const result = await host.dispatch({ ...direct,
-                    operation: RunnerDaemonPluginServiceOperationV1Schema.parse(envelope.operation),
-                    signal: lifetime.signal });
+                const result = await host.dispatch({ ...direct, operation, signal: lifetime.signal });
                 response.end(JSON.stringify(AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: true, result })));
             } catch (error) {
-                const failure = projectRunnerDaemonPluginServicesFailure(error, 'dispatch');
+                const failure = projectRunnerDaemonPluginServiceOperationFailure(error, operation);
                 daemonFailures.push({ code: failure.code, causeCode: failure.cause?.code });
                 response.end(JSON.stringify(AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: false,
                     error: failure })));
@@ -1182,6 +1193,7 @@ describe('runner daemon PluginServices host', () => {
                 onManagedProviderStarted: async ({ materialize, readSharedGatewayAccess, reportSharedGatewayOutage }) => {
                     consumer = await createRunnerManagedProviderConsumerAccess({
                         signal: lifetime.signal,
+                        connectedAccountProtocol: 'anthropic',
                         credentialTransport: { id: 'bearer', protocols: ['anthropic'], uses: ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
                         readAccess: readSharedGatewayAccess, reportOutage: reportSharedGatewayOutage, materialize,
                         beginRequest: evidence.beginManagedGatewayRequest,
@@ -1199,6 +1211,16 @@ describe('runner daemon PluginServices host', () => {
             expect(await (await agentRequest()).text()).toBe('daemon-1:/v1/messages');
             await host.dispose();
             generation = 2;
+            poolExhausted = true;
+            host = makeHost();
+            const exhausted = await agentRequest();
+            expect(exhausted.status).toBe(429);
+            expect(exhausted.headers.get('retry-after')).toBe(new Date(poolResetAtMs).toUTCString());
+            expect(await exhausted.json()).toMatchObject({ error: { code: 'usage_limit', reset_at_ms: poolResetAtMs } });
+            expect(effects).toBe(1);
+
+            await host.dispose();
+            poolExhausted = false;
             host = makeHost();
             expect(await (await agentRequest()).text()).toBe('daemon-2:/v1/messages');
             expect(materializations).toBe(1);
