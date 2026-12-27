@@ -62,6 +62,7 @@ export function isBrowserBridgeActionIdV1(actionId: string): actionId is Browser
   return (BROWSER_BRIDGE_ACTION_IDS as readonly string[]).includes(actionId);
 }
 export const BROWSER_VIEW_OPEN_ACTION_ID_V1 = 'browser.view.open';
+export const BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1 = 'browser.automation.semanticSnapshot';
 
 const BROWSER_VOICE_VIEW_ACTION_BINDINGS = {
   'browser.view.list': { kind: 'listViews', access: 'see' },
@@ -79,7 +80,7 @@ export function isBrowserVoiceViewActionIdV1(actionId: string): actionId is Brow
 const BROWSER_VOICE_ACTION_BINDINGS = {
   ...BROWSER_VOICE_VIEW_ACTION_BINDINGS,
   'browser.automation.status': { kind: 'getStatus', access: 'see' },
-  'browser.automation.semanticSnapshot': { kind: 'semanticSnapshot', access: 'see' },
+  [BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1]: { kind: 'semanticSnapshot', access: 'see' },
   'browser.automation.queryElements': { kind: 'queryElements', access: 'see' },
   'browser.automation.snapshot': { kind: 'snapshot', access: 'see' },
   'browser.automation.waitFor': { kind: 'waitFor', access: 'see' },
@@ -121,7 +122,7 @@ const BROWSER_STEP_ACTION_IDS: ReadonlySet<string> = new Set([
   'browser.target.set', ...BROWSER_NAVIGATION_ACTION_IDS,
   'browser.context.capturePage', 'browser.context.captureScreenshot', 'browser.context.captureSelectedElement',
   'browser.context.captureNetworkSummary', 'browser.context.captureConsoleSummary',
-  'browser.automation.snapshot', 'browser.automation.semanticSnapshot', 'browser.automation.queryElements',
+  'browser.automation.snapshot', BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1, 'browser.automation.queryElements',
   'browser.automation.waitFor', 'browser.automation.getInteractionState', 'browser.automation.cancelActive',
   'browser.automation.navigate', 'browser.automation.reload', 'browser.automation.goBack', 'browser.automation.goForward',
   'browser.automation.click', 'browser.automation.tap', 'browser.automation.type', 'browser.automation.press',

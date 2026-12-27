@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { ACTION_ID_FAMILIES_V1, COMPUTER_RECORDING_ACTION_IDS_V1, SIMULATOR_INPUT_ACTION_IDS_V1, SIMULATOR_MUTATING_DEVICE_ACTION_IDS_V1, simulatorDeviceOperationKindForActionIdV1, type RuntimeActionIdV1 } from './actionIds.js';
-import { BROWSER_NAVIGATION_ACTION_IDS } from './actionIdsBrowser.js';
+import { BROWSER_NAVIGATION_ACTION_IDS, BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1 } from './actionIdsBrowser.js';
 import { RUNTIME_SIDE_EFFECT_DANGER_ACTION_IDS } from './danger.js';
 
 export { ActionSafetySchema, type ActionSafety } from './safetyVocabulary.js';
@@ -49,6 +49,7 @@ const RUNTIME_EXTERNAL_NAVIGATION_HOST_EFFECT_ACTION_IDS: ReadonlySet<RuntimeAct
 export function runtimeActionSideEffectClass(actionId: RuntimeActionIdV1): RuntimeActionSideEffectClass {
   if (simulatorDeviceOperationKindForActionIdV1(actionId) === 'screenshot') return 'read';
   if (actionId === 'computer.capture' || actionId === 'computer.query' || actionId === 'computer.clipboard.read') return 'read';
+  if (actionId === BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1) return 'read';
   // Explicit content reads still require consent through the separate danger/approval owner.
   if (actionId === 'browser.automation.clipboardRead' || actionId === 'browser.automation.download') return 'read';
   if (RUNTIME_EXTERNAL_SIDE_EFFECT_ACTION_IDS.has(actionId)) return 'external';
