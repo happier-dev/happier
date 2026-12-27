@@ -532,7 +532,8 @@ it('keeps a computer it cannot delete without a key, and deletes it once the acc
     } finally { await used.worker.stop(); }
 }, 120_000);
 
-it('does not call a computer deleted that a key of another team cannot see, after the first key was refused', async () => {
+it.each(['another team, which answers', 'another team, which first gives no answer', 'the same team, for a computer that is gone'] as const)(
+    'believes "not found" after the first key was refused only from a key that is known to be of the same team: %s', async key => {
     const used = await createUsedComputer(true);
     try {
         used.e2b.state.failure = 401;
@@ -540,11 +541,26 @@ it('does not call a computer deleted that a key of another team cannot see, afte
             input: { homeId, managedId: used.managedId, intent: 'delete', when: 'now', expectedRevision: (await used.read()).intentRevision, reviewedDependencies: true } } });
         await used.look();
         expect(await used.read()).toMatchObject({ allocation: 'bound', cleanup: { disposition: 'unavailable', reason: 'credential_unavailable' } });
-        await connectKey(used.account.id, 'next-key', used.credentialRevision);
         used.e2b.state.failure = undefined;
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60 * 60_000 });
+        if (key.startsWith('the same team')) {
+            used.e2b.sandboxes.clear();
+            await used.look();
+            expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent', cleanup: null });
+            return;
+        }
+        await connectKey(used.account.id, 'next-key', used.credentialRevision);
         used.e2b.state.seesNothing = true;
         const before = used.e2b.calls.length;
-        vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60 * 60_000 });
+        if (key.endsWith('no answer')) {
+            let reads = 0;
+            used.e2b.state.beforeDetail = async () => { used.e2b.state.failure = ++reads === 1 ? 500 : undefined; };
+            await used.look();
+            expect(reads).toBeGreaterThan(0);
+            expect(used.e2b.sandboxes.size).toBe(1);
+            expect(await used.read()).toMatchObject({ allocation: 'bound', desired: 'delete', archivedAt: null });
+            vi.setSystemTime(Date.now() + 60 * 60_000);
+        }
         await used.look();
         expect(used.e2b.calls.length).toBeGreaterThan(before);
         expect(used.e2b.calls.slice(before).filter(call => call.startsWith('DELETE'))).toEqual([]);

@@ -354,11 +354,16 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
         const seenAt = cleanup.submittedNativeEffect?.intent === 'delete' && cleanup.observation?.availability === 'present'
             && failingSince !== undefined && cleanup.observation.observedAt >= failingSince
             ? cleanup.observation.observedAt : row.createdAt.getTime();
-        if (!await isKeyUnchangedSince(new Date(seenAt))
-            && ProviderObservationV1Schema.parse(await native.invoke(inspect, { resource: machine.resource.value })).availability === 'absent') {
-            const reason = 'resource_absent_under_current_key';
-            await recordUndeletableHostedMachine(row, machine.intentRevision, reason);
-            throw new ManagedMachineNativeRefusal(reason);
+        if (!await isKeyUnchangedSince(new Date(seenAt))) {
+            const seen = ProviderObservationV1Schema.parse(await native.invoke(inspect, { resource: machine.resource.value }));
+            if (seen.availability === 'absent') {
+                const reason = 'resource_absent_under_current_key';
+                await recordUndeletableHostedMachine(row, machine.intentRevision, reason);
+                throw new ManagedMachineNativeRefusal(reason);
+            }
+            // No answer doesn't show that this key knows the computer, and its Delete would take "not found" for done. The next try looks again.
+            // A refused key ends this Delete below.
+            if (seen.availability !== 'present' && seen.reason !== 'credential_unavailable') return await endFailedTry(cleanup.intentRevision);
         }
         const submitted = await submitManagedIntent(correlation);
         const outstanding = submitted.machine.submittedNativeEffect;
