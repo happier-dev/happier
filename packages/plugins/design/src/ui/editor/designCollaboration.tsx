@@ -680,6 +680,10 @@ export function DesignCommentPopover(props: {
         } catch {
             // The host presents submission failures; a rejected callback also keeps the draft.
         } finally {
+            if (!telling && standalone && !result?.accepted && !result?.threadId) {
+                const current = latestDraft.current;
+                updateDraft({ ...current, expressions: [...(current.expressions ?? []), standalone] });
+            }
             setSubmitting(false);
             if (telling) setStatus(designTellStatus(result, inSession, Boolean(threadId)));
         }

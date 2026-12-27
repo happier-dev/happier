@@ -245,6 +245,56 @@ describe('Design collaboration', () => {
         await editor.unmount();
     });
 
+    const refusedMedia = [
+        { kind: 'pack_asset', packId: 'waves', assetId: 'wave', version: '2', label: 'Wave' },
+        { kind: 'linked_gif', providerId: 'klipy', vendorId: 'wave-gif', label: 'Waving', attribution: 'via KLIPY' },
+    ] as const;
+
+    it.each(refusedMedia.flatMap(choice => ['', 'Keep this text.'].map(text => ({ choice, text }))))(
+        'reopens refused one-press $choice.kind with draft text "$text" and posts it once', async ({ choice, text }) => {
+            const work = createPricingWork();
+            const frameId = 'pricing-page';
+            const layerId = layerIdByName(work, frameId, 'Start a Team');
+            let persisted: Extract<Parameters<PluginUiHostApi['deviceState']>[0], { operation: 'update' }>['initial'] | null = null;
+            const request: NonNullable<PluginUiHostApi['deviceState']> = async mutation => {
+                if (mutation.operation === 'update') persisted = { ...(persisted ?? mutation.initial), ...mutation.set };
+                return { status: 'ready', value: persisted };
+            };
+            const posted: ReturnType<typeof buildDesignCommentParts>[] = [];
+            const onComment = vi.fn<NonNullable<DesignCanvasEditorProps['onComment']>>()
+                .mockResolvedValueOnce({ accepted: false })
+                .mockImplementation(async (_target, draft) => {
+                    posted.push(buildDesignCommentParts(draft));
+                    return { accepted: true };
+                });
+            const open = () => mount({
+                work, chrome: 'studio', initialSelection: null, onComment,
+                initialFeedback: { frameId, layerId, audience: 'discussion' },
+                commentDraftDevice: { request, key: 'refused-media' },
+                expressionHost: { openExpressionPicker: async () => ({ kind: 'compose', delivery: 'send', choice }) },
+            });
+            const first = await open();
+            try {
+                if (text) await writeNote(first.container.querySelector('.dce-thread')!, text);
+                await act(async () => first.button('Add expression')!.click());
+                expect(onComment).toHaveBeenCalledExactlyOnceWith({ frameId, nodeId: layerId },
+                    { text: '', expressions: [expect.objectContaining(choice)] }, null);
+                expect(posted).toHaveLength(0);
+                expect(first.container.querySelector('.dce-expr-tray')?.textContent ?? '').toContain(choice.label);
+            } finally { await first.unmount(); }
+
+            const reopened = await open();
+            onTestFinished(reopened.unmount);
+            expect(reopened.container.querySelector('.dce-thread textarea')).toHaveProperty('value', text);
+            expect(reopened.container.querySelector('.dce-expr-tray')?.textContent ?? '').toContain(choice.label);
+            await act(async () => reopened.button('Send')!.click());
+            expect(onComment).toHaveBeenCalledTimes(2);
+            expect(onComment).toHaveBeenLastCalledWith({ frameId, nodeId: layerId },
+                { text, expressions: [expect.objectContaining(choice)] }, null);
+            expect(posted).toHaveLength(1);
+            expect(reopened.container.querySelector('.dce-expr-tray')).toBeNull();
+        });
+
     it('keeps restored feedback pinned until the writer starts a new comment on the reopened Work', async () => {
         const work = createPricingWork();
         const feedback = { frameId: 'pricing-page', layerId: layerIdByName(work, 'pricing-page', 'Start a Team'), audience: 'discussion' as const };
