@@ -54,9 +54,9 @@ export async function selectMachinePoolSessionComputerInTx(tx: Tx, params: Machi
     const sessionLimit = new Map(presets.map(preset => [preset.presetId, preset.sessionsPerMachine]));
     const hasRoom = ({ machineId, presetId }: MachinePoolSelectableMemberV1) => presetId === undefined
         || (sessionCounts.get(machineId) ?? 0) < (sessionLimit.get(presetId) ?? 0);
-    const select = (members: readonly MachinePoolSelectableMemberV1[], routing = params.routing) => selectMachinePoolCandidate({
+    const select = (members: readonly MachinePoolSelectableMemberV1[], overfull = false) => selectMachinePoolCandidate({
         purpose: 'session', members, availableMachineIds: new Set(members.map(member => member.machineId)),
-        requestKey: params.requestKey, repositoryPresentMachineIds: params.repositoryPresentMachineIds, sessionCounts, routing,
+        requestKey: params.requestKey, repositoryPresentMachineIds: params.repositoryPresentMachineIds, sessionCounts, routing: params.routing, overfull,
     });
     const running = params.computers.filter(member => params.availableMachineIds.has(member.machineId));
     const stoppedIds = params.computers.filter(member => member.presetId !== undefined && !params.availableMachineIds.has(member.machineId))
@@ -86,7 +86,7 @@ export async function selectMachinePoolSessionComputerInTx(tx: Tx, params: Machi
         }
     }
     // Only started computers can be full, so what still runs here is full.
-    const full = select(running, 'least_busy');
+    const full = select(running, true);
     return full ? { kind: 'resolved', poolId, ...full, overfull: true }
         : maximumReached ? { kind: 'unavailable', poolId, reason: 'maximum_reached' }
         : { kind: 'unavailable', poolId, reason: 'no_available_machine', ...(refusal ? { code: refusal } : {}) };

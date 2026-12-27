@@ -91,8 +91,10 @@ function memoryHeadroomBuckets(memory: Readonly<{ totalBytes: number; availableB
 }
 
 /**
- * One pure placement owner. The smallest eligible tier always wins. Sessions prefer a computer that
- * already has the repository, then the least or (fill_first) most Sessions, then the SHA-256 order of
+ * One pure placement owner. With room, the smallest eligible tier wins. Sessions prefer a computer that
+ * already has the repository, then the least or (fill_first) most Sessions. In a full Pool, fewer
+ * Sessions take precedence across all running computers and repository locality breaks ties.
+ * The final tie-break is the SHA-256 order of
  * the JSON tuple [requestKey, machineId]. Worker placement prefers confirmed immediate admission,
  * then lowest known total depth (running + queued; highest among the ready ones for fill_first), then coarse memory
  * headroom buckets when all tied candidates report memory, then deterministic SHA-256 tiebreak.
@@ -109,23 +111,28 @@ export function selectMachinePoolCandidate(input: Readonly<{
     /** Active Sessions per Machine; a Machine without an entry has none. */
     sessionCounts?: ReadonlyMap<string, number>;
     routing?: MachinePoolRoutingV1;
+    overfull?: boolean;
 }>): MachinePoolSelectionV1 | null {
-    const fillFirst = input.routing === 'fill_first';
+    const overfull = input.purpose === 'session' && input.overfull === true;
+    const fillFirst = !overfull && input.routing === 'fill_first';
     const eligible = input.members.filter((member) => member.enabled
         && input.availableMachineIds.has(member.machineId)
         && (input.purpose === 'session' || input.observations?.get(member.machineId)?.eligible === true));
-    let [candidates] = machinePoolMembersByTier(eligible);
-    if (!candidates) return null;
-    const priorityTier = candidates[0]!.priorityTier;
+    let candidates = overfull ? eligible : machinePoolMembersByTier(eligible)[0];
+    if (!candidates?.length) return null;
     if (input.purpose === 'session') {
-        const present = candidates.filter((member) => input.repositoryPresentMachineIds?.has(member.machineId));
-        if (present.length > 0) candidates = present;
+        const preferRepository = (members: typeof eligible) => {
+            const present = members.filter((member) => input.repositoryPresentMachineIds?.has(member.machineId));
+            return present.length > 0 ? present : members;
+        };
+        if (!overfull) candidates = preferRepository(candidates);
         const counts = input.sessionCounts;
         if (counts) {
             const values = candidates.map((member) => counts.get(member.machineId) ?? 0);
             const target = values.reduce((best, value) => fillFirst ? Math.max(best, value) : Math.min(best, value));
             candidates = candidates.filter((_, index) => values[index] === target);
         }
+        if (overfull) candidates = preferRepository(candidates);
     } else {
         const ready = candidates.filter((member) => input.observations?.get(member.machineId)?.canStartNow === true);
         if (ready.length > 0) candidates = ready;
@@ -173,5 +180,5 @@ export function selectMachinePoolCandidate(input: Readonly<{
             selectedOrder = order;
         }
     }
-    return selected === null ? null : { machineId: selected.machineId, priorityTier };
+    return selected === null ? null : { machineId: selected.machineId, priorityTier: selected.priorityTier };
 }

@@ -268,6 +268,21 @@ describe('a Machine Pool that starts computers from a saved setup', () => {
         }
     });
 
+    it.each(['least_busy', 'fill_first'] as const)('uses repository locality only to break ties in a full %s Pool', async (routing) => {
+        const presetId = await savePreset();
+        const { poolId } = await savePool([presetMember(presetId, { maximumMachines: 2, sessionsPerMachine: 1 })], routing);
+        const placement = await resolve(poolId);
+        if (placement.kind !== 'start_preset') throw new Error('Expected a new computer');
+        const repository = await enroll((await start(poolId, placement.preset)).body.machine.id);
+        const other = await enroll((await start(poolId, placement.preset)).body.machine.id);
+        await runSession(repository);
+        await runSession(other);
+        const locality = { localRepositoryMachineIds: [repository.id] };
+        expect(await resolve(poolId, locality)).toMatchObject({ machineId: repository.id, overfull: true, repositoryLocality: 'matched' });
+        await runSession(repository);
+        expect(await resolve(poolId, locality)).toMatchObject({ machineId: other.id, overfull: true, repositoryLocality: 'none' });
+    });
+
     it('refuses another person\'s setup, and a start that names a Pool the person or setup is not in', async () => {
         const foreignPreset = await savePreset(other);
         const refused = await savePool([presetMember(foreignPreset)]);
