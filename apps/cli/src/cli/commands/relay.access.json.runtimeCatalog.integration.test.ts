@@ -840,6 +840,45 @@ describe('happier relay access --json', () => {
         }
     });
 
+    it.skipIf(process.platform === 'win32').each(['local', 'ssh'] as const)('refuses private access on a public address and keeps the saved setting (%s)', async (transport) => {
+        const remoteHome = await createTempDir('happier-relay-access-public-');
+        const configPath = transport === 'ssh' ? join(remoteHome, '.happier', 'relay', 'access', 'local.json') : join(home, 'relay', 'access', 'local.json');
+        const saved = { ...selection('tailscaleServe'), route: { ownerId: 'srv_01234567890123456789012345678901', hostname: 'machine.tailnet.ts.net',
+            httpsPort: 443, path: '/', upstream: 'http://127.0.0.1:3005' } };
+        mkdirSync(join(configPath, '..'), { recursive: true });
+        writeFileSync(configPath, JSON.stringify(saved), 'utf8');
+        const fakeSsh = createFakeSsh({ remoteHome });
+        const tailscale = createFakeTailscale({ statusJson: { BackendState: 'Running', Self: { DNSName: 'machine.tailnet.ts.net.' } },
+            serveStatusText: 'https://machine.tailnet.ts.net (Funnel on)\n|-- / proxy http://127.0.0.1:3005\n' });
+        const prevExitCode = process.exitCode;
+        const run = async (...command: string[]) => {
+            const output = captureConsoleLogAndMuteStdout();
+            process.exitCode = undefined;
+            try {
+                const args = ['relay', 'access', ...command, ...(transport === 'ssh' ? ['--ssh', 'dev@example.test'] : []), '--json'];
+                await withPatchedPath(`${fakeSsh.binDir}:${tailscale.binDir}`, async () => {
+                    await commandRegistry.relay({ args, rawArgv: ['node', 'happier', ...args], terminalRuntime: null });
+                });
+                return JSON.parse(output.logs.join('\n').trim());
+            } finally {
+                output.restore();
+                process.exitCode = prevExitCode;
+            }
+        };
+        try {
+            expect(await run('configure', '--provider', 'tailscaleServe', '--upstream-url', 'http://127.0.0.1:3005'))
+                .toMatchObject({ ok: false, error: { code: 'tailscale_funnel_open' } });
+            expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual(saved);
+            expect(await run('status')).toMatchObject({ ok: true, data: { state: 'error', shareUrl: null,
+                details: { code: 'tailscale_funnel_open', shareUrl: 'https://machine.tailnet.ts.net' } } });
+            expect(tailscale.readInvocations().filter(argv => !argv.includes('status'))).toEqual([]);
+        } finally {
+            tailscale.cleanup();
+            fakeSsh.cleanup();
+            await removeTempDir(remoteHome);
+        }
+    });
+
     it.skipIf(process.platform === 'win32').each([
         { name: 'saves the choice on the remote computer', writable: true },
         { name: 'reports a failed save and keeps the old choice when the remote file cannot be written', writable: false },

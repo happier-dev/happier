@@ -12,6 +12,7 @@ import { resolveSshSignInFailureCopy } from '@/sync/domains/machines/sshSignInFa
  */
 const SYSTEM_TASK_FAILURE_TRANSLATION_KEYS: Readonly<Record<string, TranslationKey>> = {
     tailscale_operator_authorization_refused: 'settings.relayAccess.tailscaleOperatorAuthorizationRefused',
+    tailscale_funnel_open: 'homeGovernance.reach.relayAddressPublic',
     managed_controller_request_failed: 'managedMachines.detail.controllerRequestFailed',
     [VERCEL_RESOURCE_STOPPED_CODE]: 'managedMachines.creation.vercelSessionEnded',
     home_not_guest_reachable: 'managedMachines.creation.homeNotGuestReachable',

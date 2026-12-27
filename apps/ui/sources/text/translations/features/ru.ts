@@ -9582,6 +9582,7 @@ const ru: typeof en = {
         relayModeSystem: "Системная служба",
         relayUnavailable: "Доступ к Home недоступен на этой машине.",
         relayAddressShared: "Другой сервис тоже использует этот адрес Tailscale на порту 443. Перенесите его на другой порт и повторите попытку.",
+        relayAddressPublic: 'Этот Home открыт из интернета через Tailscale Funnel. На компьютере, где он работает, закройте доступ командой tailscale funnel --https=443 --set-path=/ off, затем снова выберите частный доступ.',
         relayDisabled: "Доступ к Home выключен",
         relayInvalidSelection: "Проверьте конфигурацию и ссылки на учётные данные этого провайдера.",
         relayChooseProvider: "Выберите провайдера",

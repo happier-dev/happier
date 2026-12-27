@@ -26,7 +26,7 @@ describe('classifyTailscaleServeRootSlot', () => {
       'https://host.example.ts.net', '|-- / proxy http://127.0.0.1:3005',
       'https://host.example.ts.net:8443', '|-- / proxy http://127.0.0.1:35550',
     ].join('\n'), 'http://127.0.0.1:35550', { httpsPort: 8443 })).toEqual({
-      kind: 'exact', httpsUrl: 'https://host.example.ts.net:8443',
+      kind: 'exact', exposure: 'serve', httpsUrl: 'https://host.example.ts.net:8443',
     });
   });
 
@@ -41,7 +41,18 @@ describe('classifyTailscaleServeRootSlot', () => {
     expect(classifyTailscaleServeRootSlot([
       'https://machine.tailnet.ts.net',
       '|-- / proxy http://localhost:3005',
-    ].join('\n'), upstream)).toEqual({ kind: 'exact', httpsUrl: 'https://machine.tailnet.ts.net' });
+    ].join('\n'), upstream)).toEqual({ kind: 'exact', exposure: 'serve', httpsUrl: 'https://machine.tailnet.ts.net' });
+  });
+
+  it('reads who reaches an address from its own line, not from another one', () => {
+    const status = (home: string, other: string) => [
+      '# Funnel on:', '#     - https://machine.tailnet.ts.net', '',
+      `https://machine.tailnet.ts.net (${home})`, '|-- / proxy http://127.0.0.1:3005', '',
+      `https://machine.tailnet.ts.net:8443 (${other})`, '|-- / proxy http://127.0.0.1:9999',
+    ].join('\n');
+    expect(classifyTailscaleServeRootSlot(status('Funnel on', 'tailnet only'), upstream)).toMatchObject({ kind: 'exact', exposure: 'funnel' });
+    expect(classifyTailscaleServeRootSlot(status('tailnet only', 'Funnel on'), upstream)).toMatchObject({ kind: 'exact', exposure: 'serve' });
+    expect(classifyTailscaleServeRootSlot(status('Funnel on', 'tailnet only'), upstream, { httpsPort: 8443 })).toMatchObject({ kind: 'conflict', exposure: 'serve' });
   });
 
   it('preserves an unrelated Serve root mapping', () => {
@@ -58,7 +69,8 @@ describe('classifyTailscaleServeRootSlot', () => {
   it('preserves an unrelated Funnel root mapping', () => {
     expect(classifyTailscaleServeRootSlot([
       '# Funnel on:',
-      'https://machine.tailnet.ts.net',
+      '#     - https://machine.tailnet.ts.net',
+      'https://machine.tailnet.ts.net (Funnel on)',
       '|-- / proxy http://127.0.0.1:9999',
     ].join('\n'), upstream)).toEqual({
       kind: 'conflict',

@@ -717,6 +717,7 @@ export const en = {
         relayModeSystem: 'System service',
         relayUnavailable: 'Home access is unavailable on this machine.',
         relayAddressShared: 'Another service also uses this Tailscale address on port 443. Move it to another port, then try again.',
+        relayAddressPublic: 'This Home is open to the internet through Tailscale Funnel. On the computer that runs it, close that with tailscale funnel --https=443 --set-path=/ off, then choose private access again.',
         relayDisabled: 'Home access is disabled',
         relayInvalidSelection: 'Check the configuration and credential references for this provider.',
         relayChooseProvider: 'Choose a provider',

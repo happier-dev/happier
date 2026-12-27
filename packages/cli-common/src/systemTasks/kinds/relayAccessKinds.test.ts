@@ -112,7 +112,8 @@ describe('relay access shared system task kinds', () => {
       createExecutionContext: ({ upstreamUrl }) => ({ env: { HAPPIER_TAILSCALE_BIN: '/test/tailscale' }, upstreamUrl,
         runCommand: async request => {
           commands.push([...request.args]);
-          return { command: request.command, args: request.args, exitCode: 0, stdout: '', stderr: '' };
+          return { command: request.command, args: request.args, exitCode: 0, stderr: '', stdout: request.args[0] === 'status'
+            ? '{"BackendState":"Running","Self":{"DNSName":"machine.tailnet.ts.net."}}' : request.args.includes('--json') ? 'null' : '' };
         } }),
     });
     const pending = kind.run({ params: { target, config, upstreamUrl: 'http://127.0.0.1:3005' }, emit: () => {}, prompt: noPrompt });
@@ -123,6 +124,31 @@ describe('relay access shared system task kinds', () => {
       await expect(pending).rejects.toMatchObject({ code: 'provider_conflict' });
       expect({ written, commands }).toEqual({ written: [], commands: [] });
     }
+  });
+
+  it.each([
+    { name: 'nothing', saved: null },
+    { name: 'the same method with its address', saved: { selection: selection('tailscaleServe'),
+      route: { ownerId: 'home', hostname: 'machine.tailnet.ts.net', httpsPort: 443, path: '/', upstream: 'http://127.0.0.1:3005' } } },
+    { name: 'a method that opened nothing', saved: { selection: selection('lan', { url: 'https://old.lan.test' }) } },
+  ])('keeps what was saved before when the method refuses untouched ($name)', async ({ saved }) => {
+    let persisted: unknown = saved;
+    const commands: string[] = [];
+    const kind = createRelayAccessConfigureTaskKind({
+      readConfig: async () => saved,
+      writeConfig: async ({ config, route }) => { persisted = config && { selection: config, ...(route ? { route } : {}) }; },
+      getProvider: getRelayAccessProvider,
+      createExecutionContext: ({ upstreamUrl }) => ({ env: { HAPPIER_TAILSCALE_BIN: '/test/tailscale' }, upstreamUrl,
+        runCommand: async request => {
+          commands.push(request.args.join(' '));
+          return { command: request.command, args: request.args, exitCode: 0, stderr: '',
+            stdout: 'https://machine.tailnet.ts.net (Funnel on)\n|-- / proxy http://127.0.0.1:3005\n' };
+        } }),
+    });
+    await expect(kind.run({ params: { target, config: selection('tailscaleServe'), upstreamUrl: 'http://127.0.0.1:3005' }, emit: () => {}, prompt: noPrompt }))
+      .rejects.toMatchObject({ code: 'tailscale_funnel_open', message: expect.stringContaining('https://machine.tailnet.ts.net') });
+    expect(persisted).toEqual(saved);
+    expect(commands).toEqual(['serve status']);
   });
 
   it.each([false, true])('clears configuration only after the native disable succeeds (refused=%s)', async refused => {

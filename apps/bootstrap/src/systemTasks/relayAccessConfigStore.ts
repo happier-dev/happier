@@ -13,7 +13,7 @@ type RemoteTextResult = Readonly<{
 
 export type RelayAccessConfigStore = Readonly<{
   readConfig: (params: Readonly<{ target: RelayAccessTaskTarget }>) => Promise<LocalRelayAccessConfig | null>;
-  writeConfig: (params: Readonly<{ target: RelayAccessTaskTarget; config: RelayAccessConfig | null }>) => Promise<void>;
+  writeConfig: (params: Readonly<{ target: RelayAccessTaskTarget; config: RelayAccessConfig | null; route?: LocalRelayAccessConfig['route'] }>) => Promise<void>;
 }>;
 
 type RelayAccessConfigStoreSshDeps = Readonly<{
@@ -32,8 +32,8 @@ function resolveConfigPathForLocalMachine(happyHomeDir: string): Readonly<{ dir:
   };
 }
 
-function stringifyPersistedRelayAccessConfig(config: RelayAccessConfig): string {
-  return `${JSON.stringify(config, null, 2)}\n`;
+function stringifyPersistedRelayAccessConfig(config: RelayAccessConfig, route: LocalRelayAccessConfig['route']): string {
+  return `${JSON.stringify({ ...config, ...(route ? { route } : {}) }, null, 2)}\n`;
 }
 
 export function createRelayAccessConfigStore(params: Readonly<{
@@ -58,7 +58,7 @@ export function createRelayAccessConfigStore(params: Readonly<{
       return await parseHomeRelayAccessRecord(result.stdout);
     },
 
-    writeConfig: async ({ target, config }) => {
+    writeConfig: async ({ target, config, route }) => {
       if (target.kind !== 'ssh') {
         const happyHomeDir = resolveHappyHomeDir();
         const { dir, path } = resolveConfigPathForLocalMachine(happyHomeDir);
@@ -68,7 +68,7 @@ export function createRelayAccessConfigStore(params: Readonly<{
         }
 
         await mkdir(dir, { recursive: true, mode: 0o700 });
-        await writeFile(path, stringifyPersistedRelayAccessConfig(config), { encoding: 'utf8', mode: 0o600 });
+        await writeFile(path, stringifyPersistedRelayAccessConfig(config, route), { encoding: 'utf8', mode: 0o600 });
         await chmod(path, 0o600).catch(() => undefined);
         return;
       }
@@ -88,7 +88,7 @@ export function createRelayAccessConfigStore(params: Readonly<{
       const tmpRoot = await mkdtemp(join(tmpdir(), 'hsetup-relay-access-'));
       const localPath = join(tmpRoot, 'local.json');
       try {
-        await writeFile(localPath, stringifyPersistedRelayAccessConfig(config), { encoding: 'utf8', mode: 0o600 });
+        await writeFile(localPath, stringifyPersistedRelayAccessConfig(config, route), { encoding: 'utf8', mode: 0o600 });
         await chmod(localPath, 0o600).catch(() => undefined);
 
         await params.ssh.runRemoteText({

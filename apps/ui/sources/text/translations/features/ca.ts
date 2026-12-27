@@ -9545,6 +9545,7 @@ const ca: typeof en = {
         relayModeSystem: "Servei del sistema",
         relayUnavailable: "L’accés al Home no està disponible en aquesta màquina.",
         relayAddressShared: "Un altre servei també fa servir aquesta adreça de Tailscale al port 443. Mou-lo a un altre port i torna-ho a provar.",
+        relayAddressPublic: 'Aquest Home està obert a Internet a través de Tailscale Funnel. A l’ordinador que l’executa, tanca-ho amb tailscale funnel --https=443 --set-path=/ off i torna a triar l’accés privat.',
         relayDisabled: "L’accés al Home està desactivat",
         relayInvalidSelection: "Revisa la configuració i les referències de credencials d’aquest proveïdor.",
         relayChooseProvider: "Tria un proveïdor",

@@ -156,6 +156,7 @@ function HomeRelayMachineControls(props: Readonly<{ serverId: string; machineId:
     const details = snapshot?.status.details;
     const approvalUrl = details && typeof details === 'object' && 'approvalUrl' in details && typeof details.approvalUrl === 'string'
         ? details.approvalUrl : null;
+    const addressIsPublic = details && typeof details === 'object' && 'code' in details && details.code === 'tailscale_funnel_open';
 
     return <ItemGroup testID="home-relay-selected-controls" surface="none">
         <ValueFieldSelect testID="home-relay-channel" label={t('homeGovernance.reach.relayChannel')} selectedId={channel}
@@ -167,9 +168,10 @@ function HomeRelayMachineControls(props: Readonly<{ serverId: string; machineId:
         {readFailure ? <SurfaceStateCard kind="error" size="line" title={readFailure} action={{ label: t('common.retry'), onPress: refresh }} /> : null}
         {!snapshot && !readFailure && !approval ? <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /> : null}
         {snapshot ? <Item title={currentTitle ?? (snapshot.status.state === 'disabled' ? t('homeGovernance.reach.relayDisabled') : t('homeGovernance.reach.accessMethod'))}
-            subtitle={snapshot.status.state !== 'enabled' && (snapshot.configured || snapshot.status.state !== 'disabled')
+            subtitle={!addressIsPublic && snapshot.status.state !== 'enabled' && (snapshot.configured || snapshot.status.state !== 'disabled')
                 ? t(`homeGovernance.reach.relayStatus.${snapshot.status.state}`) : undefined}
             detail={snapshot.status.shareUrl ?? undefined} mode="info" showChevron={false} /> : null}
+        {addressIsPublic ? <SurfaceStateCard kind="error" size="line" title={t('homeGovernance.reach.relayAddressPublic')} /> : null}
         {approvalUrl ? <SectionActionButton title={t('homeGovernance.reach.relayAuthorize')}
             onPress={() => { void requestOpenExternalUrl(approvalUrl); }} /> : null}
         {approval ? <ActionApprovalPendingNotice message={t('machineDetailPage.network.approvalWaiting')} onOpenApproval={() => openApproval(approval)} /> : null}
@@ -214,6 +216,7 @@ function HomeRelayMachineControls(props: Readonly<{ serverId: string; machineId:
                 action={{ label: t('common.retry'), onPress: () => { cancel(); void refresh(); } }} /> : null}
         {review.kind === 'failed' ? <SurfaceStateCard kind="error" size="line" title={review.failure.errorCode === 'tailscale_root_slot_conflict'
             ? t('homeGovernance.reach.relayAddressShared')
+            : review.failure.errorCode === 'tailscale_funnel_open' ? t('homeGovernance.reach.relayAddressPublic')
             : review.failure.errorCode === 'tailscale_not_running' ? t('localServices.publicPreview.temporary.tailscaleNotRunning')
             : resolveActionExecutionErrorMessage(review.failure, t('homeGovernance.reach.relayUnavailable'))} /> : null}
         {review.kind === 'review' && review.plan.basis.change.kind === 'homeRelay' ? <>

@@ -197,7 +197,8 @@ describe('tailscaleServeRelayAccessProvider', () => {
     vi.mocked(runTailscaleServeStatus).mockClear();
     vi.mocked(runTailscaleServeStatus).mockResolvedValue([
       '# Funnel on:',
-      'https://machine.tailnet.ts.net',
+      '#     - https://machine.tailnet.ts.net',
+      'https://machine.tailnet.ts.net (Funnel on)',
       '|-- / proxy http://127.0.0.1:9999',
     ].join('\n'));
 
@@ -211,6 +212,7 @@ describe('tailscaleServeRelayAccessProvider', () => {
       state: 'error',
       details: {
         reason: 'tailscale_root_slot_conflict',
+        message: expect.any(String),
         effectAttempted: false,
         exposure: 'funnel',
         shareUrl: 'https://machine.tailnet.ts.net',

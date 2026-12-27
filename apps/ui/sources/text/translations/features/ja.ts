@@ -9502,6 +9502,7 @@ const ja: typeof en = {
         relayModeSystem: "システムサービス",
         relayUnavailable: "このマシンでは Home へのアクセスを利用できません。",
         relayAddressShared: "別のサービスもこの Tailscale アドレスのポート 443 を使用しています。別のポートに移してから、もう一度お試しください。",
+        relayAddressPublic: 'この Home は Tailscale Funnel を通じてインターネットに公開されています。Home を実行しているコンピューターで tailscale funnel --https=443 --set-path=/ off を実行して公開を止めてから、もう一度プライベートアクセスを選んでください。',
         relayDisabled: "Home へのアクセスは無効です",
         relayInvalidSelection: "このプロバイダーの設定と認証情報の参照を確認してください。",
         relayChooseProvider: "プロバイダーを選択",

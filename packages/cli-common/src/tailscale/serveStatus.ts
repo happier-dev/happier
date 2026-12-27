@@ -47,8 +47,13 @@ function tryParseProxyTargetFromLine(line: string): URL | null {
 
 export type TailscaleServeRootSlot =
   | Readonly<{ kind: 'free' }>
-  | Readonly<{ kind: 'exact'; httpsUrl: string | null }>
+  | Readonly<{ kind: 'exact'; exposure: 'serve' | 'funnel'; httpsUrl: string | null }>
   | Readonly<{ kind: 'conflict'; exposure: 'serve' | 'funnel'; httpsUrl: string | null }>;
+
+/** Each address line says for itself whether the internet can reach it: `(Funnel on)` or `(tailnet only)`. */
+function readAddressExposure(line: string): 'serve' | 'funnel' {
+  return /\(Funnel on\)/iu.test(line) ? 'funnel' : 'serve';
+}
 
 function isRootServeLine(line: string): boolean {
   return /^\|?--\s+\/\s+(?:proxy|path|text)\s+/iu.test(String(line ?? '').trim());
@@ -83,6 +88,7 @@ export function classifyTailscaleServeRootSlot(
   options: Readonly<{ httpsPort?: number; requireVacantListener?: boolean }> = {},
 ): TailscaleServeRootSlot {
   let currentHttpsUrl: string | null = null;
+  let exposure: 'serve' | 'funnel' = 'serve';
   const lines = String(statusText ?? '').split(/\r?\n/u);
   for (const rawLine of lines) {
     const line = String(rawLine ?? '').trim();
@@ -94,7 +100,7 @@ export function classifyTailscaleServeRootSlot(
     if (tcpListener) {
       try {
         if (new URL(tcpListener).port === normalizeHttpsPort(options.httpsPort)) {
-          return { kind: 'conflict', exposure: /\bfunnel\b/iu.test(statusText) ? 'funnel' : 'serve', httpsUrl: null };
+          return { kind: 'conflict', exposure: readAddressExposure(line), httpsUrl: null };
         }
       } catch {
         // Non-URL status annotations cannot describe a matching listener.
@@ -105,10 +111,11 @@ export function classifyTailscaleServeRootSlot(
     const maybeHttps = line.match(/^(https:\/\/\S+)/iu)?.[1];
     if (maybeHttps && !line.toLowerCase().includes('proxy')) {
       currentHttpsUrl = normalizeHttpsUrl(maybeHttps);
+      exposure = readAddressExposure(line);
       // A new foreground Serve session owns the whole listener. An existing
       // mount at a sibling path occupies it, including a public Funnel.
       if (options.requireVacantListener && currentHttpsUrl && httpsUrlMatchesPort(currentHttpsUrl, options.httpsPort)) {
-        return { kind: 'conflict', exposure: /\(Funnel on\)/iu.test(line) ? 'funnel' : 'serve', httpsUrl: currentHttpsUrl };
+        return { kind: 'conflict', exposure, httpsUrl: currentHttpsUrl };
       }
       continue;
     }
@@ -116,13 +123,9 @@ export function classifyTailscaleServeRootSlot(
 
     const target = tryParseProxyTargetFromLine(line);
     if (target && proxyTargetMatchesInternalServerUrl(target, internalServerUrl)) {
-      return { kind: 'exact', httpsUrl: currentHttpsUrl };
+      return { kind: 'exact', exposure, httpsUrl: currentHttpsUrl };
     }
-    return {
-      kind: 'conflict',
-      exposure: /\bfunnel\b/iu.test(statusText) ? 'funnel' : 'serve',
-      httpsUrl: currentHttpsUrl,
-    };
+    return { kind: 'conflict', exposure, httpsUrl: currentHttpsUrl };
   }
   return { kind: 'free' };
 }
@@ -272,25 +275,32 @@ export function tailscaleServeHttpsUrlForInternalServerUrlFromStatus(
   serveStatusText: string,
   internalServerUrl: string,
 ): string | null {
-  const raw = String(internalServerUrl ?? '').trim();
-  if (!raw) {
-    return extractTailscaleServeHttpsUrl(serveStatusText);
-  }
+  return readTailscaleServeAddress(serveStatusText, internalServerUrl)?.httpsUrl ?? null;
+}
 
+/** The same address together with who can reach it. */
+export function readTailscaleServeAddress(
+  serveStatusText: string,
+  internalServerUrl: string,
+): Readonly<{ httpsUrl: string; exposure: 'serve' | 'funnel' }> | null {
+  const raw = String(internalServerUrl ?? '').trim();
   let currentBase: string | null = null;
-  let mounted: string | null = null;
+  let exposure: 'serve' | 'funnel' = 'serve';
+  let mounted: Readonly<{ httpsUrl: string; exposure: 'serve' | 'funnel' }> | null = null;
   for (const rawLine of String(serveStatusText ?? '').split(/\r?\n/)) {
     const line = rawLine.trim();
     const maybeHttps = line.match(/^(https:\/\/\S+)/i)?.[1];
     if (maybeHttps && !line.toLowerCase().includes('proxy')) {
       currentBase = normalizeHttpsUrl(maybeHttps);
+      exposure = readAddressExposure(line);
+      if (!raw && currentBase) return { httpsUrl: currentBase, exposure };
       continue;
     }
     const target = tryParseProxyTargetFromLine(line);
     if (!currentBase || !target || !proxyTargetMatchesInternalServerUrl(target, raw)) continue;
-    if (isRootServeLine(line)) return currentBase;
+    if (isRootServeLine(line)) return { httpsUrl: currentBase, exposure };
     const mount = tryParseServePathFromLine(line);
-    if (mount && !mounted) mounted = new URL(mount, currentBase).href;
+    if (mount && !mounted) mounted = { httpsUrl: new URL(mount, currentBase).href, exposure };
   }
   return mounted;
 }

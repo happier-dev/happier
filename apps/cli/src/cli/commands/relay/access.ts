@@ -2,7 +2,8 @@ import { readAvailableRelayAccessDescriptors, showRelayAccessHelp } from './acce
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 
 import type { SshAuth } from '@/capabilities/systemTasks/ssh/sshTransport';
-import type { RelayAccessConfig, RelayAccessExecutionContext, RelayAccessProviderId } from "@happier-dev/cli-common/relayAccess";
+import { isRecord } from '@happier-dev/protocol/common/records';
+import type { LocalRelayAccessConfig, RelayAccessConfig, RelayAccessExecutionContext, RelayAccessProviderId } from "@happier-dev/cli-common/relayAccess";
 import type * as systemTasks from '@happier-dev/cli-common/systemTasks';
 import type { FeatureId, SystemTaskJsonObject } from '@happier-dev/protocol';
 import type { getActiveServerProfile } from '@/server/serverProfiles';
@@ -479,7 +480,7 @@ async function readRelayAccessConfig(params: Readonly<{ target: systemTasks.Rela
     return await relayAccess.readHomeRelayAccessRecord(agents.resolveHappyHomeDirFromEnvironment(process.env));
 }
 
-async function writeRelayAccessConfig(params: Readonly<{ target: systemTasks.RelayAccessTaskTarget; config: RelayAccessConfig | null; runner?: RelayAccessSshRunner }>): Promise<void> {
+async function writeRelayAccessConfig(params: Readonly<{ target: systemTasks.RelayAccessTaskTarget; config: RelayAccessConfig | null; route?: LocalRelayAccessConfig['route']; runner?: RelayAccessSshRunner }>): Promise<void> {
     if (params.target.kind === 'ssh') {
         if (!params.runner) {
             throw new Error('Missing SSH runner for relay access config write');
@@ -495,7 +496,7 @@ async function writeRelayAccessConfig(params: Readonly<{ target: systemTasks.Rel
             return;
         }
 
-        const payload = `${JSON.stringify(params.config, null, 2)}\n`;
+        const payload = `${JSON.stringify({ ...params.config, ...(params.route ? { route: params.route } : {}) }, null, 2)}\n`;
         const remoteCommand = [
             // Without this only the last command's status counts, and a failed save looks saved.
             'set -e',
@@ -518,7 +519,7 @@ async function writeRelayAccessConfig(params: Readonly<{ target: systemTasks.Rel
 
     const { agents, relayAccess } = await loadRelayAccessRuntime();
     await relayAccess.writeLocalRelayAccessConfig(agents.resolveHappyHomeDirFromEnvironment(process.env),
-        params.config ? { selection: params.config } : null);
+        params.config ? { selection: params.config, ...(params.route ? { route: params.route } : {}) } : null);
 }
 
 function createRelayAccessExecutionContext(params: Readonly<{ target: systemTasks.RelayAccessTaskTarget; upstreamUrl: string | null; runner?: RelayAccessSshRunner }>): RelayAccessExecutionContext {
@@ -644,6 +645,8 @@ async function cmdStatus(args: string[]): Promise<void> {
         ],
         { indent: "  " },
     ));
+    const { details } = snapshot.status;
+    if (snapshot.status.state === 'error' && isRecord(details) && typeof details.message === 'string') console.log(output.warn(details.message));
 }
 
 async function cmdConfigure(args: string[]): Promise<void> {
@@ -677,7 +680,7 @@ async function cmdConfigure(args: string[]): Promise<void> {
     const kind = systemTasksMod.createRelayAccessConfigureTaskKind({
         readConfig: async (params) => await readRelayAccessConfig({ ...params, ...(sshRunner ? { runner: sshRunner } : {}) }),
         writeConfig: async (params) => {
-            await writeRelayAccessConfig({ target: params.target, config: params.config, ...(sshRunner ? { runner: sshRunner } : {}) });
+            await writeRelayAccessConfig({ ...params, ...(sshRunner ? { runner: sshRunner } : {}) });
         },
         getProvider: (providerIdInner) => relayAccess.getRelayAccessProvider(providerIdInner),
         createExecutionContext: (params) => createRelayAccessExecutionContext({ ...params, ...(sshRunner ? { runner: sshRunner } : {}) }),

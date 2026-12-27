@@ -49,7 +49,7 @@ type SecureAccessTailscaleDeps = Readonly<{
   relayAccess: Readonly<{
     readConfig: RelayAccessConfigureKindDeps['readConfig'];
     getProvider: (provider: RelayAccessConfig['provider']) => RelayAccessProvider;
-    writeConfig: (params: Readonly<{ target: RelayAccessTaskTarget; config: RelayAccessConfig | null }>) => Promise<void>;
+    writeConfig: RelayAccessConfigureKindDeps['writeConfig'];
     createExecutionContext: (params: Readonly<{ target: RelayAccessTaskTarget; upstreamUrl: string | null }>) => RelayAccessExecutionContext;
   }>;
 } & TailscaleReadinessRuntimeDeps<SecureAccessTailscaleParams>>;
@@ -105,12 +105,7 @@ export function createSecureAccessTailscaleHandler(overrides?: Partial<SecureAcc
 
     const secureAccessResult = await createRelayAccessConfigureTaskKind({
       readConfig: deps.relayAccess.readConfig,
-      writeConfig: async (params) => {
-        await deps.relayAccess.writeConfig({
-          target: params.target,
-          config: params.config,
-        });
-      },
+      writeConfig: deps.relayAccess.writeConfig,
       getProvider: deps.relayAccess.getProvider,
       createExecutionContext: deps.relayAccess.createExecutionContext,
     }).run({

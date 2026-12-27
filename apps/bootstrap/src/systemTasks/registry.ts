@@ -91,7 +91,7 @@ type RemoteSshBootstrapDeps = systemTasks.RemoteSshBootstrapMachineDeps;
 
 type RelayAccessDeps = Readonly<{
   readConfig: (params: Readonly<{ target: systemTasks.RelayAccessTaskTarget }>) => Promise<relayAccess.LocalRelayAccessConfig | null>;
-  writeConfig: (params: Readonly<{ target: systemTasks.RelayAccessTaskTarget; config: relayAccess.RelayAccessConfig | null }>) => Promise<void>;
+  writeConfig: systemTasks.RelayAccessConfigureKindDeps['writeConfig'];
   getProvider: (provider: relayAccess.RelayAccessConfig['provider']) => relayAccess.RelayAccessProvider;
   createExecutionContext: (params: Readonly<{ target: systemTasks.RelayAccessTaskTarget; upstreamUrl: string | null }>) => relayAccess.RelayAccessExecutionContext;
 }>;
@@ -174,12 +174,7 @@ export function createHsetupSystemTaskRegistry(deps: HsetupRegistryDeps = {}): S
   const relayAccessConfigureHandler = systemTasks.createExecutionRunnerFromKind(
     systemTasks.createRelayAccessConfigureTaskKind({
       readConfig: relayAccessDeps.readConfig,
-      writeConfig: async (params) => {
-        await relayAccessDeps.writeConfig({
-          target: params.target,
-          config: params.config,
-        });
-      },
+      writeConfig: relayAccessDeps.writeConfig,
       getProvider: relayAccessDeps.getProvider,
       createExecutionContext: relayAccessDeps.createExecutionContext,
     }),

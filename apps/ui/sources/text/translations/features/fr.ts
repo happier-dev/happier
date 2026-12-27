@@ -9578,6 +9578,7 @@ const fr: typeof en = {
         relayModeSystem: "Service système",
         relayUnavailable: "L’accès au Home n’est pas disponible sur cette machine.",
         relayAddressShared: "Un autre service utilise aussi cette adresse Tailscale sur le port 443. Déplacez-le vers un autre port, puis réessayez.",
+        relayAddressPublic: 'Ce Home est ouvert à Internet via Tailscale Funnel. Sur l’ordinateur qui l’exécute, fermez cet accès avec tailscale funnel --https=443 --set-path=/ off, puis choisissez à nouveau l’accès privé.',
         relayDisabled: "L’accès au Home est désactivé",
         relayInvalidSelection: "Vérifie la configuration et les références d’identifiants de ce fournisseur.",
         relayChooseProvider: "Choisir un fournisseur",

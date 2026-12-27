@@ -9442,6 +9442,7 @@ const zhHans: typeof en = {
         relayModeSystem: "系统服务",
         relayUnavailable: "此机器无法使用 Home 访问。",
         relayAddressShared: "另一个服务也在使用此 Tailscale 地址的 443 端口。请将它移到其他端口，然后重试。",
+        relayAddressPublic: '此 Home 正通过 Tailscale Funnel 对互联网开放。请在运行它的电脑上执行 tailscale funnel --https=443 --set-path=/ off 将其关闭，然后重新选择私密访问。',
         relayDisabled: "Home 访问已停用",
         relayInvalidSelection: "请检查此提供方的配置和凭据引用。",
         relayChooseProvider: "选择提供方",

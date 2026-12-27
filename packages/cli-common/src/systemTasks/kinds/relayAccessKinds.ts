@@ -1,5 +1,6 @@
 import type { SystemTaskJsonObject, SystemTaskJsonValue } from '@happier-dev/protocol';
 import { normalizeRelayAccessCanonicalPublicServerUrl } from '../../relayAccess/normalizePublicServerUrl.js';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import type { AccessProviderRefV1 } from '@happier-dev/protocol/plugins/contributions/catalog';
 import { projectRelayAccessConfigV1, type RelayAccessTaskSnapshotV1 } from '@happier-dev/protocol/system/tasks/relayAccessConfigV1';
 import { parseBuiltinRelayAccessConfig as parseRelayAccessConfig, readBuiltinRelayAccessProviderId, relayAccessProviderDescriptors } from '../../relayAccess/descriptors.js';
@@ -50,7 +51,7 @@ export type RelayAccessStatusKindDeps = Readonly<{
 
 export type RelayAccessConfigureKindDeps = Readonly<{
   readConfig: (params: Readonly<{ target: RelayAccessTaskTarget }>) => Promise<LocalRelayAccessConfig | null>;
-  writeConfig: (params: Readonly<{ target: RelayAccessTaskTarget; config: RelayAccessConfig }>) => Promise<void>;
+  writeConfig: (params: Readonly<{ target: RelayAccessTaskTarget; config: RelayAccessConfig | null; route?: LocalRelayAccessConfig['route'] }>) => Promise<void>;
   getProvider: (provider: AccessProviderRefV1) => RelayAccessProvider;
   createExecutionContext: (params: Readonly<{ target: RelayAccessTaskTarget; upstreamUrl: string | null }>) => RelayAccessExecutionContext;
 }>;
@@ -105,7 +106,7 @@ export function createRelayAccessConfigureTaskKind(deps: RelayAccessConfigureKin
   return {
     async run(ctx) {
       const parsed = parseRelayAccessConfigureParams(ctx.params);
-      await assertRelayAccessCanBeReplaced(deps, parsed.target, parsed.config);
+      const saved = await assertRelayAccessCanBeReplaced(deps, parsed.target, parsed.config);
 
       ctx.emit({
         type: 'progress',
@@ -131,6 +132,17 @@ export function createRelayAccessConfigureTaskKind(deps: RelayAccessConfigureKin
           ctx: executionContext,
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         });
+        const refusal = readUnattemptedRefusal(configureResult);
+        if (refusal) {
+          // Nothing was opened, so what was saved before is still the truth.
+          const restored = await deps.writeConfig({
+            target: parsed.target,
+            config: saved?.selection ?? null,
+            ...(saved?.route ? { route: saved.route } : {}),
+          }).then(() => true, () => false);
+          throw new SystemTaskExecutionError(refusal.code, restored ? refusal.message
+            : `${refusal.message} The earlier relay access setting could not be saved again. Run "happier relay access status" to check it.`);
+        }
         if (configureResult.state === 'needs_auth' || configureResult.state === 'error') {
           return {
             configured: true,
@@ -203,14 +215,21 @@ export async function assertRelayAccessCanBeReplaced(
   deps: Pick<RelayAccessConfigureKindDeps, 'readConfig' | 'getProvider'>,
   target: RelayAccessTaskTarget,
   next: RelayAccessConfig,
-): Promise<void> {
+): Promise<LocalRelayAccessConfig | null> {
   const saved = await deps.readConfig({ target });
-  if (!saved || !deps.getProvider(saved.selection.provider).disable) return;
+  if (!saved || !deps.getProvider(saved.selection.provider).disable) return saved;
   const { route, selection } = saved;
   if (readBuiltinRelayAccessProviderId(selection.provider) === readBuiltinRelayAccessProviderId(next.provider)
-    && (!route || (route.httpsPort === 443 && route.path === '/'))) return;
+    && (!route || (route.httpsPort === 443 && route.path === '/'))) return saved;
   throw new SystemTaskExecutionError('provider_conflict',
     'This computer already has another relay access address. Turn it off first with "happier relay access disable".');
+}
+
+/** The provider stopped before it changed anything on this computer. */
+function readUnattemptedRefusal({ details }: RelayAccessStatus): Readonly<{ code: string; message: string }> | null {
+  if (!isRecord(details) || details.effectAttempted !== false) return null;
+  const code = [details.code, details.reason].find(value => typeof value === 'string') ?? 'provider_command_failed';
+  return { code, message: typeof details.message === 'string' ? details.message : code };
 }
 
 /** What was saved with its route is inspected and turned off at exactly that port and path. */

@@ -79,6 +79,10 @@ Configure a provider (example: Tailscale Serve from a loopback upstream):
 happier relay access configure --provider tailscaleServe --upstream-url http://127.0.0.1:53288
 ```
 
+In **unreleased 0.3 development source**, Happier refuses Tailscale Serve while Tailscale Funnel already makes
+the same address public. It changes nothing and keeps your earlier setting. The message shows the address and the
+command that closes it, for example `tailscale funnel --https=443 --set-path=/ off`. Then configure Serve again.
+
 In **unreleased 0.3 development source**, `--provider` selects a declared Home
 access method. Nonsecret fields accept `--config <json>` or individual string
 flags such as `--hostname`; `--credential-refs <json>` carries purpose-bound

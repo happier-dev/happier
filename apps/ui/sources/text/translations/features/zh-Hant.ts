@@ -9462,6 +9462,7 @@ const zhHant: typeof en = {
         relayModeSystem: "系統服務",
         relayUnavailable: "此機器無法使用 Home 存取。",
         relayAddressShared: "另一個服務也在使用此 Tailscale 位址的 443 連接埠。請將它移到其他連接埠，然後再試一次。",
+        relayAddressPublic: '此 Home 正透過 Tailscale Funnel 對網際網路開放。請在執行它的電腦上執行 tailscale funnel --https=443 --set-path=/ off 將其關閉，然後重新選擇私人存取。',
         relayDisabled: "Home 存取已停用",
         relayInvalidSelection: "請檢查此提供者的設定和憑證參照。",
         relayChooseProvider: "選擇提供者",

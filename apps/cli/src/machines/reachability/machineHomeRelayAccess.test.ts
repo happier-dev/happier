@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createBuiltinRelayAccessSelection } from '@happier-dev/cli-common/relayAccess/catalog';
 import { readLocalRelayAccessConfig, writeLocalRelayAccessConfig, type RelayAccessCommandRunner } from '@happier-dev/cli-common/relayAccess';
-import { applyMachineHomeRelayAccess, readMachineHomeRelayTarget } from './machineHomeRelayAccess';
+import { applyMachineHomeRelayAccess, readMachineHomeRelayAccess, readMachineHomeRelayTarget } from './machineHomeRelayAccess';
 import { createReachabilityProviderHost } from './reachabilityProviderHost';
 
 const route = { ownerId: 'fixture-home', hostname: 'box.tailnet.ts.net', httpsPort: 443, path: '/', upstream: 'http://127.0.0.1:3005' };
@@ -46,6 +46,17 @@ it('refuses before changing anything when public access would also open somebody
     .toEqual({ ok: false, errorCode: 'tailscale_root_slot_conflict', error: 'tailscale_root_slot_conflict', effectAttempted: false });
   expect(changes).toEqual([]);
   expect(await readLocalRelayAccessConfig(homeDir)).toBeNull();
+});
+
+it('refuses private access while the internet reaches the address, and says so when it was saved before', async () => {
+  const serve = createBuiltinRelayAccessSelection('tailscaleServe');
+  const { providers, changes } = relay({ '/': route.upstream }, true);
+  expect(await applyMachineHomeRelayAccess({ target: { route, currentSelection: null }, selection: serve, providers, homeDir }))
+    .toMatchObject({ ok: false, errorCode: 'tailscale_funnel_open', effectAttempted: false });
+  expect(await readLocalRelayAccessConfig(homeDir)).toBeNull();
+  expect(await readMachineHomeRelayAccess({ route, currentSelection: serve, currentRoute: route }, providers))
+    .toMatchObject({ status: { state: 'error', details: { code: 'tailscale_funnel_open' } } });
+  expect(changes).toEqual([]);
 });
 
 it('says nothing was changed when Tailscale is stopped', async () => {
