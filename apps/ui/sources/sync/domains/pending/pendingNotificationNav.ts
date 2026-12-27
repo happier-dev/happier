@@ -107,9 +107,10 @@ export function getPendingNotificationNav(): PendingNotificationNav | null {
         const scopedKey = serverAccountScopedStorageKey(KEY_RECORD_PREFIX, activeScope);
         const scoped = readScopedPendingNotificationNav(scopedKey);
         if (scoped) return scoped;
-    } else if (serverScopedKey) {
+    }
+    if (serverScopedKey) {
         const serverScoped = readScopedPendingNotificationNav(serverScopedKey);
-        if (serverScoped) return serverScoped;
+        if (serverScoped && (!activeScope || serverScoped.accountId === activeScope.accountId)) return serverScoped;
     }
 
     const legacy = readLegacyPendingNotificationNav();
