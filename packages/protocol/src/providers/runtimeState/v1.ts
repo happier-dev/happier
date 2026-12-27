@@ -2,6 +2,7 @@ import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
+import { ProviderEndpointUrlSyntaxSchema } from '../endpointUrlSchema.js';
 
 import {
   ProviderCatalogProbeModelV1Schema,
@@ -190,6 +191,7 @@ export type ProviderCatalogRuntimeStateV1 = z.infer<typeof ProviderCatalogRuntim
 
 export const ProviderCatalogRuntimeStateRecordV1Schema = lazyZodSchema(() => z.strictObject({
   key: ProviderCatalogRuntimeStateKeyV1Schema,
+  sourceEndpointUrl: z.optional(ProviderEndpointUrlSyntaxSchema),
   state: ProviderCatalogRuntimeStateV1Schema,
   lastAccessedAt: RuntimeTimestampSchema,
 }).check(z.superRefine((value, ctx) => {

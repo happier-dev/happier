@@ -892,6 +892,7 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
             };
             const catalogRecord = {
               key: catalogKey,
+              sourceEndpointUrl: request.endpoint.normalizedUrl,
               state: { catalogObservationId, ...transition },
               lastAccessedAt: observedAt,
             };
@@ -1025,6 +1026,7 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
                 ...state,
                 catalogs: [...replaceProviderRuntimeStateRecord('catalogs', state.catalogs, {
                   key: catalogKey,
+                  sourceEndpointUrl: fallbackEndpoint.normalizedUrl,
                   state: { catalogObservationId, ...transition },
                   lastAccessedAt: observedAt,
                 })],

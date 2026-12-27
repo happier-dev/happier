@@ -1,24 +1,32 @@
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE, presentModelNotInProviderList } from '@happier-dev/protocol/providers/refusalTextV1';
-import type { SessionProviderBindingMetadataV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
+import type { AgentSessionProviderBindingV1, SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 
 import { projectNativeTurnFailureReason } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { createProviderRuntimeStateStore } from '../runtimeState';
 
 /** What the sentence needs of a Session's stored binding; a Run knows the same facts from its launch. */
-type RejectedModelBinding = Readonly<{ connectionId: string;
-    model?: Pick<NonNullable<SessionProviderBindingMetadataV1['model']>, 'id'>;
-    displaySnapshot?: Pick<SessionProviderBindingMetadataV1['displaySnapshot'], 'connectionName'> }>;
+type RejectedModelBinding = Readonly<{
+  connectionId: string;
+  model?: Pick<NonNullable<SessionProviderBindingMetadataV1['model']>, 'id'>;
+  displaySnapshot?: Pick<SessionProviderBindingMetadataV1['displaySnapshot'], 'connectionName'>;
+  runtimeBindingBasis?: SessionProviderBindingMetadataV1['runtimeBindingBasis'];
+  upstream?: Pick<AgentSessionProviderBindingV1['upstream'], 'normalizedUrl'>;
+}>;
 type FailureCause = NonNullable<SessionRuntimeIssueV1['failureCause']>;
 
 /** The sentence for a model that the Provider's list, as last loaded on this Machine, doesn't have. */
 async function readMissingModelSentence(input: Readonly<{
   happyHomeDir: string; machineId: string; binding: RejectedModelBinding;
 }>): Promise<string | undefined> {
-  const { connectionId, model, displaySnapshot } = input.binding;
-  if (!model) return undefined;
+  const { connectionId, model, displaySnapshot, runtimeBindingBasis, upstream } = input.binding;
+  const endpoint = runtimeBindingBasis?.endpoint;
+  const endpointUrl = endpoint && 'normalizedUrl' in endpoint ? endpoint.normalizedUrl : upstream?.normalizedUrl;
+  if (!model || !endpointUrl) return undefined;
   const { catalogs } = await createProviderRuntimeStateStore(input).read();
-  const loaded = catalogs.flatMap(({ key, state }) => key.connectionId === connectionId && state.snapshot ? [state.snapshot] : [])
+  const loaded = catalogs.flatMap(({ key, sourceEndpointUrl, state }) =>
+    key.connectionId === connectionId && sourceEndpointUrl === endpointUrl && state.snapshot ? [state.snapshot] : [])
     .sort((left, right) => right.observedAt - left.observedAt)[0];
   if (!loaded?.models.length || loaded.models.some(({ id, aliases }) => id === model.id || aliases?.includes(model.id))) return undefined;
   return presentModelNotInProviderList(
@@ -28,7 +36,7 @@ async function readMissingModelSentence(input: Readonly<{
 
 /**
  * A start never checks the chosen model. When the Provider then turns the request down, its own reason stays first
- * and a loaded list without the model is said after it. Without such a list nothing is added.
+ * and a loaded list from the bound endpoint can explain that the model is missing.
  */
 export async function explainRejectedProviderModel(cause: FailureCause | undefined, input: Readonly<{
   happyHomeDir: string; machineId: string | undefined; binding: RejectedModelBinding | undefined;

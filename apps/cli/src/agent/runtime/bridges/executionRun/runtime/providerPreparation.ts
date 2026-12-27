@@ -92,7 +92,7 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
         const connection = catalog?.status === 'ready' ? catalog.catalog.connections.find(({ id }) => id === connectionId) : undefined;
         // The daemon's answer carries facts only, so this process explains a refused model itself.
         // It names the connection only when something here has loaded the connections.
-        const binding = { connectionId, model: prepared.providerBinding.model,
+        const binding = { connectionId, model: prepared.providerBinding.model, upstream: prepared.providerBinding.upstream,
             ...(connection ? { displaySnapshot: { connectionName: connection.displayName } } : {}) };
         return { ...prepared, explainFailure: cause => explainRejectedProviderModel(cause,
             { happyHomeDir: input.happyHomeDir, machineId: input.machineId, binding }) };

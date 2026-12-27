@@ -2309,6 +2309,10 @@ stored or checked, for a person, a typed command or an Agent. If the vendor refu
 the model, the Session shows that refusal. Confirmations that older 0.3 builds saved
 in `experimentalBindingConfirmations` are accepted and dropped when settings are read.
 
+After a vendor refuses a model on an external Provider connection, a Session or
+Run can add guidance from a model list observed at the bound address. If that
+address has no observation, the vendor's refusal stands on its own.
+
 Provider plugins may declare narrow compatibility overrides for known endpoint quirks. Generic host code must not branch on provider ids.
 
 Compatibility and Connected Account suppression use the qualified contributed identity, not a
