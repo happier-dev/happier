@@ -267,6 +267,37 @@ describe('repository Workflow save', () => {
     expect(listed.entries[0]?.status).toBe('available');
   });
 
+  it.each(['inline', 'repository'] as const)('validates supplied inputs for a %s Workflow definition', async sourceKind => {
+    const { action, rootPath } = await fixture();
+    const execute = action('author', person);
+    const definition = {
+      version: 1,
+      inputs: [
+        { name: 'scope', valueType: 'string', required: true, enum: ['local', 'project'] },
+        { name: 'count', valueType: 'number', required: false, default: 1 },
+      ],
+      blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } }],
+    };
+    await writeFile(join(rootPath, path), JSON.stringify({ kind: 'happier.workflow', version: 1, definition }));
+    const source = sourceKind === 'inline' ? { definition } : { workflow };
+    const validate = (inputs?: Record<string, string>) => execute({
+      actionId: 'workflow.validate', context: person,
+      input: { ...source, ...(inputs === undefined ? {} : { inputs }) },
+    });
+    await expect(validate()).resolves.toMatchObject({ valid: true, issues: [], targetValidation: 'not_requested' });
+    await expect(validate({ scope: 'local' })).resolves.toMatchObject({ valid: true, issues: [] });
+    for (const { inputs, name, code } of [
+      { inputs: { scope: 'remote' }, name: 'scope', code: 'invalid_input' },
+      { inputs: { scope: 'local', count: 'one' }, name: 'count', code: 'invalid_input' },
+      { inputs: { scope: 'local', extra: 'unexpected' }, name: 'extra', code: 'invalid_input' },
+      { inputs: {}, name: 'scope', code: 'missing_reference' },
+    ] as const) {
+      await expect(validate(inputs)).resolves.toMatchObject({
+        valid: false, issues: [{ code, path: `/inputs/${name}`, severity: 'error' }],
+      });
+    }
+  });
+
   it('refuses invalid YAML and invalid UTF-8 in get() and returns the strict DTO for valid files', async () => {
     const { open, rootPath } = await fixture();
     const valid = await open('author', person).get(workflow);

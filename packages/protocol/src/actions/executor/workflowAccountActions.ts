@@ -3,6 +3,7 @@ import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowDe
   WorkflowDefinitionUpdateRequestV1Schema, WorkflowRunWaitSnapshotV1Schema, workflowActionAddressesRepositoryV1, type WorkflowRepositoryDefinitionGetResultV1,
   type WorkflowRepositoryDefinitionSummaryV1, type WorkflowRepositoryDefinitionUpdateRequestV1 } from '../../workflows/actionsV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
+import { resolveWorkflowRunStartInputsV1, WorkflowInputErrorV1 } from '../../workflows/workflowStartPreparationV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecute, WorkflowActionExecuteArgs } from './types.js';
 import type { WorkflowActionIdV1, WorkflowIngressContextV1 } from '../../workflows/index.js';
 import type { WorkflowTriggerActions } from './workflowTriggerActions.js';
@@ -328,10 +329,19 @@ export function createWorkflowActionExecutor(deps: Readonly<{
           ? await deps.resolveTargetValidation?.({ ...rawArgs, actionId, input })
             ?? { targetValidation: 'unavailable' as const }
           : { targetValidation: 'not_requested' as const };
-        return WorkflowActionOutputSchemasV1[actionId].parse(validateWorkflowDefinition(definition, {
+        let validation = validateWorkflowDefinition(definition, {
           ...(context ? { context } : {}),
           ...target,
-        }));
+        });
+        if (input.inputs !== undefined && validation.normalizedDefinition) {
+          try {
+            resolveWorkflowRunStartInputsV1(validation.normalizedDefinition, input.inputs);
+          } catch (error) {
+            if (!(error instanceof WorkflowInputErrorV1)) throw error;
+            validation = { ...validation, valid: false, issues: [...validation.issues, ...error.issues] };
+          }
+        }
+        return WorkflowActionOutputSchemasV1[actionId].parse(validation);
       }
       if (actionId === 'workflow.definition.list') {
         const input = parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input);
