@@ -145,6 +145,8 @@ async function readComputerConversation(account: ServerAccountScopeLifetime, ses
             direction = 'older';
             continue;
         }
+        // The reader leaves out what it can't read and says so. A cut with more pages behind it is an ordinary page.
+        if (page.diagnostics?.some(({ severity }) => severity === 'required') || (page.truncated && !page.hasMore)) return null;
         // An opened message shows a neighbour's time when it has none of its own.
         const ownTime = new Map(page.items.map(item => [item.id, item.createdAtMs]));
         const messages = normalizeExternalSessionTranscriptMessages(page.items).flatMap((message): ComputerMessage[] => {

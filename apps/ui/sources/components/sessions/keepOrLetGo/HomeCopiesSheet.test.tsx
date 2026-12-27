@@ -1,4 +1,7 @@
 import 'fake-indexeddb/auto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -20,6 +23,8 @@ import { PlanHistorySection } from '@/components/settings/plans/PlanHistorySecti
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { readDirectHomeCopies } from '@/sync/domains/session/retention/directHomeCopies';
 import { storage } from '@/sync/domains/state/storage';
+
+import { pageClaudeExternalSessionTranscript } from '../../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/transcript';
 
 import { showHomeCopiesSheet } from './HomeCopiesSheet';
 import { LeavingFoot } from './LeavingFoot';
@@ -290,6 +295,48 @@ it('offers a copy only where everything the person wrote is in the conversation 
     await vi.waitFor(() => expect(screen.findByTestId('home-copies-delete-all')?.props.disabled).toBe(false));
     const offered = Object.keys(cases).filter(id => screen.findByTestId(`home-copies-delete-${id}`));
     expect(offered).toEqual(Object.keys(cases).filter(id => cases[id]!.deletable));
+});
+
+it('keeps a copy when the computer can no longer read a piece of the conversation', async () => {
+    const [ONE, TWO] = ASKED as [string, string];
+    const line = (type: 'user' | 'assistant', text: string) => JSON.stringify({ type, uuid: `line-${++itemNumber}`, sessionId: 'local',
+        timestamp: new Date(BEGAN + MINUTE + itemNumber).toISOString(),
+        message: { role: type, content: type === 'user' ? text : [{ type: 'text', text }] } });
+    const before = [line('user', ONE), line('assistant', 'Let me look.')];
+    const after = [line('user', TWO), line('assistant', 'Done.')];
+    const answer = line('assistant', 'The answer to ONE.');
+    /** Claude Code's own files, read the way the computer reads them. */
+    const files: Record<string, readonly string[]> = {
+        whole: [...before, answer, ...after],
+        // The answer was only half written; the Agent's words around it are still there.
+        'half-written-answer': [...before, answer.slice(0, 60), ...after],
+        // A line of a kind this version doesn't know holds none of the conversation.
+        'unknown-line': [...before, answer, JSON.stringify({ type: 'future-line', sessionId: 'local' }), ...after],
+    };
+    const configDir = await mkdtemp(join(tmpdir(), 'happier-home-copies-'));
+    try {
+        await mkdir(join(configDir, 'projects', 'project'), { recursive: true });
+        for (const [id, lines] of Object.entries(files)) {
+            await writeFile(join(configDir, 'projects', 'project', `remote-${id}.jsonl`), `${lines.join('\n')}\n`);
+        }
+        listed = [...Object.keys(files), 'cut-off'].map(id => direct02(id));
+        archived = [];
+        onComputer = async ({ remoteSessionId, direction, cursor }) => remoteSessionId === 'remote-cut-off'
+            // The reader had to stop here, and can't go on from here either.
+            ? { ...page(ASKED.flatMap(text => [item(text), item('Done.', 'agent')])), truncated: true }
+            : { ok: true, ...await pageClaudeExternalSessionTranscript({ source: { kind: 'claudeConfig', configDir, projectId: null }, env: {},
+                providerSessionId: remoteSessionId, direction: direction === 'older' ? 'older' : 'newer', cursor, maxBytes: 1_000_000, maxItems: 3 }) };
+        const screen = await renderFoot();
+        await act(async () => { showHomeCopiesSheet(); });
+        await vi.waitFor(() => expect(screen.findByTestId('home-copies-delete-all')?.props.disabled).toBe(false));
+        expect(listed.map(({ id }) => id).filter(id => screen.findByTestId(`home-copies-delete-${id}`))).toEqual(['whole', 'unknown-line']);
+
+        await screen.pressByTestIdAsync('home-copies-delete-all');
+        await vi.waitFor(() => expect(deleted).toHaveLength(2));
+        expect(deleted.sort()).toEqual(['unknown-line', 'whole']);
+    } finally {
+        await rm(configDir, { recursive: true, force: true });
+    }
 });
 
 it('asks the computer once more right before it deletes', async () => {
