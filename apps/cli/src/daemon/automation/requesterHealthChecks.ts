@@ -117,7 +117,10 @@ export function createRequesterHealthCheckSchedule(input: Readonly<{
     },
     dispose(): void {
       cancellation.abort();
-      for (const schedule of accounts.values()) schedule.cancelTimer?.();
+      for (const [accountId, schedule] of accounts) {
+        schedule.cancelTimer?.();
+        input.withdraw(accountId);
+      }
       accounts.clear();
     },
   };
