@@ -275,8 +275,21 @@ export function runSidechainsPhase(params: Readonly<{
                     const existingToolId = resolveSidechainToolMessage(state, c.id, sidechainId)?.messageId;
                     const existingTool = existingToolId !== undefined ? state.messages.get(existingToolId) : undefined;
                     const isStoredSnapshot = readRuntimeFullToolSnapshotKind(msg) === 'tool-call';
-                    if (existingTool?.tool && (updatesTool || isStoredSnapshot || existingTool.seq === null)) {
-                        if (updatesTool || isStoredSnapshot) existingTool.tool.input = c.input;
+                    const adoptsApproval = existingTool?.realID === null && !!existingTool.tool?.permission?.toolCallId;
+                    if (existingTool?.tool && (adoptsApproval || updatesTool || isStoredSnapshot || existingTool.seq === null)) {
+                        if (adoptsApproval) {
+                            existingTool.realID = msg.id;
+                            existingTool.localId = msg.localId ?? null;
+                            existingTool.meta = msg.meta;
+                            existingTool.tool.name = c.name;
+                            existingTool.tool.input = c.input;
+                            existingTool.tool.description = c.description;
+                            if (existingTool.tool.permission?.status === 'approved' && existingTool.tool.state === 'completed') {
+                                existingTool.tool.state = 'running';
+                                existingTool.tool.completedAt = null;
+                                existingTool.tool.result = undefined;
+                            }
+                        } else if (updatesTool || isStoredSnapshot) existingTool.tool.input = c.input;
                         else existingTool.realID = msg.id;
                         const storedSeq = normalizeTranscriptSeq(msg.seq);
                         if (existingTool.seq == null && storedSeq !== null) {

@@ -8,15 +8,34 @@ import { buildTranscriptRenderableAggregate } from '@/sync/domains/session/listi
 import {
     deriveLatestPendingRequestObservedAtFromSession,
     derivePendingRequestFlagsFromSession,
+    groupPendingSessionRequestsByRun,
+    listPendingRequestListsFromSession,
     listPendingSessionRequests,
 } from './listPendingSessionRequests';
 import { sessionRuntimeObservations } from '../sessionRuntimeObservation';
 import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import { buildRunScopedExecutionPermissionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { buildSessionListRenderableFromSession } from '../listing/sessionListRenderable';
 
 afterEach(() => sessionRuntimeObservations.clear());
 
 describe('pending request facts adapter', () => {
+    it('offers the Session and attached Run approvals by request id before any tool row is loaded', () => {
+        const runId = 'running-subtask';
+        const runRequestId = buildRunScopedExecutionPermissionRequestId({
+            runId, controllerOccurrenceId: 'controller', providerRequestId: 'provider-request',
+        });
+        const approval = { tool: 'Write', toolCallId: 'native-write', arguments: { file_path: 'file.txt' }, createdAt: 100 };
+        const session = createSessionFixture({ active: true, agentState: { requests: {
+            'session-request': { ...approval, turnId: 'current-turn' },
+            [runRequestId]: { ...approval, sidechainId: 'run-transcript' },
+        } } });
+
+        const composer = listPendingRequestListsFromSession(session, []);
+        expect(composer.permissionRequests.map(request => request.id)).toEqual(expect.arrayContaining(['session-request', runRequestId]));
+        expect(groupPendingSessionRequestsByRun(session).get(runId)?.map(request => request.id)).toEqual([runRequestId]);
+    });
+
     it('keeps hostless questions closed after unarchive using their historical Turn and restores lasting questions', () => {
         const session = createSessionFixture({ id: 'hostless-question', active: false,
             agentState: { requests: {

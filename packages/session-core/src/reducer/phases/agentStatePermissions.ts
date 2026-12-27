@@ -364,6 +364,14 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                 const changedSizeBeforeCompleted = changed.size;
                 const permissionsSizeBeforeCompleted = state.permissions.size;
                 const completedRequests = agentState.completedRequests;
+                // Do not fill the unloaded gap before the current transcript page with old completions.
+                const canShowCompletedWithoutCall = (permId: string, createdAt: number | null | undefined) =>
+                    params.mainHistoryStartLoaded === true
+                    || (typeof params.completedRequestHistoryStartAt === 'number'
+                        && typeof createdAt === 'number' && Number.isFinite(createdAt)
+                        && createdAt >= params.completedRequestHistoryStartAt)
+                    || params.incomingToolResultIds?.has(permId) === true
+                    || state.orphanToolResults.has(permId);
                 for (const permId in completedRequests) {
                     if (!Object.hasOwn(completedRequests, permId)) continue;
                     const completed = completedRequests[permId]!;
@@ -381,6 +389,14 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                         permission: buildToolPermissionFromStored(permId, getStoredPermission()),
                         name: completed.tool, input: completed.arguments,
                         createdAt: completed.completedAt ?? completed.createdAt ?? 0,
+                        completedFallback: canShowCompletedWithoutCall(permId, completed.createdAt)
+                            ? () => ({
+                                createdAt: completed.createdAt ?? 0,
+                                result: completed.status === 'approved'
+                                    ? buildCompletedRequestPlaceholderResult(completed)
+                                    : (completed.reason ? { error: completed.reason } : undefined),
+                            })
+                            : undefined,
                     });
                     continue;
                 }
@@ -567,21 +583,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                         continue;
                     }
 
-                    // Completed history must not bridge the unloaded gap before the current
-                    // transcript page. Pending requests and already displayed requests above
-                    // still update immediately. A loaded result can also own a placeholder
-                    // when its tool-call row is absent.
-                    const historyStartAt = params.completedRequestHistoryStartAt;
-                    const isInLoadedHistory = typeof historyStartAt === 'number'
-                        && typeof completed.createdAt === 'number'
-                        && Number.isFinite(completed.createdAt)
-                        && completed.createdAt >= historyStartAt;
-                    if (
-                        !isInLoadedHistory
-                        && params.mainHistoryStartLoaded !== true
-                        && !params.incomingToolResultIds?.has(permId)
-                        && !state.orphanToolResults.has(permId)
-                    ) continue;
+                    if (!canShowCompletedWithoutCall(permId, completed.createdAt)) continue;
 
                     const storedPermission = getStoredPermission();
                     // Create a new message for completed permission without tool

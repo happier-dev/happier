@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 
 import type { Message } from '../../messages/index.js';
 import { normalizeRawMessage, type NormalizedMessage } from '../../raw/index.js';
-import { createReducer, reducer } from '../reducer.js';
+import { AgentStateSchema } from '../../state/agentState.js';
+import { createReducer, projectSidechainMessages, reducer } from '../reducer.js';
 
 const nativeChoices = { requirementId: 'write', source: 'agent', choices: [
     { id: 'allow', label: 'Allow', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
@@ -57,5 +59,92 @@ describe('permission rows in the transcript', () => {
         const [message] = apply([[rootCall, pending(2), result]]);
         expect(message!.tool).toMatchObject({ state: 'completed', result: 'done' });
         expect(message!.tool.permission).toBeUndefined();
+    });
+});
+
+const turnId = 'turn-current';
+const toolCallId = 'native-write';
+const requestId = 'request-approval';
+const sidechainId = 'attached-run';
+const linkedRequest = { tool: 'Write', arguments: { file_path: 'a.txt' }, createdAt: 100, turnId, toolCallId, nativeChoices };
+
+function nativeCall(seq: number, scope: { turnId?: string; sidechainId?: string }) {
+    const id = scope.sidechainId ? namespaceSidechainCallId({ sidechainId: scope.sidechainId, toolCallId }) : toolCallId;
+    return row(seq, { type: 'tool-call', callId: id, name: 'Write', input: { file_path: 'a.txt', mode: 'write' },
+        ...(scope.sidechainId ? { sidechainId: scope.sidechainId } : {}) },
+    scope.turnId ? { source: 'runtime', runtimeTurnId: scope.turnId } : undefined);
+}
+
+const toolRows = (messages: readonly Message[]) => messages.flatMap(message => message.kind === 'tool-call' ? [message.tool] : []);
+
+describe('linked AgentState approvals without a matching call', () => {
+    it.each(['turn-previous', undefined])('keeps the Session approval answerable beside a call from %s', previousTurnId => {
+        const state = createReducer();
+        const requests = AgentStateSchema.parse({ requests: { [requestId]: linkedRequest } });
+        const tools = toolRows(reducer(state, [nativeCall(1, { turnId: previousTurnId })], requests).messages);
+        expect(tools.find(tool => tool.id === toolCallId)?.permission).toBeUndefined();
+        expect(tools).toContainEqual(expect.objectContaining({
+            permission: expect.objectContaining({ id: requestId, status: 'pending', nativeChoices }),
+        }));
+        const completed = AgentStateSchema.parse({ completedRequests: {
+            [requestId]: { ...linkedRequest, status: 'denied', completedAt: 200, reason: 'Refused' },
+        } });
+        const updated = toolRows(reducer(state, [], completed).messages);
+        expect(updated).toEqual([expect.objectContaining({
+            state: 'error', permission: expect.objectContaining({ id: requestId, status: 'denied' }),
+        })]);
+    });
+
+    it('settles the original Session request when another turn reuses its reserved call id', () => {
+        const state = createReducer();
+        const requests = AgentStateSchema.parse({ requests: { [requestId]: linkedRequest } });
+        const [original] = reducer(state, [], requests).messages;
+        expect(original?.kind === 'tool-call' && original.tool.permission?.id).toBe(requestId);
+
+        const laterCall = toolRows(reducer(state, [nativeCall(2, { turnId: 'turn-later' })]).messages);
+        expect(laterCall.map(tool => tool.id)).toEqual([toolCallId]);
+        expect(laterCall[0]?.permission).toBeUndefined();
+
+        const completed = AgentStateSchema.parse({ completedRequests: {
+            [requestId]: { ...linkedRequest, status: 'denied', completedAt: 300 },
+        } });
+        expect(reducer(state, [], completed).messages).toEqual([expect.objectContaining({
+            id: original?.id,
+            tool: expect.objectContaining({ permission: expect.objectContaining({ id: requestId, status: 'denied' }) }),
+        })]);
+    });
+
+    it.each(['Session', 'attached Run'] as const)('keeps the %s request when its call arrives on a later pass without AgentState', surface => {
+        const scope = surface === 'Session' ? { turnId } : { turnId, sidechainId };
+        const state = createReducer();
+        const agentState = AgentStateSchema.parse({ requests: { [requestId]: { ...linkedRequest, ...scope } } });
+        const first = reducer(state, [], agentState);
+        const firstTools = toolRows(scope.sidechainId ? projectSidechainMessages(state, scope.sidechainId) : first.messages);
+        expect(firstTools).toEqual([expect.objectContaining({
+            permission: expect.objectContaining({ id: requestId, status: 'pending', nativeChoices }),
+        })]);
+
+        const next = reducer(state, [nativeCall(2, scope)]);
+        const tools = toolRows(scope.sidechainId ? projectSidechainMessages(state, scope.sidechainId) : next.messages);
+        expect(tools).toEqual([expect.objectContaining({
+            input: { file_path: 'a.txt', mode: 'write' },
+            permission: expect.objectContaining({ id: requestId, status: 'pending', nativeChoices }),
+        })]);
+    });
+
+    it.each(['Session', 'attached Run'] as const)('keeps a completed %s approval whose call never arrived', surface => {
+        const scope = surface === 'Session' ? {} : { sidechainId };
+        const completed = AgentStateSchema.parse({ completedRequests: {
+            [requestId]: { ...linkedRequest, ...scope, status: 'approved', completedAt: 200 },
+        } });
+        const state = createReducer();
+        const output = reducer(state, [], completed, [], { mainHistoryStartLoaded: true });
+        expect(toolRows(scope.sidechainId ? projectSidechainMessages(state, scope.sidechainId) : output.messages))
+            .toEqual([expect.objectContaining({
+                state: 'completed', result: 'Approved', permission: expect.objectContaining({ id: requestId, status: 'approved' }),
+            })]);
+        const partial = createReducer();
+        expect(toolRows(reducer(partial, [], completed).messages)).toEqual([]);
+        expect(projectSidechainMessages(partial, sidechainId)).toEqual([]);
     });
 });

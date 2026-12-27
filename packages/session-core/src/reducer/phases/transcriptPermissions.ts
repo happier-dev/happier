@@ -3,8 +3,10 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { ToolCall } from '../../messages/messageTypes.js';
 import { normalizeTranscriptSeq } from '../../messages/transcriptOrdering.js';
 import { drainAndApplyOrphanToolResultsToMessage } from '../helpers/drainAndApplyOrphanToolResultsToMessage.js';
-import { setThinkingMergeCursor } from '../helpers/mergeCursors.js';
-import type { ReducerState } from '../reducer.js';
+import { insertSidechainMessageInChronology } from '../helpers/sidechainChronology.js';
+import { indexSidechainRow, readTranscriptIndex } from '../helpers/transcriptIndex.js';
+import { setSidechainThinkingMergeCursor, setThinkingMergeCursor } from '../helpers/mergeCursors.js';
+import type { ReducerMessage, ReducerState } from '../reducer.js';
 import type { TracedMessage } from '../reducerTracer.js';
 import { markSidechainParentsChanged, resolveSidechainToolMessage } from './toolResults.js';
 
@@ -19,6 +21,7 @@ export type LinkedPermission = Readonly<{
     input: unknown;
     createdAt: number;
     seq?: number;
+    completedFallback?: () => Readonly<{ createdAt: number; result: unknown }>;
 }>;
 
 function applyLinkedPermission(
@@ -31,12 +34,23 @@ function applyLinkedPermission(
     const { toolCallId, sidechainId, createdAt } = link;
     const permission = { ...link.permission, toolCallId };
     const turnId = permission.turnId;
-    const child = sidechainId
-        ? resolveSidechainToolMessage(state, namespaceSidechainCallId({ sidechainId, toolCallId }), sidechainId)
-        : null;
-    const messageId = sidechainId ? child?.messageId : state.toolIdToMessageId.get(toolCallId);
-    const message = messageId ? state.messages.get(messageId) : undefined;
-    if (message?.tool && (sidechainId || (turnId && message.meta?.runtimeTurnId === turnId))) {
+    if (!sidechainId && !turnId) return;
+
+    const callKey = sidechainId ? namespaceSidechainCallId({ sidechainId, toolCallId }) : toolCallId;
+    const findRow = (key: string) => {
+        const id = sidechainId
+            ? resolveSidechainToolMessage(state, key, sidechainId)?.messageId
+            : state.toolIdToMessageId.get(key);
+        return id ? state.messages.get(id) : undefined;
+    };
+    const call = findRow(callKey);
+    const requestRow = callKey === permission.id ? undefined : findRow(permission.id);
+    const matchesScope = (row: ReducerMessage | undefined) => sidechainId || row?.meta?.runtimeTurnId === turnId;
+    // Keep an already displayed request addressable even when a reused vendor id points elsewhere.
+    const message = requestRow?.tool?.permission?.id === permission.id && matchesScope(requestRow)
+        ? requestRow
+        : (matchesScope(call) ? call : undefined);
+    if (message?.tool) {
         const { id, ...details } = permission;
         const current = message.tool.permission;
         // The Agent's state carries richer answer and actor data than the transcript.
@@ -46,42 +60,62 @@ function applyLinkedPermission(
                 message.tool.permission = next;
                 changed.add(message.id);
             }
-        } else if (applyTranscriptPermission(message.tool, details, { toolId: id, createdAt, hasCall: message.realID !== null })) {
+        } else if ((!current || current.id === id)
+            && applyTranscriptPermission(message.tool, details, { toolId: id, createdAt, hasCall: message.realID !== null })) {
             changed.add(message.id);
         }
-        if (child && changed.has(message.id)) markSidechainParentsChanged(state, child.sidechainId, changed);
-        return;
+        if (message.tool.permission?.id === id) {
+            if (!sidechainId && !state.toolIdToMessageId.has(id)) state.toolIdToMessageId.set(id, message.id);
+            return;
+        }
+        if (!fromAgentState) return;
     }
-    if (sidechainId || !turnId || message || permission.status !== 'pending') return;
 
-    // A Session can offer approval before publishing the call. Reserve that call's row in its turn.
+    const completed = link.completedFallback?.();
+    if (permission.status !== 'pending' && !completed) return;
+    // Reserve the vendor's scoped row for a later call when possible. A conflicting row
+    // keeps its own identity, and this request is displayed and answered under its request id.
+    const toolIds = sidechainId ? state.sidechainToolIdToMessageId : state.toolIdToMessageId;
+    const projectionId = toolIds.has(callKey) ? permission.id : callKey;
     const id = allocateId();
-    state.messages.set(id, {
+    const messageCreatedAt = completed?.createdAt ?? createdAt;
+    const row: ReducerMessage = {
         id,
         realID: null,
         seq: normalizeTranscriptSeq(link.seq),
         localId: null,
         role: 'agent',
-        createdAt,
+        createdAt: messageCreatedAt,
         text: null,
         tool: {
-            id: toolCallId,
+            id: projectionId,
             name: link.name,
-            state: 'running',
+            state: completed ? (permission.status === 'approved' ? 'completed' : 'error') : 'running',
             input: link.input,
-            createdAt,
+            createdAt: messageCreatedAt,
             startedAt: null,
-            completedAt: null,
+            completedAt: completed ? createdAt : null,
             description: null,
+            result: completed?.result,
             permission,
         },
-        meta: { runtimeTurnId: turnId },
+        meta: turnId ? { runtimeTurnId: turnId } : undefined,
         event: null,
-    });
-    state.toolIdToMessageId.set(toolCallId, id);
-    setThinkingMergeCursor(state, null, 'transcript-permission');
+    };
+    state.messages.set(id, row);
+    toolIds.set(projectionId, id);
     changed.add(id);
-    drainAndApplyOrphanToolResultsToMessage({ state, toolUseId: toolCallId, messageId: id, changed });
+    if (sidechainId) {
+        const chain = state.sidechains.get(sidechainId) ?? [];
+        insertSidechainMessageInChronology(chain, row);
+        state.sidechains.set(sidechainId, chain);
+        indexSidechainRow(readTranscriptIndex(state), row, sidechainId);
+        setSidechainThinkingMergeCursor(state, sidechainId, null, 'sidechain-permission');
+    } else {
+        if (!toolIds.has(permission.id)) toolIds.set(permission.id, id);
+        setThinkingMergeCursor(state, null, 'transcript-permission');
+        drainAndApplyOrphanToolResultsToMessage({ state, toolUseId: projectionId, messageId: id, changed });
+    }
 }
 
 /** Returns whether the row changed the tool. A fuller record from the Agent's own state is never replaced. */
@@ -111,9 +145,8 @@ function applyTranscriptPermission(tool: ToolCall, permission: TranscriptPermiss
 }
 
 /**
- * Permission rows say that a tool call waits for an answer, or how it was answered. They annotate the
- * call, wherever it is, and are never a call themselves. Runs after every call and result of the batch
- * is in place, so live arrival and reopening end in the same state.
+ * Apply approvals after the batch's calls and results. An approval with no matching call can
+ * stand on its own so its question or answer remains visible.
  */
 export function runTranscriptPermissionsPhase(params: Readonly<{
     state: ReducerState;
