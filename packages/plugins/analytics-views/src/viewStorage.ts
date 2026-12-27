@@ -32,7 +32,8 @@ type ViewStorageContext = Readonly<{
     requesterAccount?: Readonly<{ accountId?: string }>;
 }>;
 
-const inFlightAnalyticsViewReads = new Map<string, Promise<ReturnType<typeof openAnalyticsViewArtifact>>>();
+type AnalyticsViewRead = ReturnType<typeof openAnalyticsViewArtifact>;
+const inFlightAnalyticsViewReads = new Map<string, Readonly<{ signal: AbortSignal; pending: Promise<AnalyticsViewRead> }>>();
 
 function analyticsViewReadScopeKey(context: ViewStorageContext, artifactId: string): string | null {
     const accountId = context.requesterAccount?.accountId
@@ -52,10 +53,18 @@ export function listAnalyticsViews(context: ViewStorageContext, selection: Reado
 export async function readAnalyticsView(
     context: ViewStorageContext,
     artifactId: string,
-) {
+): Promise<AnalyticsViewRead> {
     const scopeKey = analyticsViewReadScopeKey(context, artifactId);
     const existing = scopeKey ? inFlightAnalyticsViewReads.get(scopeKey) : undefined;
-    if (existing) return existing;
+    if (existing && !existing.signal.aborted) {
+        try {
+            return await existing.pending;
+        } catch (error) {
+            // The surface that asked first closed; this one still wants the View.
+            if (existing.signal.aborted && !context.signal.aborted) return readAnalyticsView(context, artifactId);
+            throw error;
+        }
+    }
     const pending = (async () => {
         const result = await context.services.actions.execute('artifact.get', { artifactId }, { signal: context.signal });
         if (isPluginActionApprovalRequestCreated(result)) {
@@ -64,11 +73,11 @@ export async function readAnalyticsView(
         return openAnalyticsViewArtifact(result.artifact);
     })();
     if (!scopeKey) return pending;
-    inFlightAnalyticsViewReads.set(scopeKey, pending);
+    inFlightAnalyticsViewReads.set(scopeKey, { signal: context.signal, pending });
     try {
         return await pending;
     } finally {
-        if (inFlightAnalyticsViewReads.get(scopeKey) === pending) {
+        if (inFlightAnalyticsViewReads.get(scopeKey)?.pending === pending) {
             inFlightAnalyticsViewReads.delete(scopeKey);
         }
     }

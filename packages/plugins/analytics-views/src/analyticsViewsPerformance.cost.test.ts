@@ -294,4 +294,32 @@ describe('analytics-views performance cost contracts', () => {
         ]);
         expect(artifactGetCalls).toBe(2);
     });
+
+    it('keeps a View loading for one surface when the surface that asked first closes', async () => {
+        const artifactId = '11111111-1111-4111-8111-111111111111';
+        let artifactGetCalls = 0;
+        const context = (signal: AbortSignal) => ({
+            signal, requesterAccount: { accountId: 'viewer' },
+            services: { actions: { execute: (async (_action: unknown, _operand: unknown, options: { signal: AbortSignal }) => {
+                artifactGetCalls += 1;
+                await new Promise(resolve => setTimeout(resolve, 10));
+                options.signal.throwIfAborted();
+                return ArtifactActionOutputSchemasV1['artifact.get'].parse({ artifact: {
+                    artifactId, ownerAccountId: 'viewer', access: 'owner', publicAudience: 'none',
+                    revision: { headerVersion: 1, bodyVersion: 1 },
+                    header: { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title: 'View' },
+                    body: JSON.stringify({ v: 1, source: { kind: 'database-query', savedQuery: queryRef }, presentation: { kind: 'table' } }),
+                    seq: 1, createdAt: 1, updatedAt: 1,
+                } });
+            }) as ActionsService['execute'] } },
+        });
+        const closing = new AbortController();
+        const reads = Promise.allSettled([closing, new AbortController(), new AbortController()]
+            .map(({ signal }) => readAnalyticsView(context(signal), artifactId)));
+        closing.abort();
+
+        expect((await reads).map(read => read.status)).toEqual(['rejected', 'fulfilled', 'fulfilled']);
+        // The two that stay share one new read.
+        expect(artifactGetCalls).toBe(2);
+    });
 });
