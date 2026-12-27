@@ -17,7 +17,7 @@ import type {
   CustomModalInjectedProps,
 } from '@/modal/types';
 import { t } from '@/text';
-import { ReviewCostConsentRows } from '../start/ReviewCostConsentRows';
+import { ReviewCostConsentRows, type ReviewCostConsentText } from '../start/ReviewCostConsentRows';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { scmStatusSync } from '@/scm/scmStatusSync';
 import { useSessionProjectScmSummarySnapshot, useWorkspaceScmSummarySnapshot } from '@/sync/store/scmHooks';
@@ -32,7 +32,7 @@ export type ReviewNewRoundReviewer = Readonly<{
   /** Null while the round's owner has not said yet (its preview is loading or its Machine did not answer). */
   continuity: 'continues' | 'continues_saved_work' | 'fresh' | 'asked_again' | 'unavailable' | null;
   required?: boolean;
-  costConsent?: Readonly<{ title: string; description?: string }>;
+  costConsent?: ReviewCostConsentText;
   /** Its model on a chip that picks another Agent or model for the new round; absent for a person. */
   engine?: React.ReactNode;
 }>;

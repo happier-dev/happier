@@ -11,6 +11,11 @@ const DEEPSEC_THINKING_LEVEL_OPTIONS = [
   { value: 'xhigh', label: { key: 'bundledPlugins.reviewDeepsec.text.xhigh', fallback: 'xhigh' } },
 ];
 
+const deepSecCostConsentText = {
+  title: { key: 'bundledPlugins.reviewDeepsec.text.acceptCharges', fallback: 'Accept DeepSec charges' },
+  description: { key: 'bundledPlugins.reviewDeepsec.text.chargeAcknowledgement', fallback: 'Every DeepSec review uses paid model access. Accept the charges for this start only; never saved as a preference.' },
+};
+
 export type DeepSecReviewProfileKind = 'review' | 'repository_security_audit';
 export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKind) {
   const repositoryAudit = kind === 'repository_security_audit';
@@ -29,7 +34,7 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
       io: 'streaming' as const,
     },
     compatibleAgents: ['deepsec'],
-    metadata: { reviewScopes, reviewDefaultScopes: reviewScopes, reviewCostConsentOption: 'confirmedCostWarning', savedReviewImport: true },
+    metadata: { reviewScopes, reviewDefaultScopes: reviewScopes, reviewCostConsentOption: 'confirmedCostWarning', reviewCostConsentText: deepSecCostConsentText, savedReviewImport: true },
     optionsInputHints: { fields: [
       { path: 'concurrency', title: { key: 'bundledPlugins.reviewDeepsec.text.parallelBatches', fallback: 'Parallel batches' }, widget: 'integer' as const },
       ...(repositoryAudit ? [{ path: 'folder', title: { key: 'bundledPlugins.reviewDeepsec.text.folder', fallback: 'Folder' }, widget: 'text' as const }] : []),
@@ -47,7 +52,7 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
         mode: { type: 'string' as const, enum: [...DEEPSEC_REVIEW_MODES], title: 'Review scope' },
         profileId: { type: 'string' as const, enum: [DEEPSEC_REVIEW_PROFILE_ID, DEEPSEC_SECURITY_AUDIT_PROFILE_ID] },
         thinkingLevel: { type: 'string' as const, enum: [...DEEPSEC_THINKING_LEVELS], title: 'Reasoning effort' },
-        confirmedCostWarning: { type: 'boolean' as const, title: 'Accept DeepSec charges', description: 'Every DeepSec review uses paid model access. Accept the charges for this start only; never saved as a preference.' },
+        confirmedCostWarning: { type: 'boolean' as const, title: deepSecCostConsentText.title.fallback, description: deepSecCostConsentText.description.fallback },
         preferredExecutablePath: { type: 'string' as const, title: 'Executable path' },
         executablePath: { type: 'string' as const },
       },

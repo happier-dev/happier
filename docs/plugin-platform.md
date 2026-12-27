@@ -16792,6 +16792,10 @@ native summaries and thread quotes. See the
 A Review profile can name an existing boolean option in
 `metadata.reviewCostConsentOption`. Review inventory projects that option's
 `title` and optional `description` as `costConsent`, alongside its `optionKey`.
+A profile can add `metadata.reviewCostConsentText` with a localized `title`
+and optional `description` in the standard plugin text format. The App resolves
+this wording for the profile's plugin. CLI and Agent tools keep the readable
+JSON Schema strings.
 This is optional acknowledgement for one start, not a cost estimate or an
 admission decision. The engine's existing warning owner decides whether an
 unchecked start requires confirmation before launching vendor work. Hosts keep

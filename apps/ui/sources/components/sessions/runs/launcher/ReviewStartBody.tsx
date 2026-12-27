@@ -195,8 +195,8 @@ export function ReviewStartBody(props: Props) {
             warning: choice && reviewer.kind === 'engine' ? readReviewLauncherReviewerReason(reviewer, choice, props.inheritedModel) : undefined };
     }, [props.choices, props.inventory, props.inheritedModel, props.roles, labelsByReviewer, participantDiscovery, accountLifetime, whereMachineId, choices]);
     const costs: ReviewStartOptionsProps['costs'] = (props.costConsents ?? [])
-        .map(({ stepIndex, reviewerIndex, choice, consent, accepted }) => ({ id: `${stepIndex}:${reviewerIndex}`, engine: choice.title,
-            title: consent.title, description: consent.description, accepted,
+        .map(({ stepIndex, reviewerIndex, choice, consent, profileId, accepted }) => ({ ...consent, id: `${stepIndex}:${reviewerIndex}`,
+            engine: choice.title, profileId, accepted,
             onAcceptedChange: (next: boolean) => props.onChange(previous => updateReviewLauncherStepInput(previous, stepIndex, current => ({
                 ...current, reviewers: readReviewLauncherReviewers(current).map((value, index) => {
                     if (index !== reviewerIndex || value.kind !== 'engine') return value;

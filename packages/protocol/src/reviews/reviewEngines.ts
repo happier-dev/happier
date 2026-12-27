@@ -6,6 +6,7 @@ import { ExecutionRunRetentionPolicySchema } from '../execution/runs/runPrimitiv
 import { MachineAgentExecutionStateV1Schema } from '../capabilities/machineAgentInventory.js';
 import { readReviewEngineOptionsV1, type ReviewStartInput, type ReviewReviewerSelectionV1 } from './reviewStart.js';
 import { PluginSourceCustodyV1Schema, pluginSourceCustodyV1Equal } from '../plugins/runtime/sourceCustody.js';
+import { PluginLocalizedStringV2Schema } from '../plugins/contributions/publicTypes.js';
 import { ExecutionRunProfileDescriptorSchema } from '../plugins/contributions/executionRunProfiles.js';
 import { PluginAgentRunnerV1Schema, PluginAgentRunnerSelectionV1Schema } from '../plugins/contributions/agentContributionV2.js';
 
@@ -31,6 +32,11 @@ export function reviewScopeForInput(input: unknown): ReviewEngineScope {
   return hasOwn(record, 'selectedPaths') || hasOwn(record, 'selectedFiles') ? 'paths' : 'worktree';
 }
 
+export const ReviewCostConsentTextSchema = lazyZodSchema(() => z.strictObject({
+  title: PluginLocalizedStringV2Schema,
+  description: z.optional(PluginLocalizedStringV2Schema),
+}));
+
 /** Daemon Review inventory; the optional launch model is a read-only projection. */
 export const ReviewEngineListItemSchema = lazyZodSchema(() => z.strictObject({
   engineId: z.string(),
@@ -53,6 +59,7 @@ export const ReviewEngineListItemSchema = lazyZodSchema(() => z.strictObject({
     optionKey: z.string(),
     title: z.string(),
     description: z.optional(z.string()),
+    text: z.optional(ReviewCostConsentTextSchema),
   })),
   description: z.optional(z.string()),
   /** Concrete Account-configured launch model; absent for the Agent's own default. */

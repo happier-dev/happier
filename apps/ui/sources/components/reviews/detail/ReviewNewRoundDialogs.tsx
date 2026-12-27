@@ -84,7 +84,7 @@ function costForReviewer(inventory: ReviewEngineInventory, reviewer: ReviewRevie
         if (errorCode) throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode });
         throw new Error(t('common.unavailable'));
     }
-    return item.costConsent;
+    return item.costConsent && { ...item.costConsent, profileId: item.profileId };
 }
 
 /** Each reviewer starts on its own, so one that is not available never keeps the others from running. */

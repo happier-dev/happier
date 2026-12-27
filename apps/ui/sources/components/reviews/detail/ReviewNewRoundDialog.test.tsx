@@ -10,12 +10,78 @@ import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/revie
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WorkflowInvocationDetailV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import { t } from '@/text';
+import { preloadTranslations, t } from '@/text';
+import { commitPreferredLanguage } from '@/text/preferredLanguage';
+import { buildExecutionRunProfileCatalog } from '../../../../../cli/src/agent/executionRuns/profiles/intentRegistry';
+import { projectManifestAgentContribution } from '../../../../../cli/src/plugins/projection/registry/projectManifestAgentContribution';
+import { buildReviewEngineInventory } from '../../../../../cli/src/session/actions/inventory/buildReviewEngineInventoryItems';
+import { createDeepSecReviewExecutionProfile } from '../../../../../../packages/plugins/review-deepsec/src/agent/reviews/profile';
+import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
+import { ReviewStartBody } from '@/components/sessions/runs/launcher/ReviewStartBody';
+import { readReviewLauncherCostConsents } from '@/components/sessions/runs/launcher/reviewLauncherSelection';
+import type { ExecutionRunLauncherBackendChoice } from '@/components/sessions/runs/launcher/resolveExecutionRunLauncherBackendChoices';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
 const onClose = () => {};
+
+it.each([
+  { locale: 'de', legacy: false, title: 'DeepSec-Kosten akzeptieren', description: 'Jede DeepSec-Prüfung nutzt kostenpflichtigen Modellzugriff. Deine Zustimmung gilt nur für diesen Start und wird nicht als Einstellung gespeichert.' },
+  { locale: 'de', legacy: true, title: 'Accept DeepSec charges', description: 'Every DeepSec review uses paid model access. Accept the charges for this start only; never saved as a preference.' },
+] as const)('shows the daemon’s paid review wording with legacy strings $legacy in both forms', async ({ locale, legacy, title, description }) => {
+  const identity = { pluginId: 'happier.review.deepsec', localId: 'deepsec' };
+  const agent = projectManifestAgentContribution({
+    pluginId: identity.pluginId, provenance: 'first_party', source: { kind: 'bundled' },
+    definition: PluginAgentContributionV2Schema.parse({ id: identity.localId, title: 'DeepSec',
+      primary: 'executionRuns', runtime: { kind: 'custom' },
+      capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true } } }),
+  });
+  const profile = createDeepSecReviewExecutionProfile('review');
+  if (legacy) {
+    Reflect.deleteProperty(profile.metadata, 'reviewCostConsentText');
+  }
+  const inventory = ReviewEngineInventorySchema.parse(JSON.parse(JSON.stringify(await buildReviewEngineInventory({
+    acpCatalogSnapshot: { status: 'ready', revision: 1, record: { v: 1, definitions: [] } },
+    registrySnapshot: { agentDefinitionsById: new Map([[agent.id, agent]]), executionRunProfiles: [] },
+    profileCatalog: buildExecutionRunProfileCatalog([{
+      pluginId: identity.pluginId, definition: profile,
+      sourceCustody: { kind: 'managed', immutableGenerationId: 'deepsec', installSource: 'archive' },
+    }], { resolveAgentIdentity: () => identity }),
+  }))));
+  const row = inventory.items[0]!;
+  expect(row.costConsent?.title).toBe('Accept DeepSec charges');
+  const reviewer = { kind: 'engine', engineId: row.engineId } as const;
+  const choice = {
+    backendTarget: { kind: 'agent', identity }, targetKey: 'agent:happier.review.deepsec/deepsec',
+    backendId: row.engineId, agentId: agent.id, title: row.label, disabled: false, reviewInventoryItem: row,
+  } satisfies ExecutionRunLauncherBackendChoice;
+  const input = { reviewers: [reviewer] };
+  const choices = [choice];
+  const [round] = priceWorkflowReviewers(inventory, [{ id: row.engineId, reviewer, continuity: 'fresh' }]);
+  await preloadTranslations(locale);
+  commitPreferredLanguage(locale);
+  try {
+    const screen = await renderScreen(<>
+      <ReviewStartBody input={input} onChange={onClose}
+        source={{ enabled: true, busy: false, where: null, selectedIds: new Set(), sections: [] }}
+        choices={choices} costConsents={readReviewLauncherCostConsents(input, choices, inventory)} inventory={inventory}
+        transcriptAvailable={false} walkthrough={false} disabled={false} />
+      <ReviewNewRoundDialog previousRound={1} reviewers={[{ id: row.engineId, label: row.label, mark: null,
+        continuity: 'fresh', costConsent: round!.costConsent }]}
+        onStart={async () => ({ ok: true })} onClose={onClose} setChrome={onClose} />
+    </>);
+    try {
+      const text = screen.getTextContent();
+      expect(text.split(title)).toHaveLength(3);
+      expect(text.split(description)).toHaveLength(3);
+    } finally {
+      await screen.unmount();
+    }
+  } finally {
+    commitPreferredLanguage(null);
+  }
+});
 
 it('starts a round without the reviewer that is not available, and refuses only when none is', () => {
   const engine = (id: string) => ({ id, continuity: 'fresh' as const, reviewer: { kind: 'engine' as const, engineId: id } });

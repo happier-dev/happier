@@ -143,9 +143,10 @@ export function readReviewLauncherCostConsents(
     return readReviewLauncherSteps(input).flatMap((step, stepIndex) => step.reviewers.flatMap((reviewer, reviewerIndex) => {
         if (reviewer.kind !== 'engine') return [];
         const choice = choices.find(item => (item.reviewEngineId ?? item.backendId) === reviewer.engineId);
-        const consent = readReviewInventoryItemForReviewer(inventory, reviewer, choice?.reviewInventoryItem)?.costConsent;
+        const item = readReviewInventoryItemForReviewer(inventory, reviewer, choice?.reviewInventoryItem);
+        const consent = item?.costConsent;
         if (!choice || !consent) return [];
-        return [{ stepIndex, reviewerIndex, choice, consent, accepted: reviewer.options?.[consent.optionKey] === true }];
+        return [{ stepIndex, reviewerIndex, choice, consent, profileId: item.profileId, accepted: reviewer.options?.[consent.optionKey] === true }];
     }));
 }
 

@@ -14212,6 +14212,12 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the Review inventory can carry optional plugin text in
+`costConsent.text`. Current Apps display the existing consent strings with
+daemons that omit it. Earlier strict development readers require a matching
+daemon build when an inventory includes the new field. CLI and Agent-facing
+consent title and description stay plain strings.
+
 In unreleased 0.3, a saved database query range can carry
 `binding: 'if-declared'`. The statement binder applies the range only when the
 query declares both date-compatible range operands. Requests that omit
