@@ -49,7 +49,9 @@ describe('own-server migration native backup consumer', () => {
                     keys: render.keys, settleNative: project.settleNative }, context => project.activate({ render, context }));
                 // The live database generation supplies backup while the unactivated
                 // candidate owns its finite pre-activation migration command.
+                const stageLog: string[] = [];
                 const candidate = createNativeComposeLifecycle({ kind: 'environmentProject', exec, envPort, source, sourceKind: 'stored',
+                    stageOutput: { appendRedacted: (stream, chunk) => { stageLog.push(`${stream}: ${Buffer.from(chunk).toString('utf8')}`); }, assertWritten() {} },
                     files: ['compose.yaml'], services: ['worker'], images: candidateImages, io, settleNative: project.settleNative });
                 const candidateRender = await candidate.render({ purpose: 'serviceCommand', service: 'worker' });
                 await source.commit();
@@ -89,7 +91,8 @@ describe('own-server migration native backup consumer', () => {
                 const checkFailed = mode === 'postgresCheckFailure' || mode === 'ambiguousPrismaStatus';
                 const pendingCheck = checkFailed || ['zero', 'pending', 'pendingWithoutBackup', 'unknown'].includes(mode);
                 if (mode === 'pending' || mode === 'pendingWithoutBackup') await docker.setCommandOutcome({ exitCode: 7 });
-                if (checkFailed) await docker.setCommandOutcome({ exitCode: mode === 'postgresCheckFailure' ? 2 : 1 });
+                if (checkFailed) await docker.setCommandOutcome({ exitCode: mode === 'postgresCheckFailure' ? 2 : 1,
+                    stdout: 'Checking migrations', stderr: 'column price is missing' });
                 if (mode === 'unknown') await docker.setCommandOutcome({ loseExitAcknowledgement: true });
                 try {
                     await machineNativeEffectAdmission.run({ operation: { operationId: `migration-${mode}`, kind: 'deploy', signal: controller.signal },
@@ -148,9 +151,11 @@ describe('own-server migration native backup consumer', () => {
                     expect(await docker.readCompletedCommand(['migrate'])).toBe(migrated ? 0 : null);
                     // A Railpack image starts through `bash -c`: only its first argument is the command, the rest would be dropped.
                     if (mode === 'shellEntrypoint') expect(await docker.readCompletedCommand([`'npx' 'migrate' 'it'\\''s 7'`])).toBe(0);
-                    if (checkFailed) expect(receipt.content.steps).toEqual([
-                        expect.objectContaining({ id: MIGRATION_PENDING_CHECK_STEP, state: 'failed' }),
-                    ]);
+                    if (checkFailed) {
+                        expect(receipt.content.steps).toEqual([expect.objectContaining({ id: MIGRATION_PENDING_CHECK_STEP, state: 'failed' })]);
+                        // What the command wrote is the reason the person has to read.
+                        expect(stageLog).toEqual(expect.arrayContaining(['stdout: Checking migrations', 'stderr: column price is missing']));
+                    }
                     const captured = mode === 'backup' || mode === 'backupDisposeFailure' || mode === 'pending';
                     expect(receipt.content.ownServer?.preMigrationBackup?.source.snapshot.snapshotId).toBe(captured ? 'd'.repeat(64) : undefined);
                     const events = (await readFile(boundary.eventsFile, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));

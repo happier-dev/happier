@@ -1948,6 +1948,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
             await capture.identity.prove(imageReferences(service).activationRef, pin(service));
             return admitNativeServiceCommandForHost({ context,
                 ...(signal ? { signal } : {}), assertCurrent: assertCandidateCurrent,
+                ...(input.stageOutput ? { onOutput: input.stageOutput.appendRedacted } : {}),
                 launch: async () => {
                     const releaseNetwork = await prepareReferenceNetwork(current, capture, context, signal);
                     try { return await authorize(nativeServiceCommandArgs(capture.composeArgs, service, command), signal,

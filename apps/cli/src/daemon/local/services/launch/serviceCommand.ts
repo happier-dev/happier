@@ -25,6 +25,8 @@ export type NativeServiceCommandCaptureForHost = Readonly<{ context: MachineNati
     signal?: AbortSignal; assertCurrent(): Promise<void>; launch(): Promise<HostAuthorizedPluginExecLaunch>;
     /** P45's raw read-back/dump output is measured, never diagnostic text. */
     rawStdout?: true;
+    /** Operation log for the command's already redacted output. */
+    onOutput?(stream: 'stdout' | 'stderr', chunk: Uint8Array): void;
     /** Complete input lent by the existing finite byte owner, never a caller path. */
     stdinSource?: TransferPayloadSource;
     /** Native helper termination precedes Docker-client/pipe teardown. */
@@ -203,6 +205,8 @@ async function execute(capture: CommandCapture): Promise<ServiceCommandResultV1>
             ...(capture.rawStdout ? { pipeStdout: true } : {}),
             retainLaunch(value) { release = value; } });
         dispatched = true;
+        // The process's own disposal ends this subscription.
+        if (capture.onOutput) process.handle.onOutput(({ stream, data }) => capture.onOutput!(stream, data));
         if (capture.stopNative) {
             signal?.addEventListener('abort', onAbort, { once: true });
             if (signal?.aborted) onAbort();
