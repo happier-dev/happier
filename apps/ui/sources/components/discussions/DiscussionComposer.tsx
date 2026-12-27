@@ -353,16 +353,23 @@ export function DiscussionComposer(props: Readonly<{
         const accountMentions: ComposerAccountMentionSource = {
             search: async ({ query, limit }) => {
                 const people = new Map<string, SessionResponsibilityCandidateV1>();
+                const addMatchingLocalAccount = (actor: Parameters<typeof projectAccountMentionCandidate>[0]) => {
+                    const candidate = projectAccountMentionCandidate(actor, scope.accountId);
+                    if (matchesComposerSuggestionQuery(candidate.profile.name ?? '', query)
+                        || matchesComposerSuggestionQuery(candidate.profile.username ?? '', query)) {
+                        people.set(candidate.accountId, candidate);
+                    }
+                };
                 if (invited) {
                     for (const participant of invited.participants) {
                         if (participant.kind !== 'account' || participant.accountId === scope.accountId) continue;
                         const actor = invited.accounts.get(participant.accountId);
-                        if (actor) people.set(participant.accountId, projectAccountMentionCandidate(actor, scope.accountId));
+                        if (actor) addMatchingLocalAccount(actor);
                     }
                 } else if (roster) {
                     for (const actor of roster.accountActors ?? []) {
                         if (actor.accountId === scope.accountId) continue;
-                        people.set(actor.accountId, projectAccountMentionCandidate(actor, scope.accountId));
+                        addMatchingLocalAccount(actor);
                     }
                 }
                 if (peopleCandidates?.kind === 'succeeded') {
@@ -375,7 +382,7 @@ export function DiscussionComposer(props: Readonly<{
                         } });
                     }
                 } else if (!roster && !invited) throw new Error('Discussion candidates unavailable');
-                const matches = [...people.values()].filter((person) => !query || matchesComposerSuggestionQuery(person.profile.name ?? person.profile.username ?? '', query));
+                const matches = [...people.values()];
                 return { candidates: matches.slice(0, limit), hasMore: matches.length > limit
                     || (peopleCandidates?.kind === 'succeeded' && peopleCandidates.value.nextCursor !== null) };
             },

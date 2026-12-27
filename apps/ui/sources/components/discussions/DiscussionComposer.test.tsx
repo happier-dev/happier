@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { changeTextTestInstance, createSessionFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { t } from '@/text';
@@ -139,11 +140,12 @@ function Harness(props: Readonly<{
     const refreshParticipants = React.useCallback(async () => {
         if (props.onRefreshParticipants) setRefreshed(await props.onRefreshParticipants());
     }, [props.onRefreshParticipants]);
+    const lifetime = props.lifetime ?? accountLifetime;
     return (
         <DiscussionComposer draftAddress={{ kind: 'discussion', discussionId: 'draft-address' }}
-            scope={accountLifetime.scope}
-            accountLifetime={props.lifetime ?? accountLifetime}
-            address={{ serverId: 'server-b' }}
+            scope={lifetime.scope}
+            accountLifetime={lifetime}
+            address={{ serverId: lifetime.scope.serverId }}
             discussionId="discussion-1"
             roster={props.roster === undefined ? (refreshed === undefined ? participantRoster : refreshed) : props.roster}
             onRefreshParticipants={refreshParticipants}
@@ -585,6 +587,54 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
                 { t: 'text', text: ' can you look?' },
             ],
         });
+    });
+
+    it.each(['Home directory', 'Discussion roster'] as const)('posts an account mention found by username in the %s', async (source) => {
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        await homes.reset();
+        try {
+            const accountId = 'viewer-b';
+            const serverId = await homes.addHome({
+                name: 'Discussion Home', serverUrl: 'https://discussion-mentions.test', accountId,
+                currentAccount: true, conversationsEnabled: true,
+            });
+            const person = { ...ALICE, profile: { ...ALICE.profile, username: 'releasewatch' } };
+            const query = '/v1/user/search?query=releasewatch&purpose=collaboration';
+            const users = source === 'Home directory' ? [{
+                id: person.accountId, name: person.profile.name, username: person.profile.username,
+                firstName: person.profile.firstName, lastName: person.profile.lastName,
+                avatar: null, bio: null, badges: [], status: 'none', publicKey: null,
+            }] : [];
+            homes.answer(serverId, query, { body: { users, nextCursor: null } });
+            const roster = DiscussionParticipantsListResponseV1Schema.parse({
+                ...defaultRoster(), grants: [],
+                accountActors: source === 'Discussion roster'
+                    ? [{ v: 1, accountId: person.accountId, accessibility: 'current', profile: person.profile }] : [],
+            });
+            const onSend = vi.fn();
+            const screen = await render(<Harness roster={roster} onSend={onSend}
+                lifetime={{ ...accountLifetime, scope: { serverId, accountId } }} />);
+
+            await act(async () => { composerInput(screen).props.onComposerFocus?.(); });
+            await act(async () => { changeTextTestInstance(composerInput(screen), '@releasewatch'); });
+            await waitForHomeGovernance(() => expect(homes.requestsFor(query)).toHaveLength(1));
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Alice Ng'));
+            expect(homes.requests.filter(request => request.path.startsWith('/v1/user/search?')).map(request => request.path)).toEqual([query]);
+
+            await act(async () => {
+                composerInput(screen).props.onComposerKeyPress?.({ nativeEvent: { key: 'Enter' }, preventDefault: () => undefined });
+            });
+            await settle();
+            await act(async () => {
+                await screen.root.findAll(node => node.props.testID === 'new-session-composer-send' && typeof node.props.onPress === 'function')[0]!.props.onPress();
+            });
+            expect(onSend).toHaveBeenCalledWith({
+                v: 1, parts: [{ t: 'mention', participant: { kind: 'account', accountId: person.accountId } }, { t: 'text', text: ' ' }],
+            });
+        } finally {
+            await homes.reset();
+        }
     });
 
     it.each(['Internal', 'GitHub'] as const)('selects an invited Session through the ordinary picker in %s mode', async (mode) => {
