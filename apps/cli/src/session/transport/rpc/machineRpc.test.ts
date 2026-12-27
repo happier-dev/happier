@@ -2630,6 +2630,36 @@ describe('callMachineRpc', () => {
     expect(readMachineRpcRequestDisposition(afterEmission)).toBe('outcomeUnknown');
   });
 
+  it.each(['before', 'after'] as const)('classifies spawn cancellation %s emission', async (when) => {
+    const controller = new AbortController();
+    const spawnNonce = 'cancelled-start';
+    const machineId = 'machine-plain';
+    axiosGet.mockResolvedValueOnce({ data: { machine: { id: machineId, storageMode: 'plain',
+      dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } } });
+    if (when === 'before') controller.abort();
+    socket.emit.mockImplementation((event) => {
+      if (event === SOCKET_RPC_EVENTS.CALL) queueMicrotask(() => controller.abort());
+    });
+
+    const error = await callExactMachineRpc({
+      credentials: { token: 'plain-token', encryption: null },
+      machineId, method: RPC_METHODS.SPAWN_HAPPY_SESSION,
+      request: { type: 'new-session', directory: '/target', spawnNonce },
+      requestId: spawnNonce, timeoutMs: 1000, signal: controller.signal,
+    }).catch((failure: unknown) => failure);
+
+    const sent = socket.emit.mock.calls.filter(([event]) => event === SOCKET_RPC_EVENTS.CALL);
+    if (when === 'after') {
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.[1]).toMatchObject({ method: `${machineId}:${RPC_METHODS.SPAWN_HAPPY_SESSION}`, requestId: spawnNonce });
+      expect(error).toMatchObject({ code: 'SOCKET_RPC_ABORTED' });
+    } else {
+      expect(sent).toHaveLength(0);
+      expect(error).toMatchObject({ name: 'AbortError' });
+    }
+    expect(readMachineRpcRequestDisposition(error)).toBe(when === 'after' ? 'outcomeUnknown' : 'notSent');
+  });
+
   it('spends one machine RPC budget across the Machine read and acknowledgement', async () => {
     vi.useFakeTimers();
     try {

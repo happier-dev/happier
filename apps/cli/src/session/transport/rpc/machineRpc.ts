@@ -23,7 +23,7 @@ import { appendStoredEncryptionMaterial, type StoredCredentials } from '@/persis
 import { requestOtherComputerSignIn } from '@/api/accountSignInForOtherComputer';
 import { resolveSessionControlSocketConnectTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import type { SocketRpcAuthorizationContext } from '@happier-dev/protocol/socketRpc';
-import { isRpcMethodNotAvailableError, RpcError } from '@happier-dev/protocol/rpcErrors';
+import { isRpcMethodNotAvailableError, readRpcErrorCode, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { resolveCanonicalMachineId } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import axios from '@/api/client/credentialAxios';
 import { isAxiosError } from 'axios';
@@ -1041,7 +1041,8 @@ export async function callExactMachineRpc(call: Readonly<{
     if (isSocketIoAckTimeoutError(error)) {
       throw markRpcRequestDisposition(Object.assign(new Error('Machine RPC call timeout'), { code: 'MACHINE_RPC_TIMEOUT' }), issued ? 'outcomeUnknown' : 'notSent');
     }
-    throw readRpcRequestDisposition(error) === null ? markRpcRequestDisposition(error, 'notSent') : error;
+    if (readRpcRequestDisposition(error) !== null) throw error;
+    throw markRpcRequestDisposition(error, issued && readRpcErrorCode(error) === 'SOCKET_RPC_ABORTED' ? 'outcomeUnknown' : 'notSent');
   } finally {
     deadlineController.abort();
   }
