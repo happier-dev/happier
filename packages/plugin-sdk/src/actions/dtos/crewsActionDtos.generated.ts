@@ -25,6 +25,7 @@ export type CrewsActionInputById = {
         crewId: string;
         sessionId?: string | undefined;
         editedRowIds?: string[] | undefined;
+        reparentedFrom?: Record<string, string> | undefined;
     };
     readonly "crews.delete": {
         expectedRevision: ActionDtoShape_968a7793d24a089b;
