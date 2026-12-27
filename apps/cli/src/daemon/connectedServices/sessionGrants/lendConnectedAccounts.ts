@@ -153,10 +153,10 @@ export async function readKeptWorkflowSignIns(lender: RunLender,
   const needs = readArmedWorkflowSignInNeedsV1(start);
   const { signIns, accounts } = await readSignIns(lender, needs, { kind: 'machine', machineId });
   const reads = createRequesterAgentReads(lender);
-  const own = await prepareKeptOwnAgentsV1(needs.agentTargets.values(), reads);
+  const own = await prepareKeptOwnAgentsV1(needs.startAgentTargets.values(), reads);
   if (!own.ok) throw createActionExecuteFailureError(own);
   const startContentOmissions = home && await prepareCliKeptWorkflowStartContentOmissions({ ...lender, ...home, machineId }, reads.readOperation,
-    readKeptWorkflowStartContentProbesV1(start, needs.agentTargets.values()));
+    readKeptWorkflowStartContentProbesV1(start, needs.startAgentTargets.values()));
   const birthSignIns = startContentOmissions ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, startContentOmissions } : signIns;
   return { signIns: withRunOwnAgentsV1(birthSignIns, own.ownAgents), accounts, ownAgents: own.versions };
 }

@@ -1,8 +1,10 @@
 import { expect, it, vi } from 'vitest';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
-import { readWorkflowRunSignInNeedsV1, readWorkflowStartContentProbesV1 } from './workflowRunLaunchProfilesV1.js';
+import { materializeWorkflowAcceptedSnapshotV1 } from './materializeWorkflowAcceptedSnapshotV1.js';
+import { readArmedWorkflowSignInNeedsV1, readWorkflowRunSignInNeedsV1, readWorkflowStartContentProbesV1 } from './workflowRunLaunchProfilesV1.js';
 import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunAccountsV1, readBackgroundRunSignInNeedsV1, readWorkflowRunPoolAccountsV1, replaceWorkflowRunPoolsV1, readBackgroundRunSignInRefusalV1, selectWorkflowStepSignInGrantsV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
 
 const agent = (localId: string) => ({ kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId } });
@@ -52,6 +54,66 @@ it('preserves account lending for Runs inside Sessions and Runs on Team Provider
   }
 });
 
+it.each([
+  { name: 'Provider only', provider: true, fallback: false },
+  { name: 'named accounts', accounts: true, fallback: false },
+  { name: 'neither', fallback: true },
+  { name: 'mixed steps with the same Agent', provider: true, anotherStep: true, fallback: true },
+  { name: 'own Agent with a Provider', provider: true, ownAgent: true, fallback: false },
+  { name: 'Preset model for a different Agent', presetModel: 'different', fallback: true },
+  { name: 'Preset account for an undeclared purpose', presetAccount: true, fallback: true },
+  { name: 'Preset model for the same Agent', presetModel: 'same', fallback: false },
+])('collects the default account its Workflow starts need ($name)', async ({ provider, accounts, anotherStep, ownAgent, presetModel, presetAccount, fallback }) => {
+  const agentTarget = ownAgent
+    ? { kind: 'agent' as const, identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'mine' }
+    : agent('claude');
+  const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+  const modelSelection = { v: 1, updatedAt: 1, ref: { agentTargetKey, modelId: 'model-a', providerConnectionId: 'pc_personal' } };
+  const codex = { pluginId: 'happier.agent.codex', localId: 'codex' };
+  const preset = presetModel || presetAccount ? LaunchProfileV2Schema.parse({
+    v: SESSION_PRESET_BODY_VERSION, id: 'guest-preset', name: 'Guest Preset', createdAt: 1, updatedAt: 1,
+    preferredModelSelection: presetModel ? { ...modelSelection, ref: { ...modelSelection.ref,
+      agentTargetKey: presetModel === 'same' ? agentTargetKey : buildBackendTargetKeyV2({ kind: 'agent', identity: codex }),
+    } } : undefined,
+    connectedAccounts: presetAccount ? [{
+      purpose: { consumer: codex, purpose: 'workspace-access-token' },
+      choice: { account: 'personal', target: { kind: 'account', account: {
+        service: { pluginId: codex.pluginId, localId: 'openai-codex-access-token' }, accountId: 'codex-work',
+      } } },
+    }] : undefined,
+  }) : undefined;
+  const launchProfiles = preset ? [preset] : [];
+  const named = bindings(work.connected);
+  const step = (id: string, execution: Record<string, unknown>) => ({ kind: 'step', id, document: { text: 'Go' }, execution });
+  const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [
+    step('work', { agentTarget, ...(preset ? { profileId: preset.id } : {}), ...(provider ? { modelSelection } : {}), ...(accounts ? { connectedServices: named } : {}) }),
+    ...(anotherStep ? [step('keep', { agentTarget })] : []),
+  ] });
+  const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
+    effects: { resolveTargetAvailability: async () => true, readLaunchProfile: async () => preset ?? null,
+      readSetupConnectedServiceFacts: async () => ({ purposes: [{
+        purpose: { consumer: agentTarget.identity, purpose: 'model_upstream_api_key' },
+        service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, target: null, teamResource: null,
+      }] }),
+    },
+    context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
+      workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+      origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } } });
+  if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+  for (const needs of [
+    readWorkflowRunSignInNeedsV1({ acceptedStarts: accepted.agentStartLeaves }),
+    readWorkflowRunSignInNeedsV1({ request: { source: { kind: 'inline', definition } }, savedSources: [], launchProfiles }),
+    readArmedWorkflowSignInNeedsV1({ definition: { inlineDefinition: definition }, launchProfiles }),
+  ]) {
+    expect([...needs.agentTargets.keys()]).toEqual(fallback ? [agentTargetKey] : []);
+    expect([...needs.startAgentTargets.values()]).toEqual([agentTarget]);
+    if (!preset) {
+      expect(needs.providerConnectionIds).toEqual(new Set(provider ? ['pc_personal'] : []));
+      expect(needs.connectedServices).toEqual(accounts ? [named] : []);
+    }
+  }
+});
+
 it('names only the Agents and accounts chosen by actual starts', () => {
   const step = (id: string, execution: Record<string, unknown>) => ({ kind: 'step', id, document: { text: 'Go' }, execution });
   const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { agentTarget: agent('claude') },
@@ -66,7 +128,8 @@ it('names only the Agents and accounts chosen by actual starts', () => {
       engine: { agentTargetKey: buildBackendTargetKeyV2(agent('planner')) }, runsAs: { kind: 'background_run', intent: 'task' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true } }] } },
     savedSources: [{ artifactId: '00000001-0000-4000-8000-000000000000', revision: { headerVersion: 1, bodyVersion: 1 }, header: {},
       body: JSON.stringify({ definition: saved }), access: 'owner' }] });
-  expect([...needs.agentTargets.keys()].sort()).toEqual(['claude', 'planner'].map(id => buildBackendTargetKeyV2(agent(id))));
+  expect([...needs.agentTargets.keys()]).toEqual([]);
+  expect([...needs.startAgentTargets.keys()].sort()).toEqual(['claude', 'planner'].map(id => buildBackendTargetKeyV2(agent(id))));
   expect([...needs.roleIds]).toEqual(['my-planner']);
   // A Pool names no account by itself. The one it uses now goes along, see below.
   expect(listWorkflowRunLentAccountsV1([...needs.connectedServices, ...needs.connectedServices]))

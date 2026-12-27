@@ -231,6 +231,13 @@ export function replaceWorkflowRunPoolsV1(connectedServices: ConnectedServiceBin
   })) };
 }
 
+/** The step borrows an Agent's default only when it has neither an explicit account choice nor its own Provider. */
+export function readWorkflowStepDefaultAccountAgentV1({ agentTarget, connectedServices, providerConnectionId }: Readonly<{
+  agentTarget?: AgentExecutionTargetV1 | null; connectedServices?: unknown; providerConnectionId?: ProviderConnectionId | null;
+}>): AgentExecutionTargetV1 | undefined {
+  return connectedServices === undefined && !providerConnectionId ? agentTarget ?? undefined : undefined;
+}
+
 /**
  * The accounts a step's Agent starts with: those the step names or, where it names none, the person's default for its Agent.
  * A model of the person's own Provider is that Agent's sign-in.
@@ -238,9 +245,9 @@ export function replaceWorkflowRunPoolsV1(connectedServices: ConnectedServiceBin
 export function readWorkflowStepAccountsV1(selection: Readonly<{ agentTarget?: AgentExecutionTargetV1 | null; connectedServices?: ConnectedServiceBindingsV2 | null;
   modelSelection?: SessionModelSelection | null | undefined }>,
   signIns: Pick<WorkflowRunSignInsV1, 'defaultsByAgentTargetKey'> | undefined): ConnectedServiceBindingsV2 | null | undefined {
-  return selection.connectedServices !== undefined || !selection.agentTarget
-    || selection.modelSelection && readSessionModelSelectionProviderConnectionId(selection.modelSelection) ? selection.connectedServices
-    : signIns?.defaultsByAgentTargetKey[buildBackendTargetKeyV2(selection.agentTarget)];
+  const agent = readWorkflowStepDefaultAccountAgentV1({ ...selection,
+    providerConnectionId: selection.modelSelection && readSessionModelSelectionProviderConnectionId(selection.modelSelection) });
+  return agent ? signIns?.defaultsByAgentTargetKey[buildBackendTargetKeyV2(agent)] : selection.connectedServices;
 }
 
 /** The accounts named by these choices, each once. A Team's account names none; the step that picks it stops. */

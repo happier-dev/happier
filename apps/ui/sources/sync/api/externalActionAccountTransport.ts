@@ -1557,9 +1557,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     }, authority => readOwnSessionKeysOnMachine({ authority, sessionIds: namedSessionIds, machineId: root.machineId,
                         signal: params.signal, assertCurrent: account.assertCurrent }));
                     const project = params.workflowPlacement?.workflowPreparation.project;
-                    const { agentTargets } = needs;
                     const startContentOmissions = await prepareUiWorkflowStartContentOmissions(account, root.machineId,
-                        readWorkflowStartContentProbesV1({ ...sources, agentTargets: agentTargets.values(),
+                        readWorkflowStartContentProbesV1({ ...sources, agentTargets: needs.startAgentTargets.values(),
                             cwd: project?.machineId === root.machineId ? project.directory : undefined }), params.signal, readRequesterGitIdentity);
                     const birthSignIns = startContentOmissions
                         ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, startContentOmissions } : signIns;

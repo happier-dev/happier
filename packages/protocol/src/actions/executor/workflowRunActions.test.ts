@@ -392,7 +392,7 @@ it.each(['Agent', 'personal Role', 'personal Role in a nested Workflow'] as cons
   expect(roleIds).toEqual(new Set(choice === 'Agent' ? [] : [roleId]));
   const needs = readWorkflowRunSignInNeedsV1({ ...sent.signInChoices, roles: ownRoles(roleIds) });
   expect(needs.providerConnectionIds).toEqual(expected.providerConnectionIds);
-  expect(needs.agentTargets).toEqual(expected.agentTargets);
+  expect(needs.startAgentTargets).toEqual(expected.startAgentTargets);
 });
 
 async function currentRunAccountFixture(mode: 'plain' | 'e2ee') {

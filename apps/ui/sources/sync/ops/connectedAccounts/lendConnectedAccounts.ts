@@ -180,13 +180,13 @@ export async function readKeptWorkflowSignInsInContext(account: LazyActionAccoun
     start: Parameters<ReadKeptWorkflowSignInsV1>[0] & Pick<Parameters<typeof readArmedWorkflowSignInNeedsV1>[0], 'launchProfiles'>, computer: OtherComputer, signal?: AbortSignal): ReturnType<ReadKeptWorkflowSignInsV1> {
     const needs = readArmedWorkflowSignInNeedsV1(start);
     const { signIns, accounts } = await readSignInsInContext(account, needs, computer, signal);
-    const own = await prepareKeptOwnAgentsV1(needs.agentTargets.values(), {
+    const own = await prepareKeptOwnAgentsV1(needs.startAgentTargets.values(), {
         readOwnAgentVersionSource: () => readOwnAgentVersionSourceInContext(account, signal),
         readSavedSecretValues: refs => readSavedSecretValuesInContext(account, refs,
             createSavedSecretComputerInContext(account, computer.custodianAccountId, signal), signal) });
     if (!own.ok) throw createActionExecuteFailureError(own);
     const startContentOmissions = await prepareUiWorkflowStartContentOmissions(account, computer.machineId,
-        readKeptWorkflowStartContentProbesV1(start, needs.agentTargets.values()), signal);
+        readKeptWorkflowStartContentProbesV1(start, needs.startAgentTargets.values()), signal);
     const birthSignIns = startContentOmissions ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, startContentOmissions } : signIns;
     return { signIns: withRunOwnAgentsV1(birthSignIns, own.ownAgents), accounts, ownAgents: own.versions };
 }
@@ -208,7 +208,7 @@ async function withOwnAgentsInContext(account: LazyActionAccountContext, signIns
 
 export async function readWorkflowRunSignInsInContext(account: LazyActionAccountContext,
     needs: ReturnType<typeof readWorkflowRunSignInNeedsV1>, computer: OtherComputer, signal?: AbortSignal): Promise<WorkflowRunSignInsV1 | undefined> {
-    return await withOwnAgentsInContext(account, (await readSignInsInContext(account, needs, computer, signal)).signIns, needs.agentTargets.values(), false, computer, signal);
+    return await withOwnAgentsInContext(account, (await readSignInsInContext(account, needs, computer, signal)).signIns, needs.startAgentTargets.values(), false, computer, signal);
 }
 
 /** The same for one background Run. An account that can't be lent stops the start here, by its reason. */
