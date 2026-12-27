@@ -15552,7 +15552,7 @@ const localizedReviewVocabulary = { fr: {
 const pluginMarketplaceDiscoverTranslations = { fr: {
         ...localizedReviewVocabulary.fr,
         ...marketplacePresentation.fr,
-        secretFieldActions: { delete: 'Supprimer le secret enregistré', deleteHint: 'Efface la valeur enregistrée. C’est irréversible.', unbind: 'Retirer de ce plugin', unbindHint: 'Détache le secret enregistré de ce réglage. Le secret lui-même est conservé.' },
+        secretFieldActions: { delete: 'Supprimer le secret du plugin', deleteHint: 'Efface définitivement une valeur saisie pour ce plugin. Un secret choisi parmi les secrets enregistrés est seulement détaché et reste conservé.', unbind: 'Retirer de ce plugin', unbindHint: 'Détache le secret enregistré de ce réglage. Le secret lui-même est conservé.' },
         pluginChangeOutcomeUnknownTitle: 'Résultat non confirmé',
         pluginChangeOutcomeUnknownBody: ({ action, name, machine, server }: { action: string; name: string; machine: string; server: string }) => `Happier n’a pas pu confirmer si ${action} pour ${name} s’est terminé sur ${machine} (${server}). Regarde la liste Installés de cette machine et sa version actuelle avant de réessayer.`,
         updateFromInstalledRecordSubtitle: 'Faire avancer cette installation via son propre canal de mise à jour approuvé.',

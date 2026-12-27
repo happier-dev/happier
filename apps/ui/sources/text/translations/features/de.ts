@@ -15539,7 +15539,7 @@ const localizedReviewVocabulary = { de: {
 const pluginMarketplaceDiscoverTranslations = { de: {
         ...localizedReviewVocabulary.de,
         ...marketplacePresentation.de,
-        secretFieldActions: { delete: 'Gespeichertes Secret löschen', deleteHint: 'Löscht den gespeicherten Wert endgültig. Das lässt sich nicht rückgängig machen.', unbind: 'Aus diesem Plugin entfernen', unbindHint: 'Löst das gespeicherte Secret von dieser Einstellung. Das Secret selbst bleibt erhalten.' },
+        secretFieldActions: { delete: 'Plugin-Secret löschen', deleteHint: 'Löscht einen für dieses Plugin eingegebenen Wert endgültig. Ein ausgewähltes gespeichertes Secret wird nur gelöst und bleibt erhalten.', unbind: 'Aus diesem Plugin entfernen', unbindHint: 'Löst das gespeicherte Secret von dieser Einstellung. Das Secret selbst bleibt erhalten.' },
         pluginChangeOutcomeUnknownTitle: 'Ergebnis nicht bestätigt',
         pluginChangeOutcomeUnknownBody: ({ action, name, machine, server }: { action: string; name: string; machine: string; server: string }) => `Happier konnte nicht bestätigen, ob ${action} für ${name} auf ${machine} (${server}) abgeschlossen wurde. Sieh dort unter „Installiert“ nach und prüfe die aktuelle Version, bevor du es erneut versuchst.`,
         updateFromInstalledRecordSubtitle: 'Diese Installation über ihren eigenen vertrauten Update-Kanal aktualisieren.',

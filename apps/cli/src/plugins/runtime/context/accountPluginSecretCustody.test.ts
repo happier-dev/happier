@@ -190,7 +190,8 @@ describe('createAccountPluginSecretCustodyRouter', () => {
         await expect(service.saveShared('database', { label: 'Database', bytes: new TextEncoder().encode('generated-private'), audience: {} }))
             .resolves.toEqual({ ref: standaloneRef, resourceRevision: 1 });
         expect(listUnreferencedPluginCreatedSecretResources({}, {}, { resources: candidates })).toEqual([standaloneRef]);
-        await router.unbind({ pluginId: 'acme.second', secretId: 'token' });
+        await router.resolve({ pluginId: 'acme.second', declaration: { id: 'token', custody: 'account' } })!
+            .delete({ secretId: 'token' });
         expect(deleted).toEqual([removedRef]);
     });
     it('saves without declaration opt-in with separately reviewed audiences and no cross-id write', async () => {

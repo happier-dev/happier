@@ -15474,7 +15474,7 @@ const localizedReviewVocabulary = { ja: {
 const pluginMarketplaceDiscoverTranslations = { ja: {
         ...localizedReviewVocabulary.ja,
         ...marketplacePresentation.ja,
-        secretFieldActions: { delete: '保存済みシークレットを削除', deleteHint: '保存された値を消去します。元に戻せません。', unbind: 'このプラグインから外す', unbindHint: 'この設定と保存済みシークレットの関連付けを解除します。シークレット自体は残ります。' },
+        secretFieldActions: { delete: 'プラグインのシークレットを削除', deleteHint: 'このプラグイン用に入力した値を完全に消去します。保存済みシークレットから選んだものは関連付けの解除だけで、残ります。', unbind: 'このプラグインから外す', unbindHint: 'この設定と保存済みシークレットの関連付けを解除します。シークレット自体は残ります。' },
         pluginChangeOutcomeUnknownTitle: '結果は未確認です',
         pluginChangeOutcomeUnknownBody: ({ action, name, machine, server }: { action: string; name: string; machine: string; server: string }) => `${name} の${action}が ${machine}（${server}）で完了したかどうかを Happier は確認できませんでした。再試行する前に、そのマシンのインストール済み一覧と現在のバージョンを確認してください。`,
         updateFromInstalledRecordSubtitle: 'このインストール自身の信頼された更新チャネルで更新します。',

@@ -15554,7 +15554,7 @@ const localizedReviewVocabulary = { pl: {
 const pluginMarketplaceDiscoverTranslations = { pl: {
         ...localizedReviewVocabulary.pl,
         ...marketplacePresentation.pl,
-        secretFieldActions: { delete: 'Usuń zapisany sekret', deleteHint: 'Kasuje zapisaną wartość. Nie można tego cofnąć.', unbind: 'Odłącz od tej wtyczki', unbindHint: 'Odłącza zapisany sekret od tego ustawienia. Sam sekret zostaje zachowany.' },
+        secretFieldActions: { delete: 'Usuń sekret wtyczki', deleteHint: 'Trwale kasuje wartość wpisaną dla tej wtyczki. Sekret wybrany z zapisanych jest tylko odłączany i zostaje zachowany.', unbind: 'Odłącz od tej wtyczki', unbindHint: 'Odłącza zapisany sekret od tego ustawienia. Sam sekret zostaje zachowany.' },
         pluginChangeOutcomeUnknownTitle: 'Wynik niepotwierdzony',
         pluginChangeOutcomeUnknownBody: ({ action, name, machine, server }: { action: string; name: string; machine: string; server: string }) => `Happier nie mógł potwierdzić, czy działanie „${action}” dla ${name} zakończyło się na ${machine} (${server}). Sprawdź listę zainstalowanych na tej maszynie i bieżącą wersję, zanim spróbujesz ponownie.`,
         updateFromInstalledRecordSubtitle: 'Zaktualizuj tę instalację przez jej własny zaufany kanał aktualizacji.',

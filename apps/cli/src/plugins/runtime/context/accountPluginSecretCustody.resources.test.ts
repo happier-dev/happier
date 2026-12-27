@@ -328,10 +328,21 @@ describe('plugin resource custody through real Account and resource wiring', () 
             expect(creates).toBe(2);
             expect(resources.size).toBe(1);
             expect((await custody.get('token'))?.value === 'replacement-fixture-material').toBe(true);
+            const detachedRef = resolveAccountSettingsPluginSecretBinding(raw, { pluginId: 'acme.example', localId: 'token' })!.savedSecretId;
             await router.unbind({ pluginId: 'acme.example', secretId: 'token' });
             expect(resolveAccountSettingsPluginSecretBinding(raw, { pluginId: 'acme.example', localId: 'token' }) === null).toBe(true);
-            expect(resources.size).toBe(0);
             expect(await custody.get('token')).toBeNull();
+            // Removing the secret from the plugin keeps it as a Saved Secret, also when a later value is deleted.
+            expect(resources.size).toBe(1);
+            await expect(shared.readSavedSecret(detachedRef)).resolves.toBe('replacement-fixture-material');
+            await custody.set({ secretId: 'token', value: 'later-fixture-material' });
+            expect(resources.size).toBe(2);
+            await custody.delete({ secretId: 'token' });
+            expect(resources.size).toBe(1);
+            await expect(shared.readSavedSecret(detachedRef)).resolves.toBe('replacement-fixture-material');
+            expect(await custody.get('token')).toBeNull();
+            resources.clear();
+            redacted.length = 0;
             // Another owner grants the same schema-valid material to this Account.
             // Selecting it never turns the recipient into its cleanup owner.
             resources.set(created.resourceId, { ...created, entry: { ...created.entry, relationship: 'recipient', ownerAccountId: 'other-owner',

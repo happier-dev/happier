@@ -119,8 +119,8 @@ export const pluginChangeOutcomeUnknown = {
 
 
 export const secretFieldActions = {
-    delete: 'Delete saved secret',
-    deleteHint: 'Erases the stored secret value. This cannot be undone.',
+    delete: 'Delete plugin secret',
+    deleteHint: 'Erases a value entered for this plugin for good. A secret chosen from Saved Secrets is only detached and kept.',
     unbind: 'Remove from this plugin',
     unbindHint: 'Detaches the saved secret from this setting. The secret itself is kept.',
 } as const;

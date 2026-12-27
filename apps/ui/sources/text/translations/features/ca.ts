@@ -15521,7 +15521,7 @@ const localizedReviewVocabulary = { ca: {
 const pluginMarketplaceDiscoverTranslations = { ca: {
         ...localizedReviewVocabulary.ca,
         ...marketplacePresentation.ca,
-        secretFieldActions: { delete: 'Elimina el secret desat', deleteHint: 'Esborra el valor desat. No es pot desfer.', unbind: 'Treu-lo d’aquest plugin', unbindHint: 'Desvincula el secret desat d’aquesta opció. El secret es conserva.' },
+        secretFieldActions: { delete: 'Elimina el secret del plugin', deleteHint: 'Esborra definitivament un valor introduït per a aquest plugin. Un secret triat dels secrets desats només es desvincula i es conserva.', unbind: 'Treu-lo d’aquest plugin', unbindHint: 'Desvincula el secret desat d’aquesta opció. El secret es conserva.' },
         pluginChangeOutcomeUnknownTitle: 'Resultat no confirmat',
         pluginChangeOutcomeUnknownBody: ({ action, name, machine, server }: { action: string; name: string; machine: string; server: string }) => `Happier no ha pogut confirmar si ${action} per a ${name} ha acabat a ${machine} (${server}). Consulta la llista d’instal·lats d’aquesta màquina i la versió actual abans de tornar-ho a provar.`,
         updateFromInstalledRecordSubtitle: 'Fes avançar aquesta instal·lació pel seu propi canal d’actualització de confiança.',

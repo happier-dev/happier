@@ -15529,7 +15529,7 @@ const localizedReviewVocabulary = { it: {
 const pluginMarketplaceDiscoverTranslations = { it: {
         ...localizedReviewVocabulary.it,
         ...marketplacePresentation.it,
-        secretFieldActions: { delete: 'Elimina il segreto salvato', deleteHint: 'Cancella il valore salvato. L’operazione non è reversibile.', unbind: 'Rimuovi da questo plugin', unbindHint: 'Scollega il segreto salvato da questa impostazione. Il segreto viene conservato.' },
+        secretFieldActions: { delete: 'Elimina il segreto del plugin', deleteHint: 'Cancella definitivamente un valore inserito per questo plugin. Un segreto scelto tra quelli salvati viene solo scollegato e conservato.', unbind: 'Rimuovi da questo plugin', unbindHint: 'Scollega il segreto salvato da questa impostazione. Il segreto viene conservato.' },
         pluginChangeOutcomeUnknownTitle: 'Esito non confermato',
         pluginChangeOutcomeUnknownBody: ({ action, name, machine, server }: { action: string; name: string; machine: string; server: string }) => `Happier non ha potuto confermare se ${action} per ${name} sia stata completata su ${machine} (${server}). Controlla l’elenco Installati di quella macchina e la versione attuale prima di riprovare.`,
         updateFromInstalledRecordSubtitle: 'Aggiorna questa installazione tramite il suo canale di aggiornamento attendibile.',

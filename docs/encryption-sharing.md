@@ -1978,8 +1978,10 @@ Plugin Account secret creation uses this same resource custody. Its
 cleanup provenance, changed on explicit set, bind, remove or erase. The binding
 root follows the Account Settings structural and document budgets, with no
 separate aggregate byte ceiling. Replacement
-and unbinding clean up unused binding-created resources through the resource
-owner's current reference census; selecting an existing recipient-visible resource
+and deletion clean up unused binding-created resources through the resource
+owner's current reference census. Unbinding only detaches: the resource stays
+with its owner as a Saved Secret, also when it was created for that binding.
+Selecting an existing recipient-visible resource
 does not acquire deletion ownership. An unknown binding-write outcome retains the
 resource until the outcome is resolved. Account retirement withdraws cleanup
 authority without changing an acknowledged binding result; the resource remains

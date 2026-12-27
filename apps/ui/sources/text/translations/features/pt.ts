@@ -15515,7 +15515,7 @@ const localizedReviewVocabulary = { pt: {
 const pluginMarketplaceDiscoverTranslations = { pt: {
         ...localizedReviewVocabulary.pt,
         ...marketplacePresentation.pt,
-        secretFieldActions: { delete: 'Eliminar o segredo guardado', deleteHint: 'Apaga o valor guardado. Não é possível anular.', unbind: 'Remover deste plugin', unbindHint: 'Desassocia o segredo guardado desta definição. O segredo é mantido.' },
+        secretFieldActions: { delete: 'Eliminar o segredo do plugin', deleteHint: 'Apaga definitivamente um valor introduzido para este plugin. Um segredo escolhido entre os guardados é apenas desassociado e mantido.', unbind: 'Remover deste plugin', unbindHint: 'Desassocia o segredo guardado desta definição. O segredo é mantido.' },
         pluginChangeOutcomeUnknownTitle: 'Resultado não confirmado',
         pluginChangeOutcomeUnknownBody: ({ action, name, machine, server }: { action: string; name: string; machine: string; server: string }) => `O Happier não conseguiu confirmar se ${action} para ${name} terminou em ${machine} (${server}). Consulta a lista de instalados dessa máquina e a versão atual antes de tentares novamente.`,
         updateFromInstalledRecordSubtitle: 'Avançar esta instalação pelo seu próprio canal de atualização de confiança.',

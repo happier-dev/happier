@@ -141,6 +141,26 @@ describe('Account plugin SavedSecret Settings adapter', () => {
         expect(snapshot.settings.secrets ?? []).toEqual([]);
     });
 
+    it.each([
+        ['unbind', 0],
+        ['delete', 1],
+    ] as const)('on %s of a value entered for the plugin deletes %i Saved Secrets', async (kind, deletions) => {
+        const ref = formatSharedSavedSecretRefV1('entered-for-plugin');
+        let snapshot: AccountPluginSecretSettingsSnapshot = { revision: 5,
+            settings: applyAccountSettingsSavedSecretMutation({}, { kind: 'replacePluginSecret',
+                target: { pluginId: PLUGIN_ID, localId: FIELD_ID }, expectedSecretId: null, expectedSecretUpdatedAt: null,
+                secretId: ref }).settings };
+        const deleted: string[] = [];
+        const adapter = createAccountPluginSecretSettingsAdapter({ readSnapshot: () => snapshot, async writeOnce(input) {
+            snapshot = { revision: snapshot.revision + 1, settings: input.mutate(snapshot.settings) };
+            return { status: 'applied', revision: snapshot.revision, snapshot };
+        }, async deleteResource(deletedRef) { deleted.push(deletedRef); } }, { createId: () => 'unused-id', now: () => 1 });
+        await expect(adapter.write({ pluginId: PLUGIN_ID, scope: { kind: 'account' }, target: TARGET, fields: FIELDS, fieldId: FIELD_ID,
+            mutation: { kind }, expectedRevision: { kind: 'account-secret', value: 5 } }))
+            .resolves.toMatchObject({ status: 'ready', snapshot: { secretStates: { [FIELD_ID]: 'missing' } } });
+        expect(deleted).toEqual(Array.from({ length: deletions }, () => ref));
+    });
+
     it('binds and explicitly unbinds an existing SavedSecret without projecting its value or identity', async () => {
         let snapshot: AccountPluginSecretSettingsSnapshot = {
             revision: 5,

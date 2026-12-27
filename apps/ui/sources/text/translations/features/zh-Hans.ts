@@ -15414,7 +15414,7 @@ const localizedReviewVocabulary = { 'zh-Hans': {
 const pluginMarketplaceDiscoverTranslations = { 'zh-Hans': {
         ...localizedReviewVocabulary['zh-Hans'],
         ...marketplacePresentation['zh-Hans'],
-        secretFieldActions: { delete: '删除已保存的密钥', deleteHint: '彻底清除已保存的值，无法撤销。', unbind: '从此插件移除', unbindHint: '解除该设置与已保存密钥的关联，密钥本身会保留。' },
+        secretFieldActions: { delete: '删除插件密钥', deleteHint: '彻底清除为此插件输入的值。从已保存密钥中选择的密钥只会解除关联，并会保留。', unbind: '从此插件移除', unbindHint: '解除该设置与已保存密钥的关联，密钥本身会保留。' },
         pluginChangeOutcomeUnknownTitle: '结果未确认',
         pluginChangeOutcomeUnknownBody: ({ action, name, machine, server }: { action: string; name: string; machine: string; server: string }) => `Happier 无法确认 ${name} 的${action}是否已在 ${machine}（${server}）上完成。请先在该机器上查看已安装列表及其当前版本，然后再重试。`,
         updateFromInstalledRecordSubtitle: '通过该安装记录自己的受信任更新通道进行升级。',

@@ -304,7 +304,8 @@ export function createAccountPluginSecretSettingsAdapter(
                         ? { status: 'outcomeUnknown', snapshot: projected.snapshot }
                         : { status: 'outcomeUnknown' };
                 }
-                if (producedSettings) {
+                // Unbinding only detaches: the Saved Secret stays with its owner, also one created for this plugin.
+                if (producedSettings && input.mutation.kind !== 'unbind') {
                     for (const ref of listUnreferencedPluginCreatedSecretResources(before.settings, producedSettings)) {
                         if (!boundary.deleteResource) return { status: 'outcomeUnknown' };
                         await boundary.deleteResource(ref);

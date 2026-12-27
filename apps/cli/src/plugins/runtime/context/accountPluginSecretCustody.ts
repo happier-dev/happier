@@ -933,7 +933,7 @@ function bindAccountCustodyScope(params: AccountPluginSecretCustodyOptions): Bou
             assertCurrent,
             (reread) => resolveBinding(reread, target) === null,
         );
-        await cleanup(snapshot, after, assertCurrent);
+        // Unbinding only detaches: the Saved Secret stays with its owner, also one created for this plugin.
         return Object.freeze({ revision: stateForSettledMutation(after, target, assertCurrent).revision });
     }
 

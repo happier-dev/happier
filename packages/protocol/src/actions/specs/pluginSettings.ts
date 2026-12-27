@@ -28,8 +28,8 @@ export const PLUGIN_SETTINGS_ADMINISTRATION_ACTION_DESCRIPTIONS: Readonly<Record
   'plugins.settings.reset': 'Reset one declared non-secret plugin Setting to its owner default.',
   'plugins.settings.secret.status': 'Read safe configured status for one declared plugin secret.',
   'plugins.settings.secret.bind': 'Bind one plugin secret to an existing SavedSecret identity without exposing its value.',
-  'plugins.settings.secret.unbind': 'Remove the binding for one plugin secret without exposing its value.',
-  'plugins.settings.secret.delete': 'Delete one plugin secret through its declared custody owner without exposing its value.',
+  'plugins.settings.secret.unbind': 'Remove the binding for one plugin secret without exposing its value. The Saved Secret is kept.',
+  'plugins.settings.secret.delete': 'Delete the value entered for one plugin secret without exposing it. A Saved Secret chosen for it is only detached and kept.',
 });
 
 const personDescriptions: Partial<Record<PluginSettingsAdministrationActionIdV1, string>> = {

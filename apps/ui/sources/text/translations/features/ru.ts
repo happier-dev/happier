@@ -15564,7 +15564,7 @@ const localizedReviewVocabulary = { ru: {
 const pluginMarketplaceDiscoverTranslations = { ru: {
         ...localizedReviewVocabulary.ru,
         ...marketplacePresentation.ru,
-        secretFieldActions: { delete: 'Удалить сохраненный секрет', deleteHint: 'Стирает сохраненное значение. Отменить это нельзя.', unbind: 'Отвязать от этого плагина', unbindHint: 'Отсоединяет сохраненный секрет от этой настройки. Сам секрет остается.' },
+        secretFieldActions: { delete: 'Удалить секрет плагина', deleteHint: 'Навсегда стирает значение, введенное для этого плагина. Секрет, выбранный из сохраненных, только отсоединяется и остается.', unbind: 'Отвязать от этого плагина', unbindHint: 'Отсоединяет сохраненный секрет от этой настройки. Сам секрет остается.' },
         pluginChangeOutcomeUnknownTitle: 'Результат не подтвержден',
         pluginChangeOutcomeUnknownBody: ({ action, name, machine, server }: { action: string; name: string; machine: string; server: string }) => `Happier не смог подтвердить, завершилось ли действие «${action}» для ${name} на ${machine} (${server}). Откройте список установленных на этой машине и проверьте текущую версию, прежде чем повторять.`,
         updateFromInstalledRecordSubtitle: 'Обновить эту установку по её собственному доверенному каналу обновлений.',

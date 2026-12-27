@@ -15434,7 +15434,7 @@ const localizedReviewVocabulary = { 'zh-Hant': {
 const pluginMarketplaceDiscoverTranslations = { 'zh-Hant': {
         ...localizedReviewVocabulary['zh-Hant'],
         ...marketplacePresentation['zh-Hant'],
-        secretFieldActions: { delete: '刪除已儲存的密鑰', deleteHint: '徹底清除已儲存的值，無法復原。', unbind: '從此外掛移除', unbindHint: '解除此設定與已儲存密鑰的關聯，密鑰本身會保留。' },
+        secretFieldActions: { delete: '刪除外掛密鑰', deleteHint: '徹底清除為此外掛輸入的值。從已儲存密鑰中選擇的密鑰只會解除關聯，並會保留。', unbind: '從此外掛移除', unbindHint: '解除此設定與已儲存密鑰的關聯，密鑰本身會保留。' },
         pluginChangeOutcomeUnknownTitle: '結果未確認',
         pluginChangeOutcomeUnknownBody: ({ action, name, machine, server }: { action: string; name: string; machine: string; server: string }) => `Happier 無法確認 ${name} 的${action}是否已在 ${machine}（${server}）上完成。請先在該機器上查看已安裝清單及其目前版本，然後再重試。`,
         updateFromInstalledRecordSubtitle: '透過此安裝紀錄自己的受信任更新通道進行升級。',
