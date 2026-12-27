@@ -2489,6 +2489,8 @@ export type ActionExecutorDeps = Readonly<{
     actionId?: ActionId;
     sessionId?: string;
     sessionTitle?: string;
+    /** Only this very id may match, never a tag or the beginning of another id. */
+    exact?: true;
     signal?: AbortSignal;
   }>) => Promise<ActionSessionReferenceResolution>;
   /** Thin authorized read of the canonical manager relation; absence and unavailable stay distinct. */

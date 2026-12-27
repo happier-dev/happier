@@ -2816,7 +2816,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     sessionRead,
     sessionFollowPreview,
 
-    resolveSessionReference: async ({ sessionId, context, actionId, signal }) => {
+    resolveSessionReference: async ({ sessionId, context, actionId, exact, signal }) => {
       const operationSignal = signal ?? context.signal;
       operationSignal?.throwIfAborted();
       if (!sessionId || !actionId || await projectHomeAdmission(undefined, context)) return { kind: 'incomplete' };
@@ -2827,7 +2827,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
         return { kind: 'unique', address: { serverId: actionHomeId, sessionId } };
       }
       try {
-        const target = await resolveTransportForSession(sessionId, operationSignal, { context, actionId });
+        const target = await resolveTransportForSession(sessionId, operationSignal, { context, actionId },
+          exact ? { serverId: actionHomeId, sessionId } : undefined);
         operationSignal?.throwIfAborted();
         if (target.ok) return { kind: 'unique', address: { serverId: actionHomeId, sessionId: target.sessionId } };
         if (target.code === 'session_not_found') return { kind: 'none' };

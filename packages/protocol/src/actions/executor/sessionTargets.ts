@@ -19,7 +19,7 @@ function id(value: unknown): string {
 /** The incumbent qualified-address owner; natural-reference adapters only supply authorized facts. */
 export async function resolveActionSessionAddress(
   deps: ActionExecutorDeps,
-  input: Readonly<{ sessionId?: unknown; sessionTitle?: unknown }>,
+  input: Readonly<{ sessionId?: unknown; sessionTitle?: unknown; exact?: true }>,
   context: ActionExecutorContext,
   actionId?: ActionId,
   resolveReference: boolean | 'scope-admitted' = false,
@@ -41,6 +41,7 @@ export async function resolveActionSessionAddress(
   if (!deps.resolveSessionReference) return { kind: 'incomplete' };
   return deps.resolveSessionReference({ context, ...(sessionId ? { sessionId } : {}),
     ...(sessionTitle ? { sessionTitle } : {}), ...(actionId ? { actionId } : {}),
+    ...(input.exact ? { exact: true } : {}),
     ...(context.signal ? { signal: context.signal } : {}),
   });
 }
@@ -460,14 +461,16 @@ async function readActionSessionTargets(
   const restrictedRelationship = context.sessionListAccess === 'current_session'
     && (target.selector === 'workers' || target.selector === 'manager' || target.selector === 'siblings') ? target : null;
   const referenceId = restrictedRelationship ? id(context.defaultSessionId) : baseId;
-  const base = referenceId ? await resolveActionSessionAddress(deps, { sessionId: referenceId }, context, actionId,
+  // `of` is exact by contract. The caller's own default can be the short form a person started the host with.
+  const base = referenceId ? await resolveActionSessionAddress(deps,
+    { sessionId: referenceId, ...(referenceId === of ? { exact: true } : {}) }, context, actionId,
     Boolean(deps.resolveSessionReference) || of !== undefined) : null;
   if (base && base.kind !== 'unique') return unavailable(base.kind === 'ambiguous' ? 'session_id_ambiguous' : 'session_context_unavailable');
   let targets: readonly ActionSessionAddress[];
   if (target.selector === 'sessions') {
     const selected: ActionSessionAddress[] = [];
     for (const address of target.addresses) {
-      const resolved = await resolveActionSessionAddress(deps, { sessionId: address.sessionId },
+      const resolved = await resolveActionSessionAddress(deps, { sessionId: address.sessionId, exact: true },
         { ...context, serverId: address.serverId }, actionId, true);
       if (resolved.kind !== 'unique') return unavailable(resolved.kind === 'ambiguous'
         ? 'session_id_ambiguous' : 'session_context_unavailable');

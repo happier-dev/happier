@@ -617,6 +617,57 @@ describe('CLI Session target composition', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true, session: { id: sessionId } } });
   });
 
+  it.each(['tag', 'prefix'] as const)('does not archive another Session through an exact operand matching its %s', async lookup => {
+    const { deps, get, session } = setup();
+    const missingId = sessionId.slice(0, 12);
+    const aliasReads: string[] = [];
+    const originalRead = get.getMockImplementation()!;
+    get.mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === `/v2/sessions/${missingId}`) return { status: 404, data: {} };
+      if (path === '/v2/sessions' || path === '/v2/sessions/archived') {
+        aliasReads.push(path);
+        return { status: 200, data: { sessions: path.endsWith('/archived') ? [] : [createCompactSessionListRowFixture(session)],
+          nextCursor: null, hasNext: false } };
+      }
+      return originalRead(url, config);
+    });
+    const archived: string[] = [];
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      if (String(url) === `${home}/v2/sessions/lookup-by-tags`) {
+        aliasReads.push('/v2/sessions/lookup-by-tags');
+        expect(body).toEqual({ tags: [missingId] });
+        return { status: 200, data: { sessions: lookup === 'tag' ? [session] : [] } };
+      }
+      expect(String(url)).toBe(`${home}/v2/sessions/${sessionId}/archive`);
+      archived.push(sessionId);
+      return { status: 200, data: { success: true, archivedAt: 123 } };
+    });
+    const executor = createActionExecutor(deps);
+    const actionId = 'session.archive';
+    const executionContext = { ...context, actionCaller: { kind: 'host' as const },
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.archive': ['cli'] } }) };
+    await expect(deps.resolveSessionReference!({ sessionId: missingId, context, actionId }))
+      .resolves.toEqual({ kind: 'unique', address: { serverId: context.serverId, sessionId } });
+    aliasReads.length = 0;
+
+    for (const target of [
+      { selector: 'self', of: missingId },
+      { selector: 'sessions', addresses: [{ serverId: context.serverId, sessionId: missingId }] },
+    ]) {
+      const result = await runWithServerHttpBaseUrl(home, () => executor.execute(actionId, { sessionId: target }, executionContext));
+      expect.soft(result, JSON.stringify(target)).toMatchObject({ ok: false, errorCode: 'session_target_unavailable' });
+    }
+    expect.soft(archived).toEqual([]);
+    expect.soft(aliasReads).toEqual([]);
+    // The exact id itself still works, and so does the short form a person started this host with.
+    for (const [target, defaultSessionId] of [[{ selector: 'self', of: sessionId }, null], [{ selector: 'self' }, missingId]] as const) {
+      await expect(runWithServerHttpBaseUrl(home, () => executor.execute(actionId, { sessionId: target }, { ...executionContext, defaultSessionId })))
+        .resolves.toMatchObject({ ok: true, result: { archivedAt: 123 } });
+    }
+    expect(archived).toEqual([sessionId, sessionId]);
+  });
+
   it('refuses a prefix that resolves outside an exact Session routing address without changing legacy omission', async () => {
     const { deps } = setup();
     const prefix = sessionId.slice(0, 8);
