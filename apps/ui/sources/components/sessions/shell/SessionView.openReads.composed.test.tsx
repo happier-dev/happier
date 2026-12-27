@@ -320,18 +320,25 @@ const runtime = installSessionPaneRuntimeTestHarness({
     },
 });
 
-it('keeps the addressed Session open at the signed-out Home action without a Session request', async () => {
+it.each([
+    { page: 'Session', suffix: '', details: undefined, load: async () => SessionDestinationBody },
+    { page: 'Details', suffix: '/details', details: 'scmReview', load: async () => (await import('./SessionDetailsDestinationBody')).SessionDetailsDestinationBody },
+    { page: 'Files', suffix: '/files', details: undefined, load: async () => (await import('@/app/(app)/session/[id]/files')).WorkspaceRouteBody },
+    { page: 'Terminal', suffix: '/terminal', details: undefined, load: async () => (await import('@/app/(app)/session/[id]/terminal')).WorkspaceRouteBody },
+])('keeps the addressed $page page open at the signed-out Home action without a Session request', async ({ suffix, details, load }) => {
+    const Body = await load();
     const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
     const home = await upsertServerProfile({ serverUrl: 'https://signed-out-session-home.test', name: 'Other Home', source: 'manual' });
     const id = 'signed-out-session';
     httpRequests.length = 0;
     const screen = await renderScreen(
-        <DestinationInstanceHost tabId={id} ref={{ kind: 'session', params: { id, serverId: home.id } }}
-            pathname={`/session/${id}`} focused visible navigation={{ push() {}, replace() {}, back() {} }}>
-            <SessionDestinationBody />
+        <DestinationInstanceHost tabId={id} ref={{ kind: details ? 'sessionDetails' : 'session', params: { id, serverId: home.id, ...(details ? { details } : {}) } }}
+            pathname={`/session/${id}${suffix}`} focused visible navigation={{ push() {}, replace() {}, back() {} }}>
+            <Body />
         </DestinationInstanceHost>, { wrapper: runtime.Wrapper });
     try {
         await waitForHomeGovernance(() => expect(screen.findByTestId('session-route-signed-out')).toBeTruthy());
+        expect(screen.findByTestId('session-route.back')).toBeTruthy();
         expect(httpRequests.some(request => new URL(request).pathname.includes(id))).toBe(false);
     } finally {
         await screen.unmount();

@@ -403,7 +403,8 @@ describe('WorkspaceShell retained member layer', () => {
     // hidden Session layers stay within the transcript retention keep count (3 by default); older ones unmount
     // and a revisit remounts from the persisted draft and viewport.
     it('keeps only the most recently presented hidden Session layers mounted', async () => {
-        const sessionTab = (id: string) => ({ id, target: { kind: 'session', params: { id, serverId: 'home' } }, pinned: true, preview: false });
+        const serverId = 'workspace-shell.test'; // renderWorkspace's signed-in Home
+        const sessionTab = (id: string) => ({ id, target: { kind: 'session', params: { id, serverId } }, pinned: true, preview: false });
         let initial = createWorkspaceState(restoredTab('list'));
         for (let index = 0; index < 6; index++) {
             initial = reduceWorkspaceState(initial, { type: 'openTab', groupId: 'group:1', tab: sessionTab(`s${index}`) });

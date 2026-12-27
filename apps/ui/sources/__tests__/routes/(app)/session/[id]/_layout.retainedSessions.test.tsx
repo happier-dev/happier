@@ -13,7 +13,7 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { sessionScreenSingular } from '@/components/navigation/root/sessionScreenSingular';
-import { createSessionRouteHomesFixture, installSessionRouteCommonModuleMocks } from './sessionRouteTestHelpers';
+import { installSessionRouteCommonModuleMocks } from './sessionRouteTestHelpers';
 
 vi.unmock('@react-navigation/native');
 // Keep the cockpit's real router and descriptors while replacing the native tab view.
@@ -124,6 +124,8 @@ function ChatScene() {
 
 const network = await installSessionOpsNetworkBoundary();
 await loadSyncSingletonForTests();
+const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+await upsertAndActivateServer({ serverUrl: 'https://home-b', name: 'home-b' });
 afterAll(() => network.dispose());
 const sessionRoute = vi.hoisted(() => ({ Index: null as React.ComponentType | null }));
 sessionRoute.Index = (await import('@/app/(app)/session/[id]/index')).default;
@@ -133,9 +135,8 @@ const { useNewSessionEntryRouter } = await import('@/components/sessions/new/nav
 const { useSessionRouteBack } = await import('@/components/sessions/shell/PhoneRetainedSessionViews');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
-const homesFixture = await createSessionRouteHomesFixture();
 afterEach(() => {
-    standardCleanup(); homesFixture.restore(); leafRoute.set(null);
+    standardCleanup(); leafRoute.set(null);
     bodies.mounts = []; bodies.visibleBy.clear(); bodies.paramsBy.clear(); bodies.pathnameBy.clear();
 });
 
@@ -183,7 +184,6 @@ const phoneWorkspace = {
 };
 
 async function renderPhoneSessionScreen(options: Readonly<{ fromHome?: boolean; sessionSlotHistory?: boolean }> = {}) {
-    homesFixture.seed(['home-b']);
     const sessionId = options.sessionSlotHistory ? CHAT_ONLY_SESSION : 'session-1';
     const context = getMockContext({
         _layout: { default: () => <Root />, unstable_settings: options.fromHome ? { initialRouteName: 'index' } : {} },

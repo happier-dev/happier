@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { renderHook, renderScreen } from '@/dev/testkit';
 import { measureMountedCollections, renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollectionLayout';
@@ -12,6 +12,7 @@ import { t } from '@/text';
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 await loadSyncSingletonForTests();
+const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { SESSION_RESOURCES_SPECIMEN_SCENES, SPECIMEN_SESSION_ID, withSpecimenProcess } = await import('@/components/dev/sessionResources/sessionResourcesSpecimenFixtures');
 const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
@@ -25,6 +26,7 @@ const { SessionResourcesBody } = await import('./SessionResourcesView');
 // The hosted Session's viewer scope is selected by a lazy import in the real destination.
 await import('@/components/sessions/viewer/SessionViewerDestinationScope');
 
+beforeEach(async () => { await upsertAndActivateServer({ serverUrl: 'https://home', name: 'home' }); });
 afterEach(standardCleanup);
 
 const navigation = { push() {}, replace() {}, back() {} };

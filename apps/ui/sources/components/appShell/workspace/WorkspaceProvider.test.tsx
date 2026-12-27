@@ -50,7 +50,9 @@ import { writeNewSessionAuthoringDraftToRepository } from '@/components/sessions
 import { TEXT_INPUT_LARGE_TEXT_VALUE_LENGTH_LIMIT } from '@/components/ui/forms/largeTextInputPolicy';
 import type { NewSessionDraft } from '@/sync/domains/state/persistence';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { setActiveServer } from '@/sync/domains/server/serverRuntime';
+import { setActiveServer, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { AppShellPluginUiProjectionValueProvider } from '../plugins/AppShellPluginUiProjection';
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
 import { WorkspaceShell } from './WorkspaceShell';
@@ -2702,10 +2704,11 @@ describe('consumed workspace navigation owner', () => {
         await act(async () => { navigation().phone?.activateTab(tabId); });
         expect(boundary.mirrors.at(-1)).toBe(href);
     });
-    beforeEach(() => {
+    beforeEach(async () => {
         // Existing navigation fixtures model a native/no-browser runtime unless
         // a test explicitly installs its own web History and location boundary.
         vi.stubGlobal('window', undefined);
+        await upsertAndActivateServer({ serverUrl: 'https://home-a', name: 'home-a' });
         boundary.layouts = {};
         storage.setState({ ...initialStorageState, profileScope: { serverId: 'home-a', accountId: 'alice' }, isDataReady: true,
             localSettings: { ...initialStorageState.localSettings, titleStripThemeToggleVisible: false } }, true);
@@ -3964,8 +3967,10 @@ describe('consumed workspace navigation owner', () => {
         onTestFinished(async () => {
             // Retire the browser boundary before native-profile cleanup.
             vi.stubGlobal('window', undefined);
+            await setActiveServer({ serverId: 'home-a' });
             await removeServerProfile(profile.id);
         });
+        await setActiveServer({ serverId: profile.id });
         boundary.scope = { serverId: profile.id, accountId: 'alice' };
         const saved = reduceWorkspaceState(createWorkspaceState({ id: paneId, target: { kind: 'session',
             params: { id: sessionId, serverId: home, bottom: 'terminal', right: 'terminal' } }, pinned: false, preview: false }),
@@ -4220,6 +4225,15 @@ describe('consumed workspace navigation owner', () => {
         expect(await mounted?.({ actionId: 'workspace.tabs.open', input: {} })).toMatchObject({ ok: false, errorCode: 'workspace_unavailable' });
     });
     it('routes hosted actions and cross-tab history through one owner with scoped server identity', async () => {
+        const otherHome = await upsertServerProfile({ serverUrl: 'https://home-b', name: 'home-b' });
+        const signIn = await TokenStorage.setCredentialsForServerUrlWithRollback(otherHome.serverUrl, { serverId: otherHome.id },
+            { token: createAccountTokenForTests('alice', { currentAccount: true }) });
+        onTestFinished(async () => {
+            // Retire the browser boundary before native-profile cleanup.
+            vi.stubGlobal('window', undefined);
+            await signIn?.rollback();
+            await removeServerProfile(otherHome.id);
+        });
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
             externalSessions: false, inbox: false, workflows: false, friends: false,
         } });

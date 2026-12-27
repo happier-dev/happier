@@ -16,6 +16,7 @@ import { PhoneRetainedSessionViews } from './PhoneRetainedSessionViews';
 import { WorkspaceNavigationProvider } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { useSessionListRenderModels } from './useSessionListRenderModels';
 import { storage } from '@/sync/domains/state/storageStore';
+import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -137,6 +138,7 @@ describe('Back-to-Home & retained session view performance contracts', () => {
     });
 
     it('PhoneRetainedSessionViews uses Activity mode to withdraw hidden session effects and mount zero Freeze wrappers', async () => {
+        await upsertAndActivateServer({ serverUrl: 'https://home-a', name: 'home-a' });
         const store = createStore(() => ({ tick: 0 }));
         const activeEffectsBySession = new Map<string, number>();
         const initializationsBySession = new Map<string, number>();

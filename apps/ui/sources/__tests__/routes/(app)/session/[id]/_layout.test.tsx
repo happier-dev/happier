@@ -151,6 +151,8 @@ describe('ordinary session route layout', () => {
     });
 
     it('keeps ordinary user sessions routed normally on the Home that holds them', async () => {
+        seedHomes(['home-a', 'home-b']);
+        const signIn = await signInToHome('home-b', 'home-b');
         sessionState.current = createSessionFixture({
             id: 'session-1',
             serverId: 'home-b',
@@ -171,7 +173,8 @@ describe('ordinary session route layout', () => {
 
         expect(screen.findAllByType(SessionInvalidLinkFallback)).toHaveLength(0);
         expect(screen.findAllByType('SessionRouteSlot')).toHaveLength(1);
-        expect(routeRuntime.childHydrationServerIds).toEqual(['home-b']);
+        expect(new Set(routeRuntime.childHydrationServerIds)).toEqual(new Set(['home-b']));
+        await signIn.rollback();
     });
 
     it('never lets the focused Home answer a bare link to a Session no Home is known to hold', async () => {
@@ -320,6 +323,19 @@ describe('ordinary session route layout', () => {
         expect(screen.findAllByType('LaunchProbe')[0]?.props.mounted).toBe(true);
     });
 
+    it('uncovers the signed-out Home card at launch, since the page behind it never mounts', async () => {
+        const { useLaunchDestinationBodyMounted } = await import('@/boot/launchCurtain');
+        seedHomes(['home-a', 'home-b']);
+        const pathname = '/session/session-1/files';
+        const LaunchProbe = () => React.createElement('LaunchProbe', { mounted: useLaunchDestinationBodyMounted(pathname) });
+        const screen = await renderScreen(layoutTree(() => <><DestinationInstanceHost tabId="cold-signed-out" ref={{ kind: 'session', params: { id: 'session-1', serverId: 'home-b' } }}
+            pathname={pathname} focused visible navigation={{ push: vi.fn(), replace: vi.fn(), back: vi.fn() }}>
+            {null}
+        </DestinationInstanceHost><LaunchProbe /></>));
+        await vi.waitFor(() => expect(screen.findByTestId('session-route-signed-out')).toBeTruthy());
+        expect(screen.findAllByType('LaunchProbe')[0]?.props.mounted).toBe(true);
+    });
+
     it('preserves the direct file subroute and its target when qualifying a sole Home', async () => {
         seedHomes(['home-b']);
         routeRuntime.pathname = '/session/session-1/file';
@@ -390,6 +406,7 @@ describe('ordinary session route layout', () => {
     });
 
     it('uses the selected retained Session Home instead of the outer Expo route', async () => {
+        seedHomes(['home-b']);
         routeParams.value = { id: 'outer-session' };
         const { default: Layout } = await import('@/app/(app)/session/[id]/_layout');
         function HostedLeaf() {

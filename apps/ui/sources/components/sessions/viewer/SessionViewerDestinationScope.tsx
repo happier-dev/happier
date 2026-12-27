@@ -6,6 +6,13 @@ import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccount
 
 import { CLOSED_SESSION_VIEWER, type SessionViewerPresentationState } from './sessionViewerPresentation';
 import { SessionBoardControllerProvider } from '@/components/sessions/board/SessionBoardControllerProvider';
+import { UnboundSessionHomeScopeCard, type UnboundServerCredentialAccountScopeResolution } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
+import { useDestinationFocus, useDestinationInstance } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useDeviceType } from '@/utils/platform/responsive';
+import { t } from '@/text';
 
 function createPresentationState(isCurrent: () => boolean = () => true) {
     let state = CLOSED_SESSION_VIEWER;
@@ -42,13 +49,16 @@ const DestinationViewerContext = React.createContext<DestinationSessionOwner | n
  * Session Account authority, Board execution and viewer presentation outlive route/shell replacement.
  * The destination owns their lifetime; the shell still owns pane callbacks, and the retained
  * source owns its stream.
+ *
+ * It also answers for every page of the Session when its Home, other than the current one, has no usable sign-in here.
  */
 export function SessionViewerDestinationScope(props: React.PropsWithChildren<Readonly<{
     sessionId: string;
     serverId: string | null;
 }>>): React.ReactElement {
     const credentialScope = useServerCredentialAccountScopeBinding(props.serverId);
-    const { binding } = credentialScope;
+    const { binding, resolution } = credentialScope;
+    const { serverId: activeServerId } = useActiveServerSnapshot();
     const scope = React.useMemo<DestinationViewerScope | null>(() => binding ? {
         sessionId: props.sessionId,
         accountLifetime: binding,
@@ -56,6 +66,11 @@ export function SessionViewerDestinationScope(props: React.PropsWithChildren<Rea
     } : null, [binding, props.sessionId]);
     const owner = React.useMemo<DestinationSessionOwner>(() => ({ sessionId: props.sessionId, serverId: props.serverId, scope }),
         [props.serverId, props.sessionId, scope]);
+    // While the saved sign-in is still being read the page shows its own loading, and an open one stays open.
+    if (props.serverId && resolution.kind !== 'bound' && resolution.kind !== 'resolving'
+        && !areServerProfileIdentifiersEquivalent(props.serverId, activeServerId)) {
+        return <UnboundSessionHome serverId={props.serverId} resolution={resolution} />;
+    }
     // Keep the Home binding on a retarget. The Board and its children own state for one exact Session.
     return <DestinationViewerContext.Provider value={owner}>
         <ServerCredentialAccountScopeBindingProvider serverId={props.serverId} state={credentialScope}>
@@ -64,6 +79,15 @@ export function SessionViewerDestinationScope(props: React.PropsWithChildren<Rea
             </DestinationBoardOwner>
         </ServerCredentialAccountScopeBindingProvider>
     </DestinationViewerContext.Provider>;
+}
+
+function UnboundSessionHome(props: Readonly<{ serverId: string; resolution: UnboundServerCredentialAccountScopeResolution }>) {
+    // It stands in for the page, so a cold link's start screen leaves for it.
+    useMarkLaunchDestinationBodyMounted(useDestinationFocus(), useDestinationInstance(instance => instance?.pathname));
+    const router = useRouter();
+    const phone = useDeviceType() === 'phone';
+    return <UnboundSessionHomeScopeCard {...props} testIDPrefix="session-route" size="page"
+        secondaryAction={{ label: t(phone ? 'session.backToMyWork' : 'common.back'), onPress: () => router.replace('/'), testID: 'session-route.back' }} />;
 }
 
 /**

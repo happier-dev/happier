@@ -45,12 +45,6 @@ import { selectSessionViewShellSessionForRouteState } from '@/components/session
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { readPromptLinkOffer, readPromptLinkTextParam } from '@/components/appShell/workspace/promptLinkParams';
 import { SessionPromptLinkOfferContext } from '@/components/sessions/composerBanners/PromptLinkComposerBanner';
-import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
-import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { useDeviceType } from '@/utils/platform/responsive';
-import { t } from '@/text';
 
 type InitialMobileSurfaceHintCache = Readonly<{
     sessionId: string;
@@ -137,27 +131,7 @@ export function SessionDestinationBody(props: SessionDestinationBodyProps = {}) 
     const params = useDestinationParams<SessionDestinationParams>();
     const routeScope = React.useMemo(() => createSessionRouteServerScope(params as Record<string, unknown>), [params]);
     const activeServerSnapshot = useActiveServerSnapshot();
-    const addressedHome = normalizeSessionId(params.id) && routeScope.serverId
-        && !areServerProfileIdentifiersEquivalent(routeScope.serverId, activeServerSnapshot.serverId)
-        ? routeScope.serverId : null;
-    const account = useServerCredentialAccountScopeResolution(addressedHome);
-    const router = useRouter();
-    const phone = useDeviceType() === 'phone';
-    // While the saved sign-in is still being read the Session shows its own loading, and an open one stays open.
-    if (addressedHome && account.kind !== 'bound' && account.kind !== 'resolving') {
-        return <UnboundSessionHomeScopeCard serverId={addressedHome} resolution={account} testIDPrefix="session-route" size="page"
-            secondaryAction={{ label: t(phone ? 'session.backToMyWork' : 'common.back'), onPress: () => router.replace('/'), testID: 'session-route.back' }} />;
-    }
-    return <SessionDestinationContent {...props} params={params} routeScope={routeScope} activeServerSnapshot={activeServerSnapshot} />;
-}
-
-function SessionDestinationContent(props: SessionDestinationBodyProps & Readonly<{
-    params: SessionDestinationParams;
-    routeScope: ReturnType<typeof createSessionRouteServerScope>;
-    activeServerSnapshot: ReturnType<typeof useActiveServerSnapshot>;
-}>) {
     const instanceKey = useDestinationInstanceKey();
-    const { params, routeScope, activeServerSnapshot } = props;
     const prompt = readPromptLinkTextParam(params);
     const promptLinkOffer = React.useMemo(() => readPromptLinkOffer({ prompt }, 'session'), [prompt]);
     const {
