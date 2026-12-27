@@ -1118,14 +1118,25 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
 
                 const census = await readCensus();
                 const recipientKey = await sealEnrolledRecipientKey(accountId, dataKey, 'machine');
-                const committed = await app.inject({ method: 'PATCH', url: `${base}/data-key-envelopes`, headers: ownerHeaders, payload: {
+                const commit = (commitHeaders: Awaited<ReturnType<typeof signIn>>) => app.inject({ method: 'PATCH', url: `${base}/data-key-envelopes`, headers: commitHeaders, payload: {
                     expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint,
                     expectedCallerDataEncryptionKey: census.callerDataEncryptionKey,
                     expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
                     recipientKeyEnvelopes: [recipientKey],
                 } });
-                expect(committed.statusCode).toBe(200);
-                expect(committed.json()).toMatchObject({ appliedRecipientAccountIds: [accountId] });
+                const terminal = { signIn: 'new', kind: 'terminal', authority: 'account_automation' } as const;
+                // The owner's work on another person's computer can't replace the key copies of this Machine.
+                const elsewhere = await commit({ ...ownerHeaders, authorization: `Bearer ${await auth.createToken(owner.id,
+                    { otherComputer: { v: 1, machineId: 'another-persons-computer' } }, terminal)}` });
+                expect(elsewhere.statusCode, elsewhere.body).toBe(403);
+                expect(elsewhere.json()).toEqual({ error: 'present_user_required' });
+                expect((await readCensus()).recipients.find(row => row.recipientAccountId === accountId)?.encryptedDataKey).toBeNull();
+                const ownCli = { ...ownerHeaders, authorization: `Bearer ${await auth.createToken(owner.id, undefined, terminal)}` };
+                for (const own of [ownCli, ownerHeaders]) {
+                    const committed = await commit(own);
+                    expect(committed.statusCode).toBe(200);
+                    expect(committed.json()).toMatchObject({ appliedRecipientAccountIds: [accountId] });
+                }
                 const before = await read(await signIn(accountId));
                 expect(before.statusCode).toBe(200);
                 expect(before.json().machine.dataEncryptionKey === recipientKey.encryptedDataKey).toBe(true);
@@ -1343,16 +1354,17 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             }), target,
         });
         const path = `/v1/machines/${machine.id}/data-key-envelopes?limit=1`;
-        const signedHeaders = {
+        const signHeaders = (request: Readonly<{ method: 'GET' | 'PATCH'; path: string; body?: object }>) => ({
             'x-happier-account-stored-content-protocol': '4',
             [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
             [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'machines.access.grant.set',
             [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
             [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
                 authorizationToken: authorization.token, effectActionId: 'machines.access.grant.set', target,
-                installationId: executor.installationId!, requestId, method: 'GET', path, privateKey: installationKeys.secretKey,
+                installationId: executor.installationId!, requestId, ...request, privateKey: installationKeys.secretKey,
             }),
-        };
+        });
+        const signedHeaders = signHeaders({ method: 'GET', path });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -1363,6 +1375,17 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             const admitted = await app.inject({ method: 'GET', url: path, headers: signedHeaders });
             expect(admitted.statusCode, admitted.body).toBe(200);
             expect(admitted.json()).toMatchObject({ machineId: machine.id, encryptionMode: 'plain', callerDataEncryptionKey: null });
+            // The API token's Action also reaches the key commit; a Plain Machine then needs no copies.
+            const commit = { method: 'PATCH' as const, path: `/v1/machines/${machine.id}/data-key-envelopes`, body: {
+                expectedMachineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(machine.dataEncryptionKey!),
+                expectedCallerDataEncryptionKey: privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+                    dataKey: tweetnacl.randomBytes(32), recipientPublicKey: tweetnacl.box.keyPair().publicKey, randomBytes: tweetnacl.randomBytes }))),
+                expectedMetadataVersion: machine.metadataVersion, expectedDaemonStateVersion: machine.daemonStateVersion,
+                recipientKeyEnvelopes: [],
+            } };
+            const committed = await app.inject({ method: commit.method, url: commit.path, payload: commit.body, headers: signHeaders(commit) });
+            expect(committed.statusCode, committed.body).toBe(200);
+            expect(committed.json()).toEqual({ kind: 'refused', code: 'data_key_not_required' });
             const substitutedQuery = await app.inject({ method: 'GET', url: path.replace('limit=1', 'limit=2'), headers: signedHeaders });
             expect(substitutedQuery.statusCode, substitutedQuery.body).toBe(401);
             await db.machine.update({ where: { id: machine.id }, data: { revokedAt: new Date() } });

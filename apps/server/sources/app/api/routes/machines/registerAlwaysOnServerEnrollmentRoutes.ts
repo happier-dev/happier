@@ -5,7 +5,7 @@ import {
 
 import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute';
 import type { Fastify } from '../../types';
-import { PresentUserRequiredResponseSchema, requirePresentUser } from '../../utils/requirePresentUser';
+import { PresentUserRequiredResponseSchema, requireOwnSignIn } from '../../utils/requirePresentUser';
 import { readManagedWakeTargetBindingInTx } from '@/app/machines/managed/managedWakeBinding';
 import { setManagedServerEnrollmentInTx } from '@/app/plans/accountPlanEntitlement';
 import { inTx } from '@/storage/inTx';
@@ -14,7 +14,7 @@ import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError } from '@/app
 
 export function registerAlwaysOnServerEnrollmentRoutes(app: Fastify): void {
     app.post(homeDomainActionPathForMethod(ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, 'POST'), {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireOwnSignIn],
         schema: {
             body: AlwaysOnServerEnrollmentSetInputV1Schema,
             response: {

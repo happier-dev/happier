@@ -92,6 +92,7 @@ import {
 import {
     PresentUserRequiredResponseSchema,
     requireNonMachinePresentUserSignIn,
+    requireOwnSignIn,
     requirePresentUser,
 } from "@/app/api/utils/requirePresentUser";
 import {
@@ -607,7 +608,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
         schema: { response: { 200: AccountEncryptionMigrateTodosInventoryResponseSchema, 403: PresentUserRequiredResponseSchema } },
     }, async (request, reply) => reply.send(await inReadSnapshot(tx => readTaskAccountEncryptionInventoryInTx(tx, request.userId))));
     app.post('/v1/account/encryption/released-content', {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireOwnSignIn],
         schema: { body: AccountReleasedContentConversionRequestV1Schema, response: { 200: AccountReleasedContentConversionResponseV1Schema,
             403: PresentUserRequiredResponseSchema,
             409: z.strictObject({ error: z.literal('account_not_plain') }) } },

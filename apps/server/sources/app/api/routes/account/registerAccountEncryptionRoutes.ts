@@ -40,6 +40,7 @@ import {
     isPresentUserAuthTokenKind,
     PresentUserRequiredResponseSchema,
     requireNonMachinePresentUserSignIn,
+    requireOwnSignIn,
     requirePresentUser,
 } from "@/app/api/utils/requirePresentUser";
 
@@ -239,7 +240,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
     app.post(
         "/v1/account/encryption/reseal/complete",
         {
-            preHandler: [app.authenticate, requirePresentUser],
+            preHandler: [app.authenticate, requireOwnSignIn],
             schema: {
                 body: AccountScopedResealCompletionRequestSchema,
                 response: {
@@ -261,7 +262,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
         "/v1/account/encryption",
         {
             bodyLimit: 12 * 1024,
-            preHandler: [app.authenticate, requirePresentUser],
+            preHandler: [app.authenticate, requireOwnSignIn],
             schema: {
                 body: AccountPqEnrollmentMutationRequestV1Schema,
                 response: {

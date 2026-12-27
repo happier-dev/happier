@@ -3,7 +3,7 @@ import { HAPPIER_CLOUD_TERMS_VERSION, HostedTermsOptInContextSchema, HostedTerms
 import type { Fastify } from '@/app/api/types';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { acceptHostedTermsOptInInTx, requiresHappierCloudTerms } from './termsAcceptance';
-import { requirePresentUser, PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
+import { requireOwnSignIn, PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 
 const PATH = '/v1/account/legal/terms-acceptance';
 
@@ -19,7 +19,7 @@ export function registerTermsAcceptanceRoutes(app: Fastify, env: NodeJS.ProcessE
         }));
         return reply.send({ accepted: row !== null });
     });
-    app.post(PATH, { preHandler: requiresHappierCloudTerms(env) ? [app.authenticate, requirePresentUser] : app.authenticate, schema: {
+    app.post(PATH, { preHandler: requiresHappierCloudTerms(env) ? [app.authenticate, requireOwnSignIn] : app.authenticate, schema: {
         body: HostedTermsOptInInputSchema,
         response: { 200: HostedTermsOptInStatusSchema, 403: z.union([PresentUserRequiredResponseSchema,
             z.strictObject({ error: z.literal('terms_acceptance_required') }),

@@ -20,6 +20,7 @@ import {
 import { HOSTED_VOICE_PACK_OFFER_PREFIX_V1, hostedVoicePackOfferIdV1 } from "@happier-dev/protocol/voice/hostedVoice";
 
 import type { Fastify } from "@/app/api/types";
+import { PresentUserRequiredResponseSchema, refuseOtherComputerSignIn } from "@/app/api/utils/requirePresentUser";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { DEFAULT_PLAN_RETURN_URL, isWebPlanReturnUrl, parsePlanReturnUrl } from "@/app/plans/planReturnUrl";
 import { backupVaultCheckoutOfferId, readBackupVaultCheckoutCatalog, readBackupVaultConfig, resolveBackupVaultTierByProductId, type BackupVaultConfig, type BackupVaultTier } from "@/app/plans/backupVaultConfig";
@@ -54,6 +55,7 @@ const checkoutRequest = z.strictObject({
 });
 const billingSessionResponse = {
     200: z.object({ url: z.url({ protocol: /^https$/ }) }),
+    403: PresentUserRequiredResponseSchema,
     503: z.object({ error: z.literal("provider_unavailable") }),
 };
 
@@ -184,7 +186,7 @@ export function registerPolarSessions(
     reconcilePlanChange: (accountId: string, request: object) => Promise<void>,
 ): void {
     app.post("/v1/billing/portal", {
-        preHandler: app.authenticate,
+        preHandler: [app.authenticate, refuseOtherComputerSignIn],
         schema: { response: {
             ...billingSessionResponse,
             404: z.object({ error: z.literal("customer_not_found") }),
@@ -275,12 +277,13 @@ export function registerPolarSessions(
     });
 
     app.post(BILLING_PLAN_CHANGE_PATH_V1, {
-        preHandler: app.authenticate,
+        preHandler: [app.authenticate, refuseOtherComputerSignIn],
         schema: {
             body: BillingPlanChangeInputV1Schema,
             response: {
                 200: BillingPlanChangeResultV1Schema,
                 402: z.object({ error: z.literal("payment_failed") }),
+                403: PresentUserRequiredResponseSchema,
                 404: z.object({ error: z.literal("plan_change_unavailable") }),
                 409: z.union([
                     z.object({ error: z.literal("store_subscription_active"), store: z.enum(["app_store", "play_store"]) }),
@@ -351,11 +354,12 @@ export function registerPolarSessions(
     // Ends only the subscription the person was shown, among the signed-in Account's own: the signed-in portal
     // cannot open for a second Account that paid with an email Polar already binds to another one.
     app.post(BILLING_PLAN_CANCEL_PATH_V1, {
-        preHandler: app.authenticate,
+        preHandler: [app.authenticate, refuseOtherComputerSignIn],
         schema: {
             body: BillingPlanCancelInputV1Schema,
             response: {
                 200: BillingPlanCancelResultV1Schema,
+                403: PresentUserRequiredResponseSchema,
                 404: z.object({ error: z.literal("plan_cancel_unavailable") }),
                 409: z.object({ error: z.literal("polar_subscription_active") }),
                 503: billingSessionResponse[503],
@@ -392,7 +396,7 @@ export function registerPolarSessions(
     });
 
     app.post("/v1/billing/checkout", {
-        preHandler: app.authenticate,
+        preHandler: [app.authenticate, refuseOtherComputerSignIn],
         schema: { body: checkoutRequest, response: {
             ...billingSessionResponse,
             200: BillingCheckoutSessionV1Schema,

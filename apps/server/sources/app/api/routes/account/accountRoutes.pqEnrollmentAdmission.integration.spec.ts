@@ -127,12 +127,16 @@ it.each([
         const other = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
         const otherToken = await auth.createToken(other.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
         const directoryToken = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account_directory", authority: "present_user" });
+        const otherComputerToken = await auth.createToken(account.id, { otherComputer: { v: 1, machineId: "another-persons-computer" } },
+            { signIn: "new", kind: "terminal", authority: "account_automation" });
         for (const request of requests) {
             const absent = await app.inject(request);
             expect(absent.statusCode).toBe(401);
-            const nonPerson = await app.inject({ ...request, headers: { authorization: `Bearer ${directoryToken}` } });
-            expect(nonPerson.statusCode, nonPerson.body).toBe(403);
-            expect(nonPerson.json()).toEqual({ error: "present_user_required" });
+            for (const refusedToken of [directoryToken, otherComputerToken]) {
+                const refused = await app.inject({ ...request, headers: { authorization: `Bearer ${refusedToken}` } });
+                expect(refused.statusCode, refused.body).toBe(403);
+                expect(refused.json()).toEqual({ error: "present_user_required" });
+            }
             const foreign = await app.inject({ ...request, headers: { authorization: `Bearer ${otherToken}` } });
             if ("operation" in request.payload && request.payload.operation === "prepare_pq_enrollment") {
                 expect(foreign.statusCode, foreign.body).toBe(200);

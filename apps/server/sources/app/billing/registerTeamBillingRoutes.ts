@@ -13,7 +13,7 @@ import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1 } from "
 import { readOnlyVerifiedMailboxInTx } from "@/app/auth/verifiedMailboxEvidence";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import type { Fastify } from "@/app/api/types";
-import { PresentUserRequiredResponseSchema, requirePresentUser } from "@/app/api/utils/requirePresentUser";
+import { PresentUserRequiredResponseSchema, refuseOtherComputerSignIn, requireOwnSignIn } from "@/app/api/utils/requirePresentUser";
 import { readPlansFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { readPlansConfig } from "@/app/plans/plansConfig";
@@ -46,7 +46,7 @@ import { countActiveTeamSeats, resolveTeamSubscriptionUnits, scheduleReleasedTea
 
 const TEAM_BILLING_FAILURES = {
     400: TeamErrorV1Schema,
-    403: TeamErrorV1Schema,
+    403: z.union([TeamErrorV1Schema, PresentUserRequiredResponseSchema]),
     404: TeamErrorV1Schema,
     409: TeamErrorV1Schema,
     503: TeamErrorV1Schema,
@@ -96,7 +96,7 @@ export function registerTeamBillingRoutes(
 ): void {
     const teams = createTeamRouteApp(app, { env: input.env });
     teams.post(homeDomainActionPathForMethod(TEAM_BILLING_CANCEL_ACTION_ID_V1, "POST"), {
-        preHandler: app.authenticate,
+        preHandler: [app.authenticate, refuseOtherComputerSignIn],
         config: { allowAdmittedRemoteMcpAction: true },
         attachValidation: true,
         schema: {
@@ -120,13 +120,12 @@ export function registerTeamBillingRoutes(
         return reply.send({ status: await processTeamBillingCancellation(admission.intent, input.polar) });
     });
     teams.post(TEAM_BILLING_PORTAL_PATH, {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireOwnSignIn],
         schema: {
             params: z.pick(TeamRefInputV1Schema, { teamId: true }),
             response: {
                 200: TeamBillingCheckoutV1Schema,
                 ...TEAM_BILLING_FAILURES,
-                403: z.union([TeamErrorV1Schema, PresentUserRequiredResponseSchema]),
                 404: z.union([TeamErrorV1Schema, z.strictObject({ error: z.literal("customer_not_found") })]),
                 502: z.strictObject({ error: z.literal("provider_unavailable") }),
             },
@@ -149,7 +148,7 @@ export function registerTeamBillingRoutes(
         }
     });
     teams.post(homeDomainActionPathForMethod(TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, "POST"), {
-        preHandler: app.authenticate,
+        preHandler: [app.authenticate, refuseOtherComputerSignIn],
         config: { allowAdmittedRemoteMcpAction: true },
         attachValidation: true,
         schema: {
@@ -324,7 +323,7 @@ export function registerTeamBillingRoutes(
         });
     });
     teams.post(TEAM_BILLING_CHECKOUT_PATH, {
-        preHandler: app.authenticate,
+        preHandler: [app.authenticate, refuseOtherComputerSignIn],
         schema: {
             params: z.pick(TeamRefInputV1Schema, { teamId: true }),
             body: z.nullish(TeamBillingCheckoutRequestV1Schema),

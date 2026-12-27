@@ -7,7 +7,7 @@ import {
 
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import type { Fastify } from '@/app/api/types';
-import { PresentUserRequiredResponseSchema, requirePresentUser } from '@/app/api/utils/requirePresentUser';
+import { PresentUserRequiredResponseSchema, requireOwnSignIn } from '@/app/api/utils/requirePresentUser';
 import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
@@ -24,7 +24,7 @@ export function registerAlwaysOnAddOnRoutes(app: Fastify, input: Readonly<{
     polar: ReturnType<typeof createPolarClient>;
 }>): void {
     app.post(homeDomainActionPathForMethod(ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, 'POST'), {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireOwnSignIn],
         schema: {
             body: AlwaysOnAddOnSetInputV1Schema,
             response: {

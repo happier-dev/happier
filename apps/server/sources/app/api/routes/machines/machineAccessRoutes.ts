@@ -9,7 +9,7 @@ import {
     setMachineAccessGrantInTx,
 } from '@/app/machines/machineAccess';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
-import { PresentUserRequiredResponseSchema, requireNonMachinePresentUserSignIn } from '@/app/api/utils/requirePresentUser';
+import { PresentUserRequiredResponseSchema, refuseOtherComputerSignIn, requireNonMachinePresentUserSignIn } from '@/app/api/utils/requirePresentUser';
 import type { Fastify } from '../../types';
 import { httpEntityTagOnSend } from '@/app/api/utils/httpEntityTagOnSend';
 import { MachinePresenceReadResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -74,11 +74,11 @@ export function registerMachineAccessRoutes(app: Fastify) {
     })));
 
     app.patch('/v1/machines/:id/data-key-envelopes', {
-        preHandler: app.authenticate,
+        preHandler: [app.authenticate, refuseOtherComputerSignIn],
         schema: {
             params,
             body: omit(MachineRecipientKeyEnvelopeCommitInputV1Schema, { machineId: true }),
-            response: { 200: z.union([MachineRecipientKeyEnvelopeCommitResponseV1Schema, MachineAccessRefusalV1Schema]) },
+            response: { 200: z.union([MachineRecipientKeyEnvelopeCommitResponseV1Schema, MachineAccessRefusalV1Schema]), 403: PresentUserRequiredResponseSchema },
         },
     }, async (request) => inTx((tx) => commitMachineRecipientKeyEnvelopesInTx(tx, {
         actorAccountId: request.userId, machineId: request.params.id, ...request.body,

@@ -16,7 +16,7 @@ import {
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute';
 import type { Fastify } from '../../types';
-import { PresentUserRequiredResponseSchema, requirePresentUser } from '../../utils/requirePresentUser';
+import { PresentUserRequiredResponseSchema, requireOwnSignIn } from '../../utils/requirePresentUser';
 
 export function registerMachineMaintenanceRoutes(app: Fastify): void {
     app.post(homeDomainActionPathForMethod(MACHINE_MAINTENANCE_GET_ACTION_ID_V1, 'POST'), {
@@ -38,7 +38,7 @@ export function registerMachineMaintenanceRoutes(app: Fastify): void {
     });
 
     app.post(homeDomainActionPathForMethod(MACHINE_MAINTENANCE_SET_ACTION_ID_V1, 'POST'), {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireOwnSignIn],
         schema: {
             body: MachineMaintenanceSetInputV1Schema,
             response: {

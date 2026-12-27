@@ -180,7 +180,7 @@ export function registerAccountDirectoryLinkRoutes(app: Fastify): void {
 
     app.delete(ACCOUNT_DIRECTORY_LINKS_HTTP_PATH_V1, {
         errorHandler: accountDirectoryRouteErrorHandler,
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireOwnSignIn],
         config: { connectionAuthFailureError: "invalid_token", rateLimit: resolveApiHotEndpointRateLimit(process.env, "accountDirectory.mutate") },
         schema: { params: AccountDirectoryLinkParamsV1Schema, body: AccountDirectoryLinkDeleteRequestV1Schema, response: { ...ACCOUNT_DIRECTORY_BOUNDARY_ERROR_RESPONSES, 200: AccountDirectoryLinkDeleteResponseV1Schema, 403: PresentUserRequiredResponseSchema } },
     }, async (request, reply) => {

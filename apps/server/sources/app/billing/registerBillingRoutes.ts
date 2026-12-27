@@ -42,7 +42,7 @@ import {
     removeRevokedPolarReferralCredits, schedulePlayReferralCredits, schedulePolarReferralCreditsForRenewal,
 } from './customerReferralRewards';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
-import { PresentUserRequiredResponseSchema, requirePresentUser } from '@/app/api/utils/requirePresentUser';
+import { PresentUserRequiredResponseSchema, requireOwnSignIn, requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { DEFAULT_PLAN_RETURN_URL } from '@/app/plans/planReturnUrl';
 
 const PolarWebhookEnvelopeSchema = z.object({
@@ -126,7 +126,7 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
         return reply.header('cache-control', 'no-store').send({ code, url: url.href });
     });
     app.post(CUSTOMER_REFERRAL_CLAIM_PATH, {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireOwnSignIn],
         schema: {
             body: CustomerReferralClaimInputV1Schema,
             response: {
