@@ -89,7 +89,7 @@ export async function generateBackgroundSessionTitle(params: Readonly<{
   params.signal.throwIfAborted();
   if (!params.isCurrent()) return;
   if (!outcome.text && currentTitle === null) {
-    logger.debug('Background Session title model produced no title', outcome.diagnostic);
+    logger.infoFile('Background Session title model produced no title', outcome.diagnostic);
   }
   const title = outcome.text || (currentTitle === null ? readFirstMessageTitle(params.userText) : '');
   if (!title || /[\r\n]/u.test(title) || (currentTitle !== null && (title === 'KEEP' || title === currentTitle))) return;

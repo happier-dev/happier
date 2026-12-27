@@ -49,7 +49,7 @@ it.each([
   },
   { outcome: 'returns nothing', run: async () => '', diagnostic: { reason: 'empty_output' } },
 ])('names the Session after its first message when the title model $outcome', async ({ run, diagnostic }) => {
-  const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+  const infoFile = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
   runTitleModel.mockImplementationOnce(run);
   let metadata: Record<string, unknown> = {};
   updateSessionMetadataForTargetMock.mockImplementationOnce(async ({ updater }: {
@@ -64,11 +64,11 @@ it.each([
       userText: '\n  Fix the   build on Linux\n\nHere is the log: …', signal: new AbortController().signal, isCurrent: () => true,
     });
     expect(metadata.summary).toMatchObject({ text: 'Fix the build on Linux', source: 'background_task' });
-    expect(debug.mock.calls.filter(([message]) => message === 'Background Session title model produced no title')).toEqual([
+    expect(infoFile.mock.calls.filter(([message]) => message === 'Background Session title model produced no title')).toEqual([
       ['Background Session title model produced no title', diagnostic],
     ]);
   } finally {
-    debug.mockRestore();
+    infoFile.mockRestore();
   }
 });
 
