@@ -45,9 +45,14 @@ export type DirectedVoicePlaybackControl =
     | 'stop' | 'stop_speaking' | 'pause' | 'take_over' | 'continue' | 'hang_up' | 'stop_watching' | 'stop_sharing';
 
 export type DirectedVoiceVisualStop = Extract<DirectedVoicePlaybackControl, 'stop_watching' | 'stop_sharing'>;
+export type DirectedVoiceSharedWorkControl = Extract<DirectedVoicePlaybackControl, 'pause' | 'take_over' | 'continue'>;
 
 export function isDirectedVoiceVisualStop(control: unknown): control is DirectedVoiceVisualStop {
     return control === 'stop_watching' || control === 'stop_sharing';
+}
+
+export function isDirectedVoiceSharedWorkControl(control: unknown): control is DirectedVoiceSharedWorkControl {
+    return control === 'pause' || control === 'take_over' || control === 'continue';
 }
 
 const DIRECTED_PLAYBACK_CONTROL_PHRASES: ReadonlyMap<string, DirectedVoicePlaybackControl> = new Map([

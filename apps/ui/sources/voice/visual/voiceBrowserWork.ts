@@ -52,7 +52,8 @@ export type VoiceBrowserWork = Readonly<{
     subscribe(listener: () => void): () => void;
     /** Hold before the next step; the step already on its way finishes. */
     pause(by?: 'voice' | 'tap'): void;
-    resume(): Promise<void>;
+    /** Whether there was work to resume or hand back. */
+    resume(): Promise<boolean>;
     /** Stop before the next effect and keep the result of an effect already on its way. */
     canStop(): boolean;
     cancel(): void;
@@ -389,6 +390,8 @@ export function createVoiceBrowserWork(host: Readonly<{
         async resume() {
             if (state?.hold === 'paused') await proceed();
             else if (humanHasControl()) await work.handBack();
+            else return false;
+            return true;
         },
         canStop() {
             return state?.phase === 'working' || state?.phase === 'review' || state?.phase === 'refused' || state?.phase === 'sending';

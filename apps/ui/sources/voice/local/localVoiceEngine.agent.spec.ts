@@ -2186,6 +2186,123 @@ describe('local voice engine agent behavior', () => {
         }
     });
 
+    it.each(['listening', 'thinking', 'speaking'] as const)('resumes one paused Browser step for spoken Continue while %s', async phase => {
+        const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
+        const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+        const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
+        const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+        const storage = await getStorage();
+        const { profileScope: scope, settings } = storage.getState();
+        if (!scope) throw new Error('Expected the signed-in Voice Account');
+        const voice = settings.voice;
+        const local = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...settings, voice: {
+            ...voice, providerId: 'local_conversation', welcome: { ...voice.welcome, enabled: false },
+            providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...local, conversationMode: 'agent', stt: { ...local.stt, provider: 'device' },
+                handsFree: { ...local.handsFree, enabled: true, endpointing: { silenceMs: 0, minSpeechMs: 0 } },
+                tts: { ...local.tts, provider: 'device', autoSpeakReplies: true, bargeInEnabled: true },
+            } } },
+        } } });
+        speechRecStart.mockImplementation(() => { emitSpeechRecEvent('start'); emitSpeechRecEvent('audiostart'); });
+        speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+        const say = (transcript: string) => emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript, confidence: 0.9 }] });
+        const adapter = createLocalConversationVoiceAdapter();
+        registerVoiceAdapters([adapter]);
+        const lifecycle = createVoiceSessionLifecycleController();
+        lifecycle.setConfiguredProviderId(adapter.id);
+        const unsubscribe = lifecycle.subscribe(() => setVoiceSessionSnapshot(
+            lifecycle.getSnapshot(), null, { accountScope: scope, conversationScope: null }));
+        const mounted = new AbortController();
+        let finishReply: (() => void) | undefined;
+        let playbackStartedAt = 0;
+        let queued: Promise<unknown> | undefined;
+        try {
+            await lifecycle.toggle(null);
+            const feature = await getRegisteredVoiceVisualFeature();
+            if (!feature?.available) throw new Error('Expected the installed visual feature');
+            const view = { key: 'tab', title: 'Draft', url: null, browserSessionId: 'browser', viewId: 'draft', navigationGeneration: 1 };
+            const picker = feature.mountVoiceBrowserPicker({
+                accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+                machineId: 'machine', processingDestination: 'Local conversation',
+                listViews: () => [view], readView: () => view,
+            }, mounted.signal);
+            expect(picker?.disclose({ key: view.key, access: 'use' })?.share()).toBe(true);
+            const selection = feature.readVoiceVisualSelection(getVoiceSessionAttemptId()!);
+            if (!selection) throw new Error('Expected the shared Browser');
+            const editPage = vi.fn(async () => ({ ok: true, result: {} } as const));
+            const execute = feature.bindMountedBrowserTools(selection, editPage);
+            const edit = (value: string) => execute('browser.automation.setValue', { payload: { locator: '#date', value } }, value);
+            expect(await edit('Monday')).toMatchObject({ ok: true });
+
+            if (phase === 'speaking') {
+                expoSpeechSpeak.mockImplementationOnce((_, options) => {
+                    finishReply = options.onDone;
+                    playbackStartedAt = Date.now();
+                    options.onStart?.();
+                });
+                readTurnRpc.mockResolvedValueOnce(createTurnReadReply({ assistantText: 'I am working on the draft.' }));
+                say('How is the draft coming along?');
+                await waitForLocalVoiceState(state => state.status === 'speaking');
+            } else if (phase === 'thinking') {
+                const reply = createDeferred<ReturnType<typeof createTurnReadReply>>();
+                finishReply = () => reply.resolve(createTurnReadReply({ assistantText: 'I am working on the draft.' }));
+                readTurnRpc.mockReturnValueOnce(reply.promise);
+                say('How is the draft coming along?');
+                await vi.waitFor(() => {
+                    expect(lifecycle.getSnapshot().mode).toBe('thinking');
+                    expect(speechRecStart.mock.calls.length).toBeGreaterThan(1);
+                });
+            }
+            const turnsBeforeContinue = startTurnRpc.mock.calls.length;
+            feature.browserWork.pause('voice');
+            expect(feature.browserWork.read()?.hold).toBe('paused');
+            queued = edit('Tuesday');
+            expect(editPage).toHaveBeenCalledOnce();
+            const afterEchoGuard = phase === 'speaking'
+                ? vi.spyOn(Date, 'now').mockReturnValue(playbackStartedAt + DEFAULT_TEXTUAL_ECHO_GUARD.justStartedGuardMs + 1)
+                : undefined;
+            try {
+                const captureStarts = speechRecStart.mock.calls.length;
+                say('Continue.');
+                await vi.waitFor(() => expect(editPage).toHaveBeenCalledTimes(2));
+                await expect(queued).resolves.toMatchObject({ ok: true });
+                expect(feature.browserWork.read()?.hold).toBeNull();
+                expect(startTurnRpc).toHaveBeenCalledTimes(turnsBeforeContinue);
+
+                if (phase === 'speaking') {
+                    await vi.waitFor(() => expect(speechRecStart.mock.calls.length).toBeGreaterThan(captureStarts));
+                    expect(lifecycle.getSnapshot().mode).toBe('speaking');
+
+                    for (const sharing of [true, false]) {
+                        if (!sharing) feature.stopSharing(selection);
+                        const rearmAfterBackchannel = speechRecStart.mock.calls.length;
+                        say('Continue.');
+                        await vi.waitFor(() => expect(speechRecStart.mock.calls.length).toBeGreaterThan(rearmAfterBackchannel));
+                        expect(lifecycle.getSnapshot().mode).toBe('speaking');
+                        expect(startTurnRpc).toHaveBeenCalledTimes(turnsBeforeContinue);
+                    }
+                }
+                finishReply?.();
+                await vi.waitFor(() => expect(lifecycle.getSnapshot().canCommitInput).toBe(true));
+                readTurnRpc.mockResolvedValueOnce(createTurnReadReply({ assistantText: 'Going on.' }));
+                say('Continue.');
+                await vi.waitFor(() => expect(startTurnRpc).toHaveBeenCalledTimes(turnsBeforeContinue + 1));
+                expect(startTurnRpc.mock.lastCall?.[0].payload).toMatchObject({ message: expect.stringContaining('Continue.') });
+                expect(editPage).toHaveBeenCalledTimes(2);
+            } finally {
+                afterEchoGuard?.mockRestore();
+            }
+        } finally {
+            finishReply?.();
+            mounted.abort();
+            await lifecycle.stop(VOICE_AGENT_GLOBAL_SESSION_ID);
+            await queued;
+            unsubscribe();
+            resetVoiceAdapterRegistryForTests();
+        }
+    });
+
     it.each([
         { by: 'voice', phase: 'preparing', command: 'Take control' },
         { by: 'tap', phase: 'preparing', command: 'Take control' },

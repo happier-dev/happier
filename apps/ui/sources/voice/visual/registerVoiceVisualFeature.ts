@@ -92,7 +92,10 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     /** What Voice is doing in the shared tab: steps, a hold, the reviewed draft and what the page showed after Send. */
     browserWork: VoiceBrowserWork;
     canStopSharedWork(): boolean;
-    controlSharedWork(control: Exclude<DirectedVoicePlaybackControl, 'hang_up' | 'stop_speaking'>): Promise<void>;
+    controlSharedWork(
+        control: Exclude<DirectedVoicePlaybackControl, 'hang_up' | 'stop_speaking'>,
+        options?: Readonly<{ continueOnlyIfHeld: boolean }>,
+    ): Promise<boolean | void>;
     stopWatching(selection?: VoiceVisualComputerBinding | VoiceVisualSelection): void;
     stopSharing(selection?: VoiceVisualComputerBinding | VoiceVisualSelection): void;
     publishComputerControlResult(selection: VoiceVisualComputerBinding, outcome: ComputerOutcome<ComputerActionResultV1>): void;
@@ -720,25 +723,28 @@ export async function registerVoiceVisualFeature(
     };
     // Drawings remain open in the Browser. The call carries each unchanged document with one Voice turn.
     const sentBrowserDrawings = new WeakSet<ImageMarksDocumentV1>();
+    const computerWorkIsHeld = (computer: VoiceVisualComputerBinding) => {
+        const last = mounted.readComputerControlResult(computer);
+        return last?.ok === true && last.value.status === 'interrupted';
+    };
     const mounted: RegisteredVoiceVisualFeature = {
         ...registered,
         canStopSharedWork() {
             if (waitingRequests.read().length) return true;
             const computer = registered.readComputerShare();
             if (computer) {
-                const last = mounted.readComputerControlResult(computer);
-                const stopped = last?.ok && last.value.status === 'interrupted';
-                return !computer.signal.aborted && computer.access === 'use' && !stopped;
+                return !computer.signal.aborted && computer.access === 'use' && !computerWorkIsHeld(computer);
             }
             return browserWork.work.canStop();
         },
-        async controlSharedWork(control) {
+        async controlSharedWork(control, options) {
             if (control === 'stop_watching') return mounted.stopWatching();
             if (control === 'stop_sharing') return mounted.stopSharing();
             if (control === 'stop') waitingRequests.withdraw();
             const computer = registered.readComputerShare();
             if (computer && !computer.signal.aborted) {
                 if (computer.access !== 'use') return;
+                if (control === 'continue' && options?.continueOnlyIfHeld && !computerWorkIsHeld(computer)) return false;
                 const { accountScope, source: { machineId }, signal } = computer;
                 const client = createComputerControlClient({
                     serverId: accountScope.serverId, machineId,
@@ -749,7 +755,7 @@ export async function registerVoiceVisualFeature(
                 }));
                 const outcome = await (control === 'continue' ? client.handBack() : client.interrupt());
                 publishComputerControlResult(computer, outcome);
-                return;
+                return control === 'continue' ? true : undefined;
             }
             switch (control) {
                 case 'pause': return browserWork.work.pause('voice');

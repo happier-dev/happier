@@ -64,7 +64,7 @@ describe('voiceBargeInController', () => {
         expect(telemetry.snapshot().counters.bargeIn).toBe(1);
     });
 
-    it('does NOT barge-in on a one-word backchannel (reuses the T2 backchannel gate)', async () => {
+    it.each(['mhm', 'continue'])('keeps playback through a brief "%s" when no shared work is held', async transcript => {
         const { machine, playback, stopOutput, resolveInterruptionCandidate, startListening, controller, telemetry } = createHarness();
         await driveToSpeaking(machine, 's1');
         const outputEpoch = playback.captureEpoch();
@@ -72,8 +72,10 @@ describe('voiceBargeInController', () => {
         await controller.handleUserSpeechDuringPlayback({
             sessionId: 's1',
             source: 'native_vad',
-            transcript: 'mhm',
+            transcript,
+            durationMs: 200,
             speakingElapsedMs: 2_000,
+            onControlSharedWork: async () => false,
         });
 
         expect(resolveInterruptionCandidate).toHaveBeenCalledWith('false_alarm');

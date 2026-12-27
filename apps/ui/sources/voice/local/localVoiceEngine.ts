@@ -92,7 +92,12 @@ import {
   resolveLocalVoiceAdapterSettings,
   resolveLocalConversationControlSessionId,
 } from './localVoiceSettings';
-import { isDirectedVoiceVisualStop, resolveDirectedVoicePlaybackControl } from '@/voice/runtime/input/resolveBackchannelDecision';
+import {
+  isDirectedVoiceSharedWorkControl,
+  isDirectedVoiceVisualStop,
+  resolveDirectedVoicePlaybackControl,
+  type DirectedVoiceSharedWorkControl,
+} from '@/voice/runtime/input/resolveBackchannelDecision';
 import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
 import { prepareVoiceTextTurn, sendVoiceTextTurn as sendVoiceTextTurnImpl, type VoiceDirectSubmission } from './sendVoiceTextTurn';
 import {
@@ -774,18 +779,21 @@ function beginEndpointDrivenStopAndSend(
   fireAndForget(operation, { tag: 'localVoiceEngine.endpointTurn' });
 }
 
-async function holdSharedWork(
+async function controlSpokenSharedWork(
   admission: LocalVoiceCaptureAdmission,
   captureAttempt: LocalVoiceCaptureAttempt,
-  control: 'take_over' | 'pause',
+  control: DirectedVoiceSharedWorkControl,
 ): Promise<boolean> {
   const scope = storage.getState().profileScope;
   if (!scope || captureAttempt.controlSessionId !== VOICE_AGENT_GLOBAL_SESSION_ID) return false;
   const { captureVisualTools } = await import('@/voice/visual/voiceVisualTurn');
-  const held = await captureVisualTools(scope);
-  if (!held || (held.computer ?? held.browser)?.access !== 'use'
+  const shared = await captureVisualTools(scope);
+  if (!shared || (shared.computer ?? shared.browser)?.access !== 'use'
     || !isCaptureInputEnabled(admission, captureAttempt) || isPrivateEntryOpen()) return false;
-  fireAndForget(held.feature.controlSharedWork(control), { tag: 'localVoiceEngine.holdSharedWork' });
+  if (control === 'continue') {
+    return await shared.feature.controlSharedWork(control, { continueOnlyIfHeld: true }) === true;
+  }
+  fireAndForget(shared.feature.controlSharedWork(control), { tag: 'localVoiceEngine.holdSharedWork' });
   return true;
 }
 
@@ -849,8 +857,8 @@ function handleRuntimeOwnedEndpointSignal(signal: TurnEndpointSignal): boolean {
           onStopSharedWork: !captureAttempt.toComposer && !activeNativePermissionInput?.canAccept()
             ? control => control === 'stop' ? stopSpokenSharedWork() : stopVoiceSessionSharedWork(control)
             : undefined,
-          onHoldSharedWork: control => !captureAttempt.toComposer && !activeNativePermissionInput?.canAccept()
-            ? holdSharedWork(admission, captureAttempt, control) : Promise.resolve(false),
+          onControlSharedWork: !captureAttempt.toComposer && !activeNativePermissionInput?.canAccept()
+            ? control => controlSpokenSharedWork(admission, captureAttempt, control) : undefined,
         });
         if (!isCaptureInputEnabled(admission, captureAttempt)) return;
         if (playbackInput === 'held_shared_work') {
@@ -884,12 +892,12 @@ function handleRuntimeOwnedEndpointSignal(signal: TurnEndpointSignal): boolean {
   }
   if (current.status === 'sending' && current.sessionId === signal.sessionId
     && isEndpointDrivenCaptureProvider(provider) && !captureAttempt.toComposer && !activeNativePermissionInput?.canAccept()
-    && (control === 'take_over' || control === 'pause')) {
+    && isDirectedVoiceSharedWorkControl(control)) {
     fireAndForget((async () => {
-      if (await holdSharedWork(admission, captureAttempt, control)) {
-        await interruptForSharedWorkControl(admission, captureAttempt, provider);
-      }
-    })(), { tag: 'localVoiceEngine.endpointSharedWorkHold' });
+      if (!await controlSpokenSharedWork(admission, captureAttempt, control)) return;
+      if (control === 'continue') await discardAndRestartEndpointCapture(admission, captureAttempt, provider);
+      else await interruptForSharedWorkControl(admission, captureAttempt, provider);
+    })(), { tag: 'localVoiceEngine.endpointSharedWorkControl' });
     return true;
   }
 
@@ -1444,7 +1452,7 @@ async function stopAndSendRecordedTurn(
     if (control === 'stop') stopSpokenSharedWork();
     if (visualStop) await stopVoiceSessionSharedWork(control);
     if (visualStop || control === 'stop' || control === 'stop_speaking'
-      || ((control === 'take_over' || control === 'pause') && await holdSharedWork(admission, captureAttempt, control))) {
+      || (isDirectedVoiceSharedWorkControl(control) && await controlSpokenSharedWork(admission, captureAttempt, control))) {
       if (isCaptureInputEnabled(admission, captureAttempt)) {
         transitionVoiceRuntimeToIdle({ controlSessionId: sessionId });
         await resumeNativeVoiceListening(admission, captureAttempt);
@@ -1543,7 +1551,7 @@ async function stopSttAndSend(
   if (control === 'stop') stopSpokenSharedWork();
   if (visualStop) await stopVoiceSessionSharedWork(control);
   if (playbackInput === 'stop_only' || visualStop || control === 'stop' || control === 'stop_speaking'
-    || ((control === 'take_over' || control === 'pause') && await holdSharedWork(admission, captureAttempt, control))) {
+    || (isDirectedVoiceSharedWorkControl(control) && await controlSpokenSharedWork(admission, captureAttempt, control))) {
     if (!await maybeRearmHandsFreeCapture(admission, endpointDecision.followUp)
       && isCaptureAttemptCurrent(admission, captureAttempt)) {
       transitionVoiceRuntimeToIdle({ controlSessionId: sessionId });

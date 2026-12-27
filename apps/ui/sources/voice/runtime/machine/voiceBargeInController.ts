@@ -1,11 +1,13 @@
 import {
     DEFAULT_ADAPTIVE_INTERRUPTION_IGNORED_PHRASES,
     isDirectedVoiceVisualStop,
+    isDirectedVoiceSharedWorkControl,
     isInProtectedSpeechHead,
     resolveBackchannelDecision,
     resolveDirectedVoicePlaybackControl,
     type AdaptiveInterruptionConfig,
     type DirectedVoiceVisualStop,
+    type DirectedVoiceSharedWorkControl,
 } from '@/voice/runtime/input/resolveBackchannelDecision';
 import {
     createTextualEchoGuard,
@@ -69,7 +71,7 @@ export type VoiceBargeInSignal = Readonly<{
     answersPresentedRequest?: boolean;
     onStopSharedWork?: (control: 'stop' | DirectedVoiceVisualStop) => void | Promise<void>;
     /** A directed command for the shared controls, after rejecting playback echo. */
-    onHoldSharedWork?: (control: 'take_over' | 'pause') => Promise<boolean>;
+    onControlSharedWork?: (control: DirectedVoiceSharedWorkControl) => Promise<boolean>;
 }>;
 
 export type VoiceBargeInController = Readonly<{
@@ -235,10 +237,14 @@ export function createVoiceBargeInController(deps: VoiceBargeInControllerDeps): 
                 return 'ignored';
             }
             if (control === 'stop') void signal.onStopSharedWork?.(control);
-            const heldSharedWork = (control === 'take_over' || control === 'pause') && await signal.onHoldSharedWork?.(control);
+            const controlledSharedWork = isDirectedVoiceSharedWorkControl(control) && await signal.onControlSharedWork?.(control);
+            if (control === 'continue' && controlledSharedWork) {
+                clearCandidate('false_alarm', sessionId);
+                return 'ignored';
+            }
             const stopOnly = control === 'stop' || control === 'stop_speaking';
-            // Directed stops and answers to a presented request skip the short-utterance filter after echo rejection.
-            const backchannel = heldSharedWork || stopOnly || control === 'stop_then_request' || signal.answersPresentedRequest ? null : resolveBackchannelDecision({
+            // Handled shared controls, directed stops and presented answers skip the filter after echo rejection.
+            const backchannel = controlledSharedWork || stopOnly || control === 'stop_then_request' || signal.answersPresentedRequest ? null : resolveBackchannelDecision({
                 config: adaptiveConfig,
                 transcript: signal.transcript,
                 durationMs: signal.durationMs,
@@ -265,7 +271,7 @@ export function createVoiceBargeInController(deps: VoiceBargeInControllerDeps): 
             clearCandidate('confirmed', sessionId);
             telemetry.recordBargeIn({ sessionId, source: signal.source });
             echoGuard.onTtsStopped();
-            if (heldSharedWork) return 'held_shared_work';
+            if (controlledSharedWork) return 'held_shared_work';
             await deps.machine.interruptAndRearmListening({
                 controlSessionId: sessionId,
                 startListening: deps.startListening,
