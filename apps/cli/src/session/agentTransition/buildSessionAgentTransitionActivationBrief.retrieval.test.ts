@@ -1,9 +1,20 @@
+import { exec } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/specs/session/transcript';
+import { supportsSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalContext';
+import { actionSessionId, openSessionMcpBoundary } from '@/cli/commands/sessionMcpBoundary.testkit';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { getSessionTranscript } from '@/session/services/getSessionTranscript';
+import { buildSessionTranscriptRetrievalInvocation } from '@/agent/tools/happierTools/runtime/buildSessionTranscriptRetrievalInvocation';
+import { buildHappierToolsShellBridgeCommand } from '@/agent/tools/happierTools/runtime/buildHappierToolsShellBridgeCommand';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -15,7 +26,7 @@ import { respondTranscriptMessagesQueryRejection } from '@/testkit/transcript/tr
 import { createReplayMessagesPage } from '@/session/replay/replayMessagesFixture.testkit';
 import { buildBoundedActivationBrief } from './buildSessionAgentTransitionActivationBrief';
 
-const SESSION_ID = 'sess_1';
+const SESSION_ID = actionSessionId;
 const CREDENTIALS = { token: 'retrieval-account-token', encryption: null } as const;
 const BEFORE_DEPARTURE_TEXT = 'The earlier instruction already held by the returning Agent.';
 const DELTA_TEXT = 'The new instruction issued while the target Agent was away.';
@@ -27,6 +38,7 @@ const TRANSCRIPT_ROWS = [
   { ...createPlainAgentTextRow({ seq: 42, text: 'Latest completed work.' }), messageRole: 'agent' },
   { ...createPlainUserRow({ seq: 43, text: AFTER_HEAD_TEXT }), messageRole: 'user' },
 ];
+let transcriptRows = TRANSCRIPT_ROWS;
 const session = createSessionRecordFixture({ id: SESSION_ID, seq: 43, encryptionMode: 'plain',
   metadata: JSON.stringify({ path: '/home/u/project' }), share: null });
 let server: Server;
@@ -73,16 +85,16 @@ beforeAll(async () => {
       return;
     }
     if (url.pathname === `/v2/sessions/${SESSION_ID}`) {
-      response.end(JSON.stringify({ session }));
+      response.end(JSON.stringify({ session: { ...session, seq: transcriptRows.at(-1)?.seq } }));
       return;
     }
     if (url.pathname === `/v1/sessions/${SESSION_ID}/messages`) {
       messageRequests.push(url);
       if (respondTranscriptMessagesQueryRejection(url.searchParams, response)) return;
-      const beforeSeq = Number(url.searchParams.get('beforeSeq'));
+      const beforeSeq = Number(url.searchParams.get('beforeSeq') ?? Infinity);
       const limit = Number(url.searchParams.get('limit'));
       const roles = url.searchParams.get('roles')?.split(',');
-      const eligible = TRANSCRIPT_ROWS.filter(row => row.seq < beforeSeq
+      const eligible = transcriptRows.filter(row => row.seq < beforeSeq
         && (!roles || roles.includes(row.messageRole))).sort((left, right) => right.seq - left.seq);
       const messages = eligible.slice(0, limit);
       response.end(JSON.stringify(createReplayMessagesPage({ messages, hasMore: eligible.length > messages.length })));
@@ -124,23 +136,27 @@ async function buildWith(input: Readonly<{
   sourceAgentId?: string;
   metadata?: Record<string, unknown>;
   returningAgentLastSeenSeq?: number | null;
+  targetAgentCatalogEntry?: Parameters<typeof buildBoundedActivationBrief>[0]['targetAgentCatalogEntry'];
+  transcriptHead?: number;
+  seedLimit?: number;
 }> = {}): Promise<string> {
   const sourceMetadata = { path: '/home/u/project', ...(input.metadata ?? {}) };
   const result = await runWithServerHttpBaseUrl(serverUrl, () => buildBoundedActivationBrief({
     credentials: CREDENTIALS,
-    accountSettings: null,
+    accountSettings: input.seedLimit === undefined ? null : { sessionReplayMaxSeedChars: input.seedLimit },
     sessionId: SESSION_ID,
-    transcriptHeadSeqInclusive: 42,
+    transcriptHeadSeqInclusive: input.transcriptHead ?? 42,
     sourceMetadata,
     // The transition's basis: the Session is stopped on the source Agent, so its
     // current view still IS the departing Agent's. The read-only rebuild passes
     // `null` here instead, which is covered where that basis is decided.
     departingAgentCurrentView: sourceMetadata,
     ...(input.targetAgentId === undefined ? {} : { targetAgentId: input.targetAgentId }),
+    ...(input.targetAgentCatalogEntry === undefined ? {} : { targetAgentCatalogEntry: input.targetAgentCatalogEntry }),
     ...(input.sourceAgentId === undefined ? {} : { sourceAgentId: input.sourceAgentId }),
     ...(input.returningAgentLastSeenSeq === undefined ? {} : { returningAgentLastSeenSeq: input.returningAgentLastSeenSeq }),
   }));
-  expect(result).toMatchObject({ status: 'available', seed: { sourceSessionId: SESSION_ID, sourceCutoffSeqInclusive: 42 } });
+  expect(result).toMatchObject({ status: 'available', seed: { sourceSessionId: SESSION_ID, sourceCutoffSeqInclusive: input.transcriptHead ?? 42 } });
   if (result.status !== 'available' || !result.seed) throw new Error('Real replay did not produce the activation brief');
   expect(result.seed.seedText).toContain(DELTA_TEXT);
   expect(result.seed.seedText).not.toContain(AFTER_HEAD_TEXT);
@@ -155,6 +171,80 @@ async function buildWith(input: Readonly<{
  * other resolved.
  */
 describe('buildBoundedActivationBrief — retrieval pointer', () => {
+  it.runIf(supportsSessionMcpLocalTransport())('runs the printed shell command to recover omitted history over several backward pages', async () => {
+    const olderCount = SESSION_TRANSCRIPT_GET_MAX_LIMIT * 2 + 30;
+    const olderText = (seq: number) => `Earlier instruction ${seq}: ${'review this part of the task. '.repeat(24)}`;
+    const olderRows = Array.from({ length: olderCount }, (_, index) => ({
+      ...createPlainUserRow({ seq: index + 1, text: olderText(index + 1) }), messageRole: 'user',
+    }));
+    transcriptRows = [...olderRows, ...TRANSCRIPT_ROWS.map(row => ({ ...row, seq: row.seq + olderCount }))];
+    const home = mkdtempSync(join(tmpdir(), 'happier-shell-retrieval-'));
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      sessionTranscriptGet: ({ sessionId, cursor, direction, limit }) => runWithServerHttpBaseUrl(serverUrl, () =>
+        getSessionTranscript({ credentials: CREDENTIALS, idOrPrefix: sessionId, cursor, direction, limit })),
+    });
+    const boundary = await openSessionMcpBoundary(false, executor, { includeDirectTools: true });
+    vi.stubEnv('HAPPIER_HOME_DIR', home);
+    vi.stubEnv('HAPPIER_CLI_SUBPROCESS_RUNTIME', 'node');
+    vi.stubEnv('HAPPIER_CLI_SUBPROCESS_ENTRYPOINT', undefined);
+    vi.stubEnv('HAPPIER_CLI_SUBPROCESS_RUNTIME_BACKED', undefined);
+    vi.stubEnv('HAPPIER_CLI_SUBPROCESS_ALLOW_TSX_FALLBACK', '1');
+    vi.stubEnv('HAPPIER_CLI_SUBPROCESS_PREFER_TSX', '1');
+    const run = promisify(exec);
+    try {
+      const entry = { ...readAgentCatalogSnapshot({ agentId: 'codex' }).catalogEntriesById.codex!, toolDelivery: 'shell_bridge' as const };
+      const brief = await buildWith({ targetAgentId: 'codex', targetAgentCatalogEntry: entry, transcriptHead: olderCount + 42, seedLimit: 8192 });
+      expect(brief).not.toContain(olderText(1));
+      const command = brief.split('\n').map(line => line.trim()).find(line => line.includes("'tools' 'call'"));
+      expect(command).toBeDefined();
+
+      const renderNext = buildSessionTranscriptRetrievalInvocation({ agentId: 'codex',
+        agentCatalogEntry: entry,
+        sessionId: SESSION_ID, directory: '/home/u/project' })!;
+      const recovered: Array<{ seq: number; text?: string }> = [];
+      let pageCommand = command!;
+      let previousCursor: string | null = null;
+      for (let pageIndex = 0; pageIndex < 3; pageIndex++) {
+        const requestStart = messageRequests.length;
+        const { stdout, stderr } = await run(pageCommand).catch((error: unknown) => {
+          if (error && typeof error === 'object' && 'stdout' in error && typeof error.stdout === 'string'
+            && 'stderr' in error && typeof error.stderr === 'string') {
+            return { stdout: error.stdout, stderr: error.stderr };
+          }
+          throw error;
+        });
+        expect(stdout, stderr).not.toBe('');
+        const receipt = JSON.parse(stdout);
+        expect(receipt, stdout).toMatchObject({ ok: true, data: { output: { sessionId: SESSION_ID } } });
+        const page = receipt.data.output;
+        recovered.push(...page.items);
+        expect(page.hasMore).toBe(pageIndex < 2);
+        if (previousCursor !== null) expect(messageRequests[requestStart]?.searchParams.get('beforeSeq')).toBe(previousCursor);
+        if (page.hasMore) {
+          expect(Number(page.nextCursor)).toBeGreaterThan(0);
+          expect(Number(page.nextCursor)).toBeLessThan(previousCursor === null ? Infinity : Number(previousCursor));
+          previousCursor = page.nextCursor;
+          pageCommand = renderNext(Number(page.nextCursor));
+        }
+      }
+      expect(recovered).toContainEqual(expect.objectContaining({ seq: 1, text: expect.stringMatching(/^Earlier instruction 1: /) }));
+      expect(recovered.map(item => item.seq).sort((a, b) => a - b)).toEqual(transcriptRows.map(row => row.seq));
+
+      const direct = buildHappierToolsShellBridgeCommand([
+        'call', '--session-id', SESSION_ID, '--source', 'happier', '--tool', 'change_title',
+        '--args-json', JSON.stringify({ title: 'Recovered history' }), '--json',
+      ]);
+      const { stdout } = await run(direct);
+      expect(JSON.parse(stdout)).toMatchObject({ ok: true });
+    } finally {
+      transcriptRows = TRANSCRIPT_ROWS;
+      vi.unstubAllEnvs();
+      await boundary.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it('renders an invocation for a target that is given Happier tools', async () => {
     const brief = await buildWith({ targetAgentId: 'codex' });
     const invocation = brief.split('\n').find(line => line.trimStart().startsWith('action_execute '))?.trim();

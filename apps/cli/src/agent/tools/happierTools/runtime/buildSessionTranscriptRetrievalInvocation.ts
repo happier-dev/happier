@@ -1,3 +1,4 @@
+import { ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { SESSION_READ_ACTION_SPECS } from '@happier-dev/protocol/actions/specs/session/reads';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/specs/session/transcript';
 import type { ResolvedCatalogEntry } from '@/plugins/projection/registry/types';
@@ -6,9 +7,7 @@ import { buildHappierToolsShellBridgeCommand } from './buildHappierToolsShellBri
 import { resolveAgentToolsDelivery } from './resolveAgentToolsDelivery';
 
 /**
- * The transcript reader the replay seed points a target Agent at. Named through
- * the action catalog so the tool name, the surface it is exposed on, and the
- * invocation printed into a prompt cannot drift apart.
+ * The transcript Action the replay seed points a target Agent at.
  */
 const SESSION_TRANSCRIPT_ACTION_ID = 'session.transcript.get';
 
@@ -91,18 +90,15 @@ export function buildSessionTranscriptRetrievalInvocation(params: Readonly<{
   const delivery = resolveAgentToolsDelivery(params.agentId, params.agentCatalogEntry);
   if (delivery === 'unsupported') return null;
 
+  // Transcript retrieval is discoverable on the agent surface and runs through action_execute.
+  const buildActionArgs = (cursorSeq: number | null) => JSON.stringify({
+    actionId: SESSION_TRANSCRIPT_ACTION_ID,
+    input: buildTranscriptPageInput(sessionId, cursorSeq),
+  });
   if (delivery === 'native_mcp' || delivery === 'native_extension') {
-    // `session_transcript_get` is exposed to the in-session `agent` surface as
-    // `discoverable_only`, so the direct tool name is NOT callable there; the
-    // agent surface reaches it through the `action_execute` manual tool.
-    return (cursorSeq) => `action_execute ${JSON.stringify({
-      actionId: SESSION_TRANSCRIPT_ACTION_ID,
-      input: buildTranscriptPageInput(sessionId, cursorSeq),
-    })}`;
+    return (cursorSeq) => `${ACTION_EXECUTE_TOOL_NAME} ${buildActionArgs(cursorSeq)}`;
   }
 
-  const toolName = String(readSessionTranscriptActionSpec()?.bindings?.mcpToolName ?? '').trim();
-  if (!toolName) return null;
   return (cursorSeq) => buildHappierToolsShellBridgeCommand([
     'call',
     '--session-id',
@@ -112,9 +108,9 @@ export function buildSessionTranscriptRetrievalInvocation(params: Readonly<{
     '--source',
     'happier',
     '--tool',
-    toolName,
+    ACTION_EXECUTE_TOOL_NAME,
     '--args-json',
-    JSON.stringify(buildTranscriptPageInput(sessionId, cursorSeq)),
+    buildActionArgs(cursorSeq),
     '--json',
   ]);
 }

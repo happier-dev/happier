@@ -28,7 +28,7 @@ export const diagnosticFailure = { ok: false, errorCode: 'action_failed', error:
 
 // Real Unix HTTP + MCP SDK server is the CLI's network boundary. It deliberately
 // binds one owner independently of the untrusted CLI --session-id argument.
-export async function openSessionMcpBoundary(useHappierOwner = false, actionExecutor?: Pick<ReturnType<typeof createActionExecutor>, 'execute'>) {
+export async function openSessionMcpBoundary(useHappierOwner = false, actionExecutor?: Pick<ReturnType<typeof createActionExecutor>, 'execute'>, options?: { includeDirectTools?: boolean }) {
   const root = await mkdtemp(join(tmpdir(), 'happier-agent-tools-'));
   const socketPath = join(root, 'mcp.sock');
   const bearer = 's'.repeat(43);
@@ -56,7 +56,7 @@ export async function openSessionMcpBoundary(useHappierOwner = false, actionExec
       const inventory = createHappierToolInventory({ surface: 'agent' });
       registerHappierMcpBuiltInTools(mcp, { sessionId: actionSessionId, surface: 'agent',
         toolInventory: prepareHappierMcpToolInventory({ sessionId: actionSessionId, inventory: {
-          ...inventory, tools: inventory.tools.filter(tool => tool.name === 'action_execute'),
+          ...inventory, tools: inventory.tools.filter(tool => options?.includeDirectTools || tool.name === 'action_execute'),
         } }), deps: { ...bridge, changeTitle: async () => ({ success: true }),
           resolveActionOptions: args => bridge.resolveActionOptions(args, actionSessionId) },
       });
