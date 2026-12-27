@@ -102,19 +102,22 @@ your ClickHouse deployment for the events you keep, and verify that you can
 restore its data on a separate node. The smallest size, 2 GiB, is good for up to
 1 million stored events. Each server process runs its ClickHouse reads one
 after another, so people wait for each other instead of running out of memory,
-and arriving events never wait for a read. Measured over 30 days with the shipped
-configuration on 2 GiB and 2 CPUs of a shared machine, with 100 events arriving per
-second, 88 days of events, and half of them in the Environment being read:
+and arriving events never wait for a read. The benchmark measured 30-day reads
+with the shipped configuration on a shared worker with 2 GiB and 2 CPUs.
+The fixtures each covered 88 days, with half the events in the Environment being
+read and about 80–95 events arriving per second during the runs.
 
-| Stored events | Whole Product page, one person | Four people at once |
+| Stored events | Whole Product page, one person (median / p95) | Four people at once (median / p95) |
 | --- | --- | --- |
-| 1 million | 4 seconds | 7 seconds, at most 13 |
-| 10 million | 16 seconds | 32 seconds, at most 65 |
+| 1 million | 2.4 / 2.9 seconds | 5.0 / 9.7 seconds |
+| 10 million | 17.7 / 21.1 seconds | 41.5 / 79.6 seconds |
 
-None of these reads failed and no event was refused. At 10 million events,
-2 of 8 pages had a refused part while four saved Views were read at the same time.
-A read over all 88 days needs more memory than 2 GiB allows. ClickHouse refuses it
-and keeps running. The person sees that the part is unavailable and can retry.
+All eight pages passed in each 30-day test and every inserted event was kept.
+At 10 million events, eight of eight pages and eight of eight scheduled trend
+reads also passed when each wave ran four pages and four trends together.
+Over 88 days, the current funnel trend hit ClickHouse's 1.50 GiB total server
+memory limit on every page at 10 million events. ClickHouse kept running. The
+person sees that the part is unavailable and can retry.
 To plan another size, run the
 [benchmark](../../scripts/benchmarks/analytics-store/benchmark.ts) with its
 `--memory`, `--cpus` and `--events` options. Homes that
