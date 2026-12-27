@@ -217,6 +217,7 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
     sessionId?: string;
     signal?: AbortSignal;
     scope?: ConnectedServiceRecoveryScope;
+    modelId?: string | null;
     selection: RuntimeSelection | null;
     classification: ConnectedServiceRuntimeFailureClassification | null;
     switchesThisTurn?: number;
@@ -375,6 +376,7 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
         limitCategory: classification.limitCategory,
         quotaScope: classification.quotaScope,
         providerLimitId: classification.providerLimitId,
+        ...(input.modelId ? { modelId: input.modelId } : {}),
         action: classification.action,
         planType: classification.planType,
         ...(input.expectedFailureSource ? { expectedFailureSource: input.expectedFailureSource } : {}),

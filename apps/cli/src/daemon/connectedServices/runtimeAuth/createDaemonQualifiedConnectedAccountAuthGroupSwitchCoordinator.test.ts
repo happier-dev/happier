@@ -23,7 +23,10 @@ import { createProviderAccountUsageStore } from '../accountUsage/store';
 import { readQuotaRecoveryTrigger } from '../usageLimitRecovery/readQuotaRecoveryTrigger';
 import { subscribeRuntimeAuthQuota } from '../usageLimitRecovery/subscribeRuntimeAuthQuota';
 import { readRuntimeAuthUsageLimitFailureAtMs, RuntimeAuthRecoveryScheduler } from './RuntimeAuthRecoveryScheduler';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { handleConnectedServiceRuntimeAuthFailureForSession } from './handleConnectedServiceRuntimeAuthFailureForSession';
 import { checkRuntimeAuthUsageLimitRecovery } from './checkRuntimeAuthUsageLimitRecovery';
+import { buildRuntimeAuthRecoveryAttemptTransitionLocalId, readRuntimeAuthRecoveryTranscriptLine } from './projection/connectedServiceRuntimeAuthRecoveryProjection';
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
 import { acknowledgeConnectedServiceLaunchGeneration } from '../resolveConnectedServiceAuthForLaunch';
 import { InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
@@ -143,6 +146,55 @@ function accountScopedUsageFailure() {
             evidenceSource: { kind: 'structured' },
         },
     } as const;
+}
+
+function createPoolWakeCoordinator({ poolService, groupId, accountUsageStore, readGroup, writeGroup }: Readonly<{
+    poolService: QualifiedConnectedAccountServiceRef;
+    groupId: string;
+    accountUsageStore: ReturnType<typeof createProviderAccountUsageStore>;
+    readGroup: () => QualifiedConnectedAccountGroupV4;
+    writeGroup: (group: QualifiedConnectedAccountGroupV4) => void;
+}>) {
+    const serviceId = buildQualifiedPluginContributionKey(poolService);
+    return createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
+        token: 'server-token', nowMs: Date.now, accountUsageStore,
+        api: {
+            readGroup: async () => readGroup(),
+            listAccounts: async () => ({ ...accounts({ accountService: poolService }), service: poolService }),
+            setActiveAccount: async ({ mutation }) => {
+                if (!('connectedAccountId' in mutation)) throw new Error('Expected an owned account');
+                const currentGroup = readGroup();
+                const switched = { ...currentGroup, activeConnectedAccountId: mutation.connectedAccountId, generation: currentGroup.generation + 1 };
+                writeGroup(switched);
+                return switched;
+            },
+            updateRuntimeState: async ({ patch }) => {
+                const { memberStates } = QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema.parse(patch).runtimeState;
+                const currentGroup = readGroup();
+                const members = currentGroup.members.map(member => {
+                    if (!isOwnedQualifiedConnectedAccountGroupMemberV4(member)) return member;
+                    const change = memberStates.find(change =>
+                        'connectedAccountId' in change && change.connectedAccountId === member.connectedAccountId);
+                    return change ? { ...member, state: change.state } : member;
+                });
+                const updated = { ...currentGroup, members, runtimeStateRevision: currentGroup.runtimeStateRevision + 1 };
+                writeGroup(updated);
+                return updated;
+            },
+        },
+        applyGeneration: async ({ activeProfileId, generation }) => ({
+            ok: true, mode: 'hot_apply',
+            materializedTargetByServiceId: activeProfileId ? {
+                [serviceId]: {
+                    serviceId,
+                    groupId,
+                    profileId: activeProfileId,
+                    generation,
+                    credentialRevision: activeProfileId === 'primary' ? primaryCredentialRevision : backupCredentialRevision,
+                },
+            } : {},
+        }),
+    });
 }
 
 describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () => {
@@ -602,6 +654,8 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
         { member: 'other', provider: 'Codex', change: 'new generation' },
         { member: 'current', provider: 'Codex', change: 'credit' },
         { member: 'other', provider: 'Codex', change: 'credit' },
+        { member: 'current', provider: 'Claude', change: 'credit after stored headroom' },
+        { member: 'current', provider: 'Claude', change: 'credit during refusal cooldown' },
         { member: 'other', provider: 'Codex', change: 'unrelated window' },
         { member: 'other', provider: 'Codex', change: 'unrelated model allowance' },
     ] as const;
@@ -612,7 +666,9 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
         ...poolWakeCases.map(poolWake => ({ name: `${poolWake.member} ${poolWake.provider}: ${poolWake.change}`, wake: null, poolWake })),
     ])('keeps vendor requests bounded while recovering pool usage limits ($name)', async ({ wake, poolWake }) => {
         const change = poolWake?.change;
-        const creditOnly = change === 'credit';
+        const creditDuringCooldown = change === 'credit during refusal cooldown';
+        const hadStoredHeadroom = change === 'credit after stored headroom' || creditDuringCooldown;
+        const creditOnly = change === 'credit' || hadStoredHeadroom;
         const unrelatedAllowance = change === 'unrelated window' || change === 'unrelated model allowance';
         const recoveredProfileId = poolWake?.member === 'other' ? 'primary' : 'backup';
         const currentAccount = poolWake ? currentAccountRecovery[poolWake.provider] : null;
@@ -625,40 +681,8 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
         const sessionId = 'pool-session';
         let currentGroup = group({ activeConnectedAccountId: 'primary', generation: 7, runtimeStateRevision: 3 });
         currentGroup = { ...currentGroup, ref: { ...currentGroup.ref, service: poolService } };
-        const coordinator = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
-            token: 'server-token', nowMs: Date.now, accountUsageStore,
-            api: {
-                readGroup: async () => currentGroup,
-                listAccounts: async () => ({ ...accounts({ accountService: poolService }), service: poolService }),
-                setActiveAccount: async ({ mutation }) => {
-                    if (!('connectedAccountId' in mutation)) throw new Error('Expected an owned account');
-                    return currentGroup = { ...currentGroup, activeConnectedAccountId: mutation.connectedAccountId,
-                        generation: currentGroup.generation + 1 };
-                },
-                updateRuntimeState: async ({ patch }) => {
-                    const { memberStates } = QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema.parse(patch).runtimeState;
-                    const members = currentGroup.members.map(member => {
-                        if (!isOwnedQualifiedConnectedAccountGroupMemberV4(member)) return member;
-                        const change = memberStates.find(change =>
-                            'connectedAccountId' in change && change.connectedAccountId === member.connectedAccountId);
-                        return change ? { ...member, state: change.state } : member;
-                    });
-                    return currentGroup = { ...currentGroup, members, runtimeStateRevision: currentGroup.runtimeStateRevision + 1 };
-                },
-            },
-            applyGeneration: async ({ activeProfileId, generation }) => ({
-                ok: true, mode: 'hot_apply',
-                materializedTargetByServiceId: activeProfileId ? {
-                    [serviceId]: {
-                        serviceId,
-                        groupId,
-                        profileId: activeProfileId,
-                        generation,
-                        credentialRevision: activeProfileId === 'primary' ? primaryCredentialRevision : backupCredentialRevision,
-                    },
-                } : {},
-            }),
-        });
+        const coordinator = createPoolWakeCoordinator({ poolService, groupId, accountUsageStore,
+            readGroup: () => currentGroup, writeGroup: next => { currentGroup = next; } });
         const attempts: string[] = [];
         const interruptedMessage = 'Explain the change in this file';
         const vendorRequests: Array<{ profileId: string; message: string }> = [];
@@ -739,7 +763,34 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
         const scheduler = new RuntimeAuthRecoveryScheduler({
             nowMs: Date.now, recover: ({ classification }) => recover(classification, true),
         });
+        const observeUsage = (profileId: string, remainingPct: number, resetsAt: number, creditRemaining = 0) => {
+            if (!currentAccount) throw new Error('Expected an account for the usage observation');
+            const unrelated = unrelatedAllowance && remainingPct > 0;
+            const meterId = unrelated ? (change === 'unrelated window' ? 'weekly' : 'model_allowance') : currentAccount.meterId;
+            const recordKey = {
+                providerId: currentAccount.providerId, accountSubjectId: `vendor-${profileId}`,
+                subjectKind: 'account' as const,
+                ...(currentAccount.organization ? { quotaScope: 'organization' as const, quotaScopeId: currentAccount.organization }
+                    : { quotaScope: 'account' as const }),
+            };
+            accountUsageStore.recordSnapshot({
+                v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+                providerId: currentAccount.providerId, accountSubject: { kind: 'providerSubject', id: recordKey.accountSubjectId },
+                observedAtMs: Date.now(), fetchedAtMs: Date.now(), staleAfterMs: 120_000,
+                source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
+                meters: [{ meterId, label: meterId, used: 100 - remainingPct, limit: 100, unit: 'unknown',
+                    utilizationPct: 100 - remainingPct, remainingPct, resetsAt, status: 'ok',
+                    ...(unrelated && change === 'unrelated model allowance' ? { modelFamilies: ['unrelated-model'] } : {}),
+                    details: { limitCategory: 'usage_limit', providerLimitId: meterId } },
+                    ...(creditOnly ? [{ meterId: 'credits', label: 'Credits', used: null, limit: null,
+                        unit: 'credits' as const, utilizationPct: null, remaining: creditRemaining, resetsAt: null, status: 'ok' as const }] : [])],
+            }, { sources: [
+                { serviceId, profileId, bindingKind: 'profile' },
+                { serviceId, profileId, bindingKind: 'group_member', groupId, groupGeneration: currentGroup.generation },
+            ], live: true });
+        };
         try {
+            if (hadStoredHeadroom) observeUsage('backup', 95, Date.now() + 2 * 60 * 60_000);
             const initialRefusal = request('primary', interruptedMessage);
             if (!initialRefusal) throw new Error('Expected the initial request to be refused');
             await recoverAfterRequest(initialRefusal);
@@ -775,37 +826,13 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                     },
                     owns: async id => id === sessionId,
                 });
-                const observeUsage = (profileId: string, remainingPct: number, resetsAt: number, creditRemaining = 0) => {
-                    const unrelated = unrelatedAllowance && remainingPct > 0;
-                    const meterId = unrelated ? (change === 'unrelated window' ? 'weekly' : 'model_allowance') : currentAccount.meterId;
-                    const recordKey = {
-                        providerId: currentAccount.providerId, accountSubjectId: `vendor-${profileId}`,
-                        subjectKind: 'account' as const,
-                        ...(currentAccount.organization ? { quotaScope: 'organization' as const, quotaScopeId: currentAccount.organization }
-                            : { quotaScope: 'account' as const }),
-                    };
-                    accountUsageStore.recordSnapshot({
-                        v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
-                        providerId: currentAccount.providerId, accountSubject: { kind: 'providerSubject', id: recordKey.accountSubjectId },
-                        observedAtMs: Date.now(), fetchedAtMs: Date.now(), staleAfterMs: 120_000,
-                        source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
-                        meters: [{ meterId, label: meterId, used: 100 - remainingPct, limit: 100, unit: 'unknown',
-                            utilizationPct: 100 - remainingPct, remainingPct, resetsAt, status: 'ok',
-                            ...(unrelated && change === 'unrelated model allowance' ? { modelFamilies: ['unrelated-model'] } : {}),
-                            details: { limitCategory: 'usage_limit', providerLimitId: meterId } },
-                            ...(creditOnly ? [{ meterId: 'credits', label: 'Credits', used: null, limit: null,
-                                unit: 'credits' as const, utilizationPct: null, remaining: creditRemaining, resetsAt: null, status: 'ok' as const }] : [])],
-                    }, { sources: [
-                        { serviceId, profileId, bindingKind: 'profile' },
-                        { serviceId, profileId, bindingKind: 'group_member', groupId, groupGeneration: currentGroup.generation },
-                    ], live: true });
-                };
                 try {
                     const primaryReset = Date.now() + 3 * 60 * 60_000;
                     const backupReset = Date.now() + 2 * 60 * 60_000;
                     observeUsage('primary', 0, primaryReset);
-                    observeUsage('backup', 0, backupReset);
-                    await vi.advanceTimersByTimeAsync(60_000);
+                    if (!hadStoredHeadroom) observeUsage('backup', 0, backupReset);
+                    if (creditDuringCooldown) await vi.advanceTimersByTimeAsync(1);
+                    else await vi.advanceTimersByTimeAsync(60_000);
                     expect(attempts).toEqual(['primary', 'backup']);
                     if (change === 'new generation') {
                         currentGroup = { ...currentGroup, generation: currentGroup.generation + 1 };
@@ -813,10 +840,20 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                     creditRestored = !unrelatedAllowance && recoveredProfileId === 'primary';
                     backupHasCredit = !unrelatedAllowance && recoveredProfileId === 'backup';
                     const reset = recoveredProfileId === 'primary' ? primaryReset : backupReset;
-                    const publishRecoveredUsage = () => observeUsage(recoveredProfileId, creditOnly ? 0 : 50, reset, creditOnly ? 25 : 0);
+                    const remainingPct = creditDuringCooldown ? 95 : creditOnly ? 0 : 50;
+                    const publishRecoveredUsage = () => observeUsage(recoveredProfileId, remainingPct, reset, creditOnly ? 30 : 0);
                     const traceStart = recoveryTrace.length;
                     publishRecoveredUsage();
                     await Promise.all(quotaChecks);
+                    if (creditDuringCooldown) {
+                        await vi.advanceTimersByTimeAsync(1);
+                        expect({ matches, switches: recoveryTrace.slice(traceStart) }).toEqual({
+                            matches: [true], switches: [{ status: 'no_eligible_member', quotaRecovery: false }],
+                        });
+                        expect(scheduler.read(sessionId)?.status).toBe('waiting');
+                        expect(vendorRequests.slice(2)).toEqual([]);
+                        return;
+                    }
                     await vi.advanceTimersByTimeAsync(60_000);
                     if (unrelatedAllowance) {
                         expect({ matches, switches: recoveryTrace.slice(traceStart) }).toEqual({ matches: [false], switches: [] });
@@ -907,6 +944,157 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                 : datedReset ? ['primary', 'backup', 'primary', 'primary'] : ['primary', 'backup', 'primary']);
             expect(answers).toBe(wake === 'stop' ? 0 : 1);
         } finally {
+            scheduler.dispose();
+            vi.useRealTimers();
+        }
+    });
+
+    it('wakes Sessions on a shared allowance and only continues the model with quota', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(1_000);
+        const { service, providerId, meterId, organization } = currentAccountRecovery.Claude;
+        const serviceId = buildQualifiedPluginContributionKey(service);
+        const groupId = 'fallbacks';
+        const profileId = 'backup';
+        const initial = group({ activeConnectedAccountId: profileId, generation: 7, runtimeStateRevision: 3, includePrimary: false });
+        let pool: QualifiedConnectedAccountGroupV4 = { ...initial, ref: { ...initial.ref, service } };
+        const accountUsageStore = createProviderAccountUsageStore();
+        const harness = createPoolWakeCoordinator({ poolService: service, accountUsageStore, groupId,
+            readGroup: () => pool, writeGroup: next => { pool = next; } });
+        const models = ['claude-sonnet', 'claude-fable'];
+        const children = models.map((modelId, index) => {
+            const pid = 112 + index;
+            return {
+                trackingKey: legacyPidSessionTrackingKey(pid), pid, startedBy: 'daemon', happySessionId: modelId,
+                spawnOptions: { directory: '/repo', modelSelection: {
+                    v: 1 as const, updatedAt: Date.now(),
+                    ref: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId },
+                } },
+            };
+        });
+        const requests: string[] = [];
+        const checks: Promise<void>[] = [];
+        const results: Array<{ sessionId: string; modelId: string | null | undefined; status: string }> = [];
+        const notices = new Map<string, string>();
+        const resetsAt = Date.now() + 2 * 60 * 60_000;
+        let sharedQuota = 0;
+        const recordKey = { providerId, accountSubjectId: 'vendor-backup',
+            subjectKind: 'account' as const, quotaScope: 'organization' as const, quotaScopeId: organization };
+        const observeUsage = () => {
+            accountUsageStore.recordSnapshot({
+                v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId,
+                accountSubject: { kind: 'providerSubject', id: recordKey.accountSubjectId },
+                observedAtMs: Date.now(), fetchedAtMs: Date.now(), staleAfterMs: 120_000,
+                source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
+                meters: [
+                    { meterId, label: 'Five hours', used: 100 - sharedQuota, limit: 100, unit: 'unknown',
+                        utilizationPct: 100 - sharedQuota, remainingPct: sharedQuota, resetsAt, status: 'ok',
+                        details: { limitCategory: 'usage_limit', providerLimitId: meterId } },
+                    { meterId: 'seven_day_fable', label: 'Weekly (Fable)', used: 100, limit: 100, unit: 'unknown',
+                        utilizationPct: 100, remainingPct: 0, resetsAt: resetsAt + 86_400_000, status: 'ok', modelFamilies: ['fable'],
+                        details: { limitCategory: 'usage_limit', providerLimitId: 'seven_day_fable' } },
+                ],
+            }, { sources: [
+                { serviceId, profileId, bindingKind: 'profile' },
+                { serviceId, profileId, groupId, groupGeneration: pool.generation, bindingKind: 'group_member' },
+            ], live: true });
+        };
+        const request = (sessionId: string): ConnectedServiceRuntimeFailureClassification | null => {
+            requests.push(sessionId);
+            if (sharedQuota > 0 && sessionId === 'claude-sonnet') return null;
+            return { kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, groupId, profileId, groupGeneration: pool.generation,
+                expectedCredentialRevision: backupCredentialRevision, sourceProviderAccountId: recordKey.accountSubjectId,
+                sourceProviderOrganizationId: organization, resetsAtMs: resetsAt, retryAfterMs: null, quotaScope: 'organization',
+                providerLimitId: meterId, action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+                runtimeIssueFingerprint: `usage-limit:example:turn-${requests.length}:${Date.now()}:no-reset` };
+        };
+        const recover = async (sessionId: string, classification: ConnectedServiceRuntimeFailureClassification, retry = false) => {
+            let modelId: string | null | undefined;
+            const result = await handleConnectedServiceRuntimeAuthFailureForSession({
+                getChildren: () => children, sessionId, classification, recoveryInvocationSource: retry ? 'scheduler_retry' : 'daemon_report',
+                resolveRegisteredRuntimeAuthFailureSource: async () => ({ serviceId, groupId, profileId, generation: pool.generation,
+                    credentialRevision: backupCredentialRevision }),
+                switchCoordinator: {
+                    switchAfterClassifiedFailure: input => {
+                        modelId = input.modelId;
+                        return harness.switchAfterClassifiedFailure({ ...input, serviceId: service });
+                    },
+                },
+                continueAfterRuntimeAuthSwitch: () => {
+                    // The request runs after the daemon has settled the continuation target.
+                    setTimeout(async () => {
+                        if (request(sessionId)) throw new Error('The model still has no vendor quota');
+                        await scheduler.markProviderOutcomeProofByIdentity({
+                            sessionId, serviceId, groupId, profileId, groupGeneration: pool.generation,
+                            credentialRevision: backupCredentialRevision, proofKind: 'provider_activity', observedAtMs: Date.now(),
+                        });
+                    }, 1);
+                },
+            });
+            if (result.status !== 'switch_attempted') throw new Error(`Unexpected recovery result: ${result.status}`);
+            if (retry && result.result.status === 'no_eligible_member') {
+                expect(result.result, `${sessionId} selector refusal`).toMatchObject({
+                    excluded: [{ profileId, reason: 'quota_exhausted' }],
+                });
+            }
+            results.push({ sessionId, modelId, status: result.result.status });
+            return result;
+        };
+        const scheduler = new RuntimeAuthRecoveryScheduler({
+            nowMs: Date.now, recover: ({ sessionId, classification }) => recover(sessionId, classification, true),
+        });
+        const unsubscribe = subscribeRuntimeAuthQuota({
+            store: accountUsageStore, now: Date.now, isQuiescing: () => false, readGroup: async () => pool,
+            owns: async id => models.includes(id),
+            wakeMatchingQuotaRecoveries: input => {
+                const check = scheduler.wakeMatchingQuotaRecoveries(input);
+                checks.push(check);
+                return check;
+            },
+        });
+        const drainNotices = () => scheduler.drainPendingVisibleEvents(async event => {
+            if (event.sessionId === 'claude-fable' && readRuntimeAuthRecoveryTranscriptLine(event)) {
+                // The Session receiver stores one transcript event for each local ID.
+                notices.set(buildRuntimeAuthRecoveryAttemptTransitionLocalId(event), event.transition);
+            }
+        });
+        try {
+            observeUsage();
+            for (const sessionId of models) {
+                const classification = request(sessionId);
+                if (!classification) throw new Error('Expected the vendor to refuse the initial request');
+                const intake = await scheduler.beginClassifiedFailure({
+                    reportId: sessionId, sessionId, classification, resumePromptMode: 'standard',
+                });
+                if (intake.status !== 'scheduled') throw new Error('Expected the Session to enter recovery');
+                const result = await recover(sessionId, {
+                    ...classification, usageLimitRecoveryStartedAtMs: intake.armedAtMs,
+                    replayedFailureObservedAtMs: readRuntimeAuthUsageLimitFailureAtMs(classification.runtimeIssueFingerprint),
+                });
+                await scheduler.settleResultByKey({ sessionId, serviceId, groupId, profileId,
+                    expectedAttemptId: intake.attemptId, result, classificationFailureKind: classification.kind,
+                    classificationResetsAtMs: classification.resetsAtMs });
+                expect(scheduler.read(sessionId)?.status).toBe('waiting');
+            }
+            await drainNotices();
+            expect([...notices.values()]).toEqual(['scheduled']);
+            const firstWake = results.length;
+            await vi.advanceTimersByTimeAsync(pool.policy.cooldownMs + 1);
+            sharedQuota = 50;
+            observeUsage();
+            await Promise.all(checks);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(results.slice(firstWake).sort((a, b) => a.sessionId.localeCompare(b.sessionId))).toEqual([
+                { sessionId: 'claude-fable', modelId: 'claude-fable', status: 'no_eligible_member' },
+                { sessionId: 'claude-sonnet', modelId: 'claude-sonnet', status: 'observed_generation' },
+            ]);
+            expect(requests).toEqual(['claude-sonnet', 'claude-fable', 'claude-sonnet']);
+            expect(scheduler.read('claude-sonnet')?.status).toBe('recovered');
+            expect(scheduler.read('claude-fable')?.status).toBe('waiting');
+            await drainNotices();
+            expect([...notices.values()]).toEqual(['scheduled']);
+        } finally {
+            unsubscribe();
             scheduler.dispose();
             vi.useRealTimers();
         }

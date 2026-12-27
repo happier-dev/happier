@@ -1,3 +1,4 @@
+import { resolveSessionRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
 import type { TrackedSession } from '@/daemon/types';
 import { isDeepStrictEqual } from 'node:util';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -892,8 +893,18 @@ function settledRuntimeGroupRecoveryResult(
       && result.quotaRecovery ? { quotaRecovery: result.quotaRecovery } : {}) };
 }
 
+function readSessionModelId(tracked: TrackedSession | null, inactive?: InactiveRuntimeAuthSession | null): string | null {
+  const { snapshot } = resolveSessionRuntimeSnapshot({
+    incomingOptions: tracked?.spawnOptions ?? { directory: '.' },
+    persistedMetadata: tracked?.happySessionMetadataFromLocalWebhook ?? inactive?.metadata,
+  });
+  const modelId = snapshot.modelSelection?.value?.modelId;
+  return modelId && modelId !== 'default' ? modelId : null;
+}
+
 async function continueRuntimeAuthRecoveryOnCurrentGroup(input: Readonly<{
   tracked: TrackedSession | null;
+  inactive?: InactiveRuntimeAuthSession | null;
   sessionId: string;
   selection: Extract<RuntimeRecoverySelection, { kind: 'group' }>;
   classification: ConnectedServiceRuntimeFailureClassification;
@@ -907,11 +918,12 @@ async function continueRuntimeAuthRecoveryOnCurrentGroup(input: Readonly<{
   if (!input.switchCoordinator?.observeCurrentGenerationForRecovery) {
     return { status: 'switch_coordinator_unavailable', blocker: 'CLI has no connected-service auth-group load/commit API in this branch.' };
   }
+  const sessionModelId = input.classification.kind === 'usage_limit' ? readSessionModelId(input.tracked, input.inactive) : null;
+  const modelId = sessionModelId ?? (input.classification.quotaScope === 'model' ? input.classification.providerLimitId : null);
   let result = await input.switchCoordinator.observeCurrentGenerationForRecovery({
     serviceId: input.selection.serviceId, groupId: input.selection.groupId,
     observedProfileId: normalizeNullableProfileId(input.classification.profileId),
-    ...(input.classification.quotaScope === 'model'
-      ? { modelId: input.classification.providerLimitId } : {}),
+    ...(modelId ? { modelId } : {}),
     // Provider capacity/throttle is not evidence against the failed account.
     ...((input.classification.kind === 'capacity' || input.classification.kind === 'temporary_throttle')
       && input.classification.quotaScope === 'provider' ? {} : { failure: {
@@ -1175,7 +1187,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
 
   if (groupSelection && !authorizedBinding && input.recoveryInvocationSource === 'scheduler_retry'
     && isRuntimeFailureForInactiveProfile({ selection: groupSelection, classification })) {
-    return await continueRuntimeAuthRecoveryOnCurrentGroup({ tracked, sessionId: input.sessionId, selection: groupSelection, classification,
+    return await continueRuntimeAuthRecoveryOnCurrentGroup({ tracked, inactive, sessionId: input.sessionId, selection: groupSelection, classification,
       switchCoordinator: input.switchCoordinator, emitSessionEvent: input.emitSessionEvent,
       settleSupersedingRuntimeGroupGeneration: input.settleSupersedingRuntimeGroupGeneration,
       continueAfterRuntimeAuthSwitch: input.continueAfterRuntimeAuthSwitch });
@@ -1267,6 +1279,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       const localResult = await handleConnectedServiceRuntimeAuthFailure({
         scope: { kind: 'session', sessionId: input.sessionId },
         sessionId: input.sessionId,
+        modelId: classification.kind === 'usage_limit' ? readSessionModelId(tracked, inactive) : null,
         selection: {
           kind: 'group',
           serviceId: selection.serviceId,

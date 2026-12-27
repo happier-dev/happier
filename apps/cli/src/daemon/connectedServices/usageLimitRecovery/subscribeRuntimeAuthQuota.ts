@@ -33,7 +33,6 @@ export function subscribeRuntimeAuthQuota(input: Readonly<{
         ?? input.readGroup({ serviceId, groupId, sessionId }).then(
           group => group ? listQuotaUsablePoolMembers({
             group: buildQualifiedConnectedAccountAuthGroupAccountUsageView(group), snapshot, accountUsageStore: store,
-            ...(creditOnly && previous ? { previous } : {}),
           }) : [],
           error => {
             logger.warn('[DAEMON RUN] Pool read for an early usage-limit check failed', serializeAxiosErrorForLog(error));

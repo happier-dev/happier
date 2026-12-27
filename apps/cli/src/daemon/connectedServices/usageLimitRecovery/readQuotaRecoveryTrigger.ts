@@ -104,11 +104,12 @@ function provesPoolQuotaUsable(snapshot: ProviderAccountUsageSnapshotV1, policy:
 export function listQuotaUsablePoolMembers(input: Readonly<{
   group: ConnectedServiceAuthGroupAccountUsageView;
   snapshot: ProviderAccountUsageSnapshotV1;
-  previous?: ProviderAccountUsageSnapshotV1;
   accountUsageStore: AccountUsageStoreForAuthGroupSwitchState;
 }>): string[] {
-  const { group, snapshot, previous } = input;
-  if (!provesPoolQuotaUsable(snapshot, group.policy) || (previous && provesPoolQuotaUsable(previous, group.policy))) return [];
+  const { group, snapshot } = input;
+  if (!provesPoolQuotaUsable(snapshot, group.policy) && !provesPoolQuotaUsable({
+    ...snapshot, meters: snapshot.meters.filter(meter => !meter.modelId && !meter.modelFamilies?.length),
+  }, group.policy)) return [];
   const service = snapshot.accountSubject.kind === 'provisionalLocalSubject'
     ? parseQualifiedPluginContributionKey(group.serviceId) : null;
   return group.members.filter(member => member.enabled && (service
