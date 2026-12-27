@@ -9,12 +9,12 @@ import type { WorkflowActionIdV1, WorkflowIngressContextV1 } from '../../workflo
 import type { WorkflowTriggerActions } from './workflowTriggerActions.js';
 import { AUTOMATION_ASSIGNMENT_REQUIRED, readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1, WorkflowActionFailureV1Schema, WorkflowTargetUnavailableDetailsV1Schema, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
 import { getActionSpec } from '../actionSpecs.js';
-import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../workflowTriggerActionIds.js';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../workflowTriggerActionIds.js';
 import { AutomationSessionLifecycleRegistrationErrorCodeSchema } from '../../automations/automationTriggerDefinition.js';
 import { WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1 } from '../actionIds.js';
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinitionV1.js';
 import type { LockedArtifactDocumentV1 } from '../../artifacts/artifactCollaborationActionsV1.js';
-import { projectConfirmedActionHttpRefusal, readActionFailureEnvelope } from './actionFailureEnvelope.js';
+import { projectConfirmedActionHttpRefusal, projectConfirmedHomeActionRefusal, readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { resolveWorkflowActionContext } from './callerContext.js';
 import { readActionWorkflowInvocationContextV1 } from './workflowSessionScope.js';
@@ -83,6 +83,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
   const sourceTurnReason = registrationRefusal?.success
     && (registrationRefusal.data === 'sourceSessionUnavailable' || registrationRefusal.data.startsWith('sourceTurn'))
     ? registrationRefusal.data : undefined;
+  const runNowRefusal = phase === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID ? readActionFailureEnvelope(error) : null;
   const pluginPlacementUnavailable = rawCode === 'plugin_action_execution_placement_unavailable';
   const code = sourceTurnReason !== undefined ? 'ineligible_state'
     : rawCode === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE' || pluginPlacementUnavailable ? 'target_unavailable'
@@ -91,7 +92,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     : rawCode === 'automation_disabled' ? 'ineligible_state'
     : rawCode === 'automation_not_found' || rawCode === 'artifact_not_found' || rawCode === 'not_found'
       || rawCode === 'automation_stored_content_unavailable' ? 'content_unavailable'
-    : rawCode === 'artifact_access_forbidden' || rawCode === 'credential_scope_denied'
+    : rawCode === 'artifact_access_forbidden' || (rawCode === 'credential_scope_denied' && !runNowRefusal)
       || rawCode === 'discussion_read_denied' ? 'run_access_denied'
     : rawCode === 'version_mismatch' || rawCode === 'automation_template_version_conflict' || rawCode === 'automation_create_conflict'
       || rawCode === 'automation_trigger_revision_conflict' || rawCode === 'event_contribution_not_current' ? 'currentness_conflict'
@@ -135,7 +136,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     httpStatus: projectedCause.httpStatus,
     nativeErrorReason,
   } };
-  const failure = WorkflowActionFailureV1Schema.safeParse({
+  const envelope = {
     ok: false,
     ...(thrown && 'effectAttempted' in thrown && typeof thrown.effectAttempted === 'boolean'
       ? { effectAttempted: thrown.effectAttempted } : {}),
@@ -143,14 +144,27 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     error: error instanceof Error ? error.message : code,
     ...causeFields,
     ...(thrown && 'workflowScheduleRecovery' in thrown ? { workflowScheduleRecovery: thrown.workflowScheduleRecovery } : {}),
+    ...(runNowRefusal?.requestId === undefined ? {} : { requestId: runNowRefusal.requestId }),
+  };
+  const failure = WorkflowActionFailureV1Schema.safeParse({
+    ...envelope,
     ...(details !== undefined ? { details } : code === 'target_unavailable'
       ? { details: { code: 'target_unavailable', reason: 'selection_unavailable' } } : {}),
   });
-  const result: WorkflowActionFailureV1 = failure.success ? failure.data
+  // Keep the typed HTTP refusal when the Workflow variant does not declare the transport details.
+  const httpStatus = runNowRefusal !== null ? projectedCause.httpStatus : null;
+  const parsed = !failure.success && httpStatus !== null && httpStatus >= 400 && httpStatus < 500
+    ? WorkflowActionFailureV1Schema.safeParse(envelope) : failure;
+  const result: WorkflowActionFailureV1 = parsed.success
+    ? httpStatus === null ? parsed.data : projectConfirmedHomeActionRefusal(parsed.data, httpStatus)
     : { ok: false, errorCode: 'storage_unavailable', error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.storage_unavailable.text,
       failureCause: sourceCause ?? projectActionFailureCauseV1(error, phase, { allowUnknownErrorCode: true }) };
   if (result.errorCode === 'client_required' || result.errorCode === 'e2ee_machine_required'
     || result.errorCode === 'saved_secret_unavailable' || result.errorCode === 'artifact_encryption_material_unavailable') return result;
+  if (result.errorCode === 'action_forbidden' || result.errorCode === 'credential_scope_denied') {
+    return result.errorCode === 'credential_scope_denied' && result.error !== result.errorCode ? result
+      : { ...result, error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.access_denied.text };
+  }
   if (result.errorCode === 'github_webhook_home_unreachable' || result.error === result.errorCode || result.error === rawCode
     || (result.errorCode === 'invalid_input' && result.details?.code === AUTOMATION_ASSIGNMENT_REQUIRED)) {
     result.error = result.errorCode === 'cancelled' ? 'The Workflow request was cancelled.'

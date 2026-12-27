@@ -266,6 +266,24 @@ describe('useAutomationRunNowController', () => {
         // manufactured for it, so no consumer can open a managed Run from it.
         expect(legacy?.workflowRun).toBeUndefined();
     });
+    it.each([
+        ['action_forbidden', 'workflows.problem.accessDenied'],
+        ['credential_scope_denied', 'workflows.problem.accessDenied'],
+        ['invalid_token', 'errors.authenticationFailed'],
+        ['approval_stale', 'workflows.run.approvalWantedBody'],
+        ['workflow_requester_confirmation_required', 'workflows.run.approvalWantedBody'],
+        ['present_user_required', 'settingsActions.reasons.presentUserRequired'],
+        ['future_refusal', 'automations.detail.runFailed errors.tryAgain'],
+    ])('presents the failure for a refused Run now with %s', async (errorCode, message) => {
+        activeAccountLifetime.value = accountLifetime({ serverId: 'server-a', accountId: 'account-a' });
+        const { useAutomationRunNowController } = await import('./useAutomationRunNowController');
+        const hook = await renderHook(() => useAutomationRunNowController());
+        runAutomationNowMock.mockResolvedValueOnce({ ok: false, errorCode, error: 'private server detail' });
+        await act(async () => { await expect(hook.getCurrent().runNow('refused', null)).resolves.toBeNull(); });
+        expect(hook.getCurrent().stateFor('refused')).toBe('idle');
+        expect(modalAlertSpy).toHaveBeenCalledWith('common.error', message);
+    });
+
     it('surfaces a lost Action receipt as uncertain without acknowledging or replaying the occurrence', async () => {
         activeAccountLifetime.value = accountLifetime({ serverId: 'server-a', accountId: 'account-a' });
         const { useAutomationRunNowController } = await import('./useAutomationRunNowController');

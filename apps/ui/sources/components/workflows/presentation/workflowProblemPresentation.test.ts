@@ -45,6 +45,13 @@ function actionError(rawCode: string | null, message = 'server-internal reason')
  * never reach a person as prose the server chose or as the identifier itself.
  */
 describe('workflowProblemPresentation', () => {
+    it.each(['action_forbidden', 'credential_scope_denied'])('shows access denied for a Run now %s refusal', errorCode => {
+        const failure = WorkflowActionFailureV1Schema.parse({ ok: false, errorCode, error: errorCode });
+        const error = new WorkflowActionError({ message: failure.error, rawCode: failure.errorCode, failure });
+        expect(resolveWorkflowProblemPresentation(error)).toMatchObject({
+            message: 'workflows.problem.accessDenied', repair: 'none', accessibilitySemantics: 'alert',
+        });
+    });
     it.each([
         ['target_unavailable', 'engine_unavailable', 'workflows.problem.preExecution.engineUnavailable'],
         ['machine_access_withdrawn', undefined, 'session.machineNoLongerAvailable'],

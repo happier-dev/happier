@@ -1,4 +1,5 @@
 import { AutomationApiError, isAutomationApiErrorCode } from '../../sync/api/automations/automationApiError';
+import { WORKFLOW_OPERATION_PROBLEM_COPY_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { t } from '@/text';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 
@@ -35,7 +36,26 @@ export function formatAutomationError(error: unknown, fallback: string): Automat
     return { message: fallback, action: t('errors.tryAgain') };
 }
 
+export function readWorkflowAuthorizationProblemCopy(rawCode: string | null) {
+    switch (rawCode) {
+        case 'action_forbidden':
+        case 'credential_scope_denied':
+            return WORKFLOW_OPERATION_PROBLEM_COPY_V1.access_denied;
+        case 'invalid_token':
+        case 'approval_stale':
+        case 'workflow_requester_confirmation_required':
+        case 'present_user_required':
+            return WORKFLOW_OPERATION_PROBLEM_COPY_V1[rawCode];
+        default:
+            return undefined;
+    }
+}
+
 export function formatAutomationErrorMessage(error: unknown, fallback: string): string {
+    if (error instanceof WorkflowActionError) {
+        const refusal = readWorkflowAuthorizationProblemCopy(error.rawCode);
+        if (refusal) return t(refusal.key);
+    }
     const presentation = formatAutomationError(error, fallback);
     return `${presentation.message} ${presentation.action}`;
 }

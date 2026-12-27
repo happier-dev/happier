@@ -31,7 +31,7 @@ import { resolveRequesterAccountMaterialCauseCopy } from '@/sync/domains/surface
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
-import { formatExactTurnAutomationError } from '@/components/automations/automationErrorFormatting';
+import { formatExactTurnAutomationError, readWorkflowAuthorizationProblemCopy } from '@/components/automations/automationErrorFormatting';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isActionTurnedOffErrorCode, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -423,6 +423,10 @@ function resolveWorkflowProblemCopy(
         ...GENERIC_SHAPE, messageKey: 'projects.noneOpenDescription', repair: 'none',
     });
     if (code === null && error instanceof WorkflowActionError) {
+        const authorizationCopy = readWorkflowAuthorizationProblemCopy(error.rawCode);
+        if (authorizationCopy) {
+            return present(null, { ...workflowProblemShape('access_denied'), messageKey: authorizationCopy.key });
+        }
         if (error.rawCode === 'mcp_sign_in_required') return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.problem.mcpWebhookSignInRequired', repair: 'none',
         });

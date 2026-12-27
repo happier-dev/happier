@@ -1546,7 +1546,8 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     details: z.strictObject({ runId: WorkflowRunIdV1Schema }),
   }),
   z.extend(envelope, {
-    errorCode: z.enum([...WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1, PQ_ACCOUNT_FOREIGN_MACHINE]),
+    errorCode: z.enum([...WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1, PQ_ACCOUNT_FOREIGN_MACHINE,
+      'action_forbidden', 'credential_scope_denied']),
   }),
   ]);
 });

@@ -18,6 +18,7 @@ import {
   createHttpStatusError,
   isAuthenticationStatus,
 } from '@/api/client/httpStatusError';
+import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { withUserScopedRpcSocket } from '@/session/transport/rpc/withUserScopedRpcSocket';
@@ -200,7 +201,8 @@ export async function runAutomationNowReceipt(params: Readonly<{
       validateStatus: () => true,
     },
   ).catch((cause: unknown) => {
-    throw Object.assign(new Error('workflow_outcome_unresolved', { cause }), { code: 'workflow_outcome_unresolved' });
+    if (cause instanceof SignedHomeAuthorizationHttpError) throw cause;
+    return unresolvedMutationReceipt(cause);
   });
 
   if (response.status < 200 || response.status >= 300) {
