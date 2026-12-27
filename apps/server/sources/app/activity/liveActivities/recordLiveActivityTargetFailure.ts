@@ -27,10 +27,11 @@ export function resolveLiveActivityTargetTransientFailureBudget(env: NodeJS.Proc
 export async function recordLiveActivityTargetFailure(
     params: RecordLiveActivityTargetFailureParams,
 ): Promise<void> {
+    const transient = params.classification.action === "transient_retry";
     const firstUpdate = await db.accountLiveActivityTarget.update({
         where: { id: params.targetId },
         data: {
-            failureCount: { increment: 1 },
+            ...(transient ? { failureCount: { increment: 1 } } : {}),
             lastFailureCode: params.code,
             diagnostics: params.diagnostics,
             ...(params.classification.action === "permanent_drop_target" ? { endedAt: params.now } : null),
@@ -41,7 +42,7 @@ export async function recordLiveActivityTargetFailure(
         },
     });
 
-    if (params.classification.action !== "transient_retry") return;
+    if (!transient) return;
     if (firstUpdate.endedAt) return;
 
     const budget = resolveLiveActivityTargetTransientFailureBudget(params.env ?? process.env);

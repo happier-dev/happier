@@ -115,7 +115,7 @@ describe("directApnsLiveActivityProvider", () => {
         const updated = await db.accountLiveActivityTarget.findUniqueOrThrow({ where: { id: target.id } });
         expect(updated.endedAt).toBeInstanceOf(Date);
         expect(updated.lastFailureCode).toBe("Unregistered");
-        expect(updated.failureCount).toBe(1);
+        expect(updated.failureCount).toBe(0);
     });
 
     it("classifies configured environment mismatches before sending to APNs", async () => {
@@ -319,7 +319,7 @@ describe("directApnsLiveActivityProvider", () => {
         expect(sendApnsRequest).not.toHaveBeenCalled();
         const updated = await db.accountLiveActivityTarget.findUniqueOrThrow({ where: { id: target.id } });
         expect(updated.lastFailureCode).toBe("PayloadTooLarge");
-        expect(updated.failureCount).toBe(1);
+        expect(updated.failureCount).toBe(0);
     });
 
     it("records transient APNs transport errors instead of throwing from the provider", async () => {
@@ -359,10 +359,8 @@ describe("directApnsLiveActivityProvider", () => {
         expect(JSON.stringify(updated.diagnostics)).not.toContain("activity-token-transport");
     });
 
-    it("retires a target after the configured transient APNs failure budget", async () => {
-        harness.resetEnv({
-            HAPPIER_LIVE_ACTIVITY_TARGET_TRANSIENT_FAILURE_BUDGET: "2",
-        });
+    it.each([false, true])("counts only transient failures toward retirement (success between failures: %s)", async (recovers) => {
+        harness.resetEnv({ HAPPIER_LIVE_ACTIVITY_TARGET_TRANSIENT_FAILURE_BUDGET: "2" });
         const mod = await loadProviderModule();
         expect(mod).not.toBeNull();
         if (!mod) return;
@@ -374,29 +372,28 @@ describe("directApnsLiveActivityProvider", () => {
             suffix: "transient-budget",
             encryptLiveActivityTargetSecret: mod.encryptLiveActivityTargetSecret,
         });
-        const sendApnsRequest = vi.fn<SendApnsRequest>(async () => {
-            throw new Error("socket hang up");
+        const request = createRemoteUpdateRequest("session-transient-budget");
+        const config = createDirectApnsProviderConfig();
+        const read = () => db.accountLiveActivityTarget.findUniqueOrThrow({ where: { id: target.id } });
+        const send = (second: number, response: Awaited<ReturnType<SendApnsRequest>>) => mod.sendDirectApnsLiveActivityUpdate({
+            target, request, config, now: new Date(Date.UTC(2026, 4, 3, 12, 0, second)),
+            sendApnsRequest: vi.fn<SendApnsRequest>(async () => response),
         });
 
-        await mod.sendDirectApnsLiveActivityUpdate({
-            target,
-            request: createRemoteUpdateRequest("session-transient-budget"),
-            config: createDirectApnsProviderConfig(),
-            now: new Date("2026-05-03T12:00:00.000Z"),
-            sendApnsRequest,
+        await send(0, { status: 413, reason: "PayloadTooLarge" });
+        expect.soft(await read()).toMatchObject({ failureCount: 0, lastFailureCode: "PayloadTooLarge", endedAt: null });
+        await send(1, { status: 503, reason: "ServiceUnavailable" });
+        expect.soft(await read()).toMatchObject({ failureCount: 1, lastFailureCode: "ServiceUnavailable", endedAt: null });
+        if (recovers) {
+            await send(2, { status: 200 });
+            expect.soft(await read()).toMatchObject({ failureCount: 0, lastFailureCode: null, endedAt: null });
+        }
+        await send(3, { status: 503, reason: "ServiceUnavailable" });
+        expect.soft(await read()).toMatchObject({
+            failureCount: recovers ? 1 : 2,
+            lastFailureCode: "ServiceUnavailable",
+            endedAt: recovers ? null : new Date("2026-05-03T12:00:03.000Z"),
         });
-        await mod.sendDirectApnsLiveActivityUpdate({
-            target,
-            request: createRemoteUpdateRequest("session-transient-budget"),
-            config: createDirectApnsProviderConfig(),
-            now: new Date("2026-05-03T12:00:01.000Z"),
-            sendApnsRequest,
-        });
-
-        const updated = await db.accountLiveActivityTarget.findUniqueOrThrow({ where: { id: target.id } });
-        expect(updated.failureCount).toBe(2);
-        expect(updated.lastFailureCode).toBe("apns_transport_error");
-        expect(updated.endedAt).toEqual(new Date("2026-05-03T12:00:01.000Z"));
     });
 
     it("records invalid APNs token-auth credentials without sending to APNs", async () => {
