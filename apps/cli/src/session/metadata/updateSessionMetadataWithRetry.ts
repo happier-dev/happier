@@ -782,6 +782,7 @@ export async function prepareSessionMetadataTuplePatchForTransaction(
     credentials: StoredCredentials;
     accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
     rawSession: LayoutAwareRawSession;
+    clearAgentState?: true;
     updater: (
       metadata: Record<string, unknown>,
     ) => Record<string, unknown> | Promise<Record<string, unknown>>;
@@ -802,6 +803,7 @@ export async function prepareSessionMetadataTuplePatchForTransaction(
   }
   const patch = await prepareSessionMetadataTuplePatchV1<Metadata, AgentState>({
     current,
+    ...(params.clearAgentState ? { clearAgentState: true } : {}),
     mutation: {
       kind: 'metadata',
       update: async (metadata) =>

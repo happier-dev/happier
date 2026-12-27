@@ -598,6 +598,7 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
   workspaceId?: string | null;
   botPausedAt?: number | null;
   sentSecrets?: SessionSentSecretsUpdateV1;
+  clearAgentState?: true;
 }>): Promise<
   | PreparedOwnerMutation<M, A>
   | PreparedSharedEditorMutation<M>
@@ -614,6 +615,10 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
       'Legacy Session metadata mutation delegate is unavailable',
       'metadata_privacy_upgrade_required',
     );
+  }
+
+  if (params.clearAgentState && (current.mode !== 'owner' || !current.value.ownerMetadata || mutation.kind !== 'metadata')) {
+    throw createTupleMutationError('Clearing Agent state requires a full owner metadata update', 'metadata_privacy_upgrade_required');
   }
 
   // A layout-1 tuple has already been migrated; the explicit request is complete.
@@ -693,11 +698,13 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
     };
   }
 
+  const clearsAgentState = params.clearAgentState === true && current.agentStateCiphertext !== null;
   let updatedMetadata = current.value.metadata;
-  let updatedAgentState = current.value.agentState;
+  let updatedAgentState = clearsAgentState ? null : current.value.agentState;
   if (mutation.kind === 'metadata') {
     updatedMetadata = await applyMetadataUpdate(current.value.metadata, mutation.update, current.metadataVersion);
-    if (params.projectKey === undefined && params.workspaceId === undefined && params.botPausedAt === undefined && params.sentSecrets === undefined && tupleValuesEqual(updatedMetadata, current.value.metadata)) {
+    if (!clearsAgentState && params.projectKey === undefined && params.workspaceId === undefined && params.botPausedAt === undefined
+      && params.sentSecrets === undefined && tupleValuesEqual(updatedMetadata, current.value.metadata)) {
       return null;
     }
   } else {
@@ -787,7 +794,7 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
   // The view compared above carries view-only compatibility aliases that a field
   // producer never writes. A write is a change only when a persisted leaf changes.
   if (
-    mutation.kind === 'metadata'
+    mutation.kind === 'metadata' && !clearsAgentState
     && params.projectKey === undefined && params.workspaceId === undefined && params.botPausedAt === undefined
     && !ownerMetadataChanged
     && tupleValuesEqual(sharedMetadata, current.value.sharedMetadata)
@@ -814,10 +821,9 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
     },
     sharedMetadataCiphertext: await crypto.encryptPayload(sharedMetadata),
     ownerMetadataEnvelope,
-    // Metadata mutations carry the exact stored request bytes. Resealing an
-    // unchanged Agent state would advance its version and stale in-flight
-    // Follow originals even though no request changed.
-    agentStateCiphertext: mutation.kind === 'metadata'
+    // Preserve the exact request bytes during metadata edits unless the caller
+    // is clearing Agent state as part of the same transaction.
+    agentStateCiphertext: mutation.kind === 'metadata' && !clearsAgentState
       ? current.agentStateCiphertext
       : updatedAgentState === null ? null : await crypto.encryptPayload(updatedAgentState),
   };
@@ -891,6 +897,7 @@ export async function prepareSessionMetadataTuplePatchV1<M, A>(
     >;
     mutation: Exclude<SessionMetadataTupleMutationV1<M, A>, Readonly<{ kind: 'ensureDisplayProjection' }>>;
     crypto: SessionMetadataTupleMutationCryptoV1;
+    clearAgentState?: true;
   }>,
 ): Promise<SessionMetadataTuplePatchV1 | null> {
   const prepared = await prepareTupleMutation<M, A>(params);

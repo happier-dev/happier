@@ -94,6 +94,7 @@ export async function sealSessionAgentTransitionCurrentView(
       accountEncryptionCurrentness: params.accountEncryptionCurrentness,
       rawSession: layoutAwareRawSession,
       updater: params.projectTargetView,
+      clearAgentState: true,
     });
     return {
       ok: true,

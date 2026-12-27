@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { FeaturesResponseSchema, projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
+import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { buildCausalSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import { resolveCurrentProviderSpawnDefinitiveRejection } from '@/providers/spawn/currentDefinitiveRejection';
@@ -108,6 +109,43 @@ describe('runSessionAgentTransition — settings-only cutover', () => {
       localId: TEST_LOCAL_ID, message: 'continue please',
     }));
     expect(harness.calls.indexOf('send')).toBeLessThan(harness.calls.indexOf('resume'));
+  });
+});
+
+describe('runSessionAgentTransition — layout-one cutover', () => {
+  it('clears the departing Agent state in the committed view when the target fails to start', async () => {
+    const sourceState = {
+      controlledByUser: true,
+      requests: { pending: { tool: 'Bash', createdAt: 123 } },
+      completedRequests: { done: { tool: 'Read', createdAt: 100, completedAt: 110, status: 'approved' } },
+    };
+    const shared = projectSessionSharedMetadataV1({ metadata: CLAUDE_SOURCE_METADATA, agentState: sourceState });
+    expect(shared.publicAgentState?.completedRequests).toHaveProperty('done');
+    const harness = createTransitionDepsHarness();
+    overrideOrdinaryTransitionTransport(harness, async (resolve, request) => {
+      const transport = await resolve(request);
+      if (!transport.ok) return transport;
+      return { ...transport, rawSession: { ...transport.rawSession,
+        metadataLayoutVersion: 1,
+        metadata: JSON.stringify(shared),
+        ownerMetadata: { t: 'plain', v: { v: 1, workspace: { path: '/home/u/project', machineId: 'machine-1' } } },
+        agentState: JSON.stringify(sourceState),
+        agentStateVersion: 9,
+        effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+          capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
+      } };
+    });
+    vi.mocked(harness.deps.requestInactiveSessionResume).mockRejectedValueOnce(new Error('Target failed to start'));
+
+    const result = await runSessionAgentTransition({ credentials: TEST_CREDENTIALS, request: buildTransitionRequest(), deps: harness.deps });
+
+    expect(result).toMatchObject({ type: 'partially_applied', applied: 'current_view_committed', code: 'target_start_failed' });
+    expect(harness.deps.requestInactiveSessionResume).toHaveBeenCalledOnce();
+    const currentView = vi.mocked(harness.deps.applySessionAgentTransitionCutover).mock.calls[0]?.[0].currentView;
+    if (currentView?.kind !== 'envelope_tuple_v1') throw new Error('Expected the committed layout-one view');
+    expect.soft(currentView.ownerPatch.agentState).toEqual({ expectedVersion: 9, ciphertext: null });
+    expect.soft(currentView.ownerPatch.usageTimingV1?.agentState).toBeNull();
+    expect(JSON.parse(currentView.ownerPatch.sharedMetadata.ciphertext)).not.toHaveProperty('publicAgentState');
   });
 });
 
