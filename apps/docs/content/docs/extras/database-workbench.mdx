@@ -143,9 +143,11 @@ Saved query revisions can be shared for viewing. An agent can request approval
 to share a revision you own.
 The owner and people with edit access to the saved query can deprecate a revision.
 To verify a revision, they also need editor access to its database. Saving edits to
-SQL or parameters creates a new Draft revision. Each saved revision keeps its own
-Draft, Verified, or Deprecated status. Database access still controls who can
-run it.
+SQL or parameters creates a new Draft revision. Renaming a query updates the
+selected revision and preserves its status. The **Saved queries** list shows
+each query at its latest revision, with its Draft, Verified, or Deprecated status.
+Beside a newer draft it also shows the latest Verified revision.
+Database access still controls who can run it.
 
 To remove a query of yours, choose **Delete query** in its **More** menu. All its
 revisions go, people you shared it with lose it, and Data Views that use it stop
@@ -155,8 +157,8 @@ To change the defaults for a query you own, open it in the Console and choose
 **More → Edit parameter defaults**. The saved defaults apply when a run leaves
 those parameters unset.
 
-Open the saved query’s **More** menu and choose **Create Data View**. To chart
-the results, choose **Chart**, then **Read columns**. Select a date or timestamp
+Open the revision you want to use, then choose **More → Create Data View**.
+To chart the results, choose **Chart**, then **Read columns**. Select a date or timestamp
 (or text such as `2026-12-27`) as the **Period column**, a numeric **Measure column**, and a **Granularity**.
 Choose **Preview**, then **Save Data View**. The new Data View opens; add it to a
 Board to keep it in sight. The chart

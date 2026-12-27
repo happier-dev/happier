@@ -66,8 +66,8 @@ import {
   WORKBENCH_DISPLAY_PAGE_ROWS,
 } from './mount.js';
 import { decodeWorkbenchSubPath, type WorkbenchPlace, type WorkbenchSavedQueryIntent, type WorkbenchTargetDisplay } from './subPath.js';
-import { OpenSavedQueryIntent, savedQueryBadgeWord, useSavedQueryList, useSavedQueryTeams } from './SavedQueries.js';
-import { savedQueryRef, type SavedQuery } from '../savedQueries.js';
+import { OpenSavedQueryIntent, savedQueryRevisionLabel, useSavedQueryList, useSavedQueryTeams } from './SavedQueries.js';
+import { savedQueryRef, savedQueryRowKey, type SavedQuery } from '../savedQueries.js';
 import { SavedQueryViewChartPage } from './SavedQueryViewForm.js';
 import { openWorkbenchDescriptorPage, openWorkbenchPage } from './openWorkbenchPage.js';
 import { isOneTimeConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
@@ -333,8 +333,8 @@ function SavedQueryCatalogue({ hostApi, client, connections, teamId }: Readonly<
         : t('plugins.database.catalogue.noQueries', 'No saved queries yet')} /> : null}
     {list.status === 'ready' ? list.queries.map(query => {
       const descriptor = connectionFor(query);
-      const badge = savedQueryBadgeWord(t, query.status);
-      return <Item key={`${query.ownerAccountId}/${query.queryId}`} title={query.label} icon={<Icon name="file" tone="secondary" />}
+      const badge = savedQueryRevisionLabel(t, query);
+      return <Item key={savedQueryRowKey(query)} title={query.label} icon={<Icon name="file" tone="secondary" />}
         subtitle={descriptor?.label} detail={badge} showChevron onPress={() => { void open(query); }} />;
     }) : null}
     {list.status === 'ready' && (list.continuation?.status === 'unavailable'

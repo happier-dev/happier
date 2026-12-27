@@ -378,7 +378,9 @@ async function mountConsole(
           {options.readRailPage ? <WorkbenchRail targetKey={targetKey} /> : options.showRail
             ? <SavedQueriesRailGroup targetKey={targetKey} selected={false} onOpened={() => {}} />
             : null}
-          {options.readRailPage ? null : <DatabaseConsole targetKey={targetKey} />}
+          {options.readRailPage ? null : options.showRail
+            ? <div data-testid="saved-query-console"><DatabaseConsole targetKey={targetKey} /></div>
+            : <DatabaseConsole targetKey={targetKey} />}
           {options.headerBar ? <Profiler id="saved-query-header" onRender={options.onHeaderCommit ?? (() => {})}>
             <HeaderBarProbe targetKey={targetKey} />
           </Profiler> : null}
@@ -715,8 +717,9 @@ describe('saved queries in the Console', () => {
     });
     expect(save?.input).not.toHaveProperty('previous');
     // Back in the Console: the query names the page and says its trust on its exact revision.
-    expect(await page.getByRole('button', { name: 'Answer' })).toBeTruthy();
-    expect(await page.getByText('Draft · revision 1')).toBeTruthy();
+    const consoleText = () => document.querySelector('[data-testid="saved-query-console"]')?.textContent;
+    expect(await page.getByRole('button', { name: 'AnswerDraft · revision 1' })).toBeTruthy();
+    expect(consoleText()).toContain('Draft · revision 1');
     expect(
       await page.queryByRole('button', { name: 'Save query' }),
     ).toBeUndefined();
@@ -743,7 +746,7 @@ describe('saved queries in the Console', () => {
     await settle();
     expect(listReads()).toBe(3);
     // The owner verified exactly this revision; the badge says it and the run provenance follows.
-    expect(await page.getByText('Verified · revision 1')).toBeTruthy();
+    expect(consoleText()).toContain('Verified · revision 1');
     expect(control.presentation('Mark revision 1 Verified')).toBeUndefined();
 
     await act(async () =>
@@ -751,7 +754,7 @@ describe('saved queries in the Console', () => {
     );
     await settle();
     expect(await page.getByText('Edited, not saved')).toBeTruthy();
-    expect(await page.queryByText('Verified · revision 1')).toBeUndefined();
+    expect(consoleText()).not.toContain('Verified · revision 1');
     expect(await page.getByRole('button', { name: 'Save query' })).toBeTruthy();
     expect(control.presentation('Mark revision 1 Verified')).toBeUndefined();
     await act(async () => control.press('Run'));
@@ -783,7 +786,7 @@ describe('saved queries in the Console', () => {
     expect(listReads()).toBe(4);
     expect((await page.getAllByRole('button')).some(button => button.name?.startsWith('Answer'))).toBe(false);
     expect(instance.console(targetKey).text.get().sql).toBe('SELECT 42 AS value');
-    expect(await page.queryByText('Verified · revision 1')).toBeUndefined();
+    expect(consoleText()).not.toContain('Verified · revision 1');
   });
 
   it.each([['edit', true], ['view', false]] as const)('shows Verify and Deprecate to a %s grantee: %s', async (access, shown) => {
@@ -1468,16 +1471,15 @@ describe('saved queries in the Databases catalogue', () => {
     await act(async () => page.press(await page.getByRole('button', { name: 'More saved queries' })));
     await settle();
     expect(calls).toEqual([{ connectionRef }, { connectionRef, cursor: 'second' }]);
-    expect(await page.getByRole('button', { name: 'Matching query' })).toBeTruthy();
+    expect(await page.getByRole('button', { name: 'Matching queryDraft · revision 1' })).toBeTruthy();
     expect(await page.queryByRole('button', { name: 'More saved queries' })).toBeUndefined();
   });
 
-  it('lists each saved query once with its trust word and opens it into its connection’s Console', async () => {
+  it('offers an earlier Verified revision after a newer Draft and opens its exact Console destination', async () => {
     const remote = await daemon();
     const first = await remote.invoke('queries/save', { label: 'MRR by month', connectionRef, sql: 'SELECT 1', parameters: [] }) as
       { ownerAccountId: string; rowId: string; revision: number };
     await remote.invoke('queries/verify', { ownerAccountId: first.ownerAccountId, rowId: first.rowId, revision: first.revision });
-    // A later revision is a Draft again; the catalogue shows the query once, at that revision.
     await remote.invoke('queries/save', { label: 'MRR by month', connectionRef, sql: 'SELECT 2', parameters: [],
       previous: { ownerAccountId: first.ownerAccountId, rowId: first.rowId, revision: first.revision } });
     const opened: { subPath?: string }[] = [];
@@ -1544,18 +1546,18 @@ describe('saved queries in the Databases catalogue', () => {
     await settle();
     expect(await page.getByText('Saved queries')).toBeTruthy();
     // The pinned query can open even when its connection is on a different Connections page.
-    expect(await page.getByText('MRR by month')).toBeTruthy();
     const row = Array.from(document.querySelectorAll<HTMLElement>('[role="button"], button'))
       .filter(button => button.textContent?.startsWith('MRR by month'));
-    expect(row).toHaveLength(1);
-    expect(row[0]?.textContent).toContain('Draft');
+    expect(row.map(button => button.textContent)).toEqual([
+      expect.stringContaining('Draft · revision 2'), expect.stringContaining('Verified · revision 1'),
+    ]);
     expect(connectionLookups).toEqual([]);
-    await act(async () => row[0]?.click());
+    await act(async () => row.find(button => button.textContent?.includes('Verified'))?.click());
     await settle();
     expect(connectionLookups).toEqual([{ kind: 'connection', ...connectionRef }]);
     const decoded = decodeWorkbenchSubPath(opened.at(-1)?.subPath?.replace(/^~run-on\/[^/]+\/[^/]+\/[^/]+\//u, ''));
     expect(decoded).toMatchObject({ target: { kind: 'connection', ...connectionRef }, place: { mode: 'console' },
-      savedQuery: { ownerAccountId: owner, revision: 2 } });
+      savedQuery: { ownerAccountId: owner, rowId: first.rowId, revision: 1 } });
     const filter = document.querySelector<HTMLElement>('[aria-haspopup="menu"]');
     expect(filter?.textContent).toContain('Yours');
     await act(async () => filter?.click());
@@ -1569,7 +1571,7 @@ describe('saved queries in the Databases catalogue', () => {
     expect(teamPages).toEqual([undefined, 'finance-next']);
     expect(await page.getByText('Team revenue')).toBeTruthy();
     expect(document.body.textContent).not.toContain('Its connection is not available to you');
-    const shared = await page.getByRole('button', { name: 'Team revenueTeam billingVerified' });
+    const shared = await page.getByRole('button', { name: 'Team revenueTeam billingVerified · revision 1' });
     await act(async () => page.press(shared));
     await settle();
     // Team billing is already loaded on the current Connections page: opening its saved query performs 0 extra target lookups.

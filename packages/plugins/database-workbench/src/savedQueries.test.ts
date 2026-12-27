@@ -174,20 +174,65 @@ describe('saved database query read Action', () => {
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
             services: { storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
         try {
+            const owner = { requesterAccount: { accountId: 'owner' } };
+            const rename = await kit.invokeAction(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+                previous: ref, label: 'Regional sales', connectionRef: saved.connectionRef,
+                sql: saved.sql, parameters: [],
+            }, owner);
+            expect(rename).toMatchObject({ ...ref, label: 'Regional sales', status: 'verified' });
+            await expect(kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, ref, owner))
+                .resolves.toMatchObject({ ...ref, label: 'Regional sales', status: 'verified', sql: saved.sql });
             const result = await kit.invokeAction(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
-                previous: ref, label: saved.label, connectionRef: saved.connectionRef,
+                previous: ref, label: 'Regional sales', connectionRef: saved.connectionRef,
                 sql: 'select count(*) from sales where cancelled = false', parameters: [],
-            }, { requesterAccount: { accountId: 'owner' } });
+            }, owner);
             expect(result).toMatchObject({ revision: 2, status: 'draft' });
             // The earlier revision keeps its content and certification; it only learns that its SQL was replaced.
             await expect(collection.get(ref.rowId)).resolves.toMatchObject({
-                value: { ...original?.value, [SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]: true },
+                value: { ...original?.value, body: { ...original?.value.body, label: 'Regional sales' },
+                    [SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]: true },
             });
             await expect(kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, ref, { requesterAccount: { accountId: 'owner' } }))
                 .resolves.toMatchObject({ status: 'verified', sql: saved.sql });
         } finally {
             await kit.dispose();
         }
+    });
+
+    it.each([99, 100])('settles an executable edit atomically after %s retained label revisions', async count => {
+        const { collection } = createWorkbenchAccountCollectionFixture({
+            definition: savedDatabaseQueries, pluginId: plugin.manifest.id,
+        });
+        const owner = { requesterAccount: { accountId: 'owner' } };
+        const definition = { connectionRef: { ownerAccountId: 'owner', connectionId: 'sales' },
+            sql: 'SELECT 1', parameters: [] };
+        for (let revision = 1; revision <= count; revision++) {
+            await storeRevision(collection, { ...definition, ownerAccountId: 'owner',
+                queryId: 'sales', rowId: `sales:${revision}`, revision, label: `Sales ${revision}`, visibility: 'private' });
+        }
+        const account: PluginAccountStorageScope = {
+            get kv(): never { throw new Error('Saved queries must not read account KV'); },
+            collection: declared => resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, collection),
+        };
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
+            services: { storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
+        try {
+            const previous = { ownerAccountId: 'owner', rowId: `sales:${count}`, revision: count };
+            const edit = kit.invokeAction(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+                ...definition, previous, label: 'New sales name', sql: 'SELECT 2',
+            }, owner);
+            if (count === 99) {
+                await expect(edit).resolves.toMatchObject({ revision: 100, status: 'draft' });
+                await expect(collection.get('sales:1')).resolves.toMatchObject({
+                    value: { [SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]: true },
+                });
+            } else {
+                await expect(edit).rejects.toMatchObject({ code: 'plugin_collection_invalid_value' });
+                expect(await collection.get('sales:101')).toBeNull();
+                const original = await collection.get('sales:1');
+                expect(original?.value[SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]).toBeUndefined();
+            }
+        } finally { await kit.dispose(); }
     });
 
     it('deletes every revision of the owner\'s query and nothing else, and refuses another Account', async () => {

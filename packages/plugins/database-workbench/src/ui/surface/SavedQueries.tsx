@@ -45,7 +45,8 @@ import { consoleParameterSlots, readConsoleStatementLayout } from '../consoleSel
 import {
   canAttestSavedQuery,
   isOwnSavedQuery,
-  latestSavedQueries,
+  listedSavedQueryRevisions,
+  savedQueryRowKey,
   listSavedQueries,
   listSavedQueryTeams,
   normalizeSavedQuerySql,
@@ -81,6 +82,12 @@ export function savedQueryBadgeWord(
     default:
       return t('plugins.database.savedQuery.draft', 'Draft');
   }
+}
+
+export function savedQueryRevisionLabel(t: PluginTranslate, query: Pick<SavedQuery, 'status' | 'revision'>): string {
+  return t('plugins.database.savedQuery.trustLine', '{status} · revision {revision}', {
+    status: savedQueryBadgeWord(t, query.status), revision: String(query.revision),
+  });
 }
 
 /** A saved revision one of the query Actions answered with; anything else is the owner's typed refusal. */
@@ -215,7 +222,6 @@ export function SaveQueryFlow(
       />
     );
   }
-  const nextRevision = saved && own ? saved.revision + 1 : 1;
   const blocked = layout.length === 0
     ? t('plugins.database.savedQuery.noStatement', 'Write a read statement to save it.')
     : !single
@@ -298,11 +304,11 @@ export function SaveQueryFlow(
         cancel={{ onPress: props.onClose }}
         note={
           blocked ??
-          t(
+          (saved && own ? undefined : t(
             'plugins.database.savedQuery.savedAs',
             'Saves as a draft, revision {revision}',
-            { revision: String(nextRevision) },
-          )
+            { revision: '1' },
+          ))
         }
         noteTone={blocked ? 'danger' : 'secondary'}
       >
@@ -537,8 +543,10 @@ export function useSavedQueryMenu(
           controller={{ prepare: () => ({ input }), onSettled: settle }}
         />
       ) : null}
-      {own && exact && saved.parameters.length > 0 ? (
-        <Button variant="plain" title={t('plugins.database.savedQuery.editDefaults', 'Edit parameter defaults')}
+      {own && exact ? (
+        <Button variant="plain" title={saved.parameters.length > 0
+          ? t('plugins.database.savedQuery.editDefaults', 'Edit parameter defaults')
+          : t('plugins.database.savedQuery.save', 'Save query')}
           onPress={() => {
             setOpen(false);
             props.onEditDefaults();
@@ -633,7 +641,7 @@ export function useSavedQueryList(teamId?: string, enabled = true, listRevision?
   }), [teamId, ownerAccountId, connectionId]);
   const resource = React.useMemo(() => createResource(async signal => {
     const page = await listSavedQueries(host, selection, signal);
-    return { ...page, queries: latestSavedQueries(page.queries) };
+    return { ...page, queries: listedSavedQueryRevisions(page.queries) };
   }), [host, selection]);
   const { revision: readmissionRevision } = usePluginHostReadiness();
   const snapshot = useResource(resource, { demand: enabled, readmissionRevision });
@@ -671,7 +679,7 @@ export function useSavedQueryList(teamId?: string, enabled = true, listRevision?
     try {
       const next = await listSavedQueries(host, { ...selection, cursor: page.nextCursor }, signal);
       if (!signal.aborted) {
-        resource.accept({ ...next, queries: latestSavedQueries([...page.queries, ...next.queries]) });
+        resource.accept({ ...next, queries: listedSavedQueryRevisions([...page.queries, ...next.queries]) });
         setMore(undefined);
       }
     } catch (error) {
@@ -735,15 +743,11 @@ export function SavedQueriesRailGroup(
     >
       {queries.map((query) => (
         <NavigationList.Row
-          key={query.queryId}
+          key={savedQueryRowKey(query)}
           title={query.label}
           icon="file"
-          detail={
-            query.status === 'draft'
-              ? undefined
-              : savedQueryBadgeWord(t, query.status)
-          }
-          selected={props.selected && saved?.queryId === query.queryId}
+          detail={savedQueryRevisionLabel(t, query)}
+          selected={props.selected && saved?.ownerAccountId === query.ownerAccountId && saved.rowId === query.rowId}
           // The page's Console with this revision, as the catalogue's Open does: the host's open-in and drag carry it.
           destination={workbenchPageDestination(descriptor, { mode: 'console' }, savedQueryRef(query))}
           onPress={() => open(savedQueryRef(query))}

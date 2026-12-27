@@ -57,19 +57,26 @@ export function isOwnSavedQuery(
   return query.access === 'owner';
 }
 
-/** The list Action returns every revision row; a catalogue shows each query once, at its latest revision. */
-export function latestSavedQueries(
-  queries: readonly SavedQuery[],
-): readonly SavedQuery[] {
+export function savedQueryRowKey(query: Pick<SavedQuery, 'ownerAccountId' | 'rowId'>): string {
+  return JSON.stringify([query.ownerAccountId, query.rowId]);
+}
+
+/**
+ * The list Action returns every revision row. A list shows each query at its latest revision, and beside a
+ * newer draft its latest Verified one, which a Data View can still use.
+ */
+export function listedSavedQueryRevisions(queries: readonly SavedQuery[]): readonly SavedQuery[] {
   const latest = new Map<string, SavedQuery>();
+  const verified = new Map<string, SavedQuery>();
   for (const query of queries) {
-    const key = `${query.ownerAccountId}\u0000${query.queryId}`;
-    const held = latest.get(key);
-    if (!held || held.revision < query.revision) latest.set(key, query);
+    const key = JSON.stringify([query.ownerAccountId, query.queryId]);
+    for (const held of query.status === 'verified' ? [latest, verified] : [latest]) {
+      const other = held.get(key);
+      if (!other || other.revision < query.revision) held.set(key, query);
+    }
   }
-  return [...latest.values()].sort((left, right) =>
-    left.label.localeCompare(right.label),
-  );
+  return [...new Set([...latest.values(), ...verified.values()])]
+    .sort((left, right) => left.label.localeCompare(right.label) || right.revision - left.revision);
 }
 
 export type SavedQueryPage = Readonly<{

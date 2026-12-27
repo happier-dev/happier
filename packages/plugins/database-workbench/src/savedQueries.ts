@@ -259,7 +259,16 @@ export const saveSavedDatabaseQueryAction = {
         const value: AssembledRevision['value'] = { ...editable, parameters: [...editable.parameters], rowId, ownerAccountId, queryId, revision, visibility: 'private' };
         const contentDigest = computeSavedDatabaseQueryContentDigestV1(value);
         const row = { rowId, ...projectSavedDatabaseQueryConnection(value), body: value, events: [] };
-        if (earlier && earlier.revision.contentDigest !== contentDigest) {
+        let saved: AssembledRevision = { value, contentDigest, status: 'draft', access: 'owner' };
+        if (earlier && earlier.revision.contentDigest === contentDigest) {
+            const renamed = { ...earlier.revision.value, label: value.label };
+            if (renamed.label !== earlier.revision.value.label) {
+                await collection.put({ ...earlier.row.value, body: renamed }, {
+                    expectedRevision: earlier.row.revision, signal: context.signal,
+                });
+            }
+            saved = { ...earlier.revision, value: renamed };
+        } else if (earlier) {
             // Schedules can still pin the executable under any of its earlier labels.
             const replaced = [earlier.row];
             for (let revision = earlier.revision.value.revision - 1; revision > 0; revision--) {
@@ -279,15 +288,14 @@ export const saveSavedDatabaseQueryAction = {
         } else {
             await collection.put(row, { expectedRevision: 'absent', signal: context.signal });
         }
-        const saved: AssembledRevision = { value, contentDigest, status: 'draft', access: 'owner' };
         if (!audience) return projectSavedDatabaseQuery(saved);
         try {
-            await grantQueryView(collection, ownerAccountId, value, audience, context.signal);
+            await grantQueryView(collection, ownerAccountId, saved.value, audience, context.signal);
         } catch {
             // The revision is saved either way; it stays private and the Share Action reports why a new try fails.
             return projectSavedDatabaseQuery(saved);
         }
-        return projectSavedDatabaseQuery({ ...saved, value: { ...value, visibility: 'shared' } });
+        return projectSavedDatabaseQuery({ ...saved, value: { ...saved.value, visibility: 'shared' } });
     },
 } satisfies PluginActionDefinition;
 

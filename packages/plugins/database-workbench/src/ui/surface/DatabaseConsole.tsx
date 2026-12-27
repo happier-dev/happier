@@ -33,7 +33,7 @@ import {
 } from '@happier-dev/plugin-ui/components';
 import { projectPluginActionRejectionV1, useHostDatabaseWorkbench, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 import { useDatabaseAccess, useDatabaseConsole, useDatabaseConsoleEditor, useDatabaseConsoleParameters, useDatabaseMachineDisplayName, useDatabaseSavedQuery, useWorkbenchInstance } from '../hooks.js';
-import { SaveQueryFlow, ShareSavedQuery, savedQueryBadgeWord, useSavedQueryMenu } from './SavedQueries.js';
+import { SaveQueryFlow, ShareSavedQuery, savedQueryBadgeWord, savedQueryRevisionLabel, useSavedQueryMenu } from './SavedQueries.js';
 import { hasPricedDatabaseStatements, type ConsoleExecution } from '../console.js';
 import type { ConsoleHistoryEntry } from '../consoleState.js';
 import { formatCount } from './sizes.js';
@@ -588,8 +588,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
           ...(machineLabel ? [{ key: 'machine', text: translate('plugins.database.console.runsOn', 'runs on {machine}', { machine: machineLabel }) }] : []),
           ...(savedQuery.saved && savedQuery.badge ? [{ key: 'trust', text: savedQuery.badge === 'edited'
             ? savedQueryBadgeWord(translate, 'edited')
-            : translate('plugins.database.savedQuery.trustLine', '{status} · revision {revision}', {
-              status: savedQueryBadgeWord(translate, savedQuery.badge), revision: String(savedQuery.saved.revision) }),
+            : savedQueryRevisionLabel(translate, savedQuery.saved),
             ...(savedQuery.badge === 'verified' ? { icon: 'shield' as const } : {}) }] : []),
         ]}
         actions={
