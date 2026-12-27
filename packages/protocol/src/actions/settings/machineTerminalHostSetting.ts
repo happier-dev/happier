@@ -19,9 +19,11 @@ export function readMachineTerminalHostSetting(settings: Parameters<typeof readM
 
 type MachineTerminalSettingsPatch = Partial<Pick<AccountSettings,
   'sessionTmuxByMachineId' | 'sessionTerminalHostByMachineId' | 'sessionTmuxOptionsByMachineId'>>;
+type MachineTerminalSettings = Parameters<typeof buildMachineTerminalSettingsPatch>[0]['settings']
+  & Pick<AccountSettings, 'sessionTmuxOptionsByMachineId'>;
 
 export function buildMachineTerminalHostSettingMutation(
-  settings: AccountSettings, machineId: string, value: unknown,
+  settings: MachineTerminalSettings, machineId: string, value: unknown,
 ): MachineTerminalSettingsPatch | null {
   const key = MachineTerminalHostSettingKeySchema.safeParse(machineId);
   const change = MachineTerminalHostSettingChangeSchema.safeParse(value);
