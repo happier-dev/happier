@@ -6117,6 +6117,10 @@ age (30 days). Day values are positive whole numbers, not preset enums; `null` m
 Forever for logs, Never for Trash, or no schedule. The admitted custodian edits them
 through `machines.resources.policy.set` and the existing metadata-field CAS owner.
 
+Scheduled retention for logs, recordings, and Trash records byte-measurement failures
+in the daemon log. Eligible items still expire, and cleanup activity credits only
+measured bytes.
+
 In 0.3 development, Machines › Storage › Agent sessions uses the External
 Sessions contribution to list native logs and hydrate the displayed page.
 Antigravity, Auggie, CodeBuddy, Copilot, Cursor, Devin, Droid, FX, Grok, Kilo

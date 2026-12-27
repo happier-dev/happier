@@ -786,6 +786,41 @@ describe('one due-time storage maintenance owner with real retained files', () =
     expect(vi.getTimerCount()).toBe(0); expect(f.errors).toEqual([]); f.maintenance.stop();
   });
 
+  it('expires eligible files and reports unavailable accounting when disk measurement fails', async () => {
+    const f = await fixture(true);
+    const now = Date.now();
+    const moveToTrash = async (name: string) => {
+      const path = join(f.home, name);
+      await fs.writeFile(path, 'retained until due');
+      return (await f.store.prepare({ path, title: name, batchId: name, size,
+        movedBy: { accountId: 'custodian', kind: 'person' } })).commit();
+    };
+    vi.setSystemTime(now - 8 * day);
+    const oldTrash = await moveToTrash('old');
+    vi.setSystemTime(now);
+    const freshTrash = await moveToTrash('fresh');
+    const oldLog = await f.writeLog('expired.log', 40);
+    const currentLog = await f.writeLog('current.log', 40);
+    const freshLog = await f.writeLog('fresh.log', 1);
+    const recording = await f.writeRecording(now - 1);
+    const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    const spawn = vi.mocked(childProcess.spawn);
+    spawn.mockImplementation(((...args: unknown[]) => {
+      if (Array.isArray(args[1]) && args[1][0] === 'disk-measure') throw new Error('test disk measurement unavailable');
+      return Reflect.apply(actual.spawn, undefined, args);
+    }) as typeof childProcess.spawn);
+    try {
+      await f.maintenance.start();
+      expect(await f.store.list()).toMatchObject([{ entryId: freshTrash.entryId }]);
+      expect(await f.activityLog.read(`${oldTrash.entryId}-trash_emptied`)).toMatchObject({ outcome: 'done' });
+      for (const path of [oldLog, recording]) await expect(fs.lstat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+      for (const path of [currentLog, freshLog]) await expect(fs.lstat(path)).resolves.toBeDefined();
+      const line = (await f.activityLog.list({ range: 'today' })).entries.find(row => row.kind === 'housekeeping');
+      expect(line).toMatchObject({ subject: { logs: 1, recordings: 1, trashEntries: 1 }, freedBytes: 0 });
+      expect(f.errors).toHaveLength(3);
+    } finally { spawn.mockImplementation(actual.spawn); f.maintenance.stop(); }
+  });
+
   it('recovers the pass queue after the actual Activity file boundary rejects an append', async () => {
     const f = await fixture(); await f.writeLog('first.log', 40);
     const activity = join(f.home, 'machine-guard'); await fs.rename(activity, `${activity}-saved`); await fs.writeFile(activity, 'blocked');

@@ -117,7 +117,8 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
       const due = entries.filter(entry => entry.emptiesAt !== null && entry.emptiesAt <= at);
       if (due.length) {
         const result = await store.empty({ entryIds: due.map(entry => entry.entryId) }, { scheduled: true,
-          actorAccountId: deps.actorAccountId, custodianAccountId: deps.actorAccountId, canRunOwnerOperation: deps.isIdle, assertCurrentAuthority: beforeEffect });
+          actorAccountId: deps.actorAccountId, custodianAccountId: deps.actorAccountId, canRunOwnerOperation: deps.isIdle,
+          assertCurrentAuthority: beforeEffect, onAccountingError: deps.onError });
         counts.trashEntries = result.outcomes.filter(outcome => outcome.status === 'deleted').length;
         freedBytes += result.freedBytes;
         for (const outcome of result.outcomes) if (outcome.status === 'failed') deps.onError(Object.assign(new Error('Trash maintenance failed'), { outcome }));
@@ -134,9 +135,14 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
       const dueRecordings = deps.recordings.listStorageRecordings().filter(recording => !recording.active && recording.expiresAtMs !== undefined && recording.expiresAtMs <= at);
       let measured = new Map<string, number>();
       if (dueRecordings.length) {
-        const { measureNativeDisk } = await import('../measure/nativeDiskMeasure');
-        const result = await measureNativeDisk({ paths: dueRecordings.map(recording => recording.path), lowPower: true });
-        measured = new Map(result.perPath.map(path => [path.path, path.exclusiveBytes]));
+        try {
+          const { measureNativeDisk } = await import('../measure/nativeDiskMeasure');
+          const result = await measureNativeDisk({ paths: dueRecordings.map(recording => recording.path), lowPower: true });
+          measured = new Map(result.perPath.map(path => [path.path, path.exclusiveBytes]));
+        } catch (error) {
+          if (error instanceof Error && error.name === 'AbortError') throw error;
+          deps.onError(error);
+        }
       }
       await beforeEffect();
       const result = await deps.recordings.cleanupExpiredRecordings({ nowMs: at, beforeEffect });

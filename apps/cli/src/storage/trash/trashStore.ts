@@ -431,7 +431,7 @@ export function createTrashStore(deps: TrashStoreDeps) {
                 if (changed) notify(); return { outcomes };
             });
         },
-        empty(selection: TrashSelection, input: Readonly<{ actorAccountId: string; custodianAccountId: string; scheduled?: boolean; canRunOwnerOperation?: () => boolean | Promise<boolean>; assertCurrentAuthority?: () => Promise<void>; assertEntryAuthority?: TrashEntryAuthorityCheck }>) {
+        empty(selection: TrashSelection, input: Readonly<{ actorAccountId: string; custodianAccountId: string; scheduled?: boolean; canRunOwnerOperation?: () => boolean | Promise<boolean>; assertCurrentAuthority?: () => Promise<void>; assertEntryAuthority?: TrashEntryAuthorityCheck; onAccountingError?: (error: unknown) => void }>) {
             return serialize(async () => {
                 let changed = false;
                 const outcomes: { entryId: string; status: 'deleted' | 'refused' | 'failed'; reason?: StorageReasonV1 }[] = [];
@@ -463,7 +463,13 @@ export function createTrashStore(deps: TrashStoreDeps) {
                             outcomes.push({ entryId: entry.entryId, status: 'deleted' });
                             continue;
                         }
-                        const bytes = await measure(record, input.scheduled);
+                        let bytes = 0;
+                        try { bytes = await measure(record, input.scheduled); }
+                        catch (error) {
+                            if (!input.scheduled || error instanceof Error && error.name === 'AbortError') throw error;
+                            input.onAccountingError?.(error);
+                            record.manifest.entry = { ...entry, size: { ...entry.size, freesBytes: 0 } };
+                        }
                         record.manifest.phase = 'emptying'; record.manifest.emptyAttribution = deps.attributionFor(input.actorAccountId); await save(record);
                         const beforeEffect = async () => {
                             await assertStoragePathIdentity(payloadIdentityPath(record), record.manifest.identity);

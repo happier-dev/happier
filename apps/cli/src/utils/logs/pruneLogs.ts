@@ -96,7 +96,14 @@ export async function pruneLogs(params: PruneLogsParams): Promise<PruneLogsResul
       result.oldestRemainingAtMs = Math.min(result.oldestRemainingAtMs ?? Infinity, entry.mtimeMs);
     }
     if (candidates.length) await params.beforeEffect?.();
-    const measured = candidates.length && params.measure ? await params.measure(candidates.map(candidate => candidate.path)) : undefined;
+    let measured: ReadonlyMap<string, number> | undefined;
+    if (candidates.length && params.measure) {
+      try { measured = await params.measure(candidates.map(candidate => candidate.path)); }
+      catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') throw error;
+        result.failures.push({ path: params.dir, error });
+      }
+    }
     for (const candidate of candidates) {
       try {
         await removeStoragePath(candidate.path, { allowedRoot: params.dir, expectedIdentity: candidate.identity,
