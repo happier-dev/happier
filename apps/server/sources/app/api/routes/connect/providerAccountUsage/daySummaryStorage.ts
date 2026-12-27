@@ -482,12 +482,6 @@ export async function readProviderAccountUsageDaySummariesBatch(
     return slots.map(slot => slot.settled!);
 }
 
-/** All summary mutation paths acquire this row after the current record row. */
-async function lockSummary(key: ProviderAccountUsageDayKey, storage: SummaryStorage) {
-    await storage.providerAccountUsageDaySummary.updateMany({ where: { accountId: key.accountId, recordId: key.recordId, dayStartAt: new Date(key.dayStartAtMs) },
-        data: { dayStartAt: new Date(key.dayStartAtMs) } });
-}
-
 /** Validate the stored envelope for this day and preserve the Account's admitted content mode. */
 export function daySummaryContentMatches(payload: StoredProviderAccountUsageDaySummaryV1,
     recordId: string, dayStartAtMs: number, mode: 'plain' | 'encrypted'): boolean {
@@ -522,7 +516,6 @@ export async function writeProviderAccountUsageDaySummary(params: Readonly<{ acc
         && sameProviderAccountUsageHistoryCoverage(retained.data.coverage, coverage)
         && daySummaryContentMatches(retained.data, key.recordId, key.dayStartAtMs, value.payload.content.t)) return 'noop';
 
-    await lockSummary(key, storage);
     const data = { accountId: key.accountId, recordId: key.recordId, dayStartAt, payload: value.payload as Prisma.InputJsonValue };
     await storage.providerAccountUsageDaySummary.upsert({ where, create: data, update: { payload: data.payload } });
     await clearProviderAccountUsagePendingDay(key, storage);
@@ -555,10 +548,8 @@ export async function readExpiredProviderAccountUsageSummaryDays(params: Readonl
 export async function pruneProviderAccountUsageSummaryDetail(params: ProviderAccountUsageDayKey & Readonly<{ cutoff: Date; limit: number; dryRun: boolean;
     afterHistory?: Readonly<{ id: string; observedAtMs: number }> }>, storage: SummaryStorage & Pick<TransactionClient, 'sessionPendingMessage'>) {
     if (!params.dryRun) {
-        // Match accepted-write lock order (record, then summary), without the
-        // Account lock. No external await or plaintext rollup happens here.
+        // The current-record lock serializes pruning with accepted writes and summary replacement.
         await lockProviderAccountUsageCurrentRecord(params, storage);
-        await lockSummary(params, storage);
     }
     const row = await storage.providerAccountUsageDaySummary.findUnique({ where: { accountId_recordId_dayStartAt: {
         accountId: params.accountId, recordId: params.recordId, dayStartAt: new Date(params.dayStartAtMs) } }, select: { payload: true } });
