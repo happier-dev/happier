@@ -526,7 +526,7 @@ export async function executeHostedScheduledPost(
     if (row.automationId !== due.automationId) throw refusal('scheduled_automation_required');
     if (row.siteId !== due.siteId) throw refusal('scheduled_occurrence_mismatch');
     if ((row.teamId ?? null) !== due.teamId) throw refusal('connected_account_not_authorized');
-    if (due.readSettledOutcome && !due.manual && asObject(row.outcome).status === 'cancelled') {
+    if (!due.manual && asObject(row.outcome).status === 'cancelled') {
         return { status: 'cancelled' as const };
     }
     const approvedDraft = due.triggerRevision === undefined ? null : selectedScheduledDraft(row, due.triggerRevision);
@@ -970,15 +970,37 @@ export async function cancelScheduled({ scheduledPostId }: { scheduledPostId: st
     }
     if (outcome.code === scheduledPublicationClaim.code) throw refusal('publish_in_progress');
     if (row.outcome !== null && outcome.status !== 'cancelled') throw refusal('already_settled');
+    const receipt = { scheduledPostId, cancelled: true };
     const store = postStore(context, row);
     if (row.automationId === null) {
         await store.delete(saved.rowId, saved.revision);
     } else {
         const hasQueuedSibling = rows.some(({ rowId, value }) => rowId !== saved.rowId && value.outcome === null);
         const disabling = schedule?.enabled && !hasQueuedSibling;
-        if (disabling && await disableSchedule(schedule.automationId, schedule.revision, context)) throw refusal('approval_required');
-        const current = disabling ? await savedPost(saved.rowId, context) : saved;
-        if (current.value.outcome === null) await store.put({ ...current.value, outcome: { status: 'cancelled' } }, current.revision);
+        if (row.siteId !== undefined) {
+            // Home's revision-checked row makes the post unsendable before optional schedule cleanup.
+            if (row.outcome === null) {
+                try {
+                    await store.put({ ...row, outcome: { status: 'cancelled' } }, saved.revision);
+                } catch (error) {
+                    if (isPluginError(error) && error.code === 'scheduled_post_active') {
+                        throw new PluginError({ ...error.data, message: 'Sending has already started. This post can’t be cancelled.' }, { cause: error });
+                    }
+                    throw error;
+                }
+            }
+            if (disabling) {
+                try {
+                    if (await disableSchedule(schedule.automationId, schedule.revision, context)) throw refusal('approval_required');
+                } catch (error) {
+                    return { ...receipt, automationError: historyError(error) };
+                }
+            }
+        } else {
+            if (disabling && await disableSchedule(schedule.automationId, schedule.revision, context)) throw refusal('approval_required');
+            const current = disabling ? await savedPost(saved.rowId, context) : saved;
+            if (current.value.outcome === null) await store.put({ ...current.value, outcome: { status: 'cancelled' } }, current.revision);
+        }
     }
-    return { scheduledPostId, cancelled: true };
+    return receipt;
 }

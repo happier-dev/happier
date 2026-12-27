@@ -690,7 +690,7 @@ describe('Social scheduled publication', () => {
             expect(fixture.trigger.mock.calls.filter(([id]) => id === 'workflow.trigger.list')).toHaveLength(0);
         } finally { await host.dispose(); }
     });
-    it('disables a queued Cloud occurrence before cancelling its saved post', async () => {
+    it('keeps a Cloud schedule and its row intact while a send is active', async () => {
         const fixture = harness();
         const { scheduledPostId, automationId } = await social.actions['post-schedule'].run({ account, project,
             siteId: 'site-1', cloudCredential,
@@ -698,12 +698,9 @@ describe('Social scheduled publication', () => {
         }, fixture.context(1000));
         fixture.markCloudRunActive();
         await expect(social.actions[SOCIAL_ACTIONS.scheduledCancel].run({ scheduledPostId }, fixture.context(1000)))
-            .resolves.toEqual({ scheduledPostId, cancelled: true });
-        expect(fixture.trigger).toHaveBeenCalledWith('workflow.trigger.update', expect.objectContaining({
-            automationId, patch: { enabled: false },
-        }), expect.anything());
-        expect(fixture.automations.get(automationId)?.enabled).toBe(false);
-        expect(fixture.cloudPosts.get(scheduledPostId)?.value.outcome).toEqual({ status: 'cancelled' });
+            .rejects.toMatchObject({ code: 'scheduled_post_active' });
+        expect(fixture.automations.get(automationId)?.enabled).toBe(true);
+        expect(fixture.cloudPosts.get(scheduledPostId)?.value.outcome).toBeNull();
     });
     it('schedules a Cloud post by site while retaining the same saved row', async () => {
         const fixture = harness();
@@ -855,7 +852,7 @@ describe('Social scheduled publication', () => {
         expect(fixture.calls).toHaveLength(1);
     });
 
-    it('sends an admitted Cloud occurrence after future scheduling is cancelled', async () => {
+    it('skips a Cloud occurrence after the post is cancelled even when its schedule is still enabled', async () => {
         const fixture = harness();
         const { scheduledPostId, automationId } = await social.actions['post-schedule'].run({ account, project, siteId: 'site-1', cloudCredential,
             parts: [{ text: 'Ready to ship' }], scheduledAt: 2000,
@@ -884,13 +881,27 @@ describe('Social scheduled publication', () => {
         await expect(executeHostedScheduledPost({ scheduledPostId, automationId, siteId: 'site-1', scheduledFor: 2000,
             occurrenceKey: scheduledCause.occurrenceKey, teamId: 'other-team' }, execution))
             .rejects.toMatchObject({ code: 'connected_account_not_authorized' });
-        await social.actions[SOCIAL_ACTIONS.scheduledCancel].run({ scheduledPostId }, fixture.context(1999));
+        const execute = fixture.trigger.getMockImplementation()!;
+        fixture.trigger.mockImplementation((id, input, options) => {
+            if (id === 'workflow.trigger.update') throw new PluginError({ code: 'approval_rejected' });
+            return execute(id, input, options);
+        });
+        await expect(social.actions[SOCIAL_ACTIONS.scheduledCancel].run({ scheduledPostId }, fixture.context(1999)))
+            .resolves.toMatchObject({ cancelled: true, automationError: { code: 'approval_rejected' } });
+        expect(fixture.automations.get(automationId)?.enabled).toBe(true);
+        const cancelled = fixture.cloudPosts.get(scheduledPostId)!;
+        expect(cancelled.value.outcome).toEqual({ status: 'cancelled' });
         await expect(executeHostedScheduledPost({ scheduledPostId, automationId, siteId: 'site-1', scheduledFor: 2000,
-            occurrenceKey: scheduledCause.occurrenceKey, teamId: null, triggerRevision: 0 }, execution)).resolves.toMatchObject({ status: 'published' });
-        expect(fixture.cloudPosts.get(scheduledPostId)?.value.outcome).toMatchObject({ status: 'published' });
-        await expect(executeHostedScheduledPost({ scheduledPostId, automationId, siteId: 'site-1', scheduledFor: 2000,
-            occurrenceKey: scheduledCause.occurrenceKey, teamId: null, triggerRevision: 0 }, execution)).rejects.toMatchObject({ code: 'already_settled' });
-        expect(fixture.calls).toHaveLength(1);
+            occurrenceKey: scheduledCause.occurrenceKey, teamId: null, triggerRevision: 0 }, execution))
+            .resolves.toEqual({ status: 'cancelled' });
+        expect(fixture.cloudPosts.get(scheduledPostId)).toEqual(cancelled);
+        expect(fixture.calls).toHaveLength(0);
+
+        fixture.trigger.mockImplementation(execute);
+        await expect(social.actions[SOCIAL_ACTIONS.scheduledCancel].run({ scheduledPostId }, fixture.context(1999)))
+            .resolves.toEqual({ scheduledPostId, cancelled: true });
+        expect(fixture.automations.get(automationId)?.enabled).toBe(false);
+        expect(fixture.cloudPosts.get(scheduledPostId)).toEqual(cancelled);
     });
     it('keeps an older hosted draft and its missing credential independent of a newer published receipt', async () => {
         const fixture = harness();

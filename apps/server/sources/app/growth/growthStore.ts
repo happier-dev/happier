@@ -322,18 +322,16 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 const automation = cancellation && parsed.automationId
                     ? await tx.automation.findFirst({ where: { id: parsed.automationId, accountId,
                         cloudJobKind: 'social_publish', cloudSiteId: parsed.siteId, cloudTeamId: parsed.teamId ?? null },
-                        select: { enabled: true, cloudScheduledPostId: true, cloudGrowthTarget: true } }) : null;
+                        select: { cloudScheduledPostId: true, cloudGrowthTarget: true } }) : null;
                 const postIds = automation ? readCloudSocialScheduledPostIds(automation) : null;
-                // Disabling a legacy single-post schedule lets its admitted occurrence finish.
-                const legacyCancellation = !!postIds && !automation?.enabled && postIds.length === 1 && postIds[0] === parsed.id;
-                const groupCancellation = !!postIds && postIds.length > 1 && postIds.includes(parsed.id);
+                const boundCancellation = postIds?.includes(parsed.id) === true;
                 const reconciliation = sameContent && (canReconcileScheduledPostOutcome(prior)
                     || prior === null && current.value.automationId === null)
                     && (nextStatus === 'published' || nextStatus === 'failed' || nextStatus === 'outcome_unknown');
                 const valid = prior === null
-                    ? next === null || legacyCancellation || groupCancellation || reconciliation
+                    ? next === null || boundCancellation || reconciliation
                     : canEditFailedScheduledPost(prior) && next === null || reconciliation;
-                if (!legacyCancellation && await activeScheduledSocialRunInTx(tx, parsed.id, current.value.automationId)) {
+                if (await activeScheduledSocialRunInTx(tx, parsed.id, current.value.automationId)) {
                     return { ok: false, error: 'scheduled_post_active' } as const;
                 }
                 if (!valid) return { ok: false, error: 'scheduled_post_outcome_forbidden' } as const;

@@ -910,11 +910,13 @@ the Social row activates only the revision returned by the Automation owner.
 Each revision has its own provider publication key and retained receipt, so
 settling an earlier Run does not consume a later approved schedule.
 Cancelling future scheduling does not replace the receipt of a Run already
-admitted against an approved draft.
-Cloud workers receive the admitted trigger revision with the existing claim;
-manual Cloud Runs use the currently selected post. Load matching 0.3 Social,
-Automation and Growth worker code before writing version 3 rows. The inspected
-`../0.2` basis `6b38678be9e` has no Social scheduled-post collection.
+admitted against an approved draft. Home refuses post cancellation while that
+post has an active Run. Otherwise Home records the cancellation before disabling
+the last target's schedule. Cloud workers skip cancelled posts and receive the
+admitted trigger revision with the existing claim. Manual Cloud Runs use the
+currently selected post. Load matching 0.3 Social, Automation and Growth worker
+code before writing version 3 rows. The inspected `../0.2` basis
+`6b38678be9e` has no Social scheduled-post collection.
 
 ## Hosted Growth Learning (unreleased 0.3)
 

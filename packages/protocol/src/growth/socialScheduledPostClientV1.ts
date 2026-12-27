@@ -20,7 +20,8 @@ function requireSuccessfulResponse(response: Readonly<{ status: number; body: un
   const refusalWire = ExternalActionHttpErrorSchema.safeParse(response.body);
   if (refusalWire.success) throw createActionExecuteFailureError(projectExternalActionHttpFailureV1(refusalWire.data));
   const error = SocialScheduledPostErrorWireV1Schema.safeParse(response.body);
-  throw refusal(error.success ? error.data.error : 'cloud_social_post_unavailable');
+  if (error.success) throw createActionExecuteFailureError({ ok: false, errorCode: error.data.error, error: error.data.error });
+  throw refusal('cloud_social_post_unavailable');
 }
 
 function requireValue(value: Transfer['value'], rowId: string): NonNullable<Transfer['value']> {

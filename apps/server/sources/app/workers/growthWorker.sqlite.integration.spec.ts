@@ -2268,7 +2268,8 @@ describe('Growth worker SQLite execution', () => {
         const saved = await store.readScheduledSocialPost(scheduledPostId);
         expect(saved).not.toBeNull();
         expect(await store.putAuthoringScheduledSocialPost({ ...saved!.value,
-            outcome: { status: 'cancelled' } }, saved!.revision)).toMatchObject({ ok: true });
+            outcome: { status: 'cancelled' } }, saved!.revision)).toEqual({ ok: false, error: 'scheduled_post_active' });
+        expect(await store.readScheduledSocialPost(scheduledPostId)).toEqual(saved);
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: { state: true } }))
             .toMatchObject({ state: 'queued' });
         expect(await claimNextCloudAutomationRun({ workerId: 'post-cancel-worker' }))

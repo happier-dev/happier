@@ -184,8 +184,9 @@ describe('Social native surfaces', () => {
   it('keeps Social Accounts and scheduled history idle until the retained Posts surface is presented', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const accounts = vi.fn(() => nativeAccounts);
+    let outcome: null | { status: 'cancelled' } = null;
     const history = vi.fn(() => ({ items: [{ id: 'draft', account: nativeAccount, scheduledAt: NOW,
-      parts: [{ text: 'Retained draft' }], automation: { enabled: true }, outcome: null }], nextCursor: null }));
+      parts: [{ text: 'Retained draft' }], automation: { enabled: true }, outcome }], nextCursor: null }));
     const profiles = vi.fn(() => null);
     const handlers: PluginUiTestkitHostHandlers = {
       executeAction: ({ action }) => {
@@ -210,9 +211,19 @@ describe('Social native surfaces', () => {
       expect([accounts.mock.calls.length, profiles.mock.calls.length, history.mock.calls.length]).toEqual([1, 1, 1]);
       expect(document.body.textContent).toContain('Retained draft');
     });
+    // A different Posts page has cancelled the post, but its schedule is still enabled.
+    outcome = { status: 'cancelled' };
+    expect(document.body.textContent).toContain('Retained draft');
+
     await act(async () => { setPresented?.(false); });
     expect(document.body.textContent).toContain('Retained draft');
     expect([accounts.mock.calls.length, profiles.mock.calls.length, history.mock.calls.length]).toEqual([1, 1, 1]);
+
+    await act(async () => { setPresented?.(true); });
+    await vi.waitFor(() => {
+      expect(history).toHaveBeenCalledTimes(2);
+      expect(document.body.textContent).not.toContain('Retained draft');
+    });
   });
 
   it('starts retained Settings reads and its scheduled summary only on presentation', async () => {
@@ -1060,19 +1071,19 @@ describe('Social native surfaces', () => {
     );
   });
 
-  it('shows the typed host reason when cancellation is refused and retains the queued post', async () => {
+  it.each(['denied', 'scheduled_post_active'] as const)('shows a %s cancellation refusal and retains the queued post', async (code) => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const scheduledAt = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
     const row = { id: 'release-cancellation', account: nativeAccount, scheduledAt,
       parts: [{ text: 'Release cancellation' }], automation: { automationId: 'schedule', enabled: true, missedSchedules: [] }, outcome: null };
-    const message = 'Cancellation refused';
-    const reason = 'This schedule belongs to another member';
+    const message = code === 'denied' ? 'Cancellation refused' : 'Sending has already started. This post can’t be cancelled.';
+    const reason = code === 'denied' ? 'This schedule belongs to another member' : message;
     const refreshedText = 'Release cancellation still scheduled';
     let responseRow = row;
     const presentActionFailure = vi.fn(() => ({ reason, nextStep: null, technicalDetails: [] }));
     const cancel = vi.fn((_input: JsonValue | undefined) => {
       responseRow = { ...row, parts: [{ text: refreshedText }] };
-      throw new PluginError({ code: 'denied', message });
+      throw new PluginError({ code, message });
     });
     const page = await mountNative(surface, {
       executeAction: ({ action, input }) => {
@@ -1082,17 +1093,21 @@ describe('Social native surfaces', () => {
         if (id === SOCIAL_ACTIONS.scheduledCancel) return cancel(input);
         return null;
       },
-      presentActionFailure,
+      ...(code === 'denied' ? { presentActionFailure } : {}),
     });
     await page.press(await buttonNamed(page, 'Release cancellation'));
     await page.press(await page.getByRole('button', { name: 'Cancel post' }));
     expect(cancel).toHaveBeenCalledWith({ scheduledPostId: row.id });
     await vi.waitFor(() => expect(document.body.textContent).toContain(reason));
-    expect(document.body.textContent).not.toContain(message);
     await vi.waitFor(() => expect(byTestId(`social.post.detail.${row.id}`)?.textContent).toContain(refreshedText));
-    expect(presentActionFailure).toHaveBeenCalledWith(
-      expect.objectContaining({ failure: expect.objectContaining({ errorCode: 'denied', message }) }),
-    );
+    if (code === 'denied') {
+      expect(document.body.textContent).not.toContain(message);
+      expect(presentActionFailure).toHaveBeenCalledWith(
+        expect.objectContaining({ failure: expect.objectContaining({ errorCode: code, message }) }),
+      );
+    } else {
+      expect(document.body.textContent).not.toContain(code);
+    }
   });
 
   it('sends the remaining parts of the selected thread and refreshes the original row', async () => {

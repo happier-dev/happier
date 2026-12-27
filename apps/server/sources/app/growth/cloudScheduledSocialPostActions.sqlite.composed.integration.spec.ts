@@ -5,18 +5,26 @@ import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest';
 
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
+import { StoredApprovalRequestSchema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
+import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
-import { computeExternalActionRequestEnvelopeDigestV1, HAPPIER_CLOUD_PLANS_CONFIG_V1, WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
+import { accountSettingsParse, computeExternalActionRequestEnvelopeDigestV1, HAPPIER_CLOUD_PLANS_CONFIG_V1, WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import { createDaemonExternalActionContributedInvoker } from '../../../../cli/src/daemon/externalActions/createDaemonExternalActionContributedInvoker';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '../../../../cli/src/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createDeferred } from '../../../../cli/src/testkit/async/deferred';
 import { createExternalActionRuntime } from '../../../../cli/src/daemon/externalActions/externalActionRuntime.testkit';
 import { createCliWorkflowTriggerActions } from '../../../../cli/src/session/actions/workflowTriggers';
 import { createCliCloudSocialPostAction } from '../../../../cli/src/session/actions/cliActionDeps/cloudSocialPosts';
@@ -28,6 +36,9 @@ import { createProductionPluginInvocationServiceOwners } from '../../../../cli/s
 import { executeContributedAction } from '../../../../cli/src/plugins/runtime/invocation/actions/executeContributedAction';
 import * as social from '../../../../../packages/plugins/social/src/manifest';
 import { SOCIAL_ACTIONS } from '../../../../../packages/plugins/social/src/actionIds';
+import { projectSocialQueue } from '../../../../../packages/plugins/social/src/ui/model';
+import type { HistoryRow } from '../../../../../packages/plugins/social/src/ui/surfaceData';
+import { listScheduled } from '../../../../../packages/plugins/social/src/scheduled';
 import { scheduledPosts } from '../../../../../packages/plugins/social/src/postRecords';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
@@ -47,7 +58,11 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await harness?.close(); });
 
-it.each(['publish', 'cancel', 'remove', 'failed edit', 'saved Ask', 'foreign page', 'agent', 'mcp', 'background'] as const)(
+it.each([
+    'publish', 'cancel', 'remove', 'failed edit', 'saved Ask', 'foreign page', 'agent', 'mcp', 'background',
+    'decline cancel row', 'decline cancel schedule', 'cancel row error', 'cancel schedule error', 'running',
+    'cancel group', 'decline edit row', 'decline edit schedule', 'edit projection error', 'decline remove',
+] as const)(
     'takes the Cloud Social %s through the Actions and Home routes', async operation => {
         harness.resetEnv({ HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) });
         const owner = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain', plan: 'pro', planSource: 'manual' } });
@@ -55,19 +70,29 @@ it.each(['publish', 'cancel', 'remove', 'failed edit', 'saved Ask', 'foreign pag
         const scheduledPostId = randomUUID();
         const scheduledAt = Date.now() + 60_000;
         await createHostedGrowthStore(owner.id).createPlacement(siteId, { kind: 'cloud' });
-        const workflowContext = { display: { name: 'Cloud Social post', description: null }, workspace: { directory: '/repo' }, executionTarget: { kind: 'detached_run' },
+        const editing = operation === 'failed edit' || operation.startsWith('decline edit') || operation === 'edit projection error';
+        const secondId = operation === 'cancel group' ? randomUUID() : null;
+        const connectedAccount = { service: { pluginId: social.manifest.id, localId: 'x' }, accountId: 'sender' };
+        const secondAccount = { ...connectedAccount, accountId: 'other-sender' };
+        const workflowContext = {
+            ...(secondId ? { inputs: { targets: [
+                { scheduledPostId, account: connectedAccount }, { scheduledPostId: secondId, account: secondAccount },
+            ] } } : {}),
+            display: { name: 'Cloud Social post', description: null }, workspace: { directory: '/repo' }, executionTarget: { kind: 'detached_run' },
             inlineDefinition: WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'action', id: 'notice',
                 actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Social post' } } }] }) };
-        const hasSchedule = operation === 'publish' || operation === 'cancel' || operation === 'saved Ask' || operation === 'failed edit';
+        const hasSchedule = operation === 'publish' || operation === 'saved Ask' || editing
+            || operation.includes('cancel') || operation === 'running';
         const automation = hasSchedule ? await db.automation.create({ data: {
             accountId: owner.id, name: 'Automation', enabled: true, templateVersion: 1,
             templateCiphertext: JSON.stringify(AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
                 v: 2, templateVersion: 1, triggerEvidence: null, workflow: { t: 'plain', v: workflowContext },
             })),
             cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: scheduledPostId,
+            ...(secondId ? { cloudGrowthTarget: { additionalScheduledPostIds: [secondId] } } : {}),
             triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
                 scheduledAt: new Date(scheduledAt), nextRunAt: new Date(scheduledAt) } },
-        } }) : null;
+        }, include: { triggers: true } }) : null;
         const app = fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         enableSchemaValidation(app);
         enableAuthentication(app);
@@ -76,7 +101,19 @@ it.each(['publish', 'cancel', 'remove', 'failed edit', 'saved Ask', 'foreign pag
         registerAutomationV3Routes(app);
         registerAccountEncryptionRoutes(app);
         const runRequests: { path: string; ceiling: unknown; idempotencyKey: unknown }[] = [];
-        app.addHook('onRequest', async request => {
+        let armed = false;
+        let postWrites = 0;
+        app.addHook('onRequest', async (request, reply) => {
+            if (armed && request.method === 'PUT' && request.url === `${SOCIAL_SCHEDULED_POST_BODY_PATH_V1}/${scheduledPostId}`) {
+                postWrites += 1;
+                if (operation === 'cancel row error' || operation === 'edit projection error' && postWrites === 2) {
+                    return reply.code(409).send({ error: 'plugin_collection_conflict' });
+                }
+            }
+            if (armed && operation === 'cancel schedule error' && request.method === 'PUT'
+                && request.url.split('?')[0] === `/v3/automations/${automation?.id}`) {
+                return reply.code(409).send({ error: 'automation_trigger_revision_conflict' });
+            }
             if (request.method === 'POST' && request.url.endsWith('/run-now')) {
                 runRequests.push({
                     path: request.url,
@@ -94,7 +131,6 @@ it.each(['publish', 'cancel', 'remove', 'failed edit', 'saved Ask', 'foreign pag
             const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
             const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
             const headers = { authorization: `Bearer ${token}` };
-            const connectedAccount = { service: { pluginId: social.manifest.id, localId: 'x' }, accountId: 'sender' };
             const parts = [{ text: 'Original' }];
             const rowPath = `${SOCIAL_SCHEDULED_POST_BODY_PATH_V1}/${scheduledPostId}`;
             const initial = { id: scheduledPostId, siteId, account: connectedAccount, parts, scheduledAt, automationId: null,
@@ -114,13 +150,39 @@ it.each(['publish', 'cancel', 'remove', 'failed edit', 'saved Ask', 'foreign pag
                 }
             }
 
+            if (secondId && automation) {
+                const sibling = { ...initial, id: secondId, account: secondAccount, parts: [{ text: 'Sibling' }] };
+                expect((await app.inject({ method: 'POST', url: SOCIAL_SCHEDULED_POST_BODY_PATH_V1, headers,
+                    payload: { value: sibling, serverReadableApproved: true } })).statusCode).toBe(201);
+                expect((await app.inject({ method: 'PUT', url: `${SOCIAL_SCHEDULED_POST_BODY_PATH_V1}/${secondId}`, headers,
+                    payload: { value: { ...sibling, automationId: automation.id }, expectedRevision: 1 } })).statusCode).toBe(200);
+            }
+            if (operation === 'running' && automation) {
+                const due = new Date(scheduledAt);
+                await db.automationRun.create({ data: {
+                    accountId: owner.id, linkedAccountId: owner.id, automationId: automation.id,
+                    cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: scheduledPostId,
+                    triggerId: automation.triggers[0]!.id, causeKind: 'trigger', causeTriggerKind: 'schedule',
+                    causeTriggerRevision: automation.triggers[0]!.revision, causeOccurredAt: due, causeScheduledFor: due,
+                    scheduledAt: due, dueAt: due, state: 'running', startedAt: due, occurrenceKey: randomUUID(),
+                } });
+            }
+            const declinedAction = operation === 'decline remove' ? SOCIAL_SCHEDULED_POST_ACTION_V1.delete
+                : operation === 'decline cancel schedule' || operation === 'decline edit schedule' ? WORKFLOW_TRIGGER_UPDATE_ACTION_ID
+                : operation === 'decline cancel row' || operation === 'decline edit row' ? SOCIAL_SCHEDULED_POST_ACTION_V1.put
+                : null;
+            const ask = operation === 'saved Ask' ? SOCIAL_SCHEDULED_POST_ACTION_V1.put : declinedAction;
             const settings = normalizeActionsSettingsV1({
                 v: 1,
-                actions: operation === 'saved Ask'
-                    ? { [SOCIAL_SCHEDULED_POST_ACTION_V1.put]: { approvalRequiredSurfaces: ['plugin'] } } : {},
+                actions: ask ? { [ask]: { approvalRequiredSurfaces: ['plugin'] } } : {},
                 ...(operation === 'publish' ? { approvalWaivedSurfaces: { [WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID]: ['plugin'] } } : {}),
             });
             const questions: string[] = [];
+            const waiting = createDeferred();
+            const coordinator = createBlockingApprovalCoordinator();
+            const retirement = new AbortController();
+            const approvals = new Map<string, ApprovalRequest>();
+            let onArtifactChange: (() => void) | undefined;
             const unexpected = async (): Promise<never> => { throw new Error('Unexpected Workflow operation'); };
             const definitions = createWorkflowDefinitionActions({
                 artifactStore: { read: unexpected, list: unexpected, create: unexpected, update: unexpected, delete: unexpected },
@@ -128,7 +190,7 @@ it.each(['publish', 'cancel', 'remove', 'failed edit', 'saved Ask', 'foreign pag
             });
             const credentials = { token, encryption: null };
             const triggers = createCliWorkflowTriggerActions({ credentials, serverHttpBaseUrl, resolveWorkflow: unexpected });
-            const executor = createActionExecutor({
+            const actionDeps: ActionExecutorDeps = {
                 ...createUnavailableActionTransportDeps(),
                 actionAutomations: createEmptyActionAutomationPort(owner.id),
                 readActionsSettings: () => settings,
@@ -143,20 +205,51 @@ it.each(['publish', 'cancel', 'remove', 'failed edit', 'saved Ask', 'foreign pag
                         }) ?? null,
                 }),
                 approvalsCreate: async ({ request }) => {
+                    const id = randomUUID();
                     questions.push(request.actionId);
-                    return { artifactId: randomUUID() };
+                    approvals.set(id, StoredApprovalRequestSchema.parse(request));
+                    return { artifactId: id };
                 },
-            });
+                approvalsGet: async ({ artifactId }) => approvals.get(artifactId) ?? null,
+                approvalsUpdate: async ({ artifactId, request, expectedStatus }) => {
+                    const current = approvals.get(artifactId);
+                    if (!current) throw new Error('Expected the saved step approval');
+                    const transition = decideApprovalRequestTransition(current, request, { expectedStatus });
+                    if (transition.ok) {
+                        approvals.set(artifactId, StoredApprovalRequestSchema.parse(request));
+                        onArtifactChange?.();
+                    }
+                    return transition;
+                },
+                approvalsResolveBlockingDecision: args => coordinator.resolveBlockingDecision(args),
+                approvalsWaitForDecision: args => {
+                    const decision = coordinator.waitForDecision({ ...args, readRequest: async () => approvals.get(args.artifactId) ?? null,
+                        subscribeChanges: onChange => {
+                            onArtifactChange = onChange;
+                            return { dispose() { onArtifactChange = undefined; } };
+                        },
+                    });
+                    waiting.resolve();
+                    return decision;
+                },
+            };
+            const daemonActions = createActionExecutor(actionDeps);
             const owners = createProductionPluginInvocationServiceOwners({
-                actionExecutor: executor, invokeContributedAction: unexpected,
+                actionExecutor: { ...daemonActions, bindInvocation: (_signal, hostActionApprovalLifetime) =>
+                    createActionExecutor({ ...actionDeps, hostActionApprovalLifetime }) },
+                invokeContributedAction: unexpected,
             });
             const localPosts = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id }).collection;
             const localId = operation === 'publish' ? SOCIAL_ACTIONS.publish
-                : operation === 'failed edit' ? SOCIAL_ACTIONS.scheduledUpdate : SOCIAL_ACTIONS.scheduledCancel;
+                : editing ? SOCIAL_ACTIONS.scheduledUpdate : SOCIAL_ACTIONS.scheduledCancel;
             const declaration = social.manifest.contributes.actions.find(action => action.id === localId);
             if (!declaration) throw new Error('Expected the Social Action declaration');
             const input = { scheduledPostId, ...(operation === 'publish' ? { parts }
-                : operation === 'failed edit' ? { parts: [{ text: 'Edited' }], scheduledAt: scheduledAt + 60_000 } : {}) };
+                : editing ? { parts: [{ text: 'Edited' }], scheduledAt: scheduledAt + 60_000 } : {}) };
+            type QueueRow = ReturnType<typeof projectSocialQueue>[number];
+            let loadedQueue: readonly QueueRow[] | undefined;
+            let rereadQueue: readonly QueueRow[] | undefined;
+
             const occurrenceId = createPluginRuntimeOccurrenceId(social.manifest.id);
             const runtime = createExternalActionRuntime('global', social.manifest.id, undefined, undefined, undefined,
                 undefined, owners, 'writesRemote', undefined, {
@@ -175,8 +268,32 @@ it.each(['publish', 'cancel', 'remove', 'failed edit', 'saved Ask', 'foreign pag
                             },
                         } } as typeof context;
                         if (operation === 'publish') return social.actions[SOCIAL_ACTIONS.publish].run(social.actions[SOCIAL_ACTIONS.publish].inputSchema.parse(actionInput), fixtureContext);
-                        if (operation === 'failed edit') return social.actions[SOCIAL_ACTIONS.scheduledUpdate].run(social.actions[SOCIAL_ACTIONS.scheduledUpdate].inputSchema.parse(actionInput), fixtureContext);
-                        return social.actions[SOCIAL_ACTIONS.scheduledCancel].run(social.actions[SOCIAL_ACTIONS.scheduledCancel].inputSchema.parse(actionInput), fixtureContext);
+                        const readQueue = async () => {
+                            const page = await listScheduled({ cursor: 'cloud:' }, fixtureContext) as unknown as { items: HistoryRow[] };
+                            return projectSocialQueue({ accounts: [connectedAccount, secondAccount].map(({ accountId, service }) => ({
+                                    id: accountId, service, network: 'x', handle: accountId, displayName: accountId, reconnectRequired: false,
+                                })), now: context.invokedAtMs, timeZone: 'UTC',
+                                posts: page.items.map(post => ({ ...post, accountId: post.account.accountId,
+                                    service: post.account.service, automationEnabled: post.automation?.enabled ?? false, machineName: '' })),
+                            });
+                        };
+                        const checkQueue = surface === 'ui' && operation !== 'foreign page';
+                        if (checkQueue) loadedQueue = await readQueue();
+                        armed = true;
+                        try {
+                            if (editing) return await social.actions[SOCIAL_ACTIONS.scheduledUpdate].run(
+                                social.actions[SOCIAL_ACTIONS.scheduledUpdate].inputSchema.parse(actionInput), fixtureContext);
+                            const result = await social.actions[SOCIAL_ACTIONS.scheduledCancel].run(
+                                social.actions[SOCIAL_ACTIONS.scheduledCancel].inputSchema.parse(actionInput), fixtureContext);
+                            if (secondId) {
+                                expect((await readQueue()).map(row => row.id)).toEqual([secondId]);
+                                expect((await db.automation.findUniqueOrThrow({ where: { id: automation!.id } })).enabled).toBe(true);
+                                await social.actions[SOCIAL_ACTIONS.scheduledCancel].run({ scheduledPostId: secondId }, fixtureContext);
+                            }
+                            return result;
+                        } finally {
+                            if (checkQueue) rereadQueue = await readQueue();
+                        }
                     },
                 });
             onTestFinished(() => runtime.dispose());
@@ -209,27 +326,62 @@ it.each(['publish', 'cancel', 'remove', 'failed edit', 'saved Ask', 'foreign pag
                 rootAdmitted: true, resolvedTargetAdmitted: true,
             });
             if (!authorization) throw new Error('Expected installed requester transport');
-            const result = await executeContributedAction({
-                runtimeRegistry: runtime, actionId: `${social.manifest.id}/${localId}`, input,
-                actionsSettings: settings, context: { surface, invocationSurface: surface },
-                approvalContext: {
-                    surface: surface === 'ui' ? 'plugin' : surface, authority: 'account_automation',
-                    runtimeAccountId: owner.id, serverId: 'home', serverIdentityId: 'home',
-                    actionRequestId: envelope.requestId, externalActionTarget: envelope.target,
-                    externalActionExecutionAuthorization: authorization,
-                    signExternalActionApprovalInput: ({ actionId, input, target, requesterConfirmation, sessionTargetsV1, authorization }) =>
-                        signExternalActionApprovalInputV1({ actionId, input, target, requesterConfirmation, sessionTargetsV1,
-                            authorizationToken: authorization.token, privateKey: installation.secretKey }),
-                    ...(surface === 'ui' ? { mountedHostedUiAction: true, actionCaller: {
-                        kind: 'plugin', pluginId: operation === 'foreign page' ? 'example.other-plugin' : social.manifest.id,
-                        occurrenceId, contributionLocalId: 'posts', originSurface: 'ui',
-                    } } : {}),
-                },
-                requestCurrentIntent: async request => {
-                    questions.push(request.actionId);
-                    return { status: 'approved', fingerprint: request.fingerprint };
-                },
-            });
+            const approvalContext = {
+                surface: surface === 'ui' ? 'plugin' : surface, authority: 'account_automation',
+                runtimeAccountId: owner.id, serverId: 'home', serverIdentityId: 'home',
+                actionRequestId: envelope.requestId, externalActionTarget: envelope.target,
+                externalActionExecutionAuthorization: authorization,
+                signExternalActionApprovalInput: ({ actionId, input, target, requesterConfirmation, sessionTargetsV1, authorization }) =>
+                    signExternalActionApprovalInputV1({ actionId, input, target, requesterConfirmation, sessionTargetsV1,
+                        authorizationToken: authorization.token, privateKey: installation.secretKey }),
+                ...(surface === 'ui' ? { mountedHostedUiAction: true, actionCaller: {
+                    kind: 'plugin' as const, pluginId: operation === 'foreign page' ? 'example.other-plugin' : social.manifest.id,
+                    occurrenceId, contributionLocalId: 'posts', originSurface: 'ui' as const,
+                } } : {}),
+            } satisfies ActionExecutorContext;
+            let declineCode: 'approval_required' | 'approval_rejected' = 'approval_required';
+            const result = await (async () => {
+                if (!declinedAction) return executeContributedAction({
+                    runtimeRegistry: runtime, actionId: `${social.manifest.id}/${localId}`, input,
+                    actionsSettings: settings, context: { surface, invocationSurface: surface }, approvalContext,
+                    requestCurrentIntent: async request => {
+                        questions.push(request.actionId);
+                        return { status: 'approved', fingerprint: request.fingerprint };
+                    },
+                });
+
+                const person = { ...approvalContext, surface: 'ui', authority: 'present_user',
+                    actionCaller: { kind: 'host' } } satisfies ActionExecutorContext;
+                const { presentUserConfirmation } = bindPresentUserActionConfirmationV1(ACTION_INVOKE_ACTION_ID_V1, envelope.input, person);
+                const rawSettings = { actionsSettingsV1: settings };
+                setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: 'cloud-social-press', settingsVersion: 7,
+                    loadedAtMs: 1, rawSettings, settings: accountSettingsParse(rawSettings), settingsSecretsReadKeys: [] });
+                const executor = createActionExecutor({
+                    invokeContributedAction: createDaemonExternalActionContributedInvoker({
+                        acquireRuntimeRegistryLease: async () => ({ registry: runtime, source: 'ephemeral',
+                            durableRevision: -1, release: async () => {} }),
+                    }),
+                });
+                const execution = executor.execute(ACTION_INVOKE_ACTION_ID_V1, envelope.input, {
+                    ...approvalContext, surface: 'ui', presentUserConfirmation, signal: retirement.signal,
+                });
+                try {
+                    const first = await Promise.race([waiting.promise.then(() => 'waiting' as const), execution]);
+                    if (first === 'waiting') declineCode = 'approval_rejected';
+                    expect(approvals.size, JSON.stringify({ first, questions, refusals })).toBe(1);
+                    const [artifactId, stored] = [...approvals][0]!;
+                    expect(stored).toMatchObject({ status: 'open', actionId: declinedAction });
+                    const decision = await daemonActions.execute(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId, decision: 'reject' },
+                        { ...person, surface: 'rpc' });
+                    expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
+                    expect(approvals.get(artifactId)).toMatchObject({ status: 'rejected' });
+                    return { matched: true, result: await execution };
+                } finally {
+                    retirement.abort();
+                    await execution;
+                    resetActiveAccountSettingsSnapshotForTests();
+                }
+            })();
 
             if (operation === 'publish' && automation) {
                 const path = `/v3/automations/${automation.id}/run-now`;
@@ -251,20 +403,67 @@ it.each(['publish', 'cancel', 'remove', 'failed edit', 'saved Ask', 'foreign pag
             }
 
             const stored = await app.inject({ method: 'GET', url: rowPath, headers });
-            if (operation === 'remove') {
+            const evidence = JSON.stringify({ result, questions, refusals });
+            const schedule = automation && await db.automation.findUniqueOrThrow({
+                where: { id: automation.id }, include: { triggers: true },
+            });
+            if (declinedAction) {
+                expect.soft(questions, evidence).toContain(declinedAction);
+            }
+            if (hasSchedule && operation !== 'failed edit') {
+                expect.soft(loadedQueue?.map(row => row.id), evidence).toContain(scheduledPostId);
+            }
+            if (operation === 'decline cancel row' || operation === 'cancel row error' || operation === 'running') {
+                expect.soft(result, evidence).toMatchObject({ matched: true, result: { ok: false,
+                    errorCode: operation === 'decline cancel row' ? declineCode
+                        : operation === 'running' ? 'scheduled_post_active' : 'plugin_collection_conflict',
+                    ...(operation === 'running' ? { error: 'Sending has already started. This post can’t be cancelled.' } : {}),
+                } });
+                if (operation !== 'decline cancel row') {
+                    expect.soft(refusals.join(' ')).toContain(operation === 'running' ? 'scheduled_post_active' : 'plugin_collection_conflict');
+                }
+                expect.soft(stored.json()).toMatchObject({ revision: 2, value: { outcome: null } });
+                expect.soft(schedule).toMatchObject({ enabled: true, triggers: [{ scheduledAt: new Date(scheduledAt) }] });
+                expect(rereadQueue?.map(row => row.id)).toEqual([scheduledPostId]);
+            } else if (operation === 'decline cancel schedule' || operation === 'cancel schedule error') {
+                expect.soft(result, evidence).toMatchObject({ matched: true, result: { ok: true, result: { cancelled: true,
+                    automationError: { code: operation === 'decline cancel schedule' ? declineCode : 'currentness_conflict' },
+                } } });
+                expect.soft(stored.json()).toMatchObject({ revision: 3, value: { outcome: { status: 'cancelled' } } });
+                expect.soft(schedule).toMatchObject({ enabled: true, triggers: [{ scheduledAt: new Date(scheduledAt) }] });
+                expect(rereadQueue).toEqual([]);
+            } else if (operation === 'decline edit row' || operation === 'decline edit schedule' || operation === 'edit projection error') {
+                const activated = operation === 'edit projection error';
+                expect.soft(result, evidence).toMatchObject({ matched: true, result: activated
+                    ? { ok: false, errorCode: 'plugin_collection_conflict' }
+                    : { ok: false, errorCode: declineCode } });
+                expect.soft(stored.json()).toMatchObject({ value: { parts, scheduledAt, outcome: null } });
+                expect.soft(schedule).toMatchObject({ enabled: true, triggers: [{ scheduledAt: new Date(scheduledAt + (activated ? 60_000 : 0)) }] });
+                expect(rereadQueue?.map(row => ({ parts: row.parts, scheduledAt: row.scheduledAt }))).toEqual([
+                    { parts: [{ text: activated ? 'Edited' : 'Original' }], scheduledAt: scheduledAt + (activated ? 60_000 : 0) },
+                ]);
+            } else if (operation === 'decline remove') {
+                expect(result, evidence).toMatchObject({ matched: true, result: { ok: false, errorCode: declineCode } });
+                expect(stored.json()).toMatchObject({ revision: 1, value: { outcome: null, automationId: null } });
+            } else if (operation === 'remove') {
                 expect.soft(questions, JSON.stringify(result)).toEqual([]);
                 expect(stored.statusCode, stored.body).toBe(404);
-            } else if (operation === 'cancel') {
+            } else if (operation === 'cancel' || operation === 'cancel group') {
                 expect.soft(questions, JSON.stringify(result)).toEqual([]);
                 expect(stored.json(), JSON.stringify({ result, refusals })).toMatchObject({ value: { outcome: { status: 'cancelled' } } });
                 expect(await db.automation.findUnique({ where: { id: automation!.id }, select: { enabled: true } }))
                     .toEqual({ enabled: false });
+                expect(rereadQueue).toEqual([]);
             } else if (operation === 'failed edit') {
                 expect.soft(questions, JSON.stringify({ result, refusals })).toEqual([]);
                 expect(stored.json()).toMatchObject({ value: { parts: [{ text: 'Edited' }], outcome: null, scheduledAt: scheduledAt + 60_000 } });
             } else {
                 expect(questions.length, JSON.stringify(result)).toBeGreaterThan(0);
-                if (operation === 'saved Ask') expect(questions).toContain(SOCIAL_SCHEDULED_POST_ACTION_V1.put);
+                if (operation === 'saved Ask') {
+                    expect(questions).toContain(SOCIAL_SCHEDULED_POST_ACTION_V1.put);
+                    expect.soft(await db.automation.findUnique({ where: { id: automation!.id }, select: { enabled: true } }))
+                        .toEqual({ enabled: true });
+                }
                 expect(stored.json()).toMatchObject({ value: { outcome: null } });
             }
         } finally {

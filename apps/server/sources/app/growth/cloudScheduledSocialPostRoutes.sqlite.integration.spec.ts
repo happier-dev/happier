@@ -377,12 +377,12 @@ it('keeps active Cloud Social receipts worker-owned while allowing terminal manu
         const cancelPut = (body: InjectOptions["payload"]) => app.inject({ method: 'PUT', url: cancelUrl, headers, payload: body });
         expect((await cancelPut({ value: cancelLinked, expectedRevision: 1 })).statusCode).toBe(200);
         const cancelled = { ...cancelLinked, outcome: { status: 'cancelled' } };
-        const premature = await cancelPut({ value: cancelled, expectedRevision: 2 });
-        expect(premature.statusCode).toBe(409);
-        expect(premature.json()).toEqual({ error: 'scheduled_post_outcome_forbidden' });
-        await db.automation.update({ where: { id: cancelAutomation.id }, data: { enabled: false } });
         const settledCancellation = await cancelPut({ value: cancelled, expectedRevision: 2 });
         expect(settledCancellation.statusCode, settledCancellation.body).toBe(200);
+        expect(settledCancellation.json()).toMatchObject({ revision: 3, value: { outcome: { status: 'cancelled' } } });
+        const staleCancellation = await cancelPut({ value: cancelled, expectedRevision: 2 });
+        expect(staleCancellation.statusCode).toBe(409);
+        expect(staleCancellation.json()).toEqual({ error: 'plugin_collection_conflict' });
 
         const editId = randomUUID();
         const editable = { ...value, id: editId };
