@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -173,6 +173,27 @@ describe('revoking a public link after its Service lifetime ended', () => {
         await starter.app.close();
       }
     } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports the audit refusal after withdrawal and returns 404 for the ended link', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-revoke-audit-'));
+    const auditPath = join(dir, 'audit.jsonl');
+    const { app, runtime, share, revoke } = await createHome(auditPath);
+    try {
+      const link = share('preview_audit_unavailable');
+      await rm(auditPath);
+      await mkdir(auditPath); // The audit filesystem becomes unwritable after sharing.
+      const refused = await revoke('owner', link);
+      expect.soft(refused.statusCode).toBe(503);
+      expect.soft(refused.json()).toEqual({ error: 'public_preview_unavailable', reasonCode: 'audit_sink_unavailable' });
+      expect(runtime.resolveExposure(link.exposureId)).toBeNull();
+      const absent = await revoke('owner', link);
+      expect(absent.statusCode).toBe(404);
+      expect(absent.json()).toEqual({ error: 'public_preview_not_found', reasonCode: 'exposure_not_found' });
+    } finally {
+      await app.close();
       await rm(dir, { recursive: true, force: true });
     }
   });

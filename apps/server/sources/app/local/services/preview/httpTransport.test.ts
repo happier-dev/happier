@@ -571,7 +571,7 @@ describe("preview native HTTP transport", () => {
             response: { writeHead(_code, _message, value) { headers = value; }, write(chunk) { bytes.push(chunk); }, end() {}, destroy() {} },
         });
         expect(headers["x-happier-collector-state"]).toBe("collector_available");
-        expect(Buffer.concat(bytes).toString()).toContain('src="/__happier/collector-loader.js?');
+        expect(Buffer.concat(bytes).toString()).toContain(`src="${externalProtocol}://${host}/__happier/collector-loader.js?`);
     });
 
     it("forwards the configured public https protocol to the upstream service on the preview HTTP route", async () => {
@@ -625,7 +625,7 @@ describe("preview native HTTP transport", () => {
             requests += 1;
             response.setHeader('Content-Type', 'text/html');
             response.setHeader('Content-Security-Policy', "script-src 'self'");
-            response.end('<html><head></head><body><button id="button">Click</button></body></html>');
+            response.end('<html><head><base href="https://assets.example.test/app/"></head><body><button id="button">Click</button></body></html>');
         });
         const config = { browserSessionId: 'bs', viewId: 'v', navigationGeneration: 1,
             collector: { collectorId: 'c', nonce: 'pane_nonce', version: '1.0.0' }, webPostMessageTargetOrigin: 'https://app.example.test' };
@@ -649,9 +649,12 @@ describe("preview native HTTP transport", () => {
             if (!script || !('attrs' in script)) throw new Error('cooperative loader missing');
             const src = script.attrs.find((attr) => attr.name === 'src')?.value;
             if (!src) throw new Error('loader src missing');
-            // The loader shares the origin of the document it is injected into, so it carries no scheme of its own.
-            expect(src).toMatch(/^\/__happier\/collector-loader\.js\?/);
-            const loaderUrl = new URL(src, 'https://preview.example.test');
+            const base = head.childNodes.find(node => 'tagName' in node && node.tagName === 'base');
+            if (!base || !('attrs' in base)) throw new Error('document base missing');
+            const baseHref = base.attrs.find(attr => attr.name === 'href')?.value;
+            const loaderUrl = new URL(src, baseHref);
+            expect(loaderUrl.origin).toBe('http://preview.example.test');
+            expect(loaderUrl.pathname).toBe('/__happier/collector-loader.js');
             const loader = await app.inject({ method: 'GET', url: loaderUrl.pathname + loaderUrl.search, headers });
             expect(loader.statusCode).toBe(200);
             expect(loader.headers['content-type']).toContain('javascript');

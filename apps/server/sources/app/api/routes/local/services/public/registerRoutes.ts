@@ -632,7 +632,12 @@ async function handleRevokeExposure(
 
     const result = options.revokeExposure(revokeRequest.exposureId, { actorId: actorId ?? "unknown" });
     if (!result.ok) {
-        sendError(reply, 404, "public_preview_not_found", result.reasonCode);
+        if (result.reasonCode === "exposure_not_found") {
+            sendError(reply, 404, "public_preview_not_found", result.reasonCode);
+        } else {
+            const failure = resolveLocalServicePublicPreviewCreateFailureV1(result.reasonCode);
+            sendError(reply, failure.statusCode, failure.error, failure.reasonCode);
+        }
         return;
     }
     const snapshot = options.getStatus?.(revokeRequest);
