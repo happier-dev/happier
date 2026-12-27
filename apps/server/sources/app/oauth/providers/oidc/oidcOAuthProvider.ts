@@ -23,6 +23,7 @@ export function createOidcOAuthProvider(
 
     const provider: OAuthFlowProvider = Object.freeze({
         id: instance.id,
+        accessTokenCustody: "identity_proof_only",
         resolveStatus: () => ({ enabled: true, configured }),
         isConfigured: () => configured,
         resolveRedirectUrl: () => instance.redirectUrl,

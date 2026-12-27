@@ -16,7 +16,7 @@ import { createExternalAuthorizeAttempt, createExternalAuthorizeUrl } from "./cr
 import { registerOAuthCallbackRoute } from "./registerOAuthCallbackRoute";
 import { connectConnectExternalRoutes } from "../connectRoutes.connectExternal";
 import { resolveAuthEntry } from "@/app/auth/entry/resolveAuthEntry";
-import { encryptString } from "@/modules/encrypt";
+import { decryptString, encryptString } from "@/modules/encrypt";
 import { inTx } from "@/storage/inTx";
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
@@ -66,7 +66,7 @@ describe("OAuth callback provider security binding", () => {
             initAuth: true,
             initEncrypt: true,
         });
-        oidc = await startOidcStubServer();
+        oidc = await startOidcStubServer({ includeRefreshToken: true });
     }, 120_000);
 
     afterEach(async () => {
@@ -98,7 +98,7 @@ describe("OAuth callback provider security binding", () => {
                 AUTH_SIGNUP_PROVIDERS: 'okta',
                 HAPPIER_WEBAPP_URL: 'https://app.example.test',
                 AUTH_PROVIDERS_CONFIG_JSON: JSON.stringify([{
-                    id: 'okta', type: 'oidc', displayName: 'Acme Okta', issuer: oidc.issuer,
+                    id: 'okta', type: 'oidc', displayName: 'Acme Okta', issuer: oidc.issuer, storeRefreshToken: true,
                     clientId: 'oidc_client', clientSecret: 'oidc_secret',
                     redirectUrl: 'https://api.example.test/v1/oauth/okta/callback',
                     claims: { login: 'preferred_username', email: 'email', groups: 'groups' },
@@ -125,6 +125,11 @@ describe("OAuth callback provider security binding", () => {
             const response = await app.inject({ method: 'GET', url: `${callback.pathname}${callback.search}` });
             const redirect = new URL(response.headers.location as string);
             expect(redirect.searchParams.get('status')).toBe(mode === 'prompt' ? 'username_required' : 'connected');
+            const continuation = await db.repeatKey.findUniqueOrThrow({ where: { key: redirect.searchParams.get('pending')! } });
+            const pending = JSON.parse(continuation.value);
+            expect.soft(Object.hasOwn(pending, 'accessTokenEnc')).toBe(false);
+            expect(typeof pending.refreshTokenEnc).toBe('string');
+
             const username = mode === 'automatic' ? 'acme_user' : 'chosen_user';
             const finalized = await app.inject({ method: 'POST', url: '/v1/connect/external/okta/finalize',
                 payload: { pending: redirect.searchParams.get('pending'), username } });
@@ -132,6 +137,8 @@ describe("OAuth callback provider security binding", () => {
             expect(await db.account.findUniqueOrThrow({ where: { id: account.id },
                 select: { username: true, usernameAutoFillEnabled: true } }))
                 .toEqual({ username, usernameAutoFillEnabled: mode === 'automatic' });
+            const identity = await db.accountIdentity.findFirstOrThrow({ where: { accountId: account.id, provider: 'okta' } });
+            expect(decryptString(['user', account.id, 'okta', 'refresh_token'], identity.token!)).toBe('rt_1');
         },
     );
 
