@@ -28,13 +28,14 @@ import { readManagedAdmissionState } from '@/app/machines/managed/managedRows';
 import { admitManagedControl, reportManagedAcquire, submitHomeManagedStopInTx, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { setHomeSettings } from '@/app/home/settings/homeSettings';
+import { mutateQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { createDeferred } from '@/testkit/createDeferred';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { observeSqliteRequests, selectsField } from '@/testkit/observeSqliteRequests';
+import { observeSqliteRequests, pauseSqliteRequest, selectsField } from '@/testkit/observeSqliteRequests';
 import { updateHostedGuest } from './hostedGuestUpdate';
 import { deriveHostedServerSshKeys } from './hostedServerSshKeys';
 import { createHostedSshServers } from './hostedServerSsh.testkit';
@@ -46,6 +47,7 @@ import { auth } from '@/app/auth/auth';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
+import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
 
 const homeId = `srv_${'c'.repeat(32)}`;
 const token = 'server_provider_token';
@@ -938,9 +940,10 @@ async function openPress(opened?: Awaited<ReturnType<typeof openServerJourney>>)
         return answer!;
     };
     const agentStart = { directory: { kind: 'path', path: '/root/work' }, initialInput: { text: 'Tidy the README' } };
-    const press = async (options: Readonly<{ requestId?: string; start?: boolean; reuse?: true; token?: string; run?: string }> = {}) => {
+    const press = async (options: Readonly<{ requestId?: string; start?: boolean; reuse?: true; token?: string; run?: string; poolId?: string }> = {}) => {
         const requestId = options.requestId ?? randomUUID();
-        const input = { selection: { kind: 'preset', homeId, id: presetId, revision }, ...(options.reuse ? { reuse: options.reuse } : {}) };
+        const input = { selection: { kind: 'preset', homeId, id: presetId, revision, ...(options.poolId ? { poolId: options.poolId } : {}) },
+            ...(options.reuse ? { reuse: options.reuse } : {}) };
         const continuationPresent = options.start !== false;
         const start = options.run ? { workflowRun: { runId: options.run, metadata: { title: 'Nightly tidy' }, source: { kind: 'saved', definitionId: 'nightly-tidy', revision: { headerVersion: 1, bodyVersion: 1 } } } } : agentStart;
         const originalActionEnvelope = { v: 1 as const, requestId, input: { ...input, ...(continuationPresent ? { agentStart: start } : {}) } };
@@ -963,6 +966,133 @@ async function openPress(opened?: Awaited<ReturnType<typeof openServerJourney>>)
     return { ...journey, account, person, signIn, post, press, joined, agentStart,
         shown: async (managedId: string) => (await post(person, managedMachineActionEndpointPathV1('machines.managed.get'), { homeId, managedId })).body };
 }
+
+it.each(['same key', 'different key', 'unknown'] as const)('reconciles a cancelled Pool start after a lost create reply (%s)', async evidence => {
+    const { account, person, preset, post, press, ssh } = await openPress();
+    onTestFinished(() => ssh.close());
+    const poolId = randomUUID();
+    const pool = await post(person, '/v1/machines/pools/create', { poolId, name: plainPrivateLabel('Build Pool'), members: [
+        { presetId: preset.presetId, priorityTier: 0, enabled: true, sessionsPerMachine: 1, maximumMachines: 1 },
+    ] });
+    expect(pool.status, JSON.stringify(pool.body)).toBe(200);
+
+    const ref = { service: { ...hostedServerProviders.hetzner.provider, localId: 'hetzner-account' }, accountId: 'fixture-project' };
+    const replacement = 'replacement-fixture-token';
+    const writeKey = (value: string, expectedCredentialRevision: string | null) => mutateQualifiedConnectedServiceCredential({
+        accountId: account.id, ref, expectedCredentialRevision, expectedConfigurationRevision: null, authenticationModeId: 'api-key',
+        content: { t: 'plain', v: { v: 1, values: { token: value } } }, metadata: { scopes: [] },
+    });
+    const linked = await writeKey(token, null);
+    if (linked.status !== 'written') throw new Error(`Could not connect fixture project: ${linked.status}`);
+    const secret = await db.savedSecretResource.findFirstOrThrow({ where: { ownerAccountId: account.id } });
+    await db.savedSecretResource.update({ where: { id: secret.id }, data: { storedContent: encodeSensitiveContentForAtRestStorage({
+        contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', secret.id, 'v1'],
+        contentSchema: SavedSecretResourceStoredContentV1Schema,
+        content: { t: 'plain', v: { v: 3, name: 'Hetzner', kind: 'token', source: { kind: 'qualified-connected-account', ref },
+            hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_machine_wake' }] } },
+    }) } });
+
+    const started = await press({ start: false, poolId });
+    expect(started.status, JSON.stringify(started.body)).toBe(200);
+    const { id: managedId, intentRevision: expectedIntentRevision } = started.body.machine;
+    const originalProject = createHostedServerProviderWeb('hetzner', token, { onCreate: server => {
+        if (evidence !== 'different key') originalProject.servers.delete(server.id);
+    } });
+    originalProject.state.loseCreateAnswer = true;
+    const replacementProject = createHostedServerProviderWeb('hetzner', replacement);
+    const fetchProvider: typeof fetch = async (url, init) => {
+        if (evidence === 'unknown' && new URL(String(url)).pathname === '/v1/primary_ips') {
+            originalProject.calls.push('GET /primary_ips');
+            return Response.json({ primary_ips: [{ id: 7 }], meta: { pagination: { next_page: null } } });
+        }
+        return await (new Headers(init?.headers).get('authorization') === `Bearer ${replacement}` ? replacementProject : originalProject).fetch(url, init);
+    };
+    const read = () => db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+    const onError = vi.fn();
+    const worker = startHostedPresetWorker({ serverRole: 'all', redisEnabled: false, fetch: fetchProvider, onError });
+    try {
+        await worker.settled();
+        expect(originalProject.calls, JSON.stringify(onError.mock.calls.map(([error]) => error?.code))).toEqual(['POST /servers']);
+        expect(await read()).toMatchObject({ creationState: 'active', allocation: 'may-exist' });
+        expect((await press({ start: false, poolId })).status).toBe(409);
+        if (evidence === 'different key') {
+            expect(await writeKey(replacement, linked.credentialRevision)).toMatchObject({ status: 'written' });
+        }
+        const cancelled = await post(person, managedMachineActionEndpointPathV1('machines.managed.cancel'), { homeId, managedId, expectedIntentRevision });
+        expect(cancelled).toMatchObject({ status: 200, body: { machine: { creationState: 'canceled', allocation: 'may-exist' } } });
+        worker.wake();
+        await worker.settled();
+        const reconciledProject = evidence === 'different key' ? replacementProject : originalProject;
+        expect(reconciledProject.calls).toContain('GET /primary_ips');
+        if (evidence === 'different key') expect(originalProject.servers.size).toBe(1);
+        const allocation = evidence === 'same key' ? 'confirmed-absent' : 'may-exist';
+        expect(await read()).toMatchObject({ creationState: 'canceled', allocation });
+
+        const calls = () => [...originalProject.calls, ...replacementProject.calls];
+        const before = calls();
+        const primaryIpLookups = () => reconciledProject.calls.filter(call => call === 'GET /primary_ips').length;
+        const lookups = primaryIpLookups();
+        for (let pass = 0; pass < 2; pass++) {
+            worker.wake();
+            await worker.settled();
+        }
+        if (evidence === 'same key') expect(calls()).toEqual(before);
+        else expect(primaryIpLookups()).toBe(lookups + 2);
+        expect(await read()).toMatchObject({ creationState: 'canceled', allocation });
+        expect(calls().filter(call => call.startsWith('DELETE '))).toEqual([]);
+        expect(originalProject.creates() + replacementProject.creates()).toBe(1);
+    } finally { await worker.stop(); }
+    expect((await press({ start: false, poolId })).status).toBe(evidence === 'same key' ? 200 : 409);
+}, 60_000);
+
+it('deletes the server that finishes creating after Cancel and a lifecycle pass', async () => {
+    const { web, ssh, request, person, post, press } = await openPress();
+    onTestFinished(() => ssh.close());
+    const createSent = createDeferred<void>();
+    const finishCreate = createDeferred<void>();
+    const fetchProvider: typeof fetch = async (url, init) => {
+        if (new URL(String(url)).pathname === '/v1/servers' && init?.method === 'POST') {
+            createSent.resolve();
+            await finishCreate.promise;
+        }
+        return await request(url, init);
+    };
+    const worker = startHostedPresetWorker({ serverRole: 'all', redisEnabled: false, fetch: fetchProvider, onError: vi.fn() });
+    try {
+        await worker.settled();
+        const started = await press({ start: false });
+        expect(started.status, JSON.stringify(started.body)).toBe(200);
+        const { id: managedId, intentRevision: expectedIntentRevision } = started.body.machine;
+        const read = () => db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+        await createSent.promise;
+        expect(await read()).toMatchObject({ creationState: 'active', allocation: 'may-exist' });
+
+        // The enrolled-machine sweep starts only after the drain's orphan pass has completed.
+        const sweep = pauseSqliteRequest(request => request.model === 'ManagedMachine'
+            && request.action === 'findMany' && selectsField(request, 'enrolledMachine'));
+        let allocationWhileCreating: string;
+        let callsWhileCreating: string[];
+        try {
+            const cancelled = await post(person, managedMachineActionEndpointPathV1('machines.managed.cancel'), { homeId, managedId, expectedIntentRevision });
+            expect(cancelled).toMatchObject({ status: 200, body: { machine: { creationState: 'canceled', allocation: 'may-exist' } } });
+            await sweep.reached;
+            allocationWhileCreating = (await read()).allocation;
+            callsWhileCreating = [...web.calls];
+        } finally { sweep.restore(); }
+
+        finishCreate.resolve();
+        await worker.settled();
+        worker.wake();
+        await worker.settled();
+
+        expect(web.creates()).toBe(1);
+        expect(web.calls.filter(call => call.startsWith('DELETE /servers/'))).toHaveLength(1);
+        expect(web.servers.size).toBe(0);
+        expect(await read()).toMatchObject({ creationState: 'canceled', allocation: 'confirmed-absent' });
+        expect(allocationWhileCreating).toBe('may-exist');
+        expect(callsWhileCreating).toEqual([]);
+    } finally { finishCreate.resolve(); await worker.stop(); }
+}, 60_000);
 
 it('makes the computer a person pressed for and hands it their Start once, with every other device off', async () => {
     const { web, ssh, startWorker, account, preset, runState, person, signIn, post, press, joined, agentStart, computers, shown, onError } = await openPress();
