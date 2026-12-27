@@ -9,6 +9,7 @@ import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationH
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 
 import { registerTeamRoutes } from './registerTeamRoutes';
+import { registerTeamMemberRoutes } from './memberships/registerTeamMemberRoutes';
 
 const DAY = 86_400_000;
 const START = Date.UTC(2026, 10, 2);
@@ -27,6 +28,7 @@ describe('Team usage sharing', () => {
             env: { HAPPIER_FEATURE_TEAMS__ENABLED: '1' } });
         app = createAuthenticatedTestApp();
         registerTeamRoutes(app);
+        registerTeamMemberRoutes(app);
         registerAccountUsageRoutes(app);
         await app.ready();
     }, 180_000);
@@ -309,7 +311,12 @@ describe('Team usage sharing', () => {
         expect((await readShared(owner.id, teamId)).members.get(member.id)?.usage).not.toBeNull();
         expect((await readShared(owner.id, otherTeamId)).members.get(member.id)?.usage).toBeNull();
 
-        await db.teamMembership.update({ where: { teamId_accountId: { teamId, accountId: member.id } }, data: { status: 'suspended' } });
+        const { id: membershipId } = await db.teamMembership.findUniqueOrThrow({ where: { teamId_accountId: { teamId, accountId: member.id } } });
+        const changeMembership = async (operation: 'suspend' | 'reactivate' | 'remove') => {
+            const response = await post(`/v1/teams/members/${operation}`, owner.id, { v: 1, teamId, membershipId });
+            expect(response.statusCode, response.body).toBe(200);
+        };
+        await changeMembership('suspend');
         expect((await readShared(owner.id, teamId)).members.has(member.id)).toBe(false);
         // The choice stays the member's; what a Team may read of them doesn't change with it.
         const choose = async (id: string) => {
@@ -319,6 +326,20 @@ describe('Team usage sharing', () => {
         };
         await choose(teamId);
         expect((await readShared(owner.id, teamId)).members.has(member.id)).toBe(false);
+        await changeMembership('reactivate');
+        expect((await readShared(owner.id, teamId)).members.get(member.id)).toMatchObject({
+            sharing: { level: 'totals', includeOutside: true }, usage: { totals: { tokens: { total: 47_300 } } },
+        });
+        await changeMembership('remove');
+        expect((await readShared(owner.id, teamId)).members.has(member.id)).toBe(false);
+        const rejoined = await post('/v1/teams/members/add', owner.id, {
+            v: 1, teamId, accountId: member.id, role: 'member', historyAccess: 'from_membership',
+        });
+        expect(rejoined.statusCode, rejoined.body).toBe(200);
+        expect((await post('/v1/teams/usage/sharing', member.id, { v: 1, teamId })).json()).toEqual({ level: 'none', includeOutside: false });
+        expect((await readShared(owner.id, teamId)).members.get(member.id)).toEqual({
+            accountId: member.id, sharing: { level: 'none', includeOutside: false }, usage: null,
+        });
         await db.team.update({ where: { id: otherTeamId }, data: { archivedAt: new Date() } });
         await choose(otherTeamId);
         expect((await post('/v1/teams/usage/shared', owner.id, { v: 1, teamId: otherTeamId, ...days })).json()).toEqual({ error: 'team_forbidden' });

@@ -165,10 +165,12 @@ describe("Team routes (SQLite integration)", () => {
 
     it("returns the Team's current usage and member attribution to its admins only", async () => {
         const owner = await account();
+        const homeAdmin = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain', homeRole: 'admin' } });
         const member = await account();
         const stranger = await account();
         const team = await db.team.create({ data: { name: `Usage ${crypto.randomUUID()}`, paidSeats: 2,
-            memberships: { create: [{ accountId: owner.id, role: 'owner' }, { accountId: member.id, role: 'member' }] } },
+            memberships: { create: [{ accountId: owner.id, role: 'owner' }, { accountId: homeAdmin.id, role: 'admin' },
+                { accountId: member.id, role: 'member' }] } },
         select: { id: true } });
         const cloudApp = createAuthenticatedTestApp();
         const priorPlansConfig = process.env.HAPPIER_PLANS__CONFIG;
@@ -193,6 +195,13 @@ describe("Team routes (SQLite integration)", () => {
             expect(body.members).toEqual([{ accountId: owner.id, meters: [{
                 metric: 'growth_social_jobs', reserved: 0, settled: 1,
             }] }]);
+            expect((await read(homeAdmin.id)).json()).toEqual(body);
+            await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: { v: 99 } } });
+            const malformed = await Promise.all([read(owner.id), read(homeAdmin.id)]);
+            expect(malformed.map(res => ({ status: res.statusCode, error: res.json().error }))).toEqual([
+                { status: 503, error: 'team_authentication_unavailable' },
+                { status: 503, error: 'team_authentication_unavailable' },
+            ]);
         } finally {
             await cloudApp.close();
             if (priorPlansConfig === undefined) delete process.env.HAPPIER_PLANS__CONFIG;

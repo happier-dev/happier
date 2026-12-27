@@ -38,7 +38,7 @@ import { readTeamOperationAuthenticationFromRequest } from "./actorContext";
 import { createTeamRouteApp } from "./teamRouteApp";
 import { readTeamSharedResourcesSummaryInTx } from './sharedResources';
 import { readOwnTeamUsageNames, readSharedTeamUsageNamesInTx, writeOwnTeamUsageNamesInTx } from './usageNames';
-import { readOwnTeamUsageSharingInTx, readSharedTeamUsage, setOwnTeamUsageSharingInTx } from './usageSharing';
+import { admitSharedUsageReaderInTx, readOwnTeamUsageSharingInTx, readSharedTeamUsage, setOwnTeamUsageSharingInTx } from './usageSharing';
 import { readTeamQuotaSnapshotInTx } from '@/app/plans/planQuotaSnapshot';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { resolveServerFeaturesForGating } from '@/app/features/catalog/serverFeatureGate';
@@ -119,12 +119,11 @@ export function registerTeamRoutes(
         }
         const { teamId } = request.body;
         const result = await inReadSnapshot(async tx => {
-            const access = await readTeamSummaryForActorInTx(tx, {
+            const access = await admitSharedUsageReaderInTx(tx, {
                 teamId, actorAccountId: request.userId,
                 authentication: readTeamOperationAuthenticationFromRequest(request, requestEnv),
             });
             if (!access.ok) return access;
-            if (!access.team.capabilities.manageMembers) return { ok: false as const, error: 'team_forbidden' as const };
             const usage = await readTeamQuotaSnapshotInTx(tx, { teamId, env: requestEnv });
             return usage ? { ok: true as const, usage } : { ok: false as const, error: 'team_not_found' as const };
         });
