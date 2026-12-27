@@ -2372,10 +2372,12 @@ it.each([
     const addressed = !removeMention && !askedByPattern;
     const mention = { kind: 'happier.session', ref: 'session:reviewer-session',
         label: 'Reviewer', tokenText: '@Reviewer', start: 0, end: 9 };
-    const retainedDraft = '@Reviewer What should we ship?';
+    const person = { kind: 'happier.account', ref: 'account:alice',
+        label: 'Alice', tokenText: '@Alice', start: 10, end: 16 };
+    const retainedDraft = askedByPattern ? '@Reviewer @Alice What should we ship?' : '@Reviewer What should we ship?';
     const submittedDraft = removeMention ? 'What should we ship?' : retainedDraft;
     writeDiscussionSessionDraft({ scope: accountLifetime.scope, address,
-        patch: { text: retainedDraft, mentions: [mention] } });
+        patch: { text: retainedDraft, mentions: askedByPattern ? [mention, person] : [mention] } });
     const tab = { ...createWorkflowStartDetailsTab({ kind: 'catalog', workflow: 'builtin:plan-with-a-panel' }, 'Panel',
         { kind: 'discussion', discussion }), isPinned: true, isPreview: false };
     const paneRef: { current: ReturnType<typeof useAppPaneScope> | null } = { current: null };
@@ -2398,8 +2400,10 @@ it.each([
         origin = await body.prepareOrigin!({ runId: 'workflow-question', inputs, retainedDraft, submittedDraft });
     });
     const committed = fixture.messages.find(message => message.localId === 'workflow-run:workflow-question');
-    expect(committed?.content).toEqual({ t: 'plain', v: { v: 1, parts: !addressed
-        ? [{ t: 'text', text: submittedDraft }]
+    expect(committed?.content).toEqual({ t: 'plain', v: { v: 1, parts: askedByPattern
+        ? [{ t: 'text', text: '@Reviewer ' }, { t: 'mention', participant: { kind: 'account', accountId: 'alice' } },
+            { t: 'text', text: ' What should we ship?' }]
+        : !addressed ? [{ t: 'text', text: submittedDraft }]
         : [{ t: 'mention', participant: { kind: 'session', sessionId: 'reviewer-session' } },
             { t: 'text', text: ' What should we ship?' }] } });
     const posted = homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request => request.method === 'POST').at(-1)?.input;

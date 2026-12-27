@@ -446,15 +446,17 @@ function resolveWorkflowProblemCopy(
             ...GENERIC_SHAPE, messageKey: 'workflows.triggers.hosted.cloudReadableLogin', repair: 'none',
         });
         const discussionCode = DiscussionErrorCodeV1Schema.safeParse(error.rawCode);
-        if (discussionCode.success) {
-            const details = error.rawDetails;
-            const label = discussionFailureLabel(discussionCode.data);
+        const details = error.rawDetails;
+        const originatedInDiscussion = details && typeof details === 'object' && 'origin' in details && details.origin === 'discussion';
+        if (discussionCode.success || (originatedInDiscussion && error.rawCode === 'outcome_unknown')) {
+            const code = discussionCode.success ? discussionCode.data : 'outcome_unknown';
+            const label = discussionFailureLabel(code);
             const participant = details && typeof details === 'object' && 'participantLabel' in details
                 && typeof details.participantLabel === 'string' ? details.participantLabel : null;
             return {
                 ...present(null, { ...GENERIC_SHAPE, repair: 'none' }),
                 message: participant === null ? label
-                    : discussionCode.data === 'discussion_access_forbidden'
+                    : code === 'discussion_access_forbidden'
                         ? t('session.collaboration.discussion.invite.sessionRefused', { name: participant })
                         : `${participant} · ${label}`,
             };

@@ -17,6 +17,7 @@ export async function prepareDiscussionParticipantMentions(input: Readonly<{
     repository: DiscussionRepository;
     inviteExecutable: ReturnType<typeof useDiscussionParticipantManagement>['inviteExecutable'];
     isCurrent(): boolean;
+    alreadyAskedSessionIds?: readonly string[];
 }>): Promise<DiscussionParticipantMentionPreparation> {
     const refuse = (errorCode: string): DiscussionParticipantMentionPreparation => ({ kind: 'refused', outcome: { kind: 'failed', errorCode } });
     if (!input.isCurrent()) return refuse('canceled');
@@ -25,7 +26,17 @@ export async function prepareDiscussionParticipantMentions(input: Readonly<{
         const participant = readDiscussionMentionParticipant(mention);
         return participant?.kind === 'model' ? [participant.participantSlotId] : [];
     }))];
-    if (slots.length === 0) return { kind: 'ready', content: buildDiscussionContent(input.document.text, mentions) };
+    const buildContent = (sessions?: ReadonlyMap<string, string>) => {
+        const alreadyAsked = input.alreadyAskedSessionIds;
+        const addressed = alreadyAsked?.length ? mentions.filter(mention => {
+            const reference = readDiscussionMentionParticipant(mention);
+            const sessionId = reference?.kind === 'session' ? reference.sessionId
+                : reference?.kind === 'model' ? sessions?.get(reference.participantSlotId) : undefined;
+            return sessionId === undefined || !alreadyAsked.includes(sessionId);
+        }) : mentions;
+        return buildDiscussionContent(input.document.text, addressed, sessions);
+    };
+    if (slots.length === 0) return { kind: 'ready', content: buildContent() };
     try {
         const roster = await input.repository.participants(input.discussionId);
         if (!input.isCurrent()) return refuse('canceled');
@@ -60,7 +71,7 @@ export async function prepareDiscussionParticipantMentions(input: Readonly<{
                 sessions.set(slot, bound.sessionId);
             }
         }
-        return { kind: 'ready', content: buildDiscussionContent(input.document.text, mentions, sessions) };
+        return { kind: 'ready', content: buildContent(sessions) };
     } catch {
         return input.isCurrent() ? { kind: 'refused', outcome: { kind: 'checking' } } : refuse('canceled');
     }

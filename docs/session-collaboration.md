@@ -1179,7 +1179,9 @@ answer if the retained request is unavailable.
 Starting a Workflow from a Discussion likewise keeps its configuration and
 accepted Run in that Details destination. The existing Workflow controller owns
 reviewed inputs and pending submission across dismissal; the Discussion adapter
-keeps report-back and draft currentness. Ordinary Discussion creation, replies
+keeps report-back and draft currentness. It prepares typed references and model
+slots through ordinary Discussion Send and suppresses addressing the Sessions
+the Workflow already asks. Ordinary Discussion creation, replies
 and prepared text sent to a Session continue through their existing owners.
 
 In unreleased 0.3 source, `DiscussionWaitingApprovalCard` uses the shared
