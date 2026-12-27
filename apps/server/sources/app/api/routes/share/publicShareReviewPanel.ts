@@ -56,7 +56,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     let selected: string | null = null;
     let picked: Readonly<{ pin: PublicShareReviewPin; label: string }> | null = null;
     let editing: Readonly<{ id: string; text: string }> | null = null;
-    let replying: Readonly<{ id: string; text: string }> | null = null;
+    let replying: string | null = null;
+    const replyDrafts = new Map<string, Readonly<{ text: string }>>();
     let deleting: string | null = null;
     let reacting: string | null = null;
     let writing: Promise<boolean> | null = null;
@@ -202,7 +203,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         selected = null;
         picked = null;
         editing = null;
-        discardReply();
+        if (replying !== null) discardReply(replying);
+        replyDrafts.clear();
         deleting = null;
         reacting = null;
     }
@@ -401,7 +403,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                     if (!result.ok) { await failWrite(result.failure); return false; }
                     comments = comments.filter(entry => entry.id !== comment.id);
                     if (editing?.id === comment.id) editing = null;
-                    if (replying?.id === comment.id) discardReply();
+                    discardReply(comment.id);
                     deleting = null;
                     return true;
                 });
@@ -418,9 +420,9 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                 row.append(people);
             }
             if (root) row.append(listButton('Reply', () => {
-                if (replying?.id !== comment.id) {
+                if (replying !== comment.id) {
                     client.discardPostDraft('reply');
-                    replying = { id: comment.id, text: '' };
+                    replying = comment.id;
                     render();
                 }
                 list.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')?.focus();
@@ -432,13 +434,18 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         }
         return node;
     }
-    function discardReply() {
+    function discardReply(id: string) {
+        replyDrafts.delete(id);
+        if (replying !== id) return;
         replying = null;
         client.discardPostDraft('reply');
     }
     function discardMissingDrafts() {
         if (editing && !comments.some(comment => comment.id === editing?.id)) editing = null;
-        if (replying && !comments.some(comment => comment.id === replying?.id)) discardReply();
+        for (const id of replyDrafts.keys()) {
+            if (!comments.some(comment => comment.id === id)) discardReply(id);
+        }
+        if (replying !== null && !comments.some(comment => comment.id === replying)) discardReply(replying);
     }
     function render() {
         const activeDraft = editing || replying ? list.querySelector<HTMLTextAreaElement>('textarea:focus') : null;
@@ -465,28 +472,31 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                     nested.setAttribute('data-comment-reply', '');
                     item.append(nested);
                 }
-                if (replying?.id === root.id) {
+                if (replying === root.id) {
                     const area = element('textarea', { rows: '2', 'aria-label': 'Reply', placeholder: 'Reply…' });
-                    area.value = replying.text;
+                    area.value = replyDrafts.get(root.id)?.text ?? '';
                     onList(area, 'input', () => {
                         client.discardPostDraft('reply');
-                        replying = { id: root.id, text: area.value };
+                        replyDrafts.set(root.id, { text: area.value });
                     });
                     const row = element('div', { 'data-comment-actions': '' });
                     if (canPost()) row.append(listButton('Reply', () => {
                         const reply = area.value.trim();
                         if (!reply || !guestName()) { if (!guestName()) { notice = 'Add your name below to reply.'; render(); } return; }
                         rememberName();
-                        const submittedReply = replying;
+                        const submittedReply = replyDrafts.get(root.id);
                         void act(async () => {
                             const result = await client.post({ text: reply, name: guestName(), replyTo: root.id });
                             if (!result.ok) { await failWrite(result.failure); return false; }
                             showPostedComment(result.value);
-                            if (replying === submittedReply) replying = null;
+                            if (replyDrafts.get(root.id) === submittedReply) {
+                                replyDrafts.delete(root.id);
+                                if (replying === root.id) replying = null;
+                            }
                             return true;
                         }, true);
                     }, { 'data-primary': '' }));
-                    row.append(listButton('Cancel', () => { discardReply(); render(); }));
+                    row.append(listButton('Cancel', () => { discardReply(root.id); render(); }));
                     item.append(area, row);
                 }
                 onList(item, 'click', () => select(root, item));

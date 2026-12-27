@@ -753,6 +753,51 @@ function threadFor(panel: HTMLElement, text: string): HTMLElement {
   return thread!;
 }
 
+it("keeps each unsent guest reply while moving between threads on the same page", async () => {
+  const panel = document.createElement("aside");
+  document.body.append(panel);
+  const controller = new AbortController();
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({
+    ...openReview, nextBeforeSeq: null, comments: [
+      plainComment("first", "First comment", 1),
+      plainComment("second", "Second comment", 2),
+    ],
+  }));
+  const reply = (thread: string) => clickButton(threadFor(panel, thread), "Reply");
+  const field = (thread: string) =>
+    threadFor(panel, thread).querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')!;
+  const write = (thread: string, value: string) => {
+    const input = field(thread);
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.textContent).toContain("Second comment"));
+    reply("First comment");
+    write("First comment", "Keep this wording 🌱");
+    reply("First comment");
+    expect(field("First comment").value).toBe("Keep this wording 🌱");
+
+    reply("Second comment");
+    write("Second comment", "Another thought 🧭");
+    reply("First comment");
+    expect(field("First comment").value).toBe("Keep this wording 🌱");
+    reply("Second comment");
+    expect(field("Second comment").value).toBe("Another thought 🧭");
+
+    clickButton(threadFor(panel, "Second comment"), "Cancel");
+    reply("Second comment");
+    expect(field("Second comment").value).toBe("");
+    reply("First comment");
+    expect(field("First comment").value).toBe("Keep this wording 🌱");
+  } finally {
+    controller.abort();
+    panel.remove();
+  }
+});
+
 it("focuses an open reply and preserves its prepared post when returning to the same comment", async () => {
   const panel = document.createElement("aside");
   document.body.append(panel);
