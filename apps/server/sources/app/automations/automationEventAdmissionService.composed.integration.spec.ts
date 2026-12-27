@@ -3012,6 +3012,40 @@ describe("Automation Event admission", () => {
         expect(await db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).toBe(2);
     });
 
+    it.each([
+        { mode: "plain", scope: "Account" }, { mode: "plain", scope: "Session" },
+        { mode: "e2ee", scope: "Account" }, { mode: "e2ee", scope: "Session" },
+    ] as const)("keeps the trigger's saved approval choice on the Run its Event starts ($mode, $scope)", async ({ mode, scope }) => {
+        await seed();
+        const e2ee = mode === "e2ee" ? (await configureE2eeEventAutomation()).e2ee : undefined;
+        const workflow = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Handle Event" });
+        if (workflow.workflow.t !== "plain") throw new Error("Expected plain Workflow fixture");
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2(e2ee ? { ...workflow,
+            workflow: { t: "encrypted", c: sealAccountScopedBlobCiphertext({
+                writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
+                kind: "automation_template_payload", material: e2ee.snapshot.material, payload: workflow.workflow.v,
+                randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index + 31),
+            }) },
+        } : workflow);
+        if (recipe.kind !== "available") throw new Error("Expected a Workflow recipe");
+        const session = scope === "Session" ? await db.session.create({ data: {
+            accountId: ACCOUNT_ID, tag: randomUUID(), encryptionMode: mode, metadata: "{}",
+        } }) : null;
+        await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
+            templateCiphertext: recipe.serialized, targetType: null, scopeSessionId: session?.id ?? null,
+        } });
+        const event = input();
+        const admitted = await admitAutomationEventV1Raw({ accountId: ACCOUNT_ID, caller, input: event,
+            ...(e2ee ? { hostEvidence: encryptedHostEvidence({ event, snapshot: e2ee.snapshot,
+                accountCurrentness: e2ee.accountCurrentness }) } : {}) });
+        expect(admitted.results).toMatchObject([{ kind: "admitted" }]);
+        // The computer reads the choice from these bytes, so an explicit "Use Account settings" stays different from none.
+        const { definitionEnvelope } = await db.automationTrigger.findUniqueOrThrow({ where: { id: TRIGGER_ID } });
+        expect(definitionEnvelope).not.toBeNull();
+        expect(await db.automationRun.findFirstOrThrow({ where: { automationId: AUTOMATION_ID } }))
+            .toMatchObject({ admittedPresetPlacement: { triggerDefinitionEnvelope: definitionEnvelope } });
+    });
+
     it("refuses one encrypted occurrence claimed twice with disagreeing evidence before writing any Run", async () => {
         await seed();
         const { e2ee } = await configureE2eeEventAutomation();

@@ -414,12 +414,14 @@ export type PreloadedAutomationAdmissionTrigger = AutomationAdmissionTrigger & R
 }>;
 
 export function toPreloadedAdmissionTrigger(
-    trigger: Omit<AutomationAdmissionTrigger, "definitionEnvelope" | "eventPluginId" | "eventLocalId"> & Readonly<{
+    trigger: Omit<AutomationAdmissionTrigger, "definitionEnvelope" | "eventPluginId" | "eventLocalId">
+        & Partial<Pick<AutomationAdmissionTrigger, "definitionEnvelope" | "eventPluginId" | "eventLocalId">> & Readonly<{
         automation: { scopeSessionId: string | null };
     }>,
 ): PreloadedAutomationAdmissionTrigger {
-    const { id, automationId, enabled, revision, kind, scheduleKind } = trigger;
-    return { id, automationId, enabled, revision, kind, scheduleKind, eventPluginId: null, eventLocalId: null, definitionEnvelope: null,
+    // An Event's saved definition holds its approval choice, which its Run keeps.
+    const { id, automationId, enabled, revision, kind, scheduleKind, eventPluginId = null, eventLocalId = null, definitionEnvelope = null } = trigger;
+    return { id, automationId, enabled, revision, kind, scheduleKind, eventPluginId, eventLocalId, definitionEnvelope,
         scopeSessionId: trigger.automation.scopeSessionId };
 }
 
