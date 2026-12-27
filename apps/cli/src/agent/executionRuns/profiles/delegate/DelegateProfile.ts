@@ -83,54 +83,34 @@ function normalizeDelegateBoundedCompletion(params: Readonly<{
     })),
   });
   const parsedModel = ModelOutputSchema.safeParse(parsedJson);
-  if (!parsedModel.success) {
-    const delegateRecovery = params.structuredOutputRecovery?.delegate;
-    const loose =
-      delegateRecovery === 'loose-deliverables' || delegateRecovery === 'loose-deliverables-with-single-fallback'
-        ? deriveLooseDelegateDeliverables(trimmed)
-          ?? (delegateRecovery === 'loose-deliverables-with-single-fallback' ? deriveSingleDeliverableFallback(trimmed) : null)
-        : null;
-    if (loose) {
-      const payload = DelegateOutputV1Schema.parse({
-        runRef: {
-          runId: params.runId,
-          callId: params.callId,
-          backendId: params.backendId,
-          backendTarget: params.backendTarget,
-        },
-        ...redactDelegateProse(loose),
-        generatedAtMs: params.finishedAtMs,
-      });
-
-      const summary = payload.summary || 'Delegation completed.';
-      const structuredMeta: ExecutionRunStructuredMeta = { kind: 'delegate_output.v1', payload };
-
-      const deliverablesDigest = payload.deliverables.slice(0, 20).map((d) => ({
-        id: d.id,
-        title: d.title,
-        ...(d.details ? { details: d.details.slice(0, 500) } : {}),
-      }));
-
-      return {
-        status: 'succeeded',
-        summary,
-        toolResultOutput: {
-          status: 'succeeded',
-          summary,
-          runId: params.runId,
-          callId: params.callId,
-          sidechainId: params.sidechainId,
-          backendId: params.backendId,
-          intent: 'delegate',
-          startedAtMs: params.startedAtMs,
-          finishedAtMs: params.finishedAtMs,
-          deliverablesDigest,
-        },
-        toolResultMeta: { happier: structuredMeta } as any,
-        structuredMeta,
-      };
-    }
-
+  const runRef = {
+    runId: params.runId,
+    callId: params.callId,
+    backendId: params.backendId,
+    backendTarget: params.backendTarget,
+  };
+  const delegateRecovery = params.structuredOutputRecovery?.delegate;
+  const model = parsedModel.success ? parsedModel.data
+    : delegateRecovery === 'loose-deliverables' || delegateRecovery === 'loose-deliverables-with-single-fallback'
+      ? deriveLooseDelegateDeliverables(trimmed)
+        ?? (delegateRecovery === 'loose-deliverables-with-single-fallback' ? deriveSingleDeliverableFallback(trimmed) : null)
+      : null;
+  const report = parsedModel.success ? parsedModel.data : null;
+  const prose = model ? redactDelegateProse(model) : null;
+  const workerReport = prose && report && (report.evidence !== undefined || report.deviations !== undefined || report.nextStep !== undefined)
+    ? SessionUpdatePostInputV1Schema.safeParse({
+        summary: prose.summary,
+        deliverables: redactTranscriptSecrets(report.evidence),
+        deviations: redactTranscriptSecrets(report.deviations),
+        nextStep: redactTranscriptSecrets(report.nextStep),
+      }) : null;
+  const parsed = prose && DelegateOutputV1Schema.safeParse({
+    runRef,
+    ...prose,
+    ...(workerReport?.success ? { workerReport: workerReport.data } : {}),
+    generatedAtMs: params.finishedAtMs,
+  });
+  if (!parsed || !parsed.success) {
     const summary = describeUnreadableAnswer('delegate', trimmed);
     return {
       status: 'failed',
@@ -149,27 +129,7 @@ function normalizeDelegateBoundedCompletion(params: Readonly<{
       },
     };
   }
-
-  const modelResult = parsedModel.data;
-  const prose = redactDelegateProse(modelResult);
-  const workerReport = modelResult.evidence !== undefined || modelResult.deviations !== undefined || modelResult.nextStep !== undefined
-    ? SessionUpdatePostInputV1Schema.safeParse({
-        summary: prose.summary,
-        deliverables: redactTranscriptSecrets(modelResult.evidence),
-        deviations: redactTranscriptSecrets(modelResult.deviations),
-        nextStep: redactTranscriptSecrets(modelResult.nextStep),
-      }) : null;
-  const payload = DelegateOutputV1Schema.parse({
-    runRef: {
-      runId: params.runId,
-      callId: params.callId,
-      backendId: params.backendId,
-      backendTarget: params.backendTarget,
-    },
-    ...prose,
-    ...(workerReport?.success ? { workerReport: workerReport.data } : {}),
-    generatedAtMs: params.finishedAtMs,
-  });
+  const payload = parsed.data;
 
   const summary = payload.summary || 'Delegation completed.';
   const structuredMeta: ExecutionRunStructuredMeta = { kind: 'delegate_output.v1', payload };
@@ -195,7 +155,7 @@ function normalizeDelegateBoundedCompletion(params: Readonly<{
       finishedAtMs: params.finishedAtMs,
       deliverablesDigest,
     },
-    toolResultMeta: { happier: structuredMeta } as any,
+    toolResultMeta: { happier: structuredMeta },
     structuredMeta,
   };
 }

@@ -427,6 +427,54 @@ describe('executeBoundedBackendRun', () => {
       expect(ExecutionRunErrorSchema.parse(projectExecutionRunPublicState(finished).error)).toEqual(finished.error);
     });
 
+    it.each([
+      {
+        intent: 'plan',
+        invalid: { sections: [{ title: 'T'.repeat(201), items: ['I'.repeat(2001)] }] },
+        corrected: { sections: [{ title: 'Steps', items: ['Check the links'] }] },
+      },
+      {
+        intent: 'delegate',
+        invalid: { deliverables: [{ id: 'links', title: 'T'.repeat(401) }] },
+        corrected: { deliverables: [{ id: 'links', title: 'Checked the links' }] },
+      },
+    ] as const)('repairs an out-of-bounds $intent result once', async ({ intent, invalid, corrected }) => {
+      const state: ExecutionRunState = {
+        runId: 'structured-run', callId: 'structured-call', sidechainId: 'structured-side', sessionId: null,
+        depth: 0, intent, backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
+        instructions: 'Check the links.', permissionMode: 'default', retentionPolicy: 'ephemeral',
+        runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 0,
+      };
+      const replies = [
+        { summary: 'Links checked', ...invalid },
+        { summary: 'Links checked', ...corrected },
+      ];
+      let turns = 0;
+      const runtime = createRuntime({
+        async deliverInput() {
+          controller.buffer = JSON.stringify(replies[turns++] ?? {});
+          return { status: 'admitted' };
+        },
+        async waitForTurnCompletion() {},
+      });
+      const controller = createController(runtime, 'structured-runtime');
+      const controllers = new Map([[state.runId, controller]]);
+      const runs = new Map([[state.runId, state]]);
+      const sendAcp = async () => {};
+      await executeBoundedBackendRun({
+        ...state, params: state, runs, controllers, sendAcp, parentProvider: 'codex',
+        getNowMs: () => 1, boundedTimeoutMs: null,
+        finishRun: async (runId, next, toolResult, structuredMeta) => {
+          await finishExecutionRun({ runId, next, toolResult, structuredMeta, runs, controllers, budgetRegistry: null,
+            parentProvider: 'codex', sendAcp, terminalMarkerWritePromises: new Map(), enqueueMarkerWrite: async () => {} });
+        },
+      });
+      expect(runs.get(state.runId)).toMatchObject({
+        status: 'succeeded', structuredMeta: { payload: { summary: 'Links checked', ...corrected } },
+      });
+      expect(turns).toBe(2);
+    });
+
     it('retains the exact initial Agent result after bounded controller settlement', async () => {
       const runId = 'run-agent-result';
       let ctrl!: ExecutionRunBackendController;
