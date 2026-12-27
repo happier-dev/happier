@@ -267,7 +267,9 @@ export async function checkRelayRuntimeHealth(params: Readonly<{
   }>>;
 }>): Promise<RelayRuntimeHealthResult> {
   const host = String(params.host ?? '').trim() || '127.0.0.1';
-  const port = Number.isFinite(params.port) ? Math.floor(params.port) : 3005;
+  const socketHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  // URL.port is empty for the default HTTP port. Callers parse it as NaN or 0.
+  const port = Number.isFinite(params.port) && params.port > 0 ? Math.floor(params.port) : 80;
   const timeoutMs = Number.isFinite(params.timeoutMs) ? Math.max(1, Math.floor(params.timeoutMs)) : 30_000;
   const url = buildRelayRuntimeUrl({ host, port, path: params.path ?? '/health' });
 
@@ -297,7 +299,7 @@ export async function checkRelayRuntimeHealth(params: Readonly<{
     const attemptTimeoutMs = Math.max(1, Math.min(1_000, remaining));
     let portOpen = false;
     try {
-      portOpen = await params.probePortOpen({ host, port, timeoutMs: attemptTimeoutMs });
+      portOpen = await params.probePortOpen({ host: socketHost, port, timeoutMs: attemptTimeoutMs });
     } catch {
       portOpen = false;
     }
