@@ -6060,9 +6060,10 @@ as effect authority. Suggestion reads observe Account declines once per candidat
 person-facing suggestions do not read decline history.
 Batch Undo restores the container before its nested owners. For a supported Git main
 checkout, Review reports observed loss facts and prepares its workspace references
-through the Project retirement owner. Trash moves the checkout and its common Git
-directory together. Dependent registrations remain intact and become usable when Undo
-restores the original path. Review exposes a typed limitation when checkout facts or
+through the Project retirement owner. It retires portable Home workspace references
+under their original row keys, even when the daemon uses a different local connection
+profile. Trash moves the checkout and its common Git directory together. Undo
+restores the original path and makes dependent registrations usable again. Review exposes a typed limitation when checkout facts or
 the reference owner are unavailable.
 Existing `scm.worktree.remove` and `session.delete` keep their own policy and behavior.
 Storage Actions declare the shared approval-narrowing seam: a signed subset can remove operands,

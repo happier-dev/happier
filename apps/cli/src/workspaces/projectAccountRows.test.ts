@@ -542,8 +542,11 @@ describe('Project snapshot refresh availability', () => {
 });
 
 describe('Project checkout retirement', () => {
-  const createOwner = () => createProjectWorkspaceRetirement({ authority: { credentials, serverId: ref.serverId, publication: 'installed' },
-    serverId: ref.serverId, machineId: ref.machineId, assertCurrentAuthority: async () => {} });
+  const createOwner = (serverId = ref.serverId) => {
+    const target = { serverId, machineId: ref.machineId, readHomeServerIdentityId: () => ref.serverId };
+    return createProjectWorkspaceRetirement({ ...target, authority: { credentials, serverId, publication: 'installed' },
+      assertCurrentAuthority: async () => {} });
+  };
   const row = (value: WorkspaceRefV1 = ref, revision = 2) => {
     const rowKey = { ...key, serverId: value.serverId, id: value.id };
     return { key: rowKey, revision, content: { t: 'plain', v: { key: rowKey, value } } };
@@ -560,30 +563,35 @@ describe('Project checkout retirement', () => {
       ['/v1/account/project-rows/list', { kinds: ['workspace-ref', 'relationship-graph'] }],
     ]);
   });
-  it('retires the reviewed main and dependent refs together and exactly restores their identities through Undo', async () => {
+  it.each([ref.serverId, 'local-config-profile'])('retires and restores the exact reviewed ref keys from profile %s', async serverId => {
     const dependent = { ...ref, id: 'external-worktree', rootPath: '/other/branch', projectKey: 'retained-project' };
     const nested = { ...ref, id: 'nested-project', rootPath: '/work/a/nested' };
+    const alias = { ...ref, serverId, rootPath: '/work/a/legacy-checkout' };
+    const reviewed = serverId === ref.serverId ? [ref, dependent, nested] : [ref, dependent, nested, alias];
     const unrelated = { ...ref, id: 'unrelated', rootPath: '/work/a2' };
     const ancestor = { ...ref, id: 'ancestor', rootPath: '/work' };
     const foreignMachine = { ...ref, id: 'other-machine', machineId: 'machine-b' };
+    const foreignHome = { ...ref, id: 'other-home', serverId: 'other-home-server' };
     const independent = { ...ref, id: 'independent-repository', rootPath: `${dependent.rootPath}/nested` };
     const organizationKey = { kind: 'project-organization' as const, serverId: ref.serverId, projectKey: 'retained-project' };
-    const rows = [row(), row(dependent), row(nested), row(unrelated), row(ancestor), row(foreignMachine), row(independent),
+    const rows = [...reviewed.map(value => row(value)), row(unrelated), row(ancestor), row(foreignMachine), row(foreignHome), row(independent),
       { key: organizationKey, revision: 3, content: { t: 'plain', v: { key: organizationKey, value: { pinned: true } } } }];
     boundary(rows);
-    const owner = createOwner();
+    const owner = createOwner(serverId);
     const prepared = await owner.prepare({ rootPath: ref.rootPath, dependentWorktreePaths: [dependent.rootPath] });
     // The real producer must survive the existing JSON-only Trash owner-data boundary.
     const retained = JSON.parse(JSON.stringify(prepared.ownerData));
     await owner.assertCurrent(retained);
     await owner.retire(retained);
-    expect(getActiveProjectAccountRowsSnapshot()?.workspaceRefs).toEqual([unrelated, ancestor, foreignMachine, independent]);
-    expect((await readProjectAccountRows({ credentials, serverId: ref.serverId, selection: { kinds: ['workspace-ref'] } })).workspaceRefs).toEqual([unrelated, ancestor, foreignMachine, independent]);
+    if (serverId === ref.serverId) {
+      expect(getActiveProjectAccountRowsSnapshot()?.workspaceRefs).toEqual([unrelated, ancestor, foreignMachine, foreignHome, independent]);
+    }
+    expect((await readProjectAccountRows({ credentials, serverId, selection: { kinds: ['workspace-ref'] } })).workspaceRefs).toEqual([unrelated, ancestor, foreignMachine, foreignHome, independent]);
     await owner.retire(retained);
     await owner.reinstate(retained, ref.rootPath);
     await owner.reinstate(retained, ref.rootPath);
-    const restored = await readProjectAccountRows({ credentials, serverId: ref.serverId, selection: { kinds: ['workspace-ref', 'project-organization'] } });
-    expect(restored.workspaceRefs).toEqual([ref, dependent, nested, unrelated, ancestor, foreignMachine, independent]);
+    const restored = await readProjectAccountRows({ credentials, serverId, selection: { kinds: ['workspace-ref', 'project-organization'] } });
+    expect(restored.workspaceRefs).toEqual([...reviewed, unrelated, ancestor, foreignMachine, foreignHome, independent]);
     expect(restored.organizations).toMatchObject([{ key: organizationKey, revision: 3, value: { pinned: true } }]);
   });
   it('rejects reviewed state changes and never overwrites a ref recreated after retirement', async () => {
@@ -609,7 +617,7 @@ describe('Project checkout retirement', () => {
       createdAtMs: 1, updatedAtMs: 1, contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } };
     const post = boundary([row(), row(other), { key: graphKey, revision: 2,
       content: { t: 'plain', v: { key: graphKey, value: { relationships: [relationship] } } } }]);
-    await expect(createOwner().prepare({ rootPath: ref.rootPath })).rejects.toMatchObject({
+    await expect(createOwner('local-config-profile').prepare({ rootPath: ref.rootPath })).rejects.toMatchObject({
       code: 'workspace_ref_in_use', relationshipIds: ['paused-sync'],
     });
     expect(post.mock.calls.filter(([url]) => url.endsWith('/mutate'))).toHaveLength(0);

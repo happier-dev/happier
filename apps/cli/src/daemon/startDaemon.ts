@@ -3821,6 +3821,7 @@ export async function startDaemon(
               resolveProjectRuntime: async ingress => await apiMachine?.resolveProjectFiniteRuntime(ingress) ?? null }),
             checkoutReferences: createProjectWorkspaceRetirement({ authority: { credentials: capturedCredentials, serverId: target.serverId },
               serverId: target.serverId, machineId: target.machineId,
+              readHomeServerIdentityId: resolveBoundHomeServerIdentityId,
               assertCurrentAuthority: async () => {
                 const current = machineResourceTarget();
                 if (credentials !== capturedCredentials || !current || current.serverId !== target.serverId
