@@ -18,9 +18,12 @@ const logModule = 'team-usage-budget';
 /** The last finished day this Home has checked. */
 const CHECKED_DAY_KEY = 'team-usage-budget.checked.v1';
 /** What the App says in its own language (`teamUsageBudgetNoticeText.ts`), for an App that can't. */
-const title = ({ about, teamName, memberName, monthlyUsd }: TeamUsageBudgetNoticeV1) => monthlyUsd === undefined ? `A usage budget in ${teamName} is used up`
-    : about === 'team' ? `${teamName} is over its budget`
-    : about === 'self' ? `You are over your budget in ${teamName}` : `${memberName ?? 'A member'} is over their budget in ${teamName}`;
+function title({ about, teamName, memberName, monthlyUsd, incompleteHistory }: TeamUsageBudgetNoticeV1): string {
+    if (monthlyUsd === undefined) return `A usage budget in ${teamName} is used up`;
+    const message = about === 'team' ? `${teamName} is over its budget`
+        : about === 'self' ? `You are over your budget in ${teamName}` : `${memberName ?? 'A member'} is over their budget in ${teamName}`;
+    return incompleteHistory ? `${message}. Usage history is incomplete.` : message;
+}
 
 /**
  * Tells about amounts the shared usage has passed: owners and admins about each, a member about their own. Shared usage
@@ -63,9 +66,10 @@ async function notifyTeam(env: NodeJS.ProcessEnv, team: Readonly<{ id: string; n
     const wholeTeam = pending.some(({ subject }) => subject.kind === 'team');
     const members = await foldTeamSharedUsage(memberships.filter(membership => wholeTeam || pending.some(({ member }) => member === membership)),
         { firstDay: `${month}-01`, lastDay, isReaderClosed: () => false });
-    const over = pending.filter(({ subject, monthlyUsd }) => {
-        const used = readTeamUsageBudgetCostV1(subject, members);
-        return used !== null && isOverTeamUsageBudgetV1({ monthlyUsd }, readTeamUsageBudgetUsdV1(used));
+    const over = pending.flatMap(budget => {
+        const used = readTeamUsageBudgetCostV1(budget.subject, members);
+        return used !== null && isOverTeamUsageBudgetV1(budget, readTeamUsageBudgetUsdV1(used))
+            ? [{ ...budget, incompleteHistory: used.bound === 'partial' }] : [];
     });
     if (over.length === 0) return;
     const administrators = memberships.filter(({ role }) => role === TeamRole.owner || role === TeamRole.admin).map(({ accountId }) => accountId);
@@ -80,12 +84,13 @@ async function notifyTeam(env: NodeJS.ProcessEnv, team: Readonly<{ id: string; n
         if (told) for (const { key } of over) await remember(key, 'sent');
         return;
     }
-    for (const { monthlyUsd, member, key } of over) {
+    for (const { monthlyUsd, member, key, incompleteHistory } of over) {
+        const budgetFacts = { ...facts, monthlyUsd, ...(incompleteHistory ? { incompleteHistory: true as const } : {}) };
         const memberName = member && resolveAccountDisplayLabelV1(member.account);
-        const told = member ? [await notify(member.accountId, { ...facts, monthlyUsd, about: 'self' })] : [];
+        const told = member ? [await notify(member.accountId, { ...budgetFacts, about: 'self' })] : [];
         for (const accountId of administrators) {
             if (accountId === member?.accountId) continue;
-            told.push(await notify(accountId, { ...facts, monthlyUsd, ...(member ? { about: 'member', ...(memberName ? { memberName } : {}) } : { about: 'team' }) }));
+            told.push(await notify(accountId, { ...budgetFacts, ...(member ? { about: 'member', ...(memberName ? { memberName } : {}) } : { about: 'team' }) }));
         }
         if (told.includes(true)) await remember(key, 'sent');
     }

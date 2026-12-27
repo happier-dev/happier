@@ -42,6 +42,7 @@ import { teamUsageBudgetMoney } from './teamUsageBudgetMoney';
 import type { TeamUsagePeople } from './teamUsagePeople';
 
 const NOTHING: TeamUsageSharingV1 = { level: 'none', includeOutside: false };
+const LEVELS_WITHOUT_NAMES = TEAM_USAGE_SHARING_LEVELS_V1.filter((level) => TEAM_USAGE_NAME_LISTS_V1[level].length === 0);
 const sameChoice = (left: TeamUsageSharingV1, right: TeamUsageSharingV1) => left.level === right.level && left.includeOutside === right.includeOutside;
 
 function levelOption(level: TeamUsageSharingLevelV1): Readonly<{ id: TeamUsageSharingLevelV1; title: string; description: string }> {
@@ -67,7 +68,8 @@ function TeamUsageSharingBody(props: Readonly<{ context: TeamSectionContext }>) 
   const holdsNames = sharing.value !== null && TEAM_USAGE_NAME_LISTS_V1[sharing.value.level].length > 0;
   React.useEffect(() => { if (holdsNames) setKnowsNames(true); }, [holdsNames]);
   const offered = useTeamPlanRead(context, readTeamUsageSharingLevels, sharing.value !== null && !holdsNames && !knowsNames);
-  const levels = holdsNames || knowsNames ? TEAM_USAGE_SHARING_LEVELS_V1 : offered.value;
+  const levels = holdsNames || knowsNames ? TEAM_USAGE_SHARING_LEVELS_V1
+    : offered.value ?? (offered.failure ? LEVELS_WITHOUT_NAMES : null);
   const managers = useTeamManagerNames(context, true);
   // Where the Home has plans, the Team's plan shows each member's use of it whatever they choose here.
   const { plansState } = useTeamOverviewDestinations(context.address.serverId, context.team);
@@ -76,12 +78,13 @@ function TeamUsageSharingBody(props: Readonly<{ context: TeamSectionContext }>) 
   const [error, setError] = React.useState<HomeDomainFailure<string> | null>(null);
 
   const failed = [sharing, offered].find((read) => !read.value && read.failure);
+  const readFailure = failed?.failure
+    ? <TeamReadFailureRows testID="team-usage-sharing-load" failure={failed.failure} onRetry={failed.reload} address={context.address} serverId={context.address.serverId} />
+    : null;
   if (!sharing.value || !levels) {
     return (
       <ItemGroup title={t('teams.usage.shared.choiceTitle')}>
-        {failed?.failure
-          ? <TeamReadFailureRows testID="team-usage-sharing-load" failure={failed.failure} onRetry={failed.reload} address={context.address} serverId={context.address.serverId} />
-          : <ItemLoadStateRows testID="team-usage-sharing-load" rows={2} state={{ kind: 'loading' }} />}
+        {readFailure ?? <ItemLoadStateRows testID="team-usage-sharing-load" rows={2} state={{ kind: 'loading' }} />}
       </ItemGroup>
     );
   }
@@ -136,6 +139,7 @@ function TeamUsageSharingBody(props: Readonly<{ context: TeamSectionContext }>) 
             options={levels.map(levelOption)}
           />
         </SectionContentRow>
+        {readFailure}
         {choice.level !== 'none' ? (
           <Item
             testID="team-usage-sharing-outside"

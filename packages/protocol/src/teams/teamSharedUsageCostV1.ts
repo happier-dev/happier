@@ -26,17 +26,27 @@ export function addTeamSharedUsageCostsV1(amounts: readonly TeamSharedUsageAmoun
     bound: cost.partial || cost.unavailableReason !== null ? 'at_least' : 'exact' };
 }
 
+/** Nothing recorded and nothing witnessed: the period is unknown. */
+export const hasTeamSharedUsageEvidenceV1 = (usage: TeamSharedUsageV1): boolean =>
+  usage.totals.eventCount !== 0 || usage.coverage.status !== 'unknown';
+
+/** Qualifies a sum of the members' recorded amounts, including sums over only part of their usage. */
+export function applyTeamSharedUsageCoverageV1(
+  usages: readonly TeamSharedUsageV1[], metric: 'tokens' | 'cost', sum: TeamSharedUsageFigureV1,
+): TeamSharedUsageFigureV1 {
+  const witnessed = usages.filter(hasTeamSharedUsageEvidenceV1);
+  const bounds = witnessed.map(({ coverage }) => readUsageCoverageTotalBound(coverage, metric));
+  const missing = witnessed.length < usages.length || bounds.includes('at_least') || sum.bound === 'at_least';
+  return { ...sum, value: witnessed.length === 0 ? null : sum.value,
+    bound: bounds.includes('partial') ? 'partial' : missing ? 'at_least' : 'exact' };
+}
+
 /** Adds up what these members share with `add`, and says what their records leave open. */
 export function readTeamSharedUsageFigureV1(
   usages: readonly TeamSharedUsageV1[], metric: 'tokens' | 'cost', add: (amounts: readonly TeamSharedUsageAmountsV1[]) => TeamSharedUsageFigureV1,
 ): TeamSharedUsageFigureV1 {
-  // Nothing recorded and nothing witnessed: the period is unknown, not empty.
-  const witnessed = usages.filter((usage) => usage.totals.eventCount !== 0 || usage.coverage.status !== 'unknown');
-  const bounds = witnessed.map((usage) => readUsageCoverageTotalBound(usage.coverage, metric));
-  const sum = add(witnessed.map((usage) => usage.totals));
-  const missing = witnessed.length < usages.length || bounds.includes('at_least') || sum.bound === 'at_least';
-  return { ...sum, value: witnessed.length === 0 ? null : sum.value,
-    bound: bounds.includes('partial') ? 'partial' : missing ? 'at_least' : 'exact' };
+  const totals = usages.filter(hasTeamSharedUsageEvidenceV1).map((usage) => usage.totals);
+  return applyTeamSharedUsageCoverageV1(usages, metric, add(totals));
 }
 
 /** What the Team or one member used; null when nobody the amount is about shares, which is not the same as nothing used. */

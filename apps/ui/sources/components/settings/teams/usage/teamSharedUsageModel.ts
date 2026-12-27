@@ -1,5 +1,5 @@
 import { sameScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
-import { addTeamSharedUsageCostsV1, readTeamSharedUsageFigureV1, type TeamSharedUsageAmountsV1, type TeamSharedUsageFigureV1 } from '@happier-dev/protocol/teams/teamSharedUsageCostV1';
+import { addTeamSharedUsageCostsV1, applyTeamSharedUsageCoverageV1, hasTeamSharedUsageEvidenceV1, readTeamSharedUsageFigureV1, type TeamSharedUsageAmountsV1, type TeamSharedUsageFigureV1 } from '@happier-dev/protocol/teams/teamSharedUsageCostV1';
 import { TEAM_USAGE_NAME_LISTS_V1, type TeamUsageSessionTitlesV1 } from '@happier-dev/protocol/teams/teamUsageNamesV1';
 import type { TeamSharedUsageMemberV1, TeamSharedUsageV1, TeamUsageSharingLevelV1, TeamUsageSharingV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
 import { addUsageMeasurements } from '@happier-dev/protocol/usage/usageAggregation';
@@ -150,24 +150,29 @@ export type TeamSharedUsageNamedRow = Readonly<{
   id: string;
   /**
    * `named`: `name` is what the member's App calls it, null when it has no name there. `waiting`: the member's App has not
-   * written these names yet. `unreadable`: this reader has no key for them. The last two close a Project list, so that its
-   * lines add up to the total.
+   * written these names yet. `unreadable`: this reader has no key for them. The last three close a Project list, so that its
+   * lines add up to the total. `usage_unknown`: nothing is recorded of these members, or it could not be read.
    */
-  kind: 'named' | 'waiting' | 'unreadable' | 'without_project' | 'totals_only';
+  kind: 'named' | 'waiting' | 'unreadable' | 'without_project' | 'totals_only' | 'usage_unknown';
   name: string | null;
   repository?: ScmHostingRepositoryIdentityV1;
   accountIds: readonly string[];
   amounts: readonly TeamSharedUsageAmounts[];
+  usages: readonly TeamSharedUsageV1[];
 }>;
 
 /** A Project's line with the keys its members' usage carries, by which a budget finds it again. */
 export type TeamSharedUsageProjectRow = TeamSharedUsageNamedRow & Readonly<{ keys: readonly Readonly<{ accountId: string; key: string }>[] }>;
 
-const CLOSING_KINDS = ['waiting', 'unreadable', 'without_project', 'totals_only'] as const;
+const CLOSING_KINDS = ['waiting', 'unreadable', 'without_project', 'totals_only', 'usage_unknown'] as const;
+
+export function readTeamSharedUsageRowFigure(row: TeamSharedUsageNamedRow, metric: TeamSharedUsageMetric): TeamSharedUsageFigure {
+  return applyTeamSharedUsageCoverageV1(row.usages, metric, addTeamSharedUsageAmounts(row.amounts, metric));
+}
 
 /** Largest first by the shown amount; the lines without a name of their own close the list in one fixed order. */
 function orderNamedRows<TRow extends TeamSharedUsageNamedRow>(rows: readonly TRow[], metric: TeamSharedUsageMetric): readonly TRow[] {
-  const amount = new Map(rows.map((row) => [row, addTeamSharedUsageAmounts(row.amounts, metric).value ?? -1]));
+  const amount = new Map(rows.map((row) => [row, readTeamSharedUsageRowFigure(row, metric).value ?? -1]));
   const largestFirst = (left: TRow, right: TRow) => amount.get(right)! - amount.get(left)!;
   return [rows.filter((row) => row.kind === 'named'), ...CLOSING_KINDS.map((kind) => rows.filter((row) => row.kind === kind))]
     .flatMap((group) => group.sort(largestFirst));
@@ -183,11 +188,14 @@ export function teamSharedUsageProjectRows(
   const rows: TeamSharedUsageProjectRow[] = [];
   for (const { accountId, sharing, usage } of members.filter(isSharingMember)) {
     const own = new Map<string, TeamSharedUsageProjectRow>();
-    const add = (row: Omit<TeamSharedUsageNamedRow, 'accountIds' | 'amounts'>, amount: TeamSharedUsageAmounts & Readonly<{ key?: string }>) =>
-      own.set(row.id, { ...row, accountIds: [accountId], amounts: [...(own.get(row.id)?.amounts ?? []), amount],
+    const add = (row: Omit<TeamSharedUsageNamedRow, 'accountIds' | 'amounts' | 'usages'>, amount: TeamSharedUsageAmounts & Readonly<{ key?: string }>) =>
+      own.set(row.id, { ...row, accountIds: [accountId], usages: [usage], amounts: [...(own.get(row.id)?.amounts ?? []), amount],
         keys: [...(own.get(row.id)?.keys ?? []), ...(amount.key ? [{ accountId, key: amount.key }] : [])] });
     const list = names[accountId]?.projects ?? 'waiting';
     if (!TEAM_USAGE_NAME_LISTS_V1[sharing.level].includes('projects')) add({ id: 'totals_only', kind: 'totals_only', name: null }, usage.totals);
+    else if (!hasTeamSharedUsageEvidenceV1(usage)) {
+      add({ id: 'usage_unknown', kind: 'usage_unknown', name: null }, usage.totals);
+    }
     else for (const entry of usage.projects ?? []) {
       const known = typeof list === 'string' ? undefined : list[entry.key];
       if (entry.key === WITHOUT_PROJECT) add({ id: 'without_project', kind: 'without_project', name: null }, entry);
@@ -205,7 +213,7 @@ export function teamSharedUsageProjectRows(
       const shared = rows[index];
       if (!shared) rows.push(row);
       else rows[index] = { ...shared, name: shared.name ?? row.name, accountIds: [...shared.accountIds, accountId],
-        amounts: [...shared.amounts, ...row.amounts], keys: [...shared.keys, ...row.keys] };
+        amounts: [...shared.amounts, ...row.amounts], usages: [...shared.usages, usage], keys: [...shared.keys, ...row.keys] };
     }
   }
   return orderNamedRows(rows, metric);
@@ -213,16 +221,20 @@ export function teamSharedUsageProjectRows(
 
 /** The Sessions of the one member who was asked for. */
 export function teamSharedUsageSessionRows(
-  accountId: string, sessions: readonly UsageEntry[], titles: TeamSharedUsageNameList<TeamUsageSessionTitlesV1>, metric: TeamSharedUsageMetric,
+  accountId: string, usage: TeamSharedUsageV1, titles: TeamSharedUsageNameList<TeamUsageSessionTitlesV1>, metric: TeamSharedUsageMetric,
 ): readonly TeamSharedUsageNamedRow[] {
   const accountIds = [accountId];
+  const usages = [usage];
+  if (!hasTeamSharedUsageEvidenceV1(usage)) {
+    return [{ id: 'usage_unknown', kind: 'usage_unknown', name: null, accountIds, amounts: [], usages }];
+  }
   const rows: TeamSharedUsageNamedRow[] = [];
   const unnamed: UsageEntry[] = [];
-  for (const entry of sessions) {
+  for (const entry of usage.sessions ?? []) {
     const known = typeof titles === 'string' ? undefined : titles[entry.key];
-    if (known) rows.push({ id: entry.key, kind: 'named', name: known.title, accountIds, amounts: [entry] });
+    if (known) rows.push({ id: entry.key, kind: 'named', name: known.title, accountIds, amounts: [entry], usages });
     else unnamed.push(entry);
   }
   const kind = titles === 'unreadable' ? 'unreadable' : 'waiting';
-  return orderNamedRows(unnamed.length === 0 ? rows : [...rows, { id: kind, kind, name: null, accountIds, amounts: unnamed }], metric);
+  return orderNamedRows(unnamed.length === 0 ? rows : [...rows, { id: kind, kind, name: null, accountIds, amounts: unnamed, usages }], metric);
 }

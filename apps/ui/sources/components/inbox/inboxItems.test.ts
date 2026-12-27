@@ -622,11 +622,11 @@ describe('one Inbox row projection', () => {
 
     it('says a budget notice in the words of the App, with its month and amount', async () => {
         const current = await input();
-        const rowOf = (about: 'team' | 'member' | 'self', memberName?: string) => {
+        const rowOf = (about: 'team' | 'member' | 'self', memberName?: string, incompleteHistory?: true) => {
             const artifact = createAccountNoticeArtifactFixture({ header: { title: 'Stored title', page: undefined,
                 source: { kind: 'host', topic: 'team_usage_budget' },
                 teamUsageBudget: { teamId: 'team', teamName: 'Orchard', about, month: '2026-09',
-                    ...(memberName === 'signed out' ? {} : { monthlyUsd: 30, ...(memberName ? { memberName } : {}) }) } } });
+                    ...(memberName === 'signed out' ? {} : { monthlyUsd: 30, ...(memberName ? { memberName } : {}) }), ...(incompleteHistory ? { incompleteHistory } : {}) } } });
             const notice = { artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.rawHeader) };
             return buildInboxItems({ ...current, workGroups: [], accountServerId: 'home', notices: [notice] })[0];
         };
@@ -634,6 +634,9 @@ describe('one Inbox row projection', () => {
         expect(rowOf('self')?.title).toBe(t('teams.usage.budget.notice.self', { team: 'Orchard' }));
         expect(rowOf('member', 'Ada')?.title).toBe(t('teams.usage.budget.notice.member', { member: 'Ada', team: 'Orchard' }));
         expect(rowOf('team')?.context).toMatch(/\$30.*September 2026/);
+        const warning = t('usage.board.page.coverageReason_incomplete_history');
+        expect(rowOf('team')?.context).not.toContain(warning);
+        expect(rowOf('team', undefined, true)?.context).toMatch(new RegExp(`\\$30.*${warning}`));
         expect(rowOf('team', 'signed out')).toMatchObject({ title: t('teams.usage.budget.notice.unnamed', { team: 'Orchard' }), context: null });
     });
 

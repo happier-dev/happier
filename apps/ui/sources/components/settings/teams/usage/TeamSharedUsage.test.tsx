@@ -168,6 +168,26 @@ describe('Team usage on a Home without plans', () => {
     await screen.unmount();
   });
 
+  it('keeps the Year totals and marks them refreshing while a Team change is being read', async () => {
+    const serverId = await home(ADMIN);
+    const response = (amount: number) => ({ members: [member({ accountId: 'account-nora', days: [amount] })] });
+    harness.answer(serverId, SHARED_PATH, { body: response(17) });
+    const screen = await usagePage(serverId);
+    await vi.waitFor(() => expect(text(screen)).toContain('$17.00'));
+    await screen.pressByTestIdAsync('team-shared-usage-filters.period:year');
+    await vi.waitFor(() => expect(ids(screen)).not.toContain('team-shared-usage-refreshing'));
+
+    const refreshed = createDeferred<void>();
+    harness.answer(serverId, SHARED_PATH, { respondAfter: refreshed.promise, body: response(19) });
+    await wakeTeam(serverId);
+    expect(text(screen)).toContain('$17.00');
+    expect(ids(screen)).toContain('team-shared-usage-refreshing');
+    await act(async () => { refreshed.resolve(); });
+    await vi.waitFor(() => expect(text(screen)).toContain('$19.00'));
+    expect(ids(screen)).not.toContain('team-shared-usage-refreshing');
+    await screen.unmount();
+  });
+
   it.each(['a member stops sharing', 'a member leaves the Team', 'the viewer loses access'] as const)(
     'drops pre-change numbers during a period switch when %s',
     async (change) => {
@@ -436,6 +456,31 @@ describe('Projects and Session titles', () => {
     await screen.unmount();
   });
 
+  it('shows unread Project usage and qualifies known Project and Session amounts by their coverage', async () => {
+    const serverId = await home(ADMIN);
+    const nora = member({ accountId: 'account-nora', days: [4], projects: { harbor: 1 }, sessions: { 's-1': 1 },
+      coverage: { status: 'partial', reasons: ['incomplete_history'] } });
+    const jun = member({ accountId: 'account-jun', days: [], agents: {}, level: 'projects',
+      coverage: { status: 'unknown', range: { complete: false } } });
+    harness.answer(serverId, SHARED_PATH, { select: (input) => ({ body: { members: (input as { accountId?: string }).accountId
+      ? [{ ...nora, usage: { ...nora.usage!, coverage: { ...nora.usage!.coverage, reasons: ['counter_discontinuity'] } } }]
+      : [nora, jun] } }) });
+    harness.answer(serverId, NAMES_PATH, { body: { members: [{ accountId: 'account-nora', membershipId: 'm-nora',
+      projects: plain({ harbor: { name: 'Harbor', anchor: 'harbor' } }),
+      sessions: plain({ 's-1': { title: 'Paint the pier', version: 2 } }) }] } });
+    const screen = await usagePage(serverId);
+    const projects = 'team-shared-usage-projects';
+    await vi.waitFor(() => expect(ids(screen)).toContain(projects));
+    await vi.waitFor(() => expect(names(screen, projects)).toContain('Harbor'));
+    expect(names(screen, projects)).toMatch(/Jun[^"]*—/);
+    expect(names(screen, projects)).toMatch(/Harbor[^"]*atLeast[^"]*\$4\.00/);
+    await act(async () => { screen.pressByTestId('team-shared-usage-member-account-nora-toggle'); });
+    const sessions = 'team-shared-usage-member-account-nora-sessions';
+    await vi.waitFor(() => expect(ids(screen)).toContain(sessions));
+    expect(names(screen, sessions)).toMatch(/Paint the pier[^"]*\$4\.00[^"]*factIncomplete/i);
+    await screen.unmount();
+  });
+
   it('tells an admin without encryption that an encrypted member’s names can’t be shown, and keeps the amount', async () => {
     const serverId = await sharedHome();
     const sealed = { content: { t: 'encrypted', c: Buffer.alloc(64, 7).toString('base64') }, recipientEnvelope: null };
@@ -638,6 +683,28 @@ describe('What you share', () => {
     return { body: { v: 1, totals: own.totals, series: own.days, breakdowns: { agent: own.agents },
       coverage: { ...own.coverage, sources: [], missingDimensions: [], ranked: [] } } };
   } });
+
+  it('lets you withdraw sharing when the names check fails and retry it to recover the named options', async () => {
+    const serverId = await home({ viewRoster: true });
+    ownUsage(serverId);
+    harness.answer(serverId, SHARING_PATH, { body: { level: 'totals', includeOutside: true } });
+    harness.answer(serverId, OWN_NAMES_PATH, { status: 503, body: { error: 'unavailable' } });
+    harness.answer(serverId, SHARING_SET_PATH, { body: { level: 'none', includeOutside: false } });
+    const screen = await sharingPage(serverId);
+    const retry = 'team-usage-sharing-load-retry';
+    await vi.waitFor(() => expect(ids(screen)).toContain(retry));
+    expect([...new Set(levels(screen))]).toEqual(['none', 'totals']);
+    await screen.pressByTestIdAsync('team-usage-sharing-level:none');
+    await screen.pressByTestIdAsync('team-usage-sharing-save');
+    await vi.waitFor(() => expect(harness.requestsFor(SHARING_SET_PATH).map(({ input }) => input)).toEqual([
+      { v: 1, teamId: 'team-1', level: 'none', includeOutside: false },
+    ]));
+    harness.answer(serverId, OWN_NAMES_PATH, { body: { membershipId: 'm-nora', sharing: { level: 'none', includeOutside: false } } });
+    await screen.pressByTestIdAsync(retry);
+    await vi.waitFor(() => expect([...new Set(levels(screen))]).toEqual(['none', 'totals', 'projects', 'sessions']));
+    expect(ids(screen)).not.toContain(retry);
+    await screen.unmount();
+  });
 
   it('previews every Project and Session that makes up the shared total', async () => {
     const serverId = await home({ viewRoster: true });

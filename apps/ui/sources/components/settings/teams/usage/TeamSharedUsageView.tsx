@@ -52,7 +52,7 @@ import {
   UNKNOWN_VALUE,
   type TeamSharedUsageMetric,
 } from './teamSharedUsageModel';
-import { TeamSharedUsageNamesPending, TeamSharedUsageProjects } from './TeamSharedUsageNames';
+import { formatBoundedTeamSharedUsageAmount, TeamSharedUsageNamesPending, TeamSharedUsageProjects } from './TeamSharedUsageNames';
 import { useTeamPeople, type TeamUsagePeople } from './teamUsagePeople';
 
 const AVATAR = 22;
@@ -63,11 +63,7 @@ const NO_IDS: readonly string[] = [];
 
 /** A member's amount as a row says it: "At least $12.40", "$12.40 · Partial history", or a dash when it is not known. */
 function memberAmount(usage: TeamSharedUsageV1 | null, metric: TeamSharedUsageMetric): string {
-  if (!usage) return UNKNOWN_VALUE;
-  const { value, bound, currency } = readTeamSharedUsageFigure([usage], metric);
-  const amount = formatTeamSharedUsageAmount(value, metric, currency);
-  if (value === null || bound === 'exact') return amount;
-  return bound === 'at_least' ? `${t('usage.board.page.atLeast')} ${amount}` : `${amount} · ${usagePartialHistoryLabel()}`;
+  return usage ? formatBoundedTeamSharedUsageAmount(readTeamSharedUsageFigure([usage], metric), metric) : UNKNOWN_VALUE;
 }
 
 /**
@@ -291,12 +287,13 @@ export function TeamSharedUsageView(props: TeamUsagePeople & Readonly<{
   budgets?: React.ReactNode;
   /** These numbers are another period's, kept until the chosen one arrives. */
   replacing?: boolean;
+  refreshing?: boolean;
 }>) {
-  const { read, metric, names, onRetryNames, renderMemberDetail, budgets, replacing = false, ...people } = props;
+  const { read, metric, names, onRetryNames, renderMemberDetail, budgets, replacing = false, refreshing = replacing, ...people } = props;
   return (
-    <View style={replacing ? styles.replacing : undefined} accessibilityState={{ busy: replacing }} testID="team-shared-usage-view">
+    <View style={replacing ? styles.replacing : undefined} accessibilityState={{ busy: refreshing }} testID="team-shared-usage-view">
       <ItemGroup testID="team-shared-usage-total" title={t('teams.usage.shared.totalTitle')} description={t('teams.usage.shared.totalDescription')}
-        action={replacing ? <Text variant="meta" style={styles.quiet} testID="team-shared-usage-refreshing">{t('widgetDefinition.refreshing')}</Text> : undefined}>
+        action={refreshing ? <TeamSharedUsageRefreshing /> : undefined}>
         <TeamSharedUsageTotal {...people} read={read} metric={metric} />
       </ItemGroup>
       {budgets}
@@ -316,6 +313,10 @@ export function TeamSharedUsageView(props: TeamUsagePeople & Readonly<{
       </ItemGroup>
     </View>
   );
+}
+
+export function TeamSharedUsageRefreshing() {
+  return <Text variant="meta" style={styles.quiet} testID="team-shared-usage-refreshing">{t('widgetDefinition.refreshing')}</Text>;
 }
 
 const styles = StyleSheet.create((theme) => ({

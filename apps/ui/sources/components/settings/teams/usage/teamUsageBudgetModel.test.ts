@@ -36,7 +36,8 @@ describe('a month’s budget', () => {
     const unpriced = member({ accountId: 'ada', days: [5], unpricedAgents: ['codex'] });
     expect(use(TEAM, 100, [unpriced])).toMatchObject({ kind: 'used', value: null, outlook: null });
     const partial = member({ accountId: 'ada', days: [5], coverage: { status: 'partial', reasons: ['incomplete_history'] } });
-    expect(use(TEAM, 100, [partial])).toMatchObject({ value: 5, bound: 'at_least' });
+    expect(use(TEAM, 100, [partial])).toMatchObject({ value: 5, bound: 'at_least', outlook: { kind: 'on_pace' } });
+    expect(use(TEAM, 4, [partial])).toMatchObject({ outlook: { kind: 'over', usd: 1 } });
     expect(use({ kind: 'member', accountId: 'cy' }, 100, [member({ accountId: 'cy' })])).toEqual({ kind: 'not_shared' });
     expect(use(TEAM, 100, [member({ accountId: 'cy' })])).toEqual({ kind: 'not_shared' });
   });
@@ -55,6 +56,21 @@ describe('a month’s budget', () => {
     // Shared, and not used yet this month.
     expect(use(project('ada', 'a1'), 100, [member({ accountId: 'ada', days: [3], projects: { a9: 1 } })], 11, names)).toMatchObject({ value: 0 });
     expect(use(project('ada', 'a1'), 100, [member({ accountId: 'ada', days: [3] }), bo], 11, names)).toEqual({ kind: 'not_shared' });
+  });
+
+  it('distinguishes an unread Project budget from a lower bound and from discontinuous readings', () => {
+    const subject: TeamUsageBudgetSubjectV1 = { kind: 'project', keys: [{ accountId: 'ada', key: 'a1' }, { accountId: 'bo', key: 'b1' }] };
+    const unread = member({ accountId: 'ada', days: [], agents: {}, level: 'projects', coverage: { status: 'unknown', range: { complete: false } } });
+    const read = member({ accountId: 'bo', days: [5], projects: { b1: 1 } });
+    expect(use(subject, 100, [unread])).toMatchObject({ kind: 'used', value: null, outlook: null });
+    expect(use(subject, 100, [unread, read])).toMatchObject({ value: 5, bound: 'at_least', outlook: { kind: 'on_pace' } });
+    const fromHistory = (reason: 'incomplete_history' | 'counter_discontinuity') =>
+      member({ accountId: 'bo', days: [5], projects: { b1: 1 }, coverage: { status: 'partial', reasons: [reason] } });
+    expect(use(subject, 100, [fromHistory('incomplete_history')])).toMatchObject({ value: 5, bound: 'at_least', outlook: { kind: 'on_pace' } });
+    expect(use(subject, 100, [fromHistory('counter_discontinuity')])).toMatchObject({ value: 5, bound: 'partial', outlook: { kind: 'on_pace' } });
+    // A member's total does not identify any of their Projects.
+    const totals = member({ accountId: 'ada', days: [90] });
+    expect(use(subject, 100, [totals, read])).toMatchObject({ value: 5, bound: 'exact' });
   });
 });
 

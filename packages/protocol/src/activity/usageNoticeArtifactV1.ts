@@ -127,6 +127,8 @@ export const TeamUsageBudgetNoticeV1Schema = lazyZodSchema(() => z.strictObject(
   month: z.string().check(z.regex(/^\d{4}-\d{2}$/)),
   /** Absent where the Team asks for its own sign-in: `about` then only says which page to open. */
   monthlyUsd: z.optional(z.number()),
+  /** The recorded total may differ from actual usage in either direction. */
+  incompleteHistory: z.optional(z.literal(true)),
 }));
 export type TeamUsageBudgetNoticeV1 = z.infer<typeof TeamUsageBudgetNoticeV1Schema>;
 const HomeCheckNoticeV1Schema = lazyZodSchema(() => z.strictObject({

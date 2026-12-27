@@ -100,8 +100,8 @@ describe('the names behind what a Team shares', () => {
     expect(lines(teamSharedUsageProjectRows([ada], { ada: { projects: { harbor: { name: null, anchor: 'harbor' } } } }, 'cost')))
       .toEqual([['named', null, 'ada', 6], ['waiting', null, 'ada', 4]]);
     const titles = { two: { title: 'Paint the pier', version: 1 }, one: { title: null, version: 1 } };
-    expect(lines(teamSharedUsageSessionRows('ada', ada.usage!.sessions!, titles, 'cost')))
+    expect(lines(teamSharedUsageSessionRows('ada', ada.usage!, titles, 'cost')))
       .toEqual([['named', null, 'ada', 5], ['named', 'Paint the pier', 'ada', 3], ['waiting', null, 'ada', 2]]);
-    expect(lines(teamSharedUsageSessionRows('ada', ada.usage!.sessions!, 'unreadable', 'cost'))).toEqual([['unreadable', null, 'ada', 10]]);
+    expect(lines(teamSharedUsageSessionRows('ada', ada.usage!, 'unreadable', 'cost'))).toEqual([['unreadable', null, 'ada', 10]]);
   });
 });

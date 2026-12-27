@@ -1,5 +1,5 @@
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
-import { isOverTeamUsageBudgetV1, readTeamUsageBudgetCostV1, readTeamUsageBudgetUsdV1 } from '@happier-dev/protocol/teams/teamSharedUsageCostV1';
+import { addTeamSharedUsageCostsV1, applyTeamSharedUsageCoverageV1, isOverTeamUsageBudgetV1, readTeamUsageBudgetCostV1, readTeamUsageBudgetUsdV1 } from '@happier-dev/protocol/teams/teamSharedUsageCostV1';
 import type { TeamUsageBudgetChangeV1, TeamUsageBudgetSubjectV1, TeamUsageBudgetV1 } from '@happier-dev/protocol/teams/teamUsageBudgetV1';
 import type { TeamSharedUsageMemberV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
 import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
@@ -7,7 +7,7 @@ import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalen
 import type { TeamSharedUsageNames } from '@/sync/ops/teams/teamUsageNames';
 import { moneyCentsText, parseMoneyCents } from '@/utils/format/moneyInput';
 
-import { addTeamSharedUsageAmounts, sharesProjectNames, teamSharedUsageProjectRows,
+import { sharesProjectNames, teamSharedUsageProjectRows,
   type TeamSharedUsageFigure } from './teamSharedUsageModel';
 
 const DAY_MS = 86_400_000;
@@ -56,8 +56,19 @@ function readFigure(subject: TeamUsageBudgetSubjectV1, members: readonly TeamSha
   if (subject.kind !== 'project') return readTeamUsageBudgetCostV1(subject, members);
   const { keys } = subject;
   if (!members.some((member) => sharesProjectNames(member) && keys.some((key) => key.accountId === member.accountId))) return null;
-  return addTeamSharedUsageAmounts(members.flatMap(({ accountId, usage }) =>
-    (usage?.projects ?? []).filter((entry) => keys.some((key) => sameProject(names, key, { accountId, key: entry.key })))), 'cost');
+  const contributions = members.flatMap((member) => {
+    const { accountId, usage } = member;
+    if (!usage || !sharesProjectNames(member)) return [];
+    const matches = (projectKey: string) => keys.some((key) => sameProject(names, key, { accountId, key: projectKey }));
+    const amounts = (usage.projects ?? []).filter((entry) => matches(entry.key));
+    const named = names?.[accountId]?.projects;
+    const knownContributor = keys.some((key) => key.accountId === accountId)
+      || (typeof named === 'object' && Object.keys(named).some(matches));
+    return amounts.length > 0 || knownContributor ? [{ usage, amounts }] : [];
+  });
+  if (contributions.length === 0) return null;
+  return applyTeamSharedUsageCoverageV1(contributions.map(({ usage }) => usage), 'cost',
+    addTeamSharedUsageCostsV1(contributions.flatMap(({ amounts }) => amounts)));
 }
 
 /** What this month used of one amount, and whether it will last at the pace of the days that are over. */

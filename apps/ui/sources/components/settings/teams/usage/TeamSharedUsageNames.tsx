@@ -6,7 +6,7 @@ import { TEAM_USAGE_NAME_LISTS_V1, type TeamUsageSessionTitlesV1 } from '@happie
 import type { TeamSharedUsageMemberV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { leadingUsageRows, UsageShowAllRows } from '@/components/settings/usage/widgets/usageBodyKit';
+import { leadingUsageRows, usagePartialHistoryLabel, UsageShowAllRows } from '@/components/settings/usage/widgets/usageBodyKit';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
@@ -18,22 +18,27 @@ import { useDeviceType } from '@/utils/platform/responsive';
 
 import { administratorList } from '../collection/teamsCreateGuidanceText';
 import {
-  addTeamSharedUsageAmounts,
   formatTeamSharedUsageAmount,
+  readTeamSharedUsageRowFigure,
   teamSharedUsageProjectRows,
   teamSharedUsageSessionRows,
   type TeamSharedUsageMetric,
   type TeamSharedUsageNamedRow,
+  type TeamSharedUsageFigure,
 } from './teamSharedUsageModel';
 import { useTeamPeople, type TeamUsagePeople } from './teamUsagePeople';
 
 /** A year can hold thousands of Sessions; each press shows this many more. */
 const ROWS_PER_PRESS = 100;
 
-function rowAmount(row: TeamSharedUsageNamedRow, metric: TeamSharedUsageMetric): string {
-  const { value, bound, currency } = addTeamSharedUsageAmounts(row.amounts, metric);
+export function formatBoundedTeamSharedUsageAmount({ value, bound, currency }: TeamSharedUsageFigure, metric: TeamSharedUsageMetric): string {
   const amount = formatTeamSharedUsageAmount(value, metric, currency);
-  return value !== null && bound === 'at_least' ? `${t('usage.board.page.atLeast')} ${amount}` : amount;
+  if (value === null || bound === 'exact') return amount;
+  return bound === 'at_least' ? `${t('usage.board.page.atLeast')} ${amount}` : `${amount} · ${usagePartialHistoryLabel()}`;
+}
+
+function rowAmount(row: TeamSharedUsageNamedRow, metric: TeamSharedUsageMetric): string {
+  return formatBoundedTeamSharedUsageAmount(readTeamSharedUsageRowFigure(row, metric), metric);
 }
 
 function rowTitle(row: TeamSharedUsageNamedRow, untitled: string): string {
@@ -43,6 +48,7 @@ function rowTitle(row: TeamSharedUsageNamedRow, untitled: string): string {
     case 'unreadable': return t('teams.usage.shared.namesUnreadable');
     case 'without_project': return t('teams.usage.shared.withoutProject');
     case 'totals_only': return t('teams.usage.shared.totalsOnly', { count: row.accountIds.length });
+    case 'usage_unknown': return t('usage.board.page.unattributed');
   }
 }
 
@@ -154,13 +160,13 @@ export function TeamSharedUsageProjects(props: TeamUsagePeople & Readonly<{
 /** The Sessions of the one member who shares their titles. */
 export function TeamSharedUsageSessions(props: TeamUsagePeople & Readonly<{
   accountId: string;
-  sessions: NonNullable<NonNullable<TeamSharedUsageMemberV1['usage']>['sessions']>;
+  usage: NonNullable<TeamSharedUsageMemberV1['usage']>;
   titles: TeamSharedUsageNameList<TeamUsageSessionTitlesV1>;
   metric: TeamSharedUsageMetric;
   testID: string;
 }>) {
-  const { accountId, sessions, titles, metric, testID, ...viewer } = props;
-  const rows = React.useMemo(() => teamSharedUsageSessionRows(accountId, sessions, titles, metric), [accountId, sessions, titles, metric]);
+  const { accountId, usage, titles, metric, testID, ...viewer } = props;
+  const rows = React.useMemo(() => teamSharedUsageSessionRows(accountId, usage, titles, metric), [accountId, usage, titles, metric]);
   if (rows.length === 0) return <TeamSharedUsageNothing />;
   return (
     <TeamSharedUsageNamedList {...viewer} testID={testID} label={t('teams.usage.shared.sessionsTitle')} nameLabel={t('teams.usage.shared.sessionColumn')}
@@ -188,7 +194,7 @@ export function TeamSharedUsageMemberDetail(props: TeamUsagePeople & Readonly<{
 }>) {
   const { member, names, sessions, titles, metric, onRetryNames, onRetrySessions, ...viewer } = props;
   const { accountId } = member;
-  const entries = sessions?.usage?.sessions;
+  const sessionUsage = sessions?.usage;
   const list = titles?.[accountId]?.sessions;
   const id = `team-shared-usage-member-${accountId}`;
   return (
@@ -200,7 +206,7 @@ export function TeamSharedUsageMemberDetail(props: TeamUsagePeople & Readonly<{
         {sharesSessionTitles(member) ? (
           <>
             <Text variant="meta" style={styles.quiet}>{t('teams.usage.shared.sessionsTitle')}</Text>
-            {entries && titles ? <TeamSharedUsageSessions {...viewer} testID={`${id}-sessions`} accountId={accountId} sessions={entries} titles={list ?? 'waiting'} metric={metric} />
+            {sessionUsage && titles ? <TeamSharedUsageSessions {...viewer} testID={`${id}-sessions`} accountId={accountId} usage={sessionUsage} titles={list ?? 'waiting'} metric={metric} />
               : <TeamSharedUsageNamesPending testID={`${id}-sessions`} label={t('teams.usage.shared.sessionsTitle')} {...(onRetrySessions ? { onRetry: onRetrySessions } : {})} />}
           </>
         ) : null}

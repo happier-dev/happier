@@ -30,7 +30,7 @@ import type { TeamSectionContext } from '../teamSectionContext';
 import { teamUsageSharingPath } from '../teamsRoutes';
 import { sharesProjectNames, type TeamSharedUsageMetric } from './teamSharedUsageModel';
 import { sharesSessionTitles, TeamSharedUsageMemberDetail } from './TeamSharedUsageNames';
-import { TeamSharedUsageMembers, TeamSharedUsageView } from './TeamSharedUsageView';
+import { TeamSharedUsageMembers, TeamSharedUsageRefreshing, TeamSharedUsageView } from './TeamSharedUsageView';
 import { TeamUsageBudgets } from './TeamUsageBudgets';
 import type { TeamUsagePeople } from './teamUsagePeople';
 
@@ -62,6 +62,8 @@ export function TeamSharedUsageOverview(props: Readonly<{
   else if (read.value) earlierRef.current = { period, value: read.value };
   else if (read.failure || earlierRef.current.period === period) earlierRef.current = { period, value: null };
   const shown = read.value ?? earlierRef.current.value;
+  const replacing = shown !== read.value;
+  const refreshing = replacing || read.loading;
   // Every member is a row here, so the roster is read to its end: at once for the names that stand while the numbers wait.
   const { hasMore, status, loadMore } = roster;
   const unnamed = !shown || shown.members.some((member) => !roster.rows.some((row) => row.accountId === member.accountId));
@@ -80,7 +82,8 @@ export function TeamSharedUsageOverview(props: Readonly<{
   if (shown && !shown.members.some((member) => member.usage)) {
     return (
       <>
-      <ItemGroup testID="team-shared-usage-empty-section" title={t('teams.usage.shared.totalTitle')}>
+      <ItemGroup testID="team-shared-usage-empty-section" title={t('teams.usage.shared.totalTitle')}
+        action={refreshing ? <TeamSharedUsageRefreshing /> : undefined}>
         <SurfaceStateCard
           testID="team-shared-usage-empty"
           kind="empty"
@@ -117,7 +120,8 @@ export function TeamSharedUsageOverview(props: Readonly<{
         />
       </ItemGroup>
       {shown ? (
-        <TeamSharedUsageView {...people} read={shown} metric={metric} names={names.value} {...retryNames} replacing={shown !== read.value} budgets={budgets}
+        <TeamSharedUsageView {...people} read={shown} metric={metric} names={names.value} {...retryNames}
+          replacing={replacing} refreshing={refreshing} budgets={budgets}
           renderMemberDetail={(member) => (
             <TeamSharedUsageOpenedMember {...people} {...retryNames} context={context} member={member} period={period} names={names.value} metric={metric} />
           )} />

@@ -1,5 +1,7 @@
 import { AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { TeamSharedUsageResponseV1Schema } from '@happier-dev/protocol/teams/teamUsageSharingV1';
+import { readTeamUsageBudgetCostV1 } from '@happier-dev/protocol/teams/teamSharedUsageCostV1';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
@@ -34,6 +36,7 @@ describe('Team usage budget notices', () => {
     const post = async (url: string, actor: string, payload: object) => {
         const response = await app.inject({ method: 'POST', url, headers: { 'x-test-user-id': actor }, payload });
         expect(response.statusCode, response.body).toBe(200);
+        return response;
     };
     const account = (username: string) => db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain',
         username: `${username}-${crypto.randomUUID().slice(0, 8)}`, name: username } });
@@ -139,6 +142,41 @@ describe('Team usage budget notices', () => {
         for (const team of [checked, failed]) {
             expect((await noticesOf(team.owner.id)).map(({ teamUsageBudget }) => teamUsageBudget?.month)).toEqual(['2026-06']);
         }
+    });
+
+    it('adds an incomplete history warning for partial cost and still notifies for an at-least cost', async () => {
+        const [partial, lowerBound] = [await crew(), await crew()];
+        const subject = { kind: 'team' } as const;
+        const day = '2026-04-04';
+        for (const team of [partial, lowerBound]) await team.setBudgets({ subject, monthlyUsd: 40 });
+        for (const team of [partial, lowerBound]) {
+            await post('/v1/teams/usage/sharing/set', team.ada.id, { v: 1, teamId: team.teamId, level: 'totals', includeOutside: true });
+        }
+        const checkpoint = (accountId: string, nativeSessionKey: string, date: string, usd: number, historyComplete: boolean) => ({
+            accountId, observedAt: at(date),
+            source: 'native', agentId: 'codex', modelId: 'gpt-5.4-mini', isCumulative: true, scope: 'session_cumulative',
+            inputTokens: usd * 100, outputTokens: 0, reasoningTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: usd * 100,
+            reportedCostUsd: usd, costSource: 'provider_reported',
+            metadata: { usageAccounting: { path: 'native', nativeSessionKey, status: 'available', historyComplete } },
+        });
+        await db.usageEvent.createMany({ data: [
+            checkpoint(partial.ada.id, 'a'.repeat(64), '2026-04-03', 50, true),
+            checkpoint(partial.ada.id, 'a'.repeat(64), day, 10, true),
+            checkpoint(lowerBound.ada.id, 'b'.repeat(64), day, 50, false),
+        ] });
+        for (const [team, bound] of [[partial, 'partial'], [lowerBound, 'at_least']] as const) {
+            const response = await post('/v1/teams/usage/shared', team.owner.id, { v: 1, teamId: team.teamId, firstDay: '2026-04-01', lastDay: day });
+            const { members } = TeamSharedUsageResponseV1Schema.parse(response.json());
+            expect(readTeamUsageBudgetCostV1(subject, members), JSON.stringify(members.find(member => member.accountId === team.ada.id)?.usage?.coverage))
+                .toMatchObject({ bound, value: expect.any(Number) });
+        }
+        await sendDueTeamUsageBudgetNotices(env, at('2026-04-05'));
+        const [partialNotice] = await noticesOf(partial.owner.id);
+        expect(partialNotice?.title).toMatch(/history is incomplete/i);
+        expect(partialNotice?.teamUsageBudget).toHaveProperty('incompleteHistory', true);
+        const [lowerBoundNotice] = await noticesOf(lowerBound.owner.id);
+        expect(lowerBoundNotice?.teamUsageBudget).toMatchObject({ about: 'team', monthlyUsd: 40 });
+        expect(lowerBoundNotice?.teamUsageBudget).not.toHaveProperty('incompleteHistory');
     });
 
     it('stays silent for today, a reached but not passed amount, a Project, a withdrawn choice, a person who left and an archived Team', async () => {
