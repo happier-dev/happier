@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { MachineMemorySettingsWriter } from './useMachineMemorySettings';
 
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -16,7 +17,7 @@ function parseBudgetMb(draft: string): number | null {
 
 export const MemorySettingsBudgetsSection = React.memo(function MemorySettingsBudgetsSection(props: Readonly<{
     settings: MemorySettingsV1;
-    writeSettings: (next: MemorySettingsV1) => void | Promise<void>;
+    writeSettings: MachineMemorySettingsWriter;
 }>) {
     const { settings } = props;
 
@@ -37,11 +38,9 @@ export const MemorySettingsBudgetsSection = React.memo(function MemorySettingsBu
                     onCommit={(draft) => {
                         const next = parseBudgetMb(draft);
                         if (next === null) return String(settings.budgets.maxDiskMbLight);
-                        void props.writeSettings({
-                            ...settings,
-                            budgets: { ...settings.budgets, maxDiskMbLight: next },
-                        });
-                        return String(next);
+                        return props.writeSettings(current => ({
+                            ...current, budgets: { ...current.budgets, maxDiskMbLight: next },
+                        }));
                     }}
                 />
             </SettingAnchor>
@@ -57,11 +56,9 @@ export const MemorySettingsBudgetsSection = React.memo(function MemorySettingsBu
                     onCommit={(draft) => {
                         const next = parseBudgetMb(draft);
                         if (next === null) return String(settings.budgets.maxDiskMbDeep);
-                        void props.writeSettings({
-                            ...settings,
-                            budgets: { ...settings.budgets, maxDiskMbDeep: next },
-                        });
-                        return String(next);
+                        return props.writeSettings(current => ({
+                            ...current, budgets: { ...current.budgets, maxDiskMbDeep: next },
+                        }));
                     }}
                 />
             </SettingAnchor>

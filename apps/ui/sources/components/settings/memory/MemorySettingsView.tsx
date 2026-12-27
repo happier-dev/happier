@@ -167,7 +167,7 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
                             <Switch
                                 value={settings.enabled}
                                 onValueChange={(value) => {
-                                    void writeSettings({ ...settings, enabled: Boolean(value) });
+                                    void writeSettings(current => ({ ...current, enabled: Boolean(value) }));
                                 }}
                             />
                         ) : pending ? (
@@ -247,11 +247,11 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
                                 options={indexModeOptions}
                                 value={settings.indexMode}
                                 onChange={(mode) => {
-                                    void writeSettings({
-                                        ...settings,
+                                    void writeSettings(current => ({
+                                        ...current,
                                         indexMode: mode,
-                                        hints: mode === 'hints' ? { ...settings.hints, enabled: true } : settings.hints,
-                                    });
+                                        ...(mode === 'hints' ? { hints: { ...current.hints, enabled: true } } : {}),
+                                    }));
                                 }}
                                 testIDPrefix="memory-settings-index-mode"
                             />
@@ -262,14 +262,13 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
                                 options={backfillOptions}
                                 value={settings.backfillPolicy}
                                 onChange={(policy) => {
-                                    void writeSettings({ ...settings, backfillPolicy: policy });
+                                    void writeSettings(current => ({ ...current, backfillPolicy: policy }));
                                 }}
                                 testIDPrefix="memory-settings-backfill"
                             />
                         </SettingAnchor>
                         <MemorySettingsCoverageRow settings={settings} writeSettings={writeSettings} />
                         <MemorySettingsArchivedRow
-                            settings={settings}
                             status={memoryStatus}
                             statusRequestState={memoryStatusRequestState}
                             writeSettings={writeSettings}

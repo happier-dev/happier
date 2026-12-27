@@ -37,6 +37,8 @@ export type MachineMemorySettingsAccess =
   | 'updateRequired'
   | 'unreachable';
 
+export type MachineMemorySettingsWriter = (update: (current: MemorySettingsV1) => MemorySettingsV1) => Promise<boolean>;
+
 /** The outcome of the last settled settings read, for the machine it was read from. */
 type SettledMachineRead = Readonly<{
   targetKey: string;
@@ -102,6 +104,7 @@ export function useMachineMemorySettings(
   const [loading, setLoading] = React.useState(false);
   const scopeController = React.useRef<AbortController | null>(null);
   const readController = React.useRef<AbortController | null>(null);
+  const pendingWrite = React.useRef<Promise<unknown>>(Promise.resolve());
   React.useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
@@ -223,28 +226,39 @@ export function useMachineMemorySettings(
         : null;
     }, [resolveExecutionTarget, enabled]);
 
-  const writeSettings = React.useCallback(
-    async (next: MemorySettingsV1) => {
+  const writeSettings = React.useCallback<MachineMemorySettingsWriter>(
+    async (update) => {
       const target = resolveWritableTarget();
-      if (!target) return;
       const signal = scopeController.current?.signal;
-      if (!signal || signal.aborted) return;
-      const result = await writeDaemonMemorySettings({
-        machineId: target.machine.id,
-        serverId: target.serverId,
-        settings: next,
-        signal,
+      if (!target || !signal || signal.aborted) return false;
+      const isCurrent = () => !signal.aborted && isExecutionTargetCurrent(target);
+      const request = { machineId: target.machine.id, serverId: target.serverId, signal };
+      // Each edit reads after the preceding edit has settled on this screen.
+      const write = pendingWrite.current.then(async () => {
+        if (!isCurrent()) return false;
+        try {
+          const current = await fetchDaemonMemorySettings(request);
+          if (!isCurrent()) return false;
+          const next = current.supported ? update(current.settings) : current.settings;
+          if (current.supported && next === current.settings) return false;
+          const saved = current.supported
+            ? await writeDaemonMemorySettings({ ...request, settings: next })
+            : current;
+          if (!isCurrent()) return false;
+          if (!saved.supported) {
+            settleRead({ targetKey: resolveExecutionTargetKey(target)!, access: 'updateRequired' });
+            return false;
+          }
+          setSettings(saved.settings);
+          await refreshStatus(target);
+          return isCurrent();
+        } catch (error) {
+          if (isCurrent()) presentSettingWriteFailure(error, 'search.settings.set');
+          return false;
+        }
       });
-      if (signal.aborted || !isExecutionTargetCurrent(target)) return;
-      setSettings(result.settings);
-      if (!result.supported) {
-        settleRead({
-          targetKey: resolveExecutionTargetKey(target)!,
-          access: 'updateRequired',
-        });
-        return;
-      }
-      await refreshStatus(target);
+      pendingWrite.current = write;
+      return write;
     },
     [
       isExecutionTargetCurrent,

@@ -516,6 +516,76 @@ describe('SearchSettingsView', () => {
         expect(screen.findHostByTestId('search-settings-standard')!.props.value).toBe(false);
     });
 
+    it('preserves a concurrent index preference when Search saves a single toggle', async () => {
+        const daemons = installDaemons({ enabled: true, indexMode: 'deep' });
+        const screen = await renderSearchSettings();
+        await renderedControl(screen, 'search-settings-standard');
+        daemons.m1.settings = { ...daemons.m1.settings, backfillPolicy: 'all_history' };
+        await toggle(screen, 'search-settings-standard');
+
+        expect(daemons.m1.settings).toMatchObject({ backfillPolicy: 'all_history', conversationSearch: { standardSearch: { enabled: false } } });
+        expect(screen.findHostByTestId('search-settings-standard')!.props.value).toBe(false);
+    });
+
+    it('shows a refused save once and stays quiet when a later refusal belongs to the previous machine', async () => {
+        const { Modal } = await import('@/modal');
+        const pending = createDeferred<void>();
+        const lateSaveStarted = createDeferred<void>();
+        let first = true;
+        const daemons = installDaemons({ enabled: true }, {
+            second: { conversationSearch: { standardSearch: { enabled: false } } },
+            async settingsWrite() {
+                if (!first) {
+                    lateSaveStarted.resolve();
+                    await pending.promise;
+                }
+                first = false;
+                throw new Error('Search settings save refused');
+            },
+        });
+        const screen = await renderSearchSettings();
+        await toggle(screen, 'search-settings-standard');
+        expect(screen.findHostByTestId('search-settings-standard')?.props.value).toBe(true);
+        expect(Modal.alert).toHaveBeenCalledExactlyOnceWith('common.error', expect.any(String));
+
+        await toggle(screen, 'search-settings-standard');
+        await lateSaveStarted.promise;
+        await act(async () => account.selectMachine(serverId, 'm2', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory));
+        expect((await renderedControl(screen, 'search-settings-standard')).props.value).toBe(false);
+        await act(async () => pending.resolve());
+        await flushHookEffects();
+        expect(screen.findHostByTestId('search-settings-standard')?.props.value).toBe(false);
+        expect(daemons.m1.settings.conversationSearch.standardSearch.enabled).toBe(true);
+        expect(Modal.alert).toHaveBeenCalledTimes(1);
+    });
+
+    it('saves quick edits in order even when the first acknowledgement is held', async () => {
+        const pending = createDeferred<void>();
+        const firstSaveStarted = createDeferred<void>();
+        let first = true;
+        const daemons = installDaemons({ enabled: true }, {
+            async settingsWrite(request, daemon) {
+                if (first) {
+                    first = false;
+                    firstSaveStarted.resolve();
+                    await pending.promise;
+                }
+                daemon.settings = MemorySettingsV1Schema.parse(request.payload);
+                return daemon.settings;
+            },
+        });
+        const screen = await renderSearchSettings();
+        await toggle(screen, 'search-settings-standard');
+        await firstSaveStarted.promise;
+        await toggle(screen, 'search-settings-index-external');
+        await act(async () => pending.resolve());
+        await flushHookEffects({ runOnlyPendingTimers: true });
+
+        expect(daemons.m1.settings.conversationSearch).toMatchObject({
+            standardSearch: { enabled: false }, indexExternal: { enabled: true },
+        });
+    });
+
     it('keeps indexing unavailable while memory search is off without rewriting the stored choice', async () => {
         const daemons = installDaemons({ enabled: false, conversationSearch: { indexExternal: { enabled: true, agents: ['claude'] } } });
         const screen = await renderSearchSettings();

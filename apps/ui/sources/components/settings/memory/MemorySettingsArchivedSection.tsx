@@ -1,6 +1,6 @@
 import * as React from 'react';
+import type { MachineMemorySettingsWriter } from './useMachineMemorySettings';
 
-import type { MemorySettingsV1} from '@happier-dev/protocol/memory/memorySettings';
 import type { MemoryStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
 
 import { Switch } from '@/components/ui/forms/Switch';
@@ -21,10 +21,9 @@ import { MEMORY_SETTINGS } from '@/components/settings/memory/memorySettings';
  * says "update needed" rather than pretending the change took effect.
  */
 export const MemorySettingsArchivedRow = React.memo(function MemorySettingsArchivedRow(props: Readonly<{
-    settings: MemorySettingsV1;
     status: MemoryStatusV1 | null;
     statusRequestState: ArchivedMemoryStatusRequestState;
-    writeSettings: (next: MemorySettingsV1) => void | Promise<void>;
+    writeSettings: MachineMemorySettingsWriter;
     /** Set by the enclosing `ItemGroup`. */
     showDivider?: boolean;
 }>) {
@@ -55,10 +54,7 @@ export const MemorySettingsArchivedRow = React.memo(function MemorySettingsArchi
                     disabled={!control.supported}
                     onValueChange={(value) => {
                         if (!control.supported) return;
-                        void props.writeSettings({
-                            ...props.settings,
-                            includeArchivedSessions: Boolean(value),
-                        });
+                        void props.writeSettings(current => ({ ...current, includeArchivedSessions: Boolean(value) }));
                     }}
                 />
             )}

@@ -41,7 +41,7 @@ import { t } from '@/text';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-type ConversationSearchSettings = MemorySettingsV1['conversationSearch'];
+type IndexExternalSettings = MemorySettingsV1['conversationSearch']['indexExternal'];
 
 /** Until the machine's settings are read, the first section's row says what is missing; it answers for the rest. */
 const SEARCH_SECTIONS_AFTER_READY = [
@@ -89,20 +89,17 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
   const indexing =
     ready && memorySearchAvailable && settings.enabled && indexExternal.enabled;
 
-  const writeConversationSearch = React.useCallback(
-    (next: ConversationSearchSettings) => {
-      void writeSettings({ ...settings, conversationSearch: next });
-    },
-    [settings, writeSettings],
-  );
   const writeIndexExternal = React.useCallback(
-    (patch: Partial<ConversationSearchSettings['indexExternal']>) => {
-      writeConversationSearch({
-        ...conversationSearch,
-        indexExternal: { ...indexExternal, ...patch },
-      });
+    (update: (current: IndexExternalSettings) => IndexExternalSettings) => {
+      void writeSettings(current => ({
+        ...current,
+        conversationSearch: {
+          ...current.conversationSearch,
+          indexExternal: update(current.conversationSearch.indexExternal),
+        },
+      }));
     },
-    [conversationSearch, indexExternal, writeConversationSearch],
+    [writeSettings],
   );
 
   // The Agent rows are read from the machine only while they are shown.
@@ -258,10 +255,13 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
                   testID="search-settings-standard"
                   value={conversationSearch.standardSearch.enabled}
                   onValueChange={(value) => {
-                    writeConversationSearch({
-                      ...conversationSearch,
-                      standardSearch: { enabled: Boolean(value) },
-                    });
+                    void writeSettings(current => ({
+                      ...current,
+                      conversationSearch: {
+                        ...current.conversationSearch,
+                        standardSearch: { enabled: Boolean(value) },
+                      },
+                    }));
                   }}
                 />
               ) : access === 'pending' ? (
@@ -316,7 +316,7 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
                   value={settings.enabled && indexExternal.enabled}
                   disabled={!settings.enabled}
                   onValueChange={(value) =>
-                    writeIndexExternal({ enabled: Boolean(value) })
+                    writeIndexExternal(current => ({ ...current, enabled: Boolean(value) }))
                   }
                 />
               }
@@ -330,9 +330,9 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
                     options={historyOptions}
                     value={historyWindowId(indexExternal.historyDays)}
                     onChange={(id) =>
-                      writeIndexExternal({
-                        historyDays: id === 'all' ? null : Number(id),
-                      })
+                      writeIndexExternal(current => ({
+                        ...current, historyDays: id === 'all' ? null : Number(id),
+                      }))
                     }
                     testIDPrefix="search-settings-history"
                   />
@@ -345,9 +345,9 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
                       testID="search-settings-tool-output"
                       value={indexExternal.includeToolOutput}
                       onValueChange={(value) =>
-                        writeIndexExternal({
-                          includeToolOutput: Boolean(value),
-                        })
+                        writeIndexExternal(current => ({
+                          ...current, includeToolOutput: Boolean(value),
+                        }))
                       }
                     />
                   }
@@ -427,17 +427,9 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
                     testID={`search-settings-agent:${agent.id}`}
                     value={indexExternal.agents.includes(agent.id)}
                     onValueChange={(value) =>
-                      writeIndexExternal({
-                        agents: value
-                          ? [
-                              ...indexExternal.agents.filter(
-                                (id) => id !== agent.id,
-                              ),
-                              agent.id,
-                            ]
-                          : indexExternal.agents.filter(
-                              (id) => id !== agent.id,
-                            ),
+                      writeIndexExternal(current => {
+                        const otherAgents = current.agents.filter(id => id !== agent.id);
+                        return { ...current, agents: value ? [...otherAgents, agent.id] : otherAgents };
                       })
                     }
                   />

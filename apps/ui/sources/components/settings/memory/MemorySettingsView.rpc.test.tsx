@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 
 import type { MemoryStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
@@ -124,14 +125,16 @@ async function chooseSegment(screen: MemorySettingsScreen, optionId: string) {
     });
 }
 
+function findTypedField(screen: MemorySettingsScreen, rowTestID: string) {
+    return screen.findAllByTestId(`${rowTestID}-field`)
+        .find(node => typeof node.props.onChangeText === 'function' && typeof node.props.onBlur === 'function');
+}
+
 /** Types into an inline field row and leaves the field, which commits the value. */
 async function typeIntoFieldRow(screen: MemorySettingsScreen, rowTestID: string, text: string) {
-    // The typed field a person sees, not the row's own composition.
-    const findField = () => screen.findAllByTestId(`${rowTestID}-field`)
-        .find(node => typeof node.props.onChangeText === 'function' && typeof node.props.onBlur === 'function');
-    expect(findField()).toBeDefined();
-    await act(async () => { findField()!.props.onChangeText(text); });
-    await act(async () => { await findField()!.props.onBlur(); });
+    expect(findTypedField(screen, rowTestID)).toBeDefined();
+    await act(async () => { findTypedField(screen, rowTestID)!.props.onChangeText(text); });
+    await act(async () => { await findTypedField(screen, rowTestID)!.props.onBlur(); });
 }
 
 function findDropdownMenu(
@@ -255,6 +258,60 @@ describe('MemorySettingsView', () => {
             hints: { enabled: false },
             embeddings: { mode: 'disabled' },
         });
+    });
+
+    it('keeps the first reader’s backfill change when a stale reader chooses hints on a 0.2 daemon', async () => {
+        let saved = { v: 1, indexMode: 'deep', backfillPolicy: 'new_only' };
+        installMemoryRpc({
+            settingsGet: () => saved,
+            settingsSet: ({ payload }) => {
+                // In 0.2 a versionless payload is normalized to defaults and saved.
+                saved = payload.v === 1 ? payload : { v: 1, indexMode: 'deep', backfillPolicy: 'new_only' };
+                return saved;
+            },
+        });
+
+        const first = await renderSettledMemorySettingsView();
+        const second = await renderSettledMemorySettingsView();
+        await chooseSegment(first, 'all_history');
+        await chooseSegment(second, 'hints');
+
+        expect(saved).toMatchObject({
+            indexMode: 'hints',
+            backfillPolicy: 'all_history',
+            hints: { enabled: true },
+        });
+        const reopened = await renderSettledMemorySettingsView();
+        expect(findSegmentedChoice(reopened, 'all_history')?.props.rightElement.props.activeTabId).toBe('all_history');
+    });
+
+    it('keeps the saved coverage window when a stale screen selects its policy', async () => {
+        let saved: { v: number; indexMode: string; coveragePolicy: { type: string; days?: number } } = {
+            v: 1, indexMode: 'deep', coveragePolicy: { type: 'full' },
+        };
+        installMemoryRpc({
+            settingsGet: () => saved,
+            settingsSet: ({ payload }) => saved = payload,
+        });
+        const screen = await renderSettledMemorySettingsView();
+        saved = { ...saved, coveragePolicy: { type: 'latest_days', days: 90 } };
+        await chooseSegment(screen, 'latest_days');
+
+        expect(saved.coveragePolicy).toEqual({ type: 'latest_days', days: 90 });
+    });
+
+    it('shows one error and keeps the saved backfill choice when a save is refused', async () => {
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.alert).mockClear();
+        installMemoryRpc({
+            settingsGet: () => ({ v: 1, indexMode: 'deep', backfillPolicy: 'new_only' }),
+            settingsSet: () => { throw new Error('Memory settings save refused'); },
+        });
+        const screen = await renderSettledMemorySettingsView();
+        await chooseSegment(screen, 'all_history');
+
+        expect(findSegmentedChoice(screen, 'new_only')?.props.rightElement.props.activeTabId).toBe('new_only');
+        expect(Modal.alert).toHaveBeenCalledExactlyOnceWith('common.error', expect.any(String));
     });
 
     it('opts into model hints when the person selects hints indexing', async () => {
@@ -703,17 +760,44 @@ describe('MemorySettingsView', () => {
         expect(screen.findAllByTestId('memory-settings-content-tool-outputs-item')).toHaveLength(0);
     });
 
-    it('writes budgets.maxDiskMbLight changes via daemon.memory.settings.set', async () => {
+    it('keeps the typed budget during a pending and refused save, then saves a revised draft', async () => {
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.alert).mockClear();
+        const saveStarted = createDeferred<void>();
+        const releaseSave = createDeferred<void>();
+        let savedBudget = 250;
+        let refuseSave = true;
         installMemoryRpc({
-            settingsGet: () => ({ v: 1, enabled: true, indexMode: 'hints', budgets: { maxDiskMbLight: 250 } }),
-            settingsSet: (params: any) => params.payload,
+            settingsGet: () => ({ v: 1, enabled: true, indexMode: 'hints', budgets: { maxDiskMbLight: savedBudget } }),
+            async settingsSet({ payload }) {
+                if (refuseSave) {
+                    saveStarted.resolve();
+                    await releaseSave.promise;
+                    throw new Error('Memory budget save refused');
+                }
+                savedBudget = payload.budgets.maxDiskMbLight;
+                return payload;
+            },
         });
 
         const screen = await renderSettledMemorySettingsView();
-        await typeIntoFieldRow(screen, 'memory-settings-budget-light', '123');
+        const rowTestID = 'memory-settings-budget-light';
+        const fieldValue = () => findTypedField(screen, rowTestID)?.props.value;
+        await typeIntoFieldRow(screen, rowTestID, '123');
+        await saveStarted.promise;
+        const pendingText = fieldValue();
+        await act(async () => releaseSave.resolve());
 
-        const call = machineRpcSpy.mock.calls.find((c) => c?.[0]?.method === 'daemon.memory.settings.set');
-        expect(call?.[0]?.payload?.budgets?.maxDiskMbLight).toBe(123);
+        expect(pendingText).toBe('123');
+        expect(fieldValue()).toBe('123');
+        expect(savedBudget).toBe(250);
+        expect(Modal.alert).toHaveBeenCalledExactlyOnceWith('common.error', expect.any(String));
+
+        refuseSave = false;
+        await typeIntoFieldRow(screen, rowTestID, '0124');
+        expect(savedBudget).toBe(124);
+        expect(fieldValue()).toBe('124');
+        expect(Modal.alert).toHaveBeenCalledTimes(1);
     });
     it.each([false, true])('keeps hints opt-in %s when selecting keyword mode', async (hintsEnabled) => {
         installMemoryRpc({

@@ -24,23 +24,3 @@ export function readMemoryContentPolicy(settings: MemorySettingsV1): MemoryConte
         ...(settings.contentPolicy ?? {}),
     };
 }
-
-export function withMemoryCoveragePolicy(
-    settings: MemorySettingsV1,
-    coveragePolicy: MemoryCoveragePolicyV1,
-): MemorySettingsV1 {
-    return {
-        ...settings,
-        coveragePolicy,
-    };
-}
-
-export function withMemoryContentPolicy(
-    settings: MemorySettingsV1,
-    contentPolicy: MemoryContentPolicyV1,
-): MemorySettingsV1 {
-    return {
-        ...settings,
-        contentPolicy,
-    };
-}
