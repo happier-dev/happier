@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { readAutomationActionIndex } from "./automationSharedWorkflowSummaries";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { automationRoutes } from "@/app/api/routes/automations/automationRoutes";
@@ -313,6 +314,12 @@ describe("Action occurrence admission through the real router", () => {
                 } } });
             expect(authored.statusCode, authored.body).toBe(200);
             expect(authored.json().triggers[0]).toMatchObject({ reachesOthers: true });
+            expect((await readAutomationActionIndex({ accountId: viewerId })).rows).toContainEqual(
+                expect.objectContaining({ triggerId, reachesOthers: true, ownDefinitionEnvelope: { t: "plain", v: expect.anything() } }),
+            );
+            expect((await readAutomationActionIndex({ accountId: ownerId })).rows).not.toContainEqual(
+                expect.objectContaining({ triggerId }),
+            );
             await db.machineGrant.update({ where: { machineId_accountId: { machineId, accountId: viewerId } },
                 data: { accessLevel: "view" } });
             const changed = await app.inject({ method: "PATCH", url: `/v3/automations/${automationId}/triggers`,

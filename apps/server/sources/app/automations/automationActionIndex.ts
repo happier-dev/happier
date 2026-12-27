@@ -81,7 +81,7 @@ export function projectAutomationActionIndexRows(row: AutomationActionIndexDefin
         if (workflowRevision === undefined) return [];
         if (shared && !canProjectSharedAutomationTriggerSummary(row, configuration)) return [];
         const needsSharedEnvelope = configuration.reachesOthers && row.workflowDefinitionId !== null;
-        const needsOwnEnvelope = !shared && !configuration.reachesOthers;
+        const needsOwnEnvelope = !shared && !needsSharedEnvelope;
         const envelope = (needsSharedEnvelope || needsOwnEnvelope)
             ? readDefinitionEnvelope(trigger.definitionEnvelope) : undefined;
         const sharedDefinitionEnvelope = needsSharedEnvelope
