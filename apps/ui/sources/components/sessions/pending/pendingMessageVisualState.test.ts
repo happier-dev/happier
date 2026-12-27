@@ -272,6 +272,7 @@ describe('getPendingMessageVisualState', () => {
             kind: 'saving',
             showSpinner: true,
             iconName: 'cloud-arrow-up',
+            statusLabelKey: 'runs.send.sendingLabel',
         });
     });
 
