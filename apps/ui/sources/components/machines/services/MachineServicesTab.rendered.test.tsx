@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import nacl from 'tweetnacl';
 import { createHash } from 'node:crypto';
@@ -7,7 +7,11 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { router } from 'expo-router';
 import { MachineServiceRowV1Schema, MachineServicesListResultV1Schema, ManagedServiceNativeLogResultV1Schema, type MachineServiceRowV1 } from '@happier-dev/protocol';
-import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeSchema, type ExternalActionExecutionAuthorizationRequestV1, type ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -69,7 +73,8 @@ const machineId = 'machine';
 const machineName = 'Development machine';
 const serverIdentityId = 'srv_services_rendered';
 let custodianAccountId = accountId;
-type Envelope = ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>;
+const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+type Envelope = Pick<ExternalActionRequestEnvelopeV1, 'input' | 'requestId' | 'resourceContinuation'>;
 type Request = Parameters<NonNullable<HomeDomainAnswer['select']>>[1];
 const resourceWatches = new Map<string, SelectResourceWatchFixture>();
 let resourceSocket: ReturnType<typeof installHostResourceWatchSocket>;
@@ -83,11 +88,29 @@ function service(name: string, overrides: Partial<MachineServiceRowV1> = {}) {
     });
 }
 
+function openSealedServiceRequest(request: ExternalActionExecutionAuthorizationRequestV1) {
+    const { envelope, executionAuthorization } = request;
+    if (envelope.v !== 2 || !executionAuthorization) throw new Error('Expected the Home admission for a sealed Service Action');
+    const material = openManagedControllerActionCodecV1({ authorization: executionAuthorization, serverIdentityId, machineId,
+        installationId: 'installation', installationXWing: installationXWingFixture(installation.secretKey) });
+    if (!material) throw new Error('Expected the Service installation to open the Action codec');
+    const binding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
+    const opened = openExternalActionRequestV2({ envelope, binding, material,
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+    if (!opened) throw new Error('Expected the Service installation to open the Action');
+    return {
+        opened: { ...opened, requestId: envelope.requestId },
+        respond: (execution: ActionExecuteResult) => prepareExternalActionResponseV2({
+            request: envelope, binding, material, randomBytes: getRandomBytes, executedMachineId: machineId, execution,
+        }).response,
+    };
+}
+
 function answerActionExecution(actionId: string, execute: (envelope: Envelope, request: Request) => ActionExecuteResult | Promise<ActionExecuteResult>) {
     const path = `/v1/actions/${actionId}`;
     homes.answer(serverId, `${path}/execution-authorization`, { select: body => {
-        const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
-        return { body: { v: 1, token: 'services-rendered-admission', installationRecipient: installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23)), 'installation'), binding: {
+        const envelope = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).envelope;
+        return { body: { v: 1, token: 'services-rendered-admission', installationRecipient: installationRecipientAnswerFixture(installation, 'installation'), binding: {
             serverIdentityId, accountId, authentication: { kind: 'account', tokenEpoch: 0 }, actionId,
             requestId: envelope.requestId, target: { kind: 'machine', machineId }, machineId,
             installationId: 'installation', custodianAccountId, accountEncryptionMode: 'plain',
@@ -96,9 +119,14 @@ function answerActionExecution(actionId: string, execute: (envelope: Envelope, r
     } });
     homes.answer(serverId, path, { select: async (body, request) => {
         const authorized = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
-        const envelope = ExternalActionRequestEnvelopeV1Schema.parse(authorized.success ? authorized.data.envelope : body);
-        return { body: { v: 1, actionId, requestId: envelope.requestId,
-            execution: await execute(envelope, request) } };
+        const envelope = ExternalActionRequestEnvelopeSchema.parse(authorized.success ? authorized.data.envelope : body);
+        if (envelope.v === 1) {
+            return { body: { v: 1, actionId, requestId: envelope.requestId,
+                execution: await execute(envelope, request) } };
+        }
+        if (!authorized.success) throw authorized.error;
+        const { opened, respond } = openSealedServiceRequest(authorized.data);
+        return { body: respond(await execute(opened, request)) };
     } });
 }
 
@@ -372,6 +400,9 @@ beforeEach(async () => {
         const selectWatch = resourceWatches.get(actionId);
         if (!selectWatch) throw new Error(`Unexpected Resource watch: ${actionId}`);
         return selectWatch(reference);
+    }, request => {
+        const { opened, respond } = openSealedServiceRequest(request);
+        return { continuation: opened.resourceContinuation, encodeResult: result => respond({ ok: true, result }) };
     });
     serverId = await homes.addHome({ name: 'Services rendered', serverUrl: 'https://services-rendered.test',
         serverIdentityId, accountId, currentAccount: true, active: true });
