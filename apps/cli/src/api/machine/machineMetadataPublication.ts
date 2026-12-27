@@ -131,7 +131,10 @@ export async function publishMachineMetadataOnce(context: MachineMetadataPublica
     await context.retireAndRefreshContent();
     throw new Error('Machine content key mismatch');
   }
-  if (answer.result !== 'success' && answer.result !== 'version-mismatch') throw new Error('Unexpected machine metadata update acknowledgement');
+  if (answer.result === 'error') {
+    throw Object.assign(new Error(`Machine metadata update failed: ${answer.message ?? 'Server rejected the publication'}`),
+      { retryable: false });
+  }
   // A same-key refresh can replace the cache while retaining this admitted codec.
   machine = context.getMachine();
   if (answer.version > machine.metadataVersion || answer.result === 'success' && answer.version === machine.metadataVersion) {

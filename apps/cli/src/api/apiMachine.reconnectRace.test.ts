@@ -328,6 +328,21 @@ describe('ApiMachineClient reconnect race handling', () => {
         } finally { recovery.dispose(); }
     });
 
+    it('surfaces an explicit Home metadata refusal after one publication attempt', async () => {
+        const before: MachineMetadata = { host: 'host', platform: 'linux', happyCliVersion: '0.3.0',
+            homeDir: '/home/ada', happyHomeDir: '/home/ada/.happier', happyLibDir: '/lib' };
+        const pair = await connectPair(undefined, before);
+        const answer = pair.first.emitWithAck.getMockImplementation();
+        pair.first.emitWithAck.mockImplementation(async (event, payload) => event === 'machine-update-metadata'
+            ? { result: 'error', message: 'Publication refused by Home' } : answer?.(event, payload));
+        vi.useFakeTimers();
+        const publication = pair.client.updateMachineMetadata(() => ({ ...before, displayName: 'wanted' }))
+            .catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(pair.first.emitWithAck.mock.calls.filter(([event]) => event === 'machine-update-metadata')).toHaveLength(1);
+        expect(await publication).toMatchObject({ message: expect.stringContaining('Publication refused by Home') });
+    });
+
     it.each(['lost before Home saved it', 'saved by Home, answer lost', 'changed by somebody else'] as const)(
         'finishes the write of a Run whose membership change replaced the Home connection (%s)', async outcome => {
         const before: MachineMetadata = { host: 'host', platform: 'linux', happyCliVersion: '0.3.0',
