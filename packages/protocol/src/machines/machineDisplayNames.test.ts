@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { deriveManagedRestrictedMachineIdV1 } from './enrollmentV1';
 import { resolveMachineDisplayNameParts } from './machineDisplayNames';
 
 type Source = Parameters<typeof resolveMachineDisplayNameParts>[0][number];
@@ -80,6 +81,25 @@ describe('resolveMachineDisplayNameParts', () => {
         expect(names.get('abcd99-3')).toEqual({ name: 'BUILD', hint: 'own.local' });
         expect(names.get('zz')).toEqual({ name: 'Build', hint: 'zz' });
         expect(names.get('lone')).toEqual({ name: 'Laptop', hint: null });
+    });
+
+    it('tells apart created computers by the part of their id that differs, never by the beginning they all share', () => {
+        const guest = (managedId: string) => deriveManagedRestrictedMachineIdV1({
+            homeId: 'home', accountId: 'account', managedId, installationId: 'installation' });
+        const [first, second] = [guest('first'), guest('second')];
+        const own = (id: string) => id.slice('managed_guest_'.length);
+        const pair = resolveMachineDisplayNameParts([{ id: first, name: 'E2B enc' }, { id: second, name: 'E2B enc' }]);
+        expect(pair.get(first)).toEqual({ name: 'E2B enc', hint: own(first).slice(0, 4) });
+        expect(pair.get(second)).toEqual({ name: 'E2B enc', hint: own(second).slice(0, 4) });
+
+        // One created computer beside others: it still has its own short hint, also when that one is taken.
+        const taken = resolveMachineDisplayNameParts([
+            { id: first, name: 'Build' },
+            { id: 'aaaa-machine', name: 'Build', host: own(first).slice(0, 4) },
+        ]);
+        expect(taken.get(first)?.hint).toBe(own(first).slice(0, 5));
+        const mixed = resolveMachineDisplayNameParts([{ id: first, name: 'Build' }, { id: own(first), name: 'Build' }]);
+        expect(new Set([...mixed.values()].map(({ hint }) => hint)).size).toBe(2);
     });
 
     it('lets a Machine that must not be qualified still count as a peer for the others', () => {

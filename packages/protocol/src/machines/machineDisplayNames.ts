@@ -1,3 +1,6 @@
+/** Every created computer's Machine id begins with this; what tells two of them apart comes after it. */
+export const MANAGED_GUEST_MACHINE_ID_PREFIX = 'managed_guest_';
+
 export type MachineNameMetadata = Readonly<{ displayName?: string | null; host?: string | null }>;
 
 /** The authored name, else the host; presentation adapters own unreadable/unnamed placeholders. */
@@ -41,6 +44,11 @@ function uniqueIdHints(ids: readonly string[]): ReadonlyMap<string, string> {
         hints.set(id, length < id.length ? id.slice(0, length) : id);
     });
     return hints;
+}
+
+/** The part of an id a person can tell computers apart by: the beginning every created computer shares says nothing. */
+function distinctiveId(id: string): string {
+    return id.startsWith(MANAGED_GUEST_MACHINE_ID_PREFIX) ? id.slice(MANAGED_GUEST_MACHINE_ID_PREFIX.length) : id;
 }
 
 type NamedMachine = Readonly<{ name: string; host: string; machine: MachineNameSource }>;
@@ -103,12 +111,14 @@ export function resolveMachineDisplayNameParts(machines: readonly MachineNameSou
             }
         }
         if (fallback.size) {
-            for (const [id, prefix] of uniqueIdHints(group.map(({ machine }) => machine.id))) {
-                const name = fallback.get(id);
-                if (name === undefined) continue;
-                let hint = prefix;
+            const hints = uniqueIdHints(group.map(({ machine }) => distinctiveId(machine.id)));
+            // In id order, so the same computers read the same whatever order they arrive in.
+            for (const id of [...fallback.keys()].sort()) {
+                const name = fallback.get(id)!;
+                const distinctive = distinctiveId(id);
+                let hint = hints.get(distinctive)!;
                 while (used.has(hint.toLocaleLowerCase())) {
-                    hint = hint.length < id.length ? id.slice(0, hint.length + 1) : `${hint}·`;
+                    hint = hint.length < distinctive.length ? distinctive.slice(0, hint.length + 1) : `${hint}·`;
                 }
                 resolved.set(id, { name, hint });
                 used.add(hint.toLocaleLowerCase());

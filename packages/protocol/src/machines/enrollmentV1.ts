@@ -9,6 +9,7 @@ import { AccountPqEnrollmentBindingV1Schema } from '../crypto/accountPqEnrollmen
 import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBinding.js';
 import { MachineInstallationBindingV2Schema, MachineInstallationBindingV3Schema, MachineInstallationKeySelfBindingV1Schema, MachineInstallationPublicFactsV1Schema } from './identity/machineInstallationBindingV1.js';
 import { MachinePublishedMetadataV1Schema } from './machinePublishedContentV1.js';
+import { MANAGED_GUEST_MACHINE_ID_PREFIX } from './machineDisplayNames.js';
 
 /** Guest-only enrollment input. Home receives these fields in the Machine content envelope. */
 export const ManagedEnrollmentMachineMetadataV1Schema = lazyZodSchema(() => z.pick(MachinePublishedMetadataV1Schema, {
@@ -103,7 +104,7 @@ export function deriveManagedRestrictedMachineIdV1(input: Readonly<{
 }>): string {
   const { homeId, accountId, managedId, installationId } = input;
   const digest = sha256(new TextEncoder().encode(JSON.stringify([homeId, accountId, managedId, installationId])));
-  return `managed_guest_${bytesToHex(digest)}`;
+  return `${MANAGED_GUEST_MACHINE_ID_PREFIX}${bytesToHex(digest)}`;
 }
 
 /** A signed controller requests enrollment context, then submits its installation binding and any Run grant. */
