@@ -20,6 +20,7 @@ import {
   type ScmOperationErrorCode,
 } from './operationError.js';
 import { ScmRequestBaseSchema } from './requestBase.js';
+import { HUNK_HEADER } from '../diff/hunks.js';
 import { ScmOperationOutcomeSchema } from './operationOutcome.js';
 import { ScmComparisonFileSchema, ScmComparisonSchema, ScmComparisonSourceSchema, ScmRevisionRangeV1Schema } from './comparison.js';
 import { FilesystemPreparedExportSchema } from '../actions/filesystemActionFamily.js';
@@ -670,11 +671,33 @@ function parseScmGitDiffHeaderPath(line: string): string[] {
 }
 
 export function parseScmPatchPaths(patch: string): string[] {
-  const normalized = String(patch ?? '').replace(/\r\n/g, '\n');
-  if (!normalized.trim()) return [];
+  const text = String(patch ?? '');
+  if (!text.trim()) return [];
 
   const seen = new Set<string>();
-  for (const line of normalized.split('\n')) {
+  // Lines the current hunk still declares. Only what `git apply` reads as content may be skipped,
+  // with or without `--recount`, so a second file never hides inside a hunk.
+  let oldRemaining = 0;
+  let newRemaining = 0;
+  for (const rawLine of text.split('\n')) {
+    if (oldRemaining !== 0 || newRemaining !== 0) {
+      const marker = rawLine[0];
+      if (marker === '\\') continue;
+      if (marker === undefined || marker === ' ' || marker === '-' || marker === '+') {
+        if (marker !== '+') oldRemaining -= 1;
+        if (marker !== '-') newRemaining -= 1;
+        continue;
+      }
+      oldRemaining = 0;
+      newRemaining = 0;
+    }
+    const line = rawLine.replace(/\r$/, '');
+    const hunk = line.startsWith('@@ -') ? HUNK_HEADER.exec(line) : null;
+    if (hunk) {
+      oldRemaining = Number(hunk[2] ?? 1);
+      newRemaining = Number(hunk[4] ?? 1);
+      continue;
+    }
     if (line.startsWith('diff --git ')) {
       for (const path of parseScmGitDiffHeaderPath(line)) {
         seen.add(path);

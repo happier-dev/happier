@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { isScmPatchBoundToPath } from '@happier-dev/protocol/scm';
 
 import { buildPatchFromSelectedDiffLines, extractSelectedDiffLineKeysFromPatch } from './scmPatchSelection';
 
@@ -106,6 +107,13 @@ describe('extractSelectedDiffLineKeysFromPatch', () => {
         const patch = buildPatchFromSelectedDiffLines(diff, new Set(['deletions:1', 'additions:1']));
         expect(patch).toContain('\n---old\n+++new\n');
     });
+    it.each([['removed', ['deletions:1']], ['added', ['additions:1']], ['replaced', ['deletions:1', 'additions:1']]])(
+        'keeps the patch of a %s SQL comment bound to its one file', (_change, keys) => {
+            const diff = 'diff --git a/query.sql b/query.sql\n--- a/query.sql\n+++ b/query.sql\n@@ -1,2 +1,2 @@\n--- old comment\n+++ note\n select 1;\n';
+            const patch = buildPatchFromSelectedDiffLines(diff, new Set(keys));
+            expect(isScmPatchBoundToPath('query.sql', patch ?? '')).toBe(true);
+            expect(isScmPatchBoundToPath('query.sql', `${patch}${diff.replaceAll('query.sql', 'other.sql')}`)).toBe(false);
+        });
     it('recovers selected addition and deletion keys from a generated patch', () => {
         const patch = buildPatchFromSelectedDiffLines(sampleDiff, new Set(['deletions:2', 'additions:2']));
         expect(patch).toBeTruthy();

@@ -235,6 +235,30 @@ describe('git RPC handlers', () => {
         expect(readFileSync(join(workspace, 'a.txt'), 'utf8')).toBe('base\nline-one\nline-two\n');
     });
 
+    it('commits selected SQL comment lines whose markers look like file headers', async () => {
+        const workspace = createGitWorkspace();
+        writeFileSync(join(workspace, 'query.sql'), '-- old comment\nselect 1;\n');
+        writeFileSync(join(workspace, 'b.txt'), 'base-b\n');
+        git(workspace, ['add', 'query.sql', 'b.txt']);
+        git(workspace, ['commit', '-m', 'base']);
+        writeFileSync(join(workspace, 'query.sql'), '++ note\nselect 2;\n');
+        writeFileSync(join(workspace, 'b.txt'), 'base-b\nnext-b\n');
+
+        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const response = await call<ScmCommitCreateResponse, ScmCommitCreateRequest>(RPC_METHODS.SCM_COMMIT_CREATE, {
+            cwd: '.', message: 'replace the comment', patches: [{ path: 'query.sql', patch: [
+                'diff --git a/query.sql b/query.sql', '--- a/query.sql', '+++ b/query.sql',
+                '@@ -1,2 +1,2 @@', '--- old comment', '+++ note', ' select 1;', '',
+            ].join('\n') }],
+        });
+
+        expect(response.success, JSON.stringify(response)).toBe(true);
+        expect(git(workspace, ['show', '--pretty=', '--name-only', 'HEAD'])).toBe('query.sql');
+        expect(git(workspace, ['show', 'HEAD:query.sql'])).toBe('++ note\nselect 1;');
+        expect(git(workspace, ['diff', '--name-only'])).toBe('b.txt\nquery.sql');
+        expect(readFileSync(join(workspace, 'query.sql'), 'utf8')).toBe('++ note\nselect 2;\n');
+    });
+
     it('does not unstage pre-staged changes on the same path during patch-based atomic commits', async () => {
         const workspace = createGitWorkspace();
         writeFileSync(join(workspace, 'a.txt'), 'base\n');

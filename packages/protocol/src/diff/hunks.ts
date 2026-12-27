@@ -12,7 +12,7 @@ export type HunkApplyResult = Readonly<{ ok: true; text: string }>
 /** Coordinates are in the post-edit text; insertText is the text to verify before restoring originalText. */
 export type InverseEdit = Readonly<{ startUtf16: number; deleteLength: number; insertText: string; originalText: string }>;
 
-const HUNK_HEADER = /^\s*@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)\r?$/;
+export const HUNK_HEADER = /^\s*@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)\r?$/;
 const NO_EOL = '\\ No newline at end of file';
 
 export function parseUnifiedDiffHunks(unifiedDiff: string): readonly Hunk[] {
