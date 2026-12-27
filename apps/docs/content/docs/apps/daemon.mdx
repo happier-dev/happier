@@ -300,7 +300,7 @@ The unreleased 0.3 daemon supplies the [Processes](/accounts/processes) view: ow
 
 Process sampling pauses when no surface is watching; owner-exit and daemon-start cleanup checks run separately from live viewing. Restarting the daemon clears its temporary process history and restarts leftover confirmation. A read failure does not mean every process ended. On macOS and Windows, a missing native helper makes process facts unavailable — check the machine's installation before retrying.
 
-In 0.3 development builds, `hdev doctor clean` stops stale daemons of the local Home and asks an interactive user to review confirmed **Left behind** processes when the daemon can answer. It is not a blanket cleanup of every related process.
+In 0.3 development builds, `hdev doctor clean` asks an interactive user to review confirmed **Left behind** processes when the daemon can answer. If the daemon is starting, wait until it is ready and run the command again.
 
 ## Related
 

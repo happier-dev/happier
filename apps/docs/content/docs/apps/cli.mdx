@@ -396,11 +396,10 @@ successful cleanup. Enabling All processes uses the machine's resources policy,
 not a separate `processes all` command.
 
 In this development implementation, `hdev doctor` uses the same admitted process
-view when the daemon answers. `hdev doctor clean` first stops a stale daemon of
-the selected local Home, then offers the confirmed Left behind selection for
-review in an interactive terminal. It does not kill every Happier-related
-process. Without an answering daemon, it cannot infer ownership or offer that
-cleanup; noninteractive use does not silently consent.
+view when the daemon answers. `hdev doctor clean` offers the confirmed Left
+behind selection for review in an interactive terminal. If the daemon is still
+starting, wait until it is ready and run the command again. Cleanup requires an
+answering daemon and an interactive confirmation.
 
 See [Processes](/accounts/processes) for ownership, privacy and platform limits,
 and the [generated Host Actions reference](/plugins/api/host-actions) for the

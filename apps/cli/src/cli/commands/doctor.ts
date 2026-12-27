@@ -24,20 +24,17 @@ export async function handleDoctorCliCommand(context: CommandContext): Promise<v
 
   if (args[1] === 'clean') {
     const [
-      { readDaemonProcessesForDoctor, stopStaleDaemonForDoctor },
+      { readDaemonProcessesForDoctor },
       { inspectDaemonRunningStateAndCleanupStaleState, requestDaemonSignedRootActionExecution },
     ] = await Promise.all([
       import('@/daemon/doctor'),
       import('@/daemon/controlClient'),
     ]);
-    const result = await stopStaleDaemonForDoctor();
-    if (result.stopped) console.log(`Stopped ${result.stopped} stale daemon`);
-    if (result.errors.length > 0) {
-      console.error('Stale daemon stop failed:', result.errors);
-      process.exitCode = 1;
+    const inspection = await inspectDaemonRunningStateAndCleanupStaleState();
+    if (inspection.status === 'starting') {
+      console.log('The daemon is starting. Run doctor clean again once it is ready.');
       return;
     }
-    const inspection = await inspectDaemonRunningStateAndCleanupStaleState();
     if (inspection.status !== 'running') {
       console.log('Process ownership is unavailable until the daemon answers. Start the daemon to review left-behind processes.');
       return;
