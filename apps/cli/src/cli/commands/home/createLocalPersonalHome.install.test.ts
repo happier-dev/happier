@@ -1,0 +1,234 @@
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { delimiter, dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { withTempDir } from '@/testkit/fs/tempDir';
+
+vi.mock('node:child_process', { spy: true });
+vi.mock('@happier-dev/cli-common/firstPartyRuntime', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@happier-dev/cli-common/firstPartyRuntime')>(),
+  prepareFirstPartyComponentPayloadFromGitHubRelease: vi.fn(),
+}));
+
+const { parseEnvText, prepareFirstPartyComponentPayloadFromGitHubRelease, writePersonalHomeServerArtifactCapability } =
+  await import('@happier-dev/cli-common/firstPartyRuntime');
+const { createLocalPersonalHome } = await import('./createLocalPersonalHome');
+
+const serverIdentityId = 'srv_personal_home_install_test';
+const versionId = 'server-v0.3.0-dev';
+const migrationName = '20260903000000_test';
+const migrationSql = 'CREATE TABLE TestFixture (id TEXT);';
+const featureDefaults = FeaturesResponseSchema.parse({ features: {} }).capabilities;
+const token = `hdr.${Buffer.from(JSON.stringify({
+  sub: 'local-home-account', provenance: { v: 1, kind: 'account', authority: 'present_user' },
+})).toString('base64url')}.sig`;
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.mocked(spawn).mockReset();
+  vi.mocked(spawnSync).mockReset();
+  vi.mocked(prepareFirstPartyComponentPayloadFromGitHubRelease).mockReset();
+});
+
+it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'uninstalled'] as const)(
+  'signs in and closes signup through the installer (%s Home)',
+  async (scenario) => {
+    await withTempDir('happier-home-create-install-', async (root) => {
+      vi.stubEnv('HOME', root);
+      vi.stubEnv('HAPPIER_HOME_DIR', join(root, 'cli'));
+      vi.stubEnv('HAPPIER_ACTIVE_SERVER_ID', undefined);
+      vi.stubEnv('HAPPIER_SERVER_URL', undefined);
+      vi.stubEnv('HAPPIER_WEBAPP_URL', undefined);
+      const commandsDir = join(root, 'commands');
+      await mkdir(commandsDir);
+      await writeFile(join(commandsDir, 'systemctl'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      vi.stubEnv('PATH', [commandsDir, process.env.PATH].join(delimiter));
+      (await import('@/configuration')).reloadConfiguration();
+
+      const installRoot = join(root, '.happier', 'self-host-dev');
+      const statePath = join(installRoot, 'self-host-state.json');
+      const serviceEnvPath = join(root, '.config', 'systemd', 'user', 'happier-server-dev.env');
+      const dataDir = join(installRoot, 'data');
+      const databasePath = join(dataDir, 'happier-server-light.sqlite');
+      const restorePointsDir = join(dataDir, 'backups', 'restore-points');
+      const preparedRestorePoints: string[] = [];
+      const payloadRoot = join(root, 'download');
+      const migrationsDir = join(payloadRoot, 'prisma', 'sqlite', 'migrations', migrationName);
+      await mkdir(migrationsDir, { recursive: true });
+      await writeFile(join(migrationsDir, 'migration.sql'), migrationSql);
+      await writeFile(join(payloadRoot, 'happier-server'), 'server process fixture', { mode: 0o755 });
+      await writePersonalHomeServerArtifactCapability(payloadRoot);
+      const prepare = vi.mocked(prepareFirstPartyComponentPayloadFromGitHubRelease);
+      prepare.mockResolvedValue({
+        componentId: 'happier-server', channel: 'publicdev',
+        payloadRoot, versionId, source: null, cleanup: async () => undefined,
+      });
+
+      let serviceRunning = false;
+      let anonymousSignup = false;
+      let origin = '';
+      let createdAccounts = 0;
+      const publicSignupReadbacks: boolean[] = [];
+      const server = createServer((request, response) => {
+        const authenticated = request.headers.authorization === `Bearer ${token}`;
+        const json = (body: object, status = 200) =>
+          response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+        if (request.url === '/health' || request.url === '/ping') return json({ ok: true });
+        if (request.url === '/v1/features' || request.url === '/v1/features/authenticated') {
+          if (request.url === '/v1/features') publicSignupReadbacks.push(anonymousSignup);
+          return json({
+            features: {},
+            capabilities: {
+              serverIdentity: { serverIdentityId },
+              auth: {
+                ...featureDefaults.auth,
+                keyChallenge: { v2: true },
+                signup: { methods: [{ id: 'anonymous', enabled: anonymousSignup }] },
+              },
+              encryption: { ...featureDefaults.encryption, storagePolicy: 'plaintext_only', defaultAccountMode: 'plain' },
+            },
+            ...(authenticated ? {
+              homeConnectionDescriptor: {
+                v: 1, homeServerIdentityId: serverIdentityId, canonicalServerUrl: origin, revision: 1,
+                endpoints: [{ kind: 'iroh', endpointId: 'c'.repeat(64), relayUrls: ['https://relay.example.test/'] }],
+              },
+            } : {}),
+          });
+        }
+        if (request.url === '/v1/auth/challenge') {
+          return json({
+            challengeId: 'personal-home-create-challenge', nonce: 'random-nonce',
+            issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            audience: { origin, serverIdentityId },
+          });
+        }
+        if (request.url === '/v1/auth/ping') return json({}, authenticated ? 200 : 401);
+        if (request.url === '/v1/auth') {
+          if (!anonymousSignup) return json({ error: 'signup-disabled' }, 403);
+          const database = new DatabaseSync(databasePath);
+          try {
+            database.prepare('INSERT INTO Account (id) VALUES (?)').run('local-home-account');
+          } finally {
+            database.close();
+          }
+          createdAccounts += 1;
+          return json({ token });
+        }
+        return json({}, 404);
+      });
+
+      const realSpawnSync = (await vi.importActual<typeof import('node:child_process')>('node:child_process')).spawnSync;
+      vi.mocked(spawnSync).mockImplementation((command, args, options) => {
+        if (command !== 'systemctl') return realSpawnSync(command, args, options);
+        const unit = args?.find((arg) => arg.endsWith('.service'));
+        if (unit === 'happier-server-dev.service') {
+          if ((args?.includes('stop') || (args?.includes('disable') && args.includes('--now'))) && serviceRunning) {
+            server.close();
+            server.closeAllConnections();
+            serviceRunning = false;
+          }
+          if (args?.includes('restart') || (args?.includes('enable') && args.includes('--now'))) {
+            const env = parseEnvText(readFileSync(serviceEnvPath, 'utf8'));
+            const readValue = (name: string) => env[name]?.slice(1, -1);
+            const port = Number(readValue('PORT'));
+            anonymousSignup = readValue('AUTH_ANONYMOUS_SIGNUP_ENABLED') === '1';
+            origin = `http://127.0.0.1:${port}`;
+            if (!serviceRunning) server.listen(port, '127.0.0.1');
+            serviceRunning = true;
+            const receiptPath = readValue('HAPPIER_SERVER_STARTUP_RECEIPT_PATH');
+            const nonce = readValue('HAPPIER_SERVER_STARTUP_RECEIPT_NONCE');
+            if (receiptPath && nonce) {
+              writeFileSync(receiptPath, JSON.stringify({
+                nonce, pid: process.pid, host: '127.0.0.1', port,
+                personalHomeReadiness: { authenticated: true, homeServerIdentityId: serverIdentityId, accountCount: createdAccounts, sessionCount: 0 },
+              }));
+            }
+          }
+        }
+        const stdout = unit === 'happier-server-dev.service' && existsSync(serviceEnvPath)
+          ? `LoadState=loaded\nActiveState=${serviceRunning ? 'active' : 'inactive'}\nSubState=${serviceRunning ? 'running' : 'dead'}\nUnitFileState=enabled\n`
+          : 'LoadState=not-found\n';
+        return { status: 0, stdout, stderr: '', pid: 0, output: [], signal: null };
+      });
+
+      vi.mocked(spawn).mockImplementation((command, args) => {
+        expect(command).toBe(join(installRoot, 'bin', 'happier-server'));
+        expect(args).toEqual(['--migrate-only']);
+        const child = new EventEmitter() as ReturnType<typeof spawn>;
+        void (async () => {
+          if (!existsSync(databasePath)) {
+            mkdirSync(dirname(databasePath), { recursive: true });
+            const database = new DatabaseSync(databasePath);
+            try {
+              database.exec('CREATE TABLE SimpleCache (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+              database.exec('CREATE TABLE Account (id TEXT PRIMARY KEY); CREATE TABLE Session (id TEXT PRIMARY KEY)');
+              database.exec('CREATE TABLE _prisma_migrations (migration_name TEXT NOT NULL, checksum TEXT NOT NULL, finished_at TEXT, rolled_back_at TEXT)');
+              database.prepare('INSERT INTO SimpleCache VALUES (?, ?)').run('server.identity.v1', serverIdentityId);
+              database.prepare('INSERT INTO _prisma_migrations VALUES (?, ?, ?, NULL)')
+                .run(migrationName, createHash('sha256').update(migrationSql).digest('hex'), new Date().toISOString());
+            } finally {
+              database.close();
+            }
+            writeFileSync(join(dataDir, 'handy-master-secret.txt'), 'test-master-secret');
+          } else {
+            for (const archive of await readdir(restorePointsDir).catch(() => [])) {
+              if ((await readFile(join(restorePointsDir, archive))).length > 0) preparedRestorePoints.push(archive);
+            }
+          }
+        })().then(() => child.emit('close', 0), (error) => child.emit('error', error));
+        return child;
+      });
+
+      const runtime = { channel: 'dev', mode: 'user' } as const;
+      try {
+        if (scenario !== 'fresh') {
+          prepare.mockResolvedValueOnce({
+            componentId: 'happier-server', channel: 'publicdev', payloadRoot,
+            versionId: '', source: null, cleanup: async () => undefined,
+          });
+          await expect(createLocalPersonalHome(runtime)).rejects.toThrow('restore-point version is unavailable');
+          expect(JSON.parse(await readFile(statePath, 'utf8')).version).toBeNull();
+          expect(anonymousSignup).toBe(true);
+        }
+        if (scenario === 'uninstalled') {
+          // Uninstall retains a Home with closed signup. Complete the interrupted
+          // bootstrap before uninstalling it again through the real lifecycle owner.
+          await createLocalPersonalHome(runtime);
+          const { uninstallRelayRuntime } = await import('@/capabilities/systemTasks/relayRuntime/liveRelayRuntime');
+          await uninstallRelayRuntime({ ...runtime, target: { kind: 'local' } });
+          await expect(readFile(databasePath)).resolves.toBeDefined();
+          await expect(readFile(join(installRoot, 'bin', 'prisma', 'sqlite', 'migrations', migrationName, 'migration.sql')))
+            .rejects.toMatchObject({ code: 'ENOENT' });
+          preparedRestorePoints.length = 0;
+        }
+        const complete = await createLocalPersonalHome(runtime);
+        expect(complete).toMatchObject({ homeServerIdentityId: serverIdentityId, accountCreated: scenario === 'fresh' });
+        const { getServerProfile } = await import('@/server/serverProfiles');
+        await expect(getServerProfile(complete.profileId)).resolves.toMatchObject({
+          homeConnectionDescriptor: { homeServerIdentityId: serverIdentityId, canonicalServerUrl: origin },
+        });
+        const { readStoredCredentialsForServerId } = await import('@/persistence');
+        const credentials = await readStoredCredentialsForServerId(complete.profileId);
+        expect(credentials?.token).toBe(token);
+        expect(createdAccounts).toBe(1);
+        expect(anonymousSignup).toBe(false);
+        expect(publicSignupReadbacks[0]).toBe(true);
+        expect(publicSignupReadbacks.at(-1)).toBe(false);
+        expect(JSON.parse(await readFile(statePath, 'utf8')).version).toBe(versionId);
+        expect(preparedRestorePoints.length).toBeGreaterThan(0);
+      } finally {
+        if (server.listening) {
+          server.closeAllConnections();
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
+      }
+    });
+  }, 90_000,
+);

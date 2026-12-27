@@ -1977,12 +1977,12 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
             });
           }
         },
-        createPersonalHomeRestorePoint: async ({ happierVersion, layout }) => {
+        createPersonalHomeRestorePoint: async ({ happierVersion, layout, preparedPayloadRoot }) => {
           if (!existsSync(layout.databasePath)) return null;
           if (!happierVersion) {
             throw new Error('Personal Home restore-point version is unavailable for an existing Home.');
           }
-          const identity = await readCanonicalPersonalHomeIdentity(layout);
+          const identity = await readCanonicalPersonalHomeIdentity(layout, layout.databasePath, { preparedPayloadRoot });
           return createPersonalHomeRestorePointWithLease({
             layout,
             ...identity,

@@ -244,13 +244,30 @@ export async function readPersonalHomeIdentityFromSqlite(
   return { ...identity, schemaVersion: frontier.schemaVersion };
 }
 
-async function readInstalledMigrationCatalog(layout: PersonalHomeRuntimeLayout): Promise<readonly SqliteMigrationCatalogEntry[]> {
+async function readInstalledMigrationCatalog(
+  layout: PersonalHomeRuntimeLayout,
+  preparedPayloadRoot?: string,
+): Promise<readonly SqliteMigrationCatalogEntry[]> {
   const paths = resolveInstalledPersonalHomeSqliteMigrationPaths({ installRoot: layout.installRoot, platform: layout.platform });
+  if (preparedPayloadRoot) {
+    // Uninstall retains the database but removes the installed migration catalog.
+    try {
+      await lstat(paths.migrationsDir);
+    } catch (error) {
+      if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ENOENT') throw error;
+      const preparedPaths = resolveInstalledPersonalHomeSqliteMigrationPaths({ installRoot: preparedPayloadRoot, platform: layout.platform });
+      return readSqliteMigrationCatalog(preparedPaths.migrationsDir);
+    }
+  }
   return readSqliteMigrationCatalog(paths.migrationsDir);
 }
 
-export async function readCanonicalPersonalHomeIdentity(layout: PersonalHomeRuntimeLayout, databasePath = layout.databasePath): Promise<PersonalHomeIdentityFacts> {
-  return readPersonalHomeIdentityFromSqlite(databasePath, await readInstalledMigrationCatalog(layout));
+export async function readCanonicalPersonalHomeIdentity(
+  layout: PersonalHomeRuntimeLayout,
+  databasePath = layout.databasePath,
+  options?: Readonly<{ preparedPayloadRoot: string }>,
+): Promise<PersonalHomeIdentityFacts> {
+  return readPersonalHomeIdentityFromSqlite(databasePath, await readInstalledMigrationCatalog(layout, options?.preparedPayloadRoot));
 }
 
 export async function readPersonalHomeSanitizedConfiguration(

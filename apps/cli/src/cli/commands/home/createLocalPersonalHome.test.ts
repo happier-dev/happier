@@ -107,10 +107,12 @@ function installRunner(params: Readonly<{
         throw new Error('Personal Home install task must carry object parameters.');
       }
       const taskParamsObject = taskParams as SystemTaskJsonObject;
-      if (typeof taskParamsObject.anonymousSignupEnabled !== 'boolean') {
+      const env = taskParamsObject.env;
+      const signup = env && typeof env === 'object' && !Array.isArray(env) ? env.AUTH_ANONYMOUS_SIGNUP_ENABLED : undefined;
+      if (signup !== '0' && signup !== '1') {
         throw new Error('Personal Home install task must carry its signup policy.');
       }
-      const anonymousSignupEnabled = taskParamsObject.anonymousSignupEnabled;
+      const anonymousSignupEnabled = signup === '1';
       if (!params.state.installed) {
         const custodyDir = join(params.homeDir, 'personal-home-bootstrap');
         const custodyFiles = await readdir(custodyDir);

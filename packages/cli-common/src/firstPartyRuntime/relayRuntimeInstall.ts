@@ -1508,6 +1508,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
     createPersonalHomeRestorePoint?: (context: Readonly<{
         happierVersion: string | null;
         layout: PersonalHomeRuntimeLayout;
+        preparedPayloadRoot: string;
     }>) => Promise<PersonalHomeRestorePoint | null>;
     /** Actual pre-stop service state, persisted so recovery does not start a previously stopped Home. */
     readPersonalHomeWasRunning?: () => Promise<boolean>;
@@ -1794,6 +1795,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             personalHomeRestorePoint = await params.createPersonalHomeRestorePoint({
                 happierVersion: previousVersion ?? candidateVersion,
                 layout: restorePointLayout,
+                preparedPayloadRoot: preparedPayload.payloadRoot,
             });
             if (personalHomeRestorePoint && personalHomeUpdateLayout) {
                 if (!params.openPersonalHomeRestorePoint || !params.readPersonalHomeWasRunning) {

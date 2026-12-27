@@ -128,15 +128,20 @@ export async function uninstallRelayRuntime(params: RelayRuntimeTaskParams): Pro
   await createLocalRelayHostEngine().control({ ...requireLocalRelayRuntimeParams(params), action: 'uninstall' });
 }
 
-export async function installOrUpdateRelayRuntime(params: RelayRuntimeTaskParams): Promise<Readonly<{ relayUrl: string; mode: 'user' | 'system' }>> {
+export type PreparedRelayServer = Readonly<{ binaryPath: string; versionId: string }>;
+
+export async function installOrUpdateRelayRuntime(
+  params: RelayRuntimeTaskParams,
+  preparedServer?: PreparedRelayServer,
+): Promise<Readonly<{ relayUrl: string; mode: 'user' | 'system' }>> {
   const localParams = requireLocalRelayRuntimeParams(params);
   const releaseRing = normalizePublicReleaseRingId(localParams.channel) || 'stable';
-  const binaryOverride = localParams.selfHostRelayBinaryOverride;
+  const binaryOverride = preparedServer?.binaryPath ?? localParams.selfHostRelayBinaryOverride;
   const engine = createLocalRelayHostEngine({
     resolveLocalInstallVersion: async () => selected.versionId,
   });
   const selected = binaryOverride
-    ? { command: binaryOverride, versionId: null }
+    ? { command: binaryOverride, versionId: preparedServer?.versionId ?? null }
     : await ensureLocalRelayServerInstallCommand({
       processEnv: process.env,
       envVarNames: ['HAPPIER_SELF_HOST_SERVER_BINARY'],

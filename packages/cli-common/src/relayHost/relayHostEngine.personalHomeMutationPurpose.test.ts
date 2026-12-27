@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -423,7 +423,7 @@ describe('RelayHostEngine (Personal Home mutation seam)', () => {
   }, 30_000);
 
   it('safe uninstall preserves the Personal Home classification for an omitted-purpose reinstall', async () => {
-    const runtime = await createInstalledPersonalHomeRuntime();
+    const runtime = await createInstalledPersonalHomeRuntime({ withInitializedHome: true });
     const lockEvents: string[] = [];
     try {
       mockLinuxHost(runtime.homeDir);
@@ -446,7 +446,15 @@ describe('RelayHostEngine (Personal Home mutation seam)', () => {
         '',
       ].join('\n');
       await writeFile(join(runtime.defaults.configDir, 'server.env'), customEnv, 'utf8');
-      await mkdir(customDataDir, { recursive: true });
+      await mkdir(dirname(customDatabasePath), { recursive: true });
+      await rename(join(runtime.defaults.dataDir, 'happier-server-light.sqlite'), customDatabasePath);
+      const retainedDatabase = await readFile(customDatabasePath);
+      const installedCatalog = join(runtime.defaults.installRoot, 'bin', 'prisma', 'sqlite', 'migrations');
+      const restorePointsDir = join(customDataDir, 'backups', 'restore-points');
+      await expect(readdir(restorePointsDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      const preparedCatalog = join(dirname(serverBinaryPath), 'prisma', 'sqlite', 'migrations', '20260903000000_test');
+      await mkdir(preparedCatalog, { recursive: true });
+      await writeFile(join(preparedCatalog, 'migration.sql'), 'CREATE TABLE test_fixture (id TEXT);');
       await mkdir(customFilesDir, { recursive: true });
       await writeFile(join(customDataDir, 'handy-master-secret.txt'), 'preserved-home-secret');
       await writeFile(join(customFilesDir, 'preserved.txt'), 'preserved-home-file');
@@ -470,6 +478,8 @@ describe('RelayHostEngine (Personal Home mutation seam)', () => {
       const statePath = join(runtime.defaults.installRoot, 'self-host-state.json');
       const uninstalledState = JSON.parse(await readFile(statePath, 'utf8'));
       expect(uninstalledState).toEqual({ retainedPersonalHomeVersion: '0.3.0-test', purpose: PERSONAL_HOME_PURPOSE });
+      await expect(readFile(customDatabasePath)).resolves.toEqual(retainedDatabase);
+      await expect(readdir(installedCatalog)).rejects.toMatchObject({ code: 'ENOENT' });
       expect(await readFile(join(runtime.defaults.configDir, 'server.env'), 'utf8')).toBe(customEnv);
       expect(await readFile(join(customDataDir, 'handy-master-secret.txt'), 'utf8')).toBe('preserved-home-secret');
       expect(await readFile(join(customFilesDir, 'preserved.txt'), 'utf8')).toBe('preserved-home-file');
@@ -495,6 +505,9 @@ describe('RelayHostEngine (Personal Home mutation seam)', () => {
         channel: 'preview',
         selfHostRelayBinaryOverride: serverBinaryPath,
       })).resolves.toMatchObject({ purpose: PERSONAL_HOME_PURPOSE });
+      await expect(readFile(customDatabasePath)).resolves.toEqual(retainedDatabase);
+      // The verified restore point is created, then removed on successful activation.
+      await expect(readdir(restorePointsDir)).resolves.toEqual([]);
 
       const reinstalledState = JSON.parse(await readFile(statePath, 'utf8'));
       expect(reinstalledState.purpose).toEqual(PERSONAL_HOME_PURPOSE);
