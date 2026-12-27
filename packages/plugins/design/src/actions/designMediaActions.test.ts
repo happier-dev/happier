@@ -8,6 +8,7 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import { ArtifactActionInputSchemasV1, writeZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
 
 import { commitGuardedFileReplace } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/commitGuardedFileReplace';
+import { readDesignAssetImportSelectionV1 } from '../artifacts/designAssetImportFiles.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { decodeDesignRepoManifest, encodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
 import { designActions, emptyWork } from './designActions.js';
@@ -15,7 +16,12 @@ import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { addDesignPackageMedia, designMediaActions } from './designMediaActions.js';
 import { openDesignRepoWork } from './designRepoWork.js';
 
-function writeTarGzipEntries(entries: readonly Readonly<{ path: string; bytes: Uint8Array }>[]): Uint8Array {
+function writeTarGzipEntries(entries: readonly Readonly<{
+    path: string;
+    bytes: Uint8Array;
+    type?: 'L' | 'x';
+    prefix?: string;
+}>[]): Uint8Array {
     const encoder = new TextEncoder();
     const chunks: Uint8Array[] = [];
     for (const entry of entries) {
@@ -25,9 +31,10 @@ function writeTarGzipEntries(entries: readonly Readonly<{ path: string; bytes: U
         field(100, '0000644\0');
         field(124, `${entry.bytes.length.toString(8).padStart(11, '0')}\0`);
         field(148, '        ');
-        field(156, '0');
+        field(156, entry.type ?? '0');
         field(257, 'ustar\0');
         field(263, '00');
+        if (entry.prefix) field(345, entry.prefix);
         field(148, `${header.reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, '0')}\0 `);
         const content = new Uint8Array(Math.ceil(entry.bytes.length / 512) * 512);
         content.set(entry.bytes);
@@ -36,6 +43,28 @@ function writeTarGzipEntries(entries: readonly Readonly<{ path: string; bytes: U
     chunks.push(new Uint8Array(1024));
     return gzipSync(Buffer.concat(chunks));
 }
+
+describe('Design archive import', () => {
+    it.each(['L', 'x'] as const)('uses the full archive entry name from the %s header', async type => {
+        const encoder = new TextEncoder();
+        const longPath = `package/${'a'.repeat(100)}-caf\u00e9.svg`;
+        const svg = encoder.encode('<svg xmlns="http://www.w3.org/2000/svg"><path/></svg>');
+        const gif = encoder.encode('GIF89a');
+        const paxPath = ` path=${longPath}\n`;
+        const paxLength = encoder.encode(paxPath).length + 3; // This fixture's record length has three digits.
+        const bytes = writeTarGzipEntries([
+            { path: type === 'L' ? '././@LongLink' : 'PaxHeader', type, bytes: encoder.encode(type === 'L'
+                ? `${longPath}\0` : `14 comment=é\n${paxLength}${paxPath}`) },
+            { path: longPath.slice(0, 100), bytes: svg },
+            { path: 'mark.gif', prefix: 'package/images', bytes: gif },
+        ]);
+        const result = await readDesignAssetImportSelectionV1([{ filename: 'media.tgz', mime: 'application/gzip', bytes }]);
+        expect(result.files).toEqual([
+            { path: longPath, bytes: svg, mime: 'image/svg+xml', source: 'archive' },
+            { path: 'package/images/mark.gif', bytes: gif, mime: 'image/gif', source: 'archive' },
+        ]);
+    });
+});
 
 describe('Design media mutation', () => {
     const teamOwner = { kind: 'team', teamId: 'design-team' } as const;
