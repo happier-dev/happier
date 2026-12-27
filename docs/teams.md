@@ -736,6 +736,10 @@ route. A foreign Session receives the same refusal as a missing Session.
 
 ## Shared credential usage limits
 
+Current Direct grants affect usage coverage only while their credential is enabled.
+Recorded Direct deliveries still affect coverage after the credential is disabled,
+because recipients may use the material outside Happier.
+
 Team credential usage queries in 0.3 development use the canonical analytics
 token shape for totals, series and breakdowns. When reported token parts exist
 without a raw total, `tokens.measured` carries the derived total while

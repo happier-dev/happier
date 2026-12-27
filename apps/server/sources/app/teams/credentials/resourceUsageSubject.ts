@@ -16,7 +16,7 @@ const BROKERED_ONLY_DELIVERY_MODES = ['brokered', '["brokered"]'] as const;
 
 async function hasHomeNonBrokeredTeamCredentialRouteInTx(tx: Tx): Promise<boolean> {
     const resourceCandidate = await tx.teamCredentialResource.findFirst({
-        where: { allMembersDeliveryMode: { not: null, notIn: [...BROKERED_ONLY_DELIVERY_MODES] } },
+        where: { enabled: true, allMembersDeliveryMode: { not: null, notIn: [...BROKERED_ONLY_DELIVERY_MODES] } },
         select: { allMembersDeliveryMode: true },
     });
     if (resourceCandidate?.allMembersDeliveryMode) {
@@ -24,7 +24,7 @@ async function hasHomeNonBrokeredTeamCredentialRouteInTx(tx: Tx): Promise<boolea
         if (parsed.success && parsed.data.some(route => route !== 'brokered')) return true;
         // Corrupt stored mode cannot mask a later valid non-brokered row; check only non-brokered candidates.
         const candidates = await tx.teamCredentialResource.findMany({
-            where: { allMembersDeliveryMode: { not: null, notIn: [...BROKERED_ONLY_DELIVERY_MODES] } },
+            where: { enabled: true, allMembersDeliveryMode: { not: null, notIn: [...BROKERED_ONLY_DELIVERY_MODES] } },
             select: { allMembersDeliveryMode: true },
         });
         if (candidates.some(row => {
@@ -33,14 +33,14 @@ async function hasHomeNonBrokeredTeamCredentialRouteInTx(tx: Tx): Promise<boolea
         })) return true;
     }
     const groupCandidate = await tx.teamCredentialGroupGrant.findFirst({
-        where: { deliveryMode: { notIn: [...BROKERED_ONLY_DELIVERY_MODES] } },
+        where: { resource: { enabled: true }, deliveryMode: { notIn: [...BROKERED_ONLY_DELIVERY_MODES] } },
         select: { deliveryMode: true },
     });
     if (groupCandidate) {
         const parsed = readTeamCredentialAllowedRoutes(groupCandidate.deliveryMode);
         if (parsed.success && parsed.data.some(route => route !== 'brokered')) return true;
         const candidates = await tx.teamCredentialGroupGrant.findMany({
-            where: { deliveryMode: { notIn: [...BROKERED_ONLY_DELIVERY_MODES] } },
+            where: { resource: { enabled: true }, deliveryMode: { notIn: [...BROKERED_ONLY_DELIVERY_MODES] } },
             select: { deliveryMode: true },
         });
         if (candidates.some(row => {
@@ -49,14 +49,14 @@ async function hasHomeNonBrokeredTeamCredentialRouteInTx(tx: Tx): Promise<boolea
         })) return true;
     }
     const memberCandidate = await tx.teamCredentialMemberGrant.findFirst({
-        where: { deliveryMode: { notIn: [...BROKERED_ONLY_DELIVERY_MODES] } },
+        where: { resource: { enabled: true }, deliveryMode: { notIn: [...BROKERED_ONLY_DELIVERY_MODES] } },
         select: { deliveryMode: true },
     });
     if (memberCandidate) {
         const parsed = readTeamCredentialAllowedRoutes(memberCandidate.deliveryMode);
         if (parsed.success && parsed.data.some(route => route !== 'brokered')) return true;
         const candidates = await tx.teamCredentialMemberGrant.findMany({
-            where: { deliveryMode: { notIn: [...BROKERED_ONLY_DELIVERY_MODES] } },
+            where: { resource: { enabled: true }, deliveryMode: { notIn: [...BROKERED_ONLY_DELIVERY_MODES] } },
             select: { deliveryMode: true },
         });
         if (candidates.some(row => {
@@ -68,10 +68,16 @@ async function hasHomeNonBrokeredTeamCredentialRouteInTx(tx: Tx): Promise<boolea
 }
 
 const usageResourceSelect = {
-    id: true, teamId: true, custodianAccountId: true, allMembersDeliveryMode: true,
+    id: true, teamId: true, custodianAccountId: true, enabled: true, allMembersDeliveryMode: true,
     groupGrants: { select: { deliveryMode: true } },
     memberGrants: { select: { deliveryMode: true } },
 } as const;
+
+function hasEnabledNonBrokeredRoute(
+    resource: Parameters<typeof hasTeamCredentialNonBrokeredRoute>[0] & Readonly<{ enabled: boolean }>,
+): boolean {
+    return resource.enabled && hasTeamCredentialNonBrokeredRoute(resource);
+}
 
 async function authorizeResourceUsageInTx(tx: Tx, accountId: string, resourceId: string,
     authentication: TeamOperationAuthenticationContext) {
@@ -93,7 +99,7 @@ async function authorizeResourceUsageInTx(tx: Tx, accountId: string, resourceId:
         const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, authentication);
         if (!qualification.ok) return qualification;
         return { ok: true as const, resource, manager: true as const,
-            directUsePossible: hasTeamCredentialNonBrokeredRoute(resource)
+            directUsePossible: hasEnabledNonBrokeredRoute(resource)
                 || await hasTeamCredentialResourceDirectDeliveryActivityInTx(tx, { resourceId }) };
     }
     const entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId, accountId });
@@ -154,7 +160,7 @@ export async function authorizeTeamCredentialUsageSubjectInTx(tx: Tx, accountId:
         resourceIds: [...new Set([
             ...resources.map(resource => resource.id), ...retained.map(event => event.resourceId),
         ])],
-        directUsePossible: resources.some(hasTeamCredentialNonBrokeredRoute)
+        directUsePossible: resources.some(hasEnabledNonBrokeredRoute)
             || await hasTeamCredentialResourceDirectDeliveryActivityInTx(tx, { teamId: subject.teamId }),
     };
 }

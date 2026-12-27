@@ -10,6 +10,8 @@ import {
 } from '@happier-dev/protocol/teams';
 import { registerTeamCredentialResourceRoutes } from './registerTeamCredentialResourceRoutes';
 import { evaluateTeamCredentialUsageAdmissionLimitsInTx } from './teamCredentialUsageLimits';
+import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { recordTeamCredentialDirectDeliveryActivityInTx } from './resourceActivity';
 
 describe('Team and Home subjects through the credential usage HTTP query', () => {
     let harness: LightSqliteHarness;
@@ -178,6 +180,49 @@ describe('Team and Home subjects through the credential usage HTTP query', () =>
         expect(result.totals.tokens).toMatchObject(tokens);
         expect(result.series[0]?.totals.tokens).toMatchObject(tokens);
         expect(result.breakdown?.[0]?.totals.tokens).toMatchObject(tokens);
+    });
+
+    it('keeps coverage complete for disabled Direct grants until a delivery has been recorded', async () => {
+        const f = await fixture(false);
+        const resource = f.resources[0]!;
+        const teamId = resource.teamId;
+        const membership = await db.teamMembership.findFirstOrThrow({ where: { teamId, accountId: f.member.id } });
+        const group = await db.teamGroup.create({ data: { teamId, name: 'Direct recipients' } });
+        const direct = await db.teamCredentialResource.create({ data: {
+            teamId, custodianAccountId: f.member.id, displayName: 'Disabled Direct credential',
+            enabled: false, disclosureCeiling: 'direct_allowed', sessionUsePolicy: 'personal_allowed',
+            sourceBindingJson: '{}', allMembersDeliveryMode: 'direct',
+            groupGrants: { create: { teamGroupId: group.id, deliveryMode: 'direct' } },
+            memberGrants: { create: { teamMembershipId: membership.id, deliveryMode: 'direct' } },
+        } });
+        await db.usageEvent.createMany({ data: [resource, direct].map(({ id }) => ({
+            accountId: f.member.id, agentId: 'codex', observedAt: new Date(f.startMs),
+            source: 'codex_app_server', scope: 'turn_delta', totalTokens: 10, reportedCostUsd: 0.25,
+            teamCredentialResourceId: id, teamCredentialActorAccountId: f.member.id, credentialDeliveryMode: 'brokered',
+        })) });
+
+        const expectCoverage = async (afterDelivery: boolean) => {
+            for (const [accountId, subject] of [
+                [f.admin.id, { subject: { kind: 'home' } }],
+                [f.member.id, { subject: { kind: 'team', teamId } }],
+                [f.member.id, { resourceId: direct.id }],
+            ] as const) {
+                const response = await query(accountId, { ...subject, startMs: f.startMs, endMs: f.endMs });
+                expect(response.statusCode, response.body).toBe(200);
+                const result = TeamCredentialUsageQueryResultV1Schema.parse(response.json());
+                expect.soft(result.coverage, JSON.stringify(subject)).toMatchObject({
+                    directRecordedUseOnly: afterDelivery,
+                    requestCountCoverage: afterDelivery ? 'brokered_only' : 'complete',
+                    tokenCoverage: afterDelivery ? 'partial' : 'complete',
+                    costCoverage: afterDelivery ? 'partial' : 'complete',
+                });
+            }
+        };
+        await expectCoverage(false);
+        await inTx(tx => recordTeamCredentialDirectDeliveryActivityInTx(tx, {
+            teamId, resourceId: direct.id, recipientAccountId: f.member.id, subjectDisplayName: plainPrivateLabel('Recipient'),
+        }));
+        await expectCoverage(true);
     });
 
     it('qualifies a restricted Team once before disclosing its aggregate', async () => {
