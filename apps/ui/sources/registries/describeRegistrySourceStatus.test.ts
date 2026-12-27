@@ -38,7 +38,7 @@ describe('registry outage words', () => {
 
   it('says why a shared computer refuses a private registry instead of calling it unreachable', () => {
     const status = readRegistryFailureStatus({ requirement: 'requester_account_settings' }, 'requester_account_material_unavailable');
-    expect(registrySourceFailureLine({ status }, 'Private Git').message).toContain('Try running it on your own computer');
+    expect(registrySourceFailureLine({ status }, 'Private Git').message).toContain('Try it on your own computer');
   });
 
   it('an outage line without a known source says the catalogs, and always has Details to reveal', () => {
