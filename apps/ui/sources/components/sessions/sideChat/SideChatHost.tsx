@@ -28,7 +28,7 @@ import { ResizableDockedPane } from '@/components/ui/panels/ResizableDockedPane'
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { VOICE_ORB_Z_INDEX } from '@/components/voice/presence/voicePresenceGeometry';
-import { useReportSessionCockpitComposerChromeHeight, useSessionCockpitPageBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { useReportSessionCockpitComposerChromeHeight, useReportSessionCockpitPageFloatingCover, useSessionCockpitPageBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { readDocumentFocusReturnTarget, readPressFocusReturnTarget, restoreFocusToBestTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
 import { Modal } from '@/modal';
 import { resolveSideChatFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -778,6 +778,12 @@ function SideChatBarStack({ attach }: Readonly<{ attach: (node: unknown) => void
     const onLayout = React.useCallback(({ nativeEvent: { layout } }: LayoutChangeEvent) => setSize(current =>
         current.width === layout.width && current.height === layout.height ? current : { width: layout.width, height: layout.height }), []);
     useReportSideChatSeat({ x: windowWidth - theme.space.s12 - width, y: windowHeight - theme.space.s12 - height, width, height }, height);
+    // The bars lie over the bottom corner of the page and its panes: what stands at their foot keeps clear of them.
+    const shown = height > 0;
+    const reportPageCover = useReportSessionCockpitPageFloatingCover(shown);
+    React.useEffect(() => {
+        if (shown) reportPageCover(theme.space.s12 + height);
+    }, [height, reportPageCover, shown, theme.space.s12]);
     return <View ref={attach} pointerEvents="box-none" onLayout={onLayout} style={styles.barStack} testID="side-chat-bar-stack" />;
 }
 

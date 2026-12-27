@@ -72,6 +72,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { setFocusedSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { prepareLocalSessionDraftScope } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import { SessionCockpitChromeRegistryProvider, useSessionCockpitComposerRects } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { SideChatHost } from './SideChatHost';
 import { SideChatContext } from './SideChatProvider';
@@ -470,7 +471,8 @@ it('tells what floats over the window what to keep clear of, floating, docked an
   let context: React.ContextType<typeof SideChatContext> = null;
   let rects: ReturnType<typeof useSessionCockpitComposerRects> = [];
   function Capture() { context = React.useContext(SideChatContext); return null; }
-  function Companion() { rects = useSessionCockpitComposerRects(); return null; }
+  let pageFootRoom = 0;
+  function Companion() { rects = useSessionCockpitComposerRects(); pageFootRoom = useFloatingChromeClearance(); return null; }
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
@@ -508,6 +510,7 @@ it('tells what floats over the window what to keep clear of, floating, docked an
     expect(rects).toHaveLength(1);
     expect(rects[0]!.x + rects[0]!.width).toBe(1440);
     expect(rects[0]!.y + rects[0]!.height).toBe(940);
+    expect(pageFootRoom).toBe(0);
 
     // Minimized, its bar in the corner stack is what must stay reachable.
     await press(t('sideChat.minimize'));
@@ -517,6 +520,10 @@ it('tells what floats over the window what to keep clear of, floating, docked an
     expect(rects).toHaveLength(1);
     expect(rects[0]).toMatchObject({ width: 460, height: 44 });
     expect(1440 - rects[0]!.x - 460).toBe(940 - rects[0]!.y - 44);
+    // It lies over the page's bottom corner, so what stands at a page's or pane's foot keeps clear of it.
+    expect(pageFootRoom).toBe(940 - rects[0]!.y);
+    await act(async () => { stack.__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width: 0, height: 0 } } }); });
+    expect(pageFootRoom).toBe(0);
   } finally {
     try { await act(async () => root.unmount()); } finally { account.dispose(); container.remove(); }
   }
