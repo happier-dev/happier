@@ -2046,6 +2046,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/plugins/actions/subjectProjectionV1': () => import('../../plugins/actions/subjectProjectionV1.js'),
     '@happier-dev/protocol/plugins/actions/v2': () => import('../../plugins/actions/v2.js'),
     '@happier-dev/protocol/plugins/actions/vocabulary': () => import('../../plugins/actions/vocabulary.js'),
+    '@happier-dev/protocol/plugins/actions/weakContentMap': () => import('../../plugins/actions/weakContentMap.js'),
     '@happier-dev/protocol/plugins/agentDefinitionV1': () => import('../../plugins/agentDefinitionV1.js'),
     '@happier-dev/protocol/plugins/agents': () => import('../../plugins/agents.js'),
     '@happier-dev/protocol/plugins/availability': () => import('../../plugins/availability/index.js'),

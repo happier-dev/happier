@@ -218,6 +218,7 @@ export type McpServersActionResultById = {
         error: string;
         durationMs: number;
         runtimeMissing?: string | undefined;
+        remoteFailure?: 'connection_refused' | 'not_found' | 'not_mcp' | 'timeout' | undefined;
         stderrTail?: string | undefined;
     } | {
         [x: string]: unknown;
