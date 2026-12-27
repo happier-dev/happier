@@ -385,6 +385,7 @@ function isGivenUp(row: Pick<StoredManagedMachine, 'cleanup' | 'allocation'>): b
 async function reapHostedPresetOrphans(input: Readonly<{
     homeId: string; managedId?: string; signal: AbortSignal; fetch: typeof fetch; retryDelayMs: number; providerRefusals: ProviderRefusals;
     onSlotFreed(): void;
+    activeRunIds?: ReadonlySet<string>;
     destroyHostedMachine?: (row: StoredManagedMachine, io: Readonly<{ signal: AbortSignal; fetch: typeof fetch }>) => Promise<boolean>;
     now?: () => Date;
 }>, onError: (error: unknown) => void): Promise<number | undefined> {
@@ -425,6 +426,12 @@ async function reapHostedPresetOrphans(input: Readonly<{
         }
         await Promise.all(eligible.map(async row => {
             if (input.signal.aborted || ended.get(row.admittedActionRequestId) !== row.custodianAccountId) return;
+            if (row.allocation === 'may-exist' && input.activeRunIds?.has(row.admittedActionRequestId)) {
+                // Its create call may still be under way, so "not found" doesn't mean yet that there is no computer.
+                const tryAt = endedAt().getTime() + input.retryDelayMs;
+                nextTryAt = Math.min(nextTryAt ?? tryAt, tryAt);
+                return;
+            }
             const waitsUntil = readRefusalWait(input.providerRefusals, row);
             if (waitsUntil !== undefined) {
                 nextTryAt = Math.min(nextTryAt ?? waitsUntil, waitsUntil);
@@ -2569,7 +2576,7 @@ export function startHostedPresetWorker(options: Readonly<{
             destroyHostedMachine: options.destroyHostedMachine, changePower, powering, settleIfGone, onSlotFreed: wakeForFreedSlot, onMachineReady, onError });
         if (scanLifecycle) {
             lifecycleNextAt = undefined;
-            const deleteTryAt = await reapHostedPresetOrphans({ homeId, onSlotFreed: wakeForFreedSlot,
+            const deleteTryAt = await reapHostedPresetOrphans({ homeId, onSlotFreed: wakeForFreedSlot, activeRunIds: new Set(jobs.keys()),
                 signal: controller.signal, retryDelayMs: recoveryDelayMs, providerRefusals,
                 fetch: options.fetch ?? fetch, destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError);
             considerLifecycleAt(deleteTryAt);

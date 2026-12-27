@@ -494,11 +494,15 @@ export async function reconcileMayExistHostedPresetOrphan(
             })?.content;
         })();
     if (!presetContent) throw new ManagedMachineError('invalid_request');
+    const canceledAbsence = row.creationState === 'canceled' && result.kind === 'rejected';
     const reported = await reportManagedAcquire({
-        homeId: row.homeId, requestId: row.admittedActionRequestId, managedId: row.id,
-        expectedIntentRevision: row.intentRevision, presetContent,
+        homeId: row.homeId, requestId: canceledAbsence ? readManagedCurrentRequestId(row) : row.admittedActionRequestId,
+        managedId: row.id, expectedIntentRevision: row.intentRevision, presetContent,
         result: projectManagedOpaquePresetAcquireResultV1(result),
-    }, { expectedPresetContentDigest: digestManagedControllerPresetContentV1(parsed) });
+    }, {
+        expectedPresetContentDigest: digestManagedControllerPresetContentV1(parsed),
+        ...(canceledAbsence ? { requestAuthority: 'intent', cleanupReconciliation: true } : {}),
+    });
     if (result.kind === 'pending') return false;
     if (result.kind === 'rejected') {
         await cancelManagedCreation({

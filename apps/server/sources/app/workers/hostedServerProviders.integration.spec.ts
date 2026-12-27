@@ -16,7 +16,11 @@ import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcqui
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_HOME_CREATION_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import type { PluginJsonValueV2 } from '@happier-dev/protocol';
+import { formatSharedSavedSecretRefV1, type PluginJsonValueV2 } from '@happier-dev/protocol';
+import { ACCOUNT_ID, HETZNER_PLUGIN_ID } from '@happier-dev/plugins-machine-hetzner';
+import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { promoteSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { admitHostedPresetSandbox, findAndClaimStoppedHostedPresetMachineInTx, findReusableHostedPresetMachineCandidateInTx, issueHostedPresetControllerJobCapabilityInTx } from '@/app/machines/managed/hostedPresetController';
@@ -1042,6 +1046,106 @@ it('makes no computer for a Run started by hand while the Account gives new ones
         expect(web.creates()).toBe(0);
     } finally { await ssh.close(); }
 }, 90_000);
+
+it.each(['absent', 'unknown', 'changed key'] as const)('reconciles an unanswered canceled creation before the next Start (%s)', async outcome => {
+    const { web, ssh, preset, press, post, person } = await openPress();
+    const rotatedToken = 'changed-provider-team-token';
+    const provider = outcome === 'changed key' ? createHostedServerProviderWeb('hetzner', rotatedToken) : web;
+    const tokenResourceId = randomUUID();
+    const storedSecret = (resourceId: string, value: PluginJsonValueV2) => encodeSensitiveContentForAtRestStorage({
+        contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+        contentSchema: SavedSecretResourceStoredContentV1Schema, content: { t: 'plain', v: value },
+    });
+    let worker: ReturnType<typeof startHostedPresetWorker> | undefined;
+    try {
+        await db.managedMachinePreset.update({ where: { id: preset.presetId }, data: { simultaneousMaximum: 1 } });
+        if (outcome === 'changed key') {
+            const accountId = preset.account.id;
+            const link = await db.savedSecretResource.findFirstOrThrow({ where: { ownerAccountId: accountId } });
+            const ref = { service: { pluginId: HETZNER_PLUGIN_ID, localId: ACCOUNT_ID }, accountId: 'original-team' };
+            expect(await inTx(tx => promoteSavedSecretResourceInTx(tx, {
+                accountId, resourceId: tokenResourceId, displayName: 'Hetzner token', kind: 'token', encryptionMode: 'plain',
+                storedContent: { t: 'plain', v: { v: 1, name: 'Hetzner token', kind: 'token', value: token } },
+                nextSettings: null, profileMutations: [],
+                referenceCensus: { scope: 'catalogs', accountMode: 'plain', catalogs: {} },
+                connectedAccountCredentialMutation: {
+                    ref, authenticationModeId: 'token', expectedCredentialRevision: null, metadata: { scopes: [] },
+                    savedSecretResourceIds: [tokenResourceId],
+                    content: { t: 'plain', v: { v: 1, values: {}, secretRefs: { token: formatSharedSavedSecretRefV1(tokenResourceId) } } },
+                },
+            }))).toMatchObject({ ok: true });
+            await db.savedSecretResource.update({ where: { id: link.id }, data: {
+                storedContent: storedSecret(link.id, { v: 3, name: 'Hetzner', kind: 'token',
+                    source: { kind: 'qualified-connected-account', ref },
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_machine_wake' }] }),
+            } });
+        }
+        const pressed = await press();
+        expect(pressed).toMatchObject({ status: 200 });
+        const { id: managedId, intentRevision: expectedIntentRevision } = pressed.body.machine;
+        expect(await submitManagedAcquire({ homeId, managedId, expectedIntentRevision, requestId: pressed.requestId }))
+            .toMatchObject({ submitted: true, machine: { allocation: 'may-exist' } });
+        expect(await post(person, managedMachineActionEndpointPathV1('machines.managed.cancel'),
+            { homeId, managedId, expectedIntentRevision })).toMatchObject({ status: 200 });
+        const canceled = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+        expect(canceled).toMatchObject({ creationState: 'canceled', allocation: 'may-exist' });
+        if (outcome === 'changed key') {
+            await db.savedSecretResource.update({ where: { id: tokenResourceId }, data: {
+                storedContent: storedSecret(tokenResourceId, { v: 1, name: 'Hetzner token', kind: 'token', value: rotatedToken }),
+                updatedAt: new Date(canceled.createdAt.getTime() + 1),
+            } });
+        }
+        expect(await press()).toMatchObject({ status: 409, body: { code: 'preset_limit_reached' } });
+
+        const lookups: string[] = [];
+        const fetchProvider: typeof fetch = async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/servers' && url.searchParams.has('label_selector')) {
+                lookups.push(url.searchParams.get('label_selector')!);
+                if (outcome === 'unknown') return new Response(null, { status: 503 });
+            }
+            return provider.fetch(input, init);
+        };
+        worker = startHostedPresetWorker({ redisEnabled: false, fetch: fetchProvider, onError: vi.fn() });
+        await worker.settled();
+        await worker.stop();
+        worker = undefined;
+        expect(lookups).toContain(`happier-managed=${managedId}`);
+        if (outcome === 'changed key') expect(provider.calls).toContain('GET /servers');
+        expect(provider.creates()).toBe(0);
+        const next = await press();
+        expect(next).toMatchObject(outcome === 'absent'
+            ? { status: 200, body: { machine: { allocation: 'unsubmitted' } } }
+            : { status: 409, body: { code: 'preset_limit_reached' } });
+        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } }))
+            .toMatchObject({ creationState: 'canceled', allocation: outcome === 'absent' ? 'confirmed-absent' : 'may-exist' });
+    } finally { await worker?.stop(); await ssh.close(); }
+});
+
+it('deletes the server when the person cancels while the provider is still making it', async () => {
+    const { web, ssh, request, press, post, person, computers } = await openPress();
+    let asked = () => {};
+    let go = () => {};
+    const creating = new Promise<void>(resolve => { asked = resolve; });
+    const open = new Promise<void>(resolve => { go = resolve; });
+    const worker = startHostedPresetWorker({ serverRole: 'all', redisEnabled: false, onError: vi.fn(), fallbackPollMs: 50, fetch: async (url, init) => {
+        if (init?.method === 'POST' && new URL(String(url)).pathname === '/v1/servers') { asked(); await open; }
+        return await request(url, init);
+    } });
+    try {
+        await press();
+        await creating;
+        const { id: managedId, intentRevision } = (await computers())[0]!;
+        expect((await post(person, managedMachineActionEndpointPathV1('machines.managed.cancel'),
+            { homeId, managedId, expectedIntentRevision: intentRevision })).status).toBe(200);
+        // Time enough for the Home to look for a server that isn't there yet.
+        await new Promise(resolve => setTimeout(resolve, 1_000));
+        expect(web.creates()).toBe(0);
+        go();
+        await vi.waitFor(() => { expect(web.creates()).toBe(1); }, { timeout: 10_000 });
+        await vi.waitFor(() => { expect(web.servers.size).toBe(0); }, { timeout: 20_000 });
+    } finally { go(); await worker.stop(); await ssh.close(); }
+}, 60_000);
 
 it('stops a held Run twice while its computer is being made', async () => {
     const { web, ssh, press, post, person, computers } = await openPress();
