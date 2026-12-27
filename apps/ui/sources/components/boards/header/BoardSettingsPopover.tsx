@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
-import type { BoardItemRefV1, WorkBoardIntentV1, WorkBoardSectionV1, WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import type { BoardItemRefV1, WorkBoardSectionV1, WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
@@ -167,7 +167,7 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
     homes: BoardHomes;
     pickedCards: readonly BoardCard[];
     canvasAvailable: boolean;
-    dispatch: (intent: WorkBoardIntentV1) => void;
+    dispatch: WorkBoardUiSaveQueue['dispatch'];
     onRemoveItem: (ref: BoardItemRefV1) => void;
     onAddByHand: () => void;
     onScheduleDigest: (() => void) | undefined;
@@ -178,7 +178,7 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
     onDelete: (() => void) | undefined;
 }>) {
     const { board, dispatch, readOnly } = props;
-    const [name, setName] = React.useState(board.name);
+    const [nameDraft, setNameDraft] = React.useState<{ text: string; submitted: boolean } | null>(null);
     const [picksOpen, setManagingPicks] = React.useState(false);
     const managingPicks = !readOnly && picksOpen;
     const [makingPdf, setMakingPdf] = React.useState(false);
@@ -186,10 +186,17 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
     // The name field stands in for a row, so it starts where the rows' text does.
     const rowInset = ITEM_ROW_PADDING_HORIZONTAL[useResolvedItemDensity()];
     const commitName = () => {
-        if (readOnly) return;
-        const next = name.trim();
-        if (next && next !== board.name) dispatch({ kind: 'update', boardId: board.id, patch: { name: next } });
-        else setName(board.name);
+        if (readOnly || !nameDraft || nameDraft.submitted) return;
+        const text = nameDraft.text.trim();
+        if (!text || text === board.name) {
+            setNameDraft(null);
+            return;
+        }
+        const submitted = { text, submitted: true };
+        setNameDraft(submitted);
+        void dispatch({ kind: 'update', boardId: board.id, patch: { name: text } }).then(outcome => {
+            if (outcome.status === 'applied') setNameDraft(current => current === submitted ? null : current);
+        });
     };
     const sections = new Set(board.source.sections ?? []);
     const toggleSection = (section: WorkBoardSectionV1) => dispatch({
@@ -266,9 +273,9 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
                     <FieldItem label={t('boards.settings.name')}>
                         <FieldTextInput
                             testID="board-settings.name"
-                            value={name}
+                            value={nameDraft?.text ?? board.name}
                             editable={!readOnly}
-                            onChangeText={setName}
+                            onChangeText={text => setNameDraft({ text, submitted: false })}
                             accessibilityLabel={t('boards.settings.name')}
                             returnKeyType="done"
                             onSubmitEditing={commitName}

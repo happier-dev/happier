@@ -122,6 +122,27 @@ describe('Board settings picked items', () => {
         await screen.pressByTestIdAsync('board-settings.download-pdf');
         expect(download).toHaveBeenCalledTimes(2);
     });
+    it('only saves a typed Board name and follows a colleague rename while untouched', async () => {
+        const dispatch = vi.fn(async () => ({ status: 'applied' as const, boards: { v: 1 as const, boards: [] } }));
+        const button = (name: string) => <BoardSettingsButton
+            board={createWorkBoardV1({ id: 'board', name })}
+            homes={{ activeServerId: null, mountedServerIds: [], isHomeMounted: () => false }}
+            pickedCards={[]} canvasAvailable dispatch={dispatch}
+            onRemoveItem={() => {}} onDeleted={() => {}} open onOpenChange={() => {}} onAddByHand={() => {}}
+        />;
+        const screen = await renderScreen(button('Before'), layout);
+        const field = () => screen.findByTestId('board-settings.name')!;
+        await act(async () => { field().props.onFocus?.(); });
+        await screen.update(button('Colleague rename'));
+        await act(async () => { field().props.onBlur(); });
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(field().props.value).toBe('Colleague rename');
+        await act(async () => { field().props.onChangeText('My rename'); });
+        await act(async () => { field().props.onSubmitEditing(); });
+        await act(async () => { field().props.onBlur(); });
+        expect(dispatch).toHaveBeenCalledExactlyOnceWith({ kind: 'update', boardId: 'board', patch: { name: 'My rename' } });
+    });
+
     it('says why the settings went away and keeps the half-typed name when Edit is taken away', async () => {
         const dispatch = vi.fn(async () => ({ status: 'applied' as const, boards: { v: 1 as const, boards: [] } }));
         const button = (readOnly: boolean) => <BoardSettingsButton
