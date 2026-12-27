@@ -59,7 +59,7 @@ describe('Prompt document attachment inventory', () => {
             expect(fixture.pages).toHaveLength(1);
             await screen.pressByTestIdAsync(`dropdown-option-${fixture.inventory[55]!.id}`);
             await vi.waitFor(() => expect(onPick).toHaveBeenCalledWith({ kind: 'doc', artifactId: fixture.inventory[55]!.id,
-                serverId: storage.getState().profileScope!.serverId }, 'Instructions 56'));
+                serverId: storage.getState().profileScope!.serverId }, 'Instructions 56', 'doc'));
         } finally { release.resolve(); fixture.holdList = null; await screen.unmount(); }
     }, 120_000);
 

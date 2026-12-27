@@ -54,6 +54,7 @@ import {
 import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -99,6 +100,11 @@ vi.mock('@/text', async () => {
         : key,
   });
 });
+// The picker and entry menus keep their real controls inside an inline platform portal.
+vi.mock('@/components/ui/popover', async original => {
+  const { createInlinePopoverModuleMock } = await import('@/dev/testkit/mocks/popover');
+  return createInlinePopoverModuleMock(original);
+});
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
   // The forget/Undo cases explicitly accept the canonical destructive-action dialog.
@@ -141,6 +147,9 @@ const { ContextMemorySection } =
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { SessionMemorySection, selectSessionMemory } =
   await import('@/components/sessions/work/memory/SessionMemorySection');
+const { SessionContextSection } =
+  await import('@/components/sessions/work/context/SessionContextSection');
+const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
 const { useSessionContextLayers } =
   await import('@/components/sessions/work/context/useSessionContextLayers');
 const { Modal } = await import('@/modal');
@@ -281,13 +290,16 @@ async function seedDocument(
     { v: 1, kind: 'memory_doc.v1', title: 'Account memory' },
     JSON.stringify(body),
   );
+  serveUnsharedDocument(artifactId);
+  return { kind: 'doc', serverId, artifactId };
+}
+function serveUnsharedDocument(artifactId: string) {
   homes.answer(
     serverId,
     '/v1/public-shares?' +
       new URLSearchParams({ subjectKind: 'artifact', subjectId: artifactId }),
     { body: { publicShares: [] } },
   );
-  return { kind: 'doc', serverId, artifactId };
 }
 async function settleInitialArtifactInventory() {
   if (!connection)
@@ -2334,6 +2346,143 @@ describe('MemoryDocumentBody', () => {
         serverId,
       ),
     ).toMatchObject({ resolving: true, ref: null, scope: 'project' });
+  });
+
+  function serveSessionMemory(ref?: PromptDocArtifactRefV1, bot = true) {
+    serveAccountContext();
+    const memoryEntry = ref ? { id: 'session.memory', ref, enabled: true, placement: 'system_append' as const } : null;
+    const session = createSessionFixture({
+      id: 'memory-recovery-session',
+      serverId,
+      metadataVersion: 9,
+      metadata: {
+        path: '/repo', host: 'test',
+        ...(bot ? { bot: { kind: 'bot' as const } } : {}),
+        work: { memoryEnabled: true, promptStack: memoryEntry ? [memoryEntry] : [] },
+      },
+    });
+    storage.getState().applySessions([session]);
+    const current = () => storage.getState().sessions[session.id]!;
+    const stack = () => readSessionOwnerMetadataView(current())?.work?.promptStack;
+    const sessionHttp = createSessionMetadataHttpBoundary(() => ({ [session.id]: current() }));
+    let refuseAttachment = false;
+    const answer = { select: async (_: unknown, request: { url: string; init?: RequestInit }) => {
+      if (refuseAttachment && request.init?.method === 'PATCH') return { status: 403, body: { error: 'forbidden' } };
+      const response = sessionHttp.handle(request.url, request.init);
+      if (!response) throw new Error('Expected the Session metadata route');
+      return { status: response.status, body: await response.json() };
+    } };
+    homes.answer(serverId, '/v2/sessions/' + session.id, answer);
+    homes.answer(serverId, '/v1/sessions/' + session.id + '/turns', answer);
+    const remember = (text: string) => createDefaultActionExecutor().execute('memory.remember', {
+      sessionRef: { sessionId: session.id, serverId: homeIdentity },
+      expectedMetadataRevision: current().metadataVersion,
+      text,
+    }, { serverId, surface: 'ui' });
+    const work = (section: 'memory' | 'context' | 'both') => {
+      if (!connection) throw new Error('Missing admitted Account');
+      return <InjectedAuthProvider credentials={connection.credentials}>
+        {section !== 'context' && <SessionMemorySection session={current()} serverId={serverId} />}
+        {section !== 'memory' && <SessionContextSection session={current()} serverId={serverId} />}
+      </InjectedAuthProvider>;
+    };
+    return { remember, stack, work, refuseAttachment: (refuse: boolean) => { refuseAttachment = refuse; } };
+  }
+
+  it('recovers the Bot memory attachment through the picker after reopening Work', async () => {
+    const { refuseAttachment, remember, stack, work } = serveSessionMemory();
+    const first = await renderScreen(work('memory'));
+    await first.pressByTestIdAsync('session-work-memory.remember');
+    await act(async () => { first.changeTextByTestId('session-work-memory.doc.draft', 'Keep the first decision.'); });
+    refuseAttachment(true);
+    await first.pressByTestIdAsync('session-work-memory.doc.draft.save');
+    await settled(() => expect(homes.artifacts(serverId).list()).toHaveLength(1));
+    const ref = { kind: 'doc' as const, artifactId: homes.artifacts(serverId).list()[0]!.id, serverId: homeIdentity };
+    await settled(() => expect(first.findByTestId('session-work-memory.doc.draft')).toBeNull());
+    expect(stack()).toEqual([]);
+    await first.unmount();
+    refuseAttachment(false);
+
+    const reopened = await renderScreen(work('context'));
+    await reopened.pressByTestIdAsync('session-work-context.add');
+    await settled(() => expect(reopened.findByTestId('dropdown-option-' + ref.artifactId)).toBeTruthy());
+    await reopened.pressByTestIdAsync('dropdown-option-' + ref.artifactId);
+    await settled(() => expect(stack()).toEqual([expect.objectContaining({ id: 'session.memory', ref })]));
+    await reopened.unmount();
+
+    serveUnsharedDocument(ref.artifactId);
+    const nextFact = 'Deploy on Tuesdays.';
+    const result = await remember(nextFact);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true, artifactId: ref.artifactId } });
+    expect(homes.artifacts(serverId).list()).toHaveLength(1);
+    expect(storedBody(ref).index.map(fact => fact.text)).toEqual(['Keep the first decision.', nextFact]);
+
+    const extra = await seedDocument({ v: 1, index: [], topics: [] });
+    const withMemory = await renderScreen(work('context'));
+    await withMemory.pressByTestIdAsync('session-work-context.add');
+    await settled(() => expect(withMemory.findByTestId('dropdown-option-' + extra.artifactId)).toBeTruthy());
+    await withMemory.pressByTestIdAsync('dropdown-option-' + extra.artifactId);
+    await settled(() => expect(stack()).toEqual([
+      expect.objectContaining({ id: 'session.memory', ref }),
+      expect.objectContaining({ ref: expect.objectContaining({ artifactId: extra.artifactId }) }),
+    ]));
+  });
+
+  it('detaches a deleted Bot memory in Work before saving a new one', async () => {
+    const ref = await seedDocument({ v: 1, index: [fact('old', 'Keep the old decision.')], topics: [] });
+    const { stack, work } = serveSessionMemory(ref);
+    const existing = await renderScreen(work('memory'));
+    await settled(() => expect(existing.findByTestId('session-work-memory.doc.fact.old')).toBeTruthy());
+    await existing.unmount();
+    const deleted = await homes.artifacts(serverId).handle('/v1/artifacts/' + ref.artifactId, { method: 'DELETE' });
+    expect(deleted?.ok).toBe(true);
+    storage.getState().deleteArtifact(ref.artifactId);
+
+    const screen = await renderScreen(work('memory'));
+    await settled(() => expect(screen.findByTestId('session-work-memory.doc.not_found')).toBeTruthy());
+    expect(homes.artifacts(serverId).list()).toEqual([]);
+    expect(stack()).toEqual([expect.objectContaining({ id: 'session.memory', ref })]);
+    await screen.pressByTestIdAsync('session-work-memory.doc.not_found-action');
+    await settled(() => expect(stack()).toEqual([]));
+    await screen.update(work('memory'));
+    await settled(() => expect(screen.findByTestId('session-work-memory.remember')).toBeTruthy());
+    await screen.pressByTestIdAsync('session-work-memory.remember');
+    await act(async () => { screen.changeTextByTestId('session-work-memory.doc.draft', 'Start a new memory.'); });
+    await screen.pressByTestIdAsync('session-work-memory.doc.draft.save');
+    await settled(() => expect(stack()).toHaveLength(1));
+    const rows = homes.artifacts(serverId).list();
+    expect(rows).toHaveLength(1);
+    const replacement = { ...ref, artifactId: rows[0]!.id, serverId: homeIdentity };
+    expect(replacement.artifactId).not.toBe(ref.artifactId);
+    expect(stack()).toEqual([expect.objectContaining({ id: 'session.memory', ref: replacement })]);
+    expect(storedBody(replacement).index).toMatchObject([{ text: 'Start a new memory.' }]);
+  });
+
+  it('sets the Bot memory budget and detaches it from Work', async () => {
+    const ref = await seedDocument({ v: 1, index: [fact('old', 'Keep the old decision.')], topics: [] });
+    const { stack, work } = serveSessionMemory(ref);
+    const screen = await renderScreen(work('both'));
+    expect(screen.findByTestId('session-work-context.entry.session.session.memory')).toBeNull();
+    const menu = 'session-work-memory.attachment.more';
+    await screen.pressByTestIdAsync(menu);
+    await settled(() => expect(screen.findByTestId('budget.3000')).toBeTruthy());
+    await screen.pressByTestIdAsync('budget.3000');
+    await settled(() => expect(stack()).toEqual([expect.objectContaining({ id: 'session.memory', maxChars: 3000 })]));
+    await screen.update(work('both'));
+    await screen.pressByTestIdAsync(menu);
+    await screen.pressByTestIdAsync('delete');
+    await settled(() => expect(stack()).toEqual([]));
+    expect(homes.artifacts(serverId).list()).toHaveLength(1);
+  });
+
+  it('shows the worker’s inherited Bot memory once, in Context', async () => {
+    const ref = await seedDocument({ v: 1, index: [fact('lead', 'Read the lead decision.')], topics: [] });
+    const { work } = serveSessionMemory(ref, false);
+    const screen = await renderScreen(work('both'));
+    await settled(() => expect(screen.findByTestId('session-work-memory.doc.none')).toBeTruthy());
+    expect(screen.findByTestId('session-work-context.entry.session.session.memory')).toBeTruthy();
+    expect(screen.findByTestId('session-work-memory.attachment')).toBeNull();
+    expect(screen.findByTestId('session-work-memory.doc.fact.lead')).toBeNull();
   });
 
   it('Work keeps the first saved memory reachable after attachment conflict and reuses it for the next fact', async () => {

@@ -54,6 +54,12 @@ export type SessionContextLayers = Readonly<{
     sessionStackValid: boolean;
 }>;
 
+export const SESSION_MEMORY_ENTRY_ID = 'session.memory';
+
+export function findSessionMemoryEntry(rows: SessionContextLayers['session']): SessionContextRow | undefined {
+    return rows.find(row => row.entry.id === SESSION_MEMORY_ENTRY_ID);
+}
+
 const StoredStack = createStoredReadSchema(SessionPromptStackV1Schema);
 const StoredDisabled = createStoredReadSchema(SessionDisabledInheritedEntryIdsV1Schema);
 const NO_ENTRIES: readonly PromptStackEntryV1[] = [];

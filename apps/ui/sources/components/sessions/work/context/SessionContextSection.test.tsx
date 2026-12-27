@@ -81,7 +81,7 @@ describe('Work › Context', () => {
                 entry('session.instructions', 'instructions-doc'),
                 entry('session.memory', 'memory-doc'),
                 entry('session.notes', 'notes-doc'),
-            ] })}
+            ] }, { metadata: { path: '/repo', host: 'test', bot: { kind: 'bot' } } })}
         />);
         expect(screen.findByTestId('session-work-context.entry.session.session.notes')).toBeTruthy();
         expect(screen.findByTestId('session-work-context.entry.session.session.instructions')).toBeNull();

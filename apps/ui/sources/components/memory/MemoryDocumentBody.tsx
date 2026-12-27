@@ -188,6 +188,7 @@ export type MemoryDocumentBodyProps = Readonly<{
   preparationBasis?: string;
   /** False when the entry carrying this document is switched off: nothing is indexed, so no counts are read. */
   inUse?: boolean;
+  missingAttachmentAction?: React.ComponentProps<typeof SurfaceStateCard>['action'];
   onCreatedMemory?: (receipt: MemoryCreationReceipt) => void;
   /** The composition owner presents these candidates in the current save sheet, preserving its draft. */
   onDuplicateReview?: (review: NonNullable<ReturnType<typeof readMemoryDuplicateReview>>) => void;
@@ -862,6 +863,14 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
             titleStyle={styles.empty}
           />
         )
+      ) : !view && status === 'not_found' && props.missingAttachmentAction ? (
+        <SurfaceStateCard
+          testID={`${testID}.not_found`}
+          size="line"
+          kind="error"
+          title={t('memoryContext.memory.missing')}
+          action={props.missingAttachmentAction}
+        />
       ) : !view &&
         (status === 'not_found' ||
           status === 'invalid' ||

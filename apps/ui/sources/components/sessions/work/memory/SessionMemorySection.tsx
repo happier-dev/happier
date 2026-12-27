@@ -9,6 +9,7 @@ import { MemoryDocumentBody } from '@/components/memory/MemoryDocumentBody';
 import { MemorySearchPanel } from '@/components/memory/MemorySearchPanel';
 import { useMemoryDocument } from '@/components/memory/useMemoryDocument';
 import { useMemoryCreationReceipt } from '@/components/memory/useMemoryCreationReceipt';
+import { PromptStackEntryRow } from '@/components/settings/prompts/stacks/PromptStackEntryRow';
 import { SessionIntentConflictLine } from '@/components/sessions/work/SessionIntentConflictLine';
 import { WorkSection, WorkSectionEmptyLine } from '@/components/sessions/work/WorkSection';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -28,7 +29,8 @@ import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { resolveSessionInstructionsAccess } from '../instructions/SessionInstructionsSection';
-import type { SessionContextLayers } from '../context/useSessionContextLayers';
+import { findSessionMemoryEntry, type SessionContextLayers } from '../context/useSessionContextLayers';
+import { useSessionContextUpdate } from '../context/useSessionContextUpdate';
 import { SessionContextLayersObservation } from '../context/SessionContextLayersScope';
 
 /** Key facts shown in the pane before "Show all N" (lab `c-mem A`). */
@@ -51,7 +53,8 @@ export function selectSessionMemory(layers: SessionContextLayers, serverId: stri
         const row = rows.find((candidate) => candidate.kind === 'memory' && candidate.entry.ref.kind === 'doc');
         return row ? { kind: 'doc' as const, artifactId: row.entry.ref.artifactId, serverId: row.entry.ref.serverId ?? serverId } : null;
     };
-    const own = layers.session.find(row => row.entry.id === 'session.memory' && row.entry.ref.kind === 'doc');
+    const entry = findSessionMemoryEntry(layers.session);
+    const own = entry?.entry.ref.kind === 'doc' ? entry : undefined;
     const statusWithEntryCoverage = <T extends 'none' | 'pending' | 'ready' | 'unavailable'>(status: T,
         rows: SessionContextLayers['account']): T | 'pending' | 'unavailable' => status === 'unavailable'
             || rows.some(row => row.presentationStatus === 'unavailable') ? 'unavailable'
@@ -99,6 +102,7 @@ const SessionMemoryBody = React.memo(function SessionMemoryBody(props: Readonly<
     const { session, serverId } = props;
     const { layers } = props;
     const enabled = layers.memoryEnabled;
+    const botMemory = layers.isBot ? findSessionMemoryEntry(layers.session) : undefined;
     const preparationScope = React.useMemo(() => ({ type: 'session' as const, sessionId: session.id }), [session.id]);
     const preparationBasis = React.useMemo(() => JSON.stringify([session.metadataVersion, layers]), [layers, session.metadataVersion]);
     const selection = React.useMemo(() => selectSessionMemory(layers, serverId), [layers, serverId]);
@@ -111,10 +115,11 @@ const SessionMemoryBody = React.memo(function SessionMemoryBody(props: Readonly<
     const refreshing = selection.scope === 'project' && layers.project.refreshing;
     const source = useMemoryDocument({ ref, serverId, enabled });
     // Keep the renderer's draft/notice mounted through the owning catalog's read; unknown is not empty.
-    const displayedSource = React.useMemo(() => resolving
+    const missingAttachment = botMemory && ref === selection.ref && source.status === 'not_found';
+    const displayedSource = React.useMemo(() => missingAttachment ? source : resolving
         ? { ...source, status: 'loading' as const, view: null, target: null, stale: false }
         : unavailable ? { ...source, status: 'unavailable' as const, view: null, target: null, stale: false }
-            : refreshing ? { ...source, target: null } : source, [refreshing, resolving, source, unavailable]);
+            : refreshing ? { ...source, target: null } : source, [missingAttachment, refreshing, resolving, source, unavailable]);
     const navigateToSession = useNavigateToSession();
     const openSession = React.useCallback((ref: Readonly<{ serverId: string; sessionId: string; messageId?: string }>) => {
         fireAndForget(navigateToSession(ref.sessionId, { serverId: ref.serverId, messageId: ref.messageId }), { tag: 'SessionMemorySection.source' });
@@ -127,6 +132,10 @@ const SessionMemoryBody = React.memo(function SessionMemoryBody(props: Readonly<
         () => ({ sessionId: session.id, serverId, expectedMetadataRevision: session.metadataVersion }),
         [serverId, session.id, session.metadataVersion],
     );
+
+    const attachment = useSessionContextUpdate(sessionTarget);
+    const heldAttachment = attachment.held;
+    const detachMemory = botMemory ? () => attachment.update({ kind: 'detach', entryId: botMemory.entry.id }) : undefined;
 
     // A refused switch says so in the section, beside the switch it did not move, until the next attempt.
     const [refused, setRefused] = React.useState(false);
@@ -210,6 +219,16 @@ const SessionMemoryBody = React.memo(function SessionMemoryBody(props: Readonly<
             ) : refused ? (
                 <SurfaceFreshnessLine testID="session-work-memory.refused" tone="warning" reason={t('memoryContext.session.refused')} />
             ) : null}
+            {heldAttachment ? (
+                <SessionIntentConflictLine
+                    testID="session-work-memory.attachmentConflict"
+                    subject={t('memoryContext.memory.title')}
+                    onApply={() => attachment.update(heldAttachment)}
+                    onKeep={attachment.keep}
+                />
+            ) : attachment.refused ? (
+                <SurfaceFreshnessLine testID="session-work-memory.attachmentRefused" tone="warning" reason={t('memoryContext.session.refused')} />
+            ) : null}
             {/* Search takes the section's body: what you look through, not the switch that turns it on. */}
             {searching && enabled && !resolving ? null : <Item
                 testID="session-work-memory.enabled"
@@ -227,6 +246,21 @@ const SessionMemoryBody = React.memo(function SessionMemoryBody(props: Readonly<
                     />
                 )}
             />}
+            {botMemory && !missingAttachment && !(searching && enabled && !resolving) ? (
+                <PromptStackEntryRow
+                    testID="session-work-memory.attachment"
+                    entry={botMemory.entry}
+                    title={botMemory.title ?? t('memoryContext.memory.title')}
+                    on={botMemory.on}
+                    loading={botMemory.presentationStatus === 'loading'}
+                    unavailable={botMemory.presentationStatus === 'unavailable'}
+                    disabled={attachment.saving}
+                    showDivider={false}
+                    onRemove={detachMemory}
+                    removeLabel={t('memoryContext.session.remove')}
+                    onBudgetChange={(maxChars) => attachment.update({ kind: 'set_budget', entryId: botMemory.entry.id, maxChars })}
+                />
+            ) : null}
             {!enabled ? null : searching && !resolving ? (
                 <MemorySearchPanel testID="session-work-memory.searchPanel" serverId={serverId} />
             ) : (
@@ -242,6 +276,11 @@ const SessionMemoryBody = React.memo(function SessionMemoryBody(props: Readonly<
                     composing={composing}
                     onComposingChange={setComposing}
                     sessionTarget={ref || resolving ? null : sessionTarget}
+                    missingAttachmentAction={missingAttachment && detachMemory ? {
+                        label: t('memoryContext.session.remove'),
+                        onPress: detachMemory,
+                        disabled: attachment.saving,
+                    } : undefined}
                     onCreatedMemory={onCreatedMemory}
                     emptyText={t('memoryContext.session.emptyOn')}
                     renderEmpty={renderMemoryEmptyLine}

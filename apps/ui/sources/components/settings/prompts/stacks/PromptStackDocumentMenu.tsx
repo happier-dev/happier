@@ -10,7 +10,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
 import { useActiveServerAccountScope, useArtifacts, useArtifactsLoaded } from '@/sync/domains/state/storage';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { promptStackDocumentChoices } from './promptStackDocumentChoices';
+import { promptStackDocumentChoices, type PromptStackDocumentChoice } from './promptStackDocumentChoices';
 import { t } from '@/text';
 const EMPTY_ATTACHED_REFS: readonly PromptArtifactRefV1[] = Object.freeze([]);
 const INSTRUCTION_KINDS: readonly string[] = Object.freeze(['prompt_doc.v2']);
@@ -33,7 +33,7 @@ export function PromptStackDocumentMenu(props: Readonly<{
     purpose?: 'context' | 'instructions';
     searchPlaceholder?: string;
     onClose: () => void;
-    onPick: (ref: PromptArtifactRefV1, title: string) => void;
+    onPick: (ref: PromptArtifactRefV1, title: string, kind: PromptStackDocumentChoice['kind']) => void;
 }>) {
     const { theme } = useUnistyles();
     const artifacts = useArtifacts('promptLibrary');
@@ -79,7 +79,7 @@ export function PromptStackDocumentMenu(props: Readonly<{
             matchTriggerWidth={false}
             onSelect={(id) => {
                 const choice = choices.find((candidate) => candidate.id === String(id));
-                if (choice && lifetime?.isCurrent()) onPick(choice.value, choice.label);
+                if (choice && lifetime?.isCurrent()) onPick(choice.value, choice.label, choice.kind);
             }}
         />
     );

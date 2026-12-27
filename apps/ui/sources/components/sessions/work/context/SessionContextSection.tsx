@@ -1,6 +1,4 @@
 import { HappierPageSheetGroup } from '@happier-dev/plugin-ui/presentation';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { SessionContextIntentV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -9,7 +7,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { PromptStackDocumentMenu } from '@/components/settings/prompts/stacks/PromptStackDocumentMenu';
 import { PromptStackEntryRow } from '@/components/settings/prompts/stacks/PromptStackEntryRow';
 import { promptStackEntryHref, promptStackPlacementLabel } from '@/components/settings/prompts/stacks/promptStackEntryPresentation';
-import { isStaleSessionIntent, SessionIntentConflictLine } from '@/components/sessions/work/SessionIntentConflictLine';
+import { SessionIntentConflictLine } from '@/components/sessions/work/SessionIntentConflictLine';
 import { WorkSection, WorkSectionDescription, WorkSectionEmptyLine } from '@/components/sessions/work/WorkSection';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
@@ -18,25 +16,18 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { randomUUID } from '@/platform/randomUUID';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import {
-    memoryDocumentActions,
-    readMemoryActionOutcome,
-    type MemorySessionTarget,
-} from '@/sync/ops/promptLibrary/memoryDocuments';
+import type { MemorySessionTarget } from '@/sync/ops/promptLibrary/memoryDocuments';
 import { t } from '@/text';
-import { fireAndForget } from '@/utils/system/fireAndForget';
+import { useSessionContextUpdate } from './useSessionContextUpdate';
 
 import { resolveSessionInstructionsAccess } from '../instructions/SessionInstructionsSection';
-import type { SessionContextLayers, SessionContextRow } from './useSessionContextLayers';
+import { findSessionMemoryEntry, SESSION_MEMORY_ENTRY_ID, type SessionContextLayers, type SessionContextRow } from './useSessionContextLayers';
 import { SessionContextLayersObservation } from './SessionContextLayersScope';
 
 /** What a row is called: its document's title, else what kind of document it is. */
 function rowTitle(row: SessionContextRow): string {
     return row.title ?? (row.kind === 'memory' ? t('memoryContext.memory.title') : t('promptLibrary.untitledPrompt'));
 }
-
-/** Session-layer entries that already have their own Work section. */
-const OWN_SECTION_ENTRY_IDS = new Set(['session.instructions', 'session.memory']);
 
 /**
  * Work › Context (plan 65 §2/§8, lab `c-mem O`): everything this Session reads before each turn, in
@@ -67,11 +58,6 @@ const SessionContextBody = React.memo(function SessionContextBody(props: Readonl
     const { session, serverId } = props;
     const router = useRouter();
     const { layers } = props;
-    const [saving, setSaving] = React.useState(false);
-    // A refused change says so in the section until the next attempt.
-    const [refused, setRefused] = React.useState(false);
-    // A change the Session was no longer at the revision for is held, not lost: the rows keep their current values.
-    const [held, setHeld] = React.useState<SessionContextIntentV1 | null>(null);
     const [adding, setAdding] = React.useState(false);
     const addAnchorRef = React.useRef<View>(null);
     const target = React.useMemo<MemorySessionTarget>(
@@ -79,27 +65,15 @@ const SessionContextBody = React.memo(function SessionContextBody(props: Readonl
         [serverId, session.id, session.metadataVersion],
     );
 
-    const update = React.useCallback((intent: SessionContextIntentV1) => {
-        setSaving(true);
-        setRefused(false);
-        setHeld(null);
-        fireAndForget((async () => {
-            let result: ActionExecuteResult | null = null;
-            try {
-                result = await memoryDocumentActions.updateSessionContext(target, intent);
-            } catch { /* reported below */ }
-            setSaving(false);
-            if (result && isStaleSessionIntent(result)) setHeld(intent);
-            else if (!result || readMemoryActionOutcome(result) !== 'applied') setRefused(true);
-        })(), { tag: 'SessionContextSection.update' });
-    }, [target]);
+    const { saving, refused, held, update, keep } = useSessionContextUpdate(target);
 
     const open = React.useCallback((row: SessionContextRow) => {
         const href = promptStackEntryHref(row.entry, row.currentPresentation().kind, serverId);
         if (href) router.push(href as never);
     }, [router, serverId]);
 
-    const added = layers.session.filter((row) => !OWN_SECTION_ENTRY_IDS.has(row.entry.id));
+    const botMemory = layers.isBot ? findSessionMemoryEntry(layers.session) : undefined;
+    const added = layers.session.filter(row => row.entry.id !== 'session.instructions' && row !== botMemory);
     const groups: readonly Readonly<{ id: string; icon: IconName; label: string; rows: readonly SessionContextRow[] }>[] = [
         { id: 'account', icon: 'user-circle', label: t('memoryContext.session.fromAccount'), rows: layers.account },
         { id: 'profile', icon: 'sliders-horizontal', label: layers.profile.name ? t('memoryContext.session.fromProfile', { name: layers.profile.name }) : t('memoryContext.session.fromProfileUnnamed'), rows: layers.profile.rows },
@@ -153,9 +127,11 @@ const SessionContextBody = React.memo(function SessionContextBody(props: Readonl
                             serverId={serverId}
                             attachedRefs={attachedRefs}
                             onClose={() => setAdding(false)}
-                            onPick={(ref) => {
+                            onPick={(ref, _title, kind) => {
                                 setAdding(false);
-                                update({ kind: 'attach', entry: { id: `session.${randomUUID()}`, ref, enabled: true, placement: 'system_append' } });
+                                const id = layers.isBot && kind === 'memory' && !botMemory
+                                    ? SESSION_MEMORY_ENTRY_ID : `session.${randomUUID()}`;
+                                update({ kind: 'attach', entry: { id, ref, enabled: true, placement: 'system_append' } });
                             }}
                         />
                     ) : null}
@@ -173,7 +149,7 @@ const SessionContextBody = React.memo(function SessionContextBody(props: Readonl
                     subject={t('memoryContext.session.contextTitle')}
                     current={heldSwitchNow}
                     onApply={() => update(held)}
-                    onKeep={() => setHeld(null)}
+                    onKeep={keep}
                 />
             ) : refused ? (
                 <SurfaceFreshnessLine testID="session-work-context.refused" tone="warning" reason={t('memoryContext.session.refused')} />
