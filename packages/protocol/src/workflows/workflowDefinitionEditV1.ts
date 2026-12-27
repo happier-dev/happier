@@ -1208,6 +1208,10 @@ export function setWorkflowStepExecutionField<TDraft extends WorkflowDefinitionD
   });
 }
 
+function acceptsWorkflowStepTimeout(block: WorkflowBlock): block is Extract<WorkflowBlock, { kind: 'step' | 'action' | 'code' }> {
+  return block.kind === 'step' || block.kind === 'action' || block.kind === 'code';
+}
+
 /**
  * Records the step's authored result-wait deadline exactly as chosen, or
  * removes the key so the saved definition carries no deadline at all. The
@@ -1222,7 +1226,7 @@ export function setWorkflowStepTimeout<TDraft extends WorkflowDefinitionDraftV1>
   timeoutMs: number | undefined,
 ): TDraft {
   return updateWorkflowBlock(draft, blockId, (block) => {
-    if (block.kind !== 'step' && block.kind !== 'action' && block.kind !== 'code') return block;
+    if (!acceptsWorkflowStepTimeout(block)) return block;
     if (timeoutMs === undefined) {
       if (!Object.hasOwn(block, 'timeoutMs')) return block;
       const { timeoutMs: _dropped, ...rest } = block;
@@ -1500,7 +1504,8 @@ export function applyWorkflowDefinitionEditsV1<TDraft extends WorkflowDefinition
         if (next !== before) changed.add(op.blockId);
         break;
       case 'set_step_setting':
-        if (!target || !acceptsWorkflowStepExecutionField(target, op.field)) return fail('invalid_target');
+        if (!target || !(op.field === 'timeoutMs'
+          ? acceptsWorkflowStepTimeout(target) : acceptsWorkflowStepExecutionField(target, op.field))) return fail('invalid_target');
         next = op.field === 'timeoutMs'
           ? setWorkflowStepTimeout(next, op.blockId, op.value)
           : setWorkflowStepExecutionField(next, op.blockId, op.field, op.value);

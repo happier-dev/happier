@@ -6,14 +6,14 @@ import { WorkflowDefinitionEditOpV1Schema } from '../../workflows/workflowDefini
 import { resolveRoleSelectionV1 } from '../../prompts/roles/resolveRoleSelectionV1.js';
 import { workflowDefinitionAgentCaller } from '../../workflows/workflowDefinition.testkit.js';
 
-function harness() {
+function harness(extraBlocks: readonly unknown[] = []) {
     const definitionId = 'definition-1';
     const revision = { headerVersion: 2, bodyVersion: 3 };
     const metadata = { title: 'Original', description: 'Retained' };
     const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
     }, blocks: [{ kind: 'step', id: 'step-1', document: { text: 'Before', references: [], attachments: [] },
-      input: [], result: { kind: 'text' } }] });
+      input: [], result: { kind: 'text' } }, ...extraBlocks] });
     // Persistent Artifact storage is the system boundary; edit/normalization stay real.
     const update = vi.fn<WorkflowDefinitionArtifactOperations['update']>().mockResolvedValue({
       ok: true, revision: { headerVersion: 3, bodyVersion: 4 },
@@ -80,6 +80,36 @@ describe('the shared definition edit owner', () => {
       { kind: 'set_final_output', finalOutput: { kind: 'result', producer: { blockId: 'missing', scope: { kind: 'current' } }, path: [] } },
     ] })).rejects.toMatchObject({ code: 'invalid_input' });
     expect(update).not.toHaveBeenCalled();
+  });
+
+  it('sets and clears saved deadlines for Agent, Action and Code steps', async () => {
+    const { owner, update, read, definitionId, revision } = harness([
+      { kind: 'action', id: 'list', actionId: 'session.list', input: {} },
+      { kind: 'code', id: 'script', code: 'return null;' },
+      { kind: 'wait', id: 'hold', document: { text: 'Check the result' } },
+    ]);
+    const caller = { surface: 'ui' } as const;
+    const blocks = ['step-1', 'list', 'script'];
+    const setDeadlines = (value: number | undefined) => blocks.map(blockId =>
+      WorkflowDefinitionEditOpV1Schema.parse({ kind: 'set_step_setting', blockId, field: 'timeoutMs', value }));
+    const saved = await owner.edit({ definitionId, expectedRevision: revision, ops: setDeadlines(1000) }, undefined, caller);
+    const written = update.mock.calls[0]![0];
+    const stored = JSON.parse(written.body);
+    expect(stored.definition.blocks.slice(0, 3).map((block: { timeoutMs?: number }) => block.timeoutMs))
+      .toEqual([1000, 1000, 1000]);
+
+    read.mockResolvedValueOnce({ artifactId: definitionId, ownerAccountId: 'owner', access: 'owner',
+      revision: saved.revision, header: written.header, body: written.body });
+    await owner.edit({ definitionId, expectedRevision: saved.revision, ops: setDeadlines(undefined) }, undefined, caller);
+    const cleared = WorkflowDefinitionV1Schema.parse(JSON.parse(update.mock.calls[1]![0].body).definition);
+    for (const block of cleared.blocks) expect(block).not.toHaveProperty('timeoutMs');
+
+    await expect(owner.edit({ definitionId, expectedRevision: revision, ops: [
+      { kind: 'set_step_setting', blockId: 'hold', field: 'timeoutMs', value: 1000 },
+    ] }, undefined, caller)).rejects.toMatchObject({
+      code: 'invalid_input', details: { issues: [{ code: 'invalid_target', path: ['ops', 0] }] },
+    });
+    expect(update).toHaveBeenCalledTimes(2);
   });
 
   it('reports a lost Artifact CAS without reopening or replaying', async () => {
