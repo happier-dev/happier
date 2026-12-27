@@ -84,8 +84,10 @@ export type VoiceVisualBrowserCall = Readonly<{
     operands: Readonly<Record<string, unknown>>;
     /** The share captured at turn entry. A later share cannot retarget this turn. */
     selection: VoiceVisualSelection | null;
-    /** A form read on Hand back can only resume the review on its original page. */
-    stayOnObservedPage?: boolean;
+    /** A watch or resumed form review reads only the document it started from. */
+    observedNavigationGeneration?: number;
+    /** A successful look moved the share's observation to a different document. */
+    onPageChanged?: () => void;
     signal?: AbortSignal;
 }>;
 

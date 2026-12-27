@@ -291,7 +291,9 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                     break;
                 default:
                     request = {
-                        v: 1, ...selection.target, actionKind: kind, payload, timeoutMs,
+                        v: 1, ...selection.target,
+                        navigationGeneration: call.observedNavigationGeneration ?? selection.target.navigationGeneration,
+                        actionKind: kind, payload, timeoutMs,
                         automationRequestId: actionRequestId, requestedBy: 'agent',
                         requesterRef: { kind: 'account', id: selection.accountScope.accountId },
                     };
@@ -316,7 +318,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                 let result = await dispatch(request, actionRequestId);
                 const page = readPage(result);
                 let observedNavigationGeneration: number | undefined;
-                if (!call.stayOnObservedPage && access === 'see' && 'automationRequestId' in request && page?.errorCode === 'stale_navigation'
+                if (call.observedNavigationGeneration === undefined && access === 'see' && 'automationRequestId' in request && page?.errorCode === 'stale_navigation'
                     && page.navigationGenerationBefore === page.navigationGenerationAfter && !merged.signal.aborted) {
                     const { navigationGenerationAfter: navigationGeneration } = page;
                     const requestId = `${actionRequestId}:${navigationGeneration}`;
@@ -327,6 +329,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                 if (readIsConcealed()) return refuse('access_denied');
                 if (observedNavigationGeneration !== undefined) {
                     Object.assign(selection.target, { navigationGeneration: observedNavigationGeneration });
+                    call.onPageChanged?.();
                 }
                 return result;
             } finally {

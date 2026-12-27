@@ -225,7 +225,17 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
   };
 
   const retainedEffectOutcomes = getRetainedLocalVoiceEffectOutcomes(params.sessionId);
-  const browserTurn = {};
+
+  const invokeTool = async (handler: VoiceToolHandler, args: unknown, turnOrigin: SpokenActionTurnOrigin, effectId?: string) => {
+    let allowsEffects = true;
+    const value = await handler(args, {
+      ...(params.signal ? { signal: params.signal } : {}),
+      ...(effectId ? { effectId } : {}),
+      turnOrigin, personTurnSeq, stopFurtherEffects: () => { allowsEffects = false; },
+    });
+    const result = parseToolResult(value);
+    return { result, permitsNextEffect: allowsEffects && permitsNextEffect(result) };
+  };
 
   const runRetainedEffect = async (input: Readonly<{
     effectId: string;
@@ -253,17 +263,13 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
 
     const outcome: RetainedLocalVoiceEffectOutcome['outcome'] = (async () => {
       try {
-        const parsedResult = parseToolResult(await input.handler(input.args, {
-          ...(params.signal ? { signal: params.signal } : {}),
-          effectId: input.effectId,
-          turnOrigin: input.turnOrigin,
-          personTurnSeq,
-          browserTurn,
-        }));
+        const { result: parsedResult, permitsNextEffect: permitsEffect } = await invokeTool(
+          input.handler, input.args, input.turnOrigin, input.effectId,
+        );
         const result = readToolResultErrorCode(parsedResult) === 'action_failed'
           ? createLocalToolErrorResult(input.toolName, input.args, 'outcome_unknown')
           : { t: input.toolName, args: input.args, result: parsedResult };
-        return { result: redactCompletedLocalEffectOutcome(result), permitsNextEffect: permitsNextEffect(result.result) };
+        return { result: redactCompletedLocalEffectOutcome(result), permitsNextEffect: permitsEffect };
       } catch (error) {
         return { result: redactCompletedLocalEffectOutcome({ t: input.toolName, args: input.args,
           result: resolveVoiceToolExecutionFailure(error, true) }), permitsNextEffect: false };
@@ -301,13 +307,8 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
               return retained;
             }
             try {
-              const value = await handler(args, {
-                ...(params.signal ? { signal: params.signal } : {}),
-                ...(effectId ? { effectId } : {}),
-                turnOrigin, personTurnSeq, browserTurn,
-              });
-              const result = parseToolResult(value);
-              return { result: { t: toolName, args, result }, permitsNextEffect: permitsNextEffect(result) };
+              const { result, permitsNextEffect } = await invokeTool(handler, args, turnOrigin, effectId);
+              return { result: { t: toolName, args, result }, permitsNextEffect };
             } catch (error) {
               return { result: { t: toolName, args, result: resolveVoiceToolExecutionFailure(error, false) },
                 permitsNextEffect: false };

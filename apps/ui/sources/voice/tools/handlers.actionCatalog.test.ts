@@ -108,20 +108,20 @@ describe('Voice Action reference catalog', () => {
       const ledger = createVoiceSpokenDecisionLedger();
       const handlers = () => createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: serverId, decisionLedger: ledger });
       const firstHandler = handlers();
-      const call = async (handler: ReturnType<typeof handlers>, personTurnSeq?: number, browserTurn?: object) =>
+      const call = async (handler: ReturnType<typeof handlers>, personTurnSeq?: number) =>
         JSON.parse(await handler.action_execute!({ actionId: 'computer.capture', input: {} },
-          { serverId, personTurnSeq, browserTurn, turnOrigin: 'person' }));
+          { serverId, personTurnSeq, turnOrigin: 'person' }));
       await share('first');
       const first = ledger.beginPersonTurn();
       await admitVoiceVisualTurn(ledger, first, scope);
       const attachImage = vi.fn();
       const firstCapture = JSON.parse(await firstHandler.action_execute!({ actionId: 'computer.capture', input: {} },
-        { serverId, personTurnSeq: first, browserTurn: {}, turnOrigin: 'person', attachImage }));
+        { serverId, personTurnSeq: first, turnOrigin: 'person', attachImage }));
       expect(firstCapture, JSON.stringify(firstCapture)).toMatchObject({ ok: true, result: { captureId: 'first' } });
       expect(attachImage).toHaveBeenCalledWith(expect.objectContaining({ kind: 'image', bytes: new Uint8Array([9]) }),
         expect.any(AbortSignal), expect.any(Function));
       await share('second');
-      expect(await call(firstHandler, first, {})).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
+      expect(await call(firstHandler, first)).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
       expect(await call(handlers(), first)).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
       expect(await call(handlers())).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
       const next = ledger.beginPersonTurn();

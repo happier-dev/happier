@@ -46,6 +46,7 @@ export type RealtimeToolBarrierResult = Readonly<{
 // derive the same human outcome without reconstructing or retaining raw data.
 type RetainedToolResult = Readonly<{
   result: VoiceRealtimeToolResultV1;
+  permitsNextEffect?: false;
   awaitingApproval?: true;
   redactedFailure?: unknown;
   redactionContext?: unknown;
@@ -71,7 +72,7 @@ type RealtimeToolBarrierDeps = Readonly<{
   classifyCall?: (call: VoiceRealtimeToolCallV1) => RealtimeToolEffectClass;
   canSubmitImage?: () => boolean;
   executeCall: (call: VoiceRealtimeToolCallV1, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, responseSignal: AbortSignal,
-    personTurnSeq?: number, attachImage?: AttachImage, stopSignal?: AbortSignal) => Promise<unknown>;
+    personTurnSeq?: number, attachImage?: AttachImage, stopSignal?: AbortSignal, stopFurtherEffects?: () => void) => Promise<unknown>;
   /** Immutable privacy preferences, compared by value; absent readers retain conservative re-redaction. */
   readRedactionContext?: () => unknown;
   redactResult: (value: unknown, call: VoiceRealtimeToolCallV1) => unknown;
@@ -342,7 +343,9 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     try {
       const executeAndRedact = async (): Promise<RetainedToolResult> => {
         try {
-          const rawResult = await deps.executeCall(admittedCall, controller.signal, turnOrigin, responseSignal, personTurnSeq, attachImage, stopSignal);
+          let allowsEffects = true;
+          const rawResult = await deps.executeCall(admittedCall, controller.signal, turnOrigin, responseSignal,
+            personTurnSeq, attachImage, stopSignal, () => { allowsEffects = false; });
           try {
             if (rawResult !== null && typeof rawResult === 'object' && Reflect.get(rawResult, 'ok') === false) {
               const errorCode: unknown = Reflect.get(rawResult, 'errorCode');
@@ -350,6 +353,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
                 errorCode: typeof errorCode === 'string' && errorCode ? errorCode : 'tool_failed' });
             }
             const result = projectSuccess(admittedCall, rawResult);
+            if (!allowsEffects) return { ...result, permitsNextEffect: false };
             return effectClass !== 'read_only' && isVoiceActionApprovalPending(rawResult)
               ? { ...result, awaitingApproval: true } : result;
           } catch {
@@ -447,7 +451,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
             images && ((image, sourceSignal, isCurrent) => {
               if (!controller.signal.aborted) images.set(call.callId, { image, sourceSignal, isCurrent });
             }), record.stopSignal);
-          return { result, permitsNextEffect: result.result.status === 'success' && result.awaitingApproval !== true };
+          return { result, permitsNextEffect: result.result.status === 'success' && result.awaitingApproval !== true && result.permitsNextEffect !== false };
         },
       };
     }, controller.signal, cancelUnstarted);

@@ -104,8 +104,8 @@ export type VoiceToolInvocationContext = Readonly<{
   turnOrigin?: SpokenActionTurnOrigin;
   /** Host-captured monotonic person turn sequence for spoken decision proof. */
   personTurnSeq?: number;
-  /** Shared by the calls in one admitted turn, including calls after a prior effect. */
-  browserTurn?: object;
+  /** This result can be delivered, but the prepared answer cannot start further effects. */
+  stopFurtherEffects?: () => void;
   attachImage?: AttachImage;
   /** The caller shows and settles an approval itself, so it does not wait with the call. */
   approvalStaysWithCaller?: true;
@@ -475,7 +475,7 @@ export function createVoiceToolHandlers(
     if (isBrowserVoiceActionIdV1(actionId)) {
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled');
       const held = await readTurnVisualTools(ctx);
-      const execute = held?.feature.bindMountedBrowserTools(held.browser, invocationExecute);
+      const execute = held?.feature.bindMountedBrowserTools(held.browser, invocationExecute, { onPageChanged: ctx?.stopFurtherEffects });
       const requestId = resolveVoiceActionRequestId(ctx);
       const result = execute ? await execute(actionId, parameters,
         requestId ?? (classifyVoiceEffect(getActionSpec(actionId).sideEffectClass) === 'read_only'

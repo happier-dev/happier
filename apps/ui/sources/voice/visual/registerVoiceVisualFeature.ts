@@ -33,6 +33,7 @@ import type {
     VoiceVisualFeatureModule,
     VoiceVisualComputerBinding,
     VoiceVisualBrowserActionDispatch,
+    VoiceVisualBrowserCall,
     VoiceVisualGuidancePresentationResult,
     VoiceVisualGuidancePresentationSource,
     VoiceVisualGuidanceRenderer,
@@ -75,6 +76,7 @@ const executeSharedComputerAction = createFrontDoorActionExecute();
 
 /** What the Voice schema of one Browser Action admitted. A page Action has a payload and a deadline; a view Action has its own fields. */
 type VoiceBrowserOperands = Readonly<Record<string, unknown>> & Partial<VoiceBrowserAutomationOperandsV1>;
+type BrowserObservation = Pick<VoiceVisualBrowserCall, 'observedNavigationGeneration' | 'onPageChanged'>;
 
 /** The Session a watch speaks for, or the one Run of it. */
 type VoiceWatchedSession = Readonly<{ address: SessionAddress; runId?: string }>;
@@ -82,7 +84,8 @@ type VoiceWatchedSession = Readonly<{ address: SessionAddress; runId?: string }>
 type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     'showDesktopGuidance'
 > & Readonly<{
-    bindMountedBrowserTools(selection: VoiceVisualSelection | null, execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>):
+    bindMountedBrowserTools(selection: VoiceVisualSelection | null, execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>,
+        observation?: BrowserObservation):
         (id: string, input: unknown, requestId: string, signal?: AbortSignal, stopSignal?: AbortSignal) => Promise<VoiceBrowserActionResult>;
     /** The requests of this call that wait for the person's own tap. */
     waitingRequests: VoiceWaitingRequests;
@@ -414,7 +417,7 @@ export async function registerVoiceVisualFeature(
         selection: VoiceVisualSelection | null, execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>, signal?: AbortSignal,
         stayOnObservedPage?: boolean) =>
         registered.executeBrowserAction({ actionId, actionRequestId, operands, selection, signal,
-            ...(stayOnObservedPage ? { stayOnObservedPage } : {}) },
+            observedNavigationGeneration: stayOnObservedPage ? selection?.target.navigationGeneration : undefined },
             async (id, request, context) => settleBrowserResult(await execute(id, request, context)));
     const executeBrowserControl = createFrontDoorActionExecute();
     const controlBrowser: Parameters<typeof createVoiceBrowserWork>[0]['control'] =
@@ -452,7 +455,7 @@ export async function registerVoiceVisualFeature(
     /** The person has just answered the review of this exact form, so Send runs as their own confirmed Action and isn't asked twice. */
     const send: VoiceVisualBrowserActionDispatch<ActionExecuteResult> = (id, request, { voiceActionTransport: _transport, ...context }) =>
         executeBrowserControl.confirmed(id, request, { ...context, surface: 'ui', authority: 'present_user' });
-    const bindMountedBrowserTools: RegisteredVoiceVisualFeature['bindMountedBrowserTools'] = (selection, execute) => {
+    const bindMountedBrowserTools: RegisteredVoiceVisualFeature['bindMountedBrowserTools'] = (selection, execute, observation) => {
         const executeAndSettle: VoiceVisualBrowserActionDispatch<ActionExecuteResult> = async (id, request, context) =>
             settleBrowserResult(await execute(id, request, context));
         return async (actionId, input, actionRequestId, signal, stopSignal) => {
@@ -464,7 +467,7 @@ export async function registerVoiceVisualFeature(
             const operands = parsed.data as VoiceBrowserOperands;
             // Reads and the emergency stop never wait and are not steps.
             if (!selection || binding.access !== 'use' || binding.kind === 'cancelActive') {
-                return bindBrowserActions(selection, executeAndSettle)(actionId, operands, actionRequestId, signal);
+                return bindBrowserActions(selection, executeAndSettle, observation)(actionId, operands, actionRequestId, signal);
             }
             const { timeoutMs } = operands;
             const call = (id: string, payload: Readonly<Record<string, unknown>>, stayOnObservedPage?: boolean) => runAutomation(id, randomUUID(),
@@ -507,7 +510,8 @@ export async function registerVoiceVisualFeature(
             })(actionId, operands, actionRequestId, signal);
         };
     };
-    const bindBrowserActions = (selection: VoiceVisualSelection | null, execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>) =>
+    const bindBrowserActions = (selection: VoiceVisualSelection | null, execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>,
+        observation?: BrowserObservation) =>
         async (actionId: string, operands: VoiceBrowserOperands, actionRequestId: string, signal?: AbortSignal): Promise<ActionExecuteResult> => {
             if (isBrowserVoiceViewActionIdV1(actionId)) {
                 return registered.executeBrowserAction({ actionId, actionRequestId, operands, selection, signal },
@@ -525,7 +529,7 @@ export async function registerVoiceVisualFeature(
                     });
             }
             const { payload, timeoutMs } = operands;
-            return registered.executeBrowserAction({ actionId, actionRequestId, operands: { ...payload, timeoutMs }, selection, signal }, execute);
+            return registered.executeBrowserAction({ actionId, actionRequestId, operands: { ...payload, timeoutMs }, selection, signal, ...observation }, execute);
         };
     const runWatchListeners = new Set<() => void>();
     let watchedRun: string | null = null;
@@ -579,7 +583,9 @@ export async function registerVoiceVisualFeature(
             return;
         }
         watchedBrowser = selection;
-        const dispatch = bindMountedBrowserTools(selection, execute);
+        const dispatch = bindMountedBrowserTools(selection, execute, {
+            observedNavigationGeneration: selection.target.navigationGeneration,
+        });
         let baseline: { text: string; revision: number } | undefined;
         let nextRequestId: string | undefined = requestId;
         const wait = async (signal: AbortSignal, onBaseline?: () => void): Promise<VoiceVisualBrowserCondition> => {

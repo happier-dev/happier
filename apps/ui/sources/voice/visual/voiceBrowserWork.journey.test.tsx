@@ -36,8 +36,10 @@ await loadSyncSingletonForTests();
 const { admitVoiceVisualTurn, createVoiceToolHandlers } = await import('../tools/handlers');
 const { beginVoiceSessionRuntimePreparation, resetVoiceSessionStoreForTests, setVoiceSessionSnapshot, getVoiceSessionAttemptId } = await import('../session/voiceSessionStore');
 const { registerVoiceGlancePresentation } = await import('@/components/voice/presence/voiceCompanionSectionReveal');
-const { createVoiceSpokenDecisionLedger, registerActiveVoiceDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+const { beginLocalVoiceSpokenDecisionLedger, createVoiceSpokenDecisionLedger, registerActiveVoiceDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
 const { createRealtimeToolBarrierForVoiceHandlers } = await import('../tools/defaultRealtimeToolBarrier');
+const { runVoiceAgentTurnWithTools } = await import('../local/runVoiceAgentTurnWithTools');
+const { attachVoiceAgentActionEffectId } = await import('../agent/types');
 const { readVoicePrivacySettings } = await import('@/sync/domains/settings/readVoicePrivacySettings');
 const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('../session/voiceAdapterRegistry');
 const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('../agent/voiceAgentGlobalSessionId');
@@ -194,9 +196,11 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
     const said: string[] = [];
     const handlers = createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: serverId, decisionLedger: ledger,
         playHostText: async ({ text }) => { said.push(text); return { status: 'completed' }; } });
+    let delivery: string | undefined;
     const barrier = createRealtimeToolBarrierForVoiceHandlers({ handlers,
         readRedactionPrefs: () => readVoicePrivacySettings(storage.getState().settings),
-        submitResults: async () => {}, continueResponse: async (_id, _signal, _origin, _turn, hostText) => { asksAloud = hostText; } });
+        submitResults: async (_id, results) => { delivery = JSON.stringify(results); },
+        continueResponse: async (_id, _signal, _origin, _turn, hostText) => { asksAloud = hostText; } });
     let asksAloud: string | undefined;
     let effect = 0;
     let turn = 0;
@@ -213,14 +217,19 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
         return { ...settled.result, ...settled };
     };
     /** The model's own side: a tool call by name, answered with exactly what is delivered to its provider. */
-    const tool = async (toolName: string, args: any): Promise<Record<string, any>> => { // Untyped tool JSON.
+    const tools = async (actions: readonly { t: string; args: unknown }[]) => {
         const responseId = `response-${++effect}`;
         const { results } = await barrier.run({ responseId, turnOrigin: 'person', personTurnSeq: turn,
-            calls: [{ v: 1, responseId, callId: responseId, toolName, order: 0, arguments: args }] });
-        return results[0]!;
+            calls: actions.map(({ t, args }, order) => ({
+                v: 1, responseId, callId: order === 0 ? responseId : `${responseId}-${order}`, toolName: t, order, arguments: args,
+            })) });
+        return results;
     };
+    const tool = async (toolName: string, args: unknown): Promise<Record<string, any>> => // Untyped tool-result JSON.
+        (await tools([{ t: toolName, args }]))[0]!;
     return {
-        page, sent, site, controls, feature, serverId, scope, machineId, asks, machine: machine.service, work: feature.browserWork, call, tool, said, heard, announcements,
+        page, sent, site, controls, feature, serverId, scope, machineId, asks, machine: machine.service, work: feature.browserWork, call, tool, tools, said, heard, announcements,
+        modelDelivery: () => delivery,
         /** What the call says in these words after the last tool call, instead of a reply the model writes. */
         asksAloud: () => asksAloud,
         shareAgain: (access: 'see' | 'use') => picker?.disclose({ key: 'draft', access })?.share(),
@@ -549,6 +558,31 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
 
         await draft.page.commitPage('https://mail.example.test/replacement', '<output id="boxes">24</output>');
 
+        await vi.waitFor(() => expect(draft.feature.browserWatch.read(selection)).toMatchObject({
+            status: 'unavailable', code: 'stale_navigation',
+        }));
+        expect(draft.announcements).toEqual([]);
+    });
+
+    it('ends a Browser Watch when the next wait reaches a different document', async () => {
+        storage.setState({ settingsScope: storage.getState().profileScope });
+        expect(draft.shareAgain('see')).toBe(true);
+        document.body.insertAdjacentHTML('beforeend', '<output id="boxes">12</output>');
+        const selection = draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())!;
+        const dispatch = machineEffect.getMockImplementation()!;
+        let changedPage = false;
+        machineEffect.mockImplementation(async (...args) => {
+            const request = BrowserAutomationActionRequestV1Schema.parse(args[0]);
+            const condition = request.payload.condition;
+            if (!changedPage && request.actionKind === 'waitFor' && typeof condition === 'object' && condition && 'since' in condition) {
+                changedPage = true;
+                await draft.page.commitPage('https://mail.example.test/replacement', '<output id="boxes">24</output>');
+            }
+            return dispatch(...args);
+        });
+
+        const started = await draft.tool('startVoiceWatch', { target: { kind: 'browser', locator: '#boxes', mode: 'continuous' } });
+        expect(started.output).toMatchObject({ status: 'completed' });
         await vi.waitFor(() => expect(draft.feature.browserWatch.read(selection)).toMatchObject({
             status: 'unavailable', code: 'stale_navigation',
         }));
@@ -1215,6 +1249,91 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
 
     const value = (id: string) => document.querySelector<HTMLInputElement>(id)!.value;
     const setValueReachedTheMachine = () => machineEffect.mock.calls.some(([input]) => (input as { actionKind?: string }).actionKind === 'setValue');
+
+    describe.each(['Local', 'realtime'] as const)('%s prepared Browser answer', engine => {
+        const action = (actionId: string, payload: Record<string, unknown> = {}) => ({
+            t: 'action_execute', args: { actionId, input: { payload } },
+        });
+        const fill = (locator: string, text: string) => action('browser.automation.setValue', { locator, value: text });
+        const look = action('browser.automation.semanticSnapshot');
+        const destination = 'https://mail.example.test/replacement';
+        const open = action('browser.automation.navigate', { url: destination });
+        const replacePage = () => draft.page.commitPage(destination,
+            '<label>New recipient <input id="to" value="new@example.test"></label>');
+        let answerNumber = 0;
+        let providerAnswer: string | undefined;
+
+        async function answer(...actions: ReturnType<typeof action>[]) {
+            if (engine === 'realtime') {
+                const results = await draft.tools(actions);
+                providerAnswer = draft.modelDelivery();
+                return results.map(result => result.output ?? { ok: false, errorCode: result.errorCode });
+            }
+            const local = beginLocalVoiceSpokenDecisionLedger();
+            const id = `draft-answer-${++answerNumber}`;
+            const sendTurn = vi.fn<Parameters<typeof runVoiceAgentTurnWithTools>[0]['voiceAgentSessions']['sendTurn']>();
+            sendTurn.mockResolvedValueOnce({ assistantText: '', actions: actions.map((call, index) =>
+                attachVoiceAgentActionEffectId(call, `${id}-${index}`)) }).mockResolvedValue({ assistantText: '' });
+            try {
+                const result = await runVoiceAgentTurnWithTools({
+                    sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, userText: 'Work in this draft', durableLocalId: id,
+                    voiceAgentSessions: { sendTurn },
+                });
+                providerAnswer = sendTurn.mock.calls[1]?.[1];
+                return result.toolResultBatches[0]?.map(entry => entry.result);
+            } finally {
+                local.dispose();
+            }
+        }
+
+        function commitOnNavigate() {
+            draft.page.beforeReply(method => method === 'Page.navigate' ? replacePage() : undefined);
+        }
+
+        it('returns the look at the new page and leaves its edits for the next answer', async () => {
+            commitOnNavigate();
+            const result = await answer(open, look, fill('#to', 'wrong@example.test'));
+            expect(value('#to'), JSON.stringify(result)).toBe('new@example.test');
+            expect(result).toMatchObject([
+                { ok: true },
+                { ok: true, result: { resultSummary: { elements: [expect.objectContaining({ name: 'New recipient' })] } } },
+                { ok: false, errorCode: 'tool_cancelled' },
+            ]);
+            expect(providerAnswer).toContain('New recipient');
+            expect(providerAnswer).toContain('tool_cancelled');
+            expect(setValueReachedTheMachine()).toBe(false);
+            expect(await answer(fill('#to', 'fresh@example.test'))).toMatchObject([{ ok: true }]);
+            expect(value('#to')).toBe('fresh@example.test');
+            expect(draft.machine.getTimeline(draft.page).entries.filter(entry => entry.actionKind === 'setValue')).toHaveLength(1);
+        });
+
+        it('fills three fields in one answer on the same page', async () => {
+            document.querySelector('form')!.insertAdjacentHTML('beforeend', '<label>Body <input id="body"></label>');
+            const result = await answer(fill('#to', 'a@example.test'), fill('#subject', 'Hello'), fill('#body', 'See you'));
+            expect(result, JSON.stringify(result))
+                .toMatchObject([{ ok: true }, { ok: true }, { ok: true }]);
+            expect(['#to', '#subject', '#body'].map(value)).toEqual(['a@example.test', 'Hello', 'See you']);
+        });
+
+        it('refuses a direct write after opening a page that Voice has yet to see', async () => {
+            commitOnNavigate();
+            expect(await answer(open, fill('#to', 'wrong@example.test')))
+                .toMatchObject([{ ok: true }, { ok: false, errorCode: 'stale_navigation' }]);
+            expect(value('#to')).toBe('new@example.test');
+        });
+
+        it('refuses the second write when the person navigates between writes', async () => {
+            const dispatch = machineEffect.getMockImplementation()!;
+            machineEffect.mockImplementationOnce(async (...args) => {
+                const result = await dispatch(...args);
+                await replacePage();
+                return result;
+            });
+            expect(await answer(fill('#to', 'first@example.test'), fill('#to', 'wrong@example.test')))
+                .toMatchObject([{ ok: true }, { ok: false, errorCode: 'stale_navigation' }]);
+            expect(value('#to')).toBe('new@example.test');
+        });
+    });
 
     it('fills every field of the shared tab without a question, asks once to send, and is recorded as the agent throughout', async () => {
         allowSpokenApproval(true);
