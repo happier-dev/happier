@@ -56,7 +56,7 @@ export const gscReportInput = defineProtocolObject({ siteId: text, connectedAcco
 }, { policy: 'closed' });
 
 type Metrics = { clicks: number; impressions: number; ctr: number; position: number };
-type SearchRow = Metrics & { keys: string[] };
+type SearchRow = Metrics & { keys: readonly string[] };
 type Window = { startDate: string; endDate: string };
 type Dimension = 'date' | 'query' | 'page' | 'country';
 type SearchFilter = { dimension: 'device' | 'country'; operator: 'equals'; expression: string };
