@@ -322,6 +322,7 @@
   ["session.agentTerminal.input","custodian_only"],
   ["session.agentTerminal.detach","custodian_only"],
   ["session.agentStart.selection.read.v1","custodian_only"],
+  ["session.workingDirectory.get.v1","custodian_only"],
   ["session.message.reply","custodian_only"],
   ["discussion.agentPost.v1","use"],
   ["session.message.reply.observe.v1","use"],

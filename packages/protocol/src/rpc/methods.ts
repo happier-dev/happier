@@ -637,6 +637,7 @@ export const SESSION_RPC_METHODS = {
   SESSION_MCP_APP_TOOL_CALL_V1: 'session.mcpApp.tool.call.v1',
   /** Private read of the exact active native Session turn's applied child selection. */
   SESSION_AGENT_START_SELECTION_READ_V1: 'session.agentStart.selection.read.v1',
+  SESSION_WORKING_DIRECTORY_GET_V1: 'session.workingDirectory.get.v1',
   /** Host-private Discussion publication through the exact authenticated Session client. */
   DISCUSSION_AGENT_POST_V1: 'discussion.agentPost.v1',
   /** Explicit answer/pass through the exact receiving Session publisher. */

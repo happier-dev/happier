@@ -2140,6 +2140,13 @@ export class ApiSessionClient extends EventEmitter {
         });
         Object.assign(this.sessionRuntimeControls, this.usageLimitRecoveryRuntime.controls);
         void this.usageLimitRecoveryRuntime.restore().catch(this.usageLimitRecoveryRuntime.reportError);
+        const workingDirectory = this.preparedWorkingDirectory ?? sessionWorkingDirectory();
+        this.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_WORKING_DIRECTORY_GET_V1, async request => {
+            if (!request || typeof request !== 'object' || Array.isArray(request) || Object.keys(request).length !== 0) {
+                throw new Error('Expected an empty Session directory request');
+            }
+            return { workingDirectory };
+        });
         this.sessionHandlersRegistration = registerSessionClientRuntimeHandlers({
             rpcHandlerManager: this.rpcHandlerManager,
             readSessionAttachmentNativeRuntime: () => this.sessionAttachmentNativeRuntime

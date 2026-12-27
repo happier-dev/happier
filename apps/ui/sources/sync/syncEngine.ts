@@ -702,6 +702,10 @@ import { publishAcpSessionModeOverrideToMetadata as publishAcpSessionModeOverrid
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import type { ResolvedServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import { isRpcMethodNotFoundResult, RPC_ERROR_CODES, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/sessionDirectoryV1';
+import { isAbsoluteWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { readCurrentServerCredentialAccountScopeLifetime } from './domains/scope/serverCredentialAccountScope';
+import { isSessionAccessOwner } from './engine/sessions/normalizeSessionAccessProjection';
 import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { sessionUsesCloudRuntime } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readRpcErrorCode } from '@/sync/runtime/rpcErrors';
@@ -4413,6 +4417,7 @@ class Sync {
                 fireAndForget(this.observeCloudSessionTranscript(sessionId, demand), {
                     tag: 'Sync.onSessionVisible.cloudTranscript',
                 });
+                if (address) this.observeRunningSessionDirectory(sessionId, address.serverId, demand);
             }
             // Opening a session grows the hydrated working set; bound it (coalesced sweep).
             this.sessionTranscriptRetention.scheduleSweep();
@@ -4485,6 +4490,70 @@ class Sync {
                     });
                 },
             });
+        }
+
+        private readonly runningSessionDirectoryReads = new Set<string>();
+
+        private observeRunningSessionDirectory(sessionId: string, serverId: string, demand: AbortSignal): void {
+            if (this.embedSessionScope || demand.aborted || !isSessionSurfaceVisible(sessionId, serverId)) return;
+            const activeLifetime = captureActiveServerAccountScopeLifetime();
+            const lifetime = activeLifetime && areServerProfileIdentifiersEquivalent(activeLifetime.scope.serverId, serverId)
+                ? activeLifetime
+                : readCurrentServerCredentialAccountScopeLifetime(serverId);
+            if (!lifetime) return;
+
+            let attemptedMachineId: string | undefined;
+            const stop = () => {
+                unsubscribe();
+                demand.removeEventListener('abort', stop);
+                removeRetirementListener();
+            };
+            const refresh = () => {
+                const session = storage.getState().sessions[sessionId];
+                if (!session || (session.encryptionMode !== 'e2ee' && session.encryptionMode !== 'plain')
+                    || !isSessionAccessOwner(session.access, session.accessLevel)
+                    || !areServerProfileIdentifiersEquivalent(session.serverId ?? serverId, serverId)) {
+                    stop();
+                    return;
+                }
+                const metadata = readSessionOwnerMetadataView(session);
+                if (!metadata) return;
+                if (readSessionDirectoryKind(metadata) !== 'managed') {
+                    stop();
+                    return;
+                }
+                if (!session.active || metadata.path.trim()) {
+                    attemptedMachineId = undefined;
+                    return;
+                }
+                const machineId = metadata.machineId;
+                if (!machineId || attemptedMachineId === machineId) return;
+                attemptedMachineId = machineId;
+                const key = JSON.stringify([serverAccountScopeKeySuffix(lifetime.scope), sessionId, machineId]);
+                if (this.runningSessionDirectoryReads.has(key)) return;
+                this.runningSessionDirectoryReads.add(key);
+                fireAndForget((async () => {
+                    try {
+                        const result = await this.withSessionRequestLifetime(undefined, signal =>
+                            sessionRpcWithServerAccountScope<{ workingDirectory: unknown }, Record<string, never>>({
+                                sessionId, scope: lifetime.scope, method: SESSION_RPC_METHODS.SESSION_WORKING_DIRECTORY_GET_V1,
+                                payload: {}, signal,
+                            }), lifetime.scope);
+                        const path = result?.workingDirectory;
+                        if (typeof path !== 'string' || !isAbsoluteWorkspaceRootPathV1(path) || !lifetime.isCurrent()) return;
+                        await this.patchSessionMetadataWithRetry(sessionId, current =>
+                            current.machineId === machineId && !current.path.trim() && readSessionDirectoryKind(current) === 'managed'
+                                ? { ...current, path }
+                                : current, { accountLifetime: lifetime });
+                    } finally {
+                        this.runningSessionDirectoryReads.delete(key);
+                    }
+                })(), { tag: 'Sync.onSessionVisible.runningDirectory' });
+            };
+            const unsubscribe = storage.subscribe(refresh, { sessions: [sessionId] });
+            const { dispose: removeRetirementListener } = lifetime.onRetire(stop);
+            demand.addEventListener('abort', stop, { once: true });
+            refresh();
         }
 
         private observeCloudSessionTranscript = async (

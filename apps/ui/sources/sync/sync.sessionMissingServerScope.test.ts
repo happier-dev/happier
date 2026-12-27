@@ -17,6 +17,7 @@ import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAcc
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { ActionOperationSnapshotV1Schema, ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createPlainSessionOwnerMetadataEnvelopeV1, SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 vi.mock('socket.io-client', async importOriginal => (
@@ -5237,6 +5238,134 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             expect(storage.getState().sessions[sessionId]?.ownerMetadataView?.branch).toBeNull();
         });
         expect(metadataReads).toBe(2);
+    });
+
+    it.each(['e2ee', 'plain'] as const)('saves the running managed directory after activation or a move (%s)', async mode => {
+        const sessionId = `running_managed_directory_${mode}`;
+        let workingDirectory = '/home/guest/managed-session';
+        const priorHome = getActiveServerSnapshot();
+        const home = await upsertServerProfile({ serverUrl: `https://managed-directory-${mode}.example`, name: 'Managed directory' });
+        if (mode === 'e2ee') await setActiveServerId(home.id, { scope: 'device' });
+        const { sync } = await import('./sync');
+        installAppliedAccountScope(sync);
+        const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
+        const { openSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+        const { socketRpcCodec } = await import('@happier-dev/sync-client/rpc/socketRpcCodec');
+        const secret = new Uint8Array(32).fill(9);
+        const material = { type: 'dataKey', machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) } as const;
+        const credentials = { token: buildTokenWithSub('scope-test-account'),
+            ...(mode === 'e2ee' ? { secret: encodeBase64(secret, 'base64url') } : {}) };
+        getCredentialsForServerUrlMock.mockResolvedValue(credentials);
+        if (mode === 'e2ee') {
+            Reflect.set(sync, 'credentials', credentials);
+        } else {
+            const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
+                await import('@/sync/domains/scope/serverCredentialAccountScope');
+            const binding = await resolveServerCredentialAccountScope(home.id);
+            if (binding.kind !== 'bound') throw new Error('Expected the Session Home to have a signed-in Account');
+            captureServerCredentialAccountScopeLifetime(binding);
+        }
+        onTestFinished(async () => { await setActiveServerId(priorHome.serverId, { scope: 'device' }); });
+        const actualEncryptionOwner = await vi.importActual<typeof import('@/auth/encryption/createEncryptionFromAuthCredentials')>(
+            '@/auth/encryption/createEncryptionFromAuthCredentials');
+        createEncryptionFromAuthCredentialsMock.mockImplementation(actualEncryptionOwner.createEncryptionFromAuthCredentials);
+        await testEncryption.initializeSessions(new Map([[sessionId, null]]));
+        const runner = testEncryption.getSessionEncryption(sessionId)!;
+        const metadata = { path: mode === 'plain' ? workingDirectory : '', host: '', machineId: 'shared-computer',
+            sessionDirectoryV1: { v: 1, kind: 'managed' } } as const;
+        const baseline = createPlainV2SessionRecordFixture({ id: sessionId, metadata });
+        if (baseline.ownerMetadata?.t !== 'plain') throw new Error('Expected plaintext owner fixture metadata');
+        const { id: serverId, serverUrl } = home;
+        const session = { ...createSession(sessionId), serverId, encryptionMode: mode,
+            active: false, metadataLayoutVersion: 1, metadataVersion: baseline.metadataVersion,
+            ownerMetadataView: metadata } as const;
+        storage.getState().applySessions([session]);
+        const boundary = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
+        const ownerRow = { ...baseline, responsibleAccountId: null, responsibleAccount: null };
+        const row = mode === 'plain' ? ownerRow : { ...ownerRow, encryptionMode: 'e2ee' as const,
+            metadata: await runner.encryptRaw(projectSessionSharedMetadataV1({ metadata })),
+            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material, ownerMetadata: baseline.ownerMetadata.v,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                randomBytes: length => new Uint8Array(length).fill(17) }) };
+        boundary.replaceSession(sessionId, row);
+        const homeRequest = (url: string, init?: RequestInit) => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/encryption/currentness') {
+                if (mode === 'plain') return currentPlainAccountEncryptionCurrentnessResponse();
+                return currentE2eeAccountEncryptionCurrentnessResponse(tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey);
+            }
+            if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 1 });
+            if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
+            return boundary.handle(url, init) ?? new Response(null, { status: 404 });
+        };
+        requestMock.mockImplementation((path: string, init?: RequestInit) => homeRequest(`${serverUrl}${path}`, init));
+        runtimeFetchMock.mockImplementation(homeRequest);
+        const actualWriter = await vi.importActual<typeof import('@/sync/runtime/orchestration/serverScopedRpc/emitSessionMetadataUpdateWithServerScope')>(
+            '@/sync/runtime/orchestration/serverScopedRpc/emitSessionMetadataUpdateWithServerScope');
+        emitSessionMetadataUpdateWithServerScopeMock.mockImplementation(actualWriter.emitSessionMetadataUpdateWithServerScope);
+        const readDirectory = vi.fn(async (request: SocketRpcRequestPayload) => {
+            expect(request.method).toBe(`${sessionId}:${SESSION_RPC_METHODS.SESSION_WORKING_DIRECTORY_GET_V1}`);
+            expect(request.authorization).toMatchObject({ kind: 'session.write', sessionId });
+            const content = mode === 'plain' ? { mode } as const : { mode, cipher: runner } as const;
+            if (mode === 'e2ee') expect(typeof request.params).toBe('string');
+            const { params, callId } = await socketRpcCodec.decodeRequestParams(content, request.params, request.method);
+            expect(params).toEqual({});
+            return { ok: true, result: await socketRpcCodec.encodeResponse(content, { workingDirectory }, callId) };
+        });
+        const socketBoundary = installDisconnectedServerSocketBoundary(socket => {
+            configureConnectedServerSocketBoundary(socket);
+            socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, request: SocketRpcRequestPayload) => {
+                if (event !== SOCKET_RPC_EVENTS.CALL) throw new Error(`Unexpected socket event ${event}`);
+                return await readDirectory(request);
+            });
+        });
+        const demand = new AbortController();
+        onTestFinished(() => {
+            demand.abort();
+            socketBoundary.dispose();
+            installDisconnectedServerSocketBoundary();
+        });
+        markSessionSurfaceVisible(sessionId, serverId);
+        sync.onSessionVisible(sessionId, demand.signal);
+        expect(readDirectory).not.toHaveBeenCalled();
+        storage.getState().applySessions([{ ...session, active: true }]);
+        await vi.waitFor(() => expect(storage.getState().sessions[sessionId]?.ownerMetadataView?.path).toBe(workingDirectory));
+        sync.onSessionVisible(sessionId, demand.signal);
+        const priorWrites = mode === 'e2ee' ? [sessionId] : [];
+        expect(readDirectory).toHaveBeenCalledTimes(priorWrites.length);
+        expect(boundary.writes).toEqual(priorWrites);
+        const saved = await boundary.handle(`${serverUrl}/v2/sessions/${sessionId}`)!.json();
+        if (mode === 'e2ee') {
+            expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', material, envelope: saved.session.ownerMetadata }))
+                .toMatchObject({ ok: true, ownerMetadata: { workspace: { path: workingDirectory } } });
+            expect(await runner.decryptRaw(saved.session.metadata)).not.toHaveProperty('path');
+        }
+
+        workingDirectory = '/home/destination/managed-session';
+        const movedMetadata = { ...metadata, machineId: 'new-computer', path: '' };
+        const moved = createPlainV2SessionRecordFixture({ id: sessionId, metadata: movedMetadata });
+        if (moved.ownerMetadata?.t !== 'plain') throw new Error('Expected plaintext owner fixture metadata');
+        const movedVersion = saved.session.metadataVersion + 1;
+        boundary.replaceSession(sessionId, { ...row, active: true, metadataVersion: movedVersion,
+            ownerMetadata: mode === 'plain' ? moved.ownerMetadata : sealSessionOwnerMetadataEnvelopeV1({ material, ownerMetadata: moved.ownerMetadata.v,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                randomBytes: length => new Uint8Array(length).fill(18) }) });
+        storage.getState().applySessions([{ ...session, active: true, metadataVersion: movedVersion, ownerMetadataView: movedMetadata }]);
+        await vi.waitFor(() => expect(readDirectory).toHaveBeenCalledTimes(priorWrites.length + 1));
+        await vi.waitFor(() => expect(boundary.writes).toEqual([...priorWrites, sessionId]));
+        if (mode === 'plain') {
+            const { session: committed } = await boundary.handle(`${serverUrl}/v2/sessions/${sessionId}`)!.json();
+            expect(committed.ownerMetadata).toMatchObject({ t: 'plain', v: { workspace: { path: workingDirectory } } });
+            // Secondary Homes apply their committed tuple through the Home's realtime path.
+            await sync.consumeSessionRealtimeUpdateForHome({
+                serverId, credentials, encryption: null, isCurrent: () => !demand.signal.aborted,
+                update: { id: 'moved-directory-committed', seq: 10, createdAt: 10,
+                    body: { t: 'update-session', id: sessionId, metadataLayoutVersion: 1,
+                        metadata: { version: committed.metadataVersion, value: committed.metadata },
+                        ownerMetadata: { value: committed.ownerMetadata } } },
+            });
+        }
+        await vi.waitFor(() => expect(storage.getState().sessions[sessionId]?.ownerMetadataView?.path).toBe(workingDirectory));
     });
 
     it('preserves a requester admission transport through the real metadata tuple read and write', async () => {

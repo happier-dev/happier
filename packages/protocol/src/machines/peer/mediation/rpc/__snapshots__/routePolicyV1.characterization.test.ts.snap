@@ -4919,6 +4919,22 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
+    "method": "session.workingDirectory.get.v1",
+    "ownerPacket": "PMS-5",
+    "rationale": "A running Session’s directory is private to its owner and stays on the authenticated Session route.",
+    "readOnly": true,
+    "routeClass": "server_required",
+    "rpcClassification": "internal_only",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": true,
+    },
+    "serverRequiredReason": "auth",
+    "sharedMachineAccess": "custodian_only",
+  },
+  {
     "actionSpecId": "session.message.reply",
     "method": "session.message.reply",
     "ownerPacket": "PMS-5",

@@ -115,9 +115,14 @@ export async function moveSessionByRecap(input: Readonly<{
     const metadata = readSessionOwnerMetadataView(session);
     if (!metadata) return failure('content_unavailable');
     const withoutFolder = readSessionDirectoryKind(metadata) === 'managed';
-    const directory = withoutFolder ? null : input.targetPath ?? metadata.path;
+    const retained = metadata.moveRecapV1;
+    const directory = !withoutFolder ? input.targetPath ?? metadata.path
+        : copy || targetRole ? null
+            : input.targetPath ?? (retained?.machineId === targetMachineId ? retained.path : null);
+    if (withoutFolder && !copy && !targetRole && !directory) return failure('target_unavailable');
     // The name and home folder of the computer it left go too: they would still make that computer count as this Session's.
-    const place = (current: Metadata): Metadata => ({ ...current, machineId: targetMachineId, ...(directory ? { path: directory } : {}),
+    const place = (current: Metadata): Metadata => ({ ...current, machineId: targetMachineId,
+        path: withoutFolder && current.machineId === targetMachineId && current.path ? current.path : directory ?? '',
         ...(current.host === metadata.host ? { host: '' } : {}), ...(current.homeDir === metadata.homeDir ? { homeDir: '' } : {}) });
     const missing = directory ? await input.checkFolder(targetMachineId, { kind: 'path', path: directory }) : null;
     if (missing) return missing;
@@ -176,8 +181,8 @@ export async function moveSessionByRecap(input: Readonly<{
             const refused = await stop();
             if (refused) return refused;
             // Its own computer still has the Agent's conversation up to here, and goes on from it when the Session comes back.
-            if (!sourceRole) await input.updateMetadata(current => ({ ...current,
-                moveRecapV1: { v: 1, machineId: sourceMachineId, path: current.path, seenSeq: session.seq } }));
+            if (!sourceRole) await input.updateMetadata(current => current.path ? { ...current,
+                moveRecapV1: { v: 1, machineId: sourceMachineId, path: current.path, seenSeq: session.seq } } : current);
             return null;
         } } });
         if (!started.ok) return await resumeSource(started);

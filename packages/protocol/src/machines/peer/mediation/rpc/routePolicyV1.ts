@@ -782,6 +782,8 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
   'custodian_only', SERVER_REQUIRED_SCOPE),
   serverRequired(SESSION_RPC_METHODS.SESSION_AGENT_START_SELECTION_READ_V1, 'auth',
       'Applied native child selection is private to the exact active Session owner and stays on the authenticated Session route.', 'custodian_only', SERVER_REQUIRED_SCOPE) satisfies MachineRpcRoutePolicyV1,
+  serverRequired(SESSION_RPC_METHODS.SESSION_WORKING_DIRECTORY_GET_V1, 'auth',
+      'A running Session’s directory is private to its owner and stays on the authenticated Session route.', 'custodian_only', SERVER_REQUIRED_SCOPE),
   actionSpecServerRequired(SESSION_RPC_METHODS.SESSION_MESSAGE_REPLY, 'durable_session_write', 'Explicit replies publish through the exact admitted receiving Session and its current publisher.', 'session.message.reply', 'custodian_only', SERVER_REQUIRED_SCOPE) satisfies MachineRpcRoutePolicyV1,
   serverRequired(SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1, 'auth', 'Discussion Agent posts retain the current authenticated Session publisher and original Discussion custody.', 'use', SERVER_REQUIRED_SCOPE),
   serverRequired(SESSION_RPC_METHODS.SESSION_MESSAGE_REPLY_OBSERVE_V1, 'auth', 'Reply observation changes only the original request through the authenticated source Session publisher.', 'use', SERVER_REQUIRED_SCOPE),

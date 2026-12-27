@@ -73,6 +73,25 @@ describe('moveSessionByRecap', () => {
         expect(world.metadata()).toMatchObject({ machineId: OWN, moveRecapV1: { machineId: OWN, path: '/home/ada/app', seenSeq: 7 } });
     });
 
+    it.each([false, true])('places a managed directory on its destination (runner already published: %s)', async published => {
+        const world = sessionWorld({ sessionDirectoryV1: { v: 1, kind: 'managed' } });
+        const destinationPath = '/home/ben/managed-session';
+        expect(await world.move(BENS, {
+            startThere: async (start, from) => {
+                expect(start.start.directory).toEqual({ kind: 'managed' });
+                if (!('movesSession' in from)) throw new Error('Expected to move the existing Session');
+                expect(await from.movesSession.leave()).toBeNull();
+                if (published) world.write({ ...world.metadata(), machineId: BENS, path: destinationPath });
+                return { ok: true, sessionId: 'session-1' };
+            },
+        })).toMatchObject({ ok: true });
+        expect(world.metadata()).toMatchObject({ machineId: BENS, path: published ? destinationPath : '',
+            moveRecapV1: { machineId: OWN, path: '/home/ada/app', seenSeq: 7 } });
+        expect(await world.move(OWN)).toMatchObject({ ok: true });
+        expect(world.resumed[0]?.[1]).toEqual({ machineId: OWN, basePath: '/home/ada/app' });
+        expect(world.metadata()).toMatchObject({ machineId: OWN, path: '/home/ada/app' });
+    });
+
     it('writes on the moved Session which secrets its start sent, and nothing for a start that was refused', async () => {
         const secrets = { machineId: BENS, installationId: 'installation-ben', resourceIds: ['tool-key'] };
         for (const accepted of [true, false, 'without secrets'] as const) {
