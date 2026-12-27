@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 
-import type { PeerTcpTunnelRelayEnvelope } from "@happier-dev/protocol";
+import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, type PeerTcpTunnelRelayEnvelope } from "@happier-dev/protocol";
 import type { Redis } from "ioredis";
 import { Server, type Socket } from "socket.io";
 import { describe, expect, it, vi, type Mock } from "vitest";
@@ -74,9 +74,12 @@ describe("createPeerTcpTunnelRelayCoordinator", () => {
         const current = makeSocket('current-installation-socket', 'current-installation');
         const sockets = new Map([[stale.id, stale]]);
         const deliveredSocketIds: string[] = [];
+        for (const socket of [stale, current]) {
+            socket.on(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, () => { deliveredSocketIds.push(socket.id); });
+        }
         // Socket.IO is the network boundary; grant consumption and attachment remain real.
         const rooms = new Map([...stale.rooms].map(room => [room, new Set([stale.id])]));
-        const io = Object.assign(new EventEmitter(), { sockets: { sockets, adapter: { rooms } }, to: (id: string) => ({ emit: () => { deliveredSocketIds.push(id); } }) });
+        const io = Object.assign(new EventEmitter(), { sockets: { sockets, adapter: { rooms } } });
         const coordinator = createPeerTcpTunnelRelayCoordinator({ io: io as unknown as Server, config: { mode: 'memory' } });
         const request = {
             accountId, machineId, expectedInstallationId: 'current-installation', tunnelKey: 'installation-tunnel', grantId: 'installation-grant',
@@ -104,7 +107,7 @@ describe("createPeerTcpTunnelRelayCoordinator", () => {
             id: "socket_lifetime",
             data: { userId: "account_lifetime", clientType: "machine-scoped", machineId: "machine_lifetime" },
             rooms: new Set(getSocketRooms({ userId: "account_lifetime", clientType: "machine-scoped", machineId: "machine_lifetime" })),
-            once: vi.fn(), off: vi.fn(),
+            once: vi.fn(), off: vi.fn(), emit: vi.fn(),
         } as unknown as Socket;
         const io = {
             sockets: { sockets: new Map([[machineSocket.id, machineSocket]]),
@@ -692,6 +695,7 @@ describe("createPeerTcpTunnelRelayCoordinator", () => {
             })),
             once: vi.fn(),
             off: vi.fn(),
+            emit: vi.fn(),
         } as unknown as Socket;
         const io = {
             sockets: {
