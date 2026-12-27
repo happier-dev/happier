@@ -27,6 +27,7 @@ import { readDeploymentTargetLinkForHost } from '../readTargetLinkForHost';
 import { isDeploymentEnvironmentBindingsOnlyUpdateV1, isEnvironmentSecretBindingManagedByBindingsWriterV1, readRetainedOperationalEnvironmentBindingGrantsV1, type DeploymentTargetLinkContentV1, type DeploymentTargetLinkHeaderV1, type DeploymentEnvironmentContentV1, type DeploymentOwnServerContentV1 } from '@happier-dev/deployments/contracts/v1';
 import { readDeploymentEnvironmentContentForHost } from '../readEnvironmentForHost';
 import { machineSecretGrantSubjectKey, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { isSettledEnvironmentSecretBindingV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCredentialedAccountArtifactStore, type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -479,7 +480,8 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 && !request.buildMachineId && !request.environmentUpdate
                 && runtimeLink?.source.kind === 'host' && runtimeLink.targetKind === 'ownServer';
             const writtenVariables = variableSave
-                ? input.set.flatMap(binding => binding.purpose === 'variable' && 'phase' in binding && binding.source.kind === 'secret' ? [binding] : [])
+                ? input.set.flatMap(binding => binding.purpose === 'variable' && 'phase' in binding && binding.source.kind === 'secret'
+                    && isSettledEnvironmentSecretBindingV1(binding) ? [binding] : [])
                 : undefined;
             const materializer = operation ? async (requests: readonly EnvironmentSecretMaterialRequestV1[]) => {
                 if (!await operation.isCurrent(context.signal)) return refuse('action_forbidden');

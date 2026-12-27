@@ -746,6 +746,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     const projectIssuedChildUncertainty = (error: unknown) => {
         if (readRpcErrorCode(error) === RPC_ERROR_CODES.OUTCOME_UNKNOWN) return failure(RPC_ERROR_CODES.OUTCOME_UNKNOWN, error);
         if (readRpcRequestDisposition(error) === 'outcomeUnknown') return failure('outcome_unknown', error);
+        return undefined;
     };
 
     // The existing Home stop marker withdraws only the child effect. The admitted

@@ -192,10 +192,10 @@ export function createDaemonHostResourceRead(input: Readonly<{
                 let lastDigest: string | undefined;
                 let disposed = false;
                 const pass = createCoalescedAsyncPass(async () => {
-                    if (disposed || signal.aborted) return;
+                    if (disposed || signal.aborted) return undefined;
                     try {
                         const value = await readAdmitted(reference, machineId, context);
-                        if (disposed || signal.aborted) return;
+                        if (disposed || signal.aborted) return undefined;
                         if (lastDigest !== undefined && value.digest !== lastDigest) {
                             await emit(value.digest, [{ contentType: 'application/json',
                                 bytesBase64: value.bytes.toString('base64'), digest: value.digest }]);
@@ -206,6 +206,7 @@ export function createDaemonHostResourceRead(input: Readonly<{
                         if (lastDigest === undefined) throw error;
                         if (!disposed && !signal.aborted) end({ code: 'unavailable',
                             diagnostics: [isPluginError(error) ? error.code : 'plugin_resource_unavailable'] });
+                        return undefined;
                     }
                 });
                 // Include changes during the baseline read in its trailing pass.
