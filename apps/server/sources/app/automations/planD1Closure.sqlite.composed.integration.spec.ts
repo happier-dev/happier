@@ -292,7 +292,9 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
         })).toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
     });
 
-    it.each(['older first', 'newer first', 'same reading after success'] as const)(
+    it.each([
+        'older first', 'newer first', 'same reading after success', 'success without a reading', 'changed reading',
+    ] as const)(
         'keeps the newest successful observation across overlapping claims (%s)', async (order) => {
             const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
             const dueAt = new Date('2026-12-09T12:00:00.000Z');
@@ -312,7 +314,7 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
                 return { ...run, accountCurrentness };
             }
             const starts: string[] = [];
-            async function execute(run: Awaited<ReturnType<typeof claim>>, snapshot: string, agent?: () => Promise<void>) {
+            async function execute(run: Awaited<ReturnType<typeof claim>>, snapshot: string | undefined, agent?: () => Promise<void>) {
                 const cause = decodeAutomationRunCause(run);
                 const previous = run.lastSucceededRun;
                 const opened = previous && openWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain',
@@ -330,7 +332,11 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
                         return { kind: 'completed', result: 'investigated' };
                     },
                 }).run({
-                    runId: run.id, definition: observationDefinition, inputs: { snapshot }, automationCause: cause,
+                    runId: run.id,
+                    definition: snapshot === undefined
+                        ? { ...observationDefinition, inputs: [], observationFingerprint: undefined }
+                        : observationDefinition,
+                    inputs: snapshot === undefined ? {} : { snapshot }, automationCause: cause,
                     executionTarget: { kind: 'session' },
                     authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
                     ...(fingerprint ? { previousObservationFingerprint: { fingerprint } } : {}),
@@ -345,13 +351,36 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
                     mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId, runId: run.id },
                     checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: 'root', nextSequence: '1',
                         frontier: { nextBlockOrdinal: 1, paused: false },
-                        ...(result.state === 'succeeded' ? { observationFingerprint: result.observationFingerprint } : {}) },
+                        ...(result.state === 'succeeded' && result.observationFingerprint !== undefined
+                            ? { observationFingerprint: result.observationFingerprint } : {}) },
                 }));
                 await transitionWorkflowRun({ accountId, runId: run.id, machineId: MACHINE_ID, parentAttempt: run.attempt,
                     expectedRevision: run.revision, accountCurrentness: run.accountCurrentness, checkpointEnvelope,
                     state: result.state, custodyState: 'settled',
                     ...(result.state === 'skipped' ? { errorCode: result.skippedReason } : {}) });
                 return result;
+            }
+
+            if (order === 'success without a reading' || order === 'changed reading') {
+                const first = await claim(0);
+                expect(await execute(first, 'A')).toMatchObject({ state: 'succeeded', observationFingerprint: 'A' });
+                const middle = await claim(1);
+                const reading = order === 'changed reading' ? 'B' : undefined;
+                const middleResult = await execute(middle, reading);
+                expect(middleResult.state).toBe('succeeded');
+                expect(middleResult.observationFingerprint).toBe(reading);
+
+                const last = await claim(2);
+                // Claims still expose the latest successful checkpoint, even without an observation.
+                expect(last.lastSucceededRun?.runId).toBe(middle.id);
+                if (order === 'success without a reading') {
+                    expect.soft(await execute(last, 'A')).toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+                    expect(starts).toEqual([first.id, middle.id]);
+                } else {
+                    expect(await execute(last, 'A')).toMatchObject({ state: 'succeeded', observationFingerprint: 'A' });
+                    expect(starts).toEqual([first.id, middle.id, last.id]);
+                }
+                return;
             }
 
             const baseline = await claim(0);

@@ -3659,8 +3659,12 @@ export async function reserveWorkflowRunObservation(params: Readonly<{
         if (incumbent) {
             if (!isReleasedAutomationRunState(incumbent.state)) return { reserved: false, runId: incumbent.id };
             if (incumbent.state === "succeeded") {
+                const latestSucceeded = latestSucceededTriggerRunQuery({
+                    accountId: params.accountId, triggerId, causeTriggerKind: run.causeTriggerKind,
+                });
                 const latest = await tx.automationRun.findFirst({
-                    ...latestSucceededTriggerRunQuery({ accountId: params.accountId, triggerId, causeTriggerKind: run.causeTriggerKind }),
+                    ...latestSucceeded,
+                    where: { ...latestSucceeded.where, observationReservationKey: { not: null } },
                     select: { id: true },
                 });
                 if (latest?.id === incumbent.id) return { reserved: false, runId: incumbent.id };
