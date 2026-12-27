@@ -570,6 +570,14 @@ export type WorkflowRunFailurePresentation = Readonly<{
     recovery: WorkflowInvocationRecoveryPresentation;
 }>;
 
+export function canOpenWorkflowRunFailureInSideChat(
+    state: WorkflowRunStateV1,
+    failure: WorkflowRunFailurePresentation | null,
+): boolean {
+    return state === 'failed'
+        || (state === 'interrupted' && failure?.invocationLifecycle === 'failed' && failure.step !== null);
+}
+
 /**
  * How a Run's outcome names its failed step: by the number its Map row carries, with the step's title kept for a
  * line of its own, so a long or truncated title never runs into the sentence ("Step 1 didn't finish."). A step

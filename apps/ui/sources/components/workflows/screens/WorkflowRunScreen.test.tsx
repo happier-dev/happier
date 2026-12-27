@@ -6452,7 +6452,11 @@ describe('WorkflowRunScreen', () => {
         await skippedScreen.unmount();
     });
 
-    it.each([false, true])('admits failed Run Side Chat against the current Action policy (enabled=%s)', async (enabled) => {
+    it.each([
+        { state: 'failed', enabled: false },
+        { state: 'failed', enabled: true },
+        { state: 'interrupted', enabled: true },
+    ] as const)('admits $state Run Side Chat against the current Action policy (enabled=$enabled)', async ({ state, enabled }) => {
         // Supply browser events without replacing the test Account's storage backend.
         vi.stubGlobal('window', Object.assign(new EventTarget(), { innerWidth: 1440, innerHeight: 900 }));
         const runId = '11111111-1111-4111-8111-111111111111';
@@ -6462,9 +6466,12 @@ describe('WorkflowRunScreen', () => {
         const failedRoot = createWorkflowInvocationIndexFixture({
             id: '77777777-7777-4777-8777-777777777778', runId, parentRecordId: null, sequence: '0', lifecycle: 'failed', contentRevision: '1',
         });
+        const failedStep = createWorkflowInvocationIndexFixture({
+            runId, parentRecordId: failedRoot.id, sequence: '1', lifecycle: 'failed', contentRevision: '1',
+        });
         const failedRun = createWorkflowRunSummaryFixture({
             id: runId,
-            state: 'failed',
+            state,
             errorCode: 'reported_failure',
             revision: 2,
             origin: { kind: 'direct' },
@@ -6476,9 +6483,13 @@ describe('WorkflowRunScreen', () => {
                 actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: { [SIDE_CHAT_ACTION_IDS.open]: { enabled: false } } }),
             }, 2);
         }
-        const screen = await renderRunScreen({ run: failedRun, invocations: [failedRoot], wrap });
+        const screen = await renderRunScreen({ run: failedRun, invocations: [failedRoot, failedStep], failedInvocation: failedStep,
+            failedInvocationDetails: [{ index: failedStep, parentRevision: failedRun.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: failedStep.attempt,
+                logicalInvocationRecordId: failedStep.id, invocationPath: { blockId: 'analyze', scope: [] },
+            }) }], wrap });
         try {
-            await vi.waitFor(() => expect(readContentProps()?.run.state).toBe('failed'));
+            await vi.waitFor(() => expect(readContentProps()?.firstFailedInvocationId).toBe(failedStep.id));
             await screen.pressByTestIdAsync('workflow-run-open-failure-side-chat');
             if (!enabled) {
                 expect(screen.findByTestId('side-chat-window-header')).toBeNull();
@@ -6501,4 +6512,34 @@ describe('WorkflowRunScreen', () => {
             await screen.unmount();
         }
     });
+
+    it.each(['paused', 'cancelled', 'outcome_uncertain', 'interrupted'] as const)(
+        'does not offer Run Side Chat for a %s Run without a failed step',
+        async (state) => {
+            vi.stubGlobal('window', Object.assign(new EventTarget(), { innerWidth: 1440, innerHeight: 900 }));
+            const run = createWorkflowRunSummaryFixture({
+                id: '11111111-1111-4111-8111-111111111111', state, revision: 2, origin: { kind: 'direct' },
+            });
+            const root = createWorkflowInvocationIndexFixture({
+                runId: run.id, parentRecordId: null, sequence: '0',
+                lifecycle: state === 'interrupted' ? 'failed' : state === 'paused' ? 'running' : state,
+            });
+            const screen = await renderRunScreen({
+                run, invocations: [root],
+                ...(state === 'interrupted' ? { failedInvocation: root } : {}),
+                wrap: element => <KeyboardShortcutProvider handlers={{}}>
+                    <SideChatHost enabled>{element}</SideChatHost>
+                </KeyboardShortcutProvider>,
+            });
+            try {
+                await vi.waitFor(() => expect(readContentProps()?.run.state).toBe(state));
+                if (state === 'interrupted') {
+                    await vi.waitFor(() => expect(readContentProps()?.failurePresentation?.invocationId).toBe(root.id));
+                }
+                expect(screen.findByTestId('workflow-run-open-failure-side-chat')).toBeNull();
+            } finally {
+                await screen.unmount();
+            }
+        },
+    );
 });

@@ -143,6 +143,7 @@ import {
     describeWorkflowInvocationCause,
     projectWorkflowInvocationRecovery,
     projectWorkflowRunFailure,
+    canOpenWorkflowRunFailureInSideChat,
     projectWorkflowRunFailedStep,
     selectWorkflowRunFailureInvocation,
     selectWorkflowRunApprovalPresentation,
@@ -1719,7 +1720,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                         ) : null}
                     </View>
                 ) : null}
-                {props.run.state === 'failed' && props.onOpenFailureInSideChat ? (
+                {canOpenWorkflowRunFailureInSideChat(props.run.state, failurePresentation) && props.onOpenFailureInSideChat ? (
                     <View testID={`${testIDPrefix}-failure-side-chat-row`} style={styles.headerControls}>
                         <ToolbarButton
                             testID={`${testIDPrefix}-open-failure-side-chat`}

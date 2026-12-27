@@ -100,6 +100,7 @@ import {
     isWorkflowWorkspaceUnavailableReason,
     projectWorkflowInvocationRecovery,
     projectWorkflowRunFailure,
+    canOpenWorkflowRunFailureInSideChat,
     selectWorkflowRunFailureInvocation,
     requiresUncertainPriorEffectsAcknowledgement,
     type WorkflowRecoveryContinuation,
@@ -2904,7 +2905,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                     hasAcceptedContext: visibleAcceptedContext !== null, machineReachable: runMachineReachable })
                     ? requestRunAgainAnyway
                     : undefined}
-                onOpenFailureInSideChat={summary.state === 'failed' && sideChat && accountLifetime
+                onOpenFailureInSideChat={canOpenWorkflowRunFailureInSideChat(summary.state, failurePresentation) && sideChat && accountLifetime
                     ? async (failureContext) => {
                         if (!accountLifetime.isCurrent()) return;
                         const prompt = [
