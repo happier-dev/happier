@@ -15411,8 +15411,12 @@ cap; a caller can supply an explicit `maxFrameBytes` budget. Content-Length
 framing still requires exactly one valid non-negative safe-integer length and
 fails malformed or truncated frames closed. Clean stdout EOF closes JSON-RPC
 clients using JSON Lines or Content-Length after they finish processing received
-replies. Unanswered requests and later writes fail with
-`PLUGIN_EXEC_CLIENT_DISPOSED`. For both framed-bytes modes, clean stdout EOF
+replies. For supervised processes, a root exit observed within the existing
+shutdown grace settles unanswered requests and later writes with
+`PLUGIN_EXEC_CLIENT_EXITED` and the available sanitized stderr. If stdout
+closes and the child stays alive through that grace, these operations fail with
+`PLUGIN_EXEC_CLIENT_DISPOSED` and the supervisor stops the child. For both
+framed-bytes modes, clean stdout EOF
 closes the client and later frame writes fail with the same code. The process
 supervisor still owns child termination. Local LSP uses this same uncapped
 JSON-RPC client. Explicit frame budgets for other protocol kinds, encoded-header

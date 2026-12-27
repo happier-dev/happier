@@ -43,6 +43,9 @@ export function createProcessStdinWriter(stdin: Writable): (data: Uint8Array) =>
 
 type DisposeReason = Extract<PluginProcessTerminationRequest, { kind: 'dispose' }>['reason'];
 export type SupervisedPluginGracefulStop = (signal: AbortSignal) => Promise<void>;
+type SupervisedPluginDisposeOptions =
+    | Readonly<{ beforeTerminate: SupervisedPluginGracefulStop; onExitGraceExpired?: never }>
+    | Readonly<{ beforeTerminate?: never; onExitGraceExpired: () => void }>;
 export { PROCESS_TERMINATION_GRACE_MS } from '@/subprocess/supervision/terminationPolicy';
 
 // Host-internal workload guard pending RA21 traffic/platform measurement. Authors may
@@ -79,7 +82,7 @@ export type SupervisedPluginProcess = Readonly<{
     handle: PluginProcessHandle;
     readBufferedStderr(): Uint8Array;
     requestTermination(request: Exclude<PluginProcessTerminationRequest, { kind: 'none' }>): Promise<void>;
-    dispose(reason?: DisposeReason, options?: Readonly<{ beforeTerminate?: SupervisedPluginGracefulStop }>): Promise<void>;
+    dispose(reason?: DisposeReason, options?: SupervisedPluginDisposeOptions): Promise<void>;
     /** An unobserved shared-owner remainder is not a cleanup guarantee. */
     waitForSettlement(): Promise<SupervisedProcessSettlement>;
     onOutcomeUncertain(listener: (error: unknown) => void): () => void;
@@ -504,13 +507,19 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
         seal();
     });
 
-    const requestTermination = (request: Exclude<PluginProcessTerminationRequest, { kind: 'none' }>, beforeTerminate?: SupervisedPluginGracefulStop): Promise<void> => {
+    const requestTermination = (
+        request: Exclude<PluginProcessTerminationRequest, { kind: 'none' }>,
+        options?: SupervisedPluginDisposeOptions,
+    ): Promise<void> => {
+        const { beforeTerminate, onExitGraceExpired } = options ?? {};
         if (!observed && (child.exitCode !== null || child.signalCode !== null)) {
             freezeObserved(observedTermination(child.exitCode, child.signalCode));
         }
-        if (!observed && !requestedBy) {
-            requestedBy = Object.freeze({ ...request });
-        }
+        const markRequested = () => {
+            if (!observed && !requestedBy) requestedBy = Object.freeze({ ...request });
+        };
+        // Passive EOF recovery gives a natural exit its original attribution.
+        if (!onExitGraceExpired) markRequested();
         if (input.descendantDisposition === 'preserve-on-success'
             && !input.processCustody && observed?.kind === 'exit' && observed.exitCode === 0
             && requestedBy?.kind === 'none') {
@@ -526,7 +535,7 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
         if (terminationPromise) return terminationPromise;
         const attempt = (async () => {
             let gracefulStopDeadline: number | undefined;
-            if (beforeTerminate && !observed) {
+            if ((beforeTerminate || onExitGraceExpired) && !observed) {
                 gracefulStopDeadline = Date.now() + PROCESS_TERMINATION_GRACE_MS;
                 const controller = new AbortController();
                 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -535,12 +544,18 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                 });
                 try {
                     await Promise.race([
-                        Promise.resolve().then(() => beforeTerminate(controller.signal)).catch(error => {
-                            logger.infoFile('[PluginExec] Graceful protocol stop did not complete', error);
-                        }),
+                        beforeTerminate
+                            ? Promise.resolve().then(() => beforeTerminate(controller.signal)).catch(error => {
+                                logger.infoFile('[PluginExec] Graceful protocol stop did not complete', error);
+                            })
+                            : observedPromise,
                         expired,
                     ]);
                 } finally { if (timer) clearTimeout(timer); }
+                if (onExitGraceExpired && !observed) {
+                    markRequested();
+                    onExitGraceExpired();
+                }
             }
             const rootExitGraceMs = typeof input.waitForGracefulRootExitBeforeTreeStop === 'number'
                 ? input.waitForGracefulRootExitBeforeTreeStop : undefined;
@@ -714,7 +729,7 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
         child.stdin.end(input.stdin);
     }
 
-    const dispose = (reason: DisposeReason = 'caller', options?: Readonly<{ beforeTerminate?: SupervisedPluginGracefulStop }>): Promise<void> => {
+    const dispose = (reason: DisposeReason = 'caller', options?: SupervisedPluginDisposeOptions): Promise<void> => {
         // A new explicit Stop may arrive from the uncertainty observer before
         // the previous disposal's rejection reaches its outer cleanup. Join a
         // successful attempt, but retry THIS request after a failed attempt;
@@ -728,7 +743,7 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                 clearTimeout(timeout);
                 timeout = null;
             }
-            await requestTermination({ kind: 'dispose', reason }, options?.beforeTerminate);
+            await requestTermination({ kind: 'dispose', reason }, options);
             outputListeners.clear();
         })();
         disposePromise = attempt;

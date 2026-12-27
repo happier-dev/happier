@@ -2495,7 +2495,16 @@ export function createStablePluginExecService(params: Readonly<{
             cancellationMethod: spec.cancellationMethod,
             readStderrPreview: () => Buffer.from(supervised.readBufferedStderr()).toString('utf8'),
             onFailure: () => {
-                void supervised.dispose('runtimeRecovery');
+                void supervised.dispose('runtimeRecovery').catch(() => {
+                    logger.infoFile('[PluginExec] Could not confirm process termination after JSON-RPC client failure');
+                });
+            },
+            onStdoutEnd: close => {
+                void supervised.dispose('runtimeRecovery', { onExitGraceExpired: close }).catch(() => {
+                    // A stop already running when stdout ended never calls back; an open request ends here.
+                    close();
+                    logger.infoFile('[PluginExec] Could not confirm process termination after JSON-RPC stdout closed');
+                });
             },
             // A held primary Agent whose runtime surfaces adopted turns keeps its
             // handshake and in-flight ids for the next runner.

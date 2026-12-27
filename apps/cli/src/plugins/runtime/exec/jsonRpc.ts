@@ -43,6 +43,7 @@ export type CreateJsonRpcProcessClientParams = Readonly<{
     hooks?: ExecClientHooksV1['jsonRpc'];
     readStderrPreview?: () => string;
     onFailure?: (error: Error) => void;
+    onStdoutEnd?: (close: () => void) => void;
     recordRuntimeLimitMeasurement?: HostRuntimeLimitMeasurementRecorder;
     /**
      * A held Agent's adopt contract (`sessionHolderAdoption.ts`): every frame
@@ -429,9 +430,10 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
     }
 
     function closeAfterStdoutEnd(): void {
-        if (stdoutEnded && pendingIncomingMessages === 0) {
-            failClient(new PluginExecClientError('PLUGIN_EXEC_CLIENT_DISPOSED', 'JSON-RPC stdout is closed'));
-        }
+        if (!stdoutEnded || pendingIncomingMessages !== 0 || disposedError) return;
+        const close = () => failClient(new PluginExecClientError('PLUGIN_EXEC_CLIENT_DISPOSED', 'JSON-RPC stdout is closed'));
+        if (params.onStdoutEnd) params.onStdoutEnd(close);
+        else close();
     }
 
     function onStdoutEnd(): void {

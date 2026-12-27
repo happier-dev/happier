@@ -2443,6 +2443,51 @@ describe('createStablePluginExecService', () => {
         } finally { await handle.dispose(); }
     });
 
+    it('retains the startup exit code and stderr while a JSON-RPC request is pending', async () => {
+        const handle = await createService().clients.spawn({
+            kind: 'jsonRpc', framing: 'jsonLines',
+            launch: { executable, args: ['-e',
+                'process.stdin.once("data", () => process.stderr.write("Error loading configuration: invalid type\\n", () => process.exit(1)))',
+            ] },
+        });
+        try {
+            await expect(handle.client.request('initialize', {}, { timeoutMs: null })).rejects.toMatchObject({
+                code: 'PLUGIN_EXEC_CLIENT_EXITED',
+                message: expect.stringContaining('exit code 1'),
+                stderrPreview: 'Error loading configuration: invalid type',
+            });
+        } finally { await handle.dispose(); }
+    });
+
+    it.skipIf(process.platform === 'win32')('retains the signal that killed a JSON-RPC child with a pending request', async () => {
+        const handle = await createService().clients.spawn({
+            kind: 'jsonRpc', framing: 'jsonLines',
+            launch: { executable, args: ['-e', 'process.stdin.once("data", () => process.kill(process.pid, "SIGKILL"))'] },
+        });
+        try {
+            await expect(handle.client.request('initialize', {}, { timeoutMs: null })).rejects.toMatchObject({
+                code: 'PLUGIN_EXEC_CLIENT_EXITED',
+                message: expect.stringContaining('signal SIGKILL'),
+            });
+        } finally { await handle.dispose(); }
+    });
+
+    it('ends a pending JSON-RPC request when the child closes stdout and keeps running', async () => {
+        const handle = await createService().clients.spawn({
+            kind: 'jsonRpc', framing: 'jsonLines',
+            launch: { executable, args: ['-e', 'process.stdin.on("data", () => require("node:fs").closeSync(1))'] },
+        });
+        try {
+            await expect(handle.client.request('initialize', {}, { timeoutMs: null })).rejects.toMatchObject({
+                code: 'PLUGIN_EXEC_CLIENT_DISPOSED',
+                message: 'JSON-RPC stdout is closed',
+            });
+            await expect(handle.process.waitForExit()).resolves.toMatchObject({
+                requestedBy: { kind: 'dispose', reason: 'runtimeRecovery' },
+            });
+        } finally { await handle.dispose(); }
+    });
+
     it('round-trips multi-MiB JSON-RPC through the supervised service without a frame budget', async () => {
         const service = createService();
         const handle = await service.clients.spawn({
