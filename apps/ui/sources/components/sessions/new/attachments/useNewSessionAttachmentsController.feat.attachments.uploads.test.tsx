@@ -1387,13 +1387,36 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         }));
     });
 
-    it('uses the persisted Temporary Computer first-turn id with Runner-verified attachments', async () => {
+    it('sends the same marked picture notes and first-turn id from the Temporary Computer submission after reload', async () => {
         const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
-        const handleCreateSession = vi.fn();
+        const { buildTemporaryComputerFirstPromptDelivery } = await import('../navigation/settleMaterializedTemporaryComputerSession');
+        const text = 'TITLE: Bug hunt\nInvestigate this bug';
+        const expectedPrompt = `Investigate this bug\n\nNumbered marks on [Image #1]:\n1. Check this button`;
+        const handleCreateSession = vi.fn((_options: HandleCreateSessionOptions) => {});
+        const { composerDocument } = createComposerDocument({
+            attachments: [],
+            snapshot: createComposerSnapshot({ text, attachments: [] }),
+        });
+        const flowId = 'flow-runner-preuploaded';
+        const picture = { kind: 'memory', name: 'screen.png', bytes: new Uint8Array([1]), mimeType: 'image/png' } as const;
+        writeNewSessionAttachmentDrafts(flowId, [{
+            id: 'screen',
+            status: 'pending',
+            source: picture,
+            edit: {
+                original: picture,
+                document: {
+                    v: 1,
+                    image: { width: 10, height: 10, scale: 1 },
+                    marks: [{ id: 'step-1', kind: 'step', at: { x: 2, y: 3 }, color: 'red', size: 'm', note: 'Check this button' }],
+                },
+            },
+        }], null);
         const hook = await renderHook(() => useNewSessionAttachmentsController({
-            flowId: 'flow-runner-preuploaded',
+            flowId,
+            composerDocument,
             isCreating: false,
-            promptStore: createNewSessionPromptStore('Investigate this bug'),
+            promptStore: createNewSessionPromptStore(text),
             handleCreateSession,
             selectedProfileId: 'profile-work',
             targetServerId: 'server-b',
@@ -1402,34 +1425,28 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         }));
 
         await act(async () => {
-            hook.getCurrent().addPickedAttachments([{
-                kind: 'native',
-                uri: 'file:///tmp/note.txt',
-                name: 'note.txt',
-                sizeBytes: 12,
-                mimeType: 'text/plain',
-            }]);
-            await flushHookEffects({ cycles: 1, turns: 1 });
-        });
-        await act(async () => {
             hook.getCurrent().handleSend();
             await flushHookEffects({ cycles: 1, turns: 1 });
         });
 
-        const afterCreated = handleCreateSession.mock.calls[0]?.[0]?.afterCreated;
+        const options = handleCreateSession.mock.calls[0]![0];
+        expect(options.initialTitle).toBe('Bug hunt');
         const verifiedAttachment = {
-            name: 'note.txt',
-            path: '.happier/uploads/note.txt',
-            mimeType: 'text/plain',
-            sizeBytes: 12,
+            id: 'screen',
+            name: 'screen.png',
+            path: '.happier/uploads/screen.png',
+            mimeType: 'image/png',
+            sizeBytes: 1,
             sha256: 'a'.repeat(64),
             attachmentHandle: { v: 1, sessionId: 'runner-session-1', id: 'runner-issued-note' },
         } as const;
         await act(async () => {
-            await afterCreated({
+            await options.afterCreated!({
                 sessionId: 'runner-session-1',
+                sessionTarget: { serverId: 'server-a', accountId: 'account-a', sessionId: 'runner-session-1' },
                 effectiveSpawnServerId: 'server-a',
                 launchAttempt: {
+                    ...createLaunchAttempt(),
                     attachmentMessageLocalId: 'runner-attachment-local-1',
                     firstTurnLocalId: 'runner-first-turn-local-1',
                 },
@@ -1441,6 +1458,7 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         expect(followUpSpawnedSessionWithServerScopeSpy).toHaveBeenCalledWith(expect.objectContaining({
             sessionId: 'runner-session-1',
             targetServerId: 'server-a',
+            initialMessageText: expectedPrompt,
             messageLocalId: 'runner-first-turn-local-1',
             metaOverrides: {
                 happierStructuredInputV1: { v: 1, sessionAttachments: [verifiedAttachment.attachmentHandle] },
@@ -1448,6 +1466,13 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         }));
         expect(hook.getCurrent().drafts).toHaveLength(0);
         await hook.unmount();
+
+        const persistedComposer: ComposerSnapshotV1 = JSON.parse(JSON.stringify(options.temporaryComputerSubmission!.composer));
+        const recoveredDelivery = buildTemporaryComputerFirstPromptDelivery({
+            composer: persistedComposer,
+            uploaded: [verifiedAttachment],
+        });
+        expect(recoveredDelivery.initialMessageText).toBe(expectedPrompt);
     });
 
     it('carries review-comment-only first turns in spawn initialInput and clears only accepted drafts', async () => {

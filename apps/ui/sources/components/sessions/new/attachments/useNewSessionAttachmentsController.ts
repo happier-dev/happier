@@ -415,13 +415,16 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             deferAcceptedDraftClearToDocument?: boolean;
             composerSnapshot?: import('@happier-dev/protocol/plugins/ui/composer').ComposerSnapshotV1;
         }>) => {
+            const outboundText = hasAttachments
+                ? appendPictureStepNotes(submission.initialPrompt, draftSnapshot)
+                : submission.initialPrompt;
             // Review comments and a post-create first turn wrap or defer the prompt, which hides a
             // first-line TITLE from Session admission. Read it here, before either, and carry the title.
-            const titleDirective = readFirstMessageTitle(submission.initialPrompt);
-            const input = titleDirective ? { ...submission, initialPrompt: titleDirective.body } : submission;
+            const titleDirective = readFirstMessageTitle(outboundText);
+            const input = { ...submission, initialPrompt: titleDirective?.body ?? outboundText };
             const initialTitle = titleDirective ? { initialTitle: titleDirective.title } : {};
             const temporaryComputerSubmission = input.composerSnapshot ? {
-                composer: input.composerSnapshot,
+                composer: { ...input.composerSnapshot, text: outboundText },
                 reviewComments: frozenReviewComments,
                 attachmentDrafts: draftSnapshot,
                 attachmentDestination: {
@@ -494,9 +497,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                         : input.deferAcceptedDraftClearToDocument && !hasAttachments && !hasReviewCommentDrafts
                             ? launchAttempt.firstTurnLocalId
                             : (hasAttachments || hasReviewCommentDrafts ? attachmentMessageLocalId : undefined);
-                    const trimmed = input.initialPrompt.trim();
-                    // Marked pictures send their numbered comments after the person's words (one projection owner).
-                    const prompt = hasAttachments ? appendPictureStepNotes(trimmed, draftSnapshot) : trimmed;
+                    const prompt = input.initialPrompt.trim();
                     let attachmentsMetaOverrides: Record<string, unknown> | undefined;
 
                     if (hasAttachments) {
@@ -600,7 +601,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                             initialPrompt: submittedSnapshot.text,
                             ...(structuredInputMetaOverrides ? { structuredInputMetaOverrides } : {}),
                             deferAcceptedDraftClearToDocument: true,
-                            composerSnapshot,
+                            composerSnapshot: { ...composerSnapshot, ...submittedSnapshot },
                             onAfterCreatedSettled: (settlement) => {
                                 resolve(settlement.status === 'accepted'
                                     ? { status: 'accepted' }

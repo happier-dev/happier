@@ -1,5 +1,6 @@
 import type { RunnerActivationProjectionV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
 import { hasCollectiveSessionInitialAccessV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
+import { readFirstMessageTitle } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
 
 import {
     buildSessionAttachmentIngressMeta,
@@ -43,7 +44,7 @@ export function buildTemporaryComputerFirstPrompt(input: Readonly<{
     reviewedText: string;
     uploaded: readonly ReviewedRunnerAttachmentUpload[];
 }>): string {
-    return input.reviewedText;
+    return readFirstMessageTitle(input.reviewedText)?.body ?? input.reviewedText;
 }
 
 export function buildTemporaryComputerFirstPromptDelivery(input: Readonly<{

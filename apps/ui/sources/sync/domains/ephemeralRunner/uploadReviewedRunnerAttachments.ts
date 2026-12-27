@@ -1,4 +1,5 @@
 import type { RunnerReviewedFileV1 } from '@happier-dev/protocol/ephemeralRunner/launchManifest';
+import { SessionAttachmentHandleV1Schema } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 
 import type { AttachmentsUploadFileSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
 import type { AttachmentsUploadConfig } from '@/sync/domains/transfers/ops/uploadSessionAttachment';
@@ -74,10 +75,6 @@ export async function uploadReviewedRunnerAttachments(input: Readonly<{
         }
         stagedById.set(staged.id, staged.source);
     }
-    if (stagedById.size !== input.reviewedFiles.length) {
-        throw new RunnerAttachmentAdmissionError('runner_attachment_manifest_mismatch');
-    }
-
     const resumedById = new Map<string, ResumedRunnerAttachmentUpload>();
     for (const resumed of input.resumedUploads ?? []) {
         if (resumedById.has(resumed.id)) {
@@ -87,39 +84,35 @@ export async function uploadReviewedRunnerAttachments(input: Readonly<{
     }
 
     const reviewedById = new Map(input.reviewedFiles.map((reviewed) => [reviewed.id, reviewed]));
+    if (reviewedById.size !== input.reviewedFiles.length) {
+        throw new RunnerAttachmentAdmissionError('runner_attachment_manifest_mismatch');
+    }
+    const uploadsById = new Map<string, Pick<IssuedUploadedAttachment, 'path' | 'sizeBytes' | 'sha256' | 'attachmentHandle'>>();
     let drafts: AttachmentDraft[] = [];
     for (const reviewed of input.reviewedFiles) {
         const source = stagedById.get(reviewed.id);
+        stagedById.delete(reviewed.id);
+        const resumed = resumedById.get(reviewed.id);
+        resumedById.delete(reviewed.id);
+        if (resumed) {
+            if (resumed.path.length === 0 || resumed.name !== reviewed.name
+                || (resumed.mimeType ?? null) !== (reviewed.mimeType ?? null)
+                || resumed.sizeBytes !== reviewed.sizeBytes
+                || resumed.sha256.toLowerCase() !== reviewed.sha256) {
+                throw new RunnerAttachmentAdmissionError('runner_attachment_manifest_mismatch');
+            }
+            const handle = SessionAttachmentHandleV1Schema.safeParse(resumed.attachmentHandle);
+            if (handle.success && handle.data.sessionId === input.sessionId) {
+                uploadsById.set(reviewed.id, { ...resumed, attachmentHandle: handle.data });
+                continue;
+            }
+        }
         if (!source) {
             throw new RunnerAttachmentAdmissionError('runner_attachment_manifest_mismatch');
         }
-        stagedById.delete(reviewed.id);
-        const resumed = resumedById.get(reviewed.id);
-        if (!resumed) {
-            drafts.push({ id: reviewed.id, source, status: 'pending' });
-            continue;
-        }
-        resumedById.delete(reviewed.id);
-        // A retained checkpoint is reused only when it still describes the exact
-        // reviewed file. Anything else is a corrupt record, not a faster path.
-        if (resumed.path.length === 0 || resumed.name !== reviewed.name
-            || (resumed.mimeType ?? null) !== (reviewed.mimeType ?? null)
-            || resumed.sizeBytes !== reviewed.sizeBytes
-            || resumed.sha256.toLowerCase() !== reviewed.sha256) {
-            throw new RunnerAttachmentAdmissionError('runner_attachment_manifest_mismatch');
-        }
-        drafts.push({
-            id: reviewed.id,
-            source,
-            status: 'uploaded',
-            uploadedPath: resumed.path,
-            uploadedSizeBytes: resumed.sizeBytes,
-            ...(resumed.mimeType ? { uploadedMimeType: resumed.mimeType } : {}),
-            sha256: resumed.sha256.toLowerCase(),
-            ...(resumed.attachmentHandle ? { attachmentHandle: resumed.attachmentHandle } : {}),
-        });
+        drafts.push({ id: reviewed.id, source, status: 'pending' });
     }
-    if (resumedById.size !== 0) {
+    if (stagedById.size !== 0 || resumedById.size !== 0) {
         throw new RunnerAttachmentAdmissionError('runner_attachment_manifest_mismatch');
     }
 
@@ -159,19 +152,22 @@ export async function uploadReviewedRunnerAttachments(input: Readonly<{
         throw new RunnerAttachmentAdmissionError('runner_attachment_upload_failed');
     }
     if (ordinaryResult.messageLocalId !== input.messageLocalId
-        || ordinaryResult.uploaded.length !== input.reviewedFiles.length) {
+        || ordinaryResult.uploaded.length !== drafts.length) {
         throw new RunnerAttachmentAdmissionError('runner_attachment_manifest_mismatch');
     }
 
-    const uploaded = ordinaryResult.uploaded.map((ordinaryUploaded, index): ReviewedRunnerAttachmentUpload => {
-        const reviewed = input.reviewedFiles[index];
-        if (!reviewed) {
+    for (const attachment of ordinaryResult.uploaded) {
+        if (attachment.id) uploadsById.set(attachment.id, attachment);
+    }
+    const uploaded = input.reviewedFiles.map((reviewed): ReviewedRunnerAttachmentUpload => {
+        const verifiedUpload = uploadsById.get(reviewed.id);
+        if (!verifiedUpload) {
             throw new RunnerAttachmentAdmissionError('runner_attachment_manifest_mismatch');
         }
-        if (ordinaryUploaded.sizeBytes !== reviewed.sizeBytes) {
+        if (verifiedUpload.sizeBytes !== reviewed.sizeBytes) {
             throw new RunnerAttachmentAdmissionError('runner_attachment_size_mismatch');
         }
-        const sha256 = ordinaryUploaded.sha256?.toLowerCase();
+        const sha256 = verifiedUpload.sha256?.toLowerCase();
         if (!sha256 || sha256 !== reviewed.sha256) {
             throw new RunnerAttachmentAdmissionError('runner_attachment_digest_mismatch');
         }
@@ -179,14 +175,14 @@ export async function uploadReviewedRunnerAttachments(input: Readonly<{
             ...buildUploadedAttachment({
                 id: reviewed.id,
                 name: reviewed.name,
-                path: ordinaryUploaded.path,
+                path: verifiedUpload.path,
                 ...(reviewed.mimeType ? { mimeType: reviewed.mimeType } : {}),
-                sizeBytes: ordinaryUploaded.sizeBytes,
+                sizeBytes: verifiedUpload.sizeBytes,
                 sha256,
-                attachmentHandle: ordinaryUploaded.attachmentHandle,
+                attachmentHandle: verifiedUpload.attachmentHandle,
             }),
             id: reviewed.id,
-            attachmentHandle: ordinaryUploaded.attachmentHandle,
+            attachmentHandle: verifiedUpload.attachmentHandle,
         };
     });
 

@@ -442,7 +442,7 @@ async function writeAndVerify(
     scope: ServerAccountScope,
     activationId: string,
     value: StoredCreatorLaunchCustodyV1,
-    restoreRawOnFailure?: string | null,
+    restoreRawOnFailure: string | null,
 ): Promise<void> {
     const key = await storageKey(scope, activationId);
     const encoded = JSON.stringify(value);
@@ -452,7 +452,7 @@ async function writeAndVerify(
         if (stored !== encoded) throw new Error('custody write mismatch');
         parseStored(stored);
     } catch {
-        if (restoreRawOnFailure === undefined || restoreRawOnFailure === null) {
+        if (restoreRawOnFailure === null) {
             await removeDeviceLocalStorageString(key).catch(() => undefined);
         } else {
             await writeDeviceLocalStorageString(key, restoreRawOnFailure).catch(() => undefined);
@@ -497,7 +497,7 @@ export async function beginRunnerCreatorAttachmentStagingCustody(input: Readonly
             }
             return;
         }
-        await writeAndVerify(input.scope, input.activationId, { v: 1, attachmentStaging: staging });
+        await writeAndVerify(input.scope, input.activationId, { v: 1, attachmentStaging: staging }, raw);
     });
 }
 
@@ -614,11 +614,12 @@ export async function acceptRunnerCreatorActivationBinding(scope: ServerAccountS
     const parsed = RunnerActivationProjectionV1Schema.parse(projection);
     const binding = runnerActivationProjectionBindingV1(parsed);
     if (binding.creatorAccountId !== scope.accountId) throw new RunnerCreatorLaunchCustodyUnavailableError();
-    const stored = parseStored(await readDeviceLocalStorageString(await storageKey(scope, binding.activationId)));
+    const raw = await readDeviceLocalStorageString(await storageKey(scope, binding.activationId));
+    const stored = parseStored(raw);
     if (stored.binding && createCanonicalJsonSigningInput(stored.binding) !== createCanonicalJsonSigningInput(binding)) {
         throw new RunnerCreatorLaunchCustodyUnavailableError();
     }
-    await writeAndVerify(scope, binding.activationId, { ...stored, binding });
+    await writeAndVerify(scope, binding.activationId, { ...stored, binding }, raw);
 }
 
 export async function readAcceptedRunnerCreatorActivationBinding(scope: ServerAccountScope, activationId: string, projection?: unknown): Promise<RunnerReviewCustodyV1['binding']> {
@@ -641,7 +642,8 @@ export async function writeReviewedRunnerCreatorLaunchCustody(input: Readonly<{
         || createCanonicalJsonSigningInput(binding) !== createCanonicalJsonSigningInput(input.custody.launchManifest.binding)) {
         throw new RunnerCreatorLaunchCustodyUnavailableError();
     }
-    const stored = parseStored(await readDeviceLocalStorageString(await storageKey(input.scope, input.activationId)));
+    const raw = await readDeviceLocalStorageString(await storageKey(input.scope, input.activationId));
+    const stored = parseStored(raw);
     await writeAndVerify(input.scope, input.activationId, {
         v: 1,
         binding,
@@ -656,7 +658,7 @@ export async function writeReviewedRunnerCreatorLaunchCustody(input: Readonly<{
                 ? encodeBase64(input.custody.machineContentKey, 'base64url')
                 : null,
         },
-    });
+    }, raw);
 }
 
 export async function readPreparedRunnerCreatorLaunchCustody(scope: ServerAccountScope, activationId: string): Promise<RunnerPreparedAuthoringV1> {
@@ -693,8 +695,15 @@ export async function readRunnerCreatorAttachmentUploadCustody(
         throw new RunnerCreatorLaunchCustodyUnavailableError();
     }
     try {
-        // Reopening staged bytes has one owner; this reader never reimplements it.
-        const stagedFiles = await Promise.all(upload.files.map(reopenStagedRunnerAttachment));
+        const verifiedFileIds = new Set<string>();
+        for (const checkpoint of upload.verifiedUploads ?? []) {
+            if (checkpoint.attachmentHandle && checkpoint.attachmentHandle.sessionId === stored.binding?.sessionId) {
+                verifiedFileIds.add(checkpoint.id);
+            }
+        }
+        const stagedFiles = await Promise.all(upload.files
+            .filter(file => !verifiedFileIds.has(file.id))
+            .map(reopenStagedRunnerAttachment));
         const resumedUploads = upload.verifiedUploads?.map((checkpoint): RunnerCreatorAttachmentUploadCheckpoint => ({
             id: checkpoint.id,
             name: checkpoint.name,
@@ -789,7 +798,8 @@ export async function getOrCreateRunnerMaterializationRequest(input: Readonly<{
     const existing = materializationRequestWrites.get(key);
     if (existing) return existing;
     const pending = (async () => {
-        const stored = parseStored(await readDeviceLocalStorageString(key));
+        const raw = await readDeviceLocalStorageString(key);
+        const stored = parseStored(raw);
         if (!stored.reviewed || !stored.binding) throw new RunnerCreatorLaunchCustodyUnavailableError();
         const custody: RunnerReviewCustodyV1 = {
             binding: stored.reviewed.binding,
@@ -824,7 +834,7 @@ export async function getOrCreateRunnerMaterializationRequest(input: Readonly<{
             if (!needsAccountRecipient) return validateRequest(stored.materializationRequest);
         }
         const request = validateRequest(RunnerMaterializationRequestV1Schema.parse(await input.build(custody)));
-        await writeAndVerify(input.scope, input.activationId, { ...stored, materializationRequest: request });
+        await writeAndVerify(input.scope, input.activationId, { ...stored, materializationRequest: request }, raw);
         return request;
     })();
     materializationRequestWrites.set(key, pending);

@@ -1,5 +1,6 @@
 import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Platform } from 'react-native';
 import tweetnacl from 'tweetnacl';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -127,6 +128,7 @@ function claimedFixture(
     creatorActivation?: Readonly<{ activationId: string; key: tweetnacl.SignKeyPair }>,
     encryptedContent: unknown = endpointFactsContent,
     sealFacts?: (binding: RunnerActivationBindingV1) => string,
+    submittedAuthoring = preparedAuthoring,
 ) {
     const activationKey = creatorActivation?.key ?? tweetnacl.sign.keyPair();
     const installationKey = tweetnacl.sign.keyPair();
@@ -136,7 +138,7 @@ function claimedFixture(
         creatorAccountId: 'creator', creatorTokenEpoch: 1, activationExpiresAt: null, workspace: { kind: 'choose_on_endpoint' as const },
         sessionId: 'session-a', machineId: 'machine-a',
         activationSigningPublicKey: encodeBase64(activationKey.publicKey, 'base64url'),
-        authoringCommitment: computeRunnerAuthoringCommitmentV1(preparedAuthoring),
+        authoringCommitment: computeRunnerAuthoringCommitmentV1(submittedAuthoring),
         artifact: { product: 'happier-runner' as const, version: '0.3.0', target: 'linux-x64' as const, sha256: 'a'.repeat(64) },
         endpointFactsRecipient: recipient,
     };
@@ -220,6 +222,7 @@ const noRecipientRequest = async () => {
 
 describe('creator Runner review and materialization', () => {
     let storedValues: Map<string, string>;
+    const testPlatform = Platform.OS;
     beforeEach(() => {
         storedValues = new Map();
         resetRunnerCreatorMachineContentKeyTrustProjectionForTests();
@@ -230,6 +233,7 @@ describe('creator Runner review and materialization', () => {
         } });
     });
     afterEach(() => {
+        Reflect.set(Platform, 'OS', testPlatform);
         resetRunnerCreatorMachineContentKeyTrustProjectionForTests();
         vi.unstubAllGlobals();
     });
@@ -854,11 +858,13 @@ describe('creator Runner review and materialization', () => {
     });
 
     it('stores one sealed reviewed manifest, then builds the strict plain materialization request', async () => {
-        const fixture = claimedFixture();
+        const file = { id: 'notes', name: 'notes.txt', mimeType: 'text/plain', sizeBytes: 8, sha256: 'a'.repeat(64) };
+        const submittedAuthoring = { ...preparedAuthoring, files: [file] };
+        const fixture = claimedFixture(undefined, undefined, undefined, undefined, submittedAuthoring);
         const storeReview = vi.fn(async (activationId, review) => review);
         const prepared = await prepareAndStoreRunnerActivationReviewV1({
             client: { storeReview } as never,
-            projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring,
+            projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring: submittedAuthoring,
             credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
             credentials: { token: 'token' }, encryption: null,
         });
@@ -958,16 +964,45 @@ describe('creator Runner review and materialization', () => {
         expect(request.accessKeyData).toMatch(/^session-machine-control:/);
 
         const values = new Map<string, string>();
+        let rejectNextWrite = false;
+        Reflect.set(Platform, 'OS', 'web');
         vi.stubGlobal('window', { localStorage: {
             getItem: (key: string) => values.get(key) ?? null,
-            setItem: (key: string, value: string) => { values.set(key, value); },
+            setItem: (key: string, value: string) => {
+                if (rejectNextWrite) {
+                    rejectNextWrite = false;
+                    throw new Error('device storage rejected replacement');
+                }
+                values.set(key, value);
+            },
             removeItem: (key: string) => { values.delete(key); },
         } });
         const scope = { serverId: 'srv_runner', accountId: 'creator' };
-        await writePreparedRunnerCreatorLaunchCustody({ scope, activationId: fixture.binding.activationId, preparedAuthoring });
-        await acceptRunnerCreatorActivationBinding(scope, fixture.projection);
-        await writeReviewedRunnerCreatorLaunchCustody({ scope, activationId: fixture.binding.activationId, custody: prepared.custody });
+        const activationId = fixture.binding.activationId;
+        await writePreparedRunnerCreatorLaunchCustody({ scope, activationId, preparedAuthoring: submittedAuthoring,
+            attachmentUpload: {
+                attachmentMessageLocalId: 'attachment-message', firstTurnLocalId: 'first-turn', maxFileBytes: 1024,
+                files: [{ ...file, custody: { kind: 'native_cache_file', fileUri: 'file:///runner-stage/notes.txt' } }],
+            },
+        });
+        expect([...values.values()].some(value => value.includes('file:///runner-stage/notes.txt'))).toBe(true);
         const currentProjection = { ...fixture.projection, state: 'consented' as const, review: prepared.review, consent, readiness };
+        const steps = [
+            () => acceptRunnerCreatorActivationBinding(scope, fixture.projection),
+            () => writeReviewedRunnerCreatorLaunchCustody({ scope, activationId, custody: prepared.custody }),
+            () => getOrCreateRunnerMaterializationRequest({ scope, activationId, projection: currentProjection, build: async () => request }),
+        ] as const;
+        for (const [index, replace] of steps.entries()) {
+            const incumbent = new Map(values);
+            rejectNextWrite = true;
+            await expect(replace()).rejects.toMatchObject({ code: 'runner_creator_launch_custody_unavailable' });
+            expect.soft(values, `replacement ${index + 1} must preserve the prior bytes and staged locator`).toEqual(incumbent);
+            // Keep the remaining transitions testable if an earlier replacement erased the record.
+            for (const [key, value] of incumbent) {
+                if (values.get(key) !== value) values.set(key, value);
+            }
+            if (index < steps.length - 1) await replace();
+        }
         const build = vi.fn(async () => request);
         const [first, concurrent] = await Promise.all([
             getOrCreateRunnerMaterializationRequest({ scope, activationId: fixture.binding.activationId, projection: currentProjection, build }),
