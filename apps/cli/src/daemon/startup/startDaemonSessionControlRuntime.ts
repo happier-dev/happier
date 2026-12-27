@@ -626,6 +626,7 @@ import type {
   SpawnSessionOptions,
   SpawnSessionResult,
 } from '@/session/shared/spawnSessionContract';
+import { SESSION_PREPARATION_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure, projectDaemonSpawnUnavailable, projectRequesterSessionCustodyLaunchError, projectSessionRunnerLaunchAdmissionFailure } from '@/session/shared/spawnSessionContract';
 import { isOldLayoutKeptForWaitingMessage, updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { resolveSessionMachineWorkspacePath } from '@/session/machineControlLocality';
@@ -5361,8 +5362,7 @@ export async function startDaemonSessionControlRuntime(
         try {
           const refusal = await waitForSessionSpawnAdmission(drain, signal);
           if (signal?.aborted) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, errorMessage: 'cancelled' };
-          if (refusal) return projectDaemonSpawnUnavailable(refusal,
-            refusal === 'daemon_shutting_down' ? 'Daemon is shutting down' : 'Daemon is draining');
+          if (refusal) return projectDaemonSpawnUnavailable(refusal, SESSION_PREPARATION_FAILURE_PREVIEWS[refusal]);
         } catch (error) {
           if (signal?.aborted) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, errorMessage: 'cancelled' };
           throw error;
@@ -13406,8 +13406,9 @@ export async function startDaemonSessionControlRuntime(
               ?? { kind: 'unavailable', code: 'plugin_account_execution_unavailable' },
           prepareRequesterAccountContext: async ({ authorization, purpose, ownExternalSessionCloudRead, approvedAskReplay, signal, verifyWorkspaceSyncPrepareCurrent, verifyServiceMoveChildCurrent, deploymentChildExecution, receivingAdmission }) => {
             const privatePurpose = purpose ?? { kind: 'external_action' as const };
-            // Installed custody follows this control runtime, not its socket publication.
-            const isRetainedCustodyCurrent = async () => !controlRuntimeResourcesDisposed && !isRuntimePublicationQuiescing()
+            // Installed custody follows this control runtime, not its socket publication. While a fresh daemon
+            // takes over, the owner of each effect decides: a Session start waits there and names its refusal.
+            const isRetainedCustodyCurrent = async () => !controlRuntimeResourcesDisposed
               && !shutdownCancellationDomains.daemonWorkSignal.aborted;
             let executeManagedFiniteWake: ((request: ManagedMachinePolicyRequest) => Promise<ActionExecuteResult>) | undefined;
             const resolveRequesterSessionBootstrap: NonNullable<Parameters<typeof prepareInstalledRequesterAccountActionContext>[0]['resolveRequesterSessionBootstrap']> = async (sessionId, attribution) => {
