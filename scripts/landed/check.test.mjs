@@ -791,11 +791,11 @@ test('counts an error at the package its file lives in, and sorts what is open b
   assert.doesNotMatch(page, /- apps\/cli\/src\/a\.test\.ts/u);
 });
 
-test('says apart what was read at this commit, what at an older one and what never, each with its own errors', () => {
+test('says apart what was read at this commit, what at an older one and what never, without what one check found in the files of another', () => {
   const error = (file, folder) => ({ file, folder, text: `${file} is wrong`, since: 'x' });
   const types = render({ types: { sha: 'new', packages: { 'packages/a': { sha: 'new' }, 'packages/b': { sha: 'old1' }, 'packages/c': { sha: 'old1' }, 'packages/d': { sha: 'old2' }, 'packages/e': {} },
     failures: { a: error('packages/a/x.ts', 'packages/a'), b: error('packages/b/x.ts', 'packages/b'), c: error('packages/b/y.ts', 'packages/c') } } }, { restart: 'R' });
-  assert.match(types, /types\*\*: NOT COMPLETE at new[^\n]*\n  - at this commit: 1 of 5 packages read, 1 errors\n  - at older commits: 3 packages, 2 errors \(old1: 2 packages, 2 errors; old2: 1 packages, 0 errors\)\n  - never read: 1 packages \(packages\/e\)\n/u);
+  assert.match(types, /types\*\*: NOT COMPLETE at new[^\n]*\n  - at this commit: 1 of 5 packages read, 1 errors\n  - at older commits: 3 packages, 1 errors \(old1: 2 packages, 1 errors; old2: 1 packages, 0 errors\)\n  - never read: 1 packages \(packages\/e\)\n/u);
   const tests = render({ tests: { sha: 'before', at: 'new', startsLoaded: { sha: 'before', count: 13 }, files: 10, ran: { 'packages/a/x.test.ts': 'new', 'packages/a/y.test.ts': 'before' }, failures: { x: error('packages/a/y.test.ts'), z: error('packages/a/y.test.ts') },
     open: { 'packages/a/z.test.ts': { reason: 'wait for the next rounds', next: 'round', at: Date.now() - 5 * 3_600_000 } } } }, { restart: 'R' });
   assert.doesNotMatch(tests, /start files|never run:|wait for the next rounds/u);

@@ -667,7 +667,7 @@ function apart(name, entry, newest) {
   const [what, done] = name === 'types' ? ['packages', 'read'] : ['test files', 'run'];
   const readAt = name === 'types' ? new Map(Object.entries(entry.packages ?? {}).filter(([, one]) => one.sha).map(([folder, one]) => [folder, one.sha])) : new Map(Object.entries(entry.ran ?? {}));
   const all = Object.keys(entry.packages ?? {}).length;
-  const errors = Map.groupBy(Object.entries(entry.failures), ([key, { folder, file }]) => key.startsWith('start file ') ? 'start' : readAt.get(name === 'types' ? folder : file));
+  const errors = Map.groupBy(Object.entries(entry.failures).filter(([, failure]) => !borrowed(entry, failure)), ([key, { folder, file }]) => key.startsWith('start file ') ? 'start' : readAt.get(name === 'types' ? folder : file));
   const wrong = sha => errors.get(sha)?.length ?? 0;
   const starts = wrong('start') ? [`start files that do not load: ${wrong('start')}`] : entry.startsLoaded?.sha === newest ? [`all ${entry.startsLoaded.count} start files load`] : [];
   if (!readAt.size && !all) return starts;
@@ -704,7 +704,7 @@ export function render(state, { running = {}, landing, note, restart }) {
     const waiting = packages.filter(([, one]) => one.sha !== entry.sha && !(one.tried === entry.sha && one.reason));
     for (const [folder, { reason, tried }] of packages) if (reason && tried === entry.sha) own.push(`types of ${folder}: ${reason}`);
     if (waiting.length) own.push(`types of ${waiting.length} packages at this revision, they wait for their turn: ${waiting.map(([folder]) => folder).slice(0, 5).join(', ')}${waiting.length > 5 ? ', ...' : ''}`);
-    const count = Object.keys(entry.failures).length;
+    const count = Object.values(entry.failures).filter(failure => !borrowed(entry, failure)).length;
     const newest = entry.at ?? entry.sha;
     const parts = apart(name, entry, newest);
     // A round's files count only once the follower has seen them arrive.
