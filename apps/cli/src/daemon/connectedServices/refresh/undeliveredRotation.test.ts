@@ -1,0 +1,213 @@
+import { randomBytes } from 'node:crypto';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import {
+  buildConnectedServiceCredentialRecord,
+  ConnectedServiceCredentialRecordV1Schema,
+  openConnectedServiceCredentialCiphertext,
+  sealAccountScopedBlobCiphertext,
+} from '@happier-dev/protocol';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { ApiClient } from '@/api/api';
+import type { Credentials } from '@/persistence';
+
+import { ConnectedServiceRefreshCoordinator } from './ConnectedServiceRefreshCoordinator';
+
+const secret = new Uint8Array(32).fill(9);
+const material = { type: 'legacy', secret } as const;
+const credentials = { token: 'happy-token', encryption: material } satisfies Credentials;
+const binding = { serviceId: 'claude-subscription', profileId: 'work' } as const;
+const START = 1_000_000;
+
+type SaveMode = 'store' | 'lose_request' | 'lose_response';
+
+/** A relay with one credential that enforces the revision and consumes the lease, like the real route. */
+function createRelay() {
+  const record = (accessToken: string, refreshToken: string, expiresAt: number) => buildConnectedServiceCredentialRecord({
+    now: START, ...binding, kind: 'oauth', expiresAt,
+    oauth: { accessToken, refreshToken, idToken: null, scope: null, tokenType: null, providerAccountId: 'acct', providerEmail: null },
+  });
+  const seal = (payload: ReturnType<typeof record>) => sealAccountScopedBlobCiphertext({
+    kind: 'connected_service_credential', material, payload, randomBytes: (length) => randomBytes(length),
+  });
+  const state = { ciphertext: seal(record('a0', 'r0', START + 10_000)), revision: 1, mode: 'store' as SaveMode, expiresAt: START + 10_000 };
+  const revisionId = () => `csr_${String(state.revision).padStart(22, '0')}`;
+  const metadata = () => ({ kind: 'oauth', providerEmail: null, providerAccountId: 'acct', expiresAt: state.expiresAt });
+  const api = {
+    getAccountEncryptionMode: vi.fn(async () => 'e2ee'),
+    getConnectedServiceCredentialSealed: vi.fn(async () => ({
+      sealed: { format: 'account_scoped_v1', ciphertext: state.ciphertext }, metadata: metadata(),
+      revisionSemantics: 'revisioned', credentialRevision: revisionId(),
+    })),
+    acquireConnectedServiceRefreshLease: vi.fn(async (input: { ownerId?: string }) => ({
+      acquired: true, leaseUntil: START + 60_000, ownerId: input.ownerId ?? 'machine-1', credentialRevision: revisionId(),
+    })),
+    registerConnectedServiceCredentialSealed: vi.fn(async (input: {
+      sealed: { ciphertext: string }; metadata: { expiresAt: number }; expectedCredentialRevision: string;
+    }) => {
+      if (state.mode === 'lose_request') throw new Error('timeout of 30000ms exceeded');
+      if (input.expectedCredentialRevision !== revisionId()) {
+        return { error: 'connect_credential_mutation_superseded', reason: 'revision_mismatch', credentialRevision: revisionId() };
+      }
+      state.ciphertext = input.sealed.ciphertext;
+      state.expiresAt = input.metadata.expiresAt;
+      state.revision += 1;
+      if (state.mode === 'lose_response') throw new Error('timeout of 30000ms exceeded');
+      return { success: true, credentialRevision: revisionId() };
+    }),
+    updateConnectedServiceCredentialHealth: vi.fn(async () => {}),
+    listConnectedServiceProfiles: vi.fn(async () => ({ ...binding, profiles: [] })),
+  };
+  return {
+    api, state,
+    /** Another daemon adds provider context: new revision, same (already revoked) refresh token. */
+    touchContext() { state.revision += 1; },
+    signInAgain() { state.ciphertext = seal(record('a9', 'r9', START + 9_000_000)); state.expiresAt = START + 9_000_000; state.revision += 1; },
+    storedRefreshToken() {
+      const opened = openConnectedServiceCredentialCiphertext({ material, ciphertext: state.ciphertext });
+      const parsed = ConnectedServiceCredentialRecordV1Schema.parse(opened?.value);
+      return parsed.kind === 'oauth' ? parsed.oauth.refreshToken : null;
+    },
+  };
+}
+
+describe('rotated credential whose storage is not confirmed', () => {
+  let provider: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ now: START });
+    // The provider accepts each refresh token once, like Anthropic does.
+    const used = new Set<string>();
+    const answer = vi.fn(async (init: { body?: unknown }) => {
+      const token = /r\d+/.exec(decodeURIComponent(String(init.body)))?.[0] ?? '';
+      if (used.has(token)) {
+        return { ok: false, status: 400, json: async () => ({ error: 'invalid_grant' }), text: async () => '{"error":"invalid_grant"}' };
+      }
+      used.add(token);
+      const next = Number(token.slice(1)) + 1;
+      return { ok: true, status: 200, json: async () => ({ access_token: `a${next}`, refresh_token: `r${next}`, expires_in: 3600 }) };
+    });
+    provider = answer;
+    // Only token requests carry a refresh token; the profile lookup afterwards is not a rotation.
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: { body?: unknown } = {}) => (
+      String(init.body ?? '').includes('refresh_token')
+        ? await answer(init)
+        : { ok: false, status: 503, json: async () => ({}), text: async () => '' }
+    )));
+  });
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+  async function createCoordinator(api: unknown) {
+    return new ConnectedServiceRefreshCoordinator({
+      api: api as ApiClient, credentials, machineIdProvider: () => 'machine-1', ownerIdProvider: () => 'machine-1:daemon-a',
+      activeServerDir: await mkdtemp(join(tmpdir(), 'happier-undelivered-')), baseDir: await mkdtemp(join(tmpdir(), 'happier-undelivered-')),
+      refreshWindowMs: 60_000, refreshLeaseMs: 120_000, now: () => Date.now(), logRefreshDiagnostic: vi.fn(),
+    });
+  }
+
+  it('stores the same rotation once the server answers again, without asking the provider twice', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api);
+    relay.state.mode = 'lose_request';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(relay.storedRefreshToken()).toBe('r0');
+
+    relay.state.mode = 'store';
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(relay.storedRefreshToken()).toBe('r1');
+    expect(provider).toHaveBeenCalledTimes(1);
+
+    const saves = relay.api.registerConnectedServiceCredentialSealed.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(relay.api.registerConnectedServiceCredentialSealed).toHaveBeenCalledTimes(saves);
+  });
+
+  it('delivers the retained rotation when a session asks before the background retry', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api);
+    relay.state.mode = 'lose_request';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+    relay.state.mode = 'store';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding))
+      .resolves.toMatchObject({ status: 'refreshed', credential: { oauth: { accessToken: 'a1' } } });
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
+
+  it('recognizes a write that was committed although the response was lost', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api);
+    relay.state.mode = 'lose_response';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(relay.storedRefreshToken()).toBe('r1');
+    expect(relay.api.registerConnectedServiceCredentialSealed).toHaveBeenCalledTimes(1);
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
+
+  it('never overwrites a new sign-in with the retained rotation', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api);
+    relay.state.mode = 'lose_request';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+    relay.signInAgain();
+    relay.state.mode = 'store';
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(relay.storedRefreshToken()).toBe('r9');
+    expect(relay.api.registerConnectedServiceCredentialSealed).toHaveBeenCalledTimes(1);
+  });
+
+  it('still delivers after another daemon rewrote the revoked credential under a new revision', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api);
+    relay.state.mode = 'lose_request';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+    relay.touchContext();
+    relay.state.mode = 'store';
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(relay.storedRefreshToken()).toBe('r1');
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not hand a refused session the revoked credential that is still stored', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api);
+    const refusedRevision = `csr_${'1'.padStart(22, '0')}`;
+    relay.state.mode = 'lose_request';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+    relay.touchContext();
+    relay.state.mode = 'store';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure({
+      ...binding, refusedCredential: { credentialRevision: refusedRevision, accessTokenFingerprint: null },
+    })).resolves.toMatchObject({ status: 'refreshed', credential: { oauth: { accessToken: 'a1' } } });
+    expect(relay.storedRefreshToken()).toBe('r1');
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
+
+  it('renews the retained login before storing it when an outage outlasted its access token', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api);
+    relay.state.mode = 'lose_request';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+    await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+    relay.state.mode = 'store';
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    // Each expired token is renewed with its own refresh token, so the stored one is the provider's latest.
+    expect(provider.mock.calls.length).toBeGreaterThan(1);
+    expect(relay.storedRefreshToken()).toBe(`r${provider.mock.calls.length}`);
+    expect(relay.state.expiresAt).toBeGreaterThan(Date.now());
+  });
+
+  it('hands a committed credential to the caller when only the response was lost', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api);
+    relay.state.mode = 'lose_response';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding))
+      .resolves.toMatchObject({ status: 'refreshed', credential: { oauth: { accessToken: 'a1' } } });
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
+});
