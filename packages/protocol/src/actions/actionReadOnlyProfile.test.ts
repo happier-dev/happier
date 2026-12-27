@@ -122,6 +122,14 @@ describe('Read only and what an Action hands back', () => {
     expect(UNDECLARED_READ_ACTION_IDS.filter(id => !current.has(id)), 'delete these ids from the list').toEqual([]);
   });
 
+  it('keeps browser page content outside Read only while retaining Team compute inventory', () => {
+    const readOnly = getBuiltInApprovalProfileV1(READ_ONLY_APPROVAL_PROFILE_ID);
+    if (!readOnly) throw new Error('Missing built-in Read only profile');
+    expect(allows(readOnly, 'browser.automation.semanticSnapshot')).toBe(false);
+    expect(allows(readOnly, 'teams.compute.get')).toBe(true);
+    expect(allows(readOnly, 'teams.compute.machines.list')).toBe(true);
+  });
+
   it.each([
     'launch_profiles.read', 'roles.list', 'roles.get', 'mcp.servers.read', 'agents.acp.backends.get',
     'session.handoff.prepare_target_result.get',

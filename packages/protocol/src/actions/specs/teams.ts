@@ -858,7 +858,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: TEAM_CREDENTIAL_ACTION_PATHS_V1[id],
   })),
   homeDomainActionRow({
-    id: TEAM_COMPUTE_ACTION_IDS_V1.get, approval: { result: 'required' },
+    id: TEAM_COMPUTE_ACTION_IDS_V1.get, returnsContent: 'none', approval: { result: 'required' },
     title: 'Get Team compute providers', description: 'See connected providers and their usage for the Team.',
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['teams', 'compute', 'get'], path: '/v1/teams/compute/get',
@@ -924,7 +924,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     ] },
   }),
   homeDomainActionRow({
-    id: TEAM_COMPUTE_ACTION_IDS_V1.listMachines, approval: { result: 'required' },
+    id: TEAM_COMPUTE_ACTION_IDS_V1.listMachines, returnsContent: 'none', approval: { result: 'required' },
     title: 'List Team provider computers', description: 'See the computers on the Team’s own providers.',
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['teams', 'compute', 'machines', 'list'], path: '/v1/teams/compute/machines/list',

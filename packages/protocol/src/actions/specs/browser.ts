@@ -733,6 +733,7 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
     'browser.diagnostics.getProperties': 'screen_capture',
     'browser.automation.status': 'none',
     'browser.automation.snapshot': 'screen_capture',
+    'browser.automation.semanticSnapshot': 'screen_capture',
     'browser.automation.queryElements': 'screen_capture',
     'browser.automation.waitFor': 'none',
     'browser.automation.timeline.get': 'none',
