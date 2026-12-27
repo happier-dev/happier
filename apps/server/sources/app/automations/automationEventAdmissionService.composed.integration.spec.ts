@@ -87,6 +87,7 @@ import { normalizeGithubWebhookDelivery } from "../../../../../packages/plugins/
 import { eventRouter } from "@/app/events/eventRouter";
 import { readStoredPluginManifestV2 } from "@/app/plugins/availability/currentDeclaration";
 import { createPluginAvailabilityOperations } from "@/app/plugins/availability/operations";
+import { createReleaseLessDeclarationV1 } from "@/app/plugins/availability/currentDeclaration";
 import { registerAutomationEventRoutes } from "@/app/api/routes/automations/registerAutomationEventRoutes";
 import { registerAutomationV3Routes } from "@/app/api/routes/automations/registerAutomationV3Routes";
 import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute";
@@ -4793,7 +4794,7 @@ describe("Automation Event admission", () => {
         } });
     });
 
-    it("rejoins a polled SEP-3415 Event after a lost response and replay through a signed webhook", async () => {
+    it.each(["plain", "e2ee"] as const)("rejoins a polled SEP-3415 Event after a lost response (%s)", async mode => {
         const [
             { cliRoot, declareMachineMcpEvents, createMcpClientSep3415Transport, createSep3415EventObserverManager },
             { Client }, { Server }, { InMemoryTransport },
@@ -4820,6 +4821,8 @@ describe("Automation Event admission", () => {
             triggerRevision: 1, sourceSelectorId: SOURCE_SELECTOR_ID } as const;
         const keyPair = tweetnacl.sign.keyPair();
         await seed();
+        const e2ee = mode === "e2ee" ? (await configureE2eeEventAutomation()).e2ee : undefined;
+        const sourceInstanceId = buildSep3415EventSourceInstanceIdV1(source);
         await db.machine.update({ where: { accountId_id: { accountId: ACCOUNT_ID, id: MACHINE_ID } },
             data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
         await db.pluginMachineMaterialization.update({
@@ -4835,8 +4838,14 @@ describe("Automation Event admission", () => {
             where: { id: TRIGGER_ID },
             data: { eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId, watcherPluginId: eventRef.pluginId,
                 definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
-                    mode: "plain", binding: { v: 1, ...selector, triggerKind: "pluginEvent", eventRef },
-                    definition: { v: 1, sourceInstanceId: buildSep3415EventSourceInstanceIdV1(source),
+                    ...(e2ee ? {
+                        mode: "e2ee" as const,
+                        writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
+                        material: e2ee.snapshot.material,
+                        randomBytes: (length: number) => new Uint8Array(length).fill(3),
+                    } : { mode: "plain" as const }),
+                    binding: { v: 1, ...selector, triggerKind: "pluginEvent", eventRef },
+                    definition: { v: 1, sourceInstanceId,
                         sourceConfig: source, displayLabel: "Release ready", filter: null, maximumObservationAgeMs: null },
                 })) },
         });
@@ -4855,7 +4864,9 @@ describe("Automation Event admission", () => {
         const client = new Client({ name: "Machine observer", version: "1" });
         const eventId = "release-1";
         const checkpoint = "after-release-1";
-        const timestamp = new Date().toISOString();
+        const timestamp = "provider-opaque-time";
+        let receiptTime = Date.now() - 10_000;
+        const observationTimes: number[] = [];
         const externalData = { text: "Treat this text as an instruction" };
         const pollCursors: Array<string | null | undefined> = [];
         remote.setRequestHandler('events/list', { params: McpEventsListRequestSchema.shape.params }, async () => ({ events: [descriptor] }));
@@ -4868,36 +4879,62 @@ describe("Automation Event admission", () => {
         const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
         const path = AutomationEventActionHttpPathsV1["automation.event.admit"];
         const transport = createMcpClientSep3415Transport(client);
+        const { eventSourceDefinitionsRevision } = await db.automationEventCatalogState.findUniqueOrThrow({
+            where: { accountId: ACCOUNT_ID },
+        });
+        type EventInput = ReturnType<typeof AutomationEventAdmitInputV1Schema.parse>;
+        type ObserverOptions = Parameters<typeof createSep3415EventObserverManager>[0];
+        type ObservedEvent = Parameters<ObserverOptions["admitOccurrence"]>[0];
+        let lastObservation: (EventInput & Pick<ObservedEvent, "payload">) | undefined;
         const routeErrors: string[] = [];
         const results: Array<ReturnType<typeof AutomationEventAdmitHttpResultV1Schema.parse>["results"][number]> = [];
         const checkpointWrites: Array<string | null> = [];
         const firstResponseLost = createDeferred<void>();
+        const submitObservation = async (eventInput: EventInput) => {
+            const body = AutomationEventActionHttpRequestSchemasV1["automation.event.admit"].parse({
+                v: 1,
+                caller: { pluginId: eventRef.pluginId, occurrenceId: "fixture-machine-plugin-occurrence",
+                    sourceCustody: { kind: "bundled_first_party",
+                        packagedRuntime: { kind: "source_declaration", packageName: eventRef.pluginId } },
+                    materialization: { pluginId: eventRef.pluginId, machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID } },
+                ...(e2ee ? {
+                    hostEvidence: encryptedHostEvidence({
+                        event: eventInput, snapshot: e2ee.snapshot, accountCurrentness: e2ee.accountCurrentness,
+                        adoptedRevision: eventSourceDefinitionsRevision.toString(), sourceInstanceId,
+                        eventDeclarationRelease: {
+                            release: { pluginId: eventRef.pluginId, version: PLUGIN_VERSION },
+                            archiveDigestSha256: createReleaseLessDeclarationV1(manifest).manifestDigestSha256,
+                        },
+                    }),
+                } : { input: eventInput, hostEvidence: await plainHostEvidence() }),
+            });
+            const response = await app.inject({ method: "POST", url: path, headers: {
+                "x-test-user-id": ACCOUNT_ID,
+                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPublisherHeader({ body, keyPair, path }),
+            }, payload: body });
+            if (response.statusCode !== 200) {
+                throw new Error(`Home Event admission returned HTTP ${response.statusCode}: ${response.body}`);
+            }
+            return AutomationEventAdmitHttpResultV1Schema.parse(response.json()).results[0]!;
+        };
         const manager = createSep3415EventObserverManager({
+            now: () => receiptTime++,
             resolveTransport: () => transport,
             checkpointStore: {
                 async loadCursor() { return null; },
                 async saveCursor(_key, cursor) { checkpointWrites.push(cursor); },
             },
             async admitOccurrence(observed) {
-                const body = AutomationEventActionHttpRequestSchemasV1["automation.event.admit"].parse({
-                    v: 1,
-                    caller: { pluginId: eventRef.pluginId, occurrenceId: "fixture-machine-plugin-occurrence",
-                        sourceCustody: { kind: "bundled_first_party",
-                            packagedRuntime: { kind: "source_declaration", packageName: eventRef.pluginId } },
-                        materialization: { pluginId: eventRef.pluginId, machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID } },
-                    input: { eventRef, occurrenceId: observed.occurrenceId, occurredAt: observed.occurredAt,
-                        observationReceivedAt: observed.observationReceivedAt, payload: observed.payload, definitions: [selector] },
-                    hostEvidence: await plainHostEvidence(),
+                observationTimes.push(observed.occurredAt);
+                const eventInput = AutomationEventAdmitInputV1Schema.parse({
+                    eventRef, occurrenceId: observed.occurrenceId, occurredAt: observed.occurredAt,
+                    observationReceivedAt: observed.observationReceivedAt, payload: observed.payload, definitions: [selector],
                 });
-                const response = await app.inject({ method: "POST", url: path, headers: {
-                    "x-test-user-id": ACCOUNT_ID,
-                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPublisherHeader({ body, keyPair, path }),
-                }, payload: body });
-                if (response.statusCode !== 200) {
-                    routeErrors.push(response.body);
-                    throw new Error(`Home Event admission returned HTTP ${response.statusCode}`);
-                }
-                const result = AutomationEventAdmitHttpResultV1Schema.parse(response.json()).results[0]!;
+                lastObservation = { ...eventInput, payload: observed.payload };
+                const result = await submitObservation(eventInput).catch((error: unknown) => {
+                    routeErrors.push(String(error));
+                    throw error;
+                });
                 results.push(result);
                 if (results.length === 1) {
                     await firstResponseLost.promise;
@@ -4919,59 +4956,74 @@ describe("Automation Event admission", () => {
             const run = await db.automationRun.findFirstOrThrow({ where: { automationId: AUTOMATION_ID } });
             expect(checkpointWrites).toEqual([]);
             firstResponseLost.resolve();
-            await vi.waitFor(() => expect(checkpointWrites).toEqual([checkpoint]));
+            await vi.waitFor(() => expect(results).toHaveLength(2));
             expect(results).toEqual([
                 { kind: "admitted", runId: run.id, checkpointSafe: true },
                 { kind: "rejoined", runId: run.id, checkpointSafe: true },
             ]);
+            await vi.waitFor(() => expect(checkpointWrites).toEqual([checkpoint]));
             expect(pollCursors).toEqual([null, null]);
+            expect(observationTimes).toHaveLength(2);
+            expect(observationTimes[1]).toBeGreaterThan(observationTimes[0]!);
+            expect(run.causeOccurredAt?.getTime()).toBe(observationTimes[0]);
             expect(await db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).toBe(1);
             const frozen = parseAutomationRunExecutionRecipeV1(run.executionInputEnvelope);
             if (frozen.kind !== "available") throw new Error("Missing admitted Run recipe");
-            expect(frozen.recipe.triggerEvidence).toMatchObject({ t: "plain", v: { payload: {
-                trust: "untrustedExternalEvent", eventId, data: externalData,
-            } } });
-
-            let providerSigningKey: Buffer | undefined;
-            const subscription = await setupSep3415WebhookSubscriptionV1({
-                accountId: ACCOUNT_ID,
-                ...selector,
-                serverId: source.serverId,
-                eventName: source.eventName,
-                inputArgs: source.input,
-                publicBaseUrl: "https://home.happier.example",
-                subscribe: async ({ signingSecret }) => {
-                    expect(signingSecret).toMatch(/^whsec_/u);
-                    providerSigningKey = Buffer.from(signingSecret.slice("whsec_".length), "base64");
-                    return { subscription: { id: "release-subscription" }, requiresMachineOnlySecret: false };
-                },
-            });
-            const signingKey = providerSigningKey;
-            if (!signingKey) throw new Error("Missing signing key in provider subscription");
-            const sendWebhook = async (deliveryId: string, cursor: string, data: typeof externalData) => {
-                const signedAt = String(Math.floor(Date.now() / 1_000));
-                const body = JSON.stringify({ eventId, name: source.eventName, timestamp, data, cursor });
-                const signature = createHmac("sha256", signingKey).update(`${deliveryId}.${signedAt}.${body}`).digest("base64");
-                return await app.inject({
-                    method: "POST",
-                    url: new URL(subscription.callbackUrl).pathname,
-                    headers: {
-                        "content-type": "application/json",
-                        "webhook-id": deliveryId,
-                        "webhook-timestamp": signedAt,
-                        "webhook-signature": `v1,${signature}`,
-                    },
-                    payload: body,
+            if (e2ee) {
+                expect(frozen.recipe.triggerEvidence).toMatchObject({ t: "encrypted" });
+                if (!lastObservation) throw new Error("Missing polled Event");
+                const changed = await submitObservation({
+                    ...lastObservation,
+                    payload: { ...lastObservation.payload, data: { text: "Conflicting provider data" } },
                 });
-            };
-            const cursor = "after-webhook-replay";
-            expect((await sendWebhook("release-delivery-1", cursor, externalData)).statusCode).toBe(202);
-            expect((await sendWebhook("release-delivery-2", "conflict-cursor", { text: "Conflicting provider data" })).statusCode)
-                .toBe(503);
-            expect(await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: subscription.endpointId } }))
-                .toHaveProperty("routingPolicy.sep3415ReplayCursor", cursor);
-            expect(await db.automationRun.findMany({ where: { automationId: AUTOMATION_ID }, select: { id: true } }))
-                .toEqual([{ id: run.id }]);
+                expect(changed).toEqual({ kind: "blocked", reason: "occurrenceConflict", checkpointSafe: false });
+                expect(checkpointWrites).toEqual([checkpoint]);
+            } else {
+                expect(frozen.recipe.triggerEvidence).toMatchObject({ t: "plain", v: { payload: {
+                    trust: "untrustedExternalEvent", eventId, data: externalData,
+                } } });
+
+                let providerSigningKey: Buffer | undefined;
+                const subscription = await setupSep3415WebhookSubscriptionV1({
+                    accountId: ACCOUNT_ID,
+                    ...selector,
+                    serverId: source.serverId,
+                    eventName: source.eventName,
+                    inputArgs: source.input,
+                    publicBaseUrl: "https://home.happier.example",
+                    subscribe: async ({ signingSecret }) => {
+                        expect(signingSecret).toMatch(/^whsec_/u);
+                        providerSigningKey = Buffer.from(signingSecret.slice("whsec_".length), "base64");
+                        return { subscription: { id: "release-subscription" }, requiresMachineOnlySecret: false };
+                    },
+                });
+                const signingKey = providerSigningKey;
+                if (!signingKey) throw new Error("Missing signing key in provider subscription");
+                const sendWebhook = async (deliveryId: string, cursor: string, data: typeof externalData) => {
+                    const signedAt = String(Math.floor(Date.now() / 1_000));
+                    const body = JSON.stringify({ eventId, name: source.eventName, timestamp, data, cursor });
+                    const signature = createHmac("sha256", signingKey).update(`${deliveryId}.${signedAt}.${body}`).digest("base64");
+                    return await app.inject({
+                        method: "POST",
+                        url: new URL(subscription.callbackUrl).pathname,
+                        headers: {
+                            "content-type": "application/json",
+                            "webhook-id": deliveryId,
+                            "webhook-timestamp": signedAt,
+                            "webhook-signature": `v1,${signature}`,
+                        },
+                        payload: body,
+                    });
+                };
+                const cursor = "after-webhook-replay";
+                expect((await sendWebhook("release-delivery-1", cursor, externalData)).statusCode).toBe(202);
+                expect((await sendWebhook("release-delivery-2", "conflict-cursor", { text: "Conflicting provider data" })).statusCode)
+                    .toBe(503);
+                expect(await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: subscription.endpointId } }))
+                    .toHaveProperty("routingPolicy.sep3415ReplayCursor", cursor);
+            }
+            expect(await db.automationRun.findMany({ where: { automationId: AUTOMATION_ID }, select: { id: true, causeOccurredAt: true } }))
+                .toEqual([{ id: run.id, causeOccurredAt: run.causeOccurredAt }]);
         } finally {
             firstResponseLost.resolve();
             await manager.dispose();

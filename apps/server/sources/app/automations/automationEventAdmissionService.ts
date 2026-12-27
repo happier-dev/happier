@@ -9,7 +9,7 @@ import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-de
 import type { AutomationOverlapPolicyV1 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, DeploymentReceiptChangedEventV1Schema, isDeploymentReceiptEventSourceV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
-import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1, type AutomationOccurrenceKeyV1, type AutomationPluginEventOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1, isAutomationEventOccurredAtEvidenceV1, type AutomationOccurrenceKeyV1, type AutomationPluginEventOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { isAutomationTriggerEvidenceCiphertextV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
@@ -554,6 +554,14 @@ function assertAllResultsWithReadyContinuation(params: Readonly<{
     return assertAllResults(params.results, { kind: "ready", accountCurrentness: params.accountCurrentness });
 }
 
+function matchesStoredEventOccurrenceTime(
+    retained: Date | null,
+    observed: number,
+    eventRef: Readonly<{ pluginId: string }>,
+): boolean {
+    return retained !== null && (!isAutomationEventOccurredAtEvidenceV1(eventRef) || retained.getTime() === observed);
+}
+
 function existingEvidenceDisposition(params: Readonly<{
     row: ExistingOccurrenceRow;
     automationId: string;
@@ -569,7 +577,7 @@ function existingEvidenceDisposition(params: Readonly<{
         || params.row.causeTriggerKind !== "pluginEvent"
         || params.row.causeEventPluginId !== params.evidence.eventRef.pluginId
         || params.row.causeEventLocalId !== params.evidence.eventRef.localId
-        || params.row.causeOccurredAt?.getTime() !== params.evidence.occurredAt
+        || !matchesStoredEventOccurrenceTime(params.row.causeOccurredAt, params.evidence.occurredAt, params.evidence.eventRef)
         || params.row.occurrenceKey !== params.occurrenceKey
         || params.row.causeSourceSelectorId !== params.sourceSelectorId
         || params.row.triggerEvidenceEnvelope === null
@@ -601,7 +609,7 @@ function encryptedExistingEvidenceDisposition(params: Readonly<{
         || params.row.causeTriggerKind !== "pluginEvent"
         || params.row.causeEventPluginId !== params.eventRef.pluginId
         || params.row.causeEventLocalId !== params.eventRef.localId
-        || params.row.causeOccurredAt?.getTime() !== params.occurredAt
+        || !matchesStoredEventOccurrenceTime(params.row.causeOccurredAt, params.occurredAt, params.eventRef)
         || params.row.occurrenceKey !== params.occurrenceKey
         || params.row.causeSourceSelectorId !== params.sourceSelectorId
         || params.row.triggerEvidenceEnvelope === null

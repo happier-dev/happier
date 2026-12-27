@@ -450,18 +450,24 @@ export function deriveAutomationOccurrenceKeyV1(
   );
 }
 
+/** SEP-3415 keeps the original provider timestamp in the Event payload. */
+export function isAutomationEventOccurredAtEvidenceV1(eventRef: Readonly<{ pluginId: string }>): boolean {
+  return eventRef.pluginId !== SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
+}
+
 export function projectImmutableAutomationOccurrenceEvidenceV1(
   evidence: AutomationOccurrenceEvidenceV1,
 ): unknown {
-  if (evidence.kind !== 'pluginEvent' || evidence.eventRef.pluginId !== SEP3415_MCP_EVENTS_PLUGIN_ID_V1) {
+  if (evidence.kind !== 'pluginEvent' || isAutomationEventOccurredAtEvidenceV1(evidence.eventRef)) {
     return evidence;
   }
   const parsed = McpUntrustedExternalEventEnvelopeV1Schema.safeParse(evidence.payload);
   if (!parsed.success) return evidence;
 
-  // Cursor and receipt time belong to the transport delivering this provider event.
+  // The provider timestamp stays in the payload even when the delivery supplies occurredAt.
   const { cursor, receivedAtMs, ...event } = parsed.data;
-  return { ...evidence, payload: event };
+  const { occurredAt, ...providerEvidence } = evidence;
+  return { ...providerEvidence, payload: event };
 }
 
 function encodeAutomationOccurrenceEvidenceEqualityInputV1(
