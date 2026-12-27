@@ -3,6 +3,7 @@ import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ReviewFindingsApplyResultV1Schema } from '@happier-dev/protocol/reviews/reviewApplyV1';
 import { ReviewGetResponseV1Schema, type ReviewListItemV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { ScmPullRequestOpenOrReuseResponseSchema } from '@happier-dev/protocol/scm/pullRequests';
 import { reviewStateLabel } from '@/components/reviews/list/reviewStateLabel';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { t } from '@/text';
@@ -14,6 +15,7 @@ export type WorkflowResultReadingRow = Readonly<{
   key: string;
   label: string;
   text: string;
+  href?: string;
 }>;
 
 type JsonObject = Readonly<Record<string, JsonValue>>;
@@ -170,6 +172,22 @@ function readKnownResultRows(
   value: JsonObject,
   fieldTitles?: Readonly<Record<string, string | undefined>>,
 ): readonly WorkflowResultReadingRow[] | null {
+  if (value.success === true && value.pullRequest !== undefined) {
+    const response = ScmPullRequestOpenOrReuseResponseSchema.safeParse(value);
+    if (response.success && response.data.success && response.data.pullRequest) {
+      const { pullRequest, outcome } = response.data;
+      const rows: WorkflowResultReadingRow[] = [{
+        key: 'pullRequest',
+        label: fieldTitles?.pullRequest ?? formatWorkflowFieldLabel('pullRequest'),
+        text: pullRequest.title,
+        href: pullRequest.url,
+      }];
+      if (outcome?.kind === 'effect_applied_with_warning' && outcome.message) {
+        rows.push({ key: 'warning', label: t('common.warning'), text: outcome.message });
+      }
+      return rows;
+    }
+  }
   if (value.review !== undefined && value.human !== undefined) {
     const review = ReviewGetResponseV1Schema.safeParse(value);
     if (review.success) return readReviewResultRows(review.data.review);

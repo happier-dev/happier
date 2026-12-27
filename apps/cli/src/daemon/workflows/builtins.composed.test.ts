@@ -11,6 +11,8 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { CapabilitiesDescribeResponse } from '@happier-dev/protocol/capabilities';
 import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createSessionBoundScmAction } from '@/scm/actions/sessionBoundAction';
+import { composeWorkflowRunWorkerUpdateV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
 import {
   AccountSettingsSchema, ActionIdSchema, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, buildBackendTargetKeyV2, readBackendTargetRefV2,
   createActionExecutor, type ActionExecutorDeps,
@@ -170,6 +172,7 @@ type Fixtures = {
   emptyReviewComparison?: boolean;
   reviewCreateFailure?: ActionExecuteFailure;
   workDepthLimit?: number;
+  attachPullRequest?: Parameters<typeof createSessionBoundScmAction>[1]['invokeSessionPullRequestBinding'];
   reviewCounts?: { total: number; needsDecision: number } | (() => { total: number; needsDecision: number });
   reviewRequests?: readonly ReviewRequestedReviewerV1[];
   reviewVerdicts?: readonly ReviewVerdictV1[];
@@ -341,6 +344,25 @@ function harness(fixtures: Fixtures = {}) {
   const commentReads: { actionId: string; commentId?: string }[] = [];
   const sessionTargets: string[] = [];
   const scmRequests: unknown[] = [];
+  const openPullRequest = createSessionBoundScmAction({ token: credentials.token, credentials }, {
+    callMachineAction: async ({ method, request }) => {
+      expect(method).toBe(RPC_METHODS.SCM_PULL_REQUEST_OPEN_OR_REUSE);
+      scmRequests.push(request);
+      events.push('open-pr');
+      return { success: true, result: 'created', nextAction: { kind: 'none' }, pullRequest: {
+        number: 1, title: 'PR', url: 'https://example.test/pr/1', state: 'open',
+        provider: { id: 'fixture', kind: 'github', displayName: 'Fixture', baseUrl: 'https://example.test', nameWithOwner: 'acme/repo' },
+        baseBranch: 'main', headBranch: 'feature',
+      } };
+    },
+    isMachineActionServerScopeCurrent: async () => true,
+    invokeSessionPullRequestBinding: fixtures.attachPullRequest ?? (async () => { throw new Error('Unexpected PR attachment'); }),
+    normalizeStringValue: value => typeof value === 'string' && value.trim() ? value.trim() : null,
+    readCurrentMachineControlIdentity: async () => { throw new Error('PR uses the bound Machine'); },
+    readTransportSessionOwnerMetadata: () => { throw new Error('PR uses the bound workspace'); },
+    resolveServerRequestHeaders: () => null,
+    resolveTransportForSession: async () => { throw new Error('PR uses the bound workspace'); },
+  });
   let checkIndex = 0;
   let sessionStep: Parameters<WorkflowStepExecutor>[0] | undefined;
   const sessionSteps = new Map<string, Parameters<WorkflowStepExecutor>[0]>();
@@ -523,7 +545,8 @@ function harness(fixtures: Fixtures = {}) {
       removedTriggers.push(removal); events.push('detach');
       return { set: { automationId: 'origin-automation', revision: 1, enabled: false, health: 'available', triggers: [] } };
     }, { prepareTriggerMutation: fixtures.workflowAction?.prepareTriggerMutation }),
-    scmActionExecute: async ({ actionId, input }) => {
+    scmActionExecute: async (request) => {
+      const { actionId, input } = request;
       if (actionId === 'scm.diffSummary.capture') {
         const capture = ScmComparisonCaptureInputSchema.parse(input);
         const source = capture.source ?? { kind: 'workingTree' as const };
@@ -534,11 +557,8 @@ function harness(fixtures: Fixtures = {}) {
           metadata: { source, sourceKey: id } });
       }
       if (actionId !== 'scm.pullRequest.openOrReuse') throw new Error(`Unexpected native SCM Action: ${actionId}`);
-      scmRequests.push(input); events.push('open-pr'); return { success: true, nextAction: { kind: 'none' }, pullRequest: {
-      number: 1, title: 'PR', url: 'https://example.test/pr/1', state: 'open', draft: false,
-      provider: { id: 'fixture', kind: 'github', displayName: 'Fixture', baseUrl: 'https://example.test' },
-      baseBranch: 'main', headBranch: 'feature',
-    } }; },
+      return await openPullRequest(request);
+    },
   };
   // This intentionally partial native-transport fixture fails loudly if a
   // built-in reaches a boundary not included in its recipe.
@@ -2757,11 +2777,23 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(await h.run(builtin('open-a-pull-request'), { base: 'main', title: 'PR' }, false)).toMatchObject({ state: 'waiting_for_review' });
     expect(h.events).toEqual(['second-opinion']);
   });
-  it('opens a PR on agreement with the exact bound workspace and answers with its link', async () => {
-    const h = harness({ opinion: 'agree', actionsSettings: allowedPrAction });
-    expect(await h.run(builtin('open-a-pull-request'), { base: 'main', title: 'PR', body: 'Details' }, false))
-      .toMatchObject({ state: 'succeeded', finalOutput: 'https://example.test/pr/1' });
-    expect(h.scmRequests).toEqual([expect.objectContaining({ cwd: '/repo', base: 'main', title: 'PR', body: 'Details' })]);
+  it('reports the created PR and the remedy when attachment to its origin Session fails', async () => {
+    const attachPullRequest = vi.fn(async () => { throw new Error('Attachment transport unavailable'); });
+    const h = harness({ opinion: 'agree', actionsSettings: allowedPrAction, attachPullRequest });
+    const run = await h.run(builtin('open-a-pull-request'), { base: 'main', title: 'PR', body: 'Details' });
+    const url = 'https://example.test/pr/1';
+    const remedy = 'Link the existing pull request to this Session.';
+    expect(h.scmRequests).toEqual([expect.objectContaining({ input: expect.objectContaining({ cwd: '/repo', base: 'main', title: 'PR', body: 'Details' }) })]);
+    expect(attachPullRequest).toHaveBeenCalledExactlyOnceWith({ kind: 'attach', sessionId: 'origin',
+      pullRequest: { repository: 'acme/repo', number: 1 } }, expect.anything());
+    const output = { success: true, result: 'created', pullRequest: { url },
+      outcome: { kind: 'effect_applied_with_warning', effect: { kind: 'pull_request', url }, message: expect.stringContaining(remedy) } };
+    expect(run).toMatchObject({ state: 'succeeded', finalOutput: output, finalResult: { result: { kind: 'json', value: output } } });
+    if (!run.finalResult) throw new Error('Missing PR final result');
+    const recipient = composeWorkflowRunWorkerUpdateV1({ run: { id: 'builtin-run', state: 'succeeded', attentionRequired: false },
+      finalResult: run.finalResult });
+    expect(recipient?.result).toContain(url);
+    expect(recipient?.result).toContain(remedy);
   });
   it('opens no PR when the person stops after the second opinion disagrees', async () => {
     let stopRequested = false;

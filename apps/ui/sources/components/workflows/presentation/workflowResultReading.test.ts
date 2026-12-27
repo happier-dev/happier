@@ -5,6 +5,22 @@ import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFo
 import { readWorkflowResultRows, readWorkflowResultTechnicalLines, readWorkflowValueText } from './workflowResultReading';
 
 describe('authored Workflow result JSON', () => {
+    it('shows an opened pull request as a link alongside the attachment remedy', () => {
+        const url = 'https://example.test/pr/42';
+        const message = 'Link the existing pull request to this Session.';
+        const value = {
+            success: true, result: 'created', nextAction: { kind: 'none' },
+            pullRequest: { number: 42, title: 'Ship the change', url, state: 'open', baseBranch: 'main', headBranch: 'feature',
+                provider: { id: 'fixture', kind: 'github', displayName: 'Fixture', baseUrl: 'https://example.test', nameWithOwner: 'acme/repo' } },
+            outcome: { v: 1, kind: 'effect_applied_with_warning', errorCode: 'COMMAND_FAILED',
+                effect: { kind: 'pull_request', url, number: 42 }, nextActions: [], message },
+        };
+        expect(readWorkflowResultRows(value)).toEqual([
+            expect.objectContaining({ href: url, text: 'Ship the change' }),
+            expect.objectContaining({ text: message }),
+        ]);
+    });
+
     it('reads a persisted Review response with dates and without internal identities', () => {
         const startedAt = 1795166538066;
         const finishedAt = 1795166746168;

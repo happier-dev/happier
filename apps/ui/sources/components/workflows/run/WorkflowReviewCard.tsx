@@ -14,6 +14,7 @@ import { Typography } from '@/constants/Typography';
 import { usePaneHeaderScrollSink } from '@/components/appShell/panes/paneHeaderScroll';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -34,11 +35,12 @@ import { projectWorkflowRunInputFields } from '@/sync/domains/workflows/workflow
 import { formatWorkflowInputValue, parseWorkflowInputTextDraft } from '@/sync/domains/workflows/workflowInputText';
 import { readWorkflowPlanResult } from '@/sync/domains/workflows/workflowPlanReview';
 import { t } from '@/text';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { useWorkflowCardModal } from './useWorkflowCardModal';
 import { WorkflowAnswerRounds, readWorkflowAnswerRounds } from './WorkflowRoundAnswers';
-import { readWorkflowResultRows, readWorkflowResultTechnicalLines, readWorkflowValueText } from '../presentation/workflowResultReading';
+import { readWorkflowResultRows, readWorkflowResultTechnicalLines, readWorkflowValueText, type WorkflowResultReadingRow } from '../presentation/workflowResultReading';
 import { TechnicalDetailsDisclosure, type TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { describeWorkflowInvocationLifecycle } from '../presentation/workflowLifecyclePresentation';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -193,9 +195,12 @@ const EMPTY_WORKFLOW_TECHNICAL_LINES: readonly TechnicalDetailsLine[] = Object.f
 
 export function WorkflowReviewValue({ value, contract, blockKind, testIDPrefix: prefix, scrollProps }: ReviewValueProps): React.ReactElement {
     const renderResultRow = React.useCallback(
-        ({ item: row }: Readonly<{ item: Readonly<{ key: string; label: string; text: string }> }>) => (
-            <Item key={row.key} title={row.label} showChevron={false} accessoryLayout="stacked"
-                rightElement={<Text selectable variant="reading" style={styles.primary} testID={`${prefix}-value-${row.key}`}>{row.text}</Text>} />
+        ({ item: { href, key, label, text } }: Readonly<{ item: WorkflowResultReadingRow }>) => (
+            <Item key={key} title={label} showChevron={false} accessoryLayout="stacked"
+                rightElement={href
+                    ? <TextLinkButton label={text} presentation="inline" testID={`${prefix}-value-${key}`}
+                        onPress={() => { void requestOpenExternalUrl(href); }} />
+                    : <Text selectable variant="reading" style={styles.primary} testID={`${prefix}-value-${key}`}>{text}</Text>} />
         ),
         [prefix],
     );

@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { parseWorkflowDocumentJsonV1, serializeWorkflowDocumentJsonV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
-import { getWorkflowStarterExamplesV1, type WorkflowCondition } from '@happier-dev/protocol/workflows';
+import { getWorkflowStarterExamplesV1, resolveBuiltinWorkflowDefinitionV1, type WorkflowCondition } from '@happier-dev/protocol/workflows';
 import type { JsonValue } from '@happier-dev/protocol';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { Session } from 'node:inspector/promises';
@@ -418,6 +418,23 @@ describe('workflow input materialization', () => {
         { check: { passed: false, failures: 'First attempt failed' } },
         { check: { passed: true, failures: '' } },
       ] })).resolves.toEqual({ passed: true, failures: '' });
+  });
+  it('delivers the whole PR Action result, including the attachment remedy', async () => {
+    const finalOutput = resolveBuiltinWorkflowDefinitionV1('open-a-pull-request')?.definition.finalOutput;
+    if (!finalOutput) throw new Error('Missing PR preset final output');
+    const actionResult = {
+      success: true, result: 'created',
+      pullRequest: { url: 'https://example.test/pr/1' },
+      outcome: { kind: 'effect_applied_with_warning', code: 'session_link_failed',
+        message: 'Link the existing pull request to this Session.' },
+    };
+    await expect(resolveWorkflowValueReference(finalOutput, {
+      ...runtime,
+      resolveResult: async ({ blockId }) => {
+        if (blockId !== 'open-pr') throw new WorkflowInputResolutionError('missing_reference');
+        return actionResult;
+      },
+    })).resolves.toEqual(actionResult);
   });
   it.each([undefined, false, true])('requests a restart only with positive native evidence (%s)', async rebootNeeded => {
     const { definition } = getWorkflowStarterExamplesV1().find(example => example.key === 'restart-when-needed')!;
