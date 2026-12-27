@@ -857,7 +857,10 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
         expect(getRequesterSpy).toHaveBeenCalledTimes(0);
     });
 
-    it('Item 2 [O-DEPLOY]: pending platform receipt wakes coalesce before reads and reuse admitted target context without re-reading environment or acquiring registry leases', async () => {
+    it.each(['deploy', 'rollback', 'promote'] as const)('settles a pending platform %s without a failure watch and coalesces overlapping reads', async operation => {
+        const actionId = operation === 'deploy' ? 'deployments.deploy'
+            : operation === 'rollback' ? 'deployments.rollback' : 'deployments.promote';
+        const { waitForPlatformDeploymentReceiptForHost } = await import('./pendingDeploy');
         const { createStablePluginEventsBroker } = await import('@/plugins/runtime/invocation/services/events');
         const { readOrCreateInstallationIdentitySync } = await import('@/daemon/identity/store');
         const { normalizePluginManifestV2 } = await import('@/plugins/manifest/normalize');
@@ -929,7 +932,9 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
                 requestedByAccountId: 'owner',
                 state: 'queued',
                 revision: 1,
-                operation: 'deploy',
+                operation,
+                ...(operation === 'rollback' ? { rollbackOfDeploymentId: 'prior-deployment' } : {}),
+                ...(operation === 'promote' ? { promotedFromDeploymentId: 'prior-deployment' } : {}),
                 requestKey: 'req-pending-observe',
                 actionOperationId: 'op-pending-observe',
                 acceptedExecution: {
@@ -954,7 +959,16 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
             } as never,
         };
 
+        const priorReceipt = {
+            ...currentReceipt,
+            deployment: { ...currentReceipt.deployment, id: 'prior-deployment', state: 'succeeded' as const },
+            content: { ...currentReceipt.content, platform: { ...currentReceipt.content.platform!,
+                observation: { v: 1 as const, state: 'succeeded' as const, providerDeploymentId: 'dpl_prior', observedAtMs: 1 } } },
+        };
         const events = createStablePluginEventsBroker();
+        let rolloutInvocations = 0;
+        let terminalWrites = 0;
+        let providerReady = false;
         let readReceiptCalls = 0;
         let readEnvironmentCalls = 0;
         let leaseAcquisitions = 0;
@@ -977,7 +991,8 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
                 targetLinks: [link],
             }),
             readTargetLink: async () => targetLinkRow,
-            readReceipt: async () => {
+            readReceipt: async ({ deploymentId }) => {
+                if (deploymentId === priorReceipt.deployment.id) return priorReceipt;
                 readReceiptCalls += 1;
                 if (gateReceiptReads) await readReceiptGate.promise;
                 return currentReceipt;
@@ -988,9 +1003,11 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
             createCandidate: async () => ({ contentArtifactId: 'cand', contentHeaderVersion: 1, contentBodyVersion: 1 }),
             writeTransition: async req => {
                 const nextRev = req.expectedRevision + 1;
+                if (req.state === 'succeeded') terminalWrites++;
                 currentReceipt = {
                     ...currentReceipt,
-                    deployment: { ...currentReceipt.deployment, state: req.state, revision: nextRev },
+                    deployment: { ...currentReceipt.deployment, state: req.state, revision: nextRev,
+                        ...(req.state === 'succeeded' ? { settledAtMs: 30 } : {}) },
                     content: req.content as never,
                 };
                 return {
@@ -1015,10 +1032,11 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
         });
 
         const context = {
-            operationAcceptance: { operationId: 'op-pending-observe', actionId: 'deployments.deploy', accept() {} },
+            operationAcceptance: { operationId: 'op-pending-observe', actionId, accept() {} },
             hostReviewedChild: {
                 invoke: async ({ role }: { role: string }) => {
-                    if (role === 'deploy') {
+                    if (role === operation) {
+                        rolloutInvocations++;
                         return {
                             ok: true as const,
                             result: { v: 1, state: 'running', providerDeploymentId: 'dpl_1', observedAtMs: 10 },
@@ -1027,14 +1045,14 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
                     observeInvocations += 1;
                     return {
                         ok: true as const,
-                        result: { v: 1, state: 'running', providerDeploymentId: 'dpl_1', observedAtMs: 20 + observeInvocations },
+                        result: { v: 1, state: providerReady ? 'succeeded' : 'running', providerDeploymentId: 'dpl_1', observedAtMs: 20 + observeInvocations },
                     };
                 },
             },
         } as never;
 
         const executed = await target.execute({
-            actionId: 'deployments.deploy',
+            actionId,
             input: {
                 serverId: detail.environment.serverId,
                 environmentId: detail.environment.id,
@@ -1042,6 +1060,8 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
                 targetLinkId: link.id,
                 expectedTargetLinkRevision: link.revision,
                 requestKey: 'req-pending-observe',
+                ...(operation === 'rollback' ? { deploymentId: priorReceipt.deployment.id } : {}),
+                ...(operation === 'promote' ? { sourceEnvironmentId: detail.environment.id, sourceDeploymentId: priorReceipt.deployment.id } : {}),
             },
             receipt: { deploymentId: baseReceipt.deployment.id, state: 'queued', revision: 1 },
             context,
@@ -1050,9 +1070,9 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
             link,
         });
 
-        expect(executed).toMatchObject({ pendingPlatformReceipt: expect.any(Object) });
-        const pending = executed as { observePending?: (ctx: unknown) => Promise<unknown> };
-        expect(typeof pending.observePending, 'execute must return an admitted observePending closure').toBe('function');
+        expect(executed).toMatchObject({ pendingPlatformReceipt: { state: 'running' } });
+        if (!('pendingPlatformReceipt' in executed) || !executed.pendingPlatformReceipt) throw new Error('Expected the admitted waiter');
+        const pending = executed;
 
         // Reset counters after initial deploy
         readReceiptCalls = 0;
@@ -1063,8 +1083,8 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
         readReceiptGate = createDeferred<void>();
 
         // Two overlapping wakes must coalesce BEFORE readReceipt, with 0 readEnvironment and 0 registry lease acquisitions
-        const wake1 = pending.observePending!(context);
-        const wake2 = pending.observePending!(context);
+        const wake1 = pending.observePending(context);
+        const wake2 = pending.observePending(context);
         await Promise.resolve();
         readReceiptGate.resolve();
         const [r1, r2] = await Promise.all([wake1, wake2]);
@@ -1075,6 +1095,18 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
         expect(observeInvocations, 'overlapping wakes must coalesce to one provider observation').toBe(1);
         expect(readEnvironmentCalls, 'admitted pending wake must not re-read environment').toBe(0);
         expect(leaseAcquisitions, 'admitted pending wake must not re-acquire plugin registry lease').toBe(0);
+
+        providerReady = true;
+        await expect(waitForPlatformDeploymentReceiptForHost({
+            serverId: detail.environment.serverId, initial: pending.pendingPlatformReceipt,
+            events: pending.events, statusIntervalMs: pending.statusIntervalMs, context,
+        }, {
+            readReceipt: async () => currentReceipt.deployment,
+            readEnvironmentRevision: async () => detail.environment.revision,
+            observeReceipt: () => pending.observePending(context),
+        })).resolves.toMatchObject({ state: 'succeeded', deploymentId: currentReceipt.deployment.id });
+        expect(rolloutInvocations).toBe(1);
+        expect(terminalWrites).toBe(1);
     });
 
     it('FLOW-DEPLOY-1215 F3a: prepareForkPreviewCreateForHost overlaps post-deploy readEnvironment and deployments.domains.list concurrently', async () => {

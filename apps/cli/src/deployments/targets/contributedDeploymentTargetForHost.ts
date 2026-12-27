@@ -14,8 +14,8 @@ import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/exec
 import { deploymentInProgressStates, isDeploymentSettledV1, DeploymentProviderTeardownContentV1Schema, type DeploymentProviderTeardownContentV1, DeploymentPlatformContentV1Schema, resolveDeploymentSourceMethodV1, type DeploymentPlatformContentV1, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentReceiptFailureV1 } from '@happier-dev/deployments/contracts/v1';
 import { bindPlatformDeploymentReceipt, classifyAcceptedDeploymentObservationFailureV1, readPlatformDeploymentProgress } from '@happier-dev/deployments/platform';
 import { readProviderDeploymentCancellationIdV1 } from '@happier-dev/deployments/contracts/v1';
-import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
-    DEPLOYMENT_ROOT_ACTION_ROLES_V1, isDeploymentRootActionRoleAdmittedV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
+    DEPLOYMENT_ROOT_ACTION_ROLES_V1, isDeploymentRolloutActionIdV1, isDeploymentRootActionRoleAdmittedV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { DEPLOYMENT_TEARDOWN_STEPS_V1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
 import { readDeploymentTargetDisplayNameV1, readPlatformResourceName, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
@@ -867,9 +867,9 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 transitionAttempted = true;
                 const written = await writeObservation(receipt!, content, observedProgress, request.context,
                     environment.environment.revision, accepted.controller, { providerEffectAttempted: true });
-                if (request.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && scope.pendingReceiptEvents && written.ok
+                if (isDeploymentRolloutActionIdV1(request.actionId) && scope.pendingReceiptEvents && written.ok
                     && deploymentInProgressStates().includes(written.state)
-                    && request.context.operationAcceptance?.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1) {
+                    && request.context.operationAcceptance?.actionId === request.actionId) {
                     const observeAction = scope.children.find(child => child.role === 'observe')?.action;
                     const targetFailure = readDeploymentObservationTargetFailure(observed.link.targetKind);
                     const observePending = (wakeContext: ActionExecutorContext) =>
