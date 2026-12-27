@@ -85,6 +85,7 @@ vi.mock('expo-router', async () => {
             push: routerMocks.push,
             replace: routerMocks.replace,
             back: routerMocks.back,
+            canGoBack: () => false,
         },
     }).module;
 });
@@ -324,6 +325,59 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
         resetRuntimeFetch();
         resetServerProfilesRuntimeForTests();
         resetServerFeaturesClientForTests();
+    });
+
+    it('returns from a cold password recovery without starting the Home’s automatic sign-in', async () => {
+        const home = 'https://recovery-return.example.test';
+        const identity = 'srv_recovery_return';
+        const github = { methodId: 'github', action: 'login', mode: 'keyless' } as const;
+        const starts: string[] = [];
+        network.mockImplementation(async (input) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/health') return json({ status: 'ok' });
+            if (url.pathname === '/v1/features') return json(createRootLayoutFeaturesResponse({ capabilities: {
+                server: { canonicalServerUrl: home }, serverIdentity: { serverIdentityId: identity },
+                auth: { methods: [{ id: 'github', actions: [{ id: 'login', mode: 'keyless', enabled: true }] }] },
+            } }));
+            if (url.pathname === '/v1/auth/entry') return json({
+                v: 1, state: 'ready', scope: { kind: 'home' },
+                actions: [{ kind: 'authenticate', ...github, origin: 'home', presentation: { displayName: 'GitHub' } }],
+                autoRedirect: github,
+            });
+            if (url.pathname === '/v1/auth/external/github/params') starts.push(url.pathname);
+            return new Response(null, { status: 404 });
+        });
+        const profile = await adoptHomeProfile({
+            descriptor: { serverUrl: home, canonicalServerUrl: home, homeServerIdentityId: identity },
+            source: 'manual',
+        });
+        await setActiveServer({ serverId: profile.id });
+        const { SignedOutRecoveryWorkflow, PASSWORD_RECOVERY_ROUTE } = await import('@/components/onboarding/preAuth/SignedOutRecoveryWorkflow');
+        const { WelcomeHost, WelcomeRoute } = await import('@/components/onboarding/preAuth/WelcomeHost');
+        const { UNAUTH_BACK_TEST_ID } = await import('@/components/onboarding/unauthShell/stepBack');
+        function RecoveryJourney() {
+            const [pathname, replace] = React.useState<string>(PASSWORD_RECOVERY_ROUTE);
+            return <WelcomeHost>
+                <SignedOutRecoveryWorkflow pathname={pathname} homeTarget={null} signedIn={false}
+                    navigation={{ replace: (href) => replace(String(href)) }}>{null}</SignedOutRecoveryWorkflow>
+            </WelcomeHost>;
+        }
+        const screen = await renderScreen(<RecoveryJourney />);
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId(UNAUTH_BACK_TEST_ID)).not.toBeNull());
+            await screen.pressByTestIdAsync(UNAUTH_BACK_TEST_ID);
+            await vi.waitFor(() => expect(screen.findByTestId('unauth-shell-route-welcome')).not.toBeNull());
+            await flushHookEffects({ cycles: 4, turns: 8 });
+            expect(starts).toHaveLength(0);
+        } finally {
+            await screen.unmount();
+        }
+        const fresh = await renderScreen(<WelcomeHost><WelcomeRoute /></WelcomeHost>);
+        try {
+            await vi.waitFor(() => expect(starts).toHaveLength(1));
+        } finally {
+            await fresh.unmount();
+        }
     });
 
     it.each(['direct open', 'retry after a failed feature read'] as const)(

@@ -90,6 +90,7 @@ export type OnboardingWizardSurfaceProps = Readonly<{
     isHomeAuthenticated?: boolean;
     /** False while another signed-out page (Restore, password recovery) stands over this one: the person is signing in there. */
     presented?: boolean;
+    returnedFromPasswordRecovery?: boolean;
     /**
      * Advertised sign-in methods of the selected sign-in service. Absent for hosts that do not
      * own an unauthenticated entry (the setup wizard reuses this surface while authenticated).
@@ -451,7 +452,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
     const authoritativeEntry = props.authEntryOptions.serverAvailability === 'ready' && !props.authEntryOptions.authEntryUnavailable;
     const automaticSelectedHome = props.authEntryOptions.observedHomeServerIdentityId;
     const automaticEntryAvailable = props.presented !== false && props.isHomeAuthenticated === false && authoritativeEntry
-        && !props.accountServiceEntry?.selectedInWelcome && !hasPendingDestination;
+        && !props.returnedFromPasswordRecovery && !props.accountServiceEntry?.selectedInWelcome && !hasPendingDestination;
     React.useEffect(() => {
         if (stepId !== 'auth_oauth_browser_wait') setOAuthBrowserWait(null);
         if (stepId !== 'auth_problem') setAuthenticationProblem(null);

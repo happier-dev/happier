@@ -73,6 +73,7 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
     recovery?: React.ReactNode;
     onRecoveryBack?: () => void;
     presented?: boolean;
+    returnedFromPasswordRecovery?: boolean;
 }>) {
     const auth = useAuth();
     const router = useRouter();
@@ -284,6 +285,7 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
         authEntryOptions,
         isHomeAuthenticated: auth.isAuthenticated,
         presented: wizardPresented,
+        returnedFromPasswordRecovery: props.returnedFromPasswordRecovery,
         accountServiceEntry,
         accountContinuationIntent,
         accountEntryReturnTo: resolveWizardAuthReturnToRoute(signInEntryReturn?.returnTo),

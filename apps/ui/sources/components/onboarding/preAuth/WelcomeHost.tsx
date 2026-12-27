@@ -37,6 +37,7 @@ const PAGE_DISSOLVE = {
 type Welcome = Readonly<{
     /** Its route is the one on screen. A route opened over it hides Welcome and keeps what was typed. */
     shown: boolean;
+    returnedFromPasswordRecovery?: boolean;
     recovery?: React.ReactNode;
     onRecoveryBack?: () => void;
     authReturn: React.ContextType<typeof WizardAuthReturnRouteContext>;
@@ -58,8 +59,9 @@ const subscribe = (listener: () => void) => {
 const read = () => welcome;
 
 /** A signed-out route whose page is Welcome. `WelcomeHost` draws it above the app shell, so signing in never unmounts it. */
-export function WelcomeRoute({ shown = true, recovery, onRecoveryBack }: Readonly<{
+export function WelcomeRoute({ shown = true, recovery, onRecoveryBack, returnedFromPasswordRecovery }: Readonly<{
     shown?: boolean;
+    returnedFromPasswordRecovery?: boolean;
     recovery?: React.ReactNode;
     onRecoveryBack?: () => void;
 }>): null {
@@ -68,9 +70,9 @@ export function WelcomeRoute({ shown = true, recovery, onRecoveryBack }: Readonl
     const bridge = useRouteContextBridge();
     const mine = React.useRef<Welcome | null>(null);
     React.useLayoutEffect(() => {
-        mine.current = { shown, recovery, onRecoveryBack, authReturn, personalHomeRequest, bridge };
+        mine.current = { shown, recovery, onRecoveryBack, returnedFromPasswordRecovery, authReturn, personalHomeRequest, bridge };
         publish(mine.current);
-    }, [authReturn, bridge, onRecoveryBack, personalHomeRequest, recovery, shown]);
+    }, [authReturn, bridge, onRecoveryBack, personalHomeRequest, recovery, returnedFromPasswordRecovery, shown]);
     React.useLayoutEffect(() => () => { if (welcome === mine.current) publish(null); }, []);
     return null;
 }
@@ -132,7 +134,8 @@ export function WelcomeHost({ children }: React.PropsWithChildren) {
                                     <WelcomeArrivalFadeContext.Provider value>
                                         <HorizontalSafeAreaRoot>
                                             <React.Suspense fallback={null}>
-                                                <LazyPreAuthOnboardingWizardEntry presented={!inert} recovery={page.recovery} onRecoveryBack={page.onRecoveryBack} />
+                                                <LazyPreAuthOnboardingWizardEntry presented={!inert} recovery={page.recovery} onRecoveryBack={page.onRecoveryBack}
+                                                    returnedFromPasswordRecovery={page.returnedFromPasswordRecovery} />
                                             </React.Suspense>
                                         </HorizontalSafeAreaRoot>
                                     </WelcomeArrivalFadeContext.Provider>
