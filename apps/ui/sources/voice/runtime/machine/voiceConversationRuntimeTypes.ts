@@ -35,7 +35,7 @@ export type VoiceMachineError = Readonly<{
     /** Producer-authored operation diagnosis, distinct from the presentation policy phase. */
     failureCause?: import('@/voice/runtime/voiceRuntimeFailureCode').VoiceRuntimeFailureCause;
     effectAttempted?: boolean;
-    /** Exact speech target whose current reachability explains an ambiguous RPC failure. */
+    /** Speech target of an ambiguous RPC failure, until that Machine is known to be offline. */
     speechFailureTarget?: VoiceSpeechFailureTarget;
     /** Sanitized provider prose admitted by the shared error-copy owner. */
     providerMessage?: string;
@@ -94,7 +94,5 @@ export type VoiceConversationRuntimeSnapshot = Readonly<{
     /** When the person stopped speaking, while nothing was said since. */
     silentSince?: number;
     agentRuntime?: VoiceAgentRuntimeProjection;
-    /** Current presence of the Machine named by the retained speech failure. */
-    speechFailureMachineOffline?: true;
     error: VoiceMachineError | null;
 }>;

@@ -56,14 +56,6 @@ describe('voiceMachineErrorCopy', () => {
         expect(tLoose(key)).not.toBe(tLoose('settingsVoice.local.machineErrors.provider_error'));
     });
 
-    it('uses the Home admission diagnostic to explain a Direct turn refusal', () => {
-        expect(resolveVoiceMachineErrorTranslationKey('provider_error', 'target_unavailable', {
-            reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine',
-        })).toBe('settingsProviders.errors.machineOfflineTitle');
-        expect(resolveVoiceMachineErrorTranslationKey('provider_error', 'target_unavailable'))
-            .toBe('settingsVoice.local.machineErrors.provider_error');
-    });
-
     it('does not admit arbitrary transport prose as a provider reason', () => {
         const privateFailure = new Error('PRIVATE_TRANSPORT_BODY');
         expect(readSafeVoiceProviderFailureMessage('provider_error', privateFailure)).toBeUndefined();

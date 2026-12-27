@@ -32,6 +32,15 @@ import type {
 } from '@/voice/agent/types';
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
 import { resolveSessionAddressFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import {
+  resolveDisplayIdentityForSessionFromState,
+  resolveMachineTargetForSessionFromState,
+} from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
+import { createMachinePresenceSummarySource } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { readSafeVoiceRuntimeFailureCode } from '@/voice/runtime/voiceRuntimeFailureCode';
+import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { registerSessionRealtimeTranscriptConsumer } from '@/sync/runtime/sessionRealtimeTranscriptConsumers';
 import { publishVoiceConversationFirstHumanTitle } from '@/voice/persistence/voiceConversationTitle';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -108,7 +117,7 @@ export async function sendVoiceTextTurn(params: {
 type VoiceTextTurnContext = Pick<Parameters<typeof sendVoiceTextTurn>[0], 'sessionId' | 'playbackController' | 'voiceAgentSessions'>;
 
 /** What typing to Voice reads from a message its Session took or refused. A message with a picture has a receipt without `persistence`. */
-export type VoiceDirectSubmission = Partial<Pick<SubmitSessionUserMessageResult, 'persistence' | 'localId' | 'errorCode' | 'details'>>;
+export type VoiceDirectSubmission = Partial<Pick<SubmitSessionUserMessageResult, 'persistence' | 'localId' | 'errorCode'>>;
 
 /** Capture existing output and attempt ownership before recognition or durable admission. */
 export function prepareVoiceTextTurn(
@@ -118,6 +127,24 @@ export function prepareVoiceTextTurn(
   const registerPlaybackStopper =
     context.playbackController.registerStopper.captureAttempt?.() ?? context.playbackController.registerStopper;
   return input => dispatchVoiceTextTurn({ ...context, ...input }, playbackEpoch, registerPlaybackStopper);
+}
+
+/** Names an offline computer as the cause of a refused message, once for the call and the field that sent it. */
+function resolveDirectSubmissionFailure(error: unknown, target: SessionAddress | null): unknown {
+  const code = readSafeVoiceRuntimeFailureCode(error);
+  if (code !== 'target_unavailable' && code !== 'session_input_target_update_required'
+    && code !== 'session_input_target_unavailable') return error;
+  const details = error && typeof error === 'object' && 'details' in error ? error.details : undefined;
+  let offline = MachineAvailabilityDiagnosticV1Schema.safeParse(details).data?.reason === 'machine_offline';
+  const account = captureActiveServerAccountScopeLifetime();
+  if (!offline && target && account) {
+    const state = storage.getState();
+    const machineId = resolveMachineTargetForSessionFromState(state, target)?.machineId
+      ?? resolveDisplayIdentityForSessionFromState({ state, ...target }).machineId;
+    offline = Boolean(machineId && createMachinePresenceSummarySource(storage, target.serverId, machineId, account.scope)
+      .getSnapshot().reachability === 'unreachable');
+  }
+  return offline ? new VoiceMachineFailure('provider_error', 'machine_offline', error) : error;
 }
 
 async function dispatchVoiceTextTurn(
@@ -633,13 +660,18 @@ async function dispatchVoiceTextTurn(
       : resolveSessionAddressFromLocalState(storage.getState(), sessionId);
     const preparingPicture = directAddress && prepareLocalVoiceSessionPicture(directAddress, params.signal);
     const picture = preparingPicture ? await preparingPicture : null;
-    const withPicture = picture ? await picture.send(userText) : null;
-    if (!withPicture) throwIfAborted();
-    const submission = withPicture ?? await sync.submitMessage(sessionId, userText, undefined, undefined, {
-      ...(directAddress ? { serverId: directAddress.serverId } : {}),
-      callerSurface: 'voice_turn',
-      forceImmediate: true,
-      hostAdmissionOrigin: 'voice',
+    const submit = async () => {
+      const withPicture = picture ? await picture.send(userText) : null;
+      if (!withPicture) throwIfAborted();
+      return withPicture ?? await sync.submitMessage(sessionId, userText, undefined, undefined, {
+        ...(directAddress ? { serverId: directAddress.serverId } : {}),
+        callerSurface: 'voice_turn',
+        forceImmediate: true,
+        hostAdmissionOrigin: 'voice',
+      });
+    };
+    const submission = await submit().catch((error: unknown) => {
+      throw resolveDirectSubmissionFailure(error, directAddress);
     });
     params.onDirectSubmitted?.(submission);
     if (!autoSpeak) {

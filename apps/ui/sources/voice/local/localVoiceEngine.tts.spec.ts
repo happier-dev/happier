@@ -3,6 +3,7 @@ import { afterAll } from 'vitest';
 import { warmLocalVoiceEngineHarnessGraph } from './localVoiceEngine.testHarness';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '@/dev/testkit';
+import type { VoiceSessionSnapshot } from '@/voice/session/types';
 import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
@@ -66,16 +67,31 @@ describe('local voice engine TTS behavior', () => {
                         voiceId: 'af_heart', speed: 1, execution: 'daemon' } },
             } } },
         } } });
-        return () => {
-            const machines = storage.getState().machines;
-            storage.__setState({ machines: { ...machines, 'machine-1': {
-                ...machines['machine-1'], active: false, presenceProtocolVersion: 1,
-            } } });
+        const onlineMachine = storage.getState().machines['machine-1'];
+        return (online = false) => {
+            storage.__setState({ machines: { ...storage.getState().machines, 'machine-1': online ? onlineMachine
+                : { ...onlineMachine, active: false, presenceProtocolVersion: 1 } } });
         };
+    }
+
+    /** What the Voice bar and card say about the failed call. */
+    async function presentFailure(snapshot: VoiceSessionSnapshot) {
+        const { projectVoiceAttemptPresentation } = await import('@/components/voice/attempt/projectVoiceAttemptPresentation');
+        const { resolveVoiceAttemptControl } = await import('@/components/voice/attempt/resolveVoiceAttemptControl');
+        return projectVoiceAttemptPresentation({
+            ...snapshot, attemptId: 'interrupted-reply', ended: false,
+            control: resolveVoiceAttemptControl({ status: snapshot.status, startAdmitted: false, canStop: snapshot.canStop,
+                muted: false, capturing: false, surfaceState: 'error', tone: 'error', sessionId: 's1', hasRecovery: true }),
+            recoveryAction: snapshot.errorRecoveryAction ?? null,
+            recoveryContext: { connectRecoveryTarget: { kind: 'default' }, runtimeRecoveryTarget: null,
+                attemptSessionId: 's1', startSessionId: 's1', globalStartAuthorized: false },
+            serviceTitle: 'Voice', agentTitle: null, agentMachineLabel: null, homeServerId: localVoiceHomeId,
+        });
     }
 
     it.each([
         ['target_unavailable', true, true, 'settingsProviders.errors.machineOfflineTitle'],
+        ['target_unavailable', true, false, 'settingsProviders.errors.machineOfflineTitle'],
         ['target_unavailable', false, true, 'settingsProviders.errors.machineOfflineTitle'],
         ['session_input_target_update_required', false, true, 'settingsProviders.errors.machineOfflineTitle'],
         ['session_input_target_update_required', false, false, 'settingsVoice.local.machineErrors.provider_error'],
@@ -107,8 +123,11 @@ describe('local voice engine TTS behavior', () => {
                 return Response.json(refusal.payload, { status: refusal.statusCode });
             });
             const result = await submitVoiceComposerText({ text: 'Keep my draft', accountScope: account.scope, isCurrent: account.isCurrent });
+            const presentation = await presentFailure(lifecycle.getSnapshot());
+            expect(presentation.failureTitle ?? presentation.failureMessage, JSON.stringify(lifecycle.getSnapshot())).toBe(t(messageKey));
+            expect(presentation.failureMessage).toBe(t(messageKey));
             expect(result, readLocalVoiceHttpRequests().map(request => request.path).join(', '))
-                .toEqual({ status: 'rejected', errorCode: code, message: t(messageKey) });
+                .toEqual({ status: 'rejected', errorCode: offline || diagnostic ? 'machine_offline' : code, message: t(messageKey) });
             if (code === 'target_unavailable') expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
         } finally {
             unsubscribe();
@@ -127,8 +146,6 @@ describe('local voice engine TTS behavior', () => {
         const takeMachineOffline = await configureLocalSpeech();
         const { t } = await import('@/text');
         const { deriveLocalVoiceSessionSnapshot } = await import('@/voice/runtime/machine/deriveLocalVoiceSessionSnapshot');
-        const { projectVoiceAttemptPresentation } = await import('@/components/voice/attempt/projectVoiceAttemptPresentation');
-        const { resolveVoiceAttemptControl } = await import('@/components/voice/attempt/resolveVoiceAttemptControl');
         const { resolveHomeDisplayLabel } = await import('@/components/settings/server/homeDisplayName');
         const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
         const originalRpc = machineRpcWithServerScope.getMockImplementation();
@@ -185,19 +202,15 @@ describe('local voice engine TTS behavior', () => {
                 takeMachineOffline();
             }
             const snapshot = readSnapshot();
-            const presentation = projectVoiceAttemptPresentation({
-                ...snapshot, attemptId: 'interrupted-reply', ended: false,
-                control: resolveVoiceAttemptControl({ status: snapshot.status, startAdmitted: false, canStop: snapshot.canStop,
-                    muted: false, capturing: false, surfaceState: 'error', tone: 'error', sessionId: 's1', hasRecovery: true }),
-                recoveryAction: snapshot.errorRecoveryAction ?? null,
-                recoveryContext: { connectRecoveryTarget: { kind: 'default' }, runtimeRecoveryTarget: null,
-                    attemptSessionId: 's1', startSessionId: 's1', globalStartAuthorized: false },
-                serviceTitle: 'Voice', agentTitle: null, agentMachineLabel: null, homeServerId: localVoiceHomeId,
-            });
+            const presentation = await presentFailure(snapshot);
             const expected = messageKey === 'sidebarFooter.homeUnreachableTitle'
                 ? t(messageKey, { home: resolveHomeDisplayLabel(getServerProfileById(localVoiceHomeId), localVoiceHomeId, localVoiceHomeId) })
                 : t(messageKey);
             expect(presentation.failureMessage, JSON.stringify(snapshot)).toBe(expected);
+            if (messageKey === 'settingsProviders.errors.machineOfflineTitle') {
+                takeMachineOffline(true);
+                expect((await presentFailure(readSnapshot())).failureMessage).toBe(expected);
+            }
         } finally {
             playback();
             finishNextSegment.resolve();

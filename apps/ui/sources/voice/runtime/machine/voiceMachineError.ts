@@ -139,7 +139,9 @@ export function createVoiceMachineError(params: Readonly<{
     const providerErrorResult = ProviderErrorV1Schema.safeParse(
         cause && typeof cause === 'object' && 'providerError' in cause ? cause.providerError : undefined,
     );
-    const providerCode = ProviderErrorCodeV1Schema.safeParse(readSafeVoiceRuntimeFailureCode(params.cause));
+    // Voice itself found the computer offline: no model source refused anything.
+    const providerCode = ProviderErrorCodeV1Schema.safeParse(cause instanceof VoiceMachineFailure && cause.code === 'machine_offline'
+        ? null : readSafeVoiceRuntimeFailureCode(params.cause));
     const providerError = providerErrorResult.success ? providerErrorResult.data
         : providerCode.success ? createProviderErrorV1(providerCode.data) : null;
     const unsupportedBinding = params.reason === CONNECTED_SERVICE_BINDING_UNSUPPORTED;

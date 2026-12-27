@@ -1,6 +1,5 @@
 import type { VoiceMachineError, VoiceMachineErrorKind } from './voiceConversationRuntimeTypes';
 import { HOSTED_VOICE_LLM_PROVIDER_UNAVAILABLE, isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/hostedVoice';
-import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { readLegacyExecutionRunFailureMessage } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -123,14 +122,9 @@ function isVoiceMachineErrorReasonWithCopy(
 export function resolveVoiceMachineErrorTranslationKey(
     kind: VoiceMachineErrorKind,
     reason?: string,
-    details?: unknown,
 ): VoiceMachineErrorTranslationKey {
     // Capture retains the public error code; Send retains the safe message.
     const copyReason = reason?.toLowerCase();
-    if (kind === 'provider_error' && copyReason === 'target_unavailable'
-        && MachineAvailabilityDiagnosticV1Schema.safeParse(details).data?.reason === 'machine_offline') {
-        return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS.machine_offline;
-    }
     if (copyReason === 'observation_unavailable') return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS[copyReason];
     if ((copyReason === 'machine_offline'
         || ((kind === 'provider_error' || kind === 'tts_failed') && copyReason?.startsWith('daemon_'))

@@ -213,7 +213,7 @@ export function deriveLocalVoiceSessionSnapshot(
         ...(snapshot.error
             ? {
                 errorCode: isHostedVoiceConversationStopCause(snapshot.error.reason) ? snapshot.error.reason : snapshot.error.kind,
-                errorMessage: snapshot.speechFailureMachineOffline ? 'machine_offline' : snapshot.error.reason,
+                errorMessage: snapshot.error.reason,
                 ...(snapshot.error.failureCause ? { errorFailureCause: snapshot.error.failureCause } : {}),
                 ...(snapshot.error.effectAttempted !== undefined ? { errorEffectAttempted: snapshot.error.effectAttempted } : {}),
                 ...(snapshot.error.providerMessage ? { errorProviderMessage: snapshot.error.providerMessage } : {}),
