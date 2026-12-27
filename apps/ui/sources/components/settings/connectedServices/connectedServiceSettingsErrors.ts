@@ -168,6 +168,8 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
         case '-32081':
         case 'auth_failure':
             return t('connectedServices.errors.quotaRefreshNoLogin');
+        case 'quota_fetch_disabled':
+            return t('connectedServices.errors.quotaReadsOff', { setting: t('settingsAgents.accountStatus.title') });
         case '-32082':
             return t('connectedServices.errors.quotaRefreshMintFailed');
         case '-32080':

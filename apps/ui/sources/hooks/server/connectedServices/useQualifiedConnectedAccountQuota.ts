@@ -21,6 +21,8 @@ import {
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore';
 import { offersQualifiedAccountQuotaRefresh } from '@/sync/api/account/qualifiedConnectedAccountQuotaTransport';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
+import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
+import { useMachineAdministrationSelectedTarget } from '@/sync/domains/machines/administration/useTargetSelection';
 import type { ConnectedServiceQuotaSnapshotsFetchPolicy } from './useConnectedServiceQuotaSnapshots';
 
 export type UseQualifiedConnectedAccountQuotaResult = Readonly<{
@@ -42,6 +44,9 @@ export function useQualifiedConnectedAccountQuota(
     const presentation = useLayoutPresentationSignal();
     const { credentials, credentialScope, activeServer } = useQuotaStoreBasis();
     const refreshMachineId = options.refreshMachineId;
+    // Without a named Machine a refresh runs on the chosen one.
+    const selectedMachine = useMachineAdministrationSelectedTarget(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts);
+    const hasRefreshMachine = refreshMachineId === undefined ? selectedMachine !== null : refreshMachineId !== null;
     const availability = usePluginAccountAvailabilityReader(undefined, ref.service.pluginId, { observeOnly: true });
     const fetchPolicy = options.fetchPolicy ?? 'poll';
     const servicePluginId = ref.service.pluginId;
@@ -117,7 +122,7 @@ export function useQualifiedConnectedAccountQuota(
 
     return {
         supported: key ? entry.supported : null,
-        canRefresh: entry.supported !== false && (refreshMachineId !== null || offersQualifiedAccountQuotaRefresh(availability, ref.service)),
+        canRefresh: entry.supported !== false && (hasRefreshMachine || offersQualifiedAccountQuotaRefresh(availability, ref.service)),
         snapshot: key ? entry.snapshot : null,
         usageRecordId: key ? entry.usageRecordId : null,
         loading: key

@@ -351,6 +351,27 @@ describe('Provider usage presentation demand', () => {
         await screen.unmount();
     });
 
+    it.each([
+        ['only the Machine', { machine: true, account: false }, 'machine-a'],
+        ['only the Account', { machine: false, account: true }, null],
+        ['both', { machine: true, account: true }, null],
+    ] as const)('reads usage where the connection is turned on: %s', async (_case, on, expected) => {
+        const contributionKey = 'happier.provider.vercel-ai-gateway/vercel-ai-gateway';
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [{ v: 1, id: 'pc_a', source: { kind: 'contribution', contributionKey }, role: 'named', displayName: 'Gateway',
+                displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }] });
+        await account.restore({ catalog, waivedActions: ['providers.usage.refresh'] });
+        const { providerConnectionUsageAuthority } = await import('./useProviderConnectionUsage');
+        const { readAccountProviderDeclaration } = await import('@/providers/catalog/accountProviderDeclarations');
+        const declaration = readAccountProviderDeclaration(contributionKey, { kind: 'account' });
+        const grant = { v: 1 as const, connectionId: 'pc_a', connectionSecurityFingerprint: 'connection', confirmedAt: 1 };
+        expect(providerConnectionUsageAuthority({ sources: declaration!.definition.usageSources!, declaration,
+            connection: catalog.connections[0]!, machineId: 'machine-a', grants: {
+                accountGrants: on.account ? [grant] : [],
+                machineGrants: on.machine ? [{ ...grant, machineId: 'machine-a', endpointSetFingerprint: 'endpoints' }] : [],
+            } }).machineId).toBe(expected);
+    });
+
     it.each(['machine grant', 'endpoint', 'parser', 'key', 'key revision', 'billing origin', 'billing headers'] as const)('retires and cancels the shared read for a real %s change, then reads the new authority once', async change => {
         const contributionKey = 'happier.provider.vercel-ai-gateway/vercel-ai-gateway';
         const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,

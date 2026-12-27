@@ -6237,6 +6237,7 @@ localTailscale: {
       connectedAccountCapacityExhausted: 'このアカウントは連携アカウントの上限に達しています。不要なアカウントの連携を解除してから、もう一度お試しください。',
       invalidGroup: 'このアカウントプールは無効です。設定を確認して再試行してください。',
       quotaRefreshNoLogin: "使用状況を更新するには再度ログインしてください。",
+      quotaReadsOff: ({ setting }: { setting: string }) => `使用量の読み取りはオフです。更新するには「${setting}」をオンにしてください。`,
       quotaRefreshMintFailed: "プロバイダーが使用状況の認証情報を発行できませんでした。",
       quotaRefreshRateLimited: "使用状況の更新が制限されています。",
       quotaRefreshFailed: '使用状況を更新できませんでした。',

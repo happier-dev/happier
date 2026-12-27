@@ -75,6 +75,8 @@ export async function createQualifiedQuotaTestHarness(options: Readonly<{
     accountId?: string;
     credentials?: AuthCredentials;
     accountMode?: 'plain' | 'e2ee';
+    /** False models an Account that has not chosen a Machine yet. */
+    selectedMachine?: false;
     /** Null models a predecessor Home, other versions are sent through the real wire decoder. */
     qualifiedAccountsProtocol?: number | null;
     request?: NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['request']>;
@@ -153,7 +155,7 @@ export async function createQualifiedQuotaTestHarness(options: Readonly<{
     storage.getState().applyProfile({ ...profileDefaults, id: accountId });
     if (!writeMachineAdministrationTargetPreferenceToDevice({ serverId: active.serverId, accountId },
         MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts,
-        { serverIdentityId: account.home.serverIdentityId!, machineId: 'machine-selected' })) {
+        options.selectedMachine === false ? null : { serverIdentityId: account.home.serverIdentityId!, machineId: 'machine-selected' })) {
         throw new Error('Qualified quota fixture target could not be persisted');
     }
     storage.getState().applyMachines([

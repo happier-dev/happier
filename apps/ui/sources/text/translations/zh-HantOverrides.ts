@@ -3861,6 +3861,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             connectedAccountCapacityExhausted: '此帳號的已連結帳號數量已達上限。請中斷不再需要的帳號後再試一次。',
             invalidGroup: '此帳號池無效。請檢查設定後再試。',
             quotaRefreshNoLogin: "請重新登入以重新整理使用情況。",
+            quotaReadsOff: ({ setting }: { setting: string }) => `用量讀取已關閉。開啟「${setting}」即可重新整理。`,
             quotaRefreshMintFailed: "供應商無法產生使用情況憑證。",
             quotaRefreshRateLimited: "使用情況重新整理頻率已受限。",
             quotaRefreshFailed: '無法重新整理使用情況。',

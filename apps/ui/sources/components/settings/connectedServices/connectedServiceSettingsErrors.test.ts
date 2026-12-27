@@ -237,6 +237,11 @@ describe('connected-service settings errors', () => {
       .toBe(t('connectedServices.errors.quotaRefreshFailed'));
   });
 
+  it('names the switch when reading usage is turned off', () => {
+    expect(resolveConnectedServiceSettingsErrorMessage({ code: 'quota_fetch_disabled' }, { phase: 'usage' }))
+      .toBe(t('connectedServices.errors.quotaReadsOff', { setting: t('settingsAgents.accountStatus.title') }));
+  });
+
   // Loading a sign-in (its description, its form, a waiting attempt) changes nothing: an unexplained
   // failure there says the sign-in could not load, never that a change or a save did not finish.
   describe('while the sign-in loads', () => {

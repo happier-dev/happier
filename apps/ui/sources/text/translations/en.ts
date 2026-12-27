@@ -5347,6 +5347,7 @@ const enConnectedServices = {
     invalidGroup:
       'This account pool is invalid. Review its settings and try again.',
     quotaRefreshNoLogin: "Sign in again to refresh usage.",
+    quotaReadsOff: ({ setting }: { setting: string }) => `Usage is off. Turn on “${setting}” to refresh it.`,
     quotaRefreshMintFailed: "The provider could not mint a usage credential.",
     quotaRefreshRateLimited: "Usage refresh is rate limited.",
     quotaRefreshFailed: 'Couldn’t refresh usage.',

@@ -5668,6 +5668,7 @@ export const zhHans: TranslationStructure = {
       connectedAccountCapacityExhausted: '此账号的已连接账号数量已达上限。请断开不再需要的账号后重试。',
       invalidGroup: '此账号池无效。请检查设置后重试。',
       quotaRefreshNoLogin: "请重新登录以刷新使用情况。",
+      quotaReadsOff: ({ setting }: { setting: string }) => `用量读取已关闭。开启“${setting}”即可刷新。`,
       quotaRefreshMintFailed: "提供商无法生成使用情况凭据。",
       quotaRefreshRateLimited: "使用情况刷新频率已受限。",
       quotaRefreshFailed: '无法刷新使用情况。',

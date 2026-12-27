@@ -92,6 +92,24 @@ describe('useQualifiedConnectedAccountQuota', () => {
         expect(screen.getTextContent()).toContain('Pushed plan');
     });
 
+    it('offers no refresh for a service that needs a Machine while none is chosen', async () => {
+        await boundary.dispose();
+        boundary = await createQualifiedQuotaTestHarness({ selectedMachine: false });
+        const hook = await renderHook(() => useQualifiedConnectedAccountQuota(ref), { wrapper: Wrapper });
+        await vi.waitFor(() => expect(hook.getCurrent().snapshot).toEqual(snapshot));
+        expect(hook.getCurrent().canRefresh).toBe(false);
+
+        const { ConnectedAccountIndexLiveFacts, ConnectedAccountIndexActions } =
+            await import('@/components/settings/connectedServices/index/ConnectedAccountIndexRow');
+        storage.getState().applySettingsLocal({ featureToggles: { connectedServices: true, 'connectedServices.quotas': true } });
+        const screen = await renderScreen(<Wrapper>
+            <ConnectedAccountIndexLiveFacts identity={{ kind: 'qualified', account: ref }}
+                status="connected" billedPerUse={false} showsUsage signedOut={false}
+                render={facts => <ConnectedAccountIndexActions testID="row" star={null} refresh={facts.refresh} refreshing={facts.refreshing} />} />
+        </Wrapper>);
+        expect(screen.findByTestId('row:refresh')).toBeNull();
+    });
+
     it('PC-3 keeps 100 mounted meters quiet through equal background refreshes and delivers a real change', async () => {
         let commits = 0;
         const readings: Array<ReturnType<typeof useQualifiedConnectedAccountQuota>> = [];

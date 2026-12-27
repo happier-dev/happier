@@ -431,7 +431,7 @@ function useQualifiedFacts(account: QualifiedConnectedAccountRef, billedPerUse: 
         recoveryCredits: snapshot?.recoveryCredits ?? null,
         ...presentConnectedServiceQuotaFreshness(snapshot, now),
         refreshing: quota.refreshing,
-        refresh: quota.supported === false || usage.kind === 'off' ? null : retry,
+        refresh: !quota.canRefresh || usage.kind === 'off' ? null : retry,
     };
 }
 

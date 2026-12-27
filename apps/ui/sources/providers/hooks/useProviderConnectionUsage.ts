@@ -79,15 +79,17 @@ export function providerConnectionUsageAuthority(input: Readonly<{
     && !machineEndpoint && Object.keys(deviceBindings).length === 0;
   const browserBlocked = resolveLocalServicePreviewPlatform() === 'web' && input.sources.some(source =>
     source.requiresMachineInBrowser === true);
-  const machineId = portable && !browserBlocked ? null : input.machineId;
+  const connectionId = input.connection?.id;
+  const accountGrant = input.grants?.accountGrants.find(grant => grant.connectionId === connectionId);
+  const machineGrant = input.grants?.machineGrants.find(grant => grant.connectionId === connectionId && grant.machineId === input.machineId);
+  // The Account reads for itself only where the connection is on for it; a connection on for this Machine alone reads there.
+  const machineId = portable && !browserBlocked && (accountGrant || !machineGrant) ? null : input.machineId;
   // The key and Saved Secret subscription both use only this read's declared credentials.
   const accountBindings = select(input.secretBindings?.account);
   const secretBindings = input.secretBindings ? { account: accountBindings,
     ...(machineId ? { byMachineId: { [machineId]: deviceBindings } } : {}) } : undefined;
   const bindings = machineId ? { ...accountBindings, ...deviceBindings } : accountBindings;
-  const connectionId = input.connection?.id;
-  const grants = [input.grants?.accountGrants.find(grant => grant.connectionId === connectionId),
-    machineId ? input.grants?.machineGrants.find(grant => grant.connectionId === connectionId && grant.machineId === machineId) : undefined];
+  const grants = [accountGrant, machineId ? machineGrant : undefined];
   return { machineId, browserMachineRequired: browserBlocked && !machineId,
     identity: stableJsonStringify([input.declaration?.contributionKey, input.connection?.deployment, requests, bindings, grants]), secretBindings };
 }
