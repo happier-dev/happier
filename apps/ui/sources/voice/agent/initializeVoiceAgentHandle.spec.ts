@@ -447,7 +447,7 @@ describe('initializeVoiceAgentHandle', () => {
         messageRequests.length = 0;
     });
 
-    it.each(['RPC_METHOD_NOT_AVAILABLE', 'execution_run_not_found'])('lazily resumes the exact active carrier after %s', async code => {
+    it.each(['RPC_METHOD_NOT_AVAILABLE', 'execution_run_target_unavailable', 'execution_run_not_found'])('lazily resumes the exact active carrier after %s', async code => {
         omitIncidentalProfile();
         refusedStartCode = code;
         const { initializeVoiceAgentHandle } = await import('./initializeVoiceAgentHandle');

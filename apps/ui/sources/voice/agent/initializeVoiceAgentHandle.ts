@@ -895,8 +895,9 @@ async function initializeVoiceAgentHandleWithAccount(
         } catch (initialError) {
             let error = initialError;
             const code = readRpcErrorCode(error);
+            // When the whole computer is away there is nothing to resume; Voice may move to one that isn't.
             if (
-                (code === 'RPC_METHOD_NOT_AVAILABLE' || code === 'execution_run_not_found')
+                (code === 'RPC_METHOD_NOT_AVAILABLE' || code === 'execution_run_target_unavailable' || code === 'execution_run_not_found')
                 && !isVoiceAgentMachineAvailabilityRefusal(error)
             ) {
                 try {
