@@ -1,5 +1,5 @@
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
-import { MACHINE_ACCESS_ACTION_IDS, MACHINE_ACCESS_HTTP_ACTION_IDS } from './accessActionIdsV1.js';
+import { MACHINE_ACCESS_ACTION_IDS, MACHINE_ACCESS_HTTP_ACTION_IDS, MACHINE_ACCESS_LEAVE_ACTION_ID_V1 } from './accessActionIdsV1.js';
 export { MACHINE_ACCESS_ACTION_IDS, MACHINE_WORK_SUMMARY_ACTION_IDS } from './accessActionIdsV1.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
@@ -111,7 +111,7 @@ function createMachineAccessActionSpecs() {
     inputHints: { description: 'Remove the selected person, Team or Group’s grant to this Machine.', fields: [...targetFields, { path: 'principal', title: 'Person, Team or group', widget: 'json', required: true }] },
   },
   {
-    id: 'machines.access.leave', approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'required'}, title: 'Leave a machine share',
+    id: MACHINE_ACCESS_LEAVE_ACTION_ID_V1, approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'required'}, title: 'Leave a machine share',
     description: 'Remove your own direct Machine grant. Inherited Team or group access remains; this does not leave a Team.',
     safety: 'danger', sideEffectClass: 'danger', changesAccount: true, executionPlacement: 'account', placements: [], surfaces,
     bindings: { mcpToolName: 'machines_access_leave', voiceClientToolName: 'leaveMachineShare' },
