@@ -30,7 +30,8 @@ describe('person-only Review admission', () => {
         expect(request.input).not.toHaveProperty('comparisonId');
         if (captureUnavailable) return { success: false, errorCode: 'DIFF_UNAVAILABLE', error: 'Source unavailable' };
         return { success: true, comparison: { id: newComparison, source, repository: { rootPath: '/source/repo' },
-          endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } }, metadata: { source, sourceKey: newComparison } };
+          endpoints: {}, inventory: { state: 'complete', files: [{ path: 'a.ts', changeKind: 'modified', binary: false, generated: false,
+            lockfile: false, evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] }], reasons: [] } }, metadata: { source, sourceKey: newComparison } };
       },
       workflowAction: async () => { throw new Error('People-only rounds have no Workflow'); },
       executionRunStart: async () => { throw new Error('People-only rounds have no native Run'); },

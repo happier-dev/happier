@@ -3,13 +3,18 @@ import { ReviewScmScopeV1Schema } from '@happier-dev/protocol/reviews/scope';
 import { ReviewEarlierFindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { z } from '@happier-dev/protocol/zodRuntimePolicy';
 
-import { ReviewFollowUpIntentInputSchema } from '../followUp/reviewFollowUpIntentInput';
+import { ReviewFollowUpIntentInputSchema, type ReviewFollowUpIntentInput } from '../followUp/reviewFollowUpIntentInput';
 import { buildNativeReviewOutputSchema } from '../normalize/nativeReviewOutputSchema';
 import { describeEarlierReviewFindings } from './earlierReviewFindings';
 
 export const REVIEW_CURRENT_FINDINGS_GUIDANCE = '- Return the complete current findings set, including unresolved findings reported in previous rounds that still apply. Do not omit a current finding merely because it was reported before.';
 
-export function buildReviewGuidanceBlock(): string {
+export function buildReviewRepairGuidanceBlock(intentInput: unknown): string {
+  return buildReviewGuidanceBlock(ReviewFollowUpIntentInputSchema.safeParse(intentInput).data);
+}
+
+function buildReviewGuidanceBlock(followUp?: ReviewFollowUpIntentInput): string {
+  if (followUp) return buildReviewFollowUpGuidanceBlock(followUp);
   return [
     'While working, you may emit brief progress updates as plain text.',
     'Inspect the accessible workspace before you finalize the review.',
@@ -33,7 +38,7 @@ export function buildReviewGuidanceBlock(): string {
   ].join('\n');
 }
 
-function buildReviewFollowUpGuidanceBlock(intentInput: unknown): string {
+function buildReviewFollowUpGuidanceBlock(intentInput: ReviewFollowUpIntentInput): string {
   return [
     'You are continuing an existing code review conversation.',
     'Answer the latest user message directly and succinctly in markdown.',
@@ -127,7 +132,7 @@ export function buildStandardReviewPrompt(params: Readonly<{ instructions: strin
       'Current effective findings:',
       JSON.stringify(payload.findings, null, 2),
       '',
-      'Current open questions:',
+      'Current review questions:',
       JSON.stringify(payload.questions, null, 2),
       '',
       'Current assumptions:',
@@ -140,7 +145,7 @@ export function buildStandardReviewPrompt(params: Readonly<{ instructions: strin
       'Latest user message:',
       payload.messageMarkdown,
       '',
-      buildReviewFollowUpGuidanceBlock(params.intentInput),
+      buildReviewGuidanceBlock(payload),
     ].filter((line) => line.length > 0).join('\n');
   }
   const scopeBlock = buildReviewScopeGuidanceBlock(params.intentInput);

@@ -11,7 +11,7 @@ import type { ScmDiffSummaryReviewProvenance } from '@happier-dev/protocol';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 
 import type { ExecutionRunIntentProfile } from '../ExecutionRunIntentProfile';
-import { buildReviewGuidanceBlock, buildStandardReviewPrompt } from '../../../reviews/prompt/buildStandardReviewPrompt';
+import { buildReviewRepairGuidanceBlock, buildStandardReviewPrompt } from '../../../reviews/prompt/buildStandardReviewPrompt';
 import { normalizeStrictJsonReviewOutput } from '../../../reviews/normalize/normalizeStrictJsonReviewOutput';
 import { buildMissingResultPrompt } from '../shared/invalidResultOutput';
 import { createStructuredSidechainTextProjection, stripTrailingJsonObjectFromText } from '../shared/stripTrailingJsonObjectFromText';
@@ -208,7 +208,7 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
   },
   createSidechainStreamText: () => createStructuredSidechainTextProjection(REVIEW_OUTPUT_KEYS),
   computeSidechainStreamText: ({ fullText }) => stripTrailingJsonObjectFromText(fullText, REVIEW_OUTPUT_KEYS),
-  buildInvalidOutputRepairPrompt: ({ rawText }) => buildMissingResultPrompt(buildReviewGuidanceBlock(), rawText),
+  buildInvalidOutputRepairPrompt: ({ start, rawText }) => buildMissingResultPrompt(buildReviewRepairGuidanceBlock(start.intentInput), rawText),
   listAvailableActionIds: ({ structuredMeta, start }) => {
     const findings = readRetainedReviewFindings({ ...start, structuredMeta: structuredMeta ?? undefined });
     if (!findings) return [];

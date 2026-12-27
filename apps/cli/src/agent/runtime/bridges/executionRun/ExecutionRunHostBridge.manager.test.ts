@@ -1012,7 +1012,7 @@ function createDelayedJsonRuntime(responseText: string, delayMs: number): Native
   );
 }
 
-function createReviewResumeRuntime(): Readonly<{
+function createReviewResumeRuntime(repairFollowUp = false): Readonly<{
   createRuntime: () => NativePromptRuntimeFactory;
   prompts: string[];
   loadSessionCalls: string[];
@@ -1041,13 +1041,22 @@ function createReviewResumeRuntime(): Readonly<{
                 summary: 'One paragraph.',
               },
             ],
-            questions: [],
+            questions: [{ id: 'q1', text: 'Does the example affect correctness?', findingIds: ['f1'], status: 'open' }],
             assumptions: [],
           }),
         });
         return;
       }
 
+      if (repairFollowUp && prompts.length === 2) {
+        promptRuntime.emitMessage({ type: 'model-output', fullText: 'Clarified answer.' });
+        return;
+      }
+      if (repairFollowUp && !prompt.includes('"answerMarkdown"')) {
+        // This provider follows the schema in the prompt without native schema enforcement.
+        promptRuntime.emitMessage({ type: 'model-output', fullText: JSON.stringify({ summary: 'A new review.', findings: [] }) });
+        return;
+      }
       promptRuntime.emitMessage({
         type: 'model-output',
         fullText: JSON.stringify({
@@ -1972,9 +1981,10 @@ describe('ExecutionRunManager (review intent)', () => {
     expect(prompts[1]).toContain('Do not wrap it in markdown code fences');
   });
 
-  it('starts a resumable review follow-up child run that reuses the original vendor session', async () => {
+  it.each([{ mode: 'direct output', repair: false }, { mode: 'prompt repair', repair: true }])(
+    'starts a resumable review follow-up child run that reuses the original vendor session with $mode', async ({ repair }) => {
     const sent: Array<{ provider: string; body: unknown; meta?: Record<string, unknown> }> = [];
-    const { createRuntime, prompts, loadSessionCalls, providerSessionId } = createReviewResumeRuntime();
+    const { createRuntime, prompts, loadSessionCalls, providerSessionId } = createReviewResumeRuntime(repair);
     const manager = createExecutionRunManager({
       ...createReviewManagerAccountFixture(),
       parentProvider: TEST_PRIMARY_BACKEND_ID,
@@ -2004,6 +2014,7 @@ describe('ExecutionRunManager (review intent)', () => {
       actionId: 'review.follow_up',
       input: {
         findingIds: ['f1'],
+        replyToQuestionId: 'q1',
         messageMarkdown: 'Please clarify why this matters.',
       },
     }, { effectiveCallerPermissionMode: 'yolo', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } });
@@ -2017,9 +2028,24 @@ describe('ExecutionRunManager (review intent)', () => {
     expect(manager.get(followUpRunId)?.status, JSON.stringify(manager.get(followUpRunId)?.error)).toBe('succeeded');
 
     expect(loadSessionCalls).toEqual([providerSessionId]);
-    expect(prompts.at(-1)).toContain('Please clarify why this matters.');
-    expect(manager.getStructuredMeta(followUpRunId)?.kind).toBe('review_follow_up.v1');
-    expect((manager.getStructuredMeta(followUpRunId) as any)?.payload?.requestMarkdown).toBe('Please clarify why this matters.');
+    expect(prompts).toHaveLength(repair ? 3 : 2);
+    expect(prompts[1]).toContain('Please clarify why this matters.');
+    expect(manager.getStructuredMeta(followUpRunId)).toMatchObject({
+      kind: 'review_follow_up.v1',
+      payload: { requestMarkdown: 'Please clarify why this matters.', answerMarkdown: 'Clarified answer.', replyToQuestionId: 'q1' },
+    });
+
+    expect(prompts[1]).toContain('"summary": "One paragraph."');
+    expect(prompts[1]).toContain('"status": "open"');
+    const second = await manager.applyAction(started.runId, {
+      actionId: 'review.follow_up',
+      input: { findingIds: ['f1'], messageMarkdown: 'What should we do about it?' },
+    }, { effectiveCallerPermissionMode: 'yolo', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } });
+    if (!second.ok) throw new Error(JSON.stringify(second));
+    await manager.waitForTerminal(String(second.result?.runId));
+    expect(prompts.at(-1)).toContain('What should we do about it?');
+    expect(prompts.at(-1)).toContain('"summary": "Updated summary."');
+    expect(prompts.at(-1)).toContain('"status": "answered"');
   });
 
   it.each([
@@ -2059,7 +2085,7 @@ describe('ExecutionRunManager (review intent)', () => {
         sessionId: 'parent_session_1', intent: 'review',
         backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
         instructions: 'Review.', permissionMode: 'read_only',
-        intentInput: { instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: TEST_PRIMARY_BACKEND_ID }],
+        intentInput: { instructions: 'Review.', scope: 'repository', reviewers: [{ kind: 'engine', engineId: TEST_PRIMARY_BACKEND_ID }],
           reviewRound, reviewReviewerId: 'first', reviewRoundSettlement: 'execution' },
         retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
       });
@@ -2169,7 +2195,7 @@ describe('ExecutionRunManager (review intent)', () => {
         sessionId: 'parent_session_1', intent: 'review',
         backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
         instructions: 'Review.', permissionMode: 'read_only', modelId: 'first-model',
-        intentInput: { instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: TEST_PRIMARY_BACKEND_ID }],
+        intentInput: { instructions: 'Review.', scope: 'repository', reviewers: [{ kind: 'engine', engineId: TEST_PRIMARY_BACKEND_ID }],
           reviewRound, reviewReviewerId: 'first', reviewRoundSettlement: 'execution' },
         retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
       });
