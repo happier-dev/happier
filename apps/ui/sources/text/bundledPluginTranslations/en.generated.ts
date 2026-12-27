@@ -2777,6 +2777,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.readSetup.nativeManager": "Ask an Environment manager to set up read-only access.",
   "plugins.database.readSetup.nativeReader": "Database read-only login",
   "plugins.database.readSetup.nativeUnavailable": "Read-only setup is unavailable, so check that the Environment is reachable and try again.",
+  "plugins.database.readSetup.omittedSchemas": "Setup skipped these schemas for the new read-only login ({schemas}).",
   "plugins.database.readSetup.openProvider": "Open provider page",
   "plugins.database.readSetup.pending": "Waiting for approval.",
   "plugins.database.readSetup.providerReadNext": "Switch to provider read-only access to run queries. This removes the login binding from this Environment. Structure and Rows require a verified login.",

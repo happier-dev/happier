@@ -2776,6 +2776,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.readSetup.nativeManager": "请让环境管理员设置只读访问。",
   "plugins.database.readSetup.nativeReader": "数据库只读登录",
   "plugins.database.readSetup.nativeUnavailable": "只读设置不可用，请确认环境可以访问后再试。",
+  "plugins.database.readSetup.omittedSchemas": "设置新的只读账号时跳过了以下架构（{schemas}）。",
   "plugins.database.readSetup.openProvider": "打开提供商页面",
   "plugins.database.readSetup.pending": "正在等待批准。",
   "plugins.database.readSetup.providerReadNext": "切换到提供方的只读访问权限以运行查询。这将解除此环境与已保存登录的绑定。查看结构和数据行需要已验证的登录。",
