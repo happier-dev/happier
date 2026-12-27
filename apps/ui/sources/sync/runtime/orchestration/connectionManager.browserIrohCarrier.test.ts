@@ -140,7 +140,9 @@ function mockEnvironment(options: Readonly<{
     return { syncSwitchServer, retryNow, readCredentials: () => storedCredentials };
 }
 
-afterEach(() => {
+afterEach(async () => {
+    // A renewal started by the last case may still be loading its modules.
+    await vi.dynamicImportSettled();
     vi.resetModules();
     vi.clearAllMocks();
     // `mockClear` keeps queued one-shot values, so an assertion failure could

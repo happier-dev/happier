@@ -166,6 +166,8 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
         // the next case replaces the saved Home and credential fixtures.
         await (await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool')).resetServerReachabilitySupervisors();
         (await import('@/utils/system/runtimeFetch')).resetRuntimeFetch();
+        // A renewal started by the last case may still be loading its modules.
+        await vi.dynamicImportSettled();
         vi.resetModules();
         vi.clearAllMocks();
         irohRuntimeMock.ensureHomeTunnel.mockClear();
