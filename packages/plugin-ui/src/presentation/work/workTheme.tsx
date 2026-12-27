@@ -13,6 +13,7 @@ import { HAPPIER_COLLECTION_LIST_METRICS } from '../collection/CollectionList.js
 import type { HappierStyleProp } from '../portableTypes.js';
 import { HappierInlineCode, renderHappierInlineCodeText } from '../text/InlineCode.js';
 import { HappierText } from '../text/Text.js';
+import { HAPPIER_TYPE_SCALE } from '../text/typeScale.js';
 import { softenHappierWorkColor, type HappierWorkStateColors, type HappierWorkStatusColors } from './workStatus.js';
 
 /**
@@ -182,7 +183,7 @@ export const HAPPIER_WORK_TEXT: Readonly<Record<HappierWorkTextRole, HappierWork
   cardWord: { weight: 'regular', fontSize: 12.5, lineHeight: 18 },
   cardMeta: { weight: 'regular', fontSize: 12, lineHeight: 18, tabular: true },
   cardFact: { weight: 'regular', fontSize: 12, lineHeight: 16, tabular: true },
-  mapLabel: { weight: 'semiBold', fontSize: 13.5, lineHeight: 18 },
+  mapLabel: { weight: 'semiBold', fontSize: HAPPIER_TYPE_SCALE.body.fontSize, lineHeight: HAPPIER_TYPE_SCALE.body.lineHeight },
   // A small map's step names read as words, not headings (lab `.wm.sm .wm-c .t`, DESIGN-9 P5).
   mapLabelCompact: { weight: 'medium', fontSize: 12, lineHeight: 16 },
   mapHeading: { weight: 'semiBold', fontSize: 13, lineHeight: 18 },
