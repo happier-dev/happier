@@ -99,12 +99,13 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
         preHandler: [gate, app.authenticate],
         config: { allowCommunityIndexPublisherToken: true as const },
     };
-    const publisherAction = (actionId: ActionId): Readonly<{ preHandler: typeof publisher.preHandler; config: FastifyContextConfig }> => ({
+    type AdmittedRoute = Readonly<{ preHandler: typeof publisher.preHandler; config: FastifyContextConfig }>;
+    const publisherAction = (actionId: ActionId): AdmittedRoute => ({
         ...publisher,
         config: { ...publisher.config, allowAdmittedRemoteMcpAction: actionId },
     });
     const native = { preHandler: [gate, app.authenticate, requirePresentUser] };
-    const admittedAction = (actionId: ActionId) => ({
+    const admittedAction = (actionId: ActionId): AdmittedRoute => ({
         preHandler: [gate, app.authenticate],
         config: { allowAdmittedRemoteMcpAction: actionId },
     });
