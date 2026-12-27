@@ -62,6 +62,39 @@ it('reads only demanded skill ids without warming or replacing the full library'
     } finally { await hook.unmount(); await home.dispose(); }
 });
 
+it('keeps the previous Home’s skills out of a retained library while the next Home fails', async () => {
+    const first = await createSeededSkillsHome('https://skills-library-first-scope.test', { skills: [{ id: 'first-home-skill' }] });
+    const firstScope = { serverId: first.home.id, accountId: 'artifact-account' };
+    const inventoryRequested = createDeferred<void>();
+    const releaseInventory = createDeferred<void>();
+    let next: Awaited<ReturnType<typeof createSeededSkillsHome>> | undefined;
+    const hook = await renderHook(({ scope }) => useSkillsLibrary(scope), { initialProps: { scope: firstScope } });
+    try {
+        await vi.waitFor(() => expect(hook.getCurrent().items).toContainEqual(expect.objectContaining({ skillId: 'first-home-skill' })));
+        next = await createSeededSkillsHome('https://skills-library-next-scope.test', {
+            skills: [], handleRequest: async (path, init) => {
+                if (path.split('?')[0] !== '/v1/artifacts' || (init?.method ?? 'GET') !== 'GET') return null;
+                inventoryRequested.resolve();
+                await releaseInventory.promise;
+                return Response.json({ error: 'unavailable' }, { status: 503 });
+            },
+        });
+        const scope = { serverId: next.home.id, accountId: 'artifact-account' };
+        await hook.rerender({ scope });
+        await inventoryRequested.promise;
+        expect(hook.getCurrent()).toMatchObject({ scope, status: 'loading', itemCount: null, items: [], errorCode: null });
+
+        releaseInventory.resolve();
+        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('unavailable'));
+        expect(hook.getCurrent()).toMatchObject({ scope, itemCount: null, items: [], errorCode: expect.any(String) });
+    } finally {
+        releaseInventory.resolve();
+        await hook.unmount();
+        await next?.dispose();
+        await first.dispose();
+    }
+});
+
 it('keeps an unpresented library cold and reads current skills only when demanded', async () => {
     const home = await createSeededSkillsHome('https://skills-presented-demand.test', { skills: [{ id: 'demanded-skill' }] });
     let enabled = false;
