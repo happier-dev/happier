@@ -320,10 +320,11 @@ function publicationResultOutcomes(result: ReviewCommentPublicationTransportResu
 function classifyPublicationClaims(
     params: ReviewCommentStorePublicationClaimParams,
     claims: readonly (ReviewCommentStoredPublicationClaim | undefined)[],
-): Readonly<{ origin: ReviewCommentStoredPublicationClaim | undefined; owned: readonly number[]; reused: ReadonlySet<number> }> {
+): Readonly<{ origin: ReviewCommentStoredPublicationClaim | undefined; owned: readonly number[]; replaced: ReadonlySet<number>; reused: ReadonlySet<number> }> {
     let origin: ReviewCommentStoredPublicationClaim | undefined;
     let missing = false;
     const owned: number[] = [];
+    const replaced = new Set<number>();
     const reused = new Set<number>();
     const conflict = () => new ReviewCommentOperationError(
         "review_comment_idempotency_conflict",
@@ -339,19 +340,26 @@ function classifyPublicationClaims(
             owned.push(index);
         } else {
             const entry = params.entries[index];
-            // A complete prior Review may lend its settled entry, but its sealed result
-            // is bound to that plan. The forge reconciles the stable provider marker.
-            if (params.verdictPublicationCorrelationId === null || !entry
-                || claim.lifecycle?.dispatchToken !== null
-                || !claim.lifecycle.result?.entries.some(previous =>
-                    previous.happierCommentId === entry.commentId
-                    && previous.publicationCorrelationId === entry.publicationCorrelationId
-                    && previous.outcome.kind === "published")) throw conflict();
-            reused.add(index);
+            const lifecycle = claim.lifecycle;
+            const at = lifecycle?.dispatchToken === null ? lifecycle.result?.entries.findIndex(previous =>
+                previous.happierCommentId === entry?.commentId
+                && previous.publicationCorrelationId === entry.publicationCorrelationId) ?? -1 : -1;
+            const instruction = lifecycle?.result && at >= 0 ? publicationClaimInstructions({
+                entryCount: lifecycle.result.entries.length, hasVerdict: false, lifecycle, allowDispatch: true,
+            }).entries[at] : undefined;
+            if (instruction === "dispatch" && params.settlement === undefined) {
+                // The earlier plan could send this entry again, so nothing of it is at the forge.
+                replaced.add(index);
+                owned.push(index);
+            } else if (instruction === "confirmed" && params.verdictPublicationCorrelationId !== null) {
+                // A complete prior Review may lend its settled entry, but its sealed result
+                // is bound to that plan. The forge reconciles the stable provider marker.
+                reused.add(index);
+            } else throw conflict();
         }
     });
-    if (origin && missing) throw conflict();
-    return { origin, owned, reused };
+    if (origin && (missing || replaced.size > 0)) throw conflict();
+    return { origin, owned, replaced, reused };
 }
 
 function publicationClaimInstructions(params: Readonly<{
@@ -1854,7 +1862,7 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
                         "A stored publication claim cannot be opened",
                     );
                 }
-                const { origin: first, owned, reused } = classifyPublicationClaims(params,
+                const { origin: first, owned, replaced, reused } = classifyPublicationClaims(params,
                     expectedCorrelations.map(correlation => claims.get(correlation) ?? undefined));
                 const ownedCorrelations = owned.map(index => expectedCorrelations[index]!);
                 if (!first) {
@@ -1884,15 +1892,21 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
                         v: 1, publicationPlanId: params.publicationPlanId,
                         lifecycle: { dispatchToken: params.dispatchToken, result: null },
                     });
-                    const claimRows = Prisma.join(owned.map(index => Prisma.sql`
+                    if (replaced.size > 0) await tx.$executeRaw(Prisma.sql`
+                        UPDATE review_comment_publication_correlations
+                        SET target_json = ${storedClaim}, created_at = ${params.createdAt}
+                        WHERE account_id = ${params.accountId}
+                            AND publication_correlation_id IN (${Prisma.join([...replaced].map(index => expectedCorrelations[index]!))})
+                    `);
+                    const claimRows = owned.filter(index => !replaced.has(index)).map(index => Prisma.sql`
                         (${expectedCorrelations[index]!}, ${params.accountId}, ${params.entries[index]?.commentId ?? null},
                             ${params.targetKey}, ${storedClaim}, ${params.createdAt})
-                    `));
-                    await tx.$executeRaw(Prisma.sql`
+                    `);
+                    if (claimRows.length > 0) await tx.$executeRaw(Prisma.sql`
                         INSERT INTO review_comment_publication_correlations (
                             publication_correlation_id, account_id, comment_id, target_key,
                             target_json, created_at
-                        ) VALUES ${claimRows}
+                        ) VALUES ${Prisma.join(claimRows)}
                     `);
                     return initialPublicationClaimResult({
                         publicationPlanId: params.publicationPlanId,
