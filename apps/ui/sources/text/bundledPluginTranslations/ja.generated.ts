@@ -8952,6 +8952,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.languageCode": "言語コード",
   "plugins.seo.ui.largestContentfulPaint": "最大要素の表示（LCP）",
   "plugins.seo.ui.lastCrawl": "最終クロール",
+  "plugins.seo.ui.lastDailySyncFailed": "Search Console の前回の毎日の同期に失敗しました。「サイトを編集」で Google アカウントを確認してください。",
   "plugins.seo.ui.latestCrawl": "最新のクロール",
   "plugins.seo.ui.learning": "学び",
   "plugins.seo.ui.linksAndCanonicals": "リンクと正規 URL",

@@ -8952,6 +8952,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.languageCode": "Codi d’idioma",
   "plugins.seo.ui.largestContentfulPaint": "Visualització de l’element més gran (LCP)",
   "plugins.seo.ui.lastCrawl": "Últim rastreig",
+  "plugins.seo.ui.lastDailySyncFailed": "L'última sincronització diària de Search Console ha fallat. Comprova el compte de Google a «Edita el lloc».",
   "plugins.seo.ui.latestCrawl": "Últim rastreig",
   "plugins.seo.ui.learning": "Aprenentatge",
   "plugins.seo.ui.linksAndCanonicals": "Enllaços i URL canòniques",
