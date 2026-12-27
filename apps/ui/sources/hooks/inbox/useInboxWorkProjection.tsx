@@ -30,7 +30,7 @@ import { useInboxPendingRequests } from './useInboxPendingRequests';
 import { useInboxSessionSource } from './useInboxSessionSource';
 import { InboxPluginDeclarationDemand } from './InboxPluginDeclarationDemand';
 import { InboxExecutionRunSourceBoundary, useInboxExecutionRunSource } from './useInboxExecutionRunSource';
-import { InboxArtifactSourceBoundary, useInboxArtifactRowDemand, useInboxArtifactSource } from './useInboxArtifactSource';
+import { InboxArtifactSourceBoundary, useInboxOtherHomeApprovals, useInboxArtifactRowDemand, useInboxArtifactSource } from './useInboxArtifactSource';
 import { useFullWorkflowAttentionSource, useAutomationAttentionSource, useInboxWorkflowOccurrenceRunIds, WorkflowAttentionSourceBoundary } from './useWorkflowAttentionSource';
 
 /**
@@ -142,7 +142,10 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
     const source = useActivityAttentionSource({ detailAddresses });
     // The full grouping census serves a presented Inbox or an explicit Action read.
     useInboxArtifactRowDemand(readsDetails);
-    const openApprovalEntries = useStorage(state => state.artifactListedOpenApprovals);
+    const focusedApprovals = useStorage(state => state.artifactListedOpenApprovals);
+    const otherHomeApprovals = useInboxOtherHomeApprovals();
+    const openApprovalEntries = React.useMemo(() => [...Object.values(focusedApprovals), ...otherHomeApprovals],
+        [focusedApprovals, otherHomeApprovals]);
     const artifactSource = useInboxArtifactSource();
     const profileScope = useStorage(state => state.profileScope);
     const pluginSessionInbox = useInboxPluginSessionRows(waitForInitialResourceCoverage);
@@ -278,7 +281,7 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         workflowServerId: workflowAttention.serverId,
         automationRuns,
         automationServerId: automationAttention.serverId,
-        openApprovals: Object.values(openApprovalEntries),
+        openApprovals: openApprovalEntries,
         stalledSessions,
         landings,
         snoozed,

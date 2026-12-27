@@ -23,6 +23,7 @@ import {
 } from '@/sync/ops/actions/approvalReplayRoute';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { TeamLinkDelivery } from '@/components/settings/teams/TeamLinkDelivery';
 import { Modal } from '@/modal';
@@ -78,7 +79,7 @@ export function assertApprovalExecutionSucceeded(execution: ApprovalExecutionV1)
     throw new ApprovalExecutionError(execution);
 }
 
-type ApprovalDecisionArtifact = Pick<DecryptedArtifact, 'id' | 'header'>;
+type ApprovalDecisionArtifact = Pick<DecryptedArtifact, 'id' | 'header' | 'sourceServerId' | 'ownerAccountId' | 'access'>;
 type ApprovalHomeRequest = ApprovalRequest | TargetActionApprovalRequestV1;
 
 function isTargetActionApproval(approval: ApprovalHomeRequest): approval is TargetActionApprovalRequestV1 {
@@ -160,6 +161,8 @@ export function useApprovalDecisionHandler(
     serverIdHint?: string | null,
 ): (decision: 'approve' | 'reject' | 'cancel', options?: ApprovalDecisionOptions) => Promise<boolean> {
     const { serverId, replayRoute } = useApprovalHome(artifact, approval, sessionId, serverIdHint);
+    const expectedAccountId = artifact.access === 'owner' && artifact.sourceServerId && serverId
+        && areServerProfileIdentifiersEquivalent(artifact.sourceServerId, serverId) ? artifact.ownerAccountId : undefined;
     const executor = React.useMemo(
         () => createDefaultActionExecutor({
             resolveServerIdForSessionId: (targetSessionId) => resolvePreferredServerIdForSessionId(targetSessionId) ?? null,
@@ -211,7 +214,7 @@ export function useApprovalDecisionHandler(
         // runs, and no live result, link or declined item belongs to this press.
         if ((!builtInApproval || builtInApproval.v === 2) && isApprovalRequestV2TerminalStatus(approval.status)) {
             const result = await executor.execute('approval.request.decide', { artifactId: artifact.id, decision },
-                { surface: 'ui', ...(serverId ? { serverId } : {}) });
+                { surface: 'ui', ...(serverId ? { serverId } : {}), expectedAccountId });
             requireActionSuccess(result);
             if (serverId) publishHomeAccountChange(serverId, [artifact.id], { changeKinds: ['artifact'] });
             const delivery = result.ok && typeof result.result === 'object' && result.result !== null && 'delivery' in result.result
@@ -272,7 +275,7 @@ export function useApprovalDecisionHandler(
             const decisionContext: ActionExecutorContext = { surface: 'ui',
                 ...(presentUser ? { authority: 'present_user' as const } : {}),
                 ...(serverId ? { serverId } : {}),
-                ...(account ? { expectedAccountId: account.accountId } : {}) };
+                expectedAccountId: expectedAccountId ?? account?.accountId };
             const readCurrentApproval = async () => {
                 const observed = await executor.execute('approval.request.get', { artifactId: artifact.id }, {
                     surface: 'ui', ...(serverId ? { serverId } : {}),
@@ -292,8 +295,7 @@ export function useApprovalDecisionHandler(
                 // keep their existing Open-only narrowing contract.
                 result = await executor.execute('approval.request.decide', decisionInput, {
                     ...decisionContext,
-                    ...(builtInApproval.executionOriginV1.accountId
-                        ? { expectedAccountId: builtInApproval.executionOriginV1.accountId } : {}),
+                    expectedAccountId: expectedAccountId ?? builtInApproval.executionOriginV1.accountId,
                 });
             }
             let outcome: unknown = result.ok ? result.result : null;
@@ -403,7 +405,7 @@ export function useApprovalDecisionHandler(
             if (publicPreparation.current === preparation) publicPreparation.current = null;
             if (!retainedForReveal) account?.dispose();
         }
-    }, [approval, artifact.id, awaitObservedSettlement, executor, replayRoute, serverId]);
+    }, [approval, artifact.id, awaitObservedSettlement, executor, expectedAccountId, replayRoute, serverId]);
     const mayAnswer = approval !== null && (approval.status === 'open' || readApprovedRequestContinuation(approval) === 'app');
     return React.useCallback((decision, options) => mayAnswer
         ? decideApprovalHere(artifact.id, options?.triggerConsent ? 'check_consent' : decision, () => decide(decision, options))

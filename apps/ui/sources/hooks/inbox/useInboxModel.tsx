@@ -379,7 +379,7 @@ function useCreateInboxModel(
         ? openInboxMachineSignInTarget({ target, binding: signInLifetime })
         : { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' }, [signInLifetime]);
 
-    const approvalSourceAddresses = React.useMemo(() => Object.values(openApprovalEntries).flatMap(entry => {
+    const approvalSourceAddresses = React.useMemo(() => openApprovalEntries.flatMap(entry => {
         const serverId = resolveApprovalHomeServerId(entry.source);
         const sessionId = entry.source.sessionId;
         return serverId && sessionId ? [{ serverId, sessionId, artifactId: entry.artifact.id }] : [];
@@ -445,8 +445,11 @@ function useCreateInboxModel(
     }, [workGroups, sessionPresentation, isRecordingVisible, workflowAttention.serverId, workflowRunOnceDeliveries, automationPresentation, profileScope?.serverId, openAccountNotices, signInPresentation.descriptions, nextBoundaryMs, executionRuns.entries, machineDeletionEntries, machineSignIns, discussionAttention.source, pluginDisplayNames, approvalSourceDisplayNames, reviewRequesterNames, profileScope?.accountId, pluginSessionInbox.rows, sessionsById, source.sessionListRowsByServerId, source.sessionMessagesById, attentionStandings]);
 
     const spansHomes = React.useMemo(
-        () => new Set(overview.candidates.map((candidate) => candidate.address?.serverId ?? candidate.serverId ?? '')).size > 1,
-        [overview.candidates],
+        () => new Set([
+            ...overview.candidates.map(candidate => candidate.address?.serverId ?? candidate.serverId),
+            ...openApprovalEntries.map(({ artifact }) => artifact.sourceServerId ?? profileScope?.serverId),
+        ].filter(Boolean)).size > 1,
+        [overview.candidates, openApprovalEntries, profileScope?.serverId],
     );
 
     const markAllReadTargets = sessionPresentation.markAllReadTargets;

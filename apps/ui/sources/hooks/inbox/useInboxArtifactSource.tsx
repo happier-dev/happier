@@ -11,10 +11,21 @@ import { BADGE_COUNT_MAX } from '@/components/ui/navigation/tabBadge/tabBadgeMod
 import { useStorage, useArtifactsLoaded, useInboxArtifactBodyHydration } from '@/sync/domains/state/storage';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ListedOpenApproval } from '@/sync/domains/artifacts/approvalArtifactAdmission';
+import { InboxOtherHomeApprovalReaders, type InboxOtherHomeApprovalRead } from './useInboxOtherHomeApprovals';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
-export type InboxArtifactSource = Readonly<{ scope: ServerAccountScope | null; phase: 'loading' | 'current' | 'partial' | 'failed'; retry: () => void }>;
+export type InboxArtifactSource = Readonly<{
+    scope: ServerAccountScope | null;
+    phase: 'loading' | 'current' | 'partial' | 'failed';
+    retry: () => void;
+    hasOtherHomeApprovals?: boolean;
+    otherHomeApprovalFailures?: readonly InboxOtherHomeApprovalRead[];
+}>;
 const SourceContext = React.createContext<InboxArtifactSource | null>(null);
+const OtherHomeApprovalDemand = React.createContext<(() => () => void) | null>(null);
+const NO_OTHER_HOME_APPROVALS: readonly ListedOpenApproval[] = Object.freeze([]);
+const OtherHomeApprovals = React.createContext(NO_OTHER_HOME_APPROVALS);
 const ItemsContext = React.createContext<InboxArtifactItems | null>(null);
 const OpenCountContext = React.createContext<number | null>(null);
 const NeedsYouCountContext = React.createContext<number | null>(null);
@@ -105,13 +116,45 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
         : (!exhausted && (rowsWanted || !windowSettled)) || bodies.pending ? 'loading'
         : loaded && items.complete && bodiesComplete ? 'current' : 'partial';
     const retry = React.useCallback(() => { inventory.retry(); bodies.retry(); }, [inventory.retry, bodies.retry]);
-    const source = React.useMemo(() => ({ scope, phase, retry }), [scope, phase, retry]);
-    return <SourceContext.Provider value={source}><OpenCountContext.Provider value={items.count}>
-        <NeedsYouCountContext.Provider value={items.needsYouCount}>
+    const [otherHomeDemand, setOtherHomeDemand] = React.useState(0);
+    const demandOtherHomes = React.useCallback(() => {
+        setOtherHomeDemand(value => value + 1);
+        return () => setOtherHomeDemand(value => value - 1);
+    }, []);
+    const [otherHomeReads, setOtherHomeReads] = React.useState<ReadonlyMap<string, InboxOtherHomeApprovalRead>>(() => new Map());
+    const publishOtherHome = React.useCallback((id: string, read: InboxOtherHomeApprovalRead | null) => {
+        setOtherHomeReads(previous => {
+            if (!read && !previous.has(id)) return previous;
+            const next = new Map(previous);
+            if (read) next.set(id, read);
+            else next.delete(id);
+            return next;
+        });
+    }, []);
+    const readOtherHomes = presented && otherHomeDemand > 0 && !!scope?.serverId;
+    const { approvals, failures } = React.useMemo(() => {
+        const reads = readOtherHomes ? [...otherHomeReads.values()] : [];
+        return { approvals: reads.length ? reads.flatMap(read => read.approvals) : NO_OTHER_HOME_APPROVALS,
+            failures: reads.filter(read => read.failed) };
+    }, [readOtherHomes, otherHomeReads]);
+    const combinedItems = React.useMemo(() => approvals.length === 0 ? items : {
+        ...items, openApprovals: [...items.openApprovals, ...approvals.map(row => row.artifact)],
+    }, [items, approvals]);
+    const hasOtherHomeApprovals = approvals.length > 0;
+    const source = React.useMemo(() => ({ scope, phase, retry, hasOtherHomeApprovals, otherHomeApprovalFailures: failures }),
+        [scope, phase, retry, hasOtherHomeApprovals, failures]);
+    return <SourceContext.Provider value={source}><OpenCountContext.Provider value={items.count + approvals.length}>
+        <NeedsYouCountContext.Provider value={items.needsYouCount + approvals.length}>
+        {readOtherHomes && scope ? <InboxOtherHomeApprovalReaders key={scope.serverId} activeServerId={scope.serverId}
+            publish={publishOtherHome} /> : null}
         {readNoticeAttention ? <InboxNoticeAttentionRead /> : null}
         <RowDemandContext.Provider value={demandRows}><BodyDemandContext.Provider value={demandBodies}>
             <ReadsAdmittedContext.Provider value={readsAdmitted}>
-                <ItemsContext.Provider value={items}>{props.children}</ItemsContext.Provider>
+                <OtherHomeApprovalDemand.Provider value={demandOtherHomes}>
+                    <OtherHomeApprovals.Provider value={approvals}>
+                        <ItemsContext.Provider value={combinedItems}>{props.children}</ItemsContext.Provider>
+                    </OtherHomeApprovals.Provider>
+                </OtherHomeApprovalDemand.Provider>
             </ReadsAdmittedContext.Provider>
         </BodyDemandContext.Provider></RowDemandContext.Provider>
         </NeedsYouCountContext.Provider>
@@ -198,4 +241,15 @@ export function usePublishedInboxAccountNotices(active: boolean) {
     const scope = useOptionalInboxArtifactSource()?.scope;
     const notices = React.useContext(ItemsContext)?.accountNotices;
     return React.useMemo(() => scope && notices ? { scope, notices } : null, [scope, notices]);
+}
+
+/** Only a presented Needs you page opens the other Homes' approval inventories. */
+export function useInboxOtherHomeApprovalDemand(active: boolean): void {
+    const presented = useLayoutPresentationActive();
+    const demand = React.useContext(OtherHomeApprovalDemand);
+    React.useLayoutEffect(() => active && presented && demand ? demand() : undefined, [active, presented, demand]);
+}
+
+export function useInboxOtherHomeApprovals(): readonly ListedOpenApproval[] {
+    return React.useContext(OtherHomeApprovals);
 }

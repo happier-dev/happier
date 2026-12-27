@@ -6,6 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierListDetailLayout, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useInboxOtherHomeApprovalDemand } from '@/hooks/inbox/useInboxArtifactSource';
 import type { InboxView as InboxContentView } from '@/components/inbox/InboxContent';
 import { createInboxItemRoute, readInboxView, resolveInboxItemPageRoute, resolveInboxNoticeOwnPageRoute, type InboxItemDetailContext, type InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 import { findInboxItemForFocus, readInboxItemSelectionKey } from '@/components/inbox/inboxItemNavigation';
@@ -76,6 +77,7 @@ const InboxViewContent = React.memo(function InboxViewContent(props: Readonly<{
     const focusedItem = props.focusedItem ?? null;
     const { routedView } = props;
     const view = routedView ?? 'needs_you';
+    useInboxOtherHomeApprovalDemand(view === 'needs_you');
     const setView = React.useCallback((next: InboxContentView) => {
         router.setParams({ view: next });
     }, [router]);

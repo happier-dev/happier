@@ -144,14 +144,14 @@ export const ApprovalInboxCard = React.memo(
   ): React.ReactElement => {
     const { theme } = useUnistyles();
     // The list knows this row from its header; the mounted row reads its own body for its decision facts.
-    useOpenApprovalArtifactBodyDemand(props.artifact);
+    useOpenApprovalArtifactBodyDemand(props.artifact, props.artifact.sourceServerId);
 
     const sessionId =
       typeof props.artifact.header?.sessionId === 'string'
         ? props.artifact.header.sessionId.trim()
         : '';
     // This device's profile for the Home that asked (the request may record another device's id).
-    const serverId = resolveApprovalHomeServerId(props.artifact.header);
+    const serverId = resolveApprovalHomeServerId(props.artifact.header, props.artifact.sourceServerId);
     // The requester Session is demanded like a visible list row while this card shows, so it is named, not "locked".
     const requesterSessions = React.useMemo(() => {
       const address = normalizeSessionAddress(serverId || null, sessionId || null);

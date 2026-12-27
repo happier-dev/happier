@@ -318,6 +318,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             clearApprovalClaim: (_artifactId: string) => {},
             workflowArtifacts, artifactAccessGrants, nameArtifact: async (_artifactId: string, _signal?: AbortSignal): Promise<void> => artifactUnavailable(), encodeArtifactListCursor,
             homeHubArtifactTransport: { read: artifactUnavailable, create: artifactUnavailable, update: artifactUnavailable } satisfies HomeHubArtifactTransportV1,
+            readOpenedArtifactListPage: async (_options: ArtifactListPageOptionsV1) => artifactUnavailable(),
             listArtifacts: async (_options: Parameters<WorkflowDefinitionArtifactOperations['list']>[0]) => artifactUnavailable(),
             listArtifactRevisions: async (_input: ArtifactActionInputV1<'artifact.revisions.list'>, _signal?: AbortSignal) => artifactUnavailable(),
             trimArtifactRevisions: async (_artifactId: string, _signal?: AbortSignal) => artifactUnavailable(),
@@ -1058,11 +1059,9 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 ...(artifact.sharedWithTeamScope === undefined ? {} : { sharedWithTeamScope: artifact.sharedWithTeamScope }),
                 publicAudience: availability ? artifact.publicAudience : opened?.publicAudience,
             });
-        const listArtifacts = async (options: ArtifactListPageOptionsV1) => {
-                // Explicit Account Actions own their capture; Session bootstrap cannot hold their reads.
+        const openArtifactListPage = async (options: ArtifactListPageOptionsV1) => {
+                // Explicit Account reads own their capture; Session bootstrap cannot hold them.
                 assertCurrent();
-                const skillInventoryReadStartedWith = options.coarseKind === 'skill' && canPublish()
-                    ? storage.getState().artifacts : undefined;
                 const page = await withArtifactReadSignal(options.signal, async borrowerSignal => {
                     // This finite Action reports failure to its presenter, which owns visible Retry.
                     const readOptions = { request, readTransport, ...options, serverId, signal: borrowerSignal, retry: 'none' as const };
@@ -1083,6 +1082,17 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                         || options.kinds?.includes('prompt_bundle.v2') === true
                         || options.kinds?.includes(workflowDefinitionArtifactSharingAdapterV1.kind) === true });
                 assertCurrent();
+                return { page, openedArtifacts };
+        };
+        const readOpenedArtifactListPage = async (options: ArtifactListPageOptionsV1) => {
+            const { page, openedArtifacts } = await openArtifactListPage(options);
+            return { items: openedArtifacts, nextCursor: page.nextCursor,
+                partial: Boolean(page.skippedRows) || page.items.length !== openedArtifacts.length };
+        };
+        const listArtifacts = async (options: ArtifactListPageOptionsV1) => {
+                const skillInventoryReadStartedWith = options.coarseKind === 'skill' && canPublish()
+                    ? storage.getState().artifacts : undefined;
+                const { page, openedArtifacts } = await openArtifactListPage(options);
                 if (skillInventoryReadStartedWith && openedArtifacts.length > 0 && canPublish()) {
                     throwIfAborted(options.signal);
                     // The focused Account's partial Skill page supplies addressable rows for
@@ -1092,7 +1102,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 const items = [];
                 let coverage: 'complete' | 'partial' = page.skippedRows ? 'partial' : 'complete';
                 let openedIndex = 0;
-                for (const artifact of artifacts) {
+                for (const artifact of page.items) {
                     if ('availability' in artifact) {
                         coverage = 'partial';
                         items.push(projectArtifactListItem(artifact, null, false, artifact.availability));
@@ -1567,7 +1577,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 if (!parsed.success) throw Object.assign(new Error('growth_worker_recipient_unavailable'), { code: 'growth_worker_recipient_unavailable' });
                 return parsed.data;
             },
-            workflowArtifacts, homeHubArtifactTransport, artifactAccessGrants, nameArtifact, encodeArtifactListCursor, listArtifacts,
+            workflowArtifacts, homeHubArtifactTransport, artifactAccessGrants, nameArtifact, encodeArtifactListCursor, listArtifacts, readOpenedArtifactListPage,
             listArtifactRevisions: async (input: ArtifactActionInputV1<'artifact.revisions.list'>, operationSignal?: AbortSignal,
                 retained?: NonNullable<import('@happier-dev/protocol/actions/executor/types').ActionExecutorContext['artifactBinaryTransfer']>['retained']) => {
                 assertCurrent();

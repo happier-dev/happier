@@ -1,10 +1,11 @@
 import * as React from 'react';
+import { resolveApprovalHomeSentenceName } from '@/components/approvals/approvalRequesterLabels';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { usePrimaryFocusReturn } from '@/keyboard/focusReturn';
 import { useInboxEmptyFocusRequest } from '@/activity/source/pendingNavigationRuntime';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { MachineVitalsNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
-import { happierPageTextMetrics, type HappierSceneId } from '@happier-dev/plugin-ui/presentation';
+import { happierPageTextMetrics, joinHappierFacts, type HappierSceneId } from '@happier-dev/plugin-ui/presentation';
 import { Platform, View } from 'react-native';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { InboxRowSelectionScope, InboxSelectionBar, InboxSplitDetailFocusReturn, useInboxSelection } from './InboxSelection';
@@ -479,7 +480,8 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         void retrySignInNotices?.();
     } } : undefined;
     const sessionUpdatesIncomplete = view === 'updates' && model.sessionListHasMore;
-    const sourcesComplete = model.artifactSource.phase === 'current' && !sourcesIncomplete
+    const otherHomeFailures = view === 'needs_you' ? model.artifactSource.otherHomeApprovalFailures : undefined;
+    const sourcesComplete = model.artifactSource.phase === 'current' && !sourcesIncomplete && !otherHomeFailures?.length
         && !sessionUpdatesIncomplete && !model.discussionAttention.hasMore;
 
     // A notice or another update is read by its own source; Sessions are read together.
@@ -607,6 +609,13 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
 
     const before = (
         <>
+            {otherHomeFailures?.map(({ serverId, retry }) => (
+                <FreshnessSlot key={serverId} page={page}>
+                    <SurfaceFreshnessLine testID={`inbox.approvals_unavailable.${serverId}`}
+                        reason={joinHappierFacts(resolveApprovalHomeSentenceName(serverId), t('inbox.work.stale.sources'))} glyph="warning"
+                        action={{ label: t('common.retry'), onPress: retry }} />
+                </FreshnessSlot>
+            ))}
             {sourcesIncomplete ? (
                 viewHasRows ? (
                     <FreshnessSlot page={page}>

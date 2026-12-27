@@ -289,7 +289,8 @@ export function buildInboxWorkGroups(input: InboxWorkGroupsInput, previous?: rea
     for (const entry of input.openApprovals) {
         const { artifact } = entry;
         const automation = readApprovalArtifactAutomationOrigin(artifact);
-        const item: InboxWorkItem = { kind: 'approval', key: `approval:${artifact.id}`, artifact, approval: entry };
+        const key = artifact.sourceServerId ? `approval:${JSON.stringify([artifact.sourceServerId, artifact.id])}` : `approval:${artifact.id}`;
+        const item: InboxWorkItem = { kind: 'approval', key, artifact, approval: entry };
         // The writer's header list fact (verified against the body when read); the origin Home is the header's.
         const serverId = typeof entry.source.serverId === 'string' ? entry.source.serverId : null;
         if (automation && serverId) {
