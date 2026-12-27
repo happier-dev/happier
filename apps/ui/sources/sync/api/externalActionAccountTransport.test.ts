@@ -2754,7 +2754,8 @@ describe('captured Account Action response decoding', () => {
                         capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'edit', canApprovePermissions: false }] }) } } : { ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
                     material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
                     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
-                    ownerMetadata: { ...owner.ownerMetadata, sessionId: id,
+                    // The earlier Run named a Session converted from 0.2: its record names the Session's own key, not its id.
+                    ownerMetadata: { ...owner.ownerMetadata, ...(id === 'own-not-named' ? { sessionKeyDigest: computeSessionKeyDigestV1(id, dataKey) } : { sessionId: id }),
                         ...(id === 'own-other-key' ? { sessionKeyDigest: computeSessionKeyDigestV1(id, sessionKeys.get('own-here')!) } : {}) },
                     randomBytes: getRandomBytes }) }) };
         };

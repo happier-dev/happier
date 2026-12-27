@@ -70,15 +70,21 @@ async function runWithEnvelopeCollectionAuthority<TResult>(
     return await runWithSessionEnvelopeAuthority(options, bound => operation({ ...bound, sessionId: options.sessionId }));
 }
 
-/** From the owner metadata only this Account can seal, never from the Home's own row. */
+/**
+ * From the owner metadata only this Account can seal, never from the Home's own row. It has to be this Session's: a new
+ * Session is named by its id, one converted from 0.2 by its own key alone.
+ */
 function readOwnSessionMachineId(
     sessionId: string,
+    sessionDataKey: Uint8Array,
     envelope: SessionOwnerMetadataEnvelopeV1 | null | undefined,
     credentials: AuthCredentials | null | undefined,
     contentRoot: Uint8Array | undefined,
 ): string | null {
     const ownerMetadata = openOwnSessionOwnerMetadata(envelope, credentials, contentRoot);
-    return ownerMetadata?.sessionId === sessionId ? ownerMetadata.workspace?.machineId ?? null : null;
+    if (!ownerMetadata || !sessionKeyAgreesWithOwnerMetadataV1(ownerMetadata, sessionId, sessionDataKey)) return null;
+    const named = ownerMetadata.sessionId === undefined ? ownerMetadata.sessionKeyDigest !== undefined : ownerMetadata.sessionId === sessionId;
+    return named ? ownerMetadata.workspace?.machineId ?? null : null;
 }
 
 /** The keys of those Sessions this Account owns and that run on this Machine, read from what this device itself opens. */
@@ -94,10 +100,10 @@ export async function readOwnSessionKeysOnMachine({ authority, sessionIds, machi
         for (const [sessionId, { detail }] of rows) {
             if (detail?.status !== 200 || detail.body.session.encryptionMode !== 'e2ee') continue;
             const { session } = detail.body;
-            const ownerMetadata = openOwnSessionOwnerMetadata(session.ownerMetadata, credentials, contentRoot);
-            if (ownerMetadata?.sessionId !== sessionId || ownerMetadata.workspace?.machineId !== machineId) continue;
             const opened = await readTransferableSessionKey({ session, encryption });
-            if (opened && sessionKeyAgreesWithOwnerMetadataV1(ownerMetadata, sessionId, opened.dataKey)) keys.push({ sessionId, dataKey: opened.dataKey });
+            if (opened && readOwnSessionMachineId(sessionId, opened.dataKey, session.ownerMetadata, credentials, contentRoot) === machineId) {
+                keys.push({ sessionId, dataKey: opened.dataKey });
+            }
         }
     } finally {
         contentRoot?.fill(0);
@@ -218,7 +224,7 @@ export function deliverDueSessionDataKeyEnvelopes(
                         const { dataKey: sessionDataKey, sharedMetadata } = opened;
                         const { ownerMetadata } = detail.body.session;
                         if (!isChosenByOwner(item, provenEmbeds, { shareStatement: sharedMetadata.teamShareStatementV1,
-                            readMachineId: () => readOwnSessionMachineId(sessionId, ownerMetadata, credentials, contentRoot) })) return null;
+                            readMachineId: () => readOwnSessionMachineId(sessionId, sessionDataKey, ownerMetadata, credentials, contentRoot) })) return null;
                         switch (recipient.kind) {
                             case 'account': {
                                 const sealed = await sealCurrentSessionAccountRecipientV1({

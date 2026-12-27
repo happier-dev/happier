@@ -13,7 +13,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
-import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { computeSessionKeyDigestV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import {
     createSessionEmbedRecipientContextV1,
     PatchSessionDataKeyEnvelopeRequestV1Schema,
@@ -129,7 +129,7 @@ it('delivers on return only to proved Embeds and named people, once per due gran
     const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
     const writer = await Encryption.create(secret);
     const createSession = async (sessionId: string, fill: number, machineId: string | null,
-        statement?: ShareStatementV1, includeOwnerMetadata = true) => {
+        statement?: ShareStatementV1, includeOwnerMetadata = true, sealedKey?: Uint8Array, converted = false) => {
         const dataKey = new Uint8Array(32).fill(fill);
         await writer.initializeSessions(new Map([[sessionId, dataKey]]));
         const detail = V2SessionByIdResponseSchema.parse({ session: {
@@ -138,7 +138,8 @@ it('delivers on return only to proved Embeds and named people, once per due gran
             metadata: await writer.getSessionEncryption(sessionId)!.encryptRaw({ v: 1, ...(statement ? { teamShareStatementV1: statement } : {}) }),
             ...(includeOwnerMetadata ? { ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                ownerMetadata: { v: 1, ...(machineId ? { workspace: { machineId } } : {}) },
+                ownerMetadata: { v: 1, ...(machineId ? { workspace: { machineId } } : {}),
+                    ...(sealedKey ? { ...(converted ? {} : { sessionId }), sessionKeyDigest: computeSessionKeyDigestV1(sessionId, sealedKey) } : {}) },
                 material: { type: 'legacy', secret }, randomBytes,
             }) } : {}),
             dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(dataKey, { suite: 'self', purpose: 'session' })),
@@ -175,6 +176,11 @@ it('delivers on return only to proved Embeds and named people, once per due gran
         ['chosen', await createSession('chosen', 11, null)],
         [machineSessionId, { dataKey: machineDataKey, detail: { session: created.session } }],
         ['legacy-machine', await createSession('legacy-machine', 12, 'laptop')],
+        ['other-key', await createSession('other-key', 17, 'laptop', undefined, true, machineDataKey!)],
+        // A Session converted from 0.2 names its own key and nothing more.
+        ['converted', await createSession('converted', 18, 'laptop', undefined, true, new Uint8Array(32).fill(18), true)],
+        ['converted-other-key', await createSession('converted-other-key', 19, 'laptop', undefined, true, machineDataKey!, true)],
+        ['converted-elsewhere', await createSession('converted-elsewhere', 20, 'desktop', undefined, true, new Uint8Array(32).fill(20), true)],
         ['child-no-owner', await createSession('child-no-owner', 16, 'laptop', undefined, false)],
         ['private', await createSession('private', 13, 'desktop')],
         ['shared-with-person', await createSession('shared-with-person', 14, 'desktop', sharedWithPerson)],
@@ -199,6 +205,10 @@ it('delivers on return only to proved Embeds and named people, once per due gran
             due('chosen', owned),
             due(machineSessionId, owned),
             due('legacy-machine', owned),
+            due('other-key', owned),
+            due('converted', owned),
+            due('converted-other-key', owned),
+            due('converted-elsewhere', owned),
             due('child-no-owner', owned),
             due('private', owned),
             // A key the binding doesn't cover, under the owner's Embed ID and under another one.
@@ -245,7 +255,7 @@ it('delivers on return only to proved Embeds and named people, once per due gran
     await syncRuntime.resumeSync('socket-reconnect');
     await waitForHomeGovernance(() => expect(deliveries.length).toBeGreaterThanOrEqual(2));
     await flushHookEffects({ cycles: 20, turns: 5 });
-    expect(deliveries.map(({ sessionId }) => sessionId).sort()).toEqual(['chosen', machineSessionId, 'shared-with-person'].sort());
+    expect(deliveries.map(({ sessionId }) => sessionId).sort()).toEqual(['chosen', 'converted', machineSessionId, 'shared-with-person'].sort());
     const kem = await loadXWingDraft11();
     for (const { sessionId, body } of deliveries) {
         const delivery = PatchSessionDataKeyEnvelopeRequestV1Schema.parse(body);
@@ -264,7 +274,7 @@ it('delivers on return only to proved Embeds and named people, once per due gran
     await syncRuntime.resumeSync('socket-reconnect');
     await waitForHomeGovernance(() => expect(dueReads).toBe(2));
     await flushHookEffects({ cycles: 20, turns: 5 });
-    expect(deliveries).toHaveLength(3);
+    expect(deliveries).toHaveLength(4);
 });
 
 it.each([
