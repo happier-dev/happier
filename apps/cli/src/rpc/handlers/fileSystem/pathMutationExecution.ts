@@ -92,9 +92,7 @@ function isRootPath(resolvedPath: string, rootPath: string | undefined, deps: Fi
   return policyRoots.some((root) => target === pathIdentity(root));
 }
 
-function pathsOverlap(from: string, to: string): boolean {
-  const source = pathIdentity(from);
-  const destination = pathIdentity(to);
+function pathsOverlap(source: string, destination: string): boolean {
   const contains = (parent: string, child: string) => {
     const suffix = relative(parent, child);
     return suffix === '' || (suffix !== '..' && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix));
@@ -214,7 +212,16 @@ export async function executeFilesystemMutationAction(
     if (isRootPath(from.resolvedPath, rootPath, params) || isRootPath(to.resolvedPath, rootPath, params)) {
       return filesystemMutationFailure('Cannot mutate the working directory root', 'root_refused');
     }
-    if (pathsOverlap(from.resolvedPath, to.resolvedPath)) {
+    const fromIdentity = pathIdentity(from.resolvedPath);
+    const toIdentity = pathIdentity(to.resolvedPath);
+    const overlap = pathsOverlap(fromIdentity, toIdentity);
+    const fromName = basename(from.resolvedPath);
+    const toName = basename(to.resolvedPath);
+    const foldedName = fromName.toLowerCase();
+    const caseOnlyRename = actionId === 'daemon.filesystem.rename'
+      && dirname(from.resolvedPath) === dirname(to.resolvedPath)
+      && fromName !== toName && foldedName === toName.toLowerCase();
+    if (overlap && !(caseOnlyRename && fromIdentity === toIdentity)) {
       return filesystemMutationFailure('Source and destination paths overlap', 'paths_overlap');
     }
     // Establish source existence before any destructive overwrite of the destination.
@@ -223,7 +230,15 @@ export async function executeFilesystemMutationAction(
       if (error.code === 'ENOENT') return null;
       throw error;
     });
-    if (destinationEntry && !input.overwrite) return filesystemMutationFailure('Destination already exists', 'destination_exists');
+    // Two case spellings can resolve to one directory entry. Hard links share
+    // the same inode too, so require a single matching entry in the parent.
+    const sameEntry = caseOnlyRename && destinationEntry !== null
+      && sourceEntry.dev === destinationEntry.dev && sourceEntry.ino === destinationEntry.ino
+      && (await source.readdir(dirname(from.resolvedPath))).filter(entry => entry.name.toLowerCase() === foldedName).length === 1;
+    if (destinationEntry && !sameEntry) {
+      if (overlap) return filesystemMutationFailure('Source and destination paths overlap', 'paths_overlap');
+      if (!input.overwrite) return filesystemMutationFailure('Destination already exists', 'destination_exists');
+    }
     if (actionId === 'daemon.filesystem.copy') {
       const recursive = 'recursive' in input && input.recursive;
       if (sourceEntry.isDirectory() && !recursive) return filesystemMutationFailure('Refusing to copy a directory without recursive=true', 'recursive_required');
@@ -287,7 +302,7 @@ export async function executeFilesystemMutationAction(
     await source.mkdir(dirname(to.resolvedPath), { recursive: true });
     await params.assertCurrentAuthority?.();
     // The system replaces a file by a file in one step, on Windows too, but not where a folder is involved.
-    if (destinationEntry && (sourceEntry.isDirectory() || destinationEntry.isDirectory())) {
+    if (destinationEntry && !sameEntry && (sourceEntry.isDirectory() || destinationEntry.isDirectory())) {
       const outcome = await replaceWorkspaceEntry(source, from.resolvedPath, to.resolvedPath);
       if (outcome.status === 'restored') throw outcome.error;
     } else await source.rename(from.resolvedPath, to.resolvedPath);

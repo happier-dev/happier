@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { statSync } from 'node:fs';
@@ -792,6 +792,44 @@ describe('filesystem path mutations', () => {
       rmSync(workspace, { recursive: true, force: true });
     }
   });
+
+  it.each(['same entry', 'free destination', 'distinct hard link'] as const)(
+    'renames only the capitalization when appropriate (%s)', async (shape) => {
+      const workspace = mkdtempSync(join(tmpdir(), 'happier-files-rename-case-'));
+      const from = join(workspace, 'notes');
+      const to = join(workspace, 'Notes');
+      try {
+        if (shape === 'distinct hard link') {
+          writeFileSync(from, 'original');
+          // A case-sensitive volume can have two entries for the same inode.
+          if (existsSync(to)) return;
+          linkSync(from, to);
+        } else {
+          mkdirSync(from);
+          writeFileSync(join(from, 'draft'), 'original');
+        }
+        // Supply the lookup fact of a case-insensitive filesystem while keeping
+        // the directory listing and rename effect on real entries.
+        const source = shape === 'same entry' ? {
+          ...localWorkspaceSource,
+          lstat: (path: string) => localWorkspaceSource.lstat(path === to ? from : path),
+        } : localWorkspaceSource;
+        const rename = () => executeFilesystemMutationAction({
+          ...mutationDeps(workspace), actionId: 'daemon.filesystem.rename',
+          input: { rootPath: workspace, from: 'notes', to: 'Notes', overwrite: false },
+        });
+        const result = await runWithWorkspaceSource(source, rename);
+        if (shape === 'distinct hard link') {
+          expect(result).toMatchObject({ success: false });
+          expect(readdirSync(workspace).sort()).toEqual(['Notes', 'notes']);
+          expect(readFileSync(to, 'utf8')).toBe('original');
+        } else {
+          expect(result).toEqual({ success: true });
+          expect(readdirSync(workspace)).toEqual(['Notes']);
+          expect(readFileSync(join(to, 'draft'), 'utf8')).toBe('original');
+        }
+      } finally { rmSync(workspace, { recursive: true, force: true }); }
+    });
 
   it.each(['file over file', 'folder over folder', 'file over folder', 'folder over file'] as const)(
     'keeps source and destination when a rename over an existing entry fails, then replaces it (%s)', async shape => {
