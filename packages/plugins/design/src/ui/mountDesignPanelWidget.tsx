@@ -62,7 +62,7 @@ type MountInput = Readonly<{
     executeAction: (actionId: string, input: JsonValue, options: { signal: AbortSignal }) => Promise<unknown>;
     readCandidate: (ref: DesignPanelVariantRef, options: { signal: AbortSignal }) => Promise<DesignArtifactEditorOpened>;
     readInvocations?: (runId: string, options: { signal: AbortSignal }) => Promise<unknown>;
-    observeInvocations?: (runId: string, receive: (result: unknown) => void, options: { signal: AbortSignal }) => Promise<{ dispose: () => void }>;
+    observeInvocations?: (runId: string, receive: (result: unknown) => void, options: { signal: AbortSignal; onInterrupted: (cause?: unknown) => void }) => Promise<{ dispose: () => void }>;
     onOpenInDetails: OpenCandidates;
     onImplement: (candidate: DesignPanelCandidateSelection) => void | Promise<void>;
     prepareMix?: (parts: readonly DesignMixPart[], candidates: readonly DesignPanelCandidateSelection[], controls: {
@@ -681,7 +681,12 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             if (engine === undefined) return;
             const source = readDesignPanelAcceptedInput(accepted);
             if (typeof source.brief !== 'string') throw new Error(say('plugins.design.ui.theOriginalDesignPanelInputs', 'The original Design panel inputs are unavailable.'));
-            const titles = [...rows.values()].filter(row => row.selection).map(row => row.variant.title);
+            const titles: string[] = [];
+            for (const [index, row] of rows) {
+                const outcome = outcomes.get(index);
+                if (outcome?.status !== 'completed') continue;
+                titles.push(row.selection ? row.variant.title : outcome.results.variant.hypothesis || row.variant.title);
+            }
             const idea = engines.length > 1 ? designPanelDirection(mode, index) : undefined;
             const brief = [source.brief, ...(idea ? [`Try this direction: ${idea}`] : []),
                 ...(titles.length ? [`Designs already drawn: ${titles.join(', ')}.`] : [])].join('\n\n');
@@ -961,23 +966,24 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             render();
             const settled = new AbortController();
             const watchSignal = AbortSignal.any([lifetime.signal, settled.signal]);
-            const watch = input.observeInvocations?.(runId, result => {
-                if (lifetime.signal.aborted) return;
-                if (improvement) {
-                    if (ingestImprovement(result, improvement)) render();
-                } else {
-                    void receive(result);
-                }
-            }, { signal: watchSignal });
-            void watch?.then(subscription => {
-                if (watchSignal.aborted) subscription.dispose();
-                else watchSignal.addEventListener('abort', () => subscription.dispose(), { once: true });
-            }).catch(() => {
-                // The terminal summary still settles the card if the incremental observation fails.
+            const { observeInvocations } = input;
+            const interrupted = observeInvocations && new Promise<never>((_resolve, reject) => {
+                void observeInvocations(runId, result => {
+                    if (watchSignal.aborted) return;
+                    if (improvement) {
+                        if (ingestImprovement(result, improvement)) render();
+                    } else {
+                        void receive(result);
+                    }
+                }, { signal: watchSignal, onInterrupted: reject }).then(subscription => {
+                    if (watchSignal.aborted) subscription.dispose();
+                    else watchSignal.addEventListener('abort', () => subscription.dispose(), { once: true });
+                }).catch(reject);
             });
             let observation: { run: WorkflowRunSummaryV1; result?: unknown };
             try {
-                const waited = await input.executeAction('workflow.run.wait', { runId, conditions: ['terminal'] }, options);
+                const wait = input.executeAction('workflow.run.wait', { runId, conditions: ['terminal'] }, { signal: watchSignal });
+                const waited = await (interrupted ? Promise.race([wait, interrupted]) : wait);
                 lifetime.signal.throwIfAborted();
                 if (isPluginActionApprovalRequestCreated(waited)) throw new Error(say('plugins.design.ui.followingThisDesignPanelRequires', 'Following this Design panel requires approval.'));
                 const observed = WorkflowRunWaitResultV1Schema.safeParse(waited);

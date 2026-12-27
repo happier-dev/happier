@@ -264,7 +264,10 @@ it('drops earlier parts for an empty new round while Try again carries them to o
     const target = { ref, revision, frames: [{ frameId: 'f1', frameRevision: frame.frameRevision }] };
     const evidence = [{ ref: { serverId: session.serverId, artifactId: 'context' }, revision }];
     const agents = ['codex', 'claude', 'gemini'].map(name => ({ agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${name}`, localId: name } } }));
-    const outcome = { variants: [candidate(0, centered), { index: 1, status: 'failed', reason: 'provider_unavailable' }, candidate(2, split)] };
+    const savedWithoutPreview = candidate(0, centered);
+    const hypothesis = 'Compare both plans before signup';
+    const outcome = { variants: [{ ...savedWithoutPreview, results: { variant: { ...savedWithoutPreview.results.variant, hypothesis } } },
+        { index: 1, status: 'failed', reason: 'provider_unavailable' }, candidate(2, split)] };
     let original: Record<string, unknown> | undefined;
     let admitted: Record<string, unknown> | undefined;
     const reads: string[] = [];
@@ -298,6 +301,9 @@ it('drops earlier parts for an empty new round while Try again carries them to o
         if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, inputs: original, output: outcome });
         expect(id).toBe(DESIGN_ACTION_IDS.panelStart);
         return designPanelStartAction.run(value, context);
+    }, launchInput, async ref => {
+        if (ref.artifactId === centered.artifactId) throw new Error('The saved preview could not be opened.');
+        return { artifactId: ref.artifactId, revision: ref.revision, title: 'Pricing comparison', work: seed };
     });
     await act(async () => panel.tab(2).click());
     const prior = Promise.withResolvers<void>();
@@ -315,6 +321,7 @@ it('drops earlier parts for an empty new round while Try again carries them to o
         request: { brief: expect.stringMatching(/Explain the plans[\s\S]*Try this direction:[\s\S]*Designs already drawn:/), references: keep },
         engines: [(original!.engines as unknown[])[1]],
     });
+    expect(admitted).toMatchObject({ request: { brief: expect.stringContaining(`Designs already drawn: ${hypothesis}, Pricing comparison.`) } });
 });
 
 describe('mounted Design panel result', () => {
@@ -551,6 +558,45 @@ describe('mounted Design panel result', () => {
             title: 'Second finished preview', work: createPricingHeroResult() }));
         expect(titles()).toHaveLength(2);
         expect(read).toHaveBeenCalledTimes(2);
+    });
+
+    it('lets Load again recover a refused invocation watch before the other variant finishes', async () => {
+        const terminal = Promise.withResolvers<unknown>();
+        const saved = candidate(0, centered);
+        const waitingSignals: AbortSignal[] = [];
+        const execute = vi.fn<Parameters<typeof mountDesignPanelWidget>[0]['executeAction']>(async (id, _value, options) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ inputs: { engines: [{}, {}] } });
+            if (id === 'workflow.run.wait') {
+                waitingSignals.push(options!.signal!);
+                return terminal.promise;
+            }
+            return { discussions: [], nextCursor: null };
+        });
+        const watch = vi.fn<NonNullable<Parameters<typeof mountDesignPanelWidget>[0]['observeInvocations']>>()
+            .mockRejectedValueOnce(new Error('Following this Design panel was interrupted.'))
+            .mockImplementation(async (_run, receive) => {
+                receive(WorkflowInvocationListResultV1Schema.parse({ invocations: [], parentRevision: 1,
+                    invocationDetails: [{
+                        index: { id: 'variant-0', runId, sequence: '1', parentRecordId: null,
+                            memberOrdinal: '0', attempt: '0', contentRevision: '1', lifecycle: 'completed', createdAt: at, updatedAt: at },
+                        parentRevision: 1,
+                        progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0', logicalInvocationRecordId: 'variant-0',
+                            invocationPath: { blockId: 'variant', scope: [{ kind: 'iteration', blockId: 'variants', index: 0 }] },
+                            result: saved.results.variant },
+                    }],
+                }));
+                return { dispose() {} };
+            });
+        const panel = await fixture(execute, launchInput, undefined, watch);
+        expect(panel.element.querySelector('[role=alert]')?.textContent).toContain('The run may still be drawing.');
+        await act(async () => panel.button('Load again').click());
+        expect(panel.tab(1).getAttribute('aria-label')).toContain('Centered headline');
+        expect(waitingSignals.filter(signal => !signal.aborted)).toHaveLength(1);
+        expect(execute.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.panelStart)).toBe(false);
+        await act(async () => terminal.resolve({ observation: 'terminal', matchedCondition: 'terminal', run: run(true),
+            result: { variants: [saved, candidate(1, split)] } }));
+        expect(panel.element.textContent).not.toContain('The run may still be drawing.');
+        expect(panel.readCandidate.mock.calls.filter(([ref]) => ref.artifactId === centered.artifactId)).toHaveLength(1);
     });
 
     it('opens the same saved revision again after a failed open without starting an engine', async () => {

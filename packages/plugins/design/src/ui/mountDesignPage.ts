@@ -898,7 +898,9 @@ export async function mountDesignPage(context: RenderContext) {
                 const read = () => readInvocations(runId, watchOptions).then(receive, () => undefined);
                 const observation = await hostApi.watchResource(invocationResource(runId), event => {
                     if (event.kind === 'invalidated') void read();
-                }, watchOptions);
+                    else if (event.kind === 'error') watchOptions.onInterrupted(new PluginError({ code: event.code }));
+                    else if (event.kind === 'complete') watchOptions.onInterrupted();
+                }, { signal: watchOptions.signal });
                 if (observation.initialSnapshot) {
                     receive(parseInvocations(observation.initialSnapshot.bytes));
                 } else {
