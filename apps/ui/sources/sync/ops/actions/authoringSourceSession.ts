@@ -18,7 +18,8 @@ export async function readAuthoringSourceSession(account: LazyActionAccountConte
         && areServerAccountScopesEqual(state.profileScope, account.accountLifetime.scope)
         ? selectSessionViewShellSessionForRouteState(state, source.sessionId, source.serverId)
         : null;
-    const session = held ?? (await runWithServerRequestAuthorityForServerAccountScope({
+    // A list row holds only what the list displays, not the accounts the Session ran with: read those from its Home.
+    const session = held && held.metadataProjection !== 'displayOnly' ? held : (await runWithServerRequestAuthorityForServerAccountScope({
         scope: account.accountLifetime.scope, activeRequest: account.request,
     }, authority => readSessionSnapshotForAuthority({ authority, sessionId: source.sessionId,
         signal, isCurrent: account.accountLifetime.isCurrent }))).session;

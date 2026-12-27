@@ -4446,6 +4446,8 @@ describe('multi-Home Session creation composition', () => {
         { source: 'ran on another account than the saved default', bound: 'studio', sent: 'studio' },
         { source: 'names no account', bound: null, sent: 'mine' },
         { source: 'is read only at a second try', bound: 'studio', sent: 'studio', unreadableAtFirst: true },
+        { source: 'is known there only from the Session list', bound: 'studio', sent: 'studio', listedOnly: true },
+        { source: 'is known there only from the Session list and names no account', bound: null, sent: 'mine', listedOnly: true },
     ] as const)('starts a continued draft opened on another device with the account it shows when the earlier Session $source', async ({ bound, sent, ...first }) => {
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
         await arrangeHomeB();
@@ -4496,7 +4498,17 @@ describe('multi-Home Session creation composition', () => {
         // The account chosen for a draft stays on the device where it was chosen.
         writeSessionDraftLocalSupplement({ scope, address: { kind: 'newSession', draftId }, patch: { newSessionLocalState: null } });
         readable = !('unreadableAtFirst' in first);
-        const hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeBScopeId, draftId });
+        const listedOnly = 'listedOnly' in first;
+        if (listedOnly) {
+            const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+            await profiles.setActiveServerId(homeBScopeId, { scope: 'device' });
+            await profiles.setActiveServerId(homeBScopeId, { scope: 'tab' });
+            storage.getState().activateProfileScope(scope);
+            storage.setState(state => ({ sessionListRowsByServerId: { ...state.sessionListRowsByServerId,
+                [homeBScopeId]: { earlier: buildSessionListRenderableFromSession(source) } } }));
+        }
+        const hook = await renderProductionCreateCaller({ targetServerId: homeBScopeId, draftId,
+            ...(listedOnly ? { activeServerId: homeBScopeId, accountId: 'account-b' } : { activeServerId: homeAScopeId }) });
         try {
             await vi.waitFor(() => expect(getConnectedAccountCatalogValue(scope, 'purposes')).toMatchObject({ status: 'ready', stale: false }));
             await flushHookEffects({ cycles: 8, turns: 4 });
