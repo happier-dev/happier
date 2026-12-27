@@ -1696,8 +1696,11 @@ Definitions have four leaf kinds:
   Each step can run in a Session or as a background run.
 - **Action** invokes one declared host or plugin Action with typed input bindings.
   An Action that declares execution-run completion waits for those Runs and uses
-  its terminal result. Plugin Actions available to Agents can run as steps
-  when placed on a Machine or an Account.
+  its terminal result. In 0.3 development, a step that starts an execution Run
+  with `waitForCompletion` enabled requires the Run to succeed. If the Run fails
+  or the wait expires, the step fails and keeps the Run details in its result.
+  Plugin Actions available to Agents can run as steps when placed on a Machine
+  or an Account.
 - **Run a workflow** executes another definition as an inline nested frame in
   the same Run. Its inputs and child definition are frozen at admission.
 - **Wait for you** waits for a human response without starting an Agent. If it

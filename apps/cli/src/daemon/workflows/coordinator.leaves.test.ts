@@ -403,6 +403,81 @@ describe('workflow Action leaves', () => {
     expect(cleanupCalls).toBe(2);
   });
 
+  describe('Execution Run Action receipts', () => {
+    const sessionId = 'origin';
+    const start = { runId: 'native', callId: 'call', sidechainId: 'sidechain' };
+    const error = { code: 'provider_connection_not_found', message: 'The provider connection was not found.' };
+    const run = { ...start, intent: 'task', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+      startedAtMs: 1, finishedAtMs: 2,
+    } as const;
+    const failed = { ok: true, status: 'failed', result: { run: { ...run, status: 'failed', error } } } as const;
+    const timedOut = { ok: true, status: 'running', disposition: 'observation_timeout',
+      runId: start.runId, timeoutMs: 1_000, observedAtMs: 1_001, deadlineAtMs: 1_001,
+    } as const;
+    const succeeded = { ok: true, status: 'succeeded', result: { run: { ...run, status: 'succeeded' } } } as const;
+
+    it.each([
+      { name: 'fails an Action step when the Run it started fails', wait: failed, reason: error },
+      { name: 'fails a start-and-wait step when the Run is still running at the deadline', wait: timedOut,
+        reason: { code: timedOut.disposition } },
+      { name: 'completes a start-and-wait step when the Run succeeds', wait: succeeded },
+      { name: 'completes a step that only watches a failed Run', wait: failed, watchesOnly: true },
+      { name: 'completes a step that only starts a Run' },
+    ])('$name', async ({ wait, reason, watchesOnly }) => {
+      const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'native',
+        actionId: watchesOnly ? 'execution.run.wait' : 'execution.run.start',
+        input: watchesOnly ? {
+          sessionId: { kind: 'literal', value: sessionId },
+          runId: { kind: 'literal', value: start.runId },
+        } : {
+          sessionId: { kind: 'literal', value: sessionId },
+          intent: { kind: 'literal', value: run.intent },
+          backendTarget: { kind: 'literal', value: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+          instructions: { kind: 'literal', value: 'Summarize the project' },
+          permissionMode: { kind: 'literal', value: run.permissionMode },
+          retentionPolicy: { kind: 'literal', value: run.retentionPolicy },
+          runClass: { kind: 'literal', value: run.runClass },
+          ioMode: { kind: 'literal', value: run.ioMode },
+          ...(wait ? { waitForCompletion: { kind: 'literal', value: true } } : {}),
+          ...(wait === timedOut ? { waitTimeoutSeconds: { kind: 'literal', value: 1 } } : {}),
+        },
+      };
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: definition([leaf]),
+        context: { source: { kind: 'inline' }, inputs: {}, machineId: workspace.machineId, executionTarget,
+          workspaceTarget: { project: workspace }, origin: { kind: 'direct', originSessionId: sessionId }, authorization },
+        admission: { kind: 'user' },
+        effects: { resolveTargetAvailability: async () => true, readActionContract: async () => frozen(leaf).actionContract! } });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Action has no Agent step'); },
+        resolveWorkspace: async () => ({ ok: true, workspace }),
+        action: { executor: createTestActionExecutor({
+          executionRunCheckProtocolV2: async () => ({ ok: true }),
+          executionRunStart: async (target) => {
+            expect(watchesOnly).toBeFalsy();
+            expect(target).toBe(sessionId);
+            return start;
+          },
+          executionRunWait: async (target, request) => {
+            if (!wait) throw new Error('Start-only step called wait');
+            expect(target).toBe(sessionId);
+            expect(request).toEqual({ runId: start.runId, ...(wait === timedOut ? { timeoutSeconds: 1 } : {}) });
+            return wait;
+          },
+        }), buildContext: async () => ({ surface: 'cli', defaultSessionId: sessionId,
+          externalActionTarget: { kind: 'machine', machineId: workspace.machineId, project: workspace },
+        }), observeRun: async () => { throw new Error('Action receipt already includes the wait result'); } } });
+      const result = await coordinator.run({ ...accepted.snapshot, runId: 'attached-native' });
+      const row = store.list().find(row => row.blockId === leaf.id);
+      expect(row?.lifecycle).toBe(reason ? 'failed' : 'completed');
+      expect(row?.reason).toBe(reason?.code);
+      expect(row?.reasonMessage).toBe(reason && 'message' in reason ? reason.message : undefined);
+      expect(row?.result).toEqual(watchesOnly ? wait : { ...start, ...(wait ? { wait } : {}) });
+      expect(result.state).toBe(reason ? 'interrupted' : 'succeeded');
+    });
+  });
+
   it('keeps a native start with defined outcome-unknown details nonterminal after Stop', async () => {
     const controller = new AbortController();
     const store = createInMemoryWorkflowCoordinatorStore();

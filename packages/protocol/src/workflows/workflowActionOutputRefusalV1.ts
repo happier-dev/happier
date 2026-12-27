@@ -1,7 +1,8 @@
-import { isScmActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { EXECUTION_RUN_START_ACTION_ID_V1, isScmActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { ReviewStartTerminalValueV1Schema } from '../actions/specs/executionRunCompletion.js';
+import { ExecutionRunWaitResultSchema } from '../execution/runs/responseSchemas.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { SCM_OPERATION_ERROR_CODES } from '../scm/operationError.js';
 import {
@@ -79,6 +80,22 @@ export function readWorkflowActionOutputRefusalV1(
   input?: unknown,
 ): WorkflowActionOutputRefusalV1 | null {
   if (!output || typeof output !== 'object') return null;
+  if (actionId === EXECUTION_RUN_START_ACTION_ID_V1 && readRecord(input).waitForCompletion === true) {
+    const observation = ExecutionRunWaitResultSchema.safeParse(readRecord(output).wait);
+    if (!observation.success) return { code: 'execution_run_failed' };
+    const wait = observation.data;
+    if (!wait.ok) return { code: wait.code };
+    // A snapshot taken at the observation deadline does not confirm completion.
+    if ('disposition' in wait && wait.disposition === 'observation_timeout') return { code: wait.disposition };
+    if (wait.status === 'succeeded') return null;
+    if (wait.status === 'running') return { code: 'execution_run_not_terminal' };
+    const error = wait.result.run.error;
+    return {
+      code: error?.code ?? (wait.status === 'cancelled' ? 'cancelled' : 'execution_run_failed'),
+      ...(error?.message === undefined ? {} : { message: error.message }),
+      ...(error?.failureCause === undefined ? {} : { failureCause: error.failureCause }),
+    };
+  }
   if (actionId === REVIEW_START_ACTION_ID_V1) {
     const request = readRecord(input);
     // Prepared reviewer leaves carry their receipts into the shared round settlement.
