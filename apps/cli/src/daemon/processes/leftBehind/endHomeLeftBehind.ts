@@ -3,7 +3,7 @@ import { resolveProcessOwnerScopeKey } from '@/processes/ownerTag';
 import { createProcessActionExecutor } from '../actions/processActionExecutor';
 import { createProcessOwnershipRuntime } from '../ownership/processOwnershipRuntime';
 import type { ProcessOwnerRef } from '../ownership/types';
-import { listHappierProcessRoots, readProcessOwnershipBootTimeMs } from '../roots/listHappierProcessRoots';
+import { listHappierProcessRoots, readProcessOwnershipBootTimeMs, reconstructEndedSessionProcessRoot } from '../roots/listHappierProcessRoots';
 import { createLeftBehindPass } from './leftBehindPass';
 
 export type HomeLeftBehindProcess = Readonly<{ pid: number; owner: ProcessOwnerRef }>;
@@ -20,16 +20,15 @@ export type HomeLeftBehindEndResult =
  */
 export async function endHomeLeftBehindProcesses(input: Readonly<{
     happierHomeDir: string;
-    markers: readonly Pick<DaemonSessionMarker, 'pid' | 'happySessionId' | 'processStartTimeMs' | 'createdAt' | 'hostedCommandEnded'>[];
+    markers: readonly DaemonSessionMarker[];
 }>): Promise<HomeLeftBehindEndResult> {
     const daemonScopeKey = resolveProcessOwnerScopeKey(input.happierHomeDir);
     const bootTimeMs = await readProcessOwnershipBootTimeMs();
-    // Retained Session markers are the dead daemon's lifecycle witness for its runners.
-    const trackedSessions = input.markers.filter(marker => !marker.hostedCommandEnded).map(marker => ({ pid: marker.pid, happySessionId: marker.happySessionId,
-        processStartTimeMs: marker.processStartTimeMs, ownerCreatedAtMs: marker.createdAt }));
+    const endedAtMs = Date.now();
+    const endedRoots = input.markers.flatMap(marker => reconstructEndedSessionProcessRoot({ marker, endedAtMs }) ?? []);
     const ownership = createProcessOwnershipRuntime({ daemonScopeKey,
         listRoots: snapshot => ({ roots: listHappierProcessRoots({ snapshot, happierHomeDir: input.happierHomeDir,
-            daemonScopeKey, bootTimeMs, trackedSessions }), bootTimeMs }) });
+            daemonScopeKey, bootTimeMs, endedRoots }), bootTimeMs }) });
     const pass = createLeftBehindPass({ processOwnershipRuntime: ownership });
     try {
         const current = await pass.readCurrent();

@@ -9897,6 +9897,10 @@ tracked runner's existing authority, preserves the typed native phase/code in
 Unknown remainder cleanup stays incomplete; retry archive after exit settlement
 and inspect survivors through the existing Left-behind owner.
 
+When `daemon stop --kill-sessions` finds no daemon for the selected Home, it
+treats retained Session runner markers with an exact native birth as ended
+ownership evidence and uses the Left-behind executor to stop confirmed survivors.
+
 In development source, a member losing ownership enrichment during orderly exit
 still consumes the terminator's existing grace for exit observation. That refusal
 prevents further signals; a fresh authorized census can confirm the captured
