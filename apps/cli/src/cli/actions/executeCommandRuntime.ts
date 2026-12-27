@@ -496,7 +496,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
     const executorOptions = {
       credentials,
       shareAccountEncryptionModeCache: true,
-      ...(answersHere && !approve && !isInteractiveTerminal() ? { refuseUnansweredAsk: true as const } : {}),
+      ...(answersHere && !approve && !isInteractiveTerminal('stderr') ? { refuseUnansweredAsk: true as const } : {}),
       ...(!linkJson ? { onApprovalRequested: createCliActionApprovalPresenter({
         actionId: command.actionId,
         json,

@@ -50,8 +50,7 @@ export function createCliActionApprovalPresenter(options: CliActionApprovalPrese
         if (!prompt) return true;
         const { promptConfirmYesNo } = await import('@/terminal/prompts/promptConfirmYesNo');
         try {
-          return await promptConfirmYesNo('Start this reviewed Workflow Run?', { default: 'no', signal: context.signal,
-            promptInputFn: (message, promptOptions) => prompt.promptInput(message, { ...promptOptions, output: 'stderr' }) });
+          return await promptConfirmYesNo('Start this reviewed Workflow Run?', { default: 'no', signal: context.signal, output: 'stderr' });
         } catch (error) {
           if (context.signal?.aborted || error instanceof Error && error.name === 'AbortError') {
             throw createActionExecuteFailureError({ ok: false, errorCode: 'cancelled', error: 'cancelled' });

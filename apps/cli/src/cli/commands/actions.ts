@@ -530,7 +530,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     || !isSessionBoardReadOrUpsertActionIdV1(localInvocation.actionId);
   const executorOptions = credentials ? {
     credentials,
-    ...(answersHere && !approve && !(await import('@/terminal/prompts/promptInput')).isInteractiveTerminal() ? { refuseUnansweredAsk: true as const } : {}),
+    ...(answersHere && !approve && !(await import('@/terminal/prompts/promptInput')).isInteractiveTerminal('stderr') ? { refuseUnansweredAsk: true as const } : {}),
     ...(serverIdentityId ? { serverIdentityId } : {}),
     readCredentials,
     ...(useExternalActionClient ? { externalActionClient: true as const } : {}),

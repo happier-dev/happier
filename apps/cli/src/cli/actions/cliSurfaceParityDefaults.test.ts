@@ -1,8 +1,9 @@
+import { PassThrough } from 'node:stream';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { getActionSpec } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
-import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
+import { captureConsoleJsonOutput, captureConsoleText, captureStdout } from '@/testkit/logger/captureOutput';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { getServerProfile } from '@/server/serverProfiles';
 
@@ -79,6 +80,74 @@ describe('--yes on a command that can’t be undone', () => {
       openedTerminal.mockRestore();
       if (stdin) Object.defineProperty(process.stdin, 'isTTY', stdin); else Reflect.deleteProperty(process.stdin, 'isTTY');
       process.exitCode = 0;
+    }
+  });
+
+  it.each(['compiled', 'generic'] as const)('asks for %s approval on terminal stderr while stdout is redirected', async (entry) => {
+    const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
+    const restore: (() => void)[] = [];
+    function setTerminalProperty(target: object, key: string, value: unknown) {
+      const prior = Object.getOwnPropertyDescriptor(target, key);
+      Object.defineProperty(target, key, { value, configurable: true });
+      restore.push(() => {
+        if (prior) Object.defineProperty(target, key, prior);
+        else Reflect.deleteProperty(target, key);
+      });
+    }
+    const stderr: string[] = [];
+    let answered = false;
+    const stdout = captureStdout();
+    const previousExitCode = process.exitCode;
+    const decision = vi.fn(async () => ({ ok: true as const, result: { status: 'rejected' } }));
+    const createExecutorFn = vi.fn((options: {
+      refuseUnansweredAsk?: true;
+      onApprovalRequested?: (id: string, signal: AbortSignal, decide: typeof decision) => Promise<unknown>;
+    }) => ({
+      resolveSessionTarget: vi.fn(),
+      execute: vi.fn(async () => {
+        if (options.refuseUnansweredAsk) return { ok: false, errorCode: 'confirmation_required', error: 'confirmation_required' };
+        return await options.onApprovalRequested?.('ask-1', new AbortController().signal, decision)
+          ?? { ok: true, result: { kind: 'approval_request_created', artifactId: 'ask-1' } };
+      }),
+    }));
+    const deps = {
+      readCredentialsFn: vi.fn(async () => ({ token: token('account'), encryption: null })),
+      getServerProfileFn: getServerProfile,
+      createExecutorFn: createExecutorFn as never,
+    };
+    try {
+      setTerminalProperty(process, 'platform', 'win32');
+      setTerminalProperty(process, 'stdin', input);
+      setTerminalProperty(process.stdout, 'isTTY', false);
+      setTerminalProperty(process.stderr, 'isTTY', true);
+      const write = vi.spyOn(process.stderr, 'write').mockImplementation(chunk => {
+        const text = String(chunk);
+        stderr.push(text);
+        if (!answered && text.includes('[y/N]')) {
+          answered = true;
+          setImmediate(() => input.write('n\n'));
+        }
+        return true;
+      });
+      restore.push(() => write.mockRestore());
+      if (entry === 'compiled') {
+        await runCompiledActionCliCommand({
+          command: commandFor(['machines', 'remove']),
+          argv: ['machines', 'remove', '--machine-id', 'machine-1', '--json'],
+          deps: { ...deps, hasSessionMcpContextFn: () => false,
+            createServerFeaturesSnapshotStoreFn: vi.fn(() => ({ refresh: vi.fn(async () => ({})) } as never)) },
+        });
+      } else {
+        await handleActionsCommand(['invoke', 'machines.remove', '--input-json', '{"machineId":"machine-1"}', '--json'], deps);
+      }
+      expect(JSON.parse(stdout.text())).toMatchObject({ ok: false, error: { code: 'approval_rejected' } });
+      expect(stderr.join('')).toContain('[y/N]');
+      expect(decision.mock.calls).toEqual([['reject']]);
+    } finally {
+      for (const reset of restore.reverse()) reset();
+      stdout.restore();
+      input.destroy();
+      process.exitCode = previousExitCode;
     }
   });
 });

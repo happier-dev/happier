@@ -144,7 +144,7 @@ export async function presentCliActionApproval(
   const erasure = AccountErasureReviewV1Schema.safeParse(readRecord(preview).accountErasure);
   const custody = TeamArtifactCustodyReviewV1Schema.safeParse(readRecord(preview).teamArtifactCustody);
   const decidedInApp = options.appOnly || await needsMachineOwnerApproval(options);
-  const asksHere = !decidedInApp && options.approve !== true && isInteractiveTerminal();
+  const asksHere = !decidedInApp && options.approve !== true && isInteractiveTerminal('stderr');
   const pointToApp = () => { if (!options.json) console.error(`Awaiting approval ${artifactId} — approve in the app`); };
   if (options.json) console.error(JSON.stringify({ v: 1, ok: true, kind: options.envelopeKind,
     data: { kind: 'approval_request_created', artifactId, actionId: options.actionId,
@@ -171,7 +171,7 @@ export async function presentCliActionApproval(
       if (!prompt) { pointToApp(); return; }
       // Settled elsewhere meanwhile: no question is left to ask.
       signal.throwIfAborted();
-      approve = await promptConfirmYesNo(prompt, { default: 'no', signal });
+      approve = await promptConfirmYesNo(prompt, { default: 'no', signal, output: 'stderr' });
     } catch (error) {
       if (signal.aborted) throw error;
       // Terminal Ctrl+C retires this wait without deciding the durable Ask.
