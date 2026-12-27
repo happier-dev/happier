@@ -83,6 +83,17 @@ describe('HappierImage byte source derivation', () => {
     }
   });
 
+  it('does not ask again for a logo address that failed when the parent draws the same address anew', async () => {
+    const context = createSurfaceContext({ colorScheme: 'light', contrast: 'normal' });
+    const draw = (uri: string) => <HappierImage brandMark fallback="A" theme={context.theme} source={{ uri }} />;
+    await act(async () => { renderer = create(draw('https://logos.example.test/a.png')); });
+    await act(async () => { renderer!.root.findByType('Image').props.onError(); });
+    await act(async () => { renderer!.update(draw('https://logos.example.test/a.png')); });
+    expect(renderer!.root.findAllByType('Image')).toHaveLength(0);
+    await act(async () => { renderer!.update(draw('https://logos.example.test/b.png')); });
+    expect(renderer!.root.findByType('Image').props.source).toEqual({ uri: 'https://logos.example.test/b.png' });
+  });
+
   it('keeps a single fallback grapheme when uppercasing expands a letter', () => {
     expect(resolveHappierBrandFallback('ßeta')).toBe('S');
     expect(resolveHappierBrandFallback('👩🏽‍💻 tools')).toBe('👩🏽‍💻');

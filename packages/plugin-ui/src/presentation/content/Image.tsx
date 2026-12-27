@@ -22,6 +22,13 @@ type ImageHostUriSource = Readonly<{
 }>;
 type ImageHostSource = number | ImageHostUriSource | ImageHostUriSource[];
 
+/** A parent may wrap the same single address in a new object on every draw. */
+function isSameImageSource(a: ImageHostSource | undefined, b: ImageHostSource | undefined): boolean {
+  if (a === b) return true;
+  return typeof a === 'object' && typeof b === 'object' && !Array.isArray(a) && !Array.isArray(b)
+    && a.uri !== undefined && a.uri === b.uri;
+}
+
 // Describe only what this renderer supplies. Native Image types would load its
 // ambient globals into every external author using the public brand mark.
 type ImageHostProps = Readonly<{
@@ -111,7 +118,7 @@ export function HappierImage(props: Readonly<{
   const source = props.source ?? readHappierRenderableImageSource(props.bytes);
   const ImageHost = props.imageHost ?? ReactNativeImage;
   const [failedSource, setFailedSource] = useState<typeof source>();
-  const renderableSource = source === failedSource ? undefined : source;
+  const renderableSource = isSameImageSource(source, failedSource) ? undefined : source;
   if (renderableSource) {
     return (
       <ImageHost
