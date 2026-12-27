@@ -121,11 +121,18 @@ export async function detectRegistrySourceV1(ctx:RegistryFetchContextV1,url:stri
   if(new URL(normalized).hostname==='skills.sh') return {format:'skills-sh',kinds:['skill'],title:'skills.sh'};
   if(normalized.endsWith('.git')) return {format:'git',kinds:['skill'],title:new URL(normalized).pathname.split('/').at(-1)!.replace(/\.git$/,'')};
   const detectionAdapters: readonly RegistryFormatAdapterV1[] = Object.values(REGISTRY_FORMAT_ADAPTERS_V1);
+  let fetchFailure: RegistryFetchErrorV1 | undefined;
   for (const adapter of detectionAdapters) {
     if (!adapter.detect || kind && !adapter.kinds.includes(kind)) continue;
-    const detected = await adapter.detect(ctx, normalized);
-    if (detected && (!kind || 'unsupported' in detected || detected.kinds.includes(kind))) return detected;
+    try {
+      const detected = await adapter.detect(ctx, normalized);
+      if (detected && (!kind || 'unsupported' in detected || detected.kinds.includes(kind))) return detected;
+    } catch (error) {
+      if (!(error instanceof RegistryFetchErrorV1)) throw error;
+      fetchFailure ??= error;
+    }
   }
+  if (fetchFailure) throw fetchFailure;
   return {unsupported:'unknown_format'};
 }
 export function createRegistryHostV1(deps:RegistryHostDepsV1) {

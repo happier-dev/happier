@@ -85,7 +85,12 @@ export const acpRegistryAdapterV1: RegistryFormatAdapterV1 = {
   format: 'acp-registry', kinds: ['agent'], browserFetchable: () => true, supportsQuery: true,
   async detect(ctx, url) {
     const response = await ctx.http.getJson(url);
-    if (!response.ok) return null;
+    if (!response.ok) {
+      if (response.status.state === 'auth_failed' || response.status.state === 'rate_limited') {
+        throw new RegistryFetchErrorV1(response.status);
+      }
+      return null;
+    }
     const envelope = envelopeSchema.safeParse(response.value);
     return envelope.success ? { format: 'acp-registry', kinds: ['agent'], title: new URL(url).hostname, itemCount: envelope.data.agents.length } : null;
   },
