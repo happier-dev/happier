@@ -177,26 +177,24 @@ export function useNewDiscussionCreate(
       readDiscussionContentPassage(mutation.content),
       draft.passage,
     );
-  const draftUnavailable =
-    draft.status === 'offline' ||
-    draft.status === 'error' ||
-    draft.status === 'conflict';
-  const repositoryUnavailable =
-    snapshot.lists.active.status === 'offline' ||
-    snapshot.lists.active.status === 'locked' ||
-    snapshot.lists.active.status === 'error';
-  const composerDisabled = draftUnavailable || repositoryUnavailable;
+  const listStatus = snapshot.lists.active.status;
+  // A standalone draft can still be edited locally and its create waits for the Home to reconnect.
+  const offlineBlocked = params.anchor !== undefined &&
+    (draft.status === 'offline' || listStatus === 'offline');
+  const composerDisabled = offlineBlocked ||
+    draft.status === 'error' || draft.status === 'conflict' ||
+    listStatus === 'locked' || listStatus === 'error';
   const createDisabled = composerBlocked || composerDisabled || (docCommentPlain && accountMode.status !== 'ready');
   const createUnavailableLabel =
-    draft.status === 'offline' || snapshot.lists.active.status === 'offline'
+    offlineBlocked
       ? t('session.collaboration.discussion.offline')
-      : snapshot.lists.active.status === 'locked'
+      : listStatus === 'locked'
         ? t('session.access.preparing')
         : // The draft is retained locally and the conversation still works:
           // the only lost capability is syncing this draft to other devices.
           draft.status === 'unsupported'
           ? t('sessionDrafts.status.unsupported')
-          : draft.status === 'error' || snapshot.lists.active.status === 'error'
+          : draft.status === 'error' || listStatus === 'error'
             ? t('session.collaboration.discussion.loadError')
             : null;
   const onCreated = params.onCreated;

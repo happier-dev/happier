@@ -97,7 +97,7 @@ const { AgentInput } = await import('@/components/sessions/agentInput');
 const { publishMountedDiscussionChanges } = await import('@/sync/domains/discussions/discussionChangeWatch');
 const { useWorkflowEditorAccountMemory } = await import('@/components/workflows/screens/useWorkflowEditorAccountMemory');
 const { writeDiscussionSessionDraft, getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
-const { flushSessionDraftLocally } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+const { flushSessionDraft, flushSessionDraftLocally } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { DiscussionComposer } = await import('./DiscussionComposer');
 const { buildDiscussionContent, projectDiscussionEntryParts } = await import('./discussionComposerDocument');
 const { buildExpressionAttachment } = await import('@/components/expressions/expressionChoice');
@@ -163,6 +163,7 @@ afterEach(async () => {
 
 async function prepareDiscussionHome(configureSocket?: (socket: Socket) => void, options?: Readonly<{
     losePost?: boolean;
+    syncDrafts?: true;
     projectRows?: Parameters<typeof createPlainProjectAccountRowListFixture>[0];
     recentMachinePaths?: Array<{ machineId: string; path: string }>;
     e2ee?: Readonly<{ secret: Uint8Array; discussionId: string }>;
@@ -197,7 +198,8 @@ async function prepareDiscussionHome(configureSocket?: (socket: Socket) => void,
             rows: [{ key: 'recentMachinePaths', revision: 1, content: { t: 'plain', v: options.recentMachinePaths } }],
         }),
     });
-    const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } } });
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true },
+        ...(options?.syncDrafts ? { drafts: { enabled: true } } : {}) } } });
     homes.answer(serverId, '/v1/features', { body: features });
     homes.answer(serverId, '/v1/features/authenticated', { body: features });
     // A settled empty Account, not a missing materialization endpoint whose
@@ -1226,6 +1228,38 @@ it('does not borrow a Home-list source refusal or write a persisted draft when N
     await flushHookEffects();
     expect(getSessionDraftSnapshot(scope, address)?.document).toEqual(before);
     expect(screen.getTextContent()).not.toContain('unavailable Document passage');
+});
+
+it('accepts a first message on the New Discussion page after saving its title goes offline', async () => {
+    const { serverId, scope, fixture } = await prepareDiscussionHome(undefined, { syncDrafts: true });
+    const address = { kind: 'newDiscussion' as const, draftId: '00000000-0000-5000-8000-000000000010' };
+    const { SESSION_DRAFT_V2_ROUTE_MUTATE, SESSION_DRAFT_V2_ROUTE_READ } = await import('@happier-dev/protocol/drafts/sessionDraftsV2');
+    homes.answer(serverId, `POST ${SESSION_DRAFT_V2_ROUTE_READ}`, { body: { status: 'absent' } });
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'new', address: { serverId }, draftId: address.draftId }} active standaloneSurface /></AppPaneProvider>);
+    const composer = () => screen.root.findByType(AgentInput).props as React.ComponentProps<typeof AgentInput>;
+    const firstMessage = 'First message written without a connection';
+    try {
+        await vi.waitFor(() => expect(composer().disabled).toBe(false));
+        homes.answer(serverId, `POST ${SESSION_DRAFT_V2_ROUTE_MUTATE}`, { dispatchThenFail: true });
+        homes.answer(serverId, 'POST /v1/discussions', { dispatchThenFail: true });
+
+        await act(async () => {
+            screen.changeTextByTestId('session-discussion-title', 'Title written offline');
+            await flushSessionDraft({ scope, address });
+        });
+        expect(getSessionDraftSnapshot(scope, address)?.status).toBe('offline');
+        expect(composer().disabled, 'the first-message editor stays usable after the draft write fails').toBe(false);
+        await act(async () => composer().onChangeText!(firstMessage));
+        await act(async () => { await composer().onSend!(); });
+
+        expect(fixture.stored()).toBeNull();
+        expect(screen.getTextContent()).toContain(firstMessage);
+        expect(getSessionDraftSnapshot(scope, address)?.localSupplement.discussionMutationAttempt)
+            .toMatchObject({ kind: 'create', retryOnReconnect: true });
+    } finally {
+        await screen.unmount();
+    }
 });
 
 it('gives a bare New route a fresh document while preserving the abandoned singleton', async () => {
