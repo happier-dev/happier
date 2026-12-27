@@ -105,6 +105,7 @@ export type PlansActionInputById = {
             consecutiveFailuresBeforeAlerting: number;
             name?: string | undefined;
         };
+        preserveEnabled?: true | undefined;
         sourceSelectorId?: string | undefined;
         previousStatus?: 'degraded' | 'down' | undefined;
         startsNothing?: true | undefined;
