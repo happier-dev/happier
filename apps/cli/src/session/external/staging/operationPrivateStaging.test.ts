@@ -15,6 +15,19 @@ import {
     type ExternalSessionOperationPrivateStagingStore,
 } from './operationPrivateStaging';
 
+const groupReads = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>();
+    return {
+        ...actual,
+        readFile: (...args: Parameters<typeof actual.readFile>) => {
+            if (/group-\d+\.json$/.test(String(args[0]))) groupReads.count += 1;
+            return actual.readFile(...args);
+        },
+    };
+});
+
 const accountCredentials = vi.hoisted(() => ({
     current: null as Readonly<{ token: string; encryption: null }> | null,
 }));
@@ -299,6 +312,39 @@ describe('operation-private External Sessions staging', () => {
             expect.objectContaining({ groupId: 'oldest-page', items: [{ id: 'o-1' }] }),
             expect.objectContaining({ groupId: 'newest-page', items: [{ id: 'n-1' }] }),
         ]);
+    });
+
+    it.each([4, 12])('reads each group once while acknowledging %i groups', async (groupCount) => {
+        const activeServerDir = await createPrivateRoot('happier-staging-acknowledge-');
+        const operationId = 'operation-acknowledge';
+        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir });
+        await store.beginOperation({ operationId, representation: 'content', capturedSource });
+        for (let captureIndex = 0; captureIndex < groupCount; captureIndex += 1) {
+            const groupId = `page-${captureIndex}`;
+            await store.appendPageGroup({
+                operationId,
+                captureIndex,
+                groupId,
+                items: [{ id: groupId }],
+                sourceRead: { ...sameSourceRead, eof: captureIndex === groupCount - 1 },
+            });
+        }
+        await store.completeCapture({ operationId });
+
+        groupReads.count = 0;
+        for (let captureIndex = groupCount - 1; captureIndex >= 0; captureIndex -= 1) {
+            await store.acknowledgeReplayGroup({
+                operationId,
+                captureIndex,
+                groupId: `page-${captureIndex}`,
+                acceptedThroughServerSeq: groupCount - captureIndex,
+            });
+        }
+        expect(groupReads.count).toBe(groupCount);
+        await expect(store.readReplayState(operationId)).resolves.toMatchObject({
+            acceptedThroughServerSeq: groupCount,
+            acknowledgedItemCount: groupCount,
+        });
     });
 
     it('repairs an acknowledged row fact after the header fold is lost during replay recovery', async () => {
