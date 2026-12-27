@@ -5,6 +5,7 @@ import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 as outputs, SkillFoundListResultV1Schema
 import { SkillReadResultV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
 import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
+import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import { isShellBridgeAgentMarkerV1, resolveShellBridgeActionSurfaceV1 } from './shellBridgeActionSurface';
 import { readSkillDirectoryInputV1 } from './skillsDirectoryInputAdapter';
 import { readSkillSourceArgV1 } from './skillsSourceArgAdapter';
@@ -12,6 +13,8 @@ import { writeSkillExportOutputV1 } from './skillsExportOutputAdapter';
 import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
 import { parseActionCliInput, composeActionCliInput } from './parseCommandInput';
 import { readActionCliServerId } from './actionServerTarget';
+import { actionCliEnvelopeKind } from './commandPresentationMetadata';
+import { ACTION_CLI_JSON_OUTPUT_FLAG, ACTION_CLI_YES_FLAG, takesYesFlag } from './flags';
 import { runCompiledActionCliCommand, stripTransportTokens, readTransportMachineId, type ActionCliExecutionDeps } from './executeCommand';
 
 /** Terminal bytes and names are prepared once, then every mutation runs through its compiled leaf. */
@@ -46,6 +49,8 @@ export async function tryHandleSkillsCliCommand(params: Readonly<{ argv: readonl
   const parsed = parseActionCliInput(command, stripTransportTokens(command, rest));
   if (!parsed.ok) { await runCompiledActionCliCommand({ command, argv: params.argv, signal: params.signal, deps: params.actionExecutionDeps }); return true; }
   const caller = parsed.callerOverlay;
+  const json = options.includes(ACTION_CLI_JSON_OUTPUT_FLAG);
+  const outputFlags = json ? [ACTION_CLI_JSON_OUTPUT_FLAG] : [];
   const serverId = readActionCliServerId(params.argv, true), machineId = readTransportMachineId(command, params.argv);
   const transport = [...(serverId ? ['--server-id', serverId] : []), ...(machineId ? ['--machine-id', machineId] : [])];
   let captured: Parameters<ActionCliExecutionDeps['createExecutorFn']>[0] | undefined;
@@ -58,7 +63,7 @@ export async function tryHandleSkillsCliCommand(params: Readonly<{ argv: readonl
   } };
   const runRead = async (path: readonly string[], input: unknown, consume: (value: unknown) => void) => {
     const leaf = await resolveAdmittedActionCliCommand(path); if (!leaf) throw new Error('Skill Action command unavailable');
-    await runCompiledActionCliCommand({ command: leaf, argv: [...leaf.path, '--input-json', JSON.stringify(input), ...transport],
+    await runCompiledActionCliCommand({ command: leaf, argv: [...leaf.path, '--input-json', JSON.stringify(input), ...transport, ...outputFlags],
       signal: params.signal, deps, ...(bridgeSessionId ? { agentBridgeSessionId: bridgeSessionId } : {}), consumeSuccess: value => { consume(value); return true; } });
   };
   let input: unknown;
@@ -125,7 +130,7 @@ export async function tryHandleSkillsCliCommand(params: Readonly<{ argv: readonl
       const needsRevision = ['skills.update', 'skills.delete', 'skills.updates.apply'].includes(command.actionId);
       const composed = composeActionCliInput({ parsed: { ...parsed, callerOverlay: { ...caller, itemId: item.skillId, ...(needsRevision ? { expectedRevision: caller.expectedRevision ?? item.revision } : {}) } },
         canonicalSchema: command.spec.inputSchema, wholeInputSchema: command.wholeInputSchema, callerSchema: command.callerSchema, bindInput: command.spec.cli?.bindInput,
-        context: { actionId: command.actionId, invocationId: randomUUID(), commandPath: command.path, output: options.includes('--json') ? 'json' : 'human' } });
+        context: { actionId: command.actionId, invocationId: randomUUID(), commandPath: command.path, output: json ? 'json' : 'human' } });
       if (!composed.ok) throw Object.assign(new Error(composed.message), { code: composed.code });
       input = composed.input;
       if (command.actionId === 'skills.update' && typeof caller.from === 'string') {
@@ -138,8 +143,14 @@ export async function tryHandleSkillsCliCommand(params: Readonly<{ argv: readonl
       }
     }
   }
-  await runCompiledActionCliCommand({ command, argv: [...command.path, '--input-json', JSON.stringify(input), ...transport, ...(options.includes('--json') ? ['--json'] : [])],
+  const outputPath = caller.out;
+  const approvalFlags = takesYesFlag(command) && options.includes(ACTION_CLI_YES_FLAG) ? [ACTION_CLI_YES_FLAG] : [];
+  await runCompiledActionCliCommand({ command, argv: [...command.path, '--input-json', JSON.stringify(input), ...transport, ...outputFlags, ...approvalFlags],
     signal: params.signal, deps, ...(bridgeSessionId ? { agentBridgeSessionId: bridgeSessionId } : {}),
-    ...(command.actionId === 'skills.export' && typeof caller.out === 'string' ? { consumeSuccess: async value => { await writeSkillExportOutputV1(value, caller.out as string); return true; } } : {}) });
+    ...(command.actionId === 'skills.export' && typeof outputPath === 'string' ? { consumeSuccess: async value => {
+      await writeSkillExportOutputV1(value, outputPath);
+      if (json) await printJsonEnvelope({ ok: true, kind: actionCliEnvelopeKind(command.path), data: { path: outputPath } });
+      return true;
+    } } : {}) });
   return true;
 }
