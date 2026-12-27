@@ -11,6 +11,7 @@ import {
   type SessionModelPickerProps,
 } from '@/components/sessions/modelPicker/SessionModelPicker';
 import { useNewSessionPreflightModelsState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightModelsState';
+import { resolveNewSessionModelCapabilityProbeContext } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
 import { resolveOperationalBackendTargetForAgentSelection } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import {
   buildSessionModelSelectedTriggerPresentation,
@@ -137,6 +138,7 @@ type ExactModelChoiceParams = Readonly<{
     /** The Agent whose own models lead the picker; null offers Provider sources only. */
     agentId: string | null;
     machineId: string | null;
+    cwd?: string | null;
     serverId: string | null;
     selected: PersonalSessionModelRef | null;
     /** Execution hosts apply the exact purpose binding alongside the selected model. */
@@ -196,10 +198,20 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
       selectedEntry: params.agentId ? { agentId: params.agentId } : null,
     }) : null;
   }, [params.agentId, params.agentTargetKey]);
+  const nativeProbeContext = React.useMemo(() => backendTarget && combinedConnectedServices
+    ? resolveNewSessionModelCapabilityProbeContext({
+      backendTarget,
+      runtimeCarrierAgentId: params.agentId,
+      machineId: params.machineId,
+      settings: {},
+      connectedServices: combinedConnectedServices,
+    }) : null, [backendTarget, combinedConnectedServices, params.agentId, params.machineId]);
   const nativeCatalog = useNewSessionPreflightModelsState({
     backendTarget,
     runtimeCarrierAgentId: params.agentId,
     selectedMachineId: params.machineId,
+    cwd: params.cwd,
+    probeContext: nativeProbeContext,
     capabilityServerId: params.serverId ?? '',
     enabled: demanded && enabled && params.agentId !== null && backendTarget !== null && params.machineId !== null,
   });

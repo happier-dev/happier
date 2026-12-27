@@ -4158,6 +4158,10 @@ unsupported catalogs retain the shared typed control failure. Before a Session
 exists, model discovery uses the declared `probeModels` preflight callback and
 its host-scoped JSON-RPC client, with the already-prepared account environment,
 working directory, cancellation and process cleanup.
+In 0.3 development, an ACP preflight declaration can project a correlated
+`session/new` rejection into the Agent's existing typed startup failure. The
+model picker uses the same reason as Session startup, for example when Cursor
+requires the person to trust the selected folder.
 
 In 0.3 development, declared JSON-RPC probes close stdin and await process exit
 within the supervisor's existing grace period. The process owner reports

@@ -852,6 +852,8 @@ export type AgentPreflightSessionControlsContributionV1 = Readonly<{
       initializeResult: JsonValue;
       probe: AgentPreflightSessionControlsProbeInputV1;
     }>): Readonly<{ methodId: string; metadata?: JsonValue }> | null;
+    /** Project an Agent-specific ACP session/new rejection to its existing typed startup failure. */
+    projectSessionOpenError?(evidence: Readonly<{ code: number | null; data: unknown }>): Error | null;
   }>) & AgentSettingsSelectedSystemToolV1;
   probeCatalogs?: (context: AgentPreflightSessionControlsProbeContextV1) => unknown | Promise<unknown>;
   jsonRpcCommands?: readonly AgentPreflightSessionControlsCommandV1[];

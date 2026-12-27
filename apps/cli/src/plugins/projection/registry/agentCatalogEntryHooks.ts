@@ -1395,6 +1395,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                 : declaration ? declaredAcpAuthentication(declaration, (await acquireNativeContext()).input) : {};
             return { ...authentication, resolveSessionModeIds: declaration?.resolveSessionModeIds,
                 sessionModesWhenOmitted: declaration?.sessionModesWhenOmitted,
+                projectSessionOpenError: declaration?.projectSessionOpenError,
                 readOnlyPermissionModeConfigOptionId };
         };
         const probeDeclaredAcpCatalogs: AgentPreflightSessionControlsProbeContextV1['probeDeclaredAcpCatalogs'] =
@@ -1477,6 +1478,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                 parameterizedModelPicker: catalogs.parameterizedModelPicker,
                 resolveSessionModeIds: catalogs.resolveSessionModeIds,
                 sessionModesWhenOmitted: catalogs.sessionModesWhenOmitted,
+                projectSessionOpenError: catalogs.projectSessionOpenError,
                 readOnlyPermissionModeConfigOptionId,
                 ...(modelConfigOptionId === undefined ? {} : { modelConfigOptionId }),
                 ...declaredAcpAuthentication(catalogs, await context.acquireNativeInput()),

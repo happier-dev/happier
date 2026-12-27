@@ -36,7 +36,7 @@ import type { SpawnFailureV1 } from '@happier-dev/protocol/machines/processes/sp
 import type { ProbedResourceFailure } from '@/sync/runtime/probedResources/createPersistentProbedResourceCache';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { presentCapabilityInvokeFailure } from '@/components/capabilities/status/presentCapabilityInvokeFailure';
-import { readSessionAgentAvailabilityFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentSessionStartupFailureCause, readSessionAgentAvailabilityFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolvePickedAccountModelsMachineId } from '@/providers/actions/pickedAccountModelsMachine';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -369,6 +369,9 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         const listed = hasCurrentIdentity && connectedAccountSelected && params.selectedMachineId && (failure.errorCode || availability)
             ? resolvePickedAccountModelsMachineId(params.capabilityServerId, params.selectedMachineId) : params.selectedMachineId;
         const listedOn = listed ? resolveServerScopedMachine(storage.getState(), params.capabilityServerId, listed) : null;
+        const startupReason = hasCurrentIdentity && failure.failureCause
+            ? presentSessionStartupFailureCause(failure.failureCause.code, undefined, failure.failureCause)
+            : null;
         const refreshErrorMessage = availability === 'notInstalled' && listedOn && listed !== params.selectedMachineId
             ? t('settingsAgents.detailPage.notInstalledOnMachine', { machine: getMachineDisplayName(listedOn) ?? listedOn.id })
             : connectedAccountSelected && listedOn?.isShared && hasCurrentIdentity && failure.errorCode
@@ -377,9 +380,9 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             ? t('settingsAgents.detailPage.installTitle', { agent: resolveAgentCatalogTitle(agentType) })
             : hasCurrentIdentity && failure.failureCause?.actionCause?.errorCode === 'plugin_managed_server_process_exited' && agentType
             ? t('localServices.actions.failure.namedStartFailed', { service: resolveAgentCatalogTitle(agentType) })
-            : hasCurrentIdentity && failure.errorCode
+            : startupReason ?? (hasCurrentIdentity && failure.errorCode
                 ? presentCapabilityInvokeFailure({ errorCode: failure.errorCode, retryable: failure.retryable })
-                : undefined;
+                : undefined);
         return {
             namesPending,
             ...(dynamicProbeEnabled ? { retainedModelName } : {}),

@@ -2,7 +2,10 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it } from 'vitest';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { AgentModelsProbeObservationSchema, type CapabilitiesInvokeRequest } from '@happier-dev/protocol/capabilities';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness,
     installBundledProviderDeclarationsRpcBoundary, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -27,6 +30,51 @@ const { SessionModelPicker } = await import('@/components/sessions/modelPicker/S
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 
 afterEach(async () => { standardCleanup(); await account.reset(); rpc.reset(); });
+
+it.each([
+    { agent: 'cursor', service: 'cursor-account', untrusted: false },
+    { agent: 'droid', service: 'factory-cloud', untrusted: false },
+    { agent: 'cursor', service: 'cursor-account', untrusted: true },
+] as const)('uses the Review folder and account for $agent (untrusted: $untrusted)', async ({ agent, service, untrusted }) => {
+    const cwd = untrusted ? '/workspace/untrusted' : '/workspace/reviewed';
+    const machineId = 'c0329a49-e01b-467a-a6d2-8e61c220132c';
+    const pluginId = `happier.agent.${agent}`;
+    const connectedServices = { v: 2, bindingsByServiceId: {
+        [`${pluginId}/${service}`]: { source: 'connected', selection: 'profile', profileId: 'review-account' },
+    } };
+    rpc.state.machines.push(createMachineFixture({ id: machineId, activeAt: Date.now() }));
+    installBundledProviderDeclarationsRpcBoundary(rpc);
+    const { serverId } = await account.restore({ waivedActions: ['agents.models.list', 'providers.models.refresh'] });
+    const expected = { id: `cli.${agent}`, method: 'probeModels', params: { cwd, connectedServices } };
+    rpc.intercept(RPC_METHODS.CAPABILITIES_INVOKE, ({ payload }) => {
+        const request = payload as CapabilitiesInvokeRequest;
+        if (request.params?.cwd !== cwd || !request.params.connectedServices) {
+            return { ok: false, error: { message: 'Catalog unavailable' } };
+        }
+        return { ok: true, result: AgentModelsProbeObservationSchema.parse({ agentId: agent,
+            source: untrusted ? 'unavailable' : 'dynamic', supportsFreeform: false,
+            availableModels: untrusted ? [] : [{ id: 'vendor-review-model', name: 'Vendor review model' }],
+            ...(untrusted ? { refreshError: true, failureCause: {
+                code: 'cursor_workspace_trust_required', phase: 'client_start', failureReason: 'unclassified_provider_error', retryable: false,
+            } } : {}),
+        }) };
+    });
+    const choice = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: [agent], executionRunsBackends: {},
+        reviewEngines: [{ engineId: agent, value: `agent:${pluginId}/${agent}`, label: agent, enabled: true,
+            available: true, capabilities: { structuredNarration: false } }] })[0]!;
+    const token = account.home.findByServerUrl('https://provider-settings-account.test')!.token;
+    const screen = await renderScreen(<InjectedAuthProvider credentials={{ token }}><ModalProvider>
+        <ExecutionRunAgentModelPicker choice={choice} sessionId={null} serverId={serverId} machineId={machineId}
+            cwd={cwd} providerProtocols={[]} actionInput={{ connectedServices }} selected={null} inheritedTeamCredentialModel={null}
+            selectBackend={() => undefined} setActionInput={() => undefined} />
+    </ModalProvider></InjectedAuthProvider>);
+    await waitForHomeGovernance(() => {
+        expect(rpc.state.requests.find(request => request.method === RPC_METHODS.CAPABILITIES_INVOKE)?.payload).toMatchObject(expected);
+        expect(screen.getTextContent()).toContain(untrusted
+            ? t('session.startFailure.cause.cursor_workspace_trust_required')
+            : 'Vendor review model');
+    });
+});
 
 it('keeps an engine runner account editable without a standalone reviewer installation', async () => {
     const machineId = 'engine-only-machine';

@@ -29,6 +29,7 @@ import { createStableRunnerPluginExecService } from '@/plugins/runtime/invocatio
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { fillRecording } from './recordings/fill';
 import { createUnreadEventReport } from './recordings/unreadEvents';
 import { logger } from '@/ui/logger';
@@ -64,7 +65,11 @@ type Message = Readonly<{ id?: number | string; method?: string; params?: any; r
 /** An Agent that speaks ACP over its own stdio process. The process only relays its bytes to this test. */
 const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: AcpWire = {}) => (
   run: (engine: SimulatedEngine & {
-    vendor: { emitStdout(line: string): void };
+    vendor: {
+      emitStdout(line: string): void;
+      refuseStart(message: string, code?: number, data?: object): void;
+    };
+    writePreflightExecutable(name: string): string;
   }) => Promise<void>,
   holdCancelledReply?: (reply: () => Promise<void>) => void,
 ) =>
@@ -76,7 +81,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('');
     let stops = 0;
     let calls = 0;
-    let refusal: { code: number; message: string } | null = null;
+    let refusal: { code: number; message: string; data?: object } | null = null;
     let answerLost = false;
     let messageRefusal: string | null = null;
     let conversations = 0;
@@ -383,6 +388,15 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       const registration = geminiActivation?.registration('agents', 'gemini');
       const runtime = await createRuntime({ plugin: { id: `happier.agent.${agentId}`, version: '0.0.0' }, agent: { id: agentId }, signal });
       await runInHostedSessionScope({ environment: { ...process.env, ...env } }, () => run({ agentId, cwd, runtime, env,
+        writePreflightExecutable(name) {
+          const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+          return writeExecutableShimSync({
+            dir: cwd, fileName: process.platform === 'win32' ? `${name}.cmd` : name,
+            contents: process.platform === 'win32'
+              ? `@echo off\r\n"${process.execPath}" "${relay}" %*\r\n`
+              : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(relay)} "$@"\n`,
+          });
+        },
         ...(registration ? { cliSessionCommand: registration.cliSessionCommand, connectedAccountLaunch: registration.connectedAccountLaunch } : {}),
         ...(wire.configured ? { configuredAcp: { id: 'own-agent', name: 'own-agent', title: 'My own agent', createdAt: 1, updatedAt: 1, env: {},
           launch: { kind: 'command' as const, command: process.execPath, args: [relay] },
@@ -436,7 +450,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             return askPermission({ title: 'Edit', kind: 'edit', locations: [{ path }],
               content: [{ type: 'diff', path, oldText, newText }] });
           },
-          refuseStart(message, code = -32603) { refusal = { code, message }; },
+          refuseStart(message, code = -32603, data) { refusal = { code, message, ...(data === undefined ? {} : { data }) }; },
           loseNextAnswer() { answerLost = true; },
           refuseNextMessage(reason) { messageRefusal = reason; },
           async refusePlan(message) {

@@ -1042,11 +1042,14 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         setError(null);
         setActionInput((previous) => setExecutionRunOptionValue(previous, optionId, value));
     }, [setActionInput]);
+    const sessionMetadata = session ? readSessionOwnerMetadataView(session) : null;
+    const reviewDirectory = workspace?.cwd ?? sessionMetadata?.path ?? null;
     const exactModelChoice = useExactModelChoice({
         agentTargetKey: pendingChildChoice?.agentTargetKey
             ?? (modelChoiceAgent ? buildBackendTargetKeyV2(modelChoiceAgent.backendTarget) : null),
         agentId: modelChoiceAgent?.agentId ?? null,
         machineId,
+        cwd: reviewDirectory,
         serverId,
         selected: pendingChildChoice ? null : draftModelSelection ?? options.inheritedDraftSelection,
         ...(!pendingChildChoice ? { teamModelChoice: teamCredential.pickerProps,
@@ -1209,8 +1212,6 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         : selectedChoice ? [selectedChoice.agentId] : [];
     // A review is about the changes in this folder (the scope chip says which), not about the machine. Happier's
     // own folder for a no-folder Session is named by an id, so the sentence says "this folder" for it.
-    const sessionMetadata = session ? readSessionOwnerMetadataView(session) : null;
-    const reviewDirectory = workspace?.cwd ?? sessionMetadata?.path ?? null;
     const reviewFolder = (reviewDirectory !== null && reviewDirectory === sessionMetadata?.path
         && readSessionDirectoryKind(sessionMetadata) === 'managed' ? null : leafFolderName(reviewDirectory))
         ?? t('agentStart.thisFolder');
@@ -1326,7 +1327,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     }), [intent, machine.name, machineId, options.backendChoices, options.selectedBackendTargetKeys, reviewInventory.refresh, serverId]);
     const agentPickerInput = intent === 'review' ? null : actionInput;
     const agentDetails = React.useMemo(() => new Map<string, () => React.ReactNode>([...setupDetails, ...intent === 'review' ? [] : options.backendChoices.flatMap(choice => choice.setup && !options.selectedBackendTargetKeys.includes(choice.targetKey) ? [] : [[choice.targetKey, () =>
-        <ExecutionRunAgentModelPicker choice={choice} sessionId={props.sessionId} machineId={machineId}
+        <ExecutionRunAgentModelPicker choice={choice} sessionId={props.sessionId} machineId={machineId} cwd={reviewDirectory}
             serverId={serverId} actionInput={agentPickerInput ?? EMPTY_REVIEW_ENGINE_OPTIONS}
             connectedServices={options.selectedBackendChoice?.targetKey === choice.targetKey
                 ? options.inheritedDraftConnectedServicesSelection ?? undefined : undefined}
@@ -1337,7 +1338,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             selectBackend={selectBackend} setActionInput={setActionInput} />] as const])]),
     [agentPickerInput, inheritedDraftOptionValues, draftModelSelection, intent, machineId, options.backendChoices, options.inheritedDraftSelection, options.selectedBackendTargetKeys,
         options.inheritedDraftConnectedServicesSelection, options.inheritedDraftTeamCredentialModel, options.selectedBackendChoice?.targetKey,
-        props.sessionId, selectBackend, serverId, setActionInput, setupDetails]);
+        props.sessionId, reviewDirectory, selectBackend, serverId, setActionInput, setupDetails]);
 
     const reviewStepDetails = React.useCallback<NonNullable<React.ComponentProps<typeof ReviewStartBody>['stepDetails']>>((input, setInput) => {
         const reviewers = readReviewLauncherReviewers(input);
@@ -1363,12 +1364,12 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             const renderDetail = () => <>{member.label !== choice.title ? <Text variant="label" emphasis="semiBold"
                 style={styles.memberTitle} testID="review-runner-member-title">{member.label}</Text> : null}
                 {choice.reviewInventoryItem?.runnerAgents?.length ? <ExecutionRunEngineRunnerPicker engine={choice}
-                sessionId={props.sessionId} serverId={serverId} machineId={machineId}
+                sessionId={props.sessionId} serverId={serverId} machineId={machineId} cwd={reviewDirectory}
                 actionInput={engineInput} {...pickerSelection} setActionInput={setEngineInput}
                 onAddMember={choice.reviewInventoryItem.runnerSelection === 'perMember'
                     ? () => setInput(previous => appendReviewLauncherEngineMember(previous, index)) : undefined} />
                 : <ExecutionRunAgentModelPicker choice={choice}
-                sessionId={props.sessionId} serverId={serverId} machineId={machineId} actionInput={engineInput}
+                sessionId={props.sessionId} serverId={serverId} machineId={machineId} cwd={reviewDirectory} actionInput={engineInput}
                 {...pickerSelection}
                 signInNeeded={reviewLauncherReviewerNeedsSignIn(reviewer, choice, reviewInheritedModel)
                     ? t('machineAgents.blockSignedOut', { agent: choice.title, machine: machine.name }) : undefined}
@@ -1396,7 +1397,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         }
         return details;
     }, [offeredRoles, options.backendChoices, options.profileChoices, setupDetails, reviewEngineInventory, reviewInheritedModel, machine.name,
-        props.sessionId, serverId, machineId, editable]);
+        props.sessionId, serverId, machineId, reviewDirectory, editable]);
 
     // What to review, first in every Review start (the sheet, or a Session's pane: lab reviews-1117 `entries`, one form):
     // the action's change areas and the checkout's branch against the base chosen beside it (lab `start-branch`), from

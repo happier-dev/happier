@@ -28,6 +28,7 @@ type AgentModelPickerProps = Readonly<{
     sessionId: string | null;
     serverId: string | null;
     machineId: string | null;
+    cwd?: string | null;
     actionInput: Record<string, unknown>;
     selected: PersonalSessionModelRef | null;
     providerProtocols?: SessionModelPickerProps['providerProtocols'];
@@ -142,6 +143,7 @@ function ExecutionRunAgentModelPickerContent(props: AgentModelPickerProps) {
         agentTargetKey={buildBackendTargetKeyV2(props.choice.backendTarget)}
         agentId={props.choice.agentId}
         machineId={props.machineId}
+        cwd={props.cwd}
         serverId={props.serverId}
         selected={props.selected}
         includeProviderConnectedAccounts

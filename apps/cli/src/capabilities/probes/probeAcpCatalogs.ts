@@ -1,5 +1,6 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { AgentAcpRuntimeOptions, AgentPreflightJsonRpcRequestClientV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpRuntimeOptions, AgentPreflightJsonRpcRequestClientV1, AgentPreflightSessionControlsContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { AgentModelsProbeObservation, ProbedCatalogOptionValue } from '@happier-dev/protocol/capabilities';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { buildAcpModelPickerMetadata } from '@/agent/acp/connection/acpModelPickerMetadata';
@@ -55,6 +56,7 @@ type AcpPreflightSessionParams = Readonly<{
    */
   observePartialSessionControls?: (controls: AcpSessionControlsProbeResult) => void;
   selectAuthentication?: (initializeResult: JsonValue) => Readonly<{ methodId: string; metadata?: JsonValue }> | null;
+  projectSessionOpenError?: Extract<NonNullable<AgentPreflightSessionControlsContributionV1['catalogs']>, { kind: 'acp' }>['projectSessionOpenError'];
 }>;
 
 async function withAcpPreflightSession<TResult>(
@@ -114,6 +116,13 @@ async function withAcpPreflightSession<TResult>(
       const session = asRecord(await params.client.request('session/new', {
         cwd: params.cwd, mcpServers: [],
         ...(pickerMetadata ? { _meta: pickerMetadata } : {}),
+      }).catch((error: unknown) => {
+        const rejection = params.projectSessionOpenError ? readJsonRpcApplicationRejection(error) : null;
+        if (rejection?.method === 'session/new') {
+          const data = error instanceof Error && 'data' in error ? error.data : undefined;
+          throw params.projectSessionOpenError?.({ code: rejection.providerErrorCode ?? null, data }) ?? error;
+        }
+        throw error;
       }));
       const sessionId = session?.sessionId;
       if (!session || typeof sessionId !== 'string' || !sessionId.trim()) throw new Error('ACP session/new omitted its native session identifier');
