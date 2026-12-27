@@ -2179,6 +2179,9 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                         const reason = error.details.reason;
                         const attemptedNativeEffect = parseActionExecuteFailure(error.cause)?.effectAttempted === true;
                         if (attemptedNativeEffect || reason === 'deployment_activation_failed' || reason === 'native_compose_command_failed') {
+                            // The step's log says what was removed. What Docker answers while Happier looks for it names other apps too.
+                            const cleanupRun = (args: readonly string[]) => run(args, request.signal, undefined, false,
+                                args[0] === 'inspect' || args[0] === 'ps' || args[1] === 'inspect' || args[1] === 'ls' ? undefined : authority);
                             let cleanupFailure: ActionFailureCauseV1 | undefined;
                             try {
                                 await input.stageOutput?.beginFailureCleanup?.();
@@ -2207,7 +2210,6 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                                     ownedNames: await readNativeComposeProjectVolumeNames({ projects: [projectName],
                                         run: args => run(args, request.signal) }),
                                 }).filter(name => !preexistingPreviewVolumes.has(name)) : [];
-                                const cleanupRun = (args: readonly string[]) => run(args, request.signal, undefined, false, authority);
                                 const removed = rows.length
                                     ? await removeWitnessedProjectResources({ ids: rows.map(row => row.Id), project: projectName,
                                         services: current.services, run: cleanupRun })
@@ -2221,7 +2223,6 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                             }
                             let nativeImageCleanupWarning: 'image_observation_unavailable' | 'image_removal_failed' | null = null;
                             if (!cleanupFailure && request.cleanupOnFailure === 'abandon-images') {
-                                const cleanupRun = (args: readonly string[]) => run(args, request.signal, undefined, false, authority);
                                 for (const service of current.services) {
                                     try {
                                         nativeImageCleanupWarning = await abandonNativeComposeDeploymentImageReferences(imageReferences(service), cleanupRun)
