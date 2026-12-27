@@ -134,6 +134,21 @@ describe('canonicalizeToolNameV2', () => {
 });
 
 describe('normalizeToolCallV2', () => {
+  it('keeps Saved Secret values out of the transcript for an Action name surrounded by spaces', () => {
+    const source = toolNormalizationSource('acp', 'fixture');
+    const value = 'fixture-value-for-transcript-redaction';
+    const { normalizedBody } = prepareAcpTranscriptDispatch({ source, provider: 'fixture',
+      body: { type: 'tool-call', name: 'mcp__happier__action_execute', callId: 'secret-call', id: 'secret-message',
+        input: { actionId: '  secrets.create  ', input: { name: 'Fixture secret', kind: 'token', value } } },
+      toolCallCanonicalNameByProviderAndId: new Map(), permissionToolCallRawInputByProviderAndId: new Map(),
+      toolCallInputByProviderAndId: new Map(),
+    });
+    expect(normalizedBody).toMatchObject({
+      type: 'tool-call', input: { actionId: 'secrets.create', input: { name: 'Fixture secret', kind: 'token' } },
+    });
+    expect(JSON.stringify(normalizedBody)).not.toContain(value);
+  });
+
   it('recognizes the Action receipt from normalized Bash and ignores unrelated Bash output', () => {
     const source = toolNormalizationSource('acp', 'fixture');
     const bridged = normalizeToolCallV2({ source, toolName: 'Bash', rawInput: {
