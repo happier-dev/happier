@@ -1,4 +1,3 @@
-import { installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import {
   applyManagedMachinePresetUpdateFixture,
@@ -4294,7 +4293,9 @@ describe('mounted managed configurator', () => {
       serverIdentityId: 'srv_add_server', accountId: 'owner', currentAccount: true, teamsEnabled: true, credentials: { token } });
     const { teamSummaryFixture, teamCapabilitiesFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
     harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({ id: 'team-1', viewerRole: 'member', capabilities: teamCapabilitiesFixture({}) }) });
-    const key = encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey, 'base64url');
+    const { answerExternalActionAccountForHome, servedMachineActionRelayInstallationPublicKey } =
+      await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const key = encodeBase64(decodeBase64(await servedMachineActionRelayInstallationPublicKey(), 'base64'), 'base64url');
     const saved = createDelegatedManagedPresetFixture({ descriptor: provisioner.descriptor, installationPublicKey: key,
       custodianAccountId: 'company', preset: { id: 'pairing-preset', homeId: 'srv_add_server', revision: 0,
         name: 'Shared machine', owner: { kind: 'team', teamId: 'team-1' }, controller: defaultController,
@@ -4324,35 +4325,21 @@ describe('mounted managed configurator', () => {
       domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource, controller: defaultController,
         bootstrapTask: { id: 'pairing-task', taskKind: 'remote.ssh.bootstrapMachine.v1',
           prompt: { kind: 'auth.approveRemoteProvisioning', message: 'Sign into requester Account' } } } });
-    for (const actionId of ['machines.managed.acquire', 'machines.managed.get', 'action.operations.get', 'machines.managed.bootstrap.respond']) {
-      await answerProvisionerAction(serverId, `/v1/actions/${actionId}`, { select: async value => {
-        if (actionId === 'action.operations.get' && !answered) await promptArrival.promise;
-        const envelope = readProvisionerRequest(value && typeof value === 'object' && 'envelope' in value ? value.envelope : value);
-        if (actionId === 'machines.managed.bootstrap.respond') answered = true;
-        const result = actionId === 'machines.managed.acquire' ? { managedId: machine.id, operation: { operationId: operation.operationId } }
-          : actionId === 'machines.managed.get' ? machine
-          : actionId === 'action.operations.get' ? { kind: 'found', operation: answered
-            ? { ...operation, revision: 2, state: 'succeeded', settledAt: 3, domainRef: { ...operation.domainRef, bootstrapTask: undefined } } : operation }
-          : {};
-        return { body: { v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result } } };
-      } });
-    }
-    const { ExternalActionExecutionAuthorizationV1Schema, projectExternalActionManagedAdmissionV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
-    const { computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
-    for (const actionId of ['machines.managed.acquire', 'action.operations.get', 'machines.managed.bootstrap.respond']) {
-      harness.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: value => {
-        const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(value);
-        const managedAdmission = actionId === 'machines.managed.acquire' ? undefined
-          : envelope.v === 1 ? projectExternalActionManagedAdmissionV1(actionId, envelope.input) : envelope.managedAdmission;
-        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'pairing-authorization',
-          installationRecipient: installationRecipientAnswerFixture({ publicKey: key }), binding: {
-          serverIdentityId: 'srv_add_server', accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
-          machineId: 'host', installationId: 'installation', custodianAccountId: 'company', accountEncryptionMode: 'plain',
-          actionId, requestId: envelope.requestId, target: envelope.target,
-          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), ...(managedAdmission ? { managedAdmission } : {}),
-          ...(actionId === 'machines.managed.acquire' ? { managedAcquireDelegation: true } : {}) } }) };
-      } });
-    }
+    const http = { machineId: defaultController.machineId, installationId: defaultController.installationId, tokenEpoch: 0,
+      custodian: { accountId: 'company', displayName: 'Company' }, requesterInvocation: 'optional' } as const;
+    await answerExternalActionAccountForHome(harness, serverId, { ...http, actionId: 'machines.managed.acquire',
+      managedAcquireDelegation: true,
+      execute: () => ({ managedId: machine.id, operation: { operationId: operation.operationId } }),
+    });
+    await answerExternalActionAccountForHome(harness, serverId, { ...http, actionId: 'action.operations.get',
+      managedOperationResourceId: machine.id,
+      execute: async () => {
+        if (!answered) await promptArrival.promise;
+        return { kind: 'found', operation: answered
+          ? { ...operation, revision: 2, state: 'succeeded', settledAt: 3, domainRef: { ...operation.domainRef, bootstrapTask: undefined } }
+          : operation };
+      },
+    });
     const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
     const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
       provisioner={buildQualifiedPluginContributionKey(provisioner.contribution)} presetId={saved.id} />);

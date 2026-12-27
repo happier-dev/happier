@@ -1,4 +1,3 @@
-import { installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -1055,17 +1054,14 @@ describe('ordinary managed creation continuation', () => {
         const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
         const restoreLoader = await installRealActionExecutorModuleLoader();
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        const { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
-            ExternalActionRequestEnvelopeV1Schema, projectExternalActionManagedAdmissionV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
-        const { computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
-        const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+        const { answerExternalActionAccountForHome, servedMachineActionRelayInstallationPublicKey } =
+            await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { decodeBase64, encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
         const { installManagedInstallationResponseBoundary } = await import('@/dev/testkit/harness/managedInstallationResponseBoundary');
         const { Modal } = await import('@/modal');
         const confirmation = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
-        const nacl = (await import('tweetnacl')).default;
         const homeId = 'srv_fresh_pool_continuation';
         const serverUrl = 'https://fresh-pool.test';
-        const boundaryErrors: string[] = [];
         const token = createAccountTokenForTests('account', { currentAccount: true });
         await homes.reset();
         let installation: ReturnType<typeof installManagedInstallationResponseBoundary> | undefined;
@@ -1100,7 +1096,7 @@ describe('ordinary managed creation continuation', () => {
             const exactPreset = createDelegatedManagedPresetFixture({ preset: { id: 'pool-preset', homeId, revision: 1,
                 name: 'Pool sandbox', owner: { kind: 'team', teamId: 'team' }, launch, controller,
                 retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false }, custodianAccountId: 'company',
-                installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(6)).publicKey, 'base64url'),
+                installationPublicKey: encodeBase64(decodeBase64(await servedMachineActionRelayInstallationPublicKey(), 'base64'), 'base64url'),
                 descriptor: { id: 'native', title: 'Compute', icon: 'server', resourceKind: 'VM', schemaVersion: 1,
                     launchSchema: { type: 'object', properties: {}, additionalProperties: false },
                     resourceSchema: { type: 'object', properties: {}, additionalProperties: false }, platforms: ['linux'],
@@ -1126,46 +1122,33 @@ describe('ordinary managed creation continuation', () => {
                     preset: { id: preset.id, revision: preset.revision, contentEncryptionMode: preset.contentEncryptionMode },
                     controller, controllerAccess: exactPreset.opened.controllerAccess,
                     retention: preset.retention, wakeOnAcceptedMessage: preset.wakeOnAcceptedMessage } } });
-            for (const actionId of ['machines.managed.acquire', 'action.operations.get'] as const) {
-                homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: value => {
-                    try {
-                    const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(value);
-                    const managedAdmission = envelope.v === 1 ? projectExternalActionManagedAdmissionV1(actionId, envelope.input) : envelope.managedAdmission;
-                    return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'exact-pool-root', installationRecipient: installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(6)), controller.installationId), binding: {
-                        serverIdentityId: homeId, accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
-                        machineId: controller.machineId, installationId: controller.installationId, custodianAccountId: 'company',
-                        accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId, target: envelope.target,
-                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-                        ...(actionId === 'action.operations.get' ? { managedAdmission } : {}),
-                    } }) };
-                    } catch (error) { boundaryErrors.push(String(error)); throw error; }
-                } });
-                homes.answer(serverId, `/v1/actions/${actionId}`, { select: value => {
-                    try {
-                    const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(value);
-                    const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.envelope);
-                    expect(envelope.target).toEqual({ kind: 'machine', machineId: controller.machineId });
-                    if (actionId === 'machines.managed.acquire') {
-                        expect(envelope.input).toMatchObject({ controller, selection,
-                            presetContentOverride: exactPresetContentOverride });
-                        expect(envelope.input).not.toHaveProperty('reviewedFacts');
-                    }
-                    else expect(envelope.input).toMatchObject({ machineId: controller.machineId,
-                        managed: { homeId, managedId: machine.id }, operationId: 'pool-install', includeManagedPrompt: true });
+            const http = { machineId: controller.machineId, installationId: controller.installationId, tokenEpoch: 0,
+                custodian: { accountId: 'company', displayName: 'Company' }, requesterInvocation: 'optional' } as const;
+            await answerExternalActionAccountForHome(homes, serverId, { ...http, actionId: 'machines.managed.acquire',
+                managedAcquireDelegation: true,
+                execute: (input, { target }) => {
+                    expect(target).toEqual({ kind: 'machine', machineId: controller.machineId });
+                    expect(input).toMatchObject({ controller, selection, presetContentOverride: exactPresetContentOverride });
+                    expect(input).not.toHaveProperty('reviewedFacts');
+                    return { managedId: machine.id, operation: { operationId: 'pool-install' } };
+                },
+            });
+            await answerExternalActionAccountForHome(homes, serverId, { ...http, actionId: 'action.operations.get',
+                managedOperationResourceId: machine.id,
+                execute: (input, { target }) => {
+                    expect(target).toEqual({ kind: 'machine', machineId: controller.machineId });
+                    expect(input).toMatchObject({ machineId: controller.machineId, managed: { homeId, managedId: machine.id },
+                        operationId: 'pool-install', includeManagedPrompt: true });
                     if (answered) machine = { ...machine, enrolledMachineId: 'guest' };
-                    return { body: { v: 1, requestId: envelope.requestId, actionId, execution: { ok: true,
-                        result: actionId === 'machines.managed.acquire' ? { managedId: machine.id, operation: { operationId: 'pool-install' } }
-                            : { kind: 'found', operation: { version: 1, operationId: 'pool-install', revision: answered ? 2 : 1,
-                                actionId: 'machines.managed.acquire', state: answered ? 'succeeded' : 'running',
-                                scope: { accountId: 'account', machineId: controller.machineId }, title: 'Create pool sandbox',
-                                createdAt: 1, startedAt: 2, ...(answered ? { settledAt: 3 } : {}), cancellation: 'supported',
-                                domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource, controller,
-                                    ...(!answered ? { bootstrapTask: { id: 'pool-task', taskKind: 'remote.ssh.bootstrapMachine.v1',
-                                        prompt: { kind: 'auth.approveRemoteProvisioning', message: 'Pair the created guest' } } } : {}) } } },
-                    } } };
-                    } catch (error) { boundaryErrors.push(String(error)); throw error; }
-                } });
-            }
+                    return { kind: 'found', operation: { version: 1, operationId: 'pool-install', revision: answered ? 2 : 1,
+                        actionId: 'machines.managed.acquire', state: answered ? 'succeeded' : 'running',
+                        scope: { accountId: 'account', machineId: controller.machineId }, title: 'Create pool sandbox',
+                        createdAt: 1, startedAt: 2, ...(answered ? { settledAt: 3 } : {}), cancellation: 'supported',
+                        domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource, controller,
+                            ...(!answered ? { bootstrapTask: { id: 'pool-task', taskKind: 'remote.ssh.bootstrapMachine.v1',
+                                prompt: { kind: 'auth.approveRemoteProvisioning', message: 'Pair the created guest' } } } : {}) } } };
+                },
+            });
             const progress: unknown[] = [];
             const result = await runManagedMachineCreation({ draft: { deferredAuthorPreset: true, selection, archiveEffect: 'keep',
                 presetContentOverride: exactPresetContentOverride,
@@ -1177,7 +1160,7 @@ describe('ordinary managed creation continuation', () => {
                 onProgress: value => progress.push(value), onApprovalPending: () => { throw new Error('Create already confirmed'); },
                 executeAction: createFrontDoorActionExecute(createDefaultActionExecutor()) });
             // TH 2026-11-13: saved review is informational; acquire owns delegated admission.
-            expect(result, JSON.stringify({ result, boundaryErrors, requests: homes.requests.map(request => ({path:request.path})) })).toMatchObject({ kind: 'enrolled', machine: { id: machine.id, enrolledMachineId: 'guest' } });
+            expect(result, JSON.stringify({ result, requests: homes.requests.map(request => ({path:request.path})) })).toMatchObject({ kind: 'enrolled', machine: { id: machine.id, enrolledMachineId: 'guest' } });
             expect(homes.requestsFor('/v1/machines/pools/resolve')).toHaveLength(1);
             expect(homes.requestsFor('/v1/machines/presets/get')).toHaveLength(0);
             expect(homes.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(1);
@@ -1194,11 +1177,9 @@ describe('ordinary managed creation continuation', () => {
         const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
         const restoreLoader = await installRealActionExecutorModuleLoader();
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        const { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
-            ExternalActionRequestEnvelopeV1Schema, projectExternalActionManagedAdmissionV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
-        const { computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
-        const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
-        const nacl = (await import('tweetnacl')).default;
+        const { answerExternalActionAccountForHome, servedMachineActionRelayInstallationPublicKey } =
+            await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { decodeBase64, encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
         const homeId = 'srv_managed_composer_requester';
         await homes.reset();
         try {
@@ -1208,30 +1189,22 @@ describe('ordinary managed creation continuation', () => {
             const selected = { ...draft, selection, receipt: { ...draft.receipt, preset: { id: selection.id, revision: 1, name: 'Team sandbox' } } };
             const machine: ManagedMachineFullV1 = { ...baseMachine, homeId, custodianAccountId: 'company', enrollmentAccountId: 'account',
                 controllerAccess: { custodian: { accountId: 'company' }, installationPublicKey: encodeBase64(
-                    nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(6)).publicKey, 'base64url') } };
+                    decodeBase64(await servedMachineActionRelayInstallationPublicKey(), 'base64'), 'base64url') } };
             const operation = { version: 1, operationId: 'install', revision: 1, actionId: 'machines.managed.acquire', state: 'running',
                 scope: { accountId: 'account', machineId: controller.machineId }, title: 'Create Team sandbox', createdAt: 1, startedAt: 2,
                 cancellation: 'supported', domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource, controller,
                     bootstrapTask: { id: 'installation-task', taskKind: 'remote.ssh.bootstrapMachine.v1' } } };
             homes.answer(serverId, '/v1/machines/managed/actions/get', { body: machine });
-            homes.answer(serverId, '/v1/actions/action.operations.get/execution-authorization', { select: value => {
-                const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(value);
-                const managedAdmission = envelope.v === 1 ? projectExternalActionManagedAdmissionV1('action.operations.get', envelope.input) : envelope.managedAdmission;
-                return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'exact-resource-root', installationRecipient: installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(6)), controller.installationId), binding: {
-                    serverIdentityId: homeId, accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
-                    machineId: controller.machineId, installationId: controller.installationId, custodianAccountId: 'company', accountEncryptionMode: 'plain',
-                    actionId: 'action.operations.get', requestId: envelope.requestId, target: envelope.target,
-                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), managedAdmission,
-                } }) };
-            } });
-            homes.answer(serverId, '/v1/actions/action.operations.get', { select: value => {
-                if (!value || typeof value !== 'object' || !('envelope' in value)) throw new Error('Expected the signed operation read');
-                const envelope = ExternalActionRequestEnvelopeV1Schema.parse(value.envelope);
-                expect(envelope.input).toMatchObject({ managed: { homeId, managedId: machine.id }, operationId: 'install',
-                    waitForTerminal: true, includeManagedPrompt: true });
-                return { body: { v: 1, requestId: envelope.requestId, actionId: 'action.operations.get', execution: { ok: true,
-                    result: { kind: 'found', operation } } } };
-            } });
+            await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.operations.get',
+                machineId: controller.machineId, installationId: controller.installationId, tokenEpoch: 0,
+                custodian: { accountId: 'company', displayName: 'Company' }, requesterInvocation: 'optional',
+                managedOperationResourceId: machine.id,
+                execute: input => {
+                    expect(input).toMatchObject({ managed: { homeId, managedId: machine.id }, operationId: 'install',
+                        waitForTerminal: true, includeManagedPrompt: true });
+                    return { kind: 'found', operation };
+                },
+            });
             const progress: unknown[] = [];
             const result = await runManagedMachineCreation({ draft: selected,
                 acquisition: { ...initial, selection, managedId: machine.id, operation: { operationId: 'install' } },
