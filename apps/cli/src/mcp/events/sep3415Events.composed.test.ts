@@ -691,6 +691,65 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
+  it.each([
+    [-32023, 'definitionStale', true],
+    [-32024, 'access_denied', false],
+    [-32602, 'sourceContractIncompatible', true],
+    [-32026, 'sourceContractIncompatible', true],
+    [-32603, 'mcp_event_source_unavailable', false],
+  ] as const)('reports poll error %s and resumes from the admitted cursor', async (code, status, refreshCatalog) => {
+    const pollCursors: Array<string | null | undefined> = [];
+    const statuses: Sep3415ObserverStatusEvent[] = [];
+    const catalogNames: string[] = [];
+    const admitted: string[] = [];
+    const checkpointStore = createInMemoryCheckpointStore();
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name: 'task.reopened', delivery: ['poll'] }],
+      pollEvents: ({ cursor }) => {
+        pollCursors.push(cursor);
+        if (pollCursors.length === 2) throw new ProtocolError(code, 'Poll fault');
+        if (cursor === 'cur-2') return { events: [], cursor, hasMore: false };
+        const first = cursor === null;
+        return {
+          events: [{
+            eventId: first ? 'event-1' : 'event-2',
+            name: 'task.created', timestamp: '2026-12-27T09:00:00.000Z',
+            data: {}, cursor: first ? 'cur-1' : 'cur-2',
+          }],
+          hasMore: true,
+        };
+      },
+    });
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      admitOccurrence: async ({ eventId }) => { admitted.push(eventId); },
+      onStatus: (report) => { statuses.push(report); },
+      onCatalogRefreshed: (_serverId, catalog) => { catalogNames.push(...catalog.map(row => row.event.identity.localId)); },
+    });
+    try {
+      await manager.reconcileSubscriptions([{
+        subscriptionId: 'poll-refusal', serverId: 'tasks', eventName: 'task.created',
+        mode: 'poll', initialBackoffMs: 10,
+      }]);
+      await vi.waitFor(() => {
+        expect(checkpointStore.cursors.get('poll-refusal')).toBe('cur-2');
+        if (refreshCatalog) expect(catalogNames).toContain(buildMcpEventContributionLocalId('tasks', 'task.reopened'));
+      });
+      expect(admitted).toEqual(['event-1', 'event-2']);
+      expect(pollCursors.slice(0, 3)).toEqual([null, 'cur-1', 'cur-1']);
+      expect(statuses).toContainEqual(expect.objectContaining({
+        state: code === -32603 ? 'backingOff' : 'attention', code: status, cursor: 'cur-1',
+      }));
+      expect(statuses.at(-1)).toMatchObject({ state: 'observing' });
+      if (!refreshCatalog) expect(catalogNames).toEqual([]);
+    } finally {
+      await manager.dispose();
+      await pair.close();
+    }
+  });
+
   it('keeps a truncated push source actionable across a healthy reconnect without moving its cursor on acknowledgement', async () => {
     const subscriptionId = 'trig-stream-gap';
     const eventName = 'pr.opened';
@@ -2252,6 +2311,20 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       });
       // Stream is STILL attempt 1 (not terminated or reconnected by recoverable error).
       expect(streamRequestIds).toHaveLength(1);
+
+      // A quiet stream recovers on a heartbeat while there is no event to admit.
+      await server.notification({
+        method: 'notifications/events/heartbeat',
+        params: {
+          cursor: 'cur-hb-after-error',
+          _meta: { 'io.modelcontextprotocol/subscriptionId': reqId0 },
+        },
+      });
+      await vi.waitFor(() => {
+        expect(checkpointStore.cursors.get('trig-amend-1')).toBe('cur-hb-after-error');
+        expect(statuses.at(-1)).toMatchObject({ state: 'observing' });
+      });
+      expect(admitted).toHaveLength(0);
 
       // 3. Subsequent event on the SAME stream still arrives cleanly.
       await server.notification({

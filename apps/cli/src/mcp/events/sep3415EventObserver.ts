@@ -886,7 +886,10 @@ export function createSep3415EventObserverManager(
     let historyGapAt: number | null = null;
     let pendingGapStatus: Promise<void> | undefined;
     let acknowledgement: Promise<void> | undefined;
-    function reportStatus(status: Omit<Sep3415ObserverStatusEvent, 'subscriptionId' | 'sourceIdentity' | 'observedAt'>): Promise<void> | undefined {
+    function reportStatus(
+      status: Omit<Sep3415ObserverStatusEvent, 'subscriptionId' | 'sourceIdentity' | 'observedAt'>,
+      awaitDelivery = false,
+    ): Promise<void> | undefined {
       if (acknowledgement) {
         return status.admissionStatus
           ? acknowledgement.catch(() => undefined).then(() => reportStatus(status))
@@ -895,7 +898,7 @@ export function createSep3415EventObserverManager(
       const source = { subscriptionId: spec.subscriptionId, sourceIdentity };
       if (historyGapAt === null) {
         const reported = options.onStatus?.({ ...source, ...status });
-        return status.admissionStatus ? Promise.resolve(reported) : undefined;
+        return status.admissionStatus || awaitDelivery ? Promise.resolve(reported) : undefined;
       }
       if (status.admissionStatus && pendingGapStatus) {
         return pendingGapStatus.catch(() => undefined).then(() => reportStatus(status));
@@ -904,6 +907,18 @@ export function createSep3415EventObserverManager(
         ...source, ...status, state: 'attention', code: 'historyGap', observedAt: historyGapAt, cursor: lastCursor,
       }, signal)).finally(() => { pendingGapStatus = undefined; });
       return pendingGapStatus;
+    }
+    function reportObservationFailure(
+      refusal: ReturnType<typeof readPeerRefusal>,
+      retryCode: AdmissionSourceStatus['code'],
+    ) {
+      if (!refusal) {
+        return reportStatus({ state: 'backingOff', code: retryCode, cursor: lastCursor });
+      }
+      if (refusal === 'definitionStale' || refusal === 'sourceContractIncompatible') {
+        triggerServerCatalogRefresh(spec.serverId);
+      }
+      return reportStatus({ state: 'attention', code: refusal, cursor: lastCursor });
     }
     function reportHistoryGap() {
       // The provider may resume delivering retained events while the person
@@ -1104,8 +1119,8 @@ export function createSep3415EventObserverManager(
           };
 
           let receivedStreamActivity = false;
-          function observing(truncated?: boolean): void {
-            if (ended || receivedStreamActivity) return;
+          function observing(truncated?: boolean) {
+            if (ended || streamCursorHalted || receivedStreamActivity) return;
             receivedStreamActivity = true;
             if (!truncated) void reportStatus({ state: 'observing', cursor: lastCursor });
           }
@@ -1120,9 +1135,9 @@ export function createSep3415EventObserverManager(
               },
               {
                 onEvent: (event) => {
-                  observing();
                   armHeartbeatWatchdog();
                   return enqueueStreamWork(async () => {
+                    observing();
                     const disposition = await processInboundEvent(event, {
                       haltCursorAdvance: streamCursorHalted,
                     });
@@ -1140,24 +1155,25 @@ export function createSep3415EventObserverManager(
                   });
                 },
                 onActive: (active) => {
-                  observing(active.truncated);
                   resetBackoff();
                   if (typeof active.heartbeatMs === 'number' && Number.isFinite(active.heartbeatMs) && active.heartbeatMs > 0) {
                     grantedHeartbeatMs = active.heartbeatMs;
                     armHeartbeatWatchdog();
                   }
-                  if (!active.truncated) {
-                    return enqueueStreamWork(() => persistWatermarkCursor(active.cursor));
-                  }
-                  return undefined;
+                  return enqueueStreamWork(async () => {
+                    observing(active.truncated);
+                    if (!active.truncated) await persistWatermarkCursor(active.cursor);
+                  });
                 },
                 onHeartbeat: (heartbeat) => {
                   // Approved 2026-12-09 amendment: heartbeat resets watchdog immediately and persists
                   // non-null replay watermark cursors strictly after prior in-flight event admissions settle.
-                  observing();
                   resetBackoff();
                   armHeartbeatWatchdog();
-                  return enqueueStreamWork(() => persistWatermarkCursor(heartbeat?.cursor));
+                  return enqueueStreamWork(async () => {
+                    observing();
+                    await persistWatermarkCursor(heartbeat?.cursor);
+                  });
                 },
                 ...(!transport.onListChanged
                   ? {
@@ -1170,12 +1186,15 @@ export function createSep3415EventObserverManager(
                   void reportHistoryGap();
                 },
                 onRecoverableError: (error) => {
-                  void reportStatus({
-                    state: 'attention',
-                    code: 'recoverableEventError',
-                    cursor: lastCursor,
-                    ...(error.message ? { message: error.message } : {}),
-                    ...(error.data !== undefined ? { details: error.data } : {}),
+                  void enqueueStreamWork(async () => {
+                    receivedStreamActivity = false;
+                    await reportStatus({
+                      state: 'attention',
+                      code: 'recoverableEventError',
+                      cursor: lastCursor,
+                      ...(error.message ? { message: error.message } : {}),
+                      ...(error.data !== undefined ? { details: error.data } : {}),
+                    }, true);
                   });
                 },
                 onTerminated: (_reason, error) => endStream(error),
@@ -1209,15 +1228,7 @@ export function createSep3415EventObserverManager(
           }
 
           if (signal.aborted) break;
-          if (refusal) {
-            if (refusal === 'definitionStale' || refusal === 'sourceContractIncompatible') {
-              triggerServerCatalogRefresh(spec.serverId);
-            }
-            void reportStatus({ state: 'attention', code: refusal, cursor: lastCursor });
-          } else {
-            void reportStatus({ state: 'backingOff', code: retryingAdmission ? 'admissionUnavailable'
-              : MCP_EVENT_SOURCE_UNAVAILABLE, cursor: lastCursor });
-          }
+          void reportObservationFailure(refusal, retryingAdmission ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE);
           await abortableDelay(backoffMs, signal);
           backoffMs = Math.min(maxBackoffMs, backoffMs * 2);
         }
@@ -1232,6 +1243,7 @@ export function createSep3415EventObserverManager(
         let backoffMs = initialBackoffMs;
         try {
           while (!signal.aborted) {
+            let pollCompleted = false;
             try {
               const result = await transport.pollEvents(
                 {
@@ -1244,6 +1256,7 @@ export function createSep3415EventObserverManager(
               );
               if (signal.aborted) break;
 
+              pollCompleted = true;
               backoffMs = initialBackoffMs;
               const gapReport = result.truncated
                 ? reportHistoryGap()
@@ -1290,9 +1303,12 @@ export function createSep3415EventObserverManager(
                     ? result.nextPollMs
                     : (spec.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS));
               await abortableDelay(nextDelayMs, signal);
-            } catch {
+            } catch (error) {
               if (signal.aborted) break;
-              const gapReport = reportStatus({ state: 'backingOff', code: 'admissionUnavailable', cursor: lastCursor });
+              const gapReport = reportObservationFailure(
+                pollCompleted ? undefined : readPeerRefusal(error),
+                pollCompleted ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE,
+              );
               if (gapReport) await gapReport;
               await abortableDelay(backoffMs, signal);
               backoffMs = Math.min(maxBackoffMs, backoffMs * 2);
