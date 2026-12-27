@@ -41,7 +41,7 @@ export function resolveHomeClientCertificateControlNative() {
 
 type CertificateConnectionChange =
     | Readonly<{ kind: 'endpoint_lost'; leaseId: string }>
-    | Readonly<{ kind: 'binding_committed' | 'binding_removed' | 'binding_policy_changed' | 'binding_available'; origin: string }>;
+    | Readonly<{ kind: 'binding_committed' | 'binding_removed' | 'binding_policy_changed' | 'binding_available' | 'binding_reconfirmed'; origin: string }>;
 const recoveryListeners = new Set<(change: CertificateConnectionChange) => void>();
 let nativeClosureSubscription: Readonly<{ remove(): void }> | undefined;
 let nativeBindingSubscription: Readonly<{ remove(): void }> | undefined;
@@ -115,7 +115,7 @@ export const homeClientCertificateEndpointActivity: NativeLoopbackTunnelRuntimeA
 async function publishChangedBinding(
     origin: string,
     previousBindingId: string | null,
-    kind: 'binding_committed' | 'binding_removed',
+    kind: 'binding_committed' | 'binding_removed' | 'binding_reconfirmed',
 ): Promise<void> {
     if (previousBindingId) await supervisor?.retire({ origin, bindingId: previousBindingId });
     for (const listener of recoveryListeners) listener({ kind, origin });
@@ -242,6 +242,10 @@ export async function commitVerifiedHomeClientCertificate(
     if (isManagedHomeClientCertificateLocked(address)) return { code: 'client_certificate_locked' };
     const result = await native.commitTrial(origin, attemptId);
     if (result.status === 'failed') return { code: result.code };
+    if (result.status === 'unchanged') {
+        await publishChangedBinding(origin, null, 'binding_reconfirmed');
+        return null;
+    }
     await publishChangedBinding(origin, result.previousBindingId, 'binding_committed');
     if (result.cleanupFailed) log.log('[homeClientCertificate] Could not remove retired certificate material');
     return null;

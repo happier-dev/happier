@@ -529,7 +529,7 @@ public final class HappierHomeClientCertificateModule: Module {
        store.identity(current) != nil {
       guard try store.chain(current) != trial.identity.chain else {
         trials.removeValue(forKey: attempt)
-        return ["status": "committed", "binding": current.display("available"), "previousBindingId": NSNull()]
+        return ["status": "unchanged"]
       }
       let corrected = HomeCertificateStoredBinding(trial.identity, id: current.id)
       entries[origin] = corrected

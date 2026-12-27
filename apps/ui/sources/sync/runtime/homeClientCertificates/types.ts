@@ -93,6 +93,7 @@ export type NativeCertificateChoice =
 
 export type NativeCertificateCommit =
     | NativeCertificateFailure
+    | Readonly<{ status: 'unchanged' }>
     | Readonly<{ status: 'committed'; binding: HomeClientCertificateDisplay; previousBindingId: string | null; cleanupFailed?: boolean }>;
 
 export type NativeCertificateRemove = NativeCertificateFailure | Readonly<{ status: 'removed'; previousBindingId: string | null; cleanupFailed?: boolean }>;

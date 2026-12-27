@@ -38,6 +38,7 @@ import { isRetryOfKnownFailure, type ManagedConnectionState } from '@happier-dev
 import { clearHomeAdmission, hasPendingHomeAdmission, publishHomeAdmission, readHomeAdmission, readHomeOpenFailure, homeAdmissionCarrierVerdict, type HomeAdmissionVerdict } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 import {
     invalidateAllServerReachabilitySupervisors,
+    peekServerReachabilityState,
     startServerReachabilitySupervisor,
     stopServerReachabilitySupervisor,
     subscribeServerReachabilityState,
@@ -638,7 +639,7 @@ const heldFocusedHomeLeases = new Set<HeldFocusedHomeLease>();
 let certificateRecoveryStarted = false;
 
 /** Closes the open Home and opens it again from the start, so its answer or refusal is what the page shows. */
-async function reopenHomeAfterCertificateLoss(endpoint: PreparedHomeCertificateEndpoint): Promise<void> {
+async function reopenFocusedCertificateHome(endpoint: PreparedHomeCertificateEndpoint): Promise<void> {
     const held = [...heldFocusedHomeLeases].find(lease => lease.certificateEndpoint === endpoint);
     if (!held || !releaseActiveServerRuntimeOrigin({ target: held.target, leaseId: held.leaseId })) return;
     const applied = getAppliedActiveServerSnapshot();
@@ -666,7 +667,7 @@ function startActiveCertificateRecoveryLifecycle(): void {
         } else {
             const profile = getServerProfileById(snapshot.serverId);
             const address = snapshot.runtimeOrigin ?? (profile ? resolveHomeConnectionAddress(profile) : snapshot.serverUrl);
-            if (resolveHomeClientCertificateOrigin(address) !== change.origin) return;
+            if ((endpoint?.origin ?? resolveHomeClientCertificateOrigin(address)) !== change.origin) return;
             if (!endpoint) {
                 if (change.kind !== 'binding_removed') {
                     fireAndForget(retryActiveHomeConnection({ endpoint: null, httpsAddress: address }), {
@@ -677,14 +678,18 @@ function startActiveCertificateRecoveryLifecycle(): void {
             }
         }
         if (!endpoint || change.kind === 'binding_available') return;
-        if (change.kind === 'binding_removed' || change.kind === 'binding_policy_changed') {
-            fireAndForget(reopenHomeAfterCertificateLoss(endpoint), { tag: 'connectionManager.displacedHomeCertificate' });
+        if (change.kind === 'binding_reconfirmed') {
+            const token = readHomeCredentialObservation(snapshot.serverId)?.token ?? null;
+            if (peekServerReachabilityState(snapshot.serverUrl, token, endpoint)?.phase === 'online') return;
+        }
+        if (change.kind === 'binding_removed' || change.kind === 'binding_policy_changed' || change.kind === 'binding_reconfirmed') {
+            fireAndForget(reopenFocusedCertificateHome(endpoint), { tag: 'connectionManager.displacedHomeCertificate' });
             return;
         }
         fireAndForget(retryActiveHomeConnection({ endpoint }).catch(async (error: unknown) => {
             // The certificate itself can't be used any more, for example because it expired while the App was away.
             if (!readHomeClientCertificateFailure(error)) throw error;
-            await reopenHomeAfterCertificateLoss(endpoint);
+            await reopenFocusedCertificateHome(endpoint);
         }), {
             tag: 'connectionManager.retryActiveServerConnection.certificateChanged',
         });

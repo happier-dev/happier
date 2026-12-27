@@ -13,6 +13,7 @@ const device = vi.hoisted(() => ({
     bindingId: 'approved' as string | null,
     expired: false,
     desktop: false,
+    unchanged: false,
     certificate: 'approved',
     lanes: new Map<string, { bindingId: string; certificate: string }>(),
     opened: 0,
@@ -44,6 +45,7 @@ const device = vi.hoisted(() => ({
         return { status: 'removed', previousBindingId };
     },
     async commitTrial() {
+        if (device.unchanged) return { status: 'unchanged' };
         const previousBindingId = device.bindingId;
         device.bindingId = 'renewed';
         device.expired = false;
@@ -60,11 +62,13 @@ it.each([
     { name: 'first added', bindingId: null, expired: false, removed: false },
     { name: 'replaced', bindingId: 'approved', expired: false, removed: false },
     { name: 'expired then replaced', bindingId: 'approved', expired: true, removed: false },
+    { name: 'held then refused by a gateway requiring a certificate', bindingId: 'approved', expired: false, removed: false, refusal: 'The SSL certificate error' },
+    { name: 'held then refused by a gateway returning a bare 400', bindingId: 'approved', expired: false, removed: false, refusal: 'Bad Request' },
     { name: 'removed', bindingId: 'approved', expired: false, removed: true },
     { name: 'renewed under the same desktop reference before automatic reconnect', bindingId: 'approved', expired: false, removed: false, desktop: true },
-])('reopens both HTTPS Homes behind one gateway when a certificate is $name', async ({ bindingId, expired, removed, desktop = false }) => {
+])('reopens both HTTPS Homes behind one gateway when a certificate is $name', async ({ bindingId, expired, removed, desktop = false, refusal }) => {
     process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT = '1';
-    Object.assign(device, { bindingId, expired, desktop, certificate: 'approved' });
+    Object.assign(device, { bindingId, expired, desktop, unchanged: refusal !== undefined, certificate: 'approved' });
     device.lanes.clear();
     const network = await installSessionOpsNetworkBoundary();
     const focused = await network.addHome('https://focused.example.test', 'account-focused');
@@ -105,6 +109,7 @@ it.each([
         if (desktop) Object.assign(socket.io, { on: () => socket.io });
         sockets.push({ address: serverUrl + prefix, certificate: certificateFor(extraHeaders), disconnect: socket.disconnect, trigger, connected: () => socket.connected });
     });
+    let gatewayRefuses = false;
     network.setHttpResponder(async (input, init) => {
         const url = new URL(String(input));
         const certificate = certificateFor(init?.headers);
@@ -117,6 +122,9 @@ it.each([
         if (path.startsWith('/v1/features')) {
             const serverIdentityId = url.origin === GATEWAY ? `srv_${url.pathname[1]}` : undefined;
             return Response.json(createRootLayoutFeaturesResponse(serverIdentityId ? { capabilities: { serverIdentity: { serverIdentityId } } } : {}));
+        }
+        if (gatewayRefuses && address === first.address && path === '/v1/auth/ping' && certificate === 'approved') {
+            return new Response(refusal, { status: 400, headers: { 'Content-Type': 'text/html' } });
         }
         if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
         if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
@@ -207,6 +215,29 @@ it.each([
         await vi.waitFor(() => {
             for (const { address } of [first, second]) expectConversation(address, bindingId, requests, sockets);
         }, { timeout: 5_000 });
+    }
+    if (refusal !== undefined) {
+        const [heldLane] = device.lanes.keys();
+        const healthySocket = sockets.find(socket => socket.address === second.address);
+        expect(healthySocket?.connected()).toBe(true);
+        gatewayRefuses = true;
+        await pool.invalidateAllServerReachabilitySupervisors();
+        await vi.waitFor(() => expect(cache.getConcurrentSessionListQueryHomeAvailability(first.id)).toBe('offline'));
+        expect(device.lanes.has(heldLane)).toBe(true);
+        expect(online(second)).toBe(true);
+        const firstDialCount = sockets.filter(socket => socket.address === first.address).length;
+        gatewayRefuses = false;
+
+        const { replaceSavedHomeCertificate } = await import('@/sync/ops/home/replaceSavedHomeCertificate');
+        const { createHomeCertificateAttempt } = await import('@/sync/runtime/homeClientCertificates/selection');
+        await expect(replaceSavedHomeCertificate(first.address, createHomeCertificateAttempt(GATEWAY, 'attempt'))).resolves.toBeNull();
+        await vi.waitFor(() => {
+            expect(online(first)).toBe(true);
+            expect(sockets.filter(socket => socket.address === first.address)).toHaveLength(firstDialCount + 1);
+        });
+        expect(healthySocket?.disconnect).not.toHaveBeenCalled();
+        expect(sockets.filter(socket => socket.address === second.address)).toEqual([healthySocket]);
+        return;
     }
     const originalSockets = sockets.slice();
     const unrelated = originalSockets.find(socket => socket.address === other.serverUrl);

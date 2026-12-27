@@ -23,6 +23,7 @@ import {
 import {
     startServerReachabilitySupervisor,
     acquireServerReachabilitySupervisor,
+    peekServerReachabilityState,
     recheckPlainHttpHomeForDial,
     subscribeServerReachabilityNetworkAllowed,
     waitForServerReachable,
@@ -711,6 +712,8 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
                 ? endpoint?.endpoint.leaseId === change.leaseId
                 : (endpoint?.origin ?? resolveHomeClientCertificateOrigin(entry.reachabilityServerUrl)) === change.origin;
             if (!affected) continue;
+            if (change.kind === 'binding_reconfirmed' && endpoint && isEntryReady(entry)
+                && peekServerReachabilityState(entry.reachabilityServerUrl, entry.token, endpoint)?.phase === 'online') continue;
             fireAndForget(stopEntrySocket(entry, true), { tag: 'scoped-rpc-certificate-retired' });
             for (const listener of entry.certificateRetirementListeners) listener();
             entry.certificateRetirementListeners.clear();

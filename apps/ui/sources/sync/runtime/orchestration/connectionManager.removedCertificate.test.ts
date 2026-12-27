@@ -6,19 +6,26 @@ import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopS
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 const LOCAL_PORT = 49_161;
+const TRIAL_PORT = 49_162;
 // The device's certificate store and the local endpoint it dials with: held outside the App.
 const device = vi.hoisted(() => ({
     certificate: true,
     expired: false,
+    unchanged: false,
     async prepareBinding(_origin: string, attempt: string | null) {
-        if (attempt) return { status: 'ready', bindingId: 'approved' };
+        if (attempt) return { status: 'ready', bindingId: device.unchanged ? 'trial' : 'approved' };
         if (device.expired) return { status: 'failed', code: 'client_certificate_expired' };
         return device.certificate ? { status: 'ready', bindingId: 'approved' } : { status: 'unbound' };
     },
-    async startEndpoint() { return { handle: '1', port: 49_161, capability: 'local-header' }; },
+    async startEndpoint(_origin: string, bindingId: string) {
+        return bindingId === 'trial'
+            ? { handle: 'trial', port: TRIAL_PORT, capability: 'trial-header' }
+            : { handle: '1', port: LOCAL_PORT, capability: 'local-header' };
+    },
     async stopEndpoint() {},
     async isEndpointListening() { return !device.expired; },
     async commitTrial() {
+        if (device.unchanged) return { status: 'unchanged' };
         device.certificate = true;
         return { status: 'committed', previousBindingId: null,
             binding: { label: 'Approved', issuer: null, expiresAt: null, status: 'available', managed: false, locked: false } };
@@ -50,6 +57,7 @@ beforeEach(async () => {
     vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
     device.certificate = true;
     device.expired = false;
+    device.unchanged = false;
     await homes.reset();
 });
 afterEach(async () => {
@@ -162,7 +170,11 @@ it('keeps the active Iroh socket and draft when the Home gains an HTTPS certific
     }
 });
 
-async function openProtectedHome({ iroh }: { iroh: boolean }) {
+async function openProtectedHome({ iroh, onHeldRead, onPing }: {
+    iroh: boolean;
+    onHeldRead?: (signal: AbortSignal | null | undefined) => Promise<Response>;
+    onPing?: () => Response | undefined;
+}) {
     const serverUrl = 'https://gateway.example.test';
     const serverId = await homes.addHome({ name: 'gateway', serverUrl, accountId: 'account-gateway', active: false });
     const homeServerIdentityId = 'srv_gateway';
@@ -175,7 +187,12 @@ async function openProtectedHome({ iroh }: { iroh: boolean }) {
     } });
     setRuntimeFetch(async (input, init) => {
         const url = new URL(String(input));
-        if (url.origin === `http://127.0.0.1:${LOCAL_PORT}`) {
+        if (url.origin === `http://127.0.0.1:${LOCAL_PORT}` || url.origin === `http://127.0.0.1:${TRIAL_PORT}`) {
+            if (url.port === String(LOCAL_PORT) && url.pathname === '/v1/auth/ping') {
+                const response = onPing?.();
+                if (response) return response;
+            }
+            if (url.searchParams.has('held') && onHeldRead) return await onHeldRead(init?.signal);
             if (url.pathname.startsWith('/v1/features')) {
                 return Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: homeServerIdentityId } } }));
             }
@@ -249,6 +266,88 @@ it('publishes the first certificate on the connected HTTPS Home for both socket 
         await expect(serverFetch('/v1/auth/ping')).resolves.toHaveProperty('ok', true);
         expect(fetches).toHaveBeenCalledWith(loopbackOrigin, '/v1/auth/ping');
         expect(fetches).not.toHaveBeenCalledWith(serverUrl, '/v1/auth/ping');
+    } finally {
+        installDisconnectedServerSocketBoundary();
+    }
+});
+
+it('verifies an unchanged selection while the focused Home keeps its in-flight request', async () => {
+    const started = createDeferred<void>();
+    const reply = createDeferred<Response>();
+    const serverUrl = await openProtectedHome({ iroh: false, onHeldRead: signal => {
+        signal?.addEventListener('abort', () => reply.reject(signal.reason), { once: true });
+        started.resolve();
+        return reply.promise;
+    } });
+    const { serverFetch } = await import('@/sync/http/client');
+    const { replaceSavedHomeCertificate } = await import('@/sync/ops/home/replaceSavedHomeCertificate');
+    const { createHomeCertificateAttempt } = await import('@/sync/runtime/homeClientCertificates/selection');
+    const pending = serverFetch('/v1/auth/ping?held=1', undefined, { retry: 'none' });
+    const outcome = pending.catch((error: unknown) => error);
+    try {
+        await started.promise;
+        device.unchanged = true;
+        await expect(replaceSavedHomeCertificate(serverUrl, createHomeCertificateAttempt(serverUrl, 'trial'))).resolves.toBeNull();
+        reply.resolve(Response.json({ ok: true }));
+        await expect(outcome).resolves.toHaveProperty('ok', true);
+    } finally {
+        reply.resolve(Response.json({ ok: true }));
+        await outcome;
+    }
+});
+
+it('reopens the refused focused Home after the saved certificate is selected unchanged', async () => {
+    const serverUrl = await openProtectedHome({ iroh: false });
+    homeClientCertificateEndpointActivity.markSuspended();
+    device.expired = true;
+    await homeClientCertificateEndpointActivity.markForeground();
+    await vi.waitFor(() => expect(storage.getState().homeAdmission?.verdict).toMatchObject({
+        kind: 'refused', code: 'client_certificate_expired',
+    }));
+    expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(false);
+
+    device.expired = false;
+    device.unchanged = true;
+    const { replaceSavedHomeCertificate } = await import('@/sync/ops/home/replaceSavedHomeCertificate');
+    const { createHomeCertificateAttempt } = await import('@/sync/runtime/homeClientCertificates/selection');
+    await expect(replaceSavedHomeCertificate(serverUrl, createHomeCertificateAttempt(serverUrl, 'trial'))).resolves.toBeNull();
+    await vi.waitFor(() => expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true));
+    const { serverFetch } = await import('@/sync/http/client');
+    await expect(serverFetch('/v1/auth/ping')).resolves.toHaveProperty('ok', true);
+});
+
+it.each([
+    { body: 'The SSL certificate error', code: 'client_certificate_rejected' },
+    { body: 'Bad Request', code: 'http_bad_request' },
+])('reopens the held focused Home after the gateway returns $code', async ({ body, code }) => {
+    const { configureConnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
+    try {
+        let gatewayRefuses = false;
+        const serverUrl = await openProtectedHome({ iroh: false, onPing: () =>
+            gatewayRefuses ? new Response(body, { status: 400, headers: { 'Content-Type': 'text/html' } }) : undefined });
+        const endpoint = runtime.getActiveServerCertificateEndpoint();
+        expect(endpoint).not.toBeNull();
+        const { readHomeCredentialObservation } = await import('./homeAccountChange');
+        const token = readHomeCredentialObservation(runtime.getActiveServerSnapshot().serverId)?.token;
+        expect(token).toBeTruthy();
+        const reachability = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+        const state = () => reachability.peekServerReachabilityState(serverUrl, token, runtime.getActiveServerCertificateEndpoint() ?? undefined);
+        await vi.waitFor(() => expect(state()?.phase).toBe('online'));
+
+        gatewayRefuses = true;
+        await reachability.invalidateAllServerReachabilitySupervisors();
+        await vi.waitFor(() => expect(state()).toMatchObject({ phase: 'offline', failure: { code } }));
+        expect(runtime.getActiveServerCertificateEndpoint()).toBe(endpoint);
+        gatewayRefuses = false;
+
+        device.unchanged = true;
+        const { replaceSavedHomeCertificate } = await import('@/sync/ops/home/replaceSavedHomeCertificate');
+        const { createHomeCertificateAttempt } = await import('@/sync/runtime/homeClientCertificates/selection');
+        await expect(replaceSavedHomeCertificate(serverUrl, createHomeCertificateAttempt(serverUrl, 'trial'))).resolves.toBeNull();
+        await vi.waitFor(() => expect(state()?.phase).toBe('online'));
+        const { serverFetch } = await import('@/sync/http/client');
+        await expect(serverFetch('/v1/auth/ping', undefined, { retry: 'none' })).resolves.toHaveProperty('ok', true);
     } finally {
         installDisconnectedServerSocketBoundary();
     }

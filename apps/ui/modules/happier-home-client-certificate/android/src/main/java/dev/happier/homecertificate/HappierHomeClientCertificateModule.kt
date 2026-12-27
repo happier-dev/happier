@@ -157,7 +157,7 @@ class HappierHomeClientCertificateModule : Module() {
             if (identity.status != "available") return@io failure("client_certificate_unavailable")
             identity.signingFailure()?.let { return@io failure(it) }
             val endpoint = AndroidHomeCertificateTransport.start(origin, identity)
-            listeners[endpoint.id] = Listener(origin, bindingId, identity.fingerprint, endpoint, personalAlias)
+            listeners[endpoint.id] = Listener(origin, bindingId, identity.fingerprint, identity.chain, endpoint, personalAlias)
             endpoint.response()
           } finally {
             managedBindings.stopObservingGrantChangesIfUnused(listeners.isNotEmpty())
@@ -208,11 +208,14 @@ class HappierHomeClientCertificateModule : Module() {
         if (key.status != "available") return@io failure("client_certificate_unavailable")
         val store = readStore()
         val saved = store.optJSONObject(origin)
-        if (saved != null && saved.optString("alias") == binding.alias && saved.optString("fingerprint") == binding.fingerprint) {
-          trials.remove(attempt)
-          return@io mapOf("status" to "committed", "binding" to binding.display("available"), "previousBindingId" to null)
-        }
         val previous = saved?.optString("id")
+        if (saved != null && saved.optString("alias") == binding.alias &&
+          saved.optString("fingerprint") == binding.fingerprint &&
+          listeners.values.none { it.origin == origin && it.bindingId == previous && !it.chain.contentEquals(key.chain) }
+        ) {
+          trials.remove(attempt)
+          return@io mapOf("status" to "unchanged")
+        }
         store.put(origin, binding.json())
         writeStore(store)
         trials.remove(attempt)
@@ -476,6 +479,7 @@ class HappierHomeClientCertificateModule : Module() {
     val origin: String,
     val bindingId: String,
     val fingerprint: String,
+    val chain: Array<X509Certificate>,
     val endpoint: AndroidHomeCertificateTransport.Handle,
     val personalAlias: String?,
   )
