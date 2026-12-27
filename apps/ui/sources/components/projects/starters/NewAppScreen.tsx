@@ -56,6 +56,9 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { randomUUID } from '@/platform/randomUUID';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storageStore';
+import { holdsConnectedAccountForService } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useActiveMachineFacts, useMachineListForServer } from '@/sync/store/hooks';
 import { isOwnMachine } from '@/sync/store/domains/machines/ownMachines';
@@ -127,6 +130,8 @@ const leadSentence = (text: string) => {
 const catalogDoor = (item: RegistryCatalogItemSummary): Door => `catalog:${JSON.stringify([item.sourceId, item.itemId])}`;
 const catalogDeploySource = ({ sourceId, itemId, version }: RegistryCatalogItemSummary): NewAppDeploySource =>
   ({ kind: 'catalogApp', app: { sourceId, itemId, ...(version ? { version } : {}) } });
+const GITHUB_SERVICE = BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID.github.service;
+const CONNECTED_ACCOUNT_KEYS = { profile: ['connectedAccountsV4'], profileScope: true } as const;
 /** A starter's tile among Something new or already built, whose other tiles are doors. */
 export type StarterReference = RegistryCatalogItemSummary | Readonly<{ itemId: string; sourceId?: string; version?: string }>;
 const starterOption = (item: RegistryCatalogItemSummary) => `starter:${JSON.stringify([item.sourceId, item.itemId])}`;
@@ -629,10 +634,11 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     forge.recheck();
   }, [forge.recheck, scope]);
   const connectGithub = React.useCallback(() => {
-    void import('@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility')
-      .then(({ BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID }) =>
-        connectForge(BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID.github.service));
+    void connectForge(GITHUB_SERVICE);
   }, [connectForge]);
+  // Start offers GitHub from the Account's own profile; a sign-in that is only on a Machine still sees the offer (f-b4).
+  const githubMissing = useStorage((state) => scope !== null && areServerAccountScopesEqual(state.profileScope, scope)
+    && !holdsConnectedAccountForService(state.profile.connectedAccountsV4 ?? [], GITHUB_SERVICE), CONNECTED_ACCOUNT_KEYS);
   // Code lives on · <forge> · owner/name · Private (journey-deploy F5). The forge is a choice only when more than one fits.
   const forgeTitle = forge.forges.find((candidate) => candidate.providerKind === forge.chosen)?.title
     ?? (owner.kind === 'ready' ? owner.target.provider.displayName : owner.kind === 'loading' ? null : owner.providerName)
@@ -1053,7 +1059,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
               value={codeSourceId} onChange={chooseCode} columns={columns}
               chosenRepository={pastedRepository} onChooseRepository={choosePastedRepository}
               query={query} onQueryChange={changeQuery} machineMissingSaid={starterState === 'needsMachine'}
-              onConnectGithub={connectGithub} />
+              showConnectGithub={githubMissing} onConnectGithub={connectGithub} />
           </View>
         ) : null}
         {/* A person's own code comes before the catalog, also when none of it is here yet. */}

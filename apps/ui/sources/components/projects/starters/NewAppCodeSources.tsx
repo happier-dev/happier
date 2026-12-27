@@ -313,7 +313,7 @@ export function NewAppCodeSources(
               placement="list"
               leading={<Icon name="github-logo" size={ICON_SIZE.md} color={theme.colors.text.primary} />}
               title={t('newApp.connectGithub')}
-              subtitle={t('newApp.codeSearchPlaceholderShort')}
+              subtitle={t('newApp.deploy.notConnected')}
               action={{ label: t('newApp.connectGithub'), onPress: props.onConnectGithub!, variant: 'primary' }}
             />
           </View>

@@ -798,10 +798,15 @@ describe('deploy-flow-final-1203 Section B (f-b1–f-b5)', () => {
     }
   });
 
-  it('renders an inline list-placement state row when GitHub is not connected (f-b4)', async () => {
+  it('offers Connect GitHub at Source until the Account holds a GitHub account, asking no Machine and keeping the draft (f-b4)', async () => {
     const { HappierInlineStateRow } = await import('@happier-dev/plugin-ui/presentation');
-    const { NewAppCodeSources } = await import('./NewAppCodeSources');
     const { storage } = await import('@/sync/domains/state/storageStore');
+    const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
+    const { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } =
+      await import('@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility');
+    const { Modal } = await import('@/modal');
+    const { machineScmHostingRepositoryDescribePublishTargets: machineProbe } = await import('@/sync/ops/scm/machineScm');
+    const { t } = await import('@/text');
     const fixture = await createPlainPromptLibraryCatalogHomeFixture(
       'https://new-app-section-b-gh-off.test',
       { key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] } },
@@ -813,34 +818,41 @@ describe('deploy-flow-final-1203 Section B (f-b1–f-b5)', () => {
             : null,
       },
     );
+    const previousProfile = storage.getState().profile;
     try {
       const scope = storage.getState().settingsScope;
       if (!scope) throw new Error('Expected admitted Home Account');
-      const onConnectGithub = vi.fn();
-      const screen = await renderScreen(
-        <NewAppCodeSources
-          scope={scope}
-          value={null}
-          onChange={vi.fn()}
-          chosenRepository={null}
-          onChooseRepository={vi.fn()}
-          query=""
-          onQueryChange={vi.fn()}
-          columns={2}
-          showConnectGithub
-          onConnectGithub={onConnectGithub}
-        />,
-      );
+      const profileWith = (accounts: readonly unknown[]) => act(async () => {
+        storage.getState().applyProfileForScope(scope, AccountProfileSchema.parse({
+          ...previousProfile, id: scope.accountId, connectedAccountsV4: accounts }));
+      });
+      const connected = [{
+        ref: { service: BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID.github.service, accountId: 'github-1' },
+        status: 'connected', authenticationModeId: 'token', revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: true, configurationRevision: null, scopes: [],
+      }];
+      await profileWith([]);
+      vi.mocked(machineProbe).mockClear();
+      const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+      const row = () => screen.findAllByType(HappierInlineStateRow).find((node) => node.props.testID === 'newApp.code.connectGithub');
       try {
-        await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.code.connectGithub')).toBeTruthy());
-        const stateRow = screen.findAllByType(HappierInlineStateRow).find((node) => node.props.testID === 'newApp.code.connectGithub');
-        expect(stateRow?.props.placement).toBe('list');
+        await waitForHomeGovernance(() => expect(row()).toBeTruthy());
+        expect(row()!.props.placement).toBe('list');
+        expect(row()!.props.subtitle).not.toBe(t('newApp.codeSearchPlaceholderShort'));
+        await screen.pressByTestIdAsync('newApp.built.image');
+        expect(machineProbe).not.toHaveBeenCalled();
+        const shown = vi.spyOn(Modal, 'show');
         await screen.pressByTestIdAsync('newApp.code.connectGithub:action');
-        expect(onConnectGithub).toHaveBeenCalledOnce();
+        await waitForHomeGovernance(() => expect(shown).toHaveBeenCalledOnce());
+        shown.mockRestore();
+        await profileWith(connected);
+        expect(row()).toBeUndefined();
+        expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(false);
       } finally {
         await screen.unmount();
       }
     } finally {
+      storage.setState({ profile: previousProfile });
       await fixture.dispose();
     }
   });
