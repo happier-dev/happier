@@ -142,7 +142,8 @@ describe('readProductAnalytics', () => {
   });
 
   it('counts no visitors for a filter without hits, rather than asking for visitor ids', async () => {
-    const { reads } = readsFor(() => {
+    const { reads } = readsFor(({ actionId }) => {
+      if (actionId === database.TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1) return { events: [], hasMore: false };
       const none = { totalEvents: 0, uniqueActors: null, buckets: [] };
       const empty = { rows: [], hasMore: false };
       return { trend: none, previous: none, pageviews: none, breakdowns: {

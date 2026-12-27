@@ -842,14 +842,21 @@ describe('ProductAnalyticsView', () => {
     } finally { await screen.unmount(); }
   });
 
-  it.each([true, false])('distinguishes a reopened filter with no matches from first use (source has data: %s)', async (hasEvents) => {
+  it.each([
+    { hasEvents: true, filtered: true },
+    { hasEvents: true, filtered: false },
+    { hasEvents: false, filtered: true },
+    { hasEvents: false, filtered: false },
+  ])('distinguishes an empty filter or period from first use ($hasEvents, $filtered)', async ({ hasEvents, filtered }) => {
     const fixture = createCaptureSqliteFixture();
     try {
       await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
       const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
       const partition = 'product';
       if (hasEvents) {
-        await store.ingest(partition, [{ id: 'page', name: '$pageview', path: '/home', at: Date.now() - 1_000 }]);
+        // Without a filter the visit lies before the shown period.
+        const age = filtered ? 1_000 : 40 * 24 * 60 * 60 * 1_000;
+        await store.ingest(partition, [{ id: 'page', name: '$pageview', path: '/home', at: Date.now() - age }]);
       }
       const { readAnalyticsOverview } = await import('../../../../../../../packages/plugins/telemetry/src/analytics/overview');
       const schemas = database.TELEMETRY_ANALYTICS_SCHEMAS_V1;
@@ -866,12 +873,15 @@ describe('ProductAnalyticsView', () => {
         readReceipts: async () => ({ ok: true, items: [], nextCursor: null }),
       });
       router.module.router.setParams({
-        productFilters: JSON.stringify([{ dimension: 'page', operator: 'is', value: '/missing' }]),
+        productFilters: filtered ? JSON.stringify([{ dimension: 'page', operator: 'is', value: '/missing' }]) : undefined,
       });
       const root = 'project-deployments.telemetry.product';
       const screen = await renderScreen(productTab(reads));
       try {
-        if (hasEvents) {
+        if (hasEvents && !filtered) {
+          await vi.waitFor(() => expect(textIn(screen.findByTestId(`${root}.kpi.pageviews`))).toContain('0'));
+          expect(screen.findByTestId(`${root}.onboarding`)).toBeNull();
+        } else if (hasEvents) {
           await vi.waitFor(() => expect(screen.findByTestId(`${root}.filtered-empty`)).not.toBeNull());
           expect(textIn(screen.findByTestId(`${root}.filter-line`))).toContain('/missing');
           await screen.pressByTestIdAsync(`${root}.clear-filters`);
@@ -1579,6 +1589,7 @@ describe('ProductAnalyticsView', () => {
       calls.push(actionId);
       if (actionId === database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1) return machineOverview({ totalEvents: 0, uniqueActors: null, buckets: [] }, { empty: true });
       if (actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1) return { rows: [], hasMore: false };
+      if (actionId === database.TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1) return { events: [], hasMore: false };
       if (actionId === database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1) return { definition: null, steps: [] };
       throw new Error(`Unexpected Action: ${actionId}`);
     }, { scope: { serverId: 'server', accountId: 'account' }, collectorMachineId: 'collector',
