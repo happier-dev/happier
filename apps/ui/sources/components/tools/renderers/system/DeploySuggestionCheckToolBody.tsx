@@ -77,16 +77,16 @@ export const DeploySuggestionCheckToolBody = React.memo(
  * A call that carried none hands over none: the dialog asks the person, never the model's `whatToBuild`. The opener
  * lives in this leaf, so ordinary tool rows mount no dialog wiring.
  */
-export function DeploySuggestionCheckResult(props: Readonly<{ check: TranscriptDeploySuggestionCheck }>) {
+export function DeploySuggestionCheckResult(props: Readonly<{ check: TranscriptDeploySuggestionCheck; serverId?: string }>) {
   const openNewApp = useOpenNewApp();
-  const { check } = props;
+  const { check, serverId } = props;
   const onUse = React.useCallback((choice: DeploySuggestionChoice) => {
-    openNewApp(null, null, { startOn: 'describe', suggestion: {
+    openNewApp(null, null, { serverId, startOn: 'describe', suggestion: {
       description: check.description ?? '',
       recommendation: choice.recommendation,
       catalog: choice.catalog,
     } });
-  }, [check.description, openNewApp]);
+  }, [check.description, openNewApp, serverId]);
   return <DeploySuggestionCheckToolBody check={check} onUse={onUse} />;
 }
 

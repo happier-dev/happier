@@ -45,6 +45,7 @@ export type NewAppStarterReceipt = Readonly<{
 }>;
 
 export type NewAppContext = Readonly<{
+  serverId?: string | null;
   starterReceipt?: NewAppStarterReceipt | null;
   projectSourceId?: string | null; startOn?: 'describe' | null; suggestion?: NewAppSuggestionContext | null;
   projectSourceServerId?: string | null;
@@ -58,7 +59,7 @@ function NewAppDialog(props: CustomModalInjectedProps & NewAppContext & Readonly
   starter?: StarterReference | null; machine?: QualifiedMachineV1 | null }>) {
   return (
     <React.Suspense fallback={null}>
-      <LazyNewAppScreen onClose={props.onClose} setChrome={props.setChrome} onClone={props.onClone} starter={props.starter} machine={props.machine}
+      <LazyNewAppScreen onClose={props.onClose} setChrome={props.setChrome} onClone={props.onClone} starter={props.starter} machine={props.machine} serverId={props.serverId}
         projectSourceId={props.projectSourceId} projectSourceServerId={props.projectSourceServerId}
         projectCheckout={props.projectCheckout} starterReceipt={props.starterReceipt}
         startOn={props.startOn} suggestion={props.suggestion} prepareRailpack={props.prepareRailpack} catalogApp={props.catalogApp} />
@@ -77,7 +78,7 @@ export function useOpenNewApp(onClone?: (() => void) | null): (starter?: Starter
       component: NewAppDialog,
       props: { onClone: onClone ?? null, starter: starter ?? null, machine: machine ?? null,
         projectSourceId: context?.projectSourceId ?? null, projectSourceServerId: context?.projectSourceServerId ?? null,
-        projectCheckout: context?.projectCheckout ?? null,
+        serverId: context?.serverId ?? null, projectCheckout: context?.projectCheckout ?? null,
         startOn: context?.startOn ?? null, starterReceipt: context?.starterReceipt ?? null,
         suggestion: context?.suggestion ?? null, catalogApp: context?.catalogApp ?? null, ...(context?.prepareRailpack ? { prepareRailpack: context.prepareRailpack } : {}) },
       ...newAppDialogPresentation(context),

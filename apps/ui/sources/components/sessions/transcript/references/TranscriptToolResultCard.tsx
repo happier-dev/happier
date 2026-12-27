@@ -58,7 +58,7 @@ export function TranscriptToolResultCard(props: Readonly<{
         case 'deploy-suggestion': {
             // The checked setup cards (deploy auto-mode U10): a check that admitted none shows nothing beyond its row.
             const check = readTranscriptDeploySuggestionCheck(props.tool);
-            return check ? <DeploySuggestionCheckResult check={check} /> : null;
+            return check ? <DeploySuggestionCheckResult check={check} serverId={props.serverId} /> : null;
         }
         case 'board': return <SessionBoardActionResultReference {...props} contentDemand={contentDemand} visualContext={visualContext} />;
         default: return null;

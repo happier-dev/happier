@@ -167,13 +167,14 @@ describe('Use this setup from a transcript card (deploy auto-mode U10, F4/F7)', 
     showModal.mockReset();
     const { TranscriptToolResultCard } = await import('@/components/sessions/transcript/references/TranscriptToolResultCard');
     const screen = await renderScreen(
-      <TranscriptToolResultCard tool={checkCall({ recommendations: [site, analytics] }, description)} mediaPreviewEnabled={false} />,
+      <TranscriptToolResultCard tool={checkCall({ recommendations: [site, analytics] }, description)} serverId="session-home" mediaPreviewEnabled={false} />,
     );
     try {
       expect(execute, 'rendering checked cards reads nothing (F7)').not.toHaveBeenCalled();
       await screen.pressByTestIdAsync('deploy-suggestion-check.use');
       expect(execute, 'choosing a card calls no Action; the dialog owns what follows (F7)').not.toHaveBeenCalled();
       expect(showModal).toHaveBeenCalledTimes(1);
+      expect(showModal.mock.calls[0]![0].props).toMatchObject({ serverId: 'session-home' });
       return (showModal.mock.calls[0]![0] as { props: { suggestion: { description: string; recommendation: unknown } } }).props.suggestion;
     } finally {
       await screen.unmount();
