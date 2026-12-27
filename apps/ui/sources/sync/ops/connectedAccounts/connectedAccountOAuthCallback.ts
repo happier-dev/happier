@@ -17,7 +17,9 @@ export type ConnectedAccountOAuthCallbackProtocol = Readonly<{
 }>;
 
 export const CONNECTED_ACCOUNT_OAUTH_CALLBACK_PROTOCOL: ConnectedAccountOAuthCallbackProtocol = {
-    callbackUrl: resolveConnectedAccountOAuthCallbackPageUrl(),
+    get callbackUrl() {
+        return resolveConnectedAccountOAuthCallbackPageUrl();
+    },
     openerMessageType: CONNECTED_ACCOUNT_OAUTH_OPENER_MESSAGE_TYPE,
     relayDenial: true,
     connectedReturnPath: () => '/settings/connected-services',

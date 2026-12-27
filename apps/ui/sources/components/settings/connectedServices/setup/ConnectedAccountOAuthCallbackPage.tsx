@@ -41,7 +41,7 @@ const RESPONSE_PARAMS = [
 
 /**
  * The provider's answer, as the canonical callback address. The route *is* that address (the web app at
- * its own origin, or the same path opened in the app by its universal link), so only the query is read
+ * its deployed path, or the same route opened in the app by its universal link), so only the query is read
  * here, preferring the web entry's pre-router capture. Parsing and validation stay
  * with the callback controller and the daemon.
  */
@@ -153,7 +153,7 @@ export function readConnectedAccountOAuthCallbackCopy(): ConnectedAccountOAuthCa
 
 /** One relay/recovery page for both public callback protocols. */
 export function ConnectedAccountOAuthCallbackPage({
-  protocol = CONNECTED_ACCOUNT_OAUTH_CALLBACK_PROTOCOL,
+  protocol: callbackProtocol = CONNECTED_ACCOUNT_OAUTH_CALLBACK_PROTOCOL,
   copy = readConnectedAccountOAuthCallbackCopy(),
   testIdPrefix = 'connected-account-oauth-callback',
   openConnectionsPath = '/settings/connected-services',
@@ -179,6 +179,8 @@ export function ConnectedAccountOAuthCallbackPage({
   const [retrying, setRetrying] = React.useState(false);
   const started = React.useRef(false);
   const controller = React.useRef<ReturnType<typeof createConnectedAccountOAuthCallbackController> | null>(null);
+  // Keep the address of this mounted relay even if navigation changes the browser URL.
+  const protocol = React.useMemo(() => ({ ...callbackProtocol }), [callbackProtocol]);
   // Read once, before the controller strips the address.
   const callbackUrl = React.useMemo(
     () =>

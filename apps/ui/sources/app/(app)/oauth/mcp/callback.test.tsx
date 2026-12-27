@@ -6,6 +6,12 @@ import {
 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthClientIdentityV1';
 
 import { act } from 'react-test-renderer';
+import { resolveConnectedAccountOAuthCallbackUrlV1 } from '@happier-dev/protocol/connect/oauthAuthorizationResponse';
+import { subscribeToConnectedAccountOAuthSettlement } from '@/sync/ops/connectedAccounts/connectedAccountOAuthCallback';
+import {
+  captureConnectedAccountOAuthCallbackUrl,
+  releaseCapturedConnectedAccountOAuthCallbackUrl,
+} from '@/sync/ops/connectedAccounts/connectedAccountOAuthCallbackUrl';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { readMcpOAuthOpenerMessage } from '@/sync/ops/connectedAccounts/mcpOAuthCallback';
@@ -274,6 +280,53 @@ describe('/oauth/connected-account/callback', () => {
   it('admits both public callback leaves before sign-in', () => {
     expect(isPublicRouteForUnauthenticated(['(app)', 'oauth', 'connected-account', 'callback'])).toBe(true);
     expect(isPublicRouteForUnauthenticated(['(app)', 'oauth', 'mcp', 'callback'])).toBe(true);
+  });
+
+  it.each(['', '/clients/ui'])('relays a captured callback under App base %s to the waiting tab without an opener', async base => {
+    install();
+    signIn();
+    const callbackUrl = resolveConnectedAccountOAuthCallbackUrlV1({ homeWebappUrl: 'https://self-hosted.example' + base });
+    const authorization = new URL('https://issuer.example/authorize');
+    authorization.searchParams.set('redirect_uri', callbackUrl);
+    const state = 'attempt-1.nonce';
+    authorization.searchParams.set('state', state);
+    browser.location = new URL(callbackUrl + query);
+    browser.history = {
+      state: null,
+      replaceState: (_data: unknown, _unused: string, pathname: string) => {
+        browser.location = new URL(pathname, callbackUrl);
+      },
+    };
+    vi.stubGlobal('window', globalThis);
+    const settled = {
+      status: 'configurationRequired',
+      attemptId: 'attempt-1',
+      target: { kind: 'attempt', service: { pluginId: 'example.accounts', localId: 'api' }, modeId: 'oauth', attemptId: 'attempt-1' },
+      missingFieldIds: ['projectId'],
+    };
+    boundary.execute.mockImplementation(async (action: string, input: { completion?: { callbackUrl: string; state: string } }) => {
+      if (action === 'connectedServices.authentication.read') return { ok: true, result: {
+        status: 'awaitingOAuth', attemptId: 'attempt-1', callbackUrl: authorization.searchParams.get('redirect_uri'),
+        authorizationUrl: authorization.href, expiresAtMs: Date.now() + 60_000,
+      } };
+      expect(action).toBe('connectedServices.authentication.completeOAuth');
+      expect(input.completion).toMatchObject({ callbackUrl, state });
+      return { ok: true, result: settled };
+    });
+    const received = vi.fn();
+    const stop = subscribeToConnectedAccountOAuthSettlement(
+      { serverId: 'home', expectedAccountId: 'account' }, authorization.href, received,
+    );
+    try {
+      captureConnectedAccountOAuthCallbackUrl();
+      const screen = await renderScreen(<ConnectedAccountOAuthCallbackRoute />);
+      await vi.waitFor(() => expect(received).toHaveBeenCalledWith(settled));
+      expect(screen.findAllByTestId('connected-account-oauth-callback:copy')).toHaveLength(0);
+      expect(browser.location).toMatchObject({ pathname: new URL(callbackUrl).pathname, search: '' });
+    } finally {
+      stop?.();
+      releaseCapturedConnectedAccountOAuthCallbackUrl(callbackUrl);
+    }
   });
 
   it('shows the code it copies: code#state when the callback carries no issuer', async () => {
