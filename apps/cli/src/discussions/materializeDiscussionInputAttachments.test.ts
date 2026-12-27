@@ -29,5 +29,8 @@ it('names a file its author removed instead of reporting it unavailable', async 
     signal: new AbortController().signal,
     target: { sessionId: 'session-1', messageLocalId: 'question', rpc: { invokeLocal: async () => ({ success: false }) },
       resolveSessionAttachment: () => null },
-  })).rejects.toThrow('discussion_attachment_removed');
+  })).rejects.toMatchObject({
+    code: 'discussion_attachment_removed',
+    retryable: false,
+  });
 });

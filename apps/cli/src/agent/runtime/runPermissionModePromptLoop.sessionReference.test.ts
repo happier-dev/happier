@@ -1,10 +1,12 @@
 import { resolve } from 'node:path';
+import axios from 'axios';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
   buildHappierReplayPromptFromDialog,
 } from '@happier-dev/agents';
 import {
+  FeaturesResponseSchema,
   MENTION_KIND_V1,
   buildComposerReferenceMentionPayloadV1,
   buildMentionRefForKindV1,
@@ -21,6 +23,9 @@ import type {
 import { combinePermissionModeQueuedPrompts } from '@/agent/runtime/permissions/queuedPrompt';
 import type { RuntimeTurnOperations } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { StructuredInputComposerReferenceResolver } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
+import { DiscussionSummaryV1Schema } from '@happier-dev/protocol/discussions/models';
+import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
+import { materializeDiscussionInputAttachments, type DiscussionAttachmentDispatchInput, type DiscussionAttachmentDispatchResult } from '@/discussions/materializeDiscussionInputAttachments';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -138,6 +143,8 @@ async function runOneStructuredInputPrompt(params: Readonly<{
   inputContextBlock?: string;
   localId?: string;
   runtime?: StructuredInputRuntime;
+  discussionAddressing?: PermissionModeQueuedPrompt['discussionAddressing'];
+  materializeDiscussionAttachmentsForDispatch?: (input: DiscussionAttachmentDispatchInput) => Promise<DiscussionAttachmentDispatchResult>;
   sessionMedia?: PermissionModeQueuedPrompt['sessionMedia'];
   resolveComposerAttachmentForDispatch?: Parameters<typeof runPermissionModePromptLoop>[0]['resolveComposerAttachmentForDispatch'];
 }>) {
@@ -146,6 +153,9 @@ async function runOneStructuredInputPrompt(params: Readonly<{
     overrides: {
       sessionId: 'session-structured-input',
       observeProviderInputSettlement,
+      ...(params.materializeDiscussionAttachmentsForDispatch
+        ? { materializeDiscussionAttachmentsForDispatch: params.materializeDiscussionAttachmentsForDispatch }
+        : {}),
       async enqueueAgentMessageCommitted() {
         return { persisted: true, delivered: false };
       },
@@ -164,6 +174,7 @@ async function runOneStructuredInputPrompt(params: Readonly<{
     userMessageSeq: 42,
     userMessageSeqs: [42],
     structuredInput: params.structuredInput,
+    ...(params.discussionAddressing ? { discussionAddressing: params.discussionAddressing } : {}),
     ...(params.sessionMedia ? { sessionMedia: params.sessionMedia } : {}),
     ...(params.inputContextBlock ? { inputContextBlock: params.inputContextBlock } : {}),
   }, { permissionMode: 'default' });
@@ -566,6 +577,63 @@ describe('runPermissionModePromptLoop Session reference dispatch', () => {
       diagnostic: expect.objectContaining({ code: 'provider_endpoint_rate_limited' }),
       retryable: true,
     }));
+  });
+
+  it.each(['removed', 'reader unavailable'] as const)('settles Discussion attachment input before provider dispatch when %s', async state => {
+    const blobId = '7578de54-3f59-4d6d-8293-ff6e4682fd10';
+    const discussionAddressing = { discussionId: 'discussion', messageId: 'question', throughSeq: 1,
+      participantSessionId: 'session-structured-input' };
+    const message = {
+      id: 'question', discussionId: 'discussion', localId: 'question', seq: 1, authorAccountId: 'owner',
+      accountActor: { v: 1, accountId: 'owner', profile: null }, producerV1: null, mentionedAccountIds: [], createdAt: 1,
+      content: { t: 'plain', v: { v: 1, parts: [{ t: 'attachment', attachment: { kind: 'file', id: blobId, name: 'notes.txt',
+        file: { blobId, mime: 'text/plain', sizeBytes: 5, sha256: 'a'.repeat(64) } } }] } },
+    };
+    const summary = DiscussionSummaryV1Schema.parse({
+      id: 'discussion', ownerAccountId: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, keyReadiness: true,
+      anchor: null, access: 'owner', creationLocalId: 'creation', titleContent: { t: 'plain', v: { v: 1, title: 'Evidence' } },
+      latestMessage: { id: 'question', localId: 'question', seq: 1, authorAccountId: 'owner',
+        accountActor: { v: 1, accountId: 'owner', profile: null }, producerV1: null, createdAt: 1 },
+      messageSeq: 1, lastReadSeq: 0, unreadCount: 1, unreadMentionCount: 0, recentAuthorAccountIds: ['owner'], archivedAt: null,
+      capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+    });
+    const http = vi.spyOn(axios, 'request').mockImplementation(async request => {
+      const path = new URL(String(request.url)).pathname;
+      if (path.endsWith('/messages')) return { status: 200, data: { messages: [message], messageSeq: 1, hasMoreOlder: false } };
+      if (path.includes('/attachments/')) {
+        expect(path).toContain(`/messages/question/attachments/${blobId}`);
+        if (state === 'reader unavailable') return { status: 503, data: {} };
+        return { status: 200, data: { blobId, removedByAccountId: 'owner' } };
+      }
+      return { status: 200, data: { discussion: summary } };
+    });
+    const discussion = createDiscussionActionDeps({ credentials: { token: 'fixture', encryption: null },
+      serverId: 'home', serverHttpBaseUrl: 'https://home.example',
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+        features: { sessions: { enabled: true, conversations: { enabled: true } },
+          sharing: { enabled: true, session: { enabled: true } } }, capabilities: {},
+      }) }) });
+    const startTransfer = vi.fn(async () => ({ success: false }));
+    try {
+      const result = await runOneStructuredInputPrompt({
+        text: 'Read the attached notes', structuredInput: undefined, discussionAddressing,
+        materializeDiscussionAttachmentsForDispatch: async ({ addressing, localId, signal }) => {
+          await materializeDiscussionInputAttachments({ serverId: 'home', discussion, addressing, signal,
+            target: { sessionId: addressing.participantSessionId, messageLocalId: localId, rpc: { invokeLocal: startTransfer },
+              resolveSessionAttachment: () => null } });
+          return null;
+        },
+      });
+      expect(startTransfer).not.toHaveBeenCalled();
+      expect(result.runtime.beginTurnLifecycle).not.toHaveBeenCalled();
+      expect(result.runtime.sendTurnPrompt).not.toHaveBeenCalled();
+      expect(result.observeProviderInputSettlement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        kind: 'rejected_before_effect', localId: 'local-structured-input', userMessageSeq: 42,
+        ...(state === 'removed'
+          ? { reason: 'attachment_unavailable', retryable: false, diagnostic: expect.objectContaining({ code: 'discussion_attachment_removed' }) }
+          : { reason: 'runtime_config_blocked', retryable: true, diagnostic: expect.objectContaining({ code: 'discussion_attachment_preparation_unavailable' }) }),
+      }));
+    } finally { http.mockRestore(); }
   });
 
   it.each([{}, { status: 'preparation_pending', retryable: false }])('settles a permanent pre-turn failure as a terminal Pending rejection (%j)', async failureFacts => {
