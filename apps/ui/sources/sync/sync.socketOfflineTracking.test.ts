@@ -1451,6 +1451,81 @@ describe('sync socket offline tracking', () => {
     expect(Reflect.get(sync, 'lastSocketDisconnectedAtMs')).toBeNull();
   }
 
+  it.each(['receipt-first', 'message-first', 'reconnect'] as const)(
+    'retires the exact Run queue after accepted settlement (%s)', async order => {
+      const sessionId = `run-queue-${order}`;
+      const serverId = getActiveServerSnapshot().serverId;
+      const localId = `queued-${order}`;
+      const recipient = { kind: 'execution_run' as const, runId: 'run_queue' };
+      const sidechainId = 'sidechain-queue';
+      const session = createSessionFixture({ id: sessionId, serverId, seq: 20, encryptionMode: 'plain' });
+      storage.getState().applySessions([session]);
+      await materializeLoadedTranscript(sessionId, 20);
+      markSessionSurfaceVisible(sessionId, serverId);
+      Object.assign(sync, { sessionMaterializedMaxSeqById: { [sessionId]: 20 }, isForeground: true });
+
+      const lifetime = captureActiveServerAccountScopeLifetime();
+      if (!lifetime) throw new Error('The Home Account was not admitted');
+      storage.getState().upsertPendingMessage(sessionId, {
+        id: localId, localId, createdAt: 20, updatedAt: 20, source: 'server_pending',
+        pendingOutboxScope: lifetime.scope, pendingDeliveryStatus: 'server_queued', recipient,
+        text: 'approved follow-up', rawRecord: { role: 'user', content: { type: 'text', text: 'approved follow-up' } },
+      });
+      const pendingRows = () => storage.getState().sessionPending[sessionId]?.messages ?? [];
+      expect(pendingRows()).toContainEqual(expect.objectContaining({ localId, recipient }));
+
+      const sessionRow = currentOwnerSessionWireRow({ ...hostedSessionRows()[0], seq: 21, archivedAt: null });
+      const responder = apiSocketRequestMock.getMockImplementation()!;
+      const message = {
+        id: `committed-${order}`, seq: 21, localId, sidechainId, createdAt: 21, updatedAt: 21,
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'approved follow-up' }, meta: { recipient } } },
+      };
+      const transcriptQueries: URLSearchParams[] = [];
+      apiSocketRequestMock.mockImplementation(async (path, init) => {
+        const url = new URL(path, 'http://localhost');
+        if (url.pathname === '/v2/sessions') return Response.json({ sessions: [sessionRow], nextCursor: null, hasNext: false });
+        if (url.pathname === `/v2/sessions/${sessionId}`) return Response.json({ session: sessionRow });
+        if (url.pathname === `/v2/sessions/${sessionId}/pending`) return Response.json({ pending: [], pendingVersion: 2 });
+        if (url.pathname === `/v2/sessions/${sessionId}/execution-runs/${recipient.runId}/pending`) {
+          return Response.json({ pending: [], recipient, pendingVersion: 2, pendingCount: 0, pendingBlockedCount: 0 });
+        }
+        if (url.pathname === `/v1/sessions/${sessionId}/messages`) {
+          transcriptQueries.push(url.searchParams);
+          const messages = url.searchParams.get('scope') === 'sidechain'
+            && url.searchParams.get('sidechainId') === sidechainId ? [message] : [];
+          return Response.json({ messages, hasMore: false, nextAfterSeq: null, nextBeforeSeq: null });
+        }
+        return responder(path, init);
+      });
+      onTestFinished(() => { apiSocketRequestMock.mockImplementation(responder); });
+      const receiveUpdate = (seq: number, body: object) => Reflect.get(sync, 'handleUpdate').call(sync, {
+        id: `${order}-${seq}`, seq, createdAt: 21, body: { ...body, sid: sessionId },
+      }) as Promise<void>;
+      const receiveMessage = () => receiveUpdate(1, { t: 'new-message', delivery: 'full', message });
+      const receiveReceipt = () => receiveUpdate(2, { t: 'pending-changed', sessionId, pendingVersion: 2, pendingCount: 0, recipient });
+
+      if (order === 'receipt-first') {
+        await receiveReceipt();
+        await receiveMessage();
+      } else if (order === 'message-first') {
+        await receiveMessage();
+        await receiveReceipt();
+      } else {
+        fetchChangesMock.mockResolvedValueOnce(changesResponse({ status: 'ok', nextCursor: '2', changes: [
+          { cursor: 1, kind: 'session', entityId: sessionId, changedAt: 21, hint: { pendingVersion: 2, pendingCount: 0 } },
+          { cursor: 2, kind: 'session', entityId: sessionId, changedAt: 21, hint: { lastMessageSeq: 21, lastMessageId: message.id } },
+        ] }));
+        await reconnectAfterGap();
+        await sync.refreshSessionMessages(sessionId);
+        expect(transcriptQueries.map(query => query.get('scope'))).toContain('main');
+        await expect.poll(() => apiSocketRequestMock.mock.calls.some(([path]) => (
+          new URL(path, 'http://localhost').pathname === `/v2/sessions/${sessionId}/pending`
+        ))).toBe(true);
+      }
+      await expect.poll(pendingRows).toEqual([]);
+    }, 60_000,
+  );
+
   async function serveOpeningTranscript(sessionId: string, readPageSeq: (after: string | null) => number | Promise<number>) {
     const serverId = getActiveServerSnapshot().serverId;
     const session = createSessionFixture({ id: sessionId, serverId, seq: 20, encryptionMode: 'plain' });

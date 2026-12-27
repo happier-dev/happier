@@ -7254,6 +7254,30 @@ class Sync {
             accountLifetime?: ServerAccountScopeLifetime;
         }>,
     ): Promise<void> {
+        await this.refreshPendingQueues(sessionId, [recipient], expectedOutboxScope, options);
+    }
+
+    private async convergePendingForSession(sessionId: string): Promise<void> {
+        const scope = this.embedSessionScope ? this.getAppliedTransportAccountScope() : getActiveServerAccountScope();
+        if (!scope) return;
+        const recipients = new Map<string, NonNullable<PendingMessage['recipient']>>();
+        for (const pending of storage.getState().sessionPending[sessionId]?.messages ?? []) {
+            if (pending.source === 'server_pending' && pending.recipient
+                && areServerAccountScopesEqual(pending.pendingOutboxScope, scope)) {
+                recipients.set(pending.recipient.runId, pending.recipient);
+            }
+        }
+        // The Session change hint has no recipient. Refresh the main queue and any Run queues
+        // with locally visible server rows whose settlement may have been missed.
+        await this.refreshPendingQueues(sessionId, [undefined, ...recipients.values()], scope);
+    }
+
+    private async refreshPendingQueues(
+        sessionId: string,
+        recipients: readonly PendingMessage['recipient'][],
+        expectedOutboxScope?: ServerAccountScope,
+        options?: Parameters<Sync['fetchPendingMessages']>[3],
+    ): Promise<void> {
         if (
             !options?.accountLifetime && expectedOutboxScope
             && !areServerAccountScopesEqual(this.embedSessionScope ? this.getAppliedTransportAccountScope() : getActiveServerAccountScope(), expectedOutboxScope)
@@ -7270,19 +7294,21 @@ class Sync {
                     }
                 }
             }
-            await fetchAndApplyPendingMessagesV2({
-                sessionId,
-                recipient,
-                invalidateSnapshot: options?.invalidateSnapshot,
-                reason: options?.reason,
-                encryption,
-                readBinding,
-                request,
-                outboxScope,
-                isOutboxScopeCurrent: isCurrent,
-            });
+            for (const recipient of recipients) {
+                await fetchAndApplyPendingMessagesV2({
+                    sessionId,
+                    recipient,
+                    invalidateSnapshot: options?.invalidateSnapshot,
+                    reason: options?.reason,
+                    encryption,
+                    readBinding,
+                    request,
+                    outboxScope,
+                    isOutboxScopeCurrent: isCurrent,
+                });
+            }
         }, expectedOutboxScope, undefined, options?.accountLifetime);
-        if (!recipient && !options?.accountLifetime) {
+        if (recipients.includes(undefined) && !options?.accountLifetime) {
             this.requestTranscriptReconciliationForUncommittedLocalOutbound(sessionId, 'pending_snapshot');
         }
     }
@@ -15770,7 +15796,7 @@ class Sync {
                             invalidate: { sessions: () => this.refreshEmbedSessionSnapshot(), sessionRows: () => this.refreshEmbedSessionSnapshot() },
                             invalidateMessagesForSession: (sid) => invalidateForResume(this.getOrCreateMessagesSync(sid)),
                             repairSessionTranscriptRevision: (repair) => this.repairSessionTranscriptRevision(repair),
-                            convergePendingForSession: (sid) => this.fetchPendingMessages(sid),
+                            convergePendingForSession: (sid) => this.convergePendingForSession(sid),
                             invalidateScmStatusForSession: () => {}, applyTodoSocketUpdates: async () => {},
                             kvBulkGet: (credentials, keys) => kvBulkGet(credentials, keys, { request }),
                             concurrencyLimit: this.syncTuning.resumeConcurrencyLimit,
@@ -16186,7 +16212,7 @@ class Sync {
                         invalidateScmStatusForSession: (sessionId) => scmStatusSync.invalidate(sessionId),
                         applyTodoSocketUpdates: (changes) => this.applyTodoSocketUpdates(changes),
                         kvBulkGet: (credentials, keys) => kvBulkGet(credentials, keys, { request }),
-                        convergePendingForSession: (sessionId) => this.fetchPendingMessages(sessionId),
+                        convergePendingForSession: (sessionId) => this.convergePendingForSession(sessionId),
                         materializeAuthoringMemory: async (key) => {
                             if (!shouldContinue() || !isAppliedTransportCurrent()) throw new Error('Authoring memory transport retired');
                             const runtime = await this.ensureAuthoringMemoryRuntime();
