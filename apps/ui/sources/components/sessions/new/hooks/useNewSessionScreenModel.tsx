@@ -3177,6 +3177,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         activeSecretSource,
         secretRequirements,
         shouldShowSecretSection,
+        readySavedSecretEnvironmentNames,
         resolveSavedSecretReference,
     } = useNewSessionSecretSelectionState({
         persistedDraft,
@@ -5193,18 +5194,24 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setComposerPickerRequest({ kind, key: randomUUID() });
     }, []);
     const agentPlaceRefusal = describeAgentPlaceRefusal(selectedCredentialMachineAgent, sessionTargetPlace);
+    const hasPresetCredential = executionTarget?.kind !== 'temporary_computer'
+        && selectedBackendEntry?.agentCatalogEntry.cli?.auth.environmentVariables?.some(
+            name => readySavedSecretEnvironmentNames.includes(name),
+        ) === true;
     const agentStartBlock = React.useMemo(() => requiresLocalAgent && selectedMachineId ? resolveAgentSessionStartBlockLine({
-        agent: selectedCredentialMachineAgent ?? null, startInstallsAgent,
+        agent: selectedCredentialMachineAgent ?? null, startInstallsAgent, hasPresetCredential,
         machineName: composerMachineName,
         onSetUp: targetServerId === null ? undefined : (agent) => showAgentSetupSheet({ agent, serverId: targetServerId, machineId: selectedMachineId, machineName: composerMachineName }),
         connectedServicesRecoveryAction,
         placeRefusal: agentPlaceRefusal ? { text: agentPlaceRefusal, onChooseAgent: () => requestComposerPicker('model') } : null,
-    }) : null, [requiresLocalAgent, selectedMachineId, selectedCredentialMachineAgent, startInstallsAgent, composerMachineName, targetServerId, connectedServicesRecoveryAction,
+    }) : null, [requiresLocalAgent, selectedMachineId, selectedCredentialMachineAgent, startInstallsAgent, hasPresetCredential,
+        composerMachineName, targetServerId, connectedServicesRecoveryAction,
         agentPlaceRefusal, requestComposerPicker]);
     const agentLaunchBlockedReason = resolveAgentLaunchBlockedReasonForNewSession({
         backendTarget, selectedBackendEntry, projectionPhase: daemonMergedProjection.phase,
         acpCatalog: acpCatalog?.catalog ?? null, agentLabel, selectedCredentialMachineAgent,
-        machineAgentsStatus: machineAgents.status, machineAgentsFailure: machineAgents.failure, agentStartBlock, startInstallsAgent,
+        machineAgentsStatus: machineAgents.status, machineAgentsFailure: machineAgents.failure,
+        agentStartBlock: selectedMachineId ? agentStartBlock : undefined, startInstallsAgent,
         requiresLocalAgent,
         resolvedHostAgentTargetKey: creationProfile?.modelCatalog ? creationProfile.agentTargetKey : null,
     });

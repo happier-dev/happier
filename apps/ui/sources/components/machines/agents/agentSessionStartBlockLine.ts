@@ -25,6 +25,7 @@ export function resolveAgentSessionStartBlockLine(params: Readonly<{
     agent: MachineAgent | null;
     /** The start installs a missing agent itself (see `useStartInstallsAgent`). */
     startInstallsAgent?: boolean;
+    hasPresetCredential?: boolean;
     machineName: string;
     /** Omitted while the consumer's setup destination is unresolved; the action stays visible but disabled. */
     onSetUp?: (agent: MachineAgent) => void;
@@ -35,7 +36,7 @@ export function resolveAgentSessionStartBlockLine(params: Readonly<{
         label: t('session.composerBanners.promptLink.chooseAgent'),
         onPress: params.placeRefusal.onChooseAgent, testID: 'new-session-agent-blocker.action',
     } };
-    const block = resolveAgentSessionStartBlock(params.agent, params.startInstallsAgent);
+    const block = resolveAgentSessionStartBlock(params.agent, params);
     const agent = params.agent;
     if (!block || !agent) return null;
     const setUp: SessionInstrumentStripLineAction = {

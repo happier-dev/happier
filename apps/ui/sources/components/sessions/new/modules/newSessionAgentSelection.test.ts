@@ -159,7 +159,7 @@ describe('newSessionAgentSelection', () => {
         expect(resolveAgentLaunchBlockedReasonForNewSession({ backendTarget: codexEntry.backendTarget,
             selectedBackendEntry: codexEntry, projectionPhase: 'ready', acpCatalog: null, agentLabel: 'Codex',
             selectedCredentialMachineAgent: createMachineAgent('codex', overrides), machineAgentsStatus: 'ready',
-            agentStartBlock: null })).not.toBeNull();
+            agentStartBlock: undefined })).not.toBeNull();
     });
 
     it('allows API-native Cloud launch without local Agent setup', () => {

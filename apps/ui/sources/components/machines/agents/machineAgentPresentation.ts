@@ -361,7 +361,13 @@ export function splitMachineAgents(
  * when the agent can start (or nothing is known yet: the spawn's typed failure still speaks then).
  * With `startInstallsAgent` the start puts a missing agent on the machine itself.
  */
-export function resolveAgentSessionStartBlock(agent: MachineAgent | null, startInstallsAgent = false): 'notInstalled' | 'signedOut' | null {
+export function resolveAgentSessionStartBlock(
+    agent: MachineAgent | null,
+    { startInstallsAgent = false, hasPresetCredential = false }: Readonly<{
+        startInstallsAgent?: boolean;
+        hasPresetCredential?: boolean;
+    }> = {},
+): 'notInstalled' | 'signedOut' | null {
     if (!agent || agent.stale || isMachineAgentReady(agent)) return null;
     switch (resolveAgentSetupPhase(agent)) {
         case 'install':
@@ -373,7 +379,7 @@ export function resolveAgentSessionStartBlock(agent: MachineAgent | null, startI
             return 'notInstalled';
         case 'signIn':
         case 'waitingForSignIn':
-            return 'signedOut';
+            return hasPresetCredential && !agent.signIn.connectedAccountFailure ? null : 'signedOut';
         default:
             return null;
     }

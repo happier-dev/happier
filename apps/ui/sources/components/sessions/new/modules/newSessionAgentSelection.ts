@@ -33,7 +33,8 @@ export function resolveAgentLaunchBlockedReasonForNewSession(params: Readonly<{
     selectedCredentialMachineAgent: MachineAgent | null | undefined;
     machineAgentsStatus: MachineAgentsSnapshot['status'];
     machineAgentsFailure?: MachineAgentsSnapshot['failure'];
-    agentStartBlock: Readonly<{ text: string }> | null;
+    /** The chosen Machine's decision. Undefined when there is no chosen Machine to present. */
+    agentStartBlock: Readonly<{ text: string }> | null | undefined;
     startInstallsAgent?: boolean;
     requiresLocalAgent?: boolean;
     /** Exact Agent target successfully resolved by an injected creation host. */
@@ -55,8 +56,8 @@ export function resolveAgentLaunchBlockedReasonForNewSession(params: Readonly<{
     return params.selectedBackendEntry.capabilities?.session?.supported === false ? `${params.agentLabel} · ${t('common.unavailable')}`
         : params.requiresLocalAgent === false || params.selectedBackendEntry.kind === 'configuredBackend'
             ? null
-        : params.agentStartBlock ? params.agentStartBlock.text
-        : resolveAgentSessionStartBlock(params.selectedCredentialMachineAgent ?? null, params.startInstallsAgent) === null ? null
+        : params.agentStartBlock !== undefined ? params.agentStartBlock?.text ?? null
+        : resolveAgentSessionStartBlock(params.selectedCredentialMachineAgent ?? null, params) === null ? null
         : `${params.agentLabel} · ${formatMachineAgentStatus(resolveMachineAgentStatus(
             params.selectedCredentialMachineAgent ?? null, undefined, params.machineAgentsStatus, params.machineAgentsFailure,
         ))}`;

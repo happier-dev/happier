@@ -55,8 +55,11 @@ import type { NewSessionDraft } from '@/sync/domains/state/persistence';
 import { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import { getBundledAgentDeclaration } from '@/agents/catalog/catalog';
 import { refreshAcpCatalog } from '@/sync/engine/settings/acpCatalogEngine';
 import { refreshProfileCatalog } from '@/sync/engine/settings/profileCatalogEngine';
+import { awaitSavedSecretCatalogMetadata } from '@/sync/engine/settings/savedSecretCatalogEngine';
+import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { getProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
 import { readAccountAgentProviderRequirements } from '@/providers/catalog/accountProviderDeclarations';
 import { createProviderModelProjectionFixture, createProviderModelProjectionGroupFixture } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -1001,6 +1004,10 @@ describe('New Session selected credential launch gate', () => {
         { native: 'signedOut' as const, connected: true, selected: 'connected-late', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: true, selected: 'connected-late-edited', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'native', acpReady: true, ready: false },
+        { native: 'signedOut' as const, connected: false, selected: 'preset-with-owned-key', acpReady: true, ready: true },
+        { native: 'signedOut' as const, connected: false, selected: 'preset-with-granted-key', acpReady: true, ready: true },
+        { native: 'signedOut' as const, connected: false, selected: 'preset-with-missing-key', acpReady: true, ready: false },
+        { native: 'signedOut' as const, connected: false, selected: 'preset-with-unrelated-key', acpReady: true, ready: false },
         { native: 'signedIn' as const, connected: true, selected: 'native', acpReady: false, ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'provider', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'provider-catalog-unavailable', acpReady: true, ready: true },
@@ -1037,10 +1044,16 @@ describe('New Session selected credential launch gate', () => {
         const nativePicker = scenario.selected === 'connected-native-picker';
         const lateDraft = scenario.selected.startsWith('connected-late');
         const editedLateDraft = scenario.selected === 'connected-late-edited';
+        const credentialPreset = scenario.selected.startsWith('preset-with-');
+        const presetEnvName = scenario.selected === 'preset-with-unrelated-key' ? 'OTHER_API_KEY' : 'ANTHROPIC_API_KEY';
+        const presetSecretRef = formatSharedSavedSecretRefV1('preset-secret');
+        const presetSecretPresent = scenario.selected !== 'preset-with-missing-key';
+        const presetSecretOwned = scenario.selected !== 'preset-with-granted-key';
         const profileId = 'credential-late-profile';
         const profileRecord = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true,
-            promptStack: [], secretBindings: {}, definition: { kind: 'inline', profile: {
+            promptStack: [], secretBindings: credentialPreset ? { [presetEnvName]: presetSecretRef } : {}, definition: { kind: 'inline', profile: {
                 ...createEmptyCustomProfile(), id: profileId, name: 'Draft profile', compatibilityByTargetKey: { 'agent:happier.agent.claude/claude': true },
+                envVarRequirements: credentialPreset ? [{ name: presetEnvName, kind: 'secret', required: false }] : [],
                 preferredAgentTargetKey: 'agent:happier.agent.claude/claude', createdAt: 1, updatedAt: 1,
             } },
         });
@@ -1060,13 +1073,20 @@ describe('New Session selected credential launch gate', () => {
                     content: { t: 'plain', v: { useEnhancedSessionWizard: true, lastUsedAgent: 'claude' } } }));
                 if (lateDraft && path === '/v2/account/settings') return Promise.resolve(Response.json({ version: 1,
                     content: { t: 'plain', v: { useEnhancedSessionWizard: false, lastUsedAgent: 'claude' } } }));
-                if (lateDraft && path === PROFILE_ROWS_ROUTE_V1) return Promise.resolve(Response.json(ProfileRowsListResponseV1Schema.parse({
+                if ((lateDraft || credentialPreset) && path === PROFILE_ROWS_ROUTE_V1) return Promise.resolve(Response.json(ProfileRowsListResponseV1Schema.parse({
                     status: 'listed', rows: [{ id: profileId, revision: 1, content: { t: 'plain', v: profileRecord } }],
                     complete: true, nextCursor: null, referenceGuardRevision: 1, transferControl: profileTransfer, diagnostics: [],
                 })));
-                if (lateDraft && path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Promise.resolve(Response.json(
+                if ((lateDraft || credentialPreset) && path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Promise.resolve(Response.json(
                     ProfileReferenceGuardReadResponseV1Schema.parse({ status: 'ready', revision: 1 })));
-                if (lateDraft && path === PROFILE_TRANSFER_ROUTE_V1) return Promise.resolve(Response.json(profileTransfer));
+                if ((lateDraft || credentialPreset) && path === PROFILE_TRANSFER_ROUTE_V1) return Promise.resolve(Response.json(profileTransfer));
+                if (credentialPreset && path === '/v1/account/saved-secrets/resources') return Promise.resolve(Response.json({
+                    resources: presetSecretPresent ? [{
+                        ref: presetSecretRef, source: 'shared_resource', relationship: presetSecretOwned ? 'owner' : 'recipient',
+                        name: 'Preset secret', kind: 'apiKey', revision: 1, materialStatus: 'ready',
+                        capabilities: { use: true, rename: presetSecretOwned, rotate: presetSecretOwned, manageAccess: presetSecretOwned, delete: presetSecretOwned },
+                    }] : [],
+                }));
                 if (path === '/v1/account/entity-rows/connected-accounts/purposes' && catalogFailed) {
                     return Promise.resolve(Response.json({ error: 'unavailable' }, { status: 503 }));
                 }
@@ -1099,6 +1119,7 @@ describe('New Session selected credential launch gate', () => {
                 'happier.agent.claude/claude-subscription': connectedDescriptor,
             } } }, agentsById: { claude: {
             id: 'claude', identity: consumer, isBuiltIn: true, title: 'Claude', connectedAccounts: [declaration],
+            ...(credentialPreset ? { cli: getBundledAgentDeclaration('claude')?.cli ?? undefined } : {}),
             capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
         }, codex: { // A computer always reports several Agents; with a single one there is nothing to pick.
             id: 'codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' }, isBuiltIn: true, title: 'Codex',
@@ -1190,6 +1211,13 @@ describe('New Session selected credential launch gate', () => {
             } } },
         } satisfies NewSessionDraft;
         if (scenario.selected === 'connected' || nativePicker) writeNewSessionDraftToRepository({ scope, draftId, draft: connectedDraft });
+        if (credentialPreset) {
+            await Promise.all([refreshProfileCatalog(scope), awaitSavedSecretCatalogMetadata(scope)]);
+            expect(resolveSavedSecretReference(scope, [], presetSecretRef, { includeMaterial: false }).status === 'ready').toBe(presetSecretPresent);
+            writeNewSessionDraftToRepository({ scope, draftId, draft: {
+                ...connectedDraft, selectedProfileId: profileId, backendNewSessionOptionStateByTargetKey: {},
+            } });
+        }
         if (scenario.selected === 'account-provider') {
             const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
             expect(await getServerFeaturesSnapshot({ serverId: scope.serverId })).toMatchObject({
@@ -1456,6 +1484,7 @@ describe('New Session selected credential launch gate', () => {
                 } finally { await panel.unmount(); }
                 return;
             }
+            if (credentialPreset) expect(model.simpleProps.selectedProfileId).toBe(profileId);
             expect(model.simpleProps.canCreate, observedAdmission).toBe(scenario.ready);
             if (scenario.selected === 'provider-catalog-unavailable') {
                 await vi.waitFor(() => expect(getConnectedAccountCatalogValue(scope, 'purposes'))
