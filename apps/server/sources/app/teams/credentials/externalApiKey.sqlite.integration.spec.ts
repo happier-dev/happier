@@ -59,6 +59,17 @@ describe("Team credential external API key owner", () => {
             entity: "team_credential_external_api_key", field: "label", id: keyId,
         }, "E2EE automation key");
 
+        // A key id its bearer cannot carry is refused as input, not after the key was stored.
+        const timeBasedId = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
+        await expect(inTx(async tx => createTeamCredentialExternalApiKeyInTx(tx, {
+            authentication: TEST_AUTHENTICATION,
+            actorAccountId: manager.id, resourceId: resource.id, teamMembershipId: membership.id,
+            keyId: timeBasedId, expiresAt: null,
+            label: await prepareCurrentE2eePrivateLabelForAccount(manager.id, {
+                entity: "team_credential_external_api_key", field: "label", id: timeBasedId,
+            }, "E2EE automation key"),
+        }))).resolves.toEqual({ ok: false, error: "invalid_resource_input" });
+
         const created = await inTx(tx => createTeamCredentialExternalApiKeyInTx(tx, {
             authentication: TEST_AUTHENTICATION,
             actorAccountId: manager.id, resourceId: resource.id, teamMembershipId: membership.id,
