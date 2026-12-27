@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 import {
@@ -15,6 +15,7 @@ import { resolveAgentIsolationMemberCliVersionRoot } from '@/daemon/agentIsolati
 export { defaultCanImportFirstPartyPluginSource } from './firstPartySourceRuntime';
 import { readNpmInstalledCliBuildId } from './npmInstalledCliBuild';
 import {
+  readStackDaemonArtifact,
   resolveAuthoritativeRuntimeAuthority,
   type AuthoritativePackagedRuntimeProjectRoot,
   type RuntimeAuthorityParams,
@@ -75,29 +76,16 @@ export function resolveAuthoritativePackagedRuntimeCustody(
   // name alone cannot establish custody. Managed installs retain marker checks.
   try {
     const root = realpathSync(authority.runtimeRoot);
-    const artifactDir = dirname(root);
-    if (
-      basename(root) === 'payload'
-      && basename(dirname(artifactDir)) === 'daemon'
-      && basename(dirname(dirname(artifactDir))) === 'artifacts'
-    ) {
-      const manifest: unknown = JSON.parse(readFileSync(join(artifactDir, 'manifest.json'), 'utf8'));
-      if (
-        manifest && typeof manifest === 'object' && !Array.isArray(manifest)
-        && 'version' in manifest && manifest.version === 1
-        && 'component' in manifest && manifest.component === 'daemon'
-        && 'payloadDir' in manifest && manifest.payloadDir === 'payload'
-        && 'artifactFingerprint' in manifest && manifest.artifactFingerprint === basename(artifactDir)
-      ) {
-        return Object.freeze({
-          root,
-          packagedRuntime: Object.freeze({
-            kind: 'pinned_runner_snapshot',
-            snapshotId: manifest.artifactFingerprint,
-          }),
-          provenance: authority.provenance,
-        });
-      }
+    const artifact = readStackDaemonArtifact(root);
+    if (artifact) {
+      return Object.freeze({
+        root,
+        packagedRuntime: Object.freeze({
+          kind: 'pinned_runner_snapshot',
+          snapshotId: artifact.artifactFingerprint,
+        }),
+        provenance: authority.provenance,
+      });
     }
   } catch {
     // Unavailable or unbound artifacts still fail through the typed identity

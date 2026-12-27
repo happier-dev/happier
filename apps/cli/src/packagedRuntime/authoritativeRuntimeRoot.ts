@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { projectPathFromModuleUrl } from '@/projectPath';
@@ -43,6 +43,44 @@ export type RuntimeAuthorityParams = Readonly<{
   currentExecPath?: string;
   processEnv?: NodeJS.ProcessEnv;
 }>;
+
+// The daemon artifact manifest identifies the executing payload and its
+// separately published support artifact.
+export function readStackDaemonArtifact(physicalPayloadRoot: string): Readonly<{
+  artifactsDir: string;
+  artifactFingerprint: string;
+  supportArtifactFingerprint: string | null;
+}> | null {
+  const artifactDir = dirname(physicalPayloadRoot);
+  const componentDir = dirname(artifactDir);
+  const artifactsDir = dirname(componentDir);
+  if (
+    basename(physicalPayloadRoot) !== 'payload'
+    || basename(componentDir) !== 'daemon'
+    || basename(artifactsDir) !== 'artifacts'
+  ) return null;
+
+  try {
+    const manifest: unknown = JSON.parse(readFileSync(join(artifactDir, 'manifest.json'), 'utf8'));
+    if (
+      !manifest || typeof manifest !== 'object' || Array.isArray(manifest)
+      || !('version' in manifest) || manifest.version !== 1
+      || !('component' in manifest) || manifest.component !== 'daemon'
+      || !('payloadDir' in manifest) || manifest.payloadDir !== 'payload'
+      || !('artifactFingerprint' in manifest) || manifest.artifactFingerprint !== basename(artifactDir)
+    ) return null;
+    return {
+      artifactsDir,
+      artifactFingerprint: manifest.artifactFingerprint,
+      supportArtifactFingerprint: 'daemonSupportArtifactFingerprint' in manifest
+        && typeof manifest.daemonSupportArtifactFingerprint === 'string'
+        ? manifest.daemonSupportArtifactFingerprint
+        : null,
+    };
+  } catch {
+    return null;
+  }
+}
 
 function isExplicitStackSourceRoot(
   root: string,
