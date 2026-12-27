@@ -178,6 +178,7 @@ export async function createStartableRuntimeSnapshotFixture(t, {
   const runtimeDir = join(stackDir, 'runtime');
   const serverEnvCapturePath = join(stackDir, 'server.runtime-env.json');
   const serverPidCapturePath = join(stackDir, 'server.pid.capture');
+  const serverFailureMarkerPath = join(stackDir, 'fail-server-start');
   const listenerDiscoveryLogPath = join(stackDir, 'listener-discovery.log');
   const runtimeServerEventLogPath = join(stackDir, 'runtime-server-events.log');
 
@@ -186,13 +187,15 @@ export async function createStartableRuntimeSnapshotFixture(t, {
 
   const serverScript = `
 import { createServer } from 'node:http';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { recordRuntimeSnapshotFixtureStart } from ${JSON.stringify(FIXTURE_LIFETIME_HELPER_PATH)};
 import { recordMarkedEnvironment } from ${JSON.stringify(MARKED_ENVIRONMENT_HELPER_PATH)};
 
 recordRuntimeSnapshotFixtureStart(${JSON.stringify(stackDir)});
 recordMarkedEnvironment('server');
+
+if (existsSync(${JSON.stringify(serverFailureMarkerPath)})) process.exit(41);
 
 const port = Number(process.env.PORT || process.env.HAPPIER_SERVER_PORT || 0);
 if (!Number.isFinite(port) || port <= 0) {
@@ -434,6 +437,7 @@ sleep 5
     serverPort: resolvedServerPort,
     serverEnvCapturePath,
     serverPidCapturePath,
+    serverFailureMarkerPath,
     listenerDiscoveryLogPath,
     runtimeServerEventLogPath,
     listenerDiscoveryEnv,

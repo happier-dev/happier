@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -26,7 +26,9 @@ test('explicit daemon stop survives normal reconciliation; crash recovery and ex
   const envPath = join(baseDir, 'env');
   const statePath = join(cliHomeDir, 'servers', `stack_${stackName}__id_default`, 'daemon.state.json');
   const birthsPath = fixture.path('births');
-  const cliEntrypoint = fixture.path('cli.mjs');
+  const bundleDir = fixture.path('daemon-bundle');
+  const cliDir = join(bundleDir, 'apps', 'cli');
+  const cliEntrypoint = join(cliDir, 'src', 'happier.mjs');
   const rootDir = fileURLToPath(new URL('..', import.meta.url));
   const helperPath = fileURLToPath(new URL('./testkit/core/spawn_daemon_like_process.mjs', import.meta.url));
   const children = [];
@@ -62,22 +64,35 @@ test('explicit daemon stop survives normal reconciliation; crash recovery and ex
   await writeFile(envPath, [
     'HAPPIER_STACK_RUNTIME_MODE=source', 'HAPPIER_STACK_SERVE_UI=0',
     `HAPPIER_STACK_REPO_DIR=${fixture.root}`, `HAPPIER_SERVER_URL=${serverUrl}`,
+    `HAPPIER_STACK_CLI_HOME_DIR=${cliHomeDir}`,
     'HAPPIER_STACK_DAEMON_START_VERIFY_STABLE_MS=0', '',
   ].join('\n'));
   // Only the executable CLI/daemon boundary is a fixture; command admission,
   // persisted desired state, reconciliation, transport and membership stay real.
+  await mkdir(dirname(cliEntrypoint), { recursive: true });
   await writeFile(cliEntrypoint, `
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { spawnDaemonLikeProcess } from ${JSON.stringify(helperPath)};
 if (process.argv[2] === 'daemon' && process.argv[3] === 'start') {
   appendFileSync(${JSON.stringify(birthsPath)}, 'start\\n');
-  spawnDaemonLikeProcess({ cliHomeDir: process.env.HAPPIER_HOME_DIR,
+  const cliHomeDir = process.env.HAPPIER_HOME_DIR;
+  mkdirSync(join(cliHomeDir, 'logs'), { recursive: true });
+  writeFileSync(join(cliHomeDir, 'logs', process.pid + '-daemon.log'), 'Machine registered');
+  process.env.HAPPIER_TEST_RELOAD_CATALOG = JSON.stringify({ kind: 'available', plugins: [] });
+  spawnDaemonLikeProcess({ cliHomeDir,
     internalServerUrl: process.env.HAPPIER_SERVER_URL,
     statePaths: [${JSON.stringify(statePath)}] });
 }
 `);
+  const sourceRuntimeLaunch = { entrypoint: cliEntrypoint, cliDir };
+  await writeFile(join(bundleDir, 'source-bundle.json'), JSON.stringify({
+    identity: 'fixture', ...sourceRuntimeLaunch, runtimeDependencyClosure: { captured: true },
+  }));
+  await mkdir(join(baseDir, 'source-runtime'));
+  await writeFile(join(baseDir, 'source-runtime', 'selected-daemon.json'), JSON.stringify({ entrypoint: cliEntrypoint }));
   await recordStackRuntimeUpdate(runtimeStatePath, { stackName, processes: {},
-    sourceRuntimeLaunch: { entrypoint: cliEntrypoint, cliDir: fixture.root },
+    sourceRuntimeLaunch,
     sourceRuntimeIdentities: { daemon: { selected: 'fixture', loaded: 'fixture' } } });
   const options = { cliBin: cliEntrypoint, cliEntrypoint, cliHomeDir, internalServerUrl: serverUrl,
     runtimeStatePath, stackName, env, isShuttingDown: () => false };
@@ -108,7 +123,7 @@ if (process.argv[2] === 'daemon' && process.argv[3] === 'start') {
   assert.equal((await observe()).status, 'running');
   reconciler = installReconciler();
   await reconciler.reconcileNow();
-  await runStackDaemonCommand({ rootDir, stackName, argv: ['stop'], json: true });
+  await runStackDaemonCommand({ rootDir, stackName, argv: ['stop'], json: true, env });
   assert.ok(['stopped', 'stale_state', 'stale_lock'].includes((await observe()).status));
   // Exercise the normal one-second timer for more than its two-absence threshold.
   const startsBeforeHold = await births();
@@ -128,7 +143,7 @@ if (process.argv[2] === 'daemon' && process.argv[3] === 'start') {
   assert.equal(info.runtime.components.daemon.desiredState, 'stopped');
   assert.equal(info.runtime.components.daemon.status, 'stopped-by-owner');
   assert.equal(info.runtime.health.issues.includes('daemon_down'), false);
-  await runStackDaemonCommand({ rootDir, stackName, argv: ['start'], json: true });
+  await runStackDaemonCommand({ rootDir, stackName, argv: ['start'], json: true, env });
   assert.equal((await observe()).status, 'running', 'explicit start must clear the persisted stop');
   assert.equal((await readStackRuntimeStateFile(runtimeStatePath)).daemon.desiredStateByIdentity.default, 'running');
   await reconciler.reconcileNow();

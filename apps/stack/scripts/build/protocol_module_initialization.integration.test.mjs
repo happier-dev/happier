@@ -72,7 +72,11 @@ test('split CLI output initializes Protocol schemas and loads required catalogs 
         workspacePackages: await readWorkspacePackages(repoDir), requireFromProject: createRequire(join(cliDir, 'package.json')),
       })],
     });
-    const loaded = spawnSync(process.execPath, ['--input-type=module'], { cwd: outdir, encoding: 'utf8', input: `
+    // The emitted bundle resolves itself. The test runner's tsx hooks load
+    // the same ESM export separately through require() and import().
+    const env = { ...process.env };
+    delete env.NODE_OPTIONS;
+    const loaded = spawnSync(process.execPath, ['--input-type=module'], { cwd: outdir, encoding: 'utf8', env, input: `
       import assert from 'node:assert/strict';
       import { createRequire } from 'node:module';
       import { pathToFileURL } from 'node:url';

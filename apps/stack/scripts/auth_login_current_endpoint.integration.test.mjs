@@ -18,16 +18,10 @@ test('source stack login reaches its moved runtime port without rewriting the si
   const oldOrigin = 'http://127.0.0.1:3020';
   const serverId = buildStackStableScopeId({ stackName });
   const settingsPath = join(cliHomeDir, 'settings.json');
-  const settings = JSON.stringify({ schemaVersion: 6, activeServerId: serverId,
-    servers: { [serverId]: { id: serverId, name: 'Retained Home', serverUrl: oldOrigin,
-      webappUrl: oldOrigin, createdAt: 1, updatedAt: 1, lastUsedAt: 1,
-      homeConnectionDescriptor: { v: 1, homeServerIdentityId: 'srv_auth_port_move',
-        canonicalServerUrl: oldOrigin, revision: 67, endpoints: [{ kind: 'https', url: oldOrigin }] } } } });
-  await writeFile(settingsPath, settings);
   const env = fixture.buildEnv({ HAPPIER_STACK_RUNTIME_MODE: 'source', HAPPIER_STACK_RUNTIME_STATE_PATH: '',
     HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir, HAPPIER_ACTIVE_SERVER_ID: serverId,
     HAPPIER_STACK_ENV_FILE: fixture.envPath, HAPPIER_STACK_STACK: stackName,
-    HAPPIER_STACK_SERVER_PORT: '3020', HAPPIER_SERVER_URL: oldOrigin });
+    HAPPIER_STACK_SERVER_PORT: '3020', HAPPIER_SERVER_URL: oldOrigin, HAPPIER_CANONICAL_SERVER_URL: oldOrigin });
   // HTTP is the external boundary. A refused features read settles login before
   // enrollment while proving the real CLI selected the runtime's current port.
   const server = spawn(process.execPath, ['--input-type=module', '-e', `
@@ -51,12 +45,24 @@ test('source stack login reaches its moved runtime port without rewriting the si
       if (candidate > 0) resolve(candidate);
     });
   });
+  const currentOrigin = `http://127.0.0.1:${port}`;
+  // The retained Home already authorizes both application endpoints. The
+  // runtime must select the current one while preserving the proof audience.
+  const settings = JSON.stringify({ schemaVersion: 6, activeServerId: serverId,
+    servers: { [serverId]: { id: serverId, name: 'Retained Home', serverUrl: oldOrigin,
+      webappUrl: oldOrigin, createdAt: 1, updatedAt: 1, lastUsedAt: 1,
+      homeConnectionDescriptor: { v: 1, homeServerIdentityId: 'srv_auth_port_move',
+        canonicalServerUrl: oldOrigin, revision: 67,
+        endpoints: [{ kind: 'https', url: oldOrigin }, { kind: 'https', url: currentOrigin }] } } } });
+  await writeFile(settingsPath, settings);
   await writeFile(join(fixture.storageDir, stackName, 'stack.runtime.json'), JSON.stringify({
     version: 1, stackName, processes: { serverPid: server.pid }, ports: { server: port },
   }));
   const invocation = await buildStackAuthLoginInvocation({ rootDir, stackName, webappUrl: oldOrigin, env });
+  assert.equal(invocation.env.HAPPIER_SERVER_URL, currentOrigin);
   const result = await runCommandCapture(invocation.command, invocation.args, { cwd: rootDir, env: invocation.env });
+  const diagnostic = `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`;
   assert.equal(result.code, 1, 'the signed-out HTTP refusal must settle without completing login');
-  assert.ok(observed.includes('features'), 'the real CLI must reach features at the current runtime port');
+  assert.ok(observed.includes('features'), `the real CLI must reach features at the current runtime port\n${diagnostic}`);
   assert.equal(await readFile(settingsPath, 'utf8'), settings, 'signed-out recovery must preserve the retained Home descriptor');
 });

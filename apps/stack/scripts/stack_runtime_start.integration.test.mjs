@@ -739,10 +739,6 @@ test('hstack stack start --runtime --restart cleans preserved daemon state when 
   const startArgs = [join(rootDir, 'bin', 'hstack.mjs'), 'stack', 'start', fixture.stackName, '--background', '--runtime', '--no-browser'];
   const restartArgs = [...startArgs, '--restart'];
   const runtimeStatePath = join(fixture.stackDir, 'stack.runtime.json');
-  const runtimeServerEntrypointPaths = [
-    join(fixture.snapshotDir, 'server', 'happier-server'),
-    join(fixture.stackDir, 'runtime', 'current', 'server', 'happier-server'),
-  ];
 
   const startRes = await runNode(startArgs, { cwd: rootDir, env: baseEnv });
   assert.equal(startRes.code, 0, `stdout:\n${startRes.stdout}\nstderr:\n${startRes.stderr}`);
@@ -754,63 +750,27 @@ test('hstack stack start --runtime --restart cleans preserved daemon state when 
     const runtimeBefore = JSON.parse(await readFile(runtimeStatePath, 'utf8'));
     const daemonPidBefore = Number(runtimeBefore?.processes?.daemonPid);
     assert.ok(daemonPidBefore > 1, `expected daemon pid before restart, got ${String(runtimeBefore?.processes?.daemonPid)}`);
+    assert.ok(runtimeBefore.portAllocations?.controller?.port > 0);
 
-    for (const runtimeServerEntrypointPath of runtimeServerEntrypointPaths) {
-      await writeFile(
-        runtimeServerEntrypointPath,
-        '#!/usr/bin/env node\nsetInterval(() => {}, 1000);\nsetTimeout(() => process.exit(41), 5000);\n',
-        'utf8',
-      );
-    }
+    await writeFile(fixture.serverFailureMarkerPath, '');
+    const restartRes = await runNode(restartArgs, { cwd: rootDir, env: baseEnv });
+    assert.notEqual(restartRes.code, 0,
+      `expected the replacement server to exit before readiness\nstdout:\n${restartRes.stdout}\nstderr:\n${restartRes.stderr}`);
 
-    const restartRes = await runNode(restartArgs, {
-      cwd: rootDir,
-      env: {
-        ...baseEnv,
-        HAPPIER_STACK_STACK_BACKGROUND_READY_TIMEOUT_MS: '200',
-      },
-    });
-    assert.notEqual(restartRes.code, 0, 'expected restart to fail after forcing the runtime server entrypoint to miss the ready timeout');
+    const runtimeAfter = JSON.parse(await readFile(runtimeStatePath, 'utf8'));
+    assert.equal(runtimeAfter.ownerPid, null);
+    assert.deepEqual(runtimeAfter.processes, {});
+    assert.equal(runtimeAfter.stopRequest, null);
+    assert.equal(runtimeAfter.ports, undefined);
+    assert.deepEqual(runtimeAfter.portAllocations, runtimeBefore.portAllocations);
+    assert.equal(isPidAlive(daemonPidBefore), false);
 
-    let lastObserved = null;
-    try {
-      await waitFor(
-        async () => {
-        const runtimeExists = await readFile(runtimeStatePath, 'utf8').then(() => true, () => false);
-        const statusRes = await runNode(
-          [join(rootDir, 'bin', 'hstack.mjs'), 'stack', 'daemon', fixture.stackName, 'status', '--json'],
-          { cwd: rootDir, env: baseEnv },
-        );
-        lastObserved = {
-          runtimeExists,
-          daemonAlive: isPidAlive(daemonPidBefore),
-          statusExitCode: statusRes.code,
-          statusStdout: statusRes.stdout.trim(),
-          statusStderr: statusRes.stderr.trim(),
-          daemonStatus: null,
-        };
-        if (statusRes.code !== 0) {
-          return false;
-        }
-
-        let daemonStatus = null;
-        try {
-          daemonStatus = JSON.parse(statusRes.stdout.trim());
-        } catch {
-          return false;
-        }
-
-        lastObserved.daemonStatus = daemonStatus?.status ?? null;
-
-        return !runtimeExists && !lastObserved.daemonAlive && !/running/i.test(String(daemonStatus?.status ?? ''));
-        },
-        { timeoutMs: 15_000, intervalMs: 150, label: 'restart failure cleanup' },
-      );
-    } catch (error) {
-      assert.fail(
-        `${error instanceof Error ? error.message : String(error)}\nlast observed: ${JSON.stringify(lastObserved, null, 2)}`
-      );
-    }
+    const statusRes = await runNode(
+      [join(rootDir, 'bin', 'hstack.mjs'), 'stack', 'daemon', fixture.stackName, 'status', '--json'],
+      { cwd: rootDir, env: baseEnv },
+    );
+    assert.equal(statusRes.code, 0, `stdout:\n${statusRes.stdout}\nstderr:\n${statusRes.stderr}`);
+    assert.equal(JSON.parse(statusRes.stdout).status, 'daemon: stopped');
   } finally {
     await runNode([join(rootDir, 'bin', 'hstack.mjs'), 'stack', 'stop', fixture.stackName, '--yes'], {
       cwd: rootDir,

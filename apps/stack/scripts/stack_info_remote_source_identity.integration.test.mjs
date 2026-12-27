@@ -42,9 +42,10 @@ test('stack info observes replacement source processes beyond a stale controller
     import { mkdir, readFile, writeFile } from 'node:fs/promises';
     import { dirname, join } from 'node:path';
     import { resolvePreferredStackDaemonStatePaths } from ${JSON.stringify(new URL('./utils/auth/credentials_paths.mjs', import.meta.url).href)};
-    import { applyStackDaemonLifecycleScopeEnv } from ${JSON.stringify(new URL('./utils/auth/stable_scope_id.mjs', import.meta.url).href)};
+    import { applyStackActiveServerScopeEnv, applyStackDaemonLifecycleScopeEnv } from ${JSON.stringify(new URL('./utils/auth/stable_scope_id.mjs', import.meta.url).href)};
     import { recordStackRuntimeStart } from ${JSON.stringify(new URL('./utils/stack/runtime_state.mjs', import.meta.url).href)};
     const [statePath, cliHomeDir, identity, stackName, ownerPid] = process.argv.slice(1);
+    const controlToken = randomUUID();
     const server = createServer((req, res) => {
       if (req.url === '/retire-fixture') {
         res.end();
@@ -52,12 +53,17 @@ test('stack info observes replacement source processes beyond a stale controller
         return;
       }
       res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify(req.url === '/ping' ? { ok: true, pid: process.pid } :
-        { service: 'happier-server', status: 'ok', identity }));
+      if (req.url === '/ping') {
+        const ok = req.method === 'POST' && req.headers['x-happier-daemon-token'] === controlToken;
+        res.writeHead(ok ? 200 : 401).end(JSON.stringify({ ok, pid: process.pid }));
+        return;
+      }
+      res.end(JSON.stringify({ service: 'happier-server', status: 'ok', identity }));
     });
     server.listen(0, '127.0.0.1', async () => {
       const port = server.address().port;
-      const env = applyStackDaemonLifecycleScopeEnv({ env: process.env, stackName, cliIdentity: 'default' });
+      const activeEnv = applyStackActiveServerScopeEnv({ env: process.env, stackName, cliIdentity: 'default' });
+      const env = applyStackDaemonLifecycleScopeEnv({ env: activeEnv, stackName, cliIdentity: 'default' });
       const bundleDir = join(dirname(statePath), 'fixture-bundles', identity);
       const entrypoint = join(bundleDir, 'apps', 'server', 'sources', 'main.mjs');
       await mkdir(dirname(entrypoint), { recursive: true });
@@ -68,7 +74,7 @@ test('stack info observes replacement source processes beyond a stale controller
       await writeFile(join(dirname(statePath), 'source-runtime', 'selected-server.json'), JSON.stringify({ entrypoint }));
       const { statePath: daemonStatePath } = resolvePreferredStackDaemonStatePaths({ cliHomeDir, env });
       await mkdir(dirname(daemonStatePath), { recursive: true });
-      await writeFile(daemonStatePath, JSON.stringify({ pid: process.pid, httpPort: port, startedAt: Date.now(), controlToken: randomUUID() }));
+      await writeFile(daemonStatePath, JSON.stringify({ pid: process.pid, httpPort: port, startedAt: Date.now(), controlToken }));
       await recordStackRuntimeStart(statePath, { stackName, ownerPid: Number(ownerPid), sourceUi: 'disabled',
         processes: { serverPid: process.pid, daemonPid: process.pid }, ports: { server: port },
         sourceRuntimeLaunch: { entrypoint, cliDir: bundleDir },
@@ -131,10 +137,12 @@ test('stack info observes replacement source processes beyond a stale controller
     ports: { server: incumbent.port }, sourceRuntimeIdentities: {},
     placement: { server: target.name, daemon: target.name },
     remoteTargets: { [target.name]: { runtimeMode: 'source-snapshot', services: { server: true, daemon: true },
-      status: 'retrying', phase: 'tunnel', serviceStatus: { server: 'retrying', daemon: 'retrying' },
+      // SSH and the forwarded endpoint are available. Only service readiness is stale.
+      status: 'starting', phase: 'daemon-readiness', serviceStatus: { server: 'starting', daemon: 'starting' },
       sourceRuntimeIdentities: { server: { selected: 'incumbent', loaded: 'incumbent' },
         daemon: { selected: 'incumbent', loaded: 'incumbent' } } } } });
   let probes = 0;
+  let lastProbe = null;
   let unavailable = false;
   // SSH is the only substituted boundary. Execute the production-generated
   // probe against real target files, process ownership and daemon HTTP.
@@ -142,12 +150,17 @@ test('stack info observes replacement source processes beyond a stale controller
     probes++;
     if (unavailable) return { code: 255, out: '', err: 'fixture transport unavailable' };
     const result = await runCommandCapture('bash', ['-c', args.at(-1)]);
-    assert.equal(result.code, 0, result.stderr);
+    lastProbe = result;
     return { code: result.code, out: result.stdout, err: result.stderr };
   };
   const observe = () => readStackInfoSnapshot({ rootDir: repoDir, stackName, runRemoteProcessImpl });
   const before = await observe();
-  assert.equal(before.runtime.components.daemon.running, true);
+  assert.ok(lastProbe, 'the remote observation must issue an SSH command');
+  assert.equal(lastProbe.code, 0, lastProbe.stderr.replace(/https?:\/\/[^\s"]+/g, '<endpoint>'));
+  assert.equal(before.runtime.components.daemon.running, true, JSON.stringify({
+    controllerDaemon: before.runtime.components.daemon,
+    targetServiceStatus: JSON.parse(lastProbe.stdout).serviceStatus,
+  }));
   assert.equal(before.runtime.sourceRuntimeIdentities.daemon.loaded, 'incumbent');
   assert.equal(before.runtime.daemonEntry.loaded, join(paths.stackBaseDir, 'fixture-bundles', 'incumbent', 'managed', 'package-dist', 'index.mjs'));
   assert.notEqual(before.runtime.daemonEntry.loaded, before.runtime.daemonEntry.selected);
