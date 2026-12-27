@@ -1555,6 +1555,255 @@ describe('mounted managed configurator', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('sends from a personal encrypted E2B preset after reviewing options through a computer', async () => {
+    runtimeHost.current = 'browser';
+    const { PLUGIN } = await import('../../../../../../../packages/plugins/machine-e2b/src/manifest');
+    const { ACCOUNT_ID, activate: activateAuthentication } = await import('../../../../../../../packages/plugins/machine-e2b/src/account');
+    const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { addSealingAccountHomeForTests } = await import('@/dev/testkit/harness/accountResourceRecipient');
+    const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const { sealQualifiedConnectedAccountContentEnvelope } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope');
+    const { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+    const { installPortableAccountPluginForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+    const { readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+    const { ManagedMachinePresetCreateInputV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+    const { createMachinePresetCollectionClient, hasOpenedManagedMachinePresetCreationV1 } = await import('@/sync/ops/machines/machinePresetCollectionClient');
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { ManagedOneOffMachineFlow } = await import('./ManagedOneOffMachineFlow');
+    const { buildManagedMachineAcquireInput } = await import('./managedMachineCreation');
+    const { useManagedMachineConfigurator } = await import('@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers');
+    const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+    const { useCreateNewSession } = await import('@/components/sessions/new/hooks/useCreateNewSession');
+    const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+    const { createNewSessionPromptStore } = await import('@/components/sessions/new/hooks/screenModel/newSessionPromptStore');
+    const { ManagedAdmissionInputV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+    const { ModalChromeHost } = await import('@/dev/testkit/harness/modalChromeHost');
+    const { LookedAfterByField } = await import('@happier-dev/plugin-ui/components');
+
+    const homeId = 'srv_owncloud_e2ee';
+    const secret = new Uint8Array(32).fill(24);
+    const credentials = { token: createAccountTokenForTests('owner', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
+    const { serverId, currentness } = await addSealingAccountHomeForTests(harness, {
+        name: 'Compute', serverUrl: 'https://owncloud-e2ee.example.test', serverIdentityId: homeId, accountId: 'owner', currentAccount: true, credentials,
+    });
+    const encryption = await createEncryptionFromAuthCredentials(credentials);
+    const recipient = createManagedPresetRecipientCensusFixture({ accountId: 'owner', currentness, contentPublicKey: encryption.contentDataKey });
+    harness.answer(serverId, '/v1/machines/presets/recipient-census', {
+        body: { kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [recipient] },
+    });
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: homeId },
+        guestCli: { source: 'public-release', line: '0.3', channel: 'stable' } } });
+    harness.answer(serverId, '/v1/features', { body: features });
+    harness.answer(serverId, '/v1/features/authenticated', { body: features });
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN.manifest);
+    const provider = { pluginId: manifest.id, localId: 'e2b' };
+    const account = { service: { pluginId: manifest.id, localId: ACCOUNT_ID }, accountId: 'work' };
+    const connected = { ref: account, status: 'connected', authenticationModeId: 'token', configurationReady: true,
+        configurationRevision: null, revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', scopes: [] };
+    const { sealConnectedAccountCatalogContentV1 } = await import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1');
+    const { resolveAccountScopedCryptoMaterialFromCredentials } = await import('@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials');
+    for (const record of [
+        { key: 'purposes', value: { v: 1, bindings: ['check', 'options', 'acquire'].map(localId => ({
+            purpose: { consumer: { pluginId: manifest.id, localId }, purpose: 'cloud-api' }, target: { kind: 'account', account },
+        })) } },
+        { key: 'configurations', value: { v: 1, entries: [] } },
+    ] as const) {
+        harness.answer(serverId, '/v1/account/entity-rows/connected-accounts/' + record.key, { body: {
+            status: 'present', revision: 1, content: sealConnectedAccountCatalogContentV1({
+                writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'e2ee',
+                material: resolveAccountScopedCryptoMaterialFromCredentials(credentials), record,
+            }),
+        } });
+    }
+    harness.answer(serverId, '/v4/connect/qualified/accounts', { body: { service: account.service, accounts: [connected] } });
+    harness.answer(serverId, '/v4/connect/qualified/credential', { body: { ref: account, authenticationModeId: 'token',
+        configurationRevision: null, revisionSemantics: 'revisioned', credentialRevision: connected.credentialRevision, metadata: { scopes: [] },
+        content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee',
+            writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, material: { type: 'legacy', secret },
+            payload: { v: 1, values: { token: 'e2b_synthetic_fixture' } }, randomBytes: length => new Uint8Array(length).fill(11) }) } });
+    const calls: string[] = [];
+    const admissionPath = '/v1/machines/managed/controller/admit';
+    const admissions: ReturnType<typeof ManagedAdmissionInputV1Schema.parse>[] = [];
+    harness.answer(serverId, 'POST ' + admissionPath, { select: body => {
+        admissions.push(ManagedAdmissionInputV1Schema.parse(body));
+        return { status: 409, body: { code: 'request_conflict' } };
+    } });
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        calls.push(url.hostname === 'api.e2b.app' ? url.hostname + url.pathname : url.pathname);
+        if (url.hostname !== 'api.e2b.app') return harness.request(input, init);
+        if ((init?.method ?? 'GET') === 'GET' && url.pathname === '/v2/sandboxes') return Response.json([]);
+        return Response.json({ message: 'Synthetic vendor refused allocation' }, { status: 401 });
+    });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    const { captureFixtureServerCredentialScope } = await import('@/dev/testkit/harness/accountResourceRecipient');
+    const credential = await captureFixtureServerCredentialScope(serverId);
+    storage.setState({ profileScope: credential.scope, settingsScope: credential.scope });
+    const { QualifiedConnectedAccountProfileV4Schema } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4');
+    storage.getState().applyProfile({ ...storage.getState().profile, id: 'owner',
+        connectedAccountsV4: [QualifiedConnectedAccountProfileV4Schema.parse({ ...connected, kind: 'token' })] });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected the signed-in Account');
+    await publishPresetEditorDeclaration(serverId, manifest);
+    replacePluginAccountAvailabilityProjection({ scope: accountLifetime.scope, snapshot: { availabilityCursor: 2,
+        intentReads: [{ pluginId: manifest.id, response: createEnabledMachinePluginIntentReadFixture(manifest) }], materializations: [], snapshots: [] } });
+    const selected = await readPluginAccountAvailability(accountLifetime.scope).ensureCurrentAccountExecution(manifest.id);
+    if (selected.kind !== 'available') throw new Error(JSON.stringify({ code: selected.code, scope: accountLifetime.scope, serverId }));
+    const installed = await installPortableAccountPluginForTest({
+        manifest: PLUGIN.manifest, accountLifetime, publishProjection: true, activateAuthentication, activate: api => PLUGIN.activateAccount(api, { artifactId: 'account-runtime', exportName: 'activateAccount' }),
+        origin: { ...accountLifetime.scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody },
+    });
+    onTestFinished(() => installed.dispose());
+
+    const machine = createMachineFixture({ id: 'host', installationId: 'installation', kind: 'persistent', activeAt: Date.now() });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine]);
+    let stored: ManagedMachinePresetV1 | undefined;
+    harness.answer(serverId, '/v1/machines/presets/create', { select: body => {
+        stored = { ...ManagedMachinePresetCreateInputV1Schema.parse(body), revision: 1 };
+        return { body: { kind: 'saved', preset: stored } };
+    } });
+    harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored } }) });
+    const provisionerKey = buildQualifiedPluginContributionKey(provider);
+    const save = await renderScreen(<ManagedMachineConfigurationView serverId={serverId} provisioner={provisionerKey}
+        initialOptionsSelectors={{ templateId: 'base', size: 'small' }} />);
+    try {
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
+        const picker = () => save.tree.findAllByType(ActionInputFields).find(node => node.props.fields.some(
+            (field: { path: string }) => node.props.resolveFieldTestID?.(field) === 'managed-config.credential:cloud-api'));
+        await waitForHomeGovernance(() => expect(picker(), save.getTextContent()).toBeDefined());
+        await act(async () => picker()!.props.onPatch({ '0': account }));
+        await waitForHomeGovernance(() => expect(save.findByTestId('managed-config.save-preset')?.props.disabled,
+            JSON.stringify({ active: captureActiveServerAccountScopeLifetime()?.scope, credential: credential.scope, text: save.getTextContent(), codes: save.tree.findAllByType(SurfaceStateCard).map(x => [x.props.diagnosticCode, x.props.diagnosticDetail]),
+                calls: [...new Set(calls)] })).toBe(false));
+        await act(async () => save.pressByTestId('managed-config.save-preset'));
+        await waitForHomeGovernance(() => expect(stored?.contentEncryptionMode, JSON.stringify({
+            text: save.getTextContent(), codes: save.tree.findAllByType(SurfaceStateCard).map(x => [x.props.diagnosticCode, x.props.diagnosticDetail]),
+            requests: [...new Set(['recipient-census', 'create'].map(path => [path, harness.requestsFor('/v1/machines/presets/' + path).length]))], calls: [...new Set(calls)],
+        })).toBe('e2ee'));
+        expect(stored?.controller).toBeUndefined();
+    } finally { await save.unmount(); }
+
+    const read = await createMachinePresetCollectionClient(accountLifetime.scope, homeId).read('machines.presets.get', { homeId, id: stored!.id });
+    if (read.kind !== 'succeeded' || read.value.kind !== 'found' || !hasOpenedManagedMachinePresetCreationV1(read.value.preset)) {
+        throw new Error('Expected the saved encrypted preset from Home');
+    }
+    const preset = read.value.preset;
+    expect(preset.launch.credentials).toHaveLength(1);
+    const plugin = await createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN });
+    onTestFinished(() => plugin.dispose());
+    const { projectAccountManagedProvisioners } = await import('@happier-dev/cli-common/machines/managed/provisioners');
+    const [declaration] = projectAccountManagedProvisioners([selected]);
+    if (!declaration) throw new Error('Expected the E2B provisioner declaration');
+    const optionsAction = manifest.contributes.actions?.find(action => action.id === 'options');
+    if (!optionsAction) throw new Error('Expected the E2B options Action');
+    const projection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+        protocolVersion: 1,
+        projection: { ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE, agentsById: {}, diagnostics: [],
+            installedPackagesById: { [manifest.id]: { ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE.installedPackagesById['acme.review'], id: manifest.id } },
+            actionsById: { [buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: optionsAction.id })]: PluginProjectedActionV2Schema.parse({
+                pluginId: manifest.id, occurrenceId: declaration.occurrenceId, id: optionsAction.id, title: optionsAction.title,
+                scopes: optionsAction.scopes, surfaces: optionsAction.surfaces, execution: optionsAction.execution, dangerLevel: optionsAction.dangerLevel,
+                available: true, inputHints: optionsAction.inputHints,
+            }) },
+        },
+    });
+    nativeBoundary.rpc.mockImplementation(async ({ method }: { method: string }) =>
+        method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE ? projection
+            : method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ ? { ok: true, inputSchema: optionsAction.inputSchema }
+            : { ok: false, code: 'unsupported' });
+    const credentialPurposes = preset.launch.credentials!.map(({ purpose }) => ({ purpose, options: [{ value: account, label: 'E2B account' }] }));
+    const answered: unknown[] = [];
+    for (const [actionId, result] of [
+        ['machines.provisioners.list', { controller: defaultController, provisioners: [{ ...declaration, credentialPurposes }] }],
+        ['machines.provisioners.check', { available: true }],
+    ] as const) {
+        await answerExternalActionAccountForHome(harness, serverId, {
+            actionId, machineId: defaultController.machineId, installationId: defaultController.installationId, tokenEpoch: 0, requesterInvocation: 'optional',
+            execute: async () => { answered.push(actionId); return result; },
+        });
+    }
+    await answerExternalActionAccountForHome(harness, serverId, {
+        actionId: 'machines.provisioners.options', machineId: defaultController.machineId, installationId: defaultController.installationId, tokenEpoch: 0, requesterInvocation: 'optional',
+        execute: async input => {
+            try {
+                const selectors = ProvisionerOptionsInputV1Schema.parse(input).selectors;
+                const result = await plugin.invokeAction('options', selectors, { surface: 'plugin' });
+                answered.push({ selectors, result });
+                return result;
+            } catch (error) {
+                answered.push(String(error));
+                throw error;
+            }
+        },
+    });
+    const onUse = vi.fn<(draft: ManagedMachineSelectionDraft, options?: { send?: boolean }) => void>();
+    const requests: Parameters<NonNullable<Parameters<typeof useManagedMachineConfigurator>[0]['presentConfiguration']>>[0][] = [];
+    const picker = await renderHook(() => {
+        const { binding } = useServerCredentialAccountScopeBinding(serverId);
+        return { binding, configure: useManagedMachineConfigurator({ serverId, binding, onUse, startsSession: () => true,
+            presentConfiguration: request => { requests.push(request); } }) };
+    });
+    onTestFinished(() => picker.unmount());
+    await waitForHomeGovernance(() => expect(picker.getCurrent().binding).not.toBeNull());
+    await act(async () => picker.getCurrent().configure(preset));
+    const review = await renderScreen(<ModalChromeHost>
+        {setChrome => <ManagedOneOffMachineFlow {...requests[0]!} setChrome={setChrome} onClose={() => {}} />}
+    </ModalChromeHost>);
+    try {
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const findManagedFrom = () => review.tree.findAllByType(LookedAfterByField).find(field => field.props.testID === 'managed-config.flow.managed-from');
+        await waitForHomeGovernance(() => expect(findManagedFrom()?.props.machines.length, review.getTextContent()).toBeGreaterThan(0));
+        await act(async () => findManagedFrom()!.props.onChange({ kind: 'machine', machineId: defaultController.machineId }));
+        await waitForHomeGovernance(() => expect(review.findByTestId('managed-config.use')?.props.disabled, JSON.stringify({
+            text: review.getTextContent(), codes: review.tree.findAllByType(SurfaceStateCard).map(x => [x.props.diagnosticCode, x.props.diagnosticDetail]),
+            calls: [...new Set(calls)], answered,
+        })).toBe(false));
+        await review.pressByTestIdAsync('managed-config.use');
+        await waitForHomeGovernance(() => expect(onUse).toHaveBeenCalledOnce());
+        const [draft, options] = onUse.mock.calls[0]!;
+        expect(options).toEqual({ send: true });
+        const acquire = buildManagedMachineAcquireInput(draft);
+        const tuple = { preset: preset.controller ?? null, receipt: 'receipt' in draft ? draft.receipt.controller ?? null : null,
+            input: acquire && 'controller' in acquire ? acquire.controller ?? null : null };
+        const beforeAcquire = calls.length;
+        const prompt = 'Read the project and report its tests';
+        const agent = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const promptStore = createNewSessionPromptStore(prompt);
+        const authoringDraft = buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/tmp', prompt, agentTarget: agent, connectedServices: null });
+        const launch = await renderHook(() => useCreateNewSession({
+            launchIntentSignature: 'owncloud-new-session-send', router: { push: vi.fn(), replace: vi.fn() },
+            selectedMachineId: null, selectedMachine: null, selectedPath: '/tmp',
+            draftScope: accountLifetime.scope, targetAccountScope: accountLifetime.scope, targetServerId: serverId,
+            allowedTargetServerIds: [serverId], setIsCreating: vi.fn(), setIsResumeSupportChecking: vi.fn(),
+            selectedProfileId: null, profileMap: new Map(), recentMachinePaths: [],
+            agentType: 'codex', backendTarget: agent, spawnBackendTarget: agent, permissionMode: 'default', modelMode: 'default',
+            promptStore, resumeSessionId: '', agentNewSessionOptions: null,
+            machineEnvPresence: { isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {} },
+            secretBindingsByProfileId: {}, selectedSecretIdByProfileIdByEnvVarName: {}, selectedMachineCapabilities: {},
+            sessionOnlySecretValueByProfileIdByEnvVarName: {}, resolveSavedSecretReference: () => undefined,
+            managedMachineSelection: draft, managedMachineAcquisition: null, authoringDraft, onManagedMachineAcquisitionChange: () => {},
+            onManagedMachineEnrolled: async () => {},
+        }));
+        onTestFinished(() => launch.unmount());
+        await act(async () => { await launch.getCurrent().handleCreateSession({ inputTextOverride: prompt }); });
+        const result = launch.getCurrent().managedMachineCreationProgress;
+        expect(result, JSON.stringify({ tuple, trafficAfterSend: calls.slice(beforeAcquire) })).not.toMatchObject({
+            kind: 'failed', code: 'controller_retired',
+        });
+        expect(acquire).toMatchObject({ selection: { kind: 'preset', id: preset.id, revision: preset.revision } });
+        expect(tuple.input).toBeNull();
+        expect(tuple.receipt).toBeNull();
+        expect(admissions, JSON.stringify({ result, tuple, trafficAfterSend: calls.slice(beforeAcquire) })).toHaveLength(1);
+        expect(admissions[0]).toMatchObject({ continuationPresent: true, input: { selection: { id: preset.id } } });
+    } finally { await review.unmount(); }
+  });
+
   it.each(['home', 'computer', 'encrypted'] as const)('starts a new cloud preset with the Home where it can run it, also with a computer online (%s)', async mode => {
     const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/machine-agent37/src/manifest');
     const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);

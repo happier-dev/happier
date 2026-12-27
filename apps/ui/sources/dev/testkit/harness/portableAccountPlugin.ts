@@ -270,6 +270,7 @@ async function preparePortableAccountPluginForTest(input: PortableAccountPluginF
     publishProjection?: boolean;
     /** Prepare several actual plugins, then admit their complete activation set together. */
     deferActivation?: boolean;
+    activateAuthentication?: PluginAccountActivationModule['activate'];
 }>, preparedArtifact?: ReturnType<typeof createPortableAccountExecutableArtifact>) {
     const platform = resolvePluginUiClientExecutablePlatform();
     const occurrenceId = input.origin?.custodyId ?? `account-fixture-${input.manifest.id}`;
@@ -318,11 +319,17 @@ async function preparePortableAccountPluginForTest(input: PortableAccountPluginF
             connectedAccountDescriptorsById,
             reactNativeBundlesById: Object.fromEntries(contributionIds.map(contributionId => {
                 const id = `reactNativeBundle:${input.manifest.id}:${contributionId}`;
+                const descriptor = Object.values(connectedAccountDescriptorsById)
+                    .find(value => contributionId === `connectedAccountDescriptors/${value.id}`);
+                const authentication = input.activateAuthentication && descriptor?.definition.authentication.account;
+                const artifactGraph = authentication
+                    ? { ...createPortableAccountExecutableArtifact(authentication), digest: `sha256:${'c'.repeat(64)}` }
+                    : graph;
                 return [id, { id, pluginId: input.manifest.id, occurrenceId, contributionKind: 'reactNativeBundle' as const,
                     contributionId, generatedOwnerKind: 'clientContribution' as const,
-                    artifactGraph: graph, hostAccountOrigin: origin,
+                    artifactGraph, hostAccountOrigin: origin,
                     runtime: { decision: { state: 'load' as const }, loadPolicy: { source: 'installedArtifact' as const },
-                        cacheIdentity: { artifactDigest: graph.digest } } }];
+                        cacheIdentity: { artifactDigest: artifactGraph.digest } } }];
             })),
         };
     }
@@ -340,7 +347,10 @@ async function preparePortableAccountPluginForTest(input: PortableAccountPluginF
         cache, identity: entry.cacheIdentity, moduleReference: entry.moduleReference,
         backend: { backendId: 'commonJs', available: true,
             async loadInstalledBundle() { return async (api: PluginAccountApi) => {
-                try { return await input.activate(api); } catch (error) { activationFailure = error; throw error; }
+                const activate = entry.contributes.connectedAccountDescriptors?.length
+                    ? input.activateAuthentication ?? input.activate
+                    : input.activate;
+                try { return await activate(api); } catch (error) { activationFailure = error; throw error; }
             }; } },
         authority: entry.authority, accountLifetime: input.accountLifetime, occurrenceId,
         ...(input.prepareRegistration ? { prepareRegistration: input.prepareRegistration } : {}),

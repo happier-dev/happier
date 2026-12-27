@@ -286,7 +286,8 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
         return ManagedAcquireInputV1Schema.parse({ selection: { kind: 'preset', homeId, id: 'opaque-preset', revision: 1 },
             ...(startAgent ? { agentStart: { directory: { kind: 'managed' }, agentTarget: {
                 kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
-            }, organizationPlacement: { folderId: null, tagIds: [] } } } : {}),
+            }, organizationPlacement: { folderId: null, tagIds: [] },
+            initialInput: { text: 'Read the project and report its tests' } } } : {}),
             ...(missingPolicy ? {} : { retention, wakeOnAcceptedMessage: false }), presetContentOverride: override });
     };
     // The guest's published mode and Action envelopes must match this Account.

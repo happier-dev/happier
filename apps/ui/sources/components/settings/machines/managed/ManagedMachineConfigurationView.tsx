@@ -1178,7 +1178,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                     enrollmentIdentity: effectiveDraft.enrollmentIdentity, launchName: effectiveDraft.name });
                 if (!activeBinding.isCurrent()) return;
                 if (prepared.kind !== 'ready') { failed(prepared.code, 'create'); return; }
-                return managedConfiguratorAcquireInput(acquireDraft, catalog.homeId, prepared.override);
+                // An unassigned Preset may read its choices through a computer without acquiring through it.
+                const placement = creationPreset.controller ? acquireDraft : { ...acquireDraft, controller: undefined };
+                return managedConfiguratorAcquireInput(placement, catalog.homeId, prepared.override);
             } catch { if (activeBinding.isCurrent()) failed('unavailable', 'create'); return; }
         }
         return managedConfiguratorAcquireInput(acquireDraft, catalog.homeId);
@@ -1186,7 +1188,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const reviewedSelection = (input: ManagedAcquireInputV1) => {
         if (!facts) return null;
         return createManagedMachineSelectionDraft({ selection: input.selection,
-            receipt: 'reviewedFacts' in input && input.reviewedFacts ? input.reviewedFacts : facts,
+            receipt: input.selection.kind === 'preset'
+                ? { ...facts, controller: resolveManagedAcquireReviewV1(input).controller }
+                : 'reviewedFacts' in input && input.reviewedFacts ? input.reviewedFacts : facts,
             enrollmentIdentity: effectiveDraft?.enrollmentIdentity, archiveEffect: reviewedArchiveEffect,
             ...(input.selection.kind === 'preset' && creationPreset ? {
                 ...('presetContentOverride' in input && input.presetContentOverride ? { presetContentOverride: input.presetContentOverride } : {}),
