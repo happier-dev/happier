@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { buildStackFixtureEnv, withPatchedProcessEnv } from './testkit/core/env_scope.mjs';
 import { spawnDetachedInlineNodeTestProcess } from './testkit/core/spawn_test_process.mjs';
 import { readStackInfoSnapshot, resolveStackComponentRuntime } from './stack/stack_info_snapshot.mjs';
+import { SOURCE_UI_STATUS_PATH, writeSourceUiStatus } from './utils/expo/source_ui_status.cjs';
 import { resolveQaBrowserUrl } from './utils/dev_targets/qa_browser.mjs';
 import { resolveRemoteStackStatePaths } from './utils/dev_targets/remote_commands.mjs';
 import { createRuntimeSnapshotFixture } from './testkit/runtime_snapshot_testkit.mjs';
@@ -59,11 +60,13 @@ for (const mode of ['owned', 'remote-owned', 'borrowed', 'remote-borrowed', 'dev
     const metro = http.createServer((req, res) => {
       requests.push(req.url);
       // HTML alone must not make a failed status probe look ready.
-      if (req.url !== '/status') {
+      if (req.url !== SOURCE_UI_STATUS_PATH) {
         res.writeHead(200, { 'content-type': 'text/html' }).end('<html></html>');
         return;
       }
-      res.writeHead(serving ? 200 : 503).end(serving ? 'packager-status:running' : 'unavailable');
+      return writeSourceUiStatus(res, async () => {
+        if (!serving) throw new Error('unavailable');
+      });
     });
     await new Promise(resolve => metro.listen(0, '127.0.0.1', resolve));
     t.after(() => new Promise(resolve => { metro.closeAllConnections(); metro.close(resolve); }));
@@ -97,7 +100,7 @@ for (const mode of ['owned', 'remote-owned', 'borrowed', 'remote-borrowed', 'dev
       assert.equal(out.runtime.components.ui.source, borrowed ? 'borrowed_expo' : mode === 'remote-owned' ? 'remote_target' : 'local');
       if (!borrowed) assert.equal(out.runtime.borrowedExpo, null);
     }
-    assert.deepEqual(requests, ['/status', '/status', '/status'], 'one status request per snapshot; no page or bundle fetch');
+    assert.deepEqual(requests, Array(3).fill(SOURCE_UI_STATUS_PATH), 'one status request per snapshot; no page or bundle fetch');
     serving = false;
     requests.length = 0;
     const down = await readStackInfoSnapshot({ rootDir: process.cwd(), stackName });
@@ -105,7 +108,7 @@ for (const mode of ['owned', 'remote-owned', 'borrowed', 'remote-borrowed', 'dev
     assert.equal(down.runtime.health.issues.includes('ui_down'), true);
     assert.equal(down.ports.ui, null);
     assert.ok(requests.length > 0);
-    assert.ok(requests.every(path => path === '/status'), 'failed readiness must not fetch HTML or a bundle');
+    assert.ok(requests.every(path => path === SOURCE_UI_STATUS_PATH), 'failed readiness must not fetch HTML or a bundle');
     if (borrowed) {
       assert.equal(down.runtime.components.ui.status, 'waiting for dev Expo');
       const pending = await beginPendingSourceStart({ stackBaseDir: join(tmp, producer), repoDir: process.cwd() });

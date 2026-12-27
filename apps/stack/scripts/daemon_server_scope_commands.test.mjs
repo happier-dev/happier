@@ -25,7 +25,7 @@ function stackPaths() {
     };
 }
 
-function runNode(args, { cwd, env, timeoutMs = 15000 }) {
+function runNode(args, { cwd, env, timeoutMs = 15000, stopAfterStderr }) {
     return new Promise((resolve, reject) => {
         const proc = spawn(process.execPath, args, {
             cwd,
@@ -34,6 +34,7 @@ function runNode(args, { cwd, env, timeoutMs = 15000 }) {
         });
         let stdout = '';
         let stderr = '';
+        let stopping = false;
         const timer = setTimeout(() => {
             proc.kill('SIGKILL');
             reject(new Error(`timed out after ${timeoutMs}ms\nstdout:\n${stdout}\nstderr:\n${stderr}`));
@@ -43,6 +44,10 @@ function runNode(args, { cwd, env, timeoutMs = 15000 }) {
         });
         proc.stderr.on('data', (chunk) => {
             stderr += String(chunk);
+            if (!stopping && stopAfterStderr?.test(stderr)) {
+                stopping = true;
+                proc.kill('SIGTERM');
+            }
         });
         proc.on('error', (error) => {
             clearTimeout(timer);
@@ -186,32 +191,34 @@ test('hstack dev ignores a running daemon from another server scope', async () =
     const stackName = 'scope-dev';
     const cliHomeDir = join(storageDir, stackName, 'cli');
     const otherServerUrl = 'https://other.example.test';
-    const currentServerUrl = 'https://current.example.test';
     const otherDaemon = spawnOtherServerDaemon(cliHomeDir);
 
     try {
         await createFakeMonorepo(fakeRepo);
         await writeRunningDaemonState({ cliHomeDir, serverUrl: otherServerUrl, pid: otherDaemon.pid });
 
-        const result = await runNode(
-            [devScript, '--no-server', `--server-url=${currentServerUrl}`, '--no-ui', '--no-watch'],
-            {
-                cwd: repoRoot,
-                env: createIsolatedStackCommandEnv({
-                    tempRoot,
-                    fakeRepo,
-                    storageDir,
-                    stackName,
-                    extra: {
-                        HAPPIER_STACK_CLI_BUILD: '0',
-                    },
-                }),
-            },
-        );
+        await withStackOwnedHealthServer({ stackName, envPath: join(storageDir, stackName, 'env') }, async ({ port }) => {
+            const result = await runNode(
+                [devScript, '--no-server', `--server-url=http://127.0.0.1:${port}`, '--no-ui', '--no-watch'],
+                {
+                    cwd: repoRoot,
+                    env: createIsolatedStackCommandEnv({
+                        tempRoot,
+                        fakeRepo,
+                        storageDir,
+                        stackName,
+                        extra: {
+                            HAPPIER_STACK_CLI_BUILD: '0',
+                        },
+                    }),
+                    stopAfterStderr: /daemon auth required/,
+                },
+            );
 
-        assert.equal(result.code, 0, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
-        assert.doesNotMatch(result.stdout, /dev: already running/);
-        assert.match(result.stderr, /daemon startup failed; keeping other components running.*daemon auth required/);
+            assert.equal(result.code, 0, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+            assert.doesNotMatch(result.stdout, /dev: already running/);
+            assert.match(result.stderr, /daemon startup failed; keeping other components running.*daemon auth required/);
+        });
     } finally {
         try {
             process.kill(-otherDaemon.pid, 'SIGTERM');

@@ -917,10 +917,12 @@ for (const owner of ['proc/pm.mjs', 'dev/expo_dev.mjs']) test(`${owner} imports 
     // The real Tailscale source export now consumes this Protocol runtime
     // contract. Retain its actual source export map without publishing dist.
     for (const relativePath of [
+      'apps/stack/bin/localToolingPackagePin.mjs',
       'packages/protocol/package.json',
       'packages/protocol/src/system/tasks/tailscaleSecureAccessTaskContract.ts',
       'packages/release-runtime/package.json',
       'apps/stack/scripts/runtime/shared/pending_source_start.mjs',
+      'apps/stack/scripts/runtime/shared/runtime_paths.mjs',
       'apps/stack/scripts/runtime/shared/source_selection_rollback.mjs',
       'scripts/pipeline/release/lib/source-runner-trust-root.mjs',
     ]) {

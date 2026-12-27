@@ -8,6 +8,8 @@ import { buildStackHarnessEnv, writeFakeBin } from '../scripts/testkit/core/fake
 import { ensureMinimalMonorepoLayout } from '../scripts/testkit/core/minimal_monorepo_layout.mjs';
 import { runNodeCapture } from '../scripts/testkit/core/run_node_capture.mjs';
 import { createTempFixture } from '../scripts/testkit/core/temp_fixture.mjs';
+import { STACK_TEST_ISOLATED_ROOT_MARKER } from '../scripts/utils/stack/test_lifecycle_scope.mjs';
+import { sanitizeStackTestRunnerEnv } from '../scripts/utils/test/test_env.mjs';
 
 async function writePnpmOkPackage({ dir, name, scriptOutput }) {
   await mkdir(join(dir, 'node_modules'), { recursive: true });
@@ -66,12 +68,16 @@ async function runStackTestWrapperScenario({ expectedTarget, expectedTestOutput,
 
   const stackEnvPath = join(sandbox, 'storage', 'main', 'env');
   await mkdir(dirname(stackEnvPath), { recursive: true });
-  await writeFile(stackEnvPath, `HAPPIER_STACK_REPO_DIR=${monoRoot}\n`, 'utf-8');
+  await writeFile(stackEnvPath, [
+    `HAPPIER_STACK_REPO_DIR=${monoRoot}`,
+    `${STACK_TEST_ISOLATED_ROOT_MARKER}=${sandbox}`,
+    '',
+  ].join('\n'), 'utf-8');
 
   const env = buildStackHarnessEnv({
+    baseEnv: sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: sandbox, repoDir: monoRoot }),
     binDirs: [fakePnpm.binDir],
     extraEnv: {
-      HAPPIER_STACK_CLI_ROOT_DISABLE: '1',
       HAPPIER_STACK_UPDATE_CHECK: '0',
       HSTACK_FAKE_PNPM_LOG: fakePnpm.logPath,
     },

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdir, readFile, utimes, writeFile } from 'node:fs/promises';
@@ -45,7 +46,7 @@ test('request-only stack captures join Home records without a disposable bed or 
     startMs, endMs: startMs + 125, requests: [{ method: 'POST', url: '/v1/sessions', process: 'ui', timestamp: startMs + 2 }],
     frames: [],
   } } }));
-  const args = ['apps/stack/scripts/perf/perf.mjs', 'run', '--suite', 'requests',
+  const args = [fileURLToPath(new URL('./perf.mjs', import.meta.url)), 'run', '--suite', 'requests',
     '--flow', 'coldEmpty', '--revision', 'a'.repeat(40), '--stack', stack];
   const result = await runNodeCapture([...args, '--observations', input, '--out', out], { cwd: process.cwd(), env });
   assert.equal(result.code, 0, result.stderr || result.stdout);

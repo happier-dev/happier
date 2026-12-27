@@ -57,6 +57,10 @@ export async function runCapture(_cmd, args, { env } = {}) {
   }));
   return '';
 }
+
+export async function runCaptureResult(cmd, args, options) {
+  return { ok: true, out: await runCapture(cmd, args, options), err: '', exitCode: 0 };
+}
 `),
     './utils/env/env_local.mjs': toDataUrl(`
 export async function ensureEnvLocalUpdated() {}

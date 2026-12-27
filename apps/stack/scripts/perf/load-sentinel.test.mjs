@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../packages/cli-common/fileChangeObserver.mjs';
@@ -8,8 +8,12 @@ import { createLoadSentinel, sentinelGraphs, isSentinelSource, watchLoadSentinel
 import { ENTRY_GRAPHS } from './entry-load.mjs';
 import { postBoardEntry } from '../../../../scripts/board/postBoardEntry.mjs';
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { probeRuntimeImport } from '../utils/proc/runtimeImportProbe.mjs';
 import { launchHeadDaemon } from './head-daemon-boot.mjs';
+import { SOURCE_UI_STATUS_PATH, writeSourceUiStatus } from '../utils/expo/source_ui_status.cjs';
 
 async function fixtureGraph(t) {
   const fixture = await createTempFixture(t, { prefix: 'load-sentinel-' });
@@ -23,6 +27,30 @@ async function fixtureGraph(t) {
   const entry = fixture.path(graph.entry);
   await writeFile(entry, 'export {};');
   return { fixture, graph, entry };
+}
+
+async function fixtureUiGraph(t) {
+  const { fixture } = await fixtureGraph(t);
+  const uiDir = fileURLToPath(new URL('../../../ui', import.meta.url));
+  const require = createRequire(join(uiDir, 'package.json'));
+  await mkdir(fixture.path('apps/ui/scripts'), { recursive: true });
+  await mkdir(fixture.path('apps/ui/sources/text'), { recursive: true });
+  await writeFile(fixture.path('pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
+  await writeFile(fixture.path('apps/ui/package.json'), '{"name":"fixture-ui","private":true}');
+  await writeFile(fixture.path('apps/ui/sources/text/_all.ts'), 'export const SUPPORTED_LANGUAGE_CODES = ["en"];');
+  await symlink(join(uiDir, 'scripts/prepareSourceUiAssets.mjs'), fixture.path('apps/ui/scripts/prepareSourceUiAssets.mjs'), 'file');
+  for (const name of ['shiki', 'vitest']) {
+    await symlink(dirname(require.resolve(`${name}/package.json`)), fixture.path('node_modules', name), 'junction');
+  }
+  // The graph uses the real asset producer. This English-only UI has no optional worker tasks.
+  const key = 'HAPPIER_UI_POSTINSTALL_TASKS';
+  const previous = process.env[key];
+  process.env[key] = '[]';
+  t.after(() => {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  });
+  return fixture;
 }
 
 test('HEAD native launcher preserves the missing producer error and throwing file', async t => {
@@ -431,7 +459,7 @@ export const ${exported} = ${eager ? `{ value: ${binding} }` : `() => ${binding}
 });
 
 test('UI bundler failures preserve the binding and the resolved authored import path', async t => {
-  const { fixture } = await fixtureGraph(t);
+  const fixture = await fixtureUiGraph(t);
   const graph = ENTRY_GRAPHS.find(graph => graph.id === 'ui-catalog');
   await mkdir(fixture.path('apps/ui/sources/agents/catalog'), { recursive: true });
   await writeFile(fixture.path('apps/ui/vitest.config.ts'), 'export default {test:{environment:"node"}};');
@@ -478,14 +506,13 @@ test('a missing exported binding reports its symbol through the real loader', as
 test('web bundle catches Metro-only declare failure, deduplicates, and clears repair', async t => {
   const { fixture, graph, entry } = await fixtureGraph(t);
   const { createServer } = await import('node:http');
-  const { createRequire } = await import('node:module');
-  const { fileURLToPath } = await import('node:url');
   const uiDir = fileURLToPath(new URL('../../../ui/', import.meta.url));
   const { once } = await import('node:events');
   const source = fixture.path('packages/cli-common/controllerErrors.ts');
   await writeFile(source, 'export class ControllerError extends Error {\n declare readonly cause?: Error;\n}');
   const require = createRequire(new URL('../../../ui/package.json', import.meta.url));
-  const config = require('./metro.config.js');
+  const { getDefaultConfig } = require('expo/metro-config');
+  const config = getDefaultConfig(uiDir);
   const transformer = require(config.transformer.babelTransformerPath);
   const resolverSource = fixture.path('resolve-package.mjs');
   await writeFile(resolverSource, "import { createRequire } from 'node:module'; createRequire(import.meta.url).resolve('@happier-dev/protocol/package.json');");
@@ -493,8 +520,7 @@ test('web bundle catches Metro-only declare failure, deduplicates, and clears re
   let requests = 0;
   let mode = 'bundle';
   const server = createServer(async (req, res) => {
-    if (req.url === '/status') return res.end('packager-status:running');
-    if (req.url === '/') return res.end('<script src="/fixture.bundle?platform=web&amp;dev=true"></script>');
+    if (req.url === SOURCE_UI_STATUS_PATH) return void writeSourceUiStatus(res, async () => {});
     requests++;
     if (mode === 'malformed') { res.writeHead(500); return res.end('invalid'); }
     try {
@@ -527,16 +553,17 @@ test('web bundle catches Metro-only declare failure, deduplicates, and clears re
     expo: { port: server.address().port, webEnabled: true } }));
   const { pathToFileURL } = await import('node:url');
   await writeFile(entry, `await import(${JSON.stringify(pathToFileURL(source).href)});`);
-  // Exercise the four existing loader branches on the same temporary source.
-  const oldGraphs = sentinelGraphs().filter(g => g.id !== 'bundled-plugin-manifests' && ENTRY_GRAPHS.some(entry => entry.id === g.id))
-    .map(g => ({ ...graph, id: g.id, args: [] }));
+  // The host imports this same source successfully before Metro transforms it.
+  const hostGraph = { ...graph, args: [] };
   const posts = [], results = [];
   const sentinel = createLoadSentinel({ repoDir: fixture.root, env,
-    graphs: [...oldGraphs, ...sentinelGraphs().filter(g => g.id === 'ui-web-bundle')],
+    graphs: [hostGraph, sentinelGraphs().find(g => g.id === 'ui-web-bundle')],
     signal: t.signal, waitForQuiet: async () => {},
     post: async value => posts.push(value), onResult: result => results.push(result) });
   await sentinel.request();
-  assert.deepEqual(results.slice(0, 4).map(result => result.status), Array(4).fill('passed'));
+  assert.deepEqual(results.map(({ graph, status }) => [graph, status]), [
+    [hostGraph.id, 'passed'], ['ui-web-bundle', 'failed'], ['ui-web-bundle', 'failed'],
+  ]);
   assert.equal(posts.length, 1, 'Metro-only syntax failure was missed');
   assert.match(posts[0], /packages\/cli-common\/controllerErrors.ts:2/);
   assert.doesNotMatch(posts[0], /declare readonly/);
@@ -589,8 +616,7 @@ test('web bundle follows checkout identity without a selected stack and preserve
   let mode = 'healthy';
   let bundles = 0;
   const server = createServer((req, res) => {
-    if (req.url === '/status') return res.end('packager-status:running');
-    if (req.url === '/') return res.end('<html></html>');
+    if (req.url === SOURCE_UI_STATUS_PATH) return void writeSourceUiStatus(res, async () => {});
     if (mode === 'bundle-http') { res.writeHead(404); return res.end(); }
     bundles++;
     if (mode === 'broken') { res.writeHead(500); return res.end(JSON.stringify({type: 'TransformError', filename: fixture.path('packages/cli-common/controllerErrors.ts'), lineNumber: 2})); }
@@ -629,13 +655,12 @@ test('web bundle follows checkout identity without a selected stack and preserve
 });
 
 test('UI graph includes generated voice declarations in its strict boot-contract check', async t => {
-  const { fixture } = await fixtureGraph(t);
+  const fixture = await fixtureUiGraph(t);
   const graph = ENTRY_GRAPHS.find(graph => graph.id === 'ui-catalog');
   await mkdir(fixture.path('apps/ui/sources/agents/catalog'), { recursive: true });
   await mkdir(fixture.path('apps/ui/sources/voice/registry'), { recursive: true });
   await writeFile(fixture.path('apps/ui/vitest.config.ts'), 'export default {test:{environment:"node", globals:true}};');
   await writeFile(fixture.path(graph.entry), 'test("catalog", () => {});');
-  const { createRequire } = await import('node:module');
   const require = createRequire(new URL('../../../ui/package.json', import.meta.url));
   const zod = require.resolve('zod');
   const voiceTest = fixture.path('apps/ui/sources/voice/registry/providerRegistry.test.ts');

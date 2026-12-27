@@ -67,6 +67,17 @@ test('registered archive for a locally rebuilt target logs why it is skipped', (
 
 const compilerFixtureOptions = { skip: process.platform === 'win32' ? 'compiler-process fixture uses POSIX executable scripts' : false };
 
+// The production package worker owns its captured source hooks until it exits.
+async function runFixtureGuestPackage(input, env) {
+  const args = sourceBuildNodeArgs({ repoDir: fileURLToPath(new URL('../../../..', import.meta.url)),
+    scriptPath: SOURCE_GUEST_PACKAGE_WORKER, args: sourceGuestPackageWorkerArgs(input) });
+  const stdout = await runCapture(process.execPath, args, { cwd: input.repoDir ?? input.sourceRepoDir, env });
+  const prefix = 'HSTACK_GUEST_PAYLOAD ';
+  const result = String(stdout).split('\n').find(line => line.startsWith(prefix));
+  assert.ok(result, 'the guest package worker must publish its result');
+  return JSON.parse(result.slice(prefix.length));
+}
+
 async function createGuestPayloadFixture(t, { admission = true } = {}) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-guest-payload-', registerCleanup: false });
   t.after(async () => { await setBundleReadOnly(fixture.root, false); await fixture.cleanup(); });
@@ -198,15 +209,16 @@ test('guest payload vendors the outer capture’s borrowed install and respects 
   await rename(join(cliDir, 'node_modules/guest-support-fixture'), join(installed, 'guest-support-fixture'));
   await mountInstalledNodeModules({ sourceModules: installed, targetModules: borrowed });
   await mountInstalledNodeModules({ sourceModules: borrowed, targetModules: join(cliDir, 'node_modules') });
-  withPatchedProcessEnv(t, { PATH: env.PATH, HAPPIER_STACK_REPO_DIR: sourceRepoDir,
-    HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: lender, HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR: undefined });
-  const build = dependencyRootDir => buildSourceGuestPayload({ repoDir, sourceRepoDir, dependencyRootDir,
-    outputDir: fixture.path('output'), targets: [{ target, relativeDir: '' }], env: process.env });
+  const buildEnv = { ...env, HAPPIER_STACK_REPO_DIR: sourceRepoDir,
+    HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: lender };
+  delete buildEnv.HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR;
+  const build = async (dependencyRootDir, buildRepoDir = sourceRepoDir) => (await runFixtureGuestPackage({
+    repoDir, sourceRepoDir, dependencyRootDir, outputDir: fixture.path('output'), targets: [{ target, relativeDir: '' }],
+  }, { ...buildEnv, HAPPIER_STACK_REPO_DIR: buildRepoDir })).payload;
   const payload = await build();
   assert.equal(await readFile(join(payload.root, 'node_modules/guest-support-fixture/index.cjs'), 'utf8'), 'exports.ready = true;');
   await assert.rejects(build(sourceRepoDir), /outside the caller-approved root/);
-  process.env.HAPPIER_STACK_REPO_DIR = fixture.root;
-  await assert.rejects(build(), /outside the caller-approved root/);
+  await assert.rejects(build(undefined, fixture.root), /outside the caller-approved root/);
 });
 
 test('guest payload builds from a pin that predates consumed-source reporting', compilerFixtureOptions, async t => {
@@ -218,12 +230,10 @@ test('guest payload builds from a pin that predates consumed-source reporting', 
     'async function stageCliBinaryArtifactCodePayload'));
   const outputDir = fixture.path('output');
   await mkdir(outputDir);
-  withPatchedProcessEnv(t, { PATH: env.PATH, HAPPIER_BUN_PATH: env.HAPPIER_BUN_PATH });
-  const payload = await buildSourceGuestPayload({
+  const { payload } = await runFixtureGuestPackage({
     repoDir, sourceRepoDir: repoDir, dependencyRootDir: repoDir, outputDir, targets: [{ target, relativeDir: '' }],
-    env: { ...env, HAPPIER_DEV_GUEST_CLI_EXPORT: '0' },
     retention: { baseDir: fixture.path('trees/pinned-base'), supportFingerprint: 'fixture-support' },
-  });
+  }, { ...env, HAPPIER_DEV_GUEST_CLI_EXPORT: '0' });
 
   assert.equal(payload.root, join(outputDir, 'guest-payload'));
   assert.match(payload.identity, /^[a-f0-9]{64}$/);
@@ -240,7 +250,6 @@ test('retained guest payloads skip CLI code preparation on warm single and multi
     import {appendFileSync as recordPreparation} from 'node:fs';
     recordPreparation(${JSON.stringify(calls)}, 'build\\n');
   `);
-  withPatchedProcessEnv(t, { PATH: env.PATH, HAPPIER_BUN_PATH: env.HAPPIER_BUN_PATH });
   const crossTarget = target.os === 'linux' && target.arch === 'x64'
     ? CLI_BINARY_TARGETS.find(candidate => candidate.os === 'linux' && candidate.arch === 'arm64') : undefined;
   const requests = [[{ target, relativeDir: '' }], ...(crossTarget ? [[{ target, relativeDir: '' },
@@ -249,10 +258,11 @@ test('retained guest payloads skip CLI code preparation on warm single and multi
     const build = async name => {
       const outputDir = fixture.path('output', name);
       await mkdir(outputDir, { recursive: true });
-      return await buildSourceGuestPayload({ repoDir, sourceRepoDir: repoDir, dependencyRootDir: repoDir,
-        outputDir, targets, env: { ...env, HAPPIER_DEV_GUEST_CLI_EXPORT: '1' },
+      const { payload } = await runFixtureGuestPackage({ repoDir, sourceRepoDir: repoDir, dependencyRootDir: repoDir,
+        outputDir, targets,
         retention: { baseDir: fixture.path('trees', createHash('sha256').update(name).digest('hex')), supportFingerprint: 'fixture-support' },
-      });
+      }, { ...env, HAPPIER_DEV_GUEST_CLI_EXPORT: '1' });
+      return payload;
     };
     const first = await build(`${targets.length}-cold`);
     const prepared = await readFile(calls, 'utf8');
@@ -297,15 +307,10 @@ test('a direct Home package reuses its sealed archive and publishes the capture 
     // A seat service can capture under a different umask from its checkout.
     await chmod(join(repoDir, 'apps/cli/tools/archives'), (0o777 & ~process.umask()) ^ 0o040);
   }
-  const args = sourceBuildNodeArgs({ repoDir: fileURLToPath(new URL('../../../..', import.meta.url)),
-    scriptPath: SOURCE_GUEST_PACKAGE_WORKER,
-    args: sourceGuestPackageWorkerArgs({ sourceRepoDir: repoDir, directStackBaseDir: fixture.path('stack') }) });
   const build = async () => {
     const started = performance.now();
-    const stdout = await runCapture(process.execPath, args, { cwd: repoDir,
-      env: { ...env, HAPPIER_DEV_GUEST_CLI_EXPORT: '1' } });
-    const prefix = 'HSTACK_GUEST_PAYLOAD ';
-    const result = JSON.parse(String(stdout).split('\n').find(line => line.startsWith(prefix)).slice(prefix.length));
+    const result = await runFixtureGuestPackage({ sourceRepoDir: repoDir, directStackBaseDir: fixture.path('stack') },
+      { ...env, HAPPIER_DEV_GUEST_CLI_EXPORT: '1' });
     t.diagnostic(`direct guest package took ${((performance.now() - started) / 1000).toFixed(2)}s: ${result.timings.map(item => item.phase).join(', ')}`);
     return result.payload;
   };

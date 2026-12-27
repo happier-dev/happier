@@ -90,7 +90,7 @@ if (args[0] === 'install') {
   await writeFile(workerSource, 'recovered worker\n');
   await assert.rejects(install({ HAPPIER_TEST_UI_POSTINSTALL_FAIL: '1' }));
   await assert.rejects(assertDependenciesReady({ installDir: root, env }),
-    { code: 'HAPPIER_DEPENDENCIES_NEED_REFRESH', reason: 'stale-or-unadmitted' });
+    { code: 'HAPPIER_DEPENDENCIES_NEED_REFRESH', reason: 'unfinished-installation' });
   await install();
   assert.equal(await readFile(workerOutput, 'utf8'), 'recovered worker\n');
 });

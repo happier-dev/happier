@@ -81,6 +81,11 @@ export async function runCapture(_cmd, args, { env } = {}) {
   }));
   return '';
 }
+
+export async function runCaptureResult(cmd, args, options) {
+  const out = await runCapture(cmd, args, options);
+  return { ok: true, status: 0, exitCode: 0, signal: null, out, err: '', durationMs: 0 };
+}
 `),
     './utils/stack/stacks.mjs': toDataUrl(`
 import { appendFileSync } from 'node:fs';

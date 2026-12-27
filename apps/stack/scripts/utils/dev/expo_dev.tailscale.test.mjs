@@ -1,5 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { allocateAvailableLocalhostPort } from '../../testkit/core/ephemeral_port.mjs';
+import { linkNativeMetroCompiler, nativeMetroServerSource } from '../../testkit/core/native_metro_fixture.mjs';
+import { spawnDetachedTestProcess } from '../../testkit/core/spawn_test_process.mjs';
+import { once } from 'node:events';
+import { writePidState } from '../expo/expo.mjs';
+import { resolveMetroConfigFingerprint } from './expo_dev.mjs';
+import { withDependencyRefresh } from '../proc/dependency_refresh.mjs';
 
 function killChildren(children) {
   for (const child of children) {
@@ -17,36 +24,61 @@ function killChildren(children) {
   }
 }
 
+// Keep the loopback Metro listener and the simulated Tailscale listener distinct.
+const tailscaleIp = '127.0.0.2';
+
+async function recordRunningExpo({ paths, uiDir, port, stackName, envPath, baseEnv, children, state }) {
+  await withDependencyRefresh({ installDir: uiDir,
+    env: { ...baseEnv, HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0' } }, async () => {});
+  const expo = spawnDetachedTestProcess(process.execPath, ['-e', nativeMetroServerSource, uiDir], {
+    stdio: ['ignore', 'pipe', 'ignore'],
+    env: {
+      ...baseEnv,
+      TEST_PORT: String(port),
+      __UNSAFE_EXPO_HOME_DIRECTORY: paths.expoHomeDir,
+      HAPPIER_STACK_PROCESS_KIND: 'expo',
+      HAPPIER_STACK_STACK: stackName,
+      HAPPIER_STACK_ENV_FILE: envPath,
+    },
+  });
+  children.push(expo);
+  await Promise.race([
+    once(expo.stdout, 'data'),
+    once(expo, 'exit').then(() => { throw new Error('Fixture Metro exited before listening'); }),
+  ]);
+  await writePidState(paths.statePath, {
+    pid: expo.pid,
+    port,
+    uiDir,
+    projectDir: uiDir,
+    startedAt: new Date().toISOString(),
+    webEnabled: false,
+    devClientEnabled: true,
+    host: 'localhost',
+    scheme: 'happy',
+    metroConfigFingerprint: await resolveMetroConfigFingerprint({ projectDir: uiDir, env: baseEnv }),
+    ...state,
+  });
+  return expo;
+}
+
 test('ensureDevExpoServer exports the Tailscale proxy URL before spawning Expo', async () => {
   const { mkdtemp, mkdir, rm, writeFile, chmod, readFile } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
-  const net = await import('node:net');
   const { ensureDevExpoServer } = await import('./expo_dev.mjs');
 
   const tmp = await mkdtemp(join(tmpdir(), 'hstack-expo-ts-proxy-'));
   const children = [];
 
   try {
-    const metroPort = await new Promise((resolve, reject) => {
-      const server = net.createServer();
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', () => {
-        const addr = server.address();
-        server.close(() => {
-          if (!addr || typeof addr === 'string') {
-            reject(new Error('failed to allocate test port'));
-          } else {
-            resolve(Number(addr.port));
-          }
-        });
-      });
-    });
+    const metroPort = await allocateAvailableLocalhostPort();
     const uiDir = join(tmp, 'ui');
     const expoBin = join(uiDir, 'node_modules', '.bin', 'expo');
     const tailscaleBin = join(tmp, 'tailscale');
     const envOut = join(tmp, 'expo-env.json');
     await mkdir(join(uiDir, 'node_modules', '.bin'), { recursive: true });
+    await linkNativeMetroCompiler(uiDir);
     await writeFile(join(uiDir, 'package.json'), JSON.stringify({ name: 'fake-ui', private: true }) + '\n', 'utf-8');
     await writeFile(
       expoBin,
@@ -56,7 +88,7 @@ writeFileSync(process.env.TEST_EXPO_ENV_OUT, JSON.stringify({
   EXPO_PACKAGER_PROXY_URL: process.env.EXPO_PACKAGER_PROXY_URL ?? '',
   EXPO_PUBLIC_HAPPIER_SERVER_URL: process.env.EXPO_PUBLIC_HAPPIER_SERVER_URL ?? ''
 }));
-setInterval(() => {}, 1000);
+${nativeMetroServerSource}
 `,
       'utf-8'
     );
@@ -64,7 +96,7 @@ setInterval(() => {}, 1000);
       tailscaleBin,
       `#!${process.execPath}
 if (process.argv.slice(2).join(' ') === 'ip -4') {
-  console.log('127.0.0.1');
+  console.log(${JSON.stringify(tailscaleIp)});
   process.exit(0);
 }
 process.exit(1);
@@ -113,8 +145,8 @@ process.exit(1);
     }
     assert.ok(envSnapshotRaw, `expected Expo stub to write env snapshot at ${envOut}`);
     const envSnapshot = JSON.parse(envSnapshotRaw);
-    assert.equal(envSnapshot.EXPO_PACKAGER_PROXY_URL, `http://127.0.0.1:${metroPort}`);
-    assert.equal(envSnapshot.EXPO_PUBLIC_HAPPIER_SERVER_URL, 'http://127.0.0.1:3005');
+    assert.equal(envSnapshot.EXPO_PACKAGER_PROXY_URL, `http://${tailscaleIp}:${metroPort}`);
+    assert.equal(envSnapshot.EXPO_PUBLIC_HAPPIER_SERVER_URL, `http://${tailscaleIp}:3005`);
   } finally {
     killChildren(children);
     await rm(tmp, { recursive: true, force: true });
@@ -122,11 +154,10 @@ process.exit(1);
 });
 
 test('ensureDevExpoServer keeps existing Expo when requested Tailscale is unavailable', async () => {
-  const { spawn } = await import('node:child_process');
   const { mkdtemp, mkdir, rm, writeFile, chmod, access } = await import('node:fs/promises');
   const { constants } = await import('node:fs');
   const { tmpdir } = await import('node:os');
-  const { dirname, join } = await import('node:path');
+  const { join } = await import('node:path');
   const { ensureDevExpoServer } = await import('./expo_dev.mjs');
   const { getExpoStatePaths } = await import('../expo/expo.mjs');
 
@@ -139,6 +170,7 @@ test('ensureDevExpoServer keeps existing Expo when requested Tailscale is unavai
     const tailscaleBin = join(tmp, 'tailscale');
     const spawnOut = join(tmp, 'expo-spawned');
     await mkdir(join(uiDir, 'node_modules', '.bin'), { recursive: true });
+    await linkNativeMetroCompiler(uiDir);
     await writeFile(join(uiDir, 'package.json'), JSON.stringify({ name: 'fake-ui', private: true }) + '\n', 'utf-8');
     await writeFile(
       expoBin,
@@ -167,58 +199,37 @@ process.exit(1);
       projectDir: uiDir,
       stateFileName: 'expo.state.json',
     });
-    await mkdir(dirname(paths.statePath), { recursive: true });
-    const existingExpo = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], {
-      stdio: 'ignore',
-      env: {
-        ...process.env,
-        __UNSAFE_EXPO_HOME_DIRECTORY: join(dirname(paths.statePath), 'expo-home'),
-      },
+    const port = await allocateAvailableLocalhostPort();
+    const stackName = 'qa-agent-tailscale-unavailable';
+    const envPath = join(tmp, 'stack.env');
+    const baseEnv = {
+      ...process.env,
+      HAPPIER_STACK_EXPO_RESTART_MAX_ATTEMPTS: '0',
+      HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
+      HAPPIER_STACK_EXPO_DEV_PORT: String(port),
+      HAPPIER_STACK_EXPO_DEV_PORT_STRATEGY: 'ephemeral',
+      HAPPIER_TAILSCALE_BIN: tailscaleBin,
+      HAPPIER_STACK_EXPO_HOST: 'localhost',
+      HAPPIER_STACK_LAN_IP: '10.10.10.10',
+      TEST_EXPO_SPAWN_OUT: spawnOut,
+    };
+    const existing = await recordRunningExpo({
+      paths, uiDir, port, stackName, envPath, baseEnv, children,
+      state: { apiServerUrl: 'http://10.10.10.10:3005', tailscaleEnabled: false },
     });
-    children.push(existingExpo);
-    await writeFile(
-      paths.statePath,
-      JSON.stringify(
-        {
-          pid: existingExpo.pid,
-          uiDir,
-          projectDir: uiDir,
-          startedAt: new Date().toISOString(),
-          webEnabled: false,
-          devClientEnabled: true,
-          host: 'localhost',
-          apiServerUrl: 'http://10.10.10.10:3005',
-          metroConfigFingerprint: 'missing',
-          scheme: 'happy',
-          tailscaleEnabled: false,
-        },
-        null,
-        2
-      ) + '\n',
-      'utf-8'
-    );
 
     const result = await ensureDevExpoServer({
       startUi: false,
       startMobile: true,
       uiDir,
       autostart: { baseDir: tmp },
-      baseEnv: {
-        ...process.env,
-        HAPPIER_STACK_EXPO_RESTART_MAX_ATTEMPTS: '0',
-        HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
-        HAPPIER_STACK_EXPO_DEV_PORT_STRATEGY: 'ephemeral',
-        HAPPIER_TAILSCALE_BIN: tailscaleBin,
-        HAPPIER_STACK_EXPO_HOST: 'localhost',
-        HAPPIER_STACK_LAN_IP: '10.10.10.10',
-        TEST_EXPO_SPAWN_OUT: spawnOut,
-      },
+      baseEnv,
       apiServerUrl: 'http://localhost:3005',
       restart: false,
       stackMode: true,
       runtimeStatePath: null,
-      stackName: 'qa-agent-tailscale-unavailable',
-      envPath: join(tmp, 'stack.env'),
+      stackName,
+      envPath,
       children,
       expoTailscale: true,
       quiet: true,
@@ -227,6 +238,7 @@ process.exit(1);
     assert.equal(result.ok, true);
     assert.equal(result.skipped, true);
     assert.equal(result.reason, 'already_running');
+    assert.equal(result.pid, existing.pid);
     await assert.rejects(() => access(spawnOut, constants.F_OK));
   } finally {
     killChildren(children);
@@ -249,11 +261,12 @@ test('ensureDevExpoServer records Tailscale disabled when the forwarder is unava
     const expoBin = join(uiDir, 'node_modules', '.bin', 'expo');
     const tailscaleBin = join(tmp, 'tailscale');
     await mkdir(join(uiDir, 'node_modules', '.bin'), { recursive: true });
+    await linkNativeMetroCompiler(uiDir);
     await writeFile(join(uiDir, 'package.json'), JSON.stringify({ name: 'fake-ui', private: true }) + '\n', 'utf-8');
     await writeFile(
       expoBin,
       `#!${process.execPath}
-setInterval(() => {}, 1000);
+${nativeMetroServerSource}
 `,
       'utf-8'
     );
@@ -316,7 +329,7 @@ process.exit(1);
 test('ensureDevExpoServer restarts when recorded Tailscale forwarder is dead', async () => {
   const { mkdtemp, mkdir, rm, writeFile, chmod, readFile } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
-  const { dirname, join } = await import('node:path');
+  const { join } = await import('node:path');
   const { ensureDevExpoServer } = await import('./expo_dev.mjs');
   const { getExpoStatePaths } = await import('../expo/expo.mjs');
 
@@ -329,13 +342,14 @@ test('ensureDevExpoServer restarts when recorded Tailscale forwarder is dead', a
     const tailscaleBin = join(tmp, 'tailscale');
     const spawnOut = join(tmp, 'expo-spawned');
     await mkdir(join(uiDir, 'node_modules', '.bin'), { recursive: true });
+    await linkNativeMetroCompiler(uiDir);
     await writeFile(join(uiDir, 'package.json'), JSON.stringify({ name: 'fake-ui', private: true }) + '\n', 'utf-8');
     await writeFile(
       expoBin,
       `#!${process.execPath}
 const { writeFileSync } = require('node:fs');
 writeFileSync(process.env.TEST_EXPO_SPAWN_OUT, 'spawned');
-setInterval(() => {}, 1000);
+${nativeMetroServerSource}
 `,
       'utf-8'
     );
@@ -343,11 +357,11 @@ setInterval(() => {}, 1000);
       tailscaleBin,
       `#!${process.execPath}
 if (process.argv.slice(2).join(' ') === 'status --json') {
-  console.log(JSON.stringify({ BackendState: 'Running', Self: { TailscaleIPs: ['127.0.0.1'] } }));
+  console.log(JSON.stringify({ BackendState: 'Running', Self: { TailscaleIPs: [${JSON.stringify(tailscaleIp)}] } }));
   process.exit(0);
 }
 if (process.argv.slice(2).join(' ') === 'ip -4') {
-  console.log('127.0.0.1');
+  console.log(${JSON.stringify(tailscaleIp)});
   process.exit(0);
 }
 process.exit(1);
@@ -365,50 +379,41 @@ process.exit(1);
       projectDir: uiDir,
       stateFileName: 'expo.state.json',
     });
-    await mkdir(dirname(paths.statePath), { recursive: true });
-    await writeFile(
-      paths.statePath,
-      JSON.stringify(
-        {
-          pid: process.pid,
-          uiDir,
-          projectDir: uiDir,
-          startedAt: new Date().toISOString(),
-          webEnabled: false,
-          devClientEnabled: true,
-          host: 'localhost',
-          apiServerUrl: 'http://127.0.0.1:3005',
-          scheme: 'happy',
-          tailscaleEnabled: true,
-          tailscaleForwarderPid: 999_999_999,
-          tailscaleIp: '127.0.0.1',
-        },
-        null,
-        2
-      ) + '\n',
-      'utf-8'
-    );
+    const port = await allocateAvailableLocalhostPort();
+    const stackName = 'qa-agent-tailscale-dead-forwarder';
+    const envPath = join(tmp, 'stack.env');
+    const baseEnv = {
+      ...process.env,
+      HAPPIER_STACK_EXPO_RESTART_MAX_ATTEMPTS: '0',
+      HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
+      HAPPIER_STACK_EXPO_DEV_PORT: String(port),
+      HAPPIER_STACK_EXPO_DEV_PORT_STRATEGY: 'ephemeral',
+      HAPPIER_TAILSCALE_BIN: tailscaleBin,
+      HAPPIER_STACK_EXPO_HOST: 'localhost',
+      TEST_EXPO_SPAWN_OUT: spawnOut,
+    };
+    const existing = await recordRunningExpo({
+      paths, uiDir, port, stackName, envPath, baseEnv, children,
+      state: {
+        apiServerUrl: `http://${tailscaleIp}:3005`,
+        tailscaleEnabled: true,
+        tailscaleForwarderPid: 999_999_999,
+        tailscaleIp,
+      },
+    });
 
     const result = await ensureDevExpoServer({
       startUi: false,
       startMobile: true,
       uiDir,
       autostart: { baseDir: tmp },
-      baseEnv: {
-        ...process.env,
-        HAPPIER_STACK_EXPO_RESTART_MAX_ATTEMPTS: '0',
-        HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
-        HAPPIER_STACK_EXPO_DEV_PORT_STRATEGY: 'ephemeral',
-        HAPPIER_TAILSCALE_BIN: tailscaleBin,
-        HAPPIER_STACK_EXPO_HOST: 'localhost',
-        TEST_EXPO_SPAWN_OUT: spawnOut,
-      },
+      baseEnv,
       apiServerUrl: 'http://127.0.0.1:3005',
       restart: false,
       stackMode: true,
       runtimeStatePath: null,
-      stackName: 'qa-agent-tailscale-dead-forwarder',
-      envPath: join(tmp, 'stack.env'),
+      stackName,
+      envPath,
       children,
       expoTailscale: true,
       quiet: true,
@@ -416,6 +421,7 @@ process.exit(1);
 
     assert.equal(result.ok, true);
     assert.equal(result.skipped, false);
+    assert.notEqual(result.pid, existing.pid);
     let spawnRaw = '';
     const deadline = Date.now() + 2_000;
     while (!spawnRaw && Date.now() < deadline) {

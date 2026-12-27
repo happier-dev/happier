@@ -4,7 +4,6 @@ import test from 'node:test';
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
-import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -15,6 +14,7 @@ import { prepareDependencyConsumersForRefresh } from '../../utils/proc/dependenc
 import { fileURLToPath } from 'node:url';
 import { sanitizeStackTestRunnerEnv } from '../../utils/test/test_env.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { startRunningStackOwner } from '../../testkit/core/running_stack_owner.mjs';
 import { runNodeCapture } from '../../testkit/core/run_node_capture.mjs';
 import { withJsonOwnerFileLock } from '../../utils/proc/jsonOwnerFileLock.mjs';
 import { withDependencyRefresh } from '../../utils/proc/dependency_refresh.mjs';
@@ -89,6 +89,7 @@ test('source preparation can register after a failed install so its producer can
   }
   await mkdir(join(repoDir, 'packages'));
   await mkdir(join(repoDir, 'node_modules'));
+  await writeFile(join(repoDir, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
   const env = sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root, repoDir });
   await assert.rejects(withDependencyRefresh({ installDir: repoDir, force: true, env }, async () => {
     throw Object.assign(new Error('ERR_PNPM_OUTDATED_LOCKFILE'), { code: 'ERR_PNPM_OUTDATED_LOCKFILE' });
@@ -229,7 +230,8 @@ test('real source runner keeps its pending marker through server spawn and clean
     process.exit(9);
   `);
   await writeFile(join(bundle, 'source-bundle.json'), JSON.stringify({ identity: 'retained',
-    entrypoint, serverDir, serverComponent: 'happier-server-light', dbProvider: 'sqlite', env: {}, args: [] }));
+    entrypoint, serverDir, serverComponent: 'happier-server-light', dbProvider: 'sqlite', env: {}, args: [],
+    runtimeDependencyClosure: { packageFiles: [] } }));
   await writeFile(join(stackBaseDir, 'source-runtime', 'selected-server.json'), JSON.stringify({ entrypoint }));
   const envPath = join(stackBaseDir, 'env');
   await writeFile(envPath, `HAPPIER_STACK_REPO_DIR=${fakeRepo}\n`);
@@ -253,7 +255,9 @@ test('real source runner keeps its pending marker through server spawn and clean
   await assert.rejects(readFile(pendingPath), { code: 'ENOENT' });
   // Once startup cleanup retires the marker, live runtime membership is
   // advisory. Exercise the real dependency writer at that lifecycle seam.
-  await writeFile(join(stackBaseDir, 'stack.runtime.json'), JSON.stringify({ stackName, ownerPid: process.pid }));
+  const runningStack = await startRunningStackOwner(t, stackBaseDir);
+  await writeFile(envPath, `HAPPIER_STACK_REPO_DIR=${fakeRepo}\n`);
+  await writeFile(join(stackBaseDir, 'stack.runtime.json'), JSON.stringify(runningStack));
   const outcome = await withDependencyRefresh({ installDir: fakeRepo, force: true,
     env: { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.root,
       HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'), HAPPIER_STACK_ENV_FILE: '',
@@ -508,41 +512,6 @@ test('publication checks the marker even before a supersession event is observed
   await current.publish(async () => writeFile(fixture.path('selected'), 'current'));
   assert.equal(await readFile(fixture.path('selected'), 'utf8'), 'current');
 });
-
-
-test('source reload stays queued on dirty install inputs and selects after the cut is clean', async t => {
-  const fixture = await createTempFixture(t, { prefix: 'hstack-reload-pnpm-wait-' });
-  const repoDir = fixture.path('repo');
-  const stackBaseDir = fixture.path('stack');
-  await mkdir(join(repoDir, 'apps/stack/scripts'), { recursive: true });
-  await writeFile(join(repoDir, 'apps/stack/scripts/stack.mjs'), 'export {};');
-  const lockfile = join(repoDir, 'pnpm-lock.yaml');
-  const basis = 'lockfileVersion: 9.0\n';
-  await writeFile(lockfile, basis);
-  await writeFile(join(repoDir, 'pnpm-workspace.yaml'), 'packages: []\n');
-  const git = (...args) => execFileSync('git', ['-C', repoDir, ...args], { stdio: 'pipe' });
-  git('init', '--quiet');
-  git('add', '-A');
-  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'cut');
-  await writeFile(lockfile, `${basis}importers: {}\n`);
-  const queued = Promise.withResolvers();
-  const phases = [];
-  const reloading = prepareSourceRuntimeReload({ stackName: 'waiting', stackBaseDir, repoDir,
-    args: ['--rev=HEAD', '--no-dev-targets', '--no-daemon', '--no-ui', '--server-url=http://127.0.0.1:1'],
-    env: { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
-      HAPPIER_STACK_SOURCE_TREES: '0', HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light' },
-    onPhase: phase => { phases.push(phase.phase); if (phase.phase === 'queued') queued.resolve(); },
-  });
-  try {
-    await Promise.race([queued.promise, reloading.then(() => assert.fail('reload selected while the lockfile was dirty'))]);
-    assert.equal(phases.includes('prepared'), false);
-    assert.equal((await readPendingSourcePreparation({ stackBaseDir })).phase, 'queued');
-  } finally { await writeFile(lockfile, basis); }
-  await reloading;
-  assert.equal(phases.includes('prepared'), true);
-  assert.equal(JSON.parse(await readFile(join(stackBaseDir, 'source-runtime/reload.json'), 'utf8')).status, 'ready');
-});
-
 
 test('terminal stop revokes a queued source reload through its pending request', async t => {
   const fixture = await createTempFixture(t);

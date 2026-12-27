@@ -59,7 +59,8 @@ esac
   executor.run = async (command, args, { input } = {}) => {
     assert.equal(command, 'limactl');
     // Remap only the guest filesystem and process boundaries, not provisioning logic.
-    const result = await runCommandCapture(args[3], args.slice(4), {
+    const [guestCommand, ...guestArgs] = args.slice(args.indexOf('--') + 1);
+    const result = await runCommandCapture(guestCommand, guestArgs, {
       input: input?.replaceAll('/etc/', `${fixture.root}/etc/`),
       env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, TEST_INSTANCES: runtime, TEST_SYSCTL_WRITES: writes },
     });
@@ -103,7 +104,7 @@ test('managed Lima guest provisioning streams the canonical script and writes a 
   assert.match(result.version, /^[a-f0-9]{64}$/);
   const provision = executor.calls.find((call) => call.kind === 'run' && call.options.input === scriptSource);
   assert.ok(provision);
-  assert.deepEqual(provision.args.slice(0, 4), ['shell', 'happier-agent-primary', '--', 'env']);
+  assert.deepEqual(provision.args.slice(0, 5), ['shell', '--start=false', 'happier-agent-primary', '--', 'env']);
   assert.ok(provision.args.includes('HAPPIER_PROVISION_NODE_MAJOR=24'));
   assert.ok(!provision.args.some(arg => arg.startsWith('HAPPIER_PROVISION_YARN_VERSION=')));
   assert.ok(provision.args.includes('HAPPIER_PROVISION_MUTAGEN_VERSION=0.18.1'));
@@ -212,7 +213,7 @@ test('managed Lima guest identity is observed from the guest instead of inferred
   const identity = await inspectManagedLimaGuestIdentity({ executor, instance: 'primary' });
   assert.deepEqual(identity, { homeDir: '/home/leeroy.guest', user: 'leeroy' });
   assert.deepEqual(calls[0].args, [
-    'shell', 'primary', '--', 'sh', '-lc', 'printf "%s\\0%s" "$HOME" "$USER"',
+    'shell', '--start=false', 'primary', '--', 'sh', '-lc', 'printf "%s\\0%s" "$HOME" "$USER"',
   ]);
 });
 

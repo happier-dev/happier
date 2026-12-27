@@ -92,6 +92,10 @@ test('checkDaemonStatePingAware requires a live authenticated control ping', asy
         pid: process.pid,
         processInstanceFingerprint: null,
         distClosureFingerprint: null,
+        runtimeEntrypoint: null,
+        sourceRuntimeReloadRequired: null,
+        startupSource: null,
+        workObserved: null,
       },
     );
   } finally {

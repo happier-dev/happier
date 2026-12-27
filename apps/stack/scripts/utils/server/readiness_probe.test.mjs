@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
+import { resolveStackSourceRuntimeDir } from '../../runtime/shared/runtime_paths.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { buildRemoteStackOperationCommand, resolveRemoteStackStatePaths } from '../dev_targets/remote_commands.mjs';
 import { resolveServerReadyTimeoutMs } from './server.mjs';
@@ -18,9 +19,15 @@ test('remote readiness loads retained shared-DB env and admits only its recorded
 }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-readiness-probe-' });
   const stackName = 'probe-env';
+  const controlRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
   const target = { name: 'fixture', platform: 'posix', cliHomeDir: fixture.path('remote'),
-    repoDir: fileURLToPath(new URL('../../../../../', import.meta.url)) };
+    repoDir: fixture.path('mirror') };
   const paths = resolveRemoteStackStatePaths(target, { stackName, runtimeMode: 'source-snapshot' });
+  // The runner already admitted its installation. Execute the real retained
+  // control path, which uses that install even after the SSH environment is cleared.
+  const sourceRuntimeDir = resolveStackSourceRuntimeDir(paths.stackBaseDir);
+  await mkdir(sourceRuntimeDir, { recursive: true });
+  await writeFile(join(sourceRuntimeDir, 'selected-server.json'), JSON.stringify({ stackControl: { root: controlRoot } }));
   const serverId = 'stack_probe-env__id_default';
   const ownIdentity = 'srv_stack_minted';
   let servedIdentity = 'srv_shared_source';
@@ -40,7 +47,7 @@ test('remote readiness loads retained shared-DB env and admits only its recorded
   const descriptor = identity => ({ v: 1, homeServerIdentityId: identity, revision: 2,
     canonicalServerUrl: url, endpoints: [{ kind: 'https', url }] });
   await mkdir(dirname(paths.stackEnvPath), { recursive: true });
-  await writeFile(paths.stackEnvPath, `HAPPIER_STACK_SHARED_DB_SOURCE_STACK=repo-dev\nHAPPIER_STACK_REPO_DIR=${target.repoDir}\nHAPPIER_SERVER_LIGHT_DATA_DIR=${paths.serverLightDataDir}\n`);
+  await writeFile(paths.stackEnvPath, `HAPPIER_STACK_SHARED_DB_SOURCE_STACK=repo-dev\nHAPPIER_STACK_REPO_DIR=${controlRoot}\nHAPPIER_SERVER_LIGHT_DATA_DIR=${paths.serverLightDataDir}\n`);
   await mkdir(`${paths.serverLightDataDir}/runtime`, { recursive: true });
   await writeFile(`${paths.serverLightDataDir}/runtime/server.identity`, `${ownIdentity}\n`);
   await mkdir(`${paths.cliHomeDir}/servers/${serverId}`, { recursive: true });

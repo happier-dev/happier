@@ -162,12 +162,12 @@ test('pinned daemon capture keeps its selected component inputs across a UI-only
   }
 });
 
-test('server source capture retains matching default and generated provider clients after live regeneration', async t => {
+test('server source capture retains run-local default and SQLite clients after live regeneration', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-provider-capture-', registerCleanup: false });
   t.after(async () => { await setBundleReadOnly(fixture.root, false); await fixture.cleanup(); });
   const repoDir = fixture.path('repo');
   const server = join(repoDir, 'apps/server');
-  for (const directory of ['sources', 'scripts', 'node_modules', 'generated/sqlite-client']) {
+  for (const directory of ['sources', 'scripts', 'node_modules', 'generated/default-client', 'generated/sqlite-client']) {
     await mkdir(join(server, directory), { recursive: true });
   }
   await writeFile(join(repoDir, 'package.json'), JSON.stringify({ workspaces: ['apps/*'] }));
@@ -176,29 +176,24 @@ test('server source capture retains matching default and generated provider clie
   await writeFile(join(server, 'scripts/migrate.sqlite.deploy.ts'), 'export async function runSqliteMigrationDeploy() {}');
   await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(server, 'node_modules/esbuild'),
     process.platform === 'win32' ? 'junction' : 'dir');
-  // Generated third-party artifacts are the boundary: keep their real CommonJS
-  // package lookup and runtime file lifetimes, without recreating Prisma logic.
-  const wrapper = join(repoDir, 'apps/server/node_modules/@prisma/client');
-  const generated = join(repoDir, 'apps/server/node_modules/.prisma/client');
-  await mkdir(wrapper, { recursive: true });
-  await mkdir(generated, { recursive: true });
-  await writeFile(join(wrapper, 'package.json'), JSON.stringify({ name: '@prisma/client', main: './index.cjs' }));
-  await writeFile(join(wrapper, 'index.cjs'), 'module.exports = require(".prisma/client/index.cjs");');
+  // Both generated clients are private to a checkout that borrows its installation.
+  const generated = join(server, 'generated/default-client/index.js');
+  await writeFile(join(dirname(generated), 'package.json'), JSON.stringify({ type: 'commonjs' }));
   const sqlite = join(server, 'generated/sqlite-client/index.js');
   await writeFile(join(server, 'generated/sqlite-client/package.json'), JSON.stringify({ type: 'commonjs' }));
   const engineBytes = new Uint8Array([0, 255, 128, 0, 10]);
   await writeFile(join(server, 'generated/sqlite-client/engine.bin'), engineBytes, { mode: 0o755 });
   const engineExecuteBits = (await stat(join(server, 'generated/sqlite-client/engine.bin'))).mode & 0o111;
   const source = join(server, 'sources/main.light.ts');
-  await writeFile(join(generated, 'index.cjs'), 'exports.schemaMarker = "captured";');
+  await writeFile(generated, 'exports.schemaMarker = "captured";');
   await writeFile(sqlite, 'exports.schemaMarker = "captured";');
   await writeFile(source, `import { createRequire } from 'node:module';
     export const sourceMarker = 'captured';
-    export const defaultMarker = createRequire(import.meta.url)('@prisma/client').schemaMarker;
+    export const defaultMarker = createRequire(import.meta.url)('../generated/default-client/index.js').schemaMarker;
     export async function sqliteMarker() { return (await import('../generated/sqlite-client/index.js')).schemaMarker; }
   `);
   const sharedSourceInputs = await captureSourceRuntimeSharedInputs({ repoDir, outputDir: fixture.path('shared') });
-  await writeFile(join(generated, 'index.cjs'), 'exports.schemaMarker = "regenerated";');
+  await writeFile(generated, 'exports.schemaMarker = "regenerated";');
   await writeFile(sqlite, 'exports.schemaMarker = "regenerated";');
   await writeFile(source, 'export const sourceMarker = "regenerated";');
   const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
@@ -212,7 +207,7 @@ test('server source capture retains matching default and generated provider clie
   if (process.platform !== 'win32') {
     assert.equal((await stat(join(built.runtimeDir, 'generated/sqlite-client/engine.bin'))).mode & 0o111, engineExecuteBits);
   }
-  await writeFile(join(generated, 'index.cjs'), 'exports.schemaMarker = "next-regeneration";');
+  await writeFile(generated, 'exports.schemaMarker = "next-regeneration";');
   await writeFile(sqlite, 'exports.schemaMarker = "next-regeneration";');
   await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', `
     import assert from 'node:assert/strict';
@@ -653,7 +648,7 @@ test('revision capture drops stray ignored files and keeps declared generated in
   await writeFile(join(repoDir, strays[1]), '{}');
   const after = await capture('after');
   assert.deepEqual(strays.filter(path => after.files.includes(path)), [], 'stray ignored files are not captured');
-  assert.ok(after.files.includes('apps/server/node_modules/.prisma/client/index.js'), 'declared generated inputs stay');
+  assert.ok(after.files.includes('apps/server/generated/default-client/index.js'), 'declared generated inputs stay');
   assert.ok(after.files.includes('apps/server/generated/sqlite-client/index.js'));
   assert.equal(after.inputIdentity, before.inputIdentity, 'stray ignored files do not change the build identity');
 });

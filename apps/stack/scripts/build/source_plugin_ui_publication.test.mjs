@@ -36,6 +36,7 @@ test('warm source App publication validates every retained bundle once and rebui
         views: [{ id: 'panel', container: 'appPage', target: { kind: 'app' }, renderer: 'panel', title: directory }],
       } } } });
   }
+  await import('../../bin/localSourceRuntimeBootstrap.mjs');
   const { prepareSourcePluginUiArtifacts } = await import('../../../ui/scripts/prepareSourcePluginUiArtifacts.mjs');
   const prepare = async name => {
     const started = performance.now();

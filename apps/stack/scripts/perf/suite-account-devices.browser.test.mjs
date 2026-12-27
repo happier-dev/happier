@@ -9,7 +9,8 @@ import { readJourneyDefinition } from './journeys/registry.mjs';
 import { runSuite } from './suite.mjs';
 
 test('perf run measures Account Devices open and the selected device revoke with list readback', async t => {
-  await assert.rejects(runSuite(['--suite', 'requests,bytes', '--flow', 'A10-open']), /Provide a browser/);
+  await assert.rejects(runSuite(['--suite', 'requests,bytes', '--flow', 'A10-open']),
+    /Provide --cdp, --observations, or --samples/);
   const fixture = await createTempFixture(t, { prefix: 'perf-account-devices-' });
   let revoked = false;
   const server = createServer((request, response) => {

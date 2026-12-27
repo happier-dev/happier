@@ -2,28 +2,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
+import { allocateAvailableLocalhostPort } from '../../../../testkit/core/ephemeral_port.mjs';
 import { selectRelayHttpsPort } from './listener.mjs';
 
 test('Funnel selects only capability ports and never exposes another route on an owned root', async () => {
+  const freePort = await allocateAvailableLocalhostPort();
   const runtimeState = { ports: { relayHttps: 8443 }, irohRelay: { upstreamUrl: 'http://127.0.0.1:3340' } };
   const port = await selectRelayHttpsPort({ funnel: true, runtimeState,
     tailscaleStatusText: JSON.stringify({ Self: { CapMap: {
-      'https://tailscale.com/cap/funnel-ports?ports=443,8443,10000': [],
+      [`https://tailscale.com/cap/funnel-ports?ports=443,8443,${freePort}`]: [],
     } } }),
     serveStatusText: JSON.stringify({ TCP: { '443': { HTTPS: true }, '8443': { HTTPS: true } }, Web: {
       'host.example:443': { Handlers: { '/team': { Text: 'foreign' } } },
       'host.example:8443': { Handlers: { '/': { Proxy: runtimeState.irohRelay.upstreamUrl }, '/team': { Text: 'foreign' } } },
     } }),
   });
-  assert.equal(port, 10000);
+  assert.equal(port, freePort);
 });
 
 test('Funnel respects advertised port ranges instead of guessing defaults', async () => {
+  const freePort = await allocateAvailableLocalhostPort();
   assert.equal(await selectRelayHttpsPort({ funnel: true, serveStatusText: '{}',
     tailscaleStatusText: JSON.stringify({ Self: { Capabilities: [
-      'https://tailscale.com/cap/funnel-ports?ports=10001-10002',
+      `https://tailscale.com/cap/funnel-ports?ports=${freePort}-${freePort + 1}`,
     ] } }),
-  }), 10001);
+  }), freePort);
 });
 
 test('Funnel falls back to documented ports and refuses exhaustion without allocating a private port', async () => {

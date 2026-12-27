@@ -75,10 +75,11 @@ for (const component of ['packages/agents', 'packages/plugins/elevenlabs']) {
         }
       }
       console.log(JSON.stringify({ component, roots, files: seen.size, edges, failures: [...failures].sort() }));
-      if (component === 'packages/agents') assert.deepEqual([...failures], []);
-      else assert.ok([...failures].some(failure => failure ===
-        'packages/plugin-sdk/src/protocol/deployment.ts -> packages/deployment-protocol/dist/v1/index.js: workspace dist'),
-      'ElevenLabs must retain runtime preparation while its SDK closure consumes emitted deployment-protocol');
+      const unevaluatedImports = component === 'packages/agents' ? [] : [
+        'packages/plugins/elevenlabs/src/ui/voice/runtime/sdkConnection.test.ts: nonliteral module request',
+        'packages/plugins/elevenlabs/src/ui/voice/runtime/sdkTermination.test.ts: nonliteral module request',
+      ];
+      assert.deepEqual([...failures].sort(), unevaluatedImports);
     } finally {
       await server?.close();
       process.chdir(cwd);

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { writeFile, readFile, rename } from 'node:fs/promises';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 
@@ -322,13 +323,16 @@ test('watchDebounced does not carry handled status into a later debounce window'
 });
 
 test('watchDebounced observes successive atomic file publications', async t => {
-  const fixture = await createTempFixture(t, { prefix: 'hstack-watch-publication-' });
+  let watcher;
+  const fixture = await createTempFixture(t, {
+    prefix: 'hstack-watch-publication-',
+    beforeCleanup: () => watcher?.close(),
+  });
   const file = fixture.path('ready');
   await writeFile(file, 'initial');
   const observed = [];
-  const watcher = watchDebounced({ paths: [file], debounceMs: 0, pollIntervalMs: 0,
-    onChange: async () => observed.push(await readFile(file, 'utf8')) });
-  t.after(() => watcher.close());
+  watcher = watchDebounced({ paths: [file], debounceMs: 0, pollIntervalMs: 0,
+    onChange: () => observed.push(readFileSync(file, 'utf8')) });
   for (let index = 0; index < 3; index++) {
     const next = fixture.path('next');
     await writeFile(next, String(index));

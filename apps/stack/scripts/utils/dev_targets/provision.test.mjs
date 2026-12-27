@@ -262,7 +262,7 @@ test('host toolchain onboarding installs resource slices as the final worker acc
     ...fixture.boundary,
     runInteractive: async request => {
       await fixture.boundary.runInteractive(request);
-      if (!request.args.at(-1).includes('--profile=resources')) return;
+      if (!request.args.at(-1).endsWith(' -- --profile=resources')) return;
       const config = await readFile(request.args[request.args.indexOf('-F') + 1], 'utf8');
       assert.match(config, /^\s*User happier$/mu);
       assert.ok(request.args.includes('ControlPath=none'), 'policy must use fresh final-account authentication');

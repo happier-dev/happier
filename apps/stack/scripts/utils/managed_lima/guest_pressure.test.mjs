@@ -29,7 +29,7 @@ test('managed Lima pressure configuration sends only a validated bounded policy 
     zswap: true,
     active: true,
   });
-  assert.deepEqual(calls[0].args.slice(0, 4), ['shell', 'primary', '--', 'env']);
+  assert.deepEqual(calls[0].args.slice(0, 5), ['shell', '--start=false', 'primary', '--', 'env']);
   assert.ok(calls[0].args.includes('HAPPIER_SWAP_GIB=64'));
   assert.ok(calls[0].args.includes('HAPPIER_ZSWAP=1'));
   assert.ok(calls[0].args.includes('HAPPIER_SWAP_FREE_RESERVE_GIB=32'));

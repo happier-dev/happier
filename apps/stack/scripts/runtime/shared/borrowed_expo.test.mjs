@@ -9,6 +9,7 @@ import { once } from 'node:events';
 import { resolveHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { buildStackFixtureEnv } from '../../testkit/core/env_scope.mjs';
+import { ensureMinimalMonorepoLayout } from '../../testkit/core/minimal_monorepo_layout.mjs';
 import { resolveBestExpoWebappUrlForAuth, resolveStackWebappTargetForAuth, buildStackAuthLoginInvocation } from '../../utils/auth/stack_guided_login.mjs';
 import { prepareSourceRuntimeReload } from '../launch/prepareSourceRuntimeReload.mjs';
 import { prepareSourceQaWebUi } from '../../build/build_source_web_ui.mjs';
@@ -84,10 +85,14 @@ test('isBorrowedExpoConsumer gives ownership only to a distinct producer stack',
 
 test('source restart admits runtime work while borrowed Expo is unavailable', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-borrowed-reload-' });
-  const env = { ...process.env, HAPPIER_STACK_EXPO_SOURCE_STACK: 'missing-producer',
-    HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks') };
+  await ensureMinimalMonorepoLayout(fixture.root);
+  await mkdir(fixture.path('apps/stack/scripts'), { recursive: true });
+  // The reload probes the activation process even when no component needs a build.
+  await writeFile(fixture.path('apps/stack/scripts/stack.mjs'), 'export {};\n');
+  const env = buildStackFixtureEnv({ stripStackEnv: true, storageDir: fixture.path('stacks'),
+    extraEnv: { HAPPIER_STACK_EXPO_SOURCE_STACK: 'missing-producer' } });
   const prepared = await prepareSourceRuntimeReload({ stackName: 'qa', stackBaseDir: fixture.path('stacks/qa'),
-    repoDir: process.cwd(), args: ['--no-dev-targets', '--no-server', '--server-url=http://127.0.0.1:3005', '--no-daemon'], env });
+    repoDir: fixture.root, args: ['--no-dev-targets', '--no-server', '--server-url=http://127.0.0.1:3005', '--no-daemon'], env });
   assert.equal(prepared.ui, null);
   assert.equal(prepared.remote, false);
 });
@@ -95,6 +100,7 @@ test('source restart admits runtime work while borrowed Expo is unavailable', as
 test('a pinned QA worker rejects a reload without a revision descriptor', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-reload-missing-revision-' });
   const stackName = 'agent-qa-missing-revision';
+  await ensureMinimalMonorepoLayout(fixture.root);
   const toolingDir = fixture.path('apps/stack/scripts');
   await mkdir(toolingDir, { recursive: true });
   await writeFile(join(toolingDir, 'stack.mjs'), 'export {};');
@@ -196,6 +202,12 @@ test('borrowed Expo login resolves and publishes the web app origin without brow
     remoteTargets: { mac: { status: 'running', services: { expo: true } } },
     processes: { expoPid: null },
   }));
+  // Sign-in uses its retained CLI process boundary without compiling a new source bundle.
+  const entrypoint = fixture.path('retained-cli.mjs');
+  await writeFile(entrypoint, 'export {};\n');
+  await writeFile(join(storageDir, consumer, 'stack.runtime.json'), JSON.stringify({
+    sourceRuntimeLaunch: { entrypoint, cliDir: fixture.root },
+  }));
   const input = { rootDir: process.cwd(), stackName: consumer, timeoutMs: 1, env: buildStackFixtureEnv({
     storageDir, stackName: consumer, envPath, stripStackEnv: true,
     extraEnv: { HAPPIER_STACK_RUNTIME_MODE: 'source', HAPPIER_STACK_SERVER_PORT: '43005' },
@@ -212,12 +224,7 @@ test('borrowed Expo login resolves and publishes the web app origin without brow
     readSavedProfile: async () => null,
   });
   assert.equal(home.webappUrl, expectedOrigin);
-  // The controlled source-runtime branch reaches the same producer without building or launching a CLI.
-  const entrypoint = fixture.path('retained-cli.mjs');
-  await writeFile(entrypoint, 'export {};\n');
-  await writeFile(join(storageDir, consumer, 'stack.runtime.json'), JSON.stringify({
-    sourceRuntimeLaunch: { entrypoint, cliDir: fixture.root },
-  }));
+  // The controlled source-runtime branch reaches the same producer.
   assert.deepEqual(await resolveStackWebappTargetForAuth({ ...input, env: {
     ...input.env, HAPPIER_STACK_RUNTIME_MODE: 'source-snapshot',
   } }), { webappUrl: expectedOrigin, kind: 'expo' });

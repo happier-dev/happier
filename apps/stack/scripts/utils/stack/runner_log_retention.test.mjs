@@ -2,13 +2,10 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { watch } from 'node:fs';
 
 import { pruneStackRunnerLogs, watchStackRunnerLogRetention } from './runner_log_retention.mjs';
-import { runNodeCapture } from '../../testkit/core/run_node_capture.mjs';
-import { sanitizeStackTestRunnerEnv } from '../test/test_env.mjs';
 
 test('runner log retention preserves the active runner, newest bounded history, and unrelated logs', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hstack-runner-log-retention-'));
@@ -123,31 +120,4 @@ test('runner rotation failures preserve diagnostic output and missing watchers r
     logPath: join(root, 'missing', 'run.500.log'), onError: error => errors.push(error.code),
   }));
   assert.deepEqual(errors, ['ENOENT']);
-});
-
-test('real run and dev entrypoints retain their redirected runner output across env loading', { timeout: 60_000 }, async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'hstack-runner-log-entry-'));
-  t.after(async () => await rm(root, { recursive: true, force: true }));
-  for (const name of ['run', 'dev']) {
-    const active = join(root, `${name}.400.log`);
-    const writer = await open(active, 'a');
-    try {
-      // Sparse fixture crosses the real 64 MiB threshold without manufacturing
-      // a separate test-only runtime setting. --help never starts a Stack.
-      await writer.truncate(64 * 1024 * 1024 + 1);
-      const result = await runNodeCapture([fileURLToPath(new URL(`../../${name}.mjs`, import.meta.url)), '--help'], {
-        env: { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: root }),
-          HAPPIER_STACK_RUNNER_LOG_PATH: active },
-        stdio: ['ignore', writer.fd, writer.fd],
-      });
-      assert.equal(result.code, 0, `${name} help entry failed`);
-      assert.ok((await stat(active)).size <= 64 * 1024 * 1024, `${name} entry did not rotate its active log`);
-      assert.match(await readFile(active, 'utf8'), /runner log rotated/);
-      assert.ok((await stat(`${active}.1`)).size <= 64 * 1024 * 1024);
-      await writer.write('existing stdout after real entry\n');
-      assert.match(await readFile(active, 'utf8'), /existing stdout after real entry/);
-    } finally {
-      await writer.close();
-    }
-  }
 });

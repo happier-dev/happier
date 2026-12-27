@@ -85,11 +85,18 @@ test('remote consumers recover reverted inputs after a failed partial installati
 
 async function setup(t) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-remote-self-install-' });
-  const { packageManager } = JSON.parse(await readFile(new URL('../../../../../package.json', import.meta.url), 'utf8'));
   const env = { ...process.env, CI: '', NODE_ENV: 'development', HAPPIER_STACK_ENV_FILE: '',
     HAPPIER_STACK_HOME_DIR: fixture.root, HAPPIER_DEV_TARGET_EXECUTION: '1',
     HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0' };
   delete env.HAPPIER_BUILD_DEPENDENCY_CUSTODY;
+  const pnpm = async args => {
+    const invocation = resolvePnpmCommandInvocation(args, { preferPath: true });
+    return await execFileAsync(invocation.command, invocation.args, { cwd: fixture.root, env,
+      signal: t.signal, windowsVerbatimArguments: invocation.windowsVerbatimArguments });
+  };
+  // This fixture installs offline with the binary the worker already supplied.
+  const { stdout: pnpmVersion } = await pnpm(['--version']);
+  const packageManager = `pnpm@${pnpmVersion.trim()}`;
   const options = { installDir: fixture.root, env, signal: t.signal };
   await mkdir(fixture.path('node_modules'));
   for (const name of ['cli', 'ui', 'server']) {
@@ -125,11 +132,6 @@ async function setup(t) {
   `);
   await writeFile(fixture.path('attempts'), '');
   await writeFile(fixture.path('pnpm-workspace.yaml'), 'packages: []\nautoInstallPeers: true\n');
-  const pnpm = async args => {
-    const invocation = resolvePnpmCommandInvocation(args, { preferPath: true });
-    return await execFileAsync(invocation.command, invocation.args, { cwd: fixture.root, env,
-      signal: t.signal, windowsVerbatimArguments: invocation.windowsVerbatimArguments });
-  };
   await pnpm(['install', '--lockfile-only', '--ignore-scripts', '--offline']);
   await withDependencyRefresh(options, () => pnpm(['install', '--frozen-lockfile', '--offline']));
   await writeFile(fixture.path('installs'), '');

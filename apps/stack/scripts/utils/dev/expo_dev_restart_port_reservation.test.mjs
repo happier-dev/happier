@@ -11,6 +11,7 @@ import { getExpoStatePaths, looksLikeExpoMetro, writePidState } from '../expo/ex
 import { spawnDetachedInlineNodeTestProcess, spawnDetachedTestProcess } from '../../testkit/core/spawn_test_process.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
+import { linkNativeMetroCompiler, nativeMetroServerSource } from '../../testkit/core/native_metro_fixture.mjs';
 import { sanitizeStackTestRunnerEnv } from '../test/test_env.mjs';
 import { killProcessTree } from '../proc/proc.mjs';
 import { once } from 'node:events';
@@ -174,26 +175,7 @@ function listenMetroStatusServer() {
 }
 
 async function spawnOwnedMetroLikeExpoProcess({ port, projectDir, expoHomeDir, stackName = '', envPath = '', cliHomeDir = '' }) {
-  const script = [
-    "const net = require('net');",
-    'const port = Number(process.env.TEST_PORT);',
-    'const projectDir = process.argv[2] || "";',
-    'const server = net.createServer((socket) => {',
-    "  socket.once('data', () => {",
-    '    socket.write(',
-    "      'HTTP/1.1 200 OK\\r\\n' +",
-    "      'Content-Type: text/plain\\r\\n' +",
-    "      'Content-Length: 23\\r\\n' +",
-    "      '\\r\\n' +",
-    "      'packager-status:running'",
-    '    );',
-    '    socket.end();',
-    '  });',
-    '});',
-    "server.listen(port, '127.0.0.1', () => console.log(JSON.stringify({ port, pid: process.pid, projectDir })));",
-    'setInterval(() => {}, 1000);',
-  ].join('');
-  const child = spawnDetachedTestProcess(process.execPath, ['-e', script, projectDir], {
+  const child = spawnDetachedTestProcess(process.execPath, ['-e', nativeMetroServerSource, projectDir], {
     stdio: ['ignore', 'pipe', 'ignore'],
     env: {
       ...process.env,
@@ -258,6 +240,7 @@ console.log('LISTEN 0 128 127.0.0.1:${port} 0.0.0.0:*');
 test('ensureDevExpoServer does not reserve prior metro port when restart cannot kill previous pid but the port is free', async () => {
   const tmp = await mkdtemp(join(tmpdir(), 'hstack-expo-reserve-port-'));
   const children = [];
+  let result;
   let foreignPid = null;
   try {
     const uiDir = join(tmp, 'ui');
@@ -300,7 +283,7 @@ test('ensureDevExpoServer does not reserve prior metro port when restart cannot 
       host: 'lan',
     });
 
-    const result = await ensureDevExpoServer({
+    result = await ensureDevExpoServer({
       startUi: true,
       startMobile: false,
       uiDir,
@@ -325,6 +308,7 @@ test('ensureDevExpoServer does not reserve prior metro port when restart cannot 
     assert.equal(result.ok, true);
     assert.equal(result.port, priorPort);
   } finally {
+    await result?.retire?.();
     for (const child of children) {
       killProcessTreeByPid(child?.pid);
     }
@@ -336,6 +320,7 @@ test('ensureDevExpoServer does not reserve prior metro port when restart cannot 
 test('ensureDevExpoServer restarts when running Expo state targets a different API server URL', async () => {
   const tmp = await mkdtemp(join(tmpdir(), 'hstack-expo-restart-api-url-'));
   const children = [];
+  let result;
   let metro = null;
   try {
     const uiDir = join(tmp, 'ui');
@@ -377,7 +362,7 @@ test('ensureDevExpoServer restarts when running Expo state targets a different A
       apiServerUrl: 'http://localhost:3012',
     });
 
-    const result = await ensureDevExpoServer({
+    result = await ensureDevExpoServer({
       startUi: true,
       startMobile: false,
       uiDir,
@@ -406,6 +391,7 @@ test('ensureDevExpoServer restarts when running Expo state targets a different A
     const nextState = JSON.parse(await readFile(paths.statePath, 'utf-8'));
     assert.equal(nextState.apiServerUrl, 'http://localhost:3014');
   } finally {
+    await result?.retire?.();
     for (const child of children) {
       killProcessTreeByPid(child?.pid);
     }
@@ -422,6 +408,7 @@ test('ensureDevExpoServer restarts mobile dev-client when running Expo state tar
     const uiDir = join(tmp, 'ui');
     await mkdir(join(uiDir, 'node_modules', '.bin'), { recursive: true });
     await mkdir(join(uiDir, 'node_modules'), { recursive: true });
+    await linkNativeMetroCompiler(uiDir);
     await writeFile(join(uiDir, 'package.json'), JSON.stringify({ name: 'fake-ui', private: true }) + '\n', 'utf-8');
 
     const expoBin = join(uiDir, 'node_modules', '.bin', 'expo');
@@ -429,7 +416,7 @@ test('ensureDevExpoServer restarts mobile dev-client when running Expo state tar
       expoBin,
       [
         '#!/usr/bin/env node',
-        "setInterval(() => {}, 1000);",
+        nativeMetroServerSource,
       ].join('\n') + '\n',
       'utf-8'
     );
@@ -513,6 +500,7 @@ test('ensureDevExpoServer restarts a running Expo process whose state does not p
   try {
     const uiDir = join(tmp, 'ui');
     await mkdir(join(uiDir, 'node_modules', '.bin'), { recursive: true });
+    await linkNativeMetroCompiler(uiDir);
     await writeFile(join(uiDir, 'package.json'), JSON.stringify({ name: 'fake-ui', private: true }) + '\n', 'utf-8');
     await writeFile(join(uiDir, 'metro.config.js'), 'module.exports = { watchFolders: [] };\n', 'utf-8');
 
@@ -521,7 +509,7 @@ test('ensureDevExpoServer restarts a running Expo process whose state does not p
       expoBin,
       [
         '#!/usr/bin/env node',
-        "setInterval(() => {}, 1000);",
+        nativeMetroServerSource,
       ].join('\n') + '\n',
       'utf-8'
     );
@@ -629,6 +617,7 @@ test('ensureDevExpoServer adopts a running Expo process that loaded the current 
       HAPPIER_STACK_ENV_FILE: envPath,
     };
     await mkdir(join(uiDir, 'node_modules'), { recursive: true });
+    await linkNativeMetroCompiler(uiDir);
     await withDependencyRefresh({ installDir: uiDir,
       // This fixture publishes its own empty dependency tree. Runner opt-outs
       // must not suppress that producer before the Metro fingerprint is saved.
@@ -688,6 +677,7 @@ test('ensureDevExpoServer adopts a running Expo process that loaded the current 
 test('initial Expo replacement preserves producer identity and refuses a same-pid successor', async () => {
   const tmp = await mkdtemp(join(tmpdir(), 'hstack-expo-replacement-successor-'));
   const children = [];
+  let result;
   let previousExpoPid = null;
   try {
     const uiDir = join(tmp, 'ui');
@@ -737,7 +727,7 @@ test('initial Expo replacement preserves producer identity and refuses a same-pi
       'utf-8',
     );
 
-    const result = await ensureDevExpoServer({
+    result = await ensureDevExpoServer({
       startUi: true,
       startMobile: false,
       uiDir,
@@ -770,6 +760,7 @@ test('initial Expo replacement preserves producer identity and refuses a same-pi
       'the current same-pid occupant must not inherit predecessor cleanup authority',
     );
   } finally {
+    await result?.retire?.();
     for (const child of children) {
       killProcessTreeByPid(child?.pid);
     }

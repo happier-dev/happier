@@ -10,7 +10,7 @@ import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { ensureMinimalMonorepoLayout } from '../../testkit/core/minimal_monorepo_layout.mjs';
 import { sanitizeStackTestRunnerEnv } from '../test/test_env.mjs';
 import { ensureDevExpoServer, inspectExpoMetroConfigState } from '../dev/expo_dev.mjs';
-import { readDependencyPublicationState, withDependencyRefresh, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
+import { markDependencyMutation, readDependencyPublicationState, withDependencyRefresh, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
 import { killProcessTree } from '../proc/proc.mjs';
 import { getExpoStatePaths, isStateProcessRunning, writePidState } from './expo.mjs';
 import { expoExec, expoSpawn } from './command.mjs';
@@ -147,7 +147,12 @@ for (const invocation of ['spawn', 'exec']) test(`Metro startup waits only for a
   let enter, release;
   const admitted = new Promise(resolve => { enter = resolve; });
   const held = new Promise(resolve => { release = resolve; });
-  const writer = withDependencyRefreshLock({ installDir: fixture.root, env: fixture.env }, async () => { enter(); await held; });
+  const install = { installDir: fixture.root, env: fixture.env };
+  const writer = withDependencyRefreshLock(install, async () => {
+    await markDependencyMutation(install);
+    enter();
+    await held;
+  });
   let startup;
   t.after(async () => { release(); await writer; await startup; });
   await admitted;

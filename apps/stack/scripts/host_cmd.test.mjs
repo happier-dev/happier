@@ -704,10 +704,10 @@ test('dev-vm doctor repairs only the existing Lima guest agent when explicitly r
   assert.equal(result.code, 1, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout).forwardingRepair, { restarted: true });
   const calls = await readFile(log, 'utf8');
-  assert.match(calls, /shell candidate -- sh -lc .*systemctl kill -s SIGKILL lima-guestagent\.service/);
+  assert.match(calls, /shell --start=false candidate -- sh -lc .*systemctl kill -s SIGKILL lima-guestagent\.service/);
   assert.match(calls, /systemctl reset-failed lima-guestagent\.service/);
   assert.match(calls, /systemctl start lima-guestagent\.service/);
-  assert.match(calls, /shell candidate -- sh -lc systemctl is-active --quiet lima-guestagent\.service/);
+  assert.match(calls, /shell --start=false candidate -- sh -lc systemctl is-active --quiet lima-guestagent\.service/);
   assert.doesNotMatch(calls, /\b(?:stop|start) candidate\b/);
 });
 

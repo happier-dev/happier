@@ -13,13 +13,21 @@ import { buildStackFixtureEnv, withPatchedProcessEnv } from '../../testkit/core/
 import { ensureMinimalMonorepoLayout } from '../../testkit/core/minimal_monorepo_layout.mjs';
 import { withStackEnv } from '../../stack/stack_environment.mjs';
 
+const toolingRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+
 for (const disconnected of [false, true]) {
   test(`a placed reload reports its refusal ${disconnected ? 'after losing the output reader' : 'to its controller'}`, async t => {
     const fixture = await createTempFixture(t, { prefix: 'hstack-reload-output-' });
     const stackName = 'agent-qa-reload-output';
     const stackBaseDir = fixture.path(stackName);
+    await ensureMinimalMonorepoLayout(fixture.root);
     const env = buildStackFixtureEnv({ stripStackEnv: true, storageDir: fixture.root, stackName,
-      extraEnv: { HAPPIER_STACK_RUNTIME_MODE: 'source-snapshot', HAPPIER_STACK_SOURCE_MIRROR: '1' } });
+      extraEnv: {
+        HAPPIER_STACK_RUNTIME_MODE: 'source-snapshot',
+        HAPPIER_STACK_SOURCE_MIRROR: '1',
+        HAPPIER_STACK_COMMITTED_TOOLING_REPO: toolingRoot,
+        HAPPIER_STACK_TOOLING_PACKAGES: 'live',
+      } });
     const worker = spawn(process.execPath, [
       '--conditions=happier-source',
       `--import=${new URL('../../../bin/localSourceRuntimeBootstrap.mjs', import.meta.url).href}`,
@@ -46,7 +54,6 @@ for (const disconnected of [false, true]) {
 
 test('a web export reload uses the configured launcher tooling with a sparse source checkout', async t => {
   const fixture = await createTempFixture(t, { prefix: 'qa-export-sparse-source-' });
-  const toolingRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
   const repoDir = fixture.path('sparse-source');
   const stackName = 'qa-sparse-export';
   const storageDir = fixture.path('stacks');

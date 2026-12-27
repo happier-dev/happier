@@ -580,6 +580,7 @@ async function signinWithoutKey(output = 'pipe', closeReader = false) {
     './apps/stack/scripts/dev_targets.mjs', 'browser', 'signin', 'signin-output-test',
   ], {
     cwd: fileURLToPath(new URL('../../../../..', import.meta.url)),
+    env: { ...process.env, HAPPIER_STACK_TOOLING_PACKAGES: 'live' },
     stdio: ['pipe', output, 'pipe'],
   });
   const closed = once(child, 'close');

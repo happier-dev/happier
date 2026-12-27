@@ -56,7 +56,8 @@ test('UI WASM postinstall leaves the hardlinked package store pristine', async t
 async function repairFixture(t) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-ui-repair-writer-' });
   const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.root,
-    HAPPIER_DEV_TARGET_EXECUTION: '', HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0' };
+    HAPPIER_STACK_TOOLING_PACKAGES: 'live', HAPPIER_DEV_TARGET_EXECUTION: '',
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0' };
   const uiDir = fixture.path('apps', 'ui');
   const output = fixture.path('node_modules', 'react-native-enriched-markdown', 'lib', 'module', 'web', 'streamingReveal.js');
   await mkdir(fixture.path('node_modules'));

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { writeFile, readFile } from 'node:fs/promises';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
@@ -32,7 +33,7 @@ test('suite joins Home completions and daemon phases inside the observed flow wi
     startMs, endMs: startMs + 125, requests: [{ method: 'POST', url: '/v1/sessions', process: 'ui', timestamp: startMs + 2 }],
     frames: [],
   } } }));
-  const result = await runNodeCapture(['apps/stack/scripts/perf/perf.mjs', 'run', '--suite', 'requests',
+  const result = await runNodeCapture([fileURLToPath(new URL('./perf.mjs', import.meta.url)), 'run', '--suite', 'requests',
     '--flow', 'coldEmpty', '--observations', input, '--home-log', log, '--daemon-log', daemon, '--out', out],
   { cwd: process.cwd(), env: { ...process.env, TZ: 'UTC' } });
   assert.equal(result.code, 0, result.stderr || result.stdout);
@@ -75,7 +76,7 @@ test('one request capture retains the exact caller and target links across Home 
     '[00:00:00.090] [DAEMON RUN] Spawn preparation phase ' + JSON.stringify({ phase: 'runner_webhook',
       requestId: targetId.slice(4), sessionId: 'private-session-id', durationMs: 50 }),
   ].join('\n'));
-  const result = await runNodeCapture(['apps/stack/scripts/perf/perf.mjs', 'run', '--suite', 'requests',
+  const result = await runNodeCapture([fileURLToPath(new URL('./perf.mjs', import.meta.url)), 'run', '--suite', 'requests',
     '--flow', 'coldEmpty', '--observations', input, '--home-log', home, '--daemon-log', daemon, '--out', out],
   { cwd: process.cwd(), env: { ...process.env, TZ: 'UTC' } });
   assert.equal(result.code, 0, result.stderr || result.stdout);
@@ -102,7 +103,7 @@ test('suite reports incomplete coverage when Home completed a request without th
   } } }));
   await writeFile(log, JSON.stringify({ time: startMs + 15, msg: 'request completed', responseTime: 10,
     res: { statusCode: 200 }, reqId: 'private-identifier' }));
-  const result = await runNodeCapture(['apps/stack/scripts/perf/perf.mjs', 'run', '--suite', 'requests',
+  const result = await runNodeCapture([fileURLToPath(new URL('./perf.mjs', import.meta.url)), 'run', '--suite', 'requests',
     '--flow', 'cliStartup', '--observations', input, '--home-log', log, '--out', out], { cwd: process.cwd() });
   assert.equal(result.code, 2, result.stderr);
   const bytes = await readFile(out, 'utf8');
@@ -130,7 +131,7 @@ test('namespaced external action IDs collapse into their registered route', asyn
     requests: ids.map(id => ({ method: 'GET', url: '/v1/kv/external-session-identity-backfill%3Av2%3a' + id })),
     frames: [],
   } } }));
-  const result = await runNodeCapture(['apps/stack/scripts/perf/perf.mjs', 'run', '--suite', 'requests',
+  const result = await runNodeCapture([fileURLToPath(new URL('./perf.mjs', import.meta.url)), 'run', '--suite', 'requests',
     '--flow', 'cliStartup', '--observations', input, '--out', out], { cwd: process.cwd() });
   assert.equal(result.code, 0, result.stderr);
   const bytes = await readFile(out, 'utf8');

@@ -9,14 +9,26 @@ import test from 'node:test';
 import { metroFileChangeEvent } from '../../../../ui/scripts/metroFileChanges.testkit.mjs';
 import { captureSourceWebBuildInputs } from '../../build/build_source_runtime.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { resolveDependencyRefreshLockPath } from '../proc/dependency_refresh.mjs';
-import { withJsonOwnerFileLock } from '../proc/jsonOwnerFileLock.mjs';
+import { markDependencyMutation, resolveDependencyRefreshLockPath, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
 
 async function inventoryFixture(t) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-plugin-ui-install-race-', registerCleanup: false });
   const repoRoot = fixture.path('repo');
   const sourceRepo = fileURLToPath(new URL('../../../../../', import.meta.url));
   await captureSourceWebBuildInputs({ repoDir: sourceRepo, outputDir: repoRoot });
+  // The writer owns the scope containers. Individual package leaves can still
+  // consume the captured dependency bytes without writing to the lender.
+  const modules = join(repoRoot, 'node_modules');
+  for (const entry of await promises.readdir(modules, { withFileTypes: true })) {
+    if (!entry.name.startsWith('@') || !entry.isSymbolicLink()) continue;
+    const scope = join(modules, entry.name);
+    const target = await promises.realpath(scope);
+    await promises.unlink(scope);
+    await promises.mkdir(scope);
+    for (const name of await promises.readdir(target)) {
+      await promises.symlink(join(target, name), join(scope, name), 'junction');
+    }
+  }
   // Match the existing composed source-UI harness: captured workspaces resolve
   // their authored exports and keep real process-admission tooling available.
   await import(pathToFileURL(join(sourceRepo, 'packages/cli-common/registerSourceRuntime.mjs')));
@@ -40,12 +52,21 @@ async function inventoryFixture(t) {
   let release, entered;
   const held = new Promise(resolve => { release = resolve; });
   const admitted = new Promise(resolve => { entered = resolve; });
-  // Hold the installer's actual OS lock for this owned installation. External
-  // package links supply tools, but no install or shared dependency write runs.
-  const writer = withJsonOwnerFileLock(async () => { entered(); await held; },
-    { lockPath, timeoutMs: Infinity });
+  // Publish an active mutation in the fixture's owned installation. A writer
+  // can hold the lock before it starts changing installed files.
+  const install = { installDir: repoRoot, env };
+  const writer = withDependencyRefreshLock(install, async () => {
+    await markDependencyMutation(install);
+    entered();
+    await held;
+  });
   t.after(async () => { release(); await writer; });
-  await admitted;
+  try {
+    await Promise.race([admitted, writer]);
+  } catch (error) {
+    await fixture.cleanup();
+    throw error;
+  }
   let waits = 0, preparations = 0, inputReads = 0;
   const nativeWatch = fs.watch;
   const nativeMkdtemp = promises.mkdtemp;

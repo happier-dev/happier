@@ -49,6 +49,11 @@ for (const runtimeMode of ['source', 'source-snapshot', 'controlled']) {
     const content = `#!${process.execPath}
 const fs = require('node:fs');
 const path = require('node:path');
+if (process.argv[2] === '-e') {
+  const result = require('node:child_process').spawnSync(process.execPath, process.argv.slice(2), { stdio: 'inherit' });
+  if (result.error) throw result.error;
+  process.exit(result.status ?? 1);
+}
 const env = process.env;
 const base = path.join(env.HAPPIER_STACK_STORAGE_DIR || '', env.HAPPIER_STACK_STACK || '');
 if (!fs.existsSync(path.join(base, 'env'))) process.exit(7);
@@ -70,16 +75,14 @@ fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({
         } }) }
         : { code: 1 },
     }), error => { refusal = error; return error.code === 'EDEVTARGETRETIREMENTREFUSED'; });
-    const nativeCommands = refusal.recovery.split('\n').filter(line => line.startsWith('exec bash -lc '));
-    const legacyCommands = refusal.recovery.match(/run (hstack .*?), then (hstack .*?); retry/);
-    const commands = nativeCommands.length ? nativeCommands : legacyCommands?.slice(1) ?? [];
+    const commands = refusal.recovery.match(/^On [^\n]+, run:\n(.*?)\nThen run:\n(.*?)\nRetry the start/s)?.slice(1) ?? [];
     assert.equal(commands.length, 2, 'recovery must supply executable native Stack and daemon stop commands');
     for (const command of commands) {
       const result = spawnSync('bash', ['-c', command], { encoding: 'utf8', env: {
         ...process.env, PATH: `${binDir}:${process.env.PATH}`,
         HAPPIER_STACK_STORAGE_DIR: '', HAPPIER_STACK_STACK: '',
       } });
-      assert.equal(result.status, 0, 'recovery must find the target Stack through its real shell prelude');
+      assert.equal(result.status, 0, `recovery must find the target Stack through its real shell prelude: ${result.stderr}`);
     }
     const invocations = (await readFile(logPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     assert.equal(invocations.length, 2);

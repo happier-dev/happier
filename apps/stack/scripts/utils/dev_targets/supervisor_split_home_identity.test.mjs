@@ -227,6 +227,9 @@ for (const scenario of [
         {
           runProcess: async (input) => {
             const command = String(input.args?.at(-1) ?? '');
+            if (input.command === 'ssh' && command.includes('retained_server_data.mjs') && command.includes('--check-placement')) {
+              return { code: 0, out: JSON.stringify({ retainedRemoteData: true }) };
+            }
             if (
               input.command === 'ssh' &&
               command.includes('server.identity')

@@ -58,11 +58,11 @@ test('source tree release retains a surviving Session host until that process ex
   host.send('exit');
   await exited;
   if (process.platform === 'linux') {
-    const readDirectory = fs.promises.readdir;
+    const readDirectory = fs.readdirSync;
     // Procfs is the OS boundary; the retention owner remains real.
-    t.mock.method(fs.promises, 'readdir', async (path, ...args) => {
+    t.mock.method(fs, 'readdirSync', (path, ...args) => {
       if (path === '/proc') throw Object.assign(new Error('process observation unavailable'), { code: 'EACCES' });
-      return await readDirectory(path, ...args);
+      return readDirectory(path, ...args);
     });
     syncBuiltinESMExports();
     try {
@@ -104,7 +104,7 @@ test('tree retirement honors selections and rollback from sibling stacks', { ski
   let scans = 0;
   t.mock.method(fs.promises, 'readdir', async (path, ...args) => {
     if (path === join(treesRoot, 'daemon-support-store', 'artifacts', 'daemon-support')) scans++;
-    return await readDirectory(path, ...args);
+    return readDirectory(path, ...args);
   });
   syncBuiltinESMExports();
   try {
@@ -993,7 +993,7 @@ test('a mirror without Git objects builds its base from the revision archive, ne
         'the received archive is gone before inventorying the extracted tree');
       observedExtractedWorkspaces = true;
     }
-    return await readDirectory(path, ...args);
+    return readDirectory(path, ...args);
   });
   syncBuiltinESMExports();
   let a;

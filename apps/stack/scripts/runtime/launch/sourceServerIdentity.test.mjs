@@ -38,7 +38,7 @@ test('the prepared revision survives selection and each spawned server reports o
   const stackBaseDir = fixture.path('stacks', 'qa');
   const entrypoint = fixture.path('stacks/source-bundles/runtime-fixture/apps/server/src/index.mjs');
   const built = { identity: 'fixture', entrypoint, runtimeDir: dirname(dirname(entrypoint)), serverDir: dirname(dirname(entrypoint)),
-    env: { FIXTURE_GENERATION_ENV: 'kept' } };
+    env: { FIXTURE_GENERATION_ENV: 'kept' }, runtimeDependencyClosure: { packageFiles: [] } };
   const time = '2026-12-21T11:50:00.000Z';
   const capture = identity => ({ inputIdentity: 'a'.repeat(64), capturedAt: time,
     revision: identity.revision, overlayDigest: identity.overlayDigest });
