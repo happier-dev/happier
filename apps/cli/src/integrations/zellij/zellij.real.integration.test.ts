@@ -9,10 +9,12 @@ import { createTerminalLaunchSpec, type TerminalLaunchSpec } from '@/terminal/ho
 import type { TerminalHostHandle } from '@happier-dev/agents';
 import { createZellijTerminalHostAdapter } from './adapter';
 import { isPidAlive } from '@/testkit/process/spawn';
+import { createBundledTerminalLauncher } from '@/testkit/process/terminalLauncher';
 import { defaultZellijActions } from './actions';
 import { BUNDLED_ZELLIJ_VERSION } from './runtimeBinary';
 import { resolveZellijBinary } from './resolveZellijBinary';
 import { prepareZellijSocketDir } from './socketDir';
+import { inspectZellijSessionSocketPresence } from './socketPresence';
 
 // Opt in because this exercises a real terminal server. Every server and artifact belongs to
 // this test's temporary home; no existing user sessions or Zellij configuration are touched.
@@ -23,11 +25,16 @@ describe.skipIf(process.env.HAPPIER_CLI_ZELLIJ_INTEGRATION !== '1' || process.pl
     });
     expect(zellijBinary).not.toBeNull();
     if (!zellijBinary) throw new Error('Bundled Zellij is required for the native integration test');
+    // A checkout may have no built launcher, and then the pane would end at once.
+    const launcher = await createBundledTerminalLauncher();
     const home = await mkdtemp(join(tmpdir(), 'happier-zj-'));
     const socketDir = join(home, 'sock');
     await prepareZellijSocketDir(socketDir);
     const adapter = createZellijTerminalHostAdapter({ zellijBinary, socketDir });
     const handles: TerminalHostHandle[] = [];
+    const serverEnv = { ZELLIJ_SOCKET_DIR: socketDir };
+    // One name for both starts: the second must not bring back the first one's saved command.
+    const sessionName = `env-${process.pid}`;
     const specs: TerminalLaunchSpec[] = [];
     try {
       const child = join(home, 'observe-env.cjs');
@@ -40,9 +47,9 @@ describe.skipIf(process.env.HAPPIER_CLI_ZELLIJ_INTEGRATION !== '1' || process.pl
         });
         specs.push(spec);
         const handle = await adapter.createOrAttachHost({
-          sessionName: `env-${process.pid}-${handles.length}`,
+          sessionName,
           workingDirectory: home,
-          spawnArgv: spec.argv,
+          spawnArgv: [spec.argv[0]!, launcher.path, ...spec.argv.slice(2)],
           spawnEnv: {
             TERM: 'dumb', CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: 'false',
             HAPPIER_TEST_LAUNCH_VALUE: value,
@@ -59,22 +66,35 @@ describe.skipIf(process.env.HAPPIER_CLI_ZELLIJ_INTEGRATION !== '1' || process.pl
           }
         }).toEqual({ suggestion: 'false', value, pid: expect.any(Number) });
         await expect(adapter.evaluateLiveness(handle)).resolves.toMatchObject({ paneAlive: true, paneDead: false });
-        // Stop ends the command; the server and its own shell are the test's to end below. A server
+        const personPane = handles.length === 2;
+        if (personPane) {
+          // A server that is still starting accepts this and may do nothing, so ask until the pane is there.
+          await expect.poll(async () => {
+            const list = async () => (await defaultZellijActions.listPanes({ zellijBinary, env: { ...serverEnv, ZELLIJ_SESSION_NAME: sessionName } }))
+              .filter(pane => pane.terminal_command?.includes('sleep 600')).length;
+            if (await list() === 0) await defaultZellijActions.runCommand({ zellijBinary, env: serverEnv, sessionName, command: ['sleep', '600'] });
+            return await list();
+          }, { timeout: 30_000, interval: 1_000 }).toBeGreaterThan(0);
+        }
+        // Stop ends the command, and the session with it unless a person has a pane there. A server
         // with an empty cache is busy with its plugins first and hangs up a good quarter minute later.
         const { pid } = JSON.parse(await readFile(result, 'utf8')) as { pid: number };
         await adapter.dispose(handle);
-        await expect.poll(() => isPidAlive(pid), { timeout: 60_000 }).toBe(false);
+        // In a session that goes on, Zellij hangs up a closed pane only after it has loaded the other
+        // pane's plugins: 48 to over 69 seconds measured on a busy computer, with or without our own close.
+        await expect.poll(() => isPidAlive(pid), { timeout: personPane ? 150_000 : 60_000 }).toBe(false);
+        await expect.poll(() => inspectZellijSessionSocketPresence({ socketDir, sessionName }), { timeout: 10_000 })
+          .toBe(personPane ? 'present' : 'absent');
       }
     } finally {
-      for (const handle of handles) {
-        // The test owns the whole native server, including its initial shell pane.
-        const stopped = await defaultZellijActions.killSession({
-          zellijBinary, env: { ZELLIJ_SOCKET_DIR: socketDir }, sessionName: handle.sessionName,
-        });
+      // The person's pane, or a start that failed, keeps the server; it is the test's to end.
+      if (await inspectZellijSessionSocketPresence({ socketDir, sessionName }) !== 'absent') {
+        const stopped = await defaultZellijActions.killSession({ zellijBinary, env: serverEnv, sessionName });
         expect(stopped.exitCode).toBe(0);
       }
       for (const spec of specs) await spec.discard();
       await rm(home, { recursive: true, force: true });
+      await launcher.dispose();
     }
-  }, 240_000);
+  }, 300_000);
 });

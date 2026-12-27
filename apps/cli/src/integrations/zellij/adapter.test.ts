@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createZellijTerminalHostAdapter } from './adapter';
@@ -1767,6 +1768,40 @@ describe('createZellijTerminalHostAdapter', () => {
     expect(actions.sendEscape).toHaveBeenCalledWith(expect.objectContaining({ paneId: 'terminal_42' }));
     await adapter.dispose(handle);
     expect(actions.closePane).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ paneId: 'terminal_42' }));
+  });
+
+  it('starts a new session with the command as its only pane and removes the layout file', async () => {
+    let layout = '';
+    let layoutPath = '';
+    const actions = createActions({ attachCreateBackground: vi.fn(async (params) => {
+      layoutPath = params.layoutPath!;
+      layout = await readFile(layoutPath, 'utf8');
+      return { exitCode: 0, stdout: '', stderr: '' };
+    }) });
+    const adapter = createTestZellijAdapter({ zellijBinary: '/tools/zellij', socketDir: '/tmp/zellij-sock', actions, inspectSocketPresence: async () => 'absent' });
+    await adapter.createOrAttachHost({ sessionName: 'session-a', workingDirectory: '/work space',
+      spawnArgv: ['/managed/node', 'a "quoted" \\ path', 'two\nlines'], spawnEnv: {}, isolatedEnv: true });
+
+    expect(actions.runCommand).not.toHaveBeenCalled();
+    expect(layout).toContain('pane command="/managed/node" cwd="/work space" {');
+    expect(layout).toContain('args "a \\"quoted\\" \\\\ path" "two\\u{a}lines"');
+    await expect(readFile(layoutPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each([
+    { left: 'only plugin panes', panes: [{ id: 0, is_plugin: true }], ends: true },
+    { left: "a person's pane", panes: [{ id: 0, is_plugin: true }, { id: 7, is_plugin: false, terminal_command: null }], ends: false },
+    { left: 'an empty list', panes: [], ends: false },
+  ])('after its pane is gone, $left: session ends=$ends', async ({ panes, ends }) => {
+    const actions = createActions({ killSession: vi.fn(async () => ({ exitCode: 1, stdout: '', stderr: 'busy' })) });
+    const adapter = createTestZellijAdapter({ zellijBinary: '/tools/zellij', socketDir: '/tmp/zellij-sock', actions });
+    const handle = await adapter.createOrAttachHost({ sessionName: 'session-a', workingDirectory: '/workspace/project',
+      spawnArgv: ['/managed/node'], spawnEnv: {}, isolatedEnv: true });
+    vi.mocked(actions.listPanes).mockResolvedValue(panes);
+    // A kill that fails never replaces the result of the stop.
+    await expect(adapter.dispose(handle)).resolves.toBeUndefined();
+    expect(actions.killSession).toHaveBeenCalledTimes(ends ? 1 : 0);
+    if (ends) expect(actions.killSession).toHaveBeenCalledWith(expect.objectContaining({ sessionName: 'session-a' }));
   });
 
   it('reports a pane that stays open instead of a finished stop', async () => {
