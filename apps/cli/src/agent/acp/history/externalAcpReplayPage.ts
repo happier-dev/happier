@@ -49,7 +49,7 @@ function projectReplayEvent(agentId: string, id: string, event: AcpReplayEvent) 
       type: 'tool-call' as const,
       callId: toolCallId,
       name: (event.toolName ?? event.kind ?? event.title ?? '').trim() || 'tool',
-      input: projectNativeJsonValueForTransport(event.rawInput ?? {}),
+      input: projectNativeJsonValueForTransport(event.resolvedInput ?? event.rawInput ?? {}),
     }
     : {
       type: 'tool-result' as const,

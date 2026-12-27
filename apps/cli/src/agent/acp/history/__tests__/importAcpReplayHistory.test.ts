@@ -14,6 +14,8 @@ import { buildHappierBaseSystemPromptV1 } from '@happier-dev/protocol/prompts/sy
 import { AcpReplayCapture } from '../acpReplayCapture';
 import { createExternalSessionsInvocationFixture } from '@/testkit/backends/externalSessionFixtures';
 import { pageExternalAcpReplay } from '../externalAcpReplayPage';
+import { createAcpTransportHandlerFromDefinition } from '../../runtime/definition/transport';
+import { buildGeminiAcpToolNameResolver } from '../../../../../../../packages/plugins/gemini/src/agent/acp/toolNames';
 import { vi } from 'vitest';
 
 function createFakeSession(params?: {
@@ -113,6 +115,36 @@ it('publishes the selected ACP terminal output in import and External Sessions w
       expect.objectContaining({ data: expect.objectContaining({ type: 'tool-result', callId: `tool-${index}`, output }) }),
     ]),
   );
+});
+
+it.each([{}, { _meta: { observed: true } }])('replays Gemini title-only execute commands (%j)', async metadata => {
+  const { session, calls } = createFakeSession();
+  const capture = new AcpReplayCapture();
+  const transport = createAcpTransportHandlerFromDefinition({
+    backendId: 'gemini', callbacks: { toolNameResolver: buildGeminiAcpToolNameResolver({}) },
+  });
+  const update = { sessionUpdate: 'tool_call', toolCallId: 'shell', kind: 'execute', title: 'echo hello', ...metadata };
+  capture.handleUpdate(update, transport);
+  capture.handleUpdate({ ...update, toolCallId: 'older-shell', title: 'echo older [in /workspace]' }, transport);
+  const replay = capture.finalize();
+  const options = {
+    session, provider: 'gemini' as const, remoteSessionId: 'command-history',
+    permissionHandler: { handleToolCall: async () => ({ decision: 'denied' as const }) },
+  };
+  await importAcpReplayHistoryV1({ ...options, replay: [{ type: 'tool_call', toolCallId: 'shell', kind: 'execute', title: 'echo hello' }] });
+  await importAcpReplayHistoryV1({ ...options, replay });
+  expect(calls.agentAdmissionOptions[1]?.localId).toBe(calls.agentAdmissionOptions[0]?.localId);
+  const expected = [
+    expect.objectContaining({ name: 'execute', callId: 'shell', input: { command: 'echo hello' } }),
+    expect.objectContaining({ name: 'execute', callId: 'older-shell', input: {} }),
+  ];
+  expect(calls.agentCommitted.slice(1)).toEqual(expected);
+  const page = await pageExternalAcpReplay('gemini', 'command-history', replay, {
+    ...createExternalSessionsInvocationFixture(new AbortController().signal), source: { kind: 'fixtureAcpSessions' }, remoteSessionId: 'command-history',
+    direction: 'newer', maxItems: 10, maxSerializedBytes: 100_000,
+  });
+  if (!page.ok) throw new Error('Expected the replay page');
+  expect(page.value.items.map(item => item.raw?.content)).toEqual(expected.map(data => expect.objectContaining({ data })));
 });
 
 describe('importAcpReplayHistoryV1', () => {

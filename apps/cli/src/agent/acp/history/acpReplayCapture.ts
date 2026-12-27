@@ -13,6 +13,7 @@ export type AcpReplayEvent =
       kind?: string;
       toolName?: string;
       rawInput?: unknown;
+      resolvedInput?: Readonly<Record<string, unknown>>;
     }
   | {
       type: 'tool_result';
@@ -63,17 +64,17 @@ export class AcpReplayCapture {
     const title = typeof update.title === 'string' ? update.title : undefined;
     const kind = typeof update.kind === 'string' ? update.kind : undefined;
     const baseName = kind ?? title ?? 'other';
-    const resolved = update._meta
-      ? transport?.determineToolName?.(baseName, toolCallId,
-        buildAcpToolNameResolverInput(rawInput, title, kind, update._meta), {
-          nativeToolName: baseName, recentPromptHadChangeTitle: false, toolCallCountSincePrompt: 0,
-        })
-      : undefined;
+    const resolved = transport?.determineToolName?.(baseName, toolCallId,
+      buildAcpToolNameResolverInput(rawInput, title, kind, update._meta), {
+        nativeToolName: baseName, recentPromptHadChangeTitle: false, toolCallCountSincePrompt: 0,
+      });
     const toolName = typeof resolved === 'string' ? resolved : resolved?.toolName;
+    const resolvedInput = typeof resolved === 'string' ? undefined : resolved?.input;
     this.events.push({
       type: 'tool_call',
       toolCallId, title, kind, rawInput,
       ...(toolName && toolName !== baseName ? { toolName } : {}),
+      ...(resolvedInput && resolvedInput !== rawInput ? { resolvedInput } : {}),
     });
   }
 

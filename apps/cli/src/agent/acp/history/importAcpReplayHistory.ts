@@ -379,7 +379,7 @@ async function importFullReplay(
           type: 'tool-call',
           callId: toolCallId,
           name,
-          input: rawInput ?? {},
+          input: record.resolvedInput ?? rawInput,
           id: `import-${toolCallId}`,
         },
         localId,
