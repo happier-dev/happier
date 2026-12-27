@@ -81,6 +81,28 @@ describe('occurrence-seeded workflow execution', () => {
     expect(target.store.list().filter(row => row.blockKind === 'step').map(row => row.blockId)).toEqual(['third']);
   });
 
+  it.each([true, false])('keeps an earlier failure before a positional cleanup step (reason kept: %s)', async reasonKept => {
+    const workflow = definition([step('first'), { ...step('second'), runWhen: 'always' }, step('third')]);
+    const source = await sourceFacts(definition([step('first'), step('second')]), {});
+    const facts = source.facts.map(fact => {
+      if (fact.progress.invocationPath.blockId !== 'first') return fact;
+      const { result: _result, ...progress } = fact.progress;
+      return { index: { ...fact.index, lifecycle: 'failed' as const },
+        progress: { ...progress, ...(reasonKept ? { reason: { code: 'source_failure' } } : {}) } };
+    });
+    const sourceAttemptId = facts.find(row => row.progress.invocationPath.blockId === 'second')!.index.id;
+    const calls: string[] = [];
+    const target = coordinator(undefined, async ({ step, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push(step.id);
+      return { kind: 'completed', result: step.id };
+    });
+    await expect(target.run({ runId: targetRunId, definition: workflow, inputs: {},
+      executionSeed: { kind: 'replay', fromOccurrencePath: secondPath, source: { ...source, definition: workflow, facts, sourceAttemptId } },
+    })).resolves.toMatchObject({ state: 'failed', reason: reasonKept ? 'source_failure' : 'workflow_seed_cut_invalid' });
+    expect(calls).toEqual(reasonKept ? ['second'] : []);
+  });
+
   it('replays the selected branch and downstream steps without executing a completed parallel sibling again', async () => {
     const parallel = { kind: 'parallel' as const, id: 'release', failurePolicy: 'collect_outcomes' as const, branches: [
       { id: 'notes', blocks: [step('write-notes')] },

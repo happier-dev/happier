@@ -1991,7 +1991,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const factIdByPath = new Map<string, string>();
       for (const row of graph.values()) {
         const { index, progress } = row;
-        const { blockKind, invocationPath, attempt, frame, container, result } = progress;
+        const { blockKind, invocationPath, attempt, frame, container, result, reason } = progress;
         const location = locate(invocationPath);
         const position = location ? positionOf(invocationPath, location.order) : undefined;
         const isCurrent = isCurrentInvocation(graph, row);
@@ -2005,7 +2005,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           progress: { blockKind, invocationPath, attempt,
             ...(frame === undefined ? {} : { frame }),
             ...(openedContainer === undefined ? {} : { container: openedContainer }),
-            ...(position !== 'before' || !prior || index.lifecycle !== 'completed' || result === undefined ? {} : { result }) },
+            ...(position !== 'before' || !prior || index.lifecycle !== 'completed' || result === undefined ? {} : { result }),
+            ...(position !== 'before' || !prior || index.lifecycle === 'completed' || !reason ? {} : { reason: { code: reason.code } }) },
         });
       }
       if (inheritedSource) {
@@ -2041,6 +2042,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               ...(progress.frame === undefined ? {} : { frame: progress.frame }),
               ...(openedContainer === undefined ? {} : { container: openedContainer }),
               ...(position !== 'before' || index.lifecycle !== 'completed' || progress.result === undefined ? {} : { result: progress.result }),
+              ...(position !== 'before' || !progress.reason ? {} : { reason: progress.reason }),
             },
           });
         }

@@ -251,11 +251,11 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
       const parentPathKey = keyOf(old.parent);
       structure.set(keyOf(progress.invocationPath), fact);
       if (position === 'enclosing') continue;
-      const { invocationPath: path, blockKind, result, frame, container } = progress;
+      const { invocationPath: path, blockKind, result, frame, container, reason } = progress;
       const row = {
         key: keyOf(path, Number(index.attempt)), recordId: index.id, runId: index.runId, blockId: path.blockId,
         path, attempt: Number(index.attempt), memberOrdinal: index.memberOrdinal, lifecycle: index.lifecycle,
-        acceptedAtMs: Date.parse(index.createdAt), blockKind, result, frame, container,
+        acceptedAtMs: Date.parse(index.createdAt), blockKind, result, frame, container, reason: reason?.code,
         ...(container && index.lifecycle === 'completed'
           ? { containerResult: { kind: 'container' as const, containerRecordId: index.id } } : {}),
       } satisfies WorkflowCoordinatorInvocation;
@@ -342,6 +342,7 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
   return { kind: seed.kind, path: seed.fromOccurrencePath, classify, shouldExecute, results,
     isSeeded: (recordId: string) => seededRows.has(recordId),
     isMock: (recordId: string) => mockRows.has(recordId),
+    readSeeded: (path: Address) => rowsByPath.get(keyOf(path)),
     readEnclosing: (path: Address) => structure.get(keyOf(path))?.progress.container,
     readSelected: () => readDestination(seed.fromOccurrencePath),
   };

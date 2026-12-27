@@ -269,7 +269,9 @@ const WorkflowRunOpenedSeedV1Schema = lazyZodSchema(() => {
     triggerEventValues: z.optional(WorkflowTriggerEventValuesV1Schema),
     facts: z.array(z.strictObject({
       index: WorkflowRunInvocationIndexV1Schema,
-      progress: z.strictObject({ invocationPath, attempt, blockKind, frame, container, result }),
+      progress: z.strictObject({ invocationPath, attempt, blockKind, frame, container, result,
+        /** Why an earlier occurrence ended without a result. */
+        reason: z.optional(z.strictObject({ code: z.string().check(z.minLength(1)) })) }),
     })),
   });
 });

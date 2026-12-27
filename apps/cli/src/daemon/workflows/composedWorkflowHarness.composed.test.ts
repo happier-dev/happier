@@ -5185,6 +5185,152 @@ async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee', accountScopedWr
   };
 }
 
+it.each([
+  ['root', 'failed', false],
+  ['group', 'failed', false],
+  ['group', 'failed', true],
+  ['nested', 'failed', false],
+  ['item', 'failed', false],
+  ['group', 'recovered', false],
+  ['group', 'cleanup_failed', false],
+] as const)('replays an edited cleanup with the original body outcome (%s, %s, restart: %s)', async (scope, outcome, restart) => {
+  const directory = await projectDirectory();
+  const sourceArtifactId = 'def-1';
+  const stores = new Map<string, WorkflowRunStorageTestkit>();
+  const context = { surface: 'ui' as const, authority: 'present_user' as const, callerPermissionMode: 'safe-yolo' as const,
+    externalActionTarget: { kind: 'machine' as const, machineId, project: { machineId, directory } } };
+  const makeDefinition = (prompt: string): WorkflowDefinitionV1 => {
+    const body = [step('work', outcome === 'recovered' ? { onFailure: { then: 'continue', steps: [step('explain')] } } : {})];
+    const always = [step('cleanup', { document: { text: prompt, references: [], attachments: [] } })];
+    const group: WorkflowDefinitionV1['blocks'][number] = { kind: 'group', id: 'group', body, always };
+    const blocks: WorkflowDefinitionV1['blocks'] = scope === 'root' ? body
+      : [scope === 'nested' ? { kind: 'group', id: 'outer', body: [group, step('later')], always: [step('outer-cleanup')] }
+        : scope === 'item' ? { kind: 'loop', id: 'items', body: [group],
+          repetition: { kind: 'items', items: { kind: 'literal', value: ['only'] }, execution: 'sequential', failurePolicy: 'collect_outcomes' } }
+        : group, step('publish')];
+    return { version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks,
+      ...(scope === 'root' ? { alwaysAtEnd: always } : {}) };
+  };
+  const definition = makeDefinition('cleanup');
+  // Collecting item outcomes lets the Run go on after the failed item, as in the source Run.
+  const publishes = outcome !== 'failed' || scope === 'item';
+  const following = [...(scope === 'nested' ? ['outer-cleanup'] : []), ...(publishes ? ['publish'] : [])];
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId,
+    storage: { execute: (operation, options) => stores.get(operation.runId)!.execute(operation, options) },
+    definitions: { get: async () => ({ definitionId: sourceArtifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+      definition, metadata: { title: 'Workflow with cleanup' } }) },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+  });
+  const start = async (definition: WorkflowDefinitionV1, prior?: WorkflowRunStorageTestkit) => {
+    const runId = randomUUID();
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+    stores.set(runId, storage);
+    await owner.execute({
+      actionId: 'workflow.run.start',
+      input: WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', sourceArtifactId, definition,
+        ...(prior ? { replay: { intent: 'from_occurrence', runId: prior.run().id, sourceAttemptId: rowFor(prior, 'cleanup')!.id,
+          fromOccurrencePath: { blockId: 'cleanup',
+            scope: scope === 'item' ? [{ kind: 'iteration', blockId: 'items', index: 0 }] : [] } } } : {}) } }),
+      context,
+    });
+    return storage;
+  };
+  const run = (storage: WorkflowRunStorageTestkit, sessionInput: ReturnType<typeof sessionInputBoundary>, signal?: AbortSignal) => {
+    const { id, revision } = storage.run();
+    return workflowDaemonProcess({ storage, sessionInput, directory })({
+      runId: id, attempt: 0, expectedRevision: revision, accountCurrentness: currentness, acceptedEnvelope: storage.acceptedEnvelope()!,
+      ...(signal ? { signal, storageSignal: signal } : {}),
+    });
+  };
+  const original = await start(definition);
+  const originalResult = await run(original, sessionInputBoundary(outcome === 'cleanup_failed' ? { cleanup: 'failed' } : { work: 'failed' }));
+  const failure = { state: 'failed', reason: 'session_input_failed' };
+  expect(originalResult).toMatchObject(outcome === 'recovered' || scope === 'item' ? { state: 'succeeded' } : failure);
+  expect(rowFor(original, 'work')?.lifecycle).toBe(outcome === 'cleanup_failed' ? 'completed' : 'failed');
+
+  let prior = original;
+  for (const prompt of outcome === 'failed' ? ['revised cleanup', 'final cleanup'] : ['revised cleanup']) {
+    const replay = await start(makeDefinition(prompt), prior);
+    const interruption = new AbortController();
+    const sessionInput = sessionInputBoundary({}, { onObserve: async label => {
+      if (restart && prior === original && label === prompt && !interruption.signal.aborted) {
+        interruption.abort(new Error('daemon_restart'));
+        interruption.signal.throwIfAborted();
+      }
+    } });
+    if (restart && prior === original) {
+      await expect(run(replay, sessionInput, interruption.signal)).rejects.toThrow();
+      expect(interruption.signal.aborted).toBe(true);
+      expect(rowFor(replay, 'cleanup')?.lifecycle).toBe('running');
+      expect(rowFor(replay, 'publish')).toBeUndefined();
+    }
+    const result = await run(replay, sessionInput);
+    const sent = sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text));
+    expect(sent).toEqual([prompt, ...following]);
+    expect(result).toMatchObject(publishes ? { state: 'succeeded' } : failure);
+    expect(replay.run().state).toBe(publishes ? 'succeeded' : 'failed');
+    expect(rowFor(replay, 'work')).toBeUndefined();
+    expect(rowFor(replay, 'cleanup')?.lifecycle).toBe('completed');
+    prior = replay;
+  }
+});
+
+it('preserves the typed reason from a mixed Parallel result across occurrence replays', async () => {
+  const directory = await projectDirectory();
+  const sourceArtifactId = 'def-1';
+  const stores = new Map<string, WorkflowRunStorageTestkit>();
+  const result = { kind: 'result' as const, producer: { blockId: 'fan', scope: { kind: 'current' as const } }, path: [] };
+  const makeDefinition = (prompt: string): WorkflowDefinitionV1 => ({
+    version: 1, inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [fanOutDefinition('collect_outcomes').blocks[0]!, {
+      kind: 'if', id: 'check-outcomes', when: {
+        kind: 'all', conditions: [
+          { kind: 'compare', operator: 'eq', left: { ...result, path: [0, 'status'] }, right: { kind: 'literal', value: 'completed' } },
+          { kind: 'compare', operator: 'eq', left: { ...result, path: [1, 'reason'] }, right: { kind: 'literal', value: 'session_input_failed' } },
+        ],
+      },
+      then: [step('matched', { document: { text: prompt, references: [], attachments: [] } })],
+      otherwise: [step('other-outcome')],
+    }],
+  });
+  const definition = makeDefinition('matched');
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId,
+    storage: { execute: (operation, options) => stores.get(operation.runId)!.execute(operation, options) },
+    definitions: { get: async () => ({ definitionId: sourceArtifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+      definition, metadata: { title: 'Workflow with branch outcomes' } }) },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+  });
+  let prior: WorkflowRunStorageTestkit | undefined;
+  for (const prompt of ['matched', 'matched again', 'matched once more']) {
+    const runId = randomUUID();
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+    stores.set(runId, storage);
+    await owner.execute({
+      actionId: 'workflow.run.start',
+      input: WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', sourceArtifactId, definition: makeDefinition(prompt),
+        ...(prior ? { replay: { intent: 'from_occurrence', runId: prior.run().id, sourceAttemptId: rowFor(prior, 'check-outcomes')!.id,
+          fromOccurrencePath: { blockId: 'check-outcomes', scope: [] } } } : {}) } }),
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+        externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } },
+    });
+    const sessionInput = sessionInputBoundary({ bad: 'failed' });
+    await expect(workflowDaemonProcess({ storage, sessionInput, directory })({
+      runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: currentness,
+      acceptedEnvelope: storage.acceptedEnvelope()!,
+    })).resolves.toMatchObject({ state: 'succeeded' });
+    const sent = sessionInput.enqueue.mock.calls.map(([request]) => request.text);
+    expect(sent.map(leafLabel)).toEqual(prior ? [prompt] : expect.arrayContaining(['good', 'bad', prompt]));
+    expect(rowFor(storage, 'other-outcome')).toBeUndefined();
+    prior = storage;
+  }
+});
+
 it('preserves an omitted Run Role override when replaying an edited Workflow', async () => {
   const directory = await projectDirectory();
   const roleId = 'local-reviewer';

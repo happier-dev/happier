@@ -2174,9 +2174,15 @@ async function executeSequenceBlock(
 ): Promise<void> {
   const block = blocks[index]!;
   const path = { blockId: block.id, scope };
-  if (context.seed && !context.seed.shouldExecute(path)) {
+  const reused = context.seed !== undefined && !context.seed.shouldExecute(path);
+  if (context.seed && reused) {
     assertWorkflowAbortSignal(context);
-    return;
+    const prior = context.seed.kind === 'replay' && !context.inCancelCleanup ? context.seed.readSeeded(path) : undefined;
+    if (prior?.lifecycle !== 'failed' && !(prior && block.runWhen === 'always')) return;
+    // An earlier failure still decides what follows it. Read its handlers from the same earlier rows,
+    // without counting a recovered failure as one of this Run.
+    context = { ...context, deps: { ...context.deps, store: context.seed.results } };
+    frame = { ...frame };
   }
   const isSelectedTest = context.seed?.kind === 'test_step' && context.seed.classify(path) === 'selected';
   const coordinate = { runId: context.runId, scope, ...(parentKey ? { parentKey } : {}) };
@@ -2203,7 +2209,9 @@ async function executeSequenceBlock(
   }
   const nextBlock = blocks[index + 1];
   try {
-    await executeBlock(block, scope, frame, context, parentKey, String(index), nextBlock?.runWhen === 'always');
+    if (!reused || current?.lifecycle === 'failed') {
+      await executeBlock(block, scope, frame, context, parentKey, String(index), nextBlock?.runWhen === 'always');
+    }
   } catch (error) {
     if (!(error instanceof WorkflowLeafFailure && error.collectable) || context.signal?.aborted
       || !runsAfterWorkflowFailure(nextBlock)) throw error;
@@ -2219,8 +2227,9 @@ async function executeSequenceBlock(
   // starts at its last block. Earlier failure handlers have their own sequence.
   let firstCleanup = index;
   while (firstCleanup > 0 && blocks[firstCleanup - 1]!.runWhen === 'always') firstCleanup--;
+  const outcomes = context.seed?.kind === 'replay' && !context.inCancelCleanup ? context.seed.results : context.deps.store;
   for (let prior = Math.max(0, firstCleanup - 1); prior < index; prior++) {
-    const failed = await context.deps.store.readCurrent({
+    const failed = await outcomes.readCurrent({
       ...coordinate, blockId: blocks[prior]!.id, memberOrdinal: String(prior),
     });
     if (failed?.lifecycle === 'failed') {
@@ -2253,8 +2262,13 @@ async function executeBlock(
     return;
   }
   if (current?.lifecycle === 'completed' && current.containerResult) return;
-  const execute = (bodyContext: ExecutionContext) =>
-    executeBlockBody(block, scope, frame, bodyContext, parentKey, memberOrdinal, alwaysCleanupFollows, current);
+  const execute = async (bodyContext: ExecutionContext) => {
+    if (current?.lifecycle === 'failed' && context.seed?.isSeeded(current.recordId)) {
+      if (!current.reason) throw new WorkflowExecutionSeedError('workflow_seed_cut_invalid');
+      throw new WorkflowLeafFailure('failed', current.reason, true);
+    }
+    await executeBlockBody(block, scope, frame, bodyContext, parentKey, memberOrdinal, alwaysCleanupFollows, current);
+  };
   await executeBlockWithFailureHandler(block, scope, frame, context, parentKey, memberOrdinal, execute);
 }
 
