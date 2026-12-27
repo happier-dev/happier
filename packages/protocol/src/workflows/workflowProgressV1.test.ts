@@ -354,6 +354,9 @@ describe('workflow progress v1', () => {
     expect(applyWorkflowInvocationFactV1(held, { result: 'done' }, {
       previousLifecycle: 'waiting_for_approval', lifecycle: 'completed', observedAtMs: 2,
     }).reason).toBeUndefined();
+    expect(applyWorkflowInvocationFactV1(held, { reason: 'stale' }, {
+      previousLifecycle: 'waiting_for_approval', lifecycle: 'skipped', observedAtMs: 2,
+    }).reason).toEqual({ code: 'stale' });
     expect(applyWorkflowInvocationFactV1(held, {}, {
       previousLifecycle: 'waiting_for_approval', lifecycle: 'needs_attention', observedAtMs: 2,
     }).reason).toEqual({ code: 'approval_required' });

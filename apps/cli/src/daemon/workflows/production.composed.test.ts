@@ -1402,6 +1402,22 @@ async function commandOutputAdmissionFixture(mode: 'plain' | 'e2ee', fault?: 're
 }
 
 describe('production workflow coordinator', () => {
+  it('reopens a skipped Action with its stale reason after an approval hold', async () => {
+    const { store, boundary, key, intent, rootId, encryption } = await commandOutputAdmissionFixture('plain');
+    await store.commitFact({ key, lifecycle: 'admitting' });
+    await store.commitFact({ key, lifecycle: 'waiting_for_approval', reason: 'approval_required' });
+    await store.commitFact({ key, lifecycle: 'skipped', reason: 'stale' });
+
+    const reopened = await DurableWorkflowCoordinatorStore.load({
+      accountId, runId, parentAttempt: 0, rootRecordId: rootId,
+      revision: boundary.run().revision, encryption, storage: boundary,
+      checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: rootId, nextSequence: '2',
+        frontier: { nextBlockOrdinal: 0, paused: false } },
+    });
+    await expect(reopened.readByLogicalInvocation(intent.recordId)).resolves.toMatchObject({
+      lifecycle: 'skipped', reason: 'stale',
+    });
+  });
   it.each(['machine', 'configuredSandbox'] as const)('runs a saved Code step only at its selected %s placement', async selected => {
     const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
     const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
