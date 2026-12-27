@@ -89,6 +89,7 @@ import {
 } from './writeback/accountSettingsRawDeltaMerge';
 import { areAccountSettingsRawObjectsEqual } from './writeback/accountSettingsRawEquality';
 import { confirmAccountSettingsHead, readRetainedAccountSettingsRawSnapshot, retainAccountSettingsRawSnapshot } from './accountSettingsRawSnapshot';
+import { deriveAccountRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { createRemoteAlertPolicyWriteback } from './writeback/remoteAlertPolicyWriteback';
 import { ACCOUNT_SETTINGS_WRITE_ATTEMPTS, accountSettingsDocumentRefused, isAccountSettingsDocumentRefused, postAccountSettingsV2 } from './writeback/postAccountSettingsV2';
 import { assertUiAccountEncryptionModeAllowed } from '@/sync/domains/settings/clientEncryptionRequirement';
@@ -238,6 +239,8 @@ export type SyncSettingsParams<TOneShotMutationValue = never> = {
         expectedProfileTransferRevision?: number | 'absent';
         /** Replay a deterministic field-level intent against the latest CAS winner. */
         rebaseOnConflict?: boolean;
+        /** The explicit Refresh intent and the observed policy version for Homes without status headers. */
+        repairRemoteAlertPolicy?: Readonly<{ observedStaleVersion: number }>;
         /** Runs before issuance, after canonical normalization, at each CAS candidate. */
         capture?: (transition: AccountSettingsMutationCapture) => unknown;
         mutate: (
@@ -980,7 +983,8 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
             // head, no mutation or import) seals under that same witness.
             if (!(retryCount === 0 && headBaseline && !params.oneShotServerSettingsMutation
                 && !legacyImportRequested)) await refreshWriteMaterial();
-            if (params.oneShotServerSettingsMutation) {
+            const policyRepair = params.oneShotServerSettingsMutation?.repairRemoteAlertPolicy;
+            if (params.oneShotServerSettingsMutation && !policyRepair) {
                 pendingLegacySessionOrganizationImported = await maybeImportLegacySessionOrganization(
                     mergePendingLegacySessionOrganizationSettings(baseline.raw),
                 ) || pendingLegacySessionOrganizationImported;
@@ -1028,11 +1032,17 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                 normalizedUnmutatedBaseline,
                 merged.comparisonRaw,
             );
-            if (!params.oneShotServerSettingsMutation?.commitPrepared
+            const repairNeeded = policyRepair && baseline.api === 'v2'
+                && (baseline.remoteAlertPolicyStatus === 'stale'
+                    || (baseline.remoteAlertPolicyStatus === undefined && policyRepair.observedStaleVersion === version))
+                && deriveAccountRemoteAlertPolicyV1(baseline.raw) !== null;
+            if (policyRepair ? !repairNeeded : (
+                !params.oneShotServerSettingsMutation?.commitPrepared
                 && !baseline.serverIdentityKeysChanged
                 && !serverMutationChanged
                 && !merged.comparisonChanged
-                && areAccountSettingsRawObjectsEqual(merged.comparisonRaw, merged.outgoingRaw)) {
+                && areAccountSettingsRawObjectsEqual(merged.comparisonRaw, merged.outgoingRaw)
+            )) {
                 const remainingPendingSettings = clearCommittedPendingSettings(pendingServerSettings, {
                     preserveMigratedSessionOrganizationSettings: Object.keys(pendingLegacySessionOrganizationSettings).length > 0
                         && !pendingLegacySessionOrganizationImported,

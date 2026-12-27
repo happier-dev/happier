@@ -18,6 +18,7 @@ export type RawSettingsMutationOptions = Readonly<{
     expectedProfileTransferRevision?: number | 'absent';
     expectedSettingsVersion?: number;
     rebaseOnConflict?: boolean;
+    repairRemoteAlertPolicy?: Readonly<{ observedStaleVersion: number }>;
     observeOutcome?: boolean;
     /** Existing Action invocation identity, used in local diagnostics. */
     actionRequestId?: string;
@@ -87,6 +88,7 @@ export function createAccountSettingsMutation(params: Readonly<{
                 pendingSettings: {}, clearPendingSettings: () => {},
                 oneShotServerSettingsMutation: { expectedSettingsVersion: options?.expectedSettingsVersion ?? baseline.version,
                     rebaseOnConflict: options?.rebaseOnConflict ?? true,
+                    repairRemoteAlertPolicy: options?.repairRemoteAlertPolicy,
                     ...(actionRequestId ? { capture: (transition: AccountSettingsMutationCapture) => {
                         preparation = { beforeVersion: transition.beforeVersion, capturedAtMs: Date.now() };
                         return options?.capture?.(transition);

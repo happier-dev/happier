@@ -27,7 +27,7 @@ function readCurrentNativeCapabilities() {
     try { return readActivityNotificationCapabilities(); } catch { return null; }
 }
 
-/** A read-only view of the incumbent settings/token owners, never a policy or enrollment writer. */
+/** Shows the existing policy and token registration, with explicit recovery through the Settings owner. */
 export function useRemoteAlertRegistrationStatus(input: Readonly<{
     enabled: boolean;
     serverId: string;
@@ -52,7 +52,7 @@ export function useRemoteAlertRegistrationStatus(input: Readonly<{
     const [refreshing, setRefreshing] = React.useState(false);
     const requestRef = React.useRef<AbortController | null>(null);
 
-    const refresh = React.useCallback(() => {
+    const refreshRegistration = React.useCallback((observedStaleVersion?: number) => {
         requestRef.current?.abort();
         if (!input.enabled) {
             setConfirmed(null);
@@ -75,6 +75,16 @@ export function useRemoteAlertRegistrationStatus(input: Readonly<{
         setRefreshing(true);
         void (async () => {
             try {
+                if (observedStaleVersion !== undefined) {
+                    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+                    const account = await captureLazyActionAccountContext(scope.serverId, controller.signal, undefined, scope);
+                    try {
+                        await account.mutateRawSettings(raw => ({ ...raw }), {
+                            signal: controller.signal,
+                            repairRemoteAlertPolicy: { observedStaleVersion },
+                        });
+                    } finally { account.dispose(); }
+                }
                 const projection = await runWithServerRequestAuthorityForServerAccountScope({ scope, activeRequest: serverFetch }, async (authority) => (
                     fetchPushTokensRemoteAlertProjection({ token: authority.context.token }, (path, init) => authority.request(path, {
                         ...init, signal: controller.signal,
@@ -100,9 +110,9 @@ export function useRemoteAlertRegistrationStatus(input: Readonly<{
     }, [scope, input.enabled, input.serverId]);
 
     React.useEffect(() => {
-        refresh();
+        refreshRegistration();
         return () => requestRef.current?.abort();
-    }, [refresh, unmarkedSettingsVersion, effectivePolicy, input.deviceEnabled]);
+    }, [refreshRegistration, unmarkedSettingsVersion, effectivePolicy, input.deviceEnabled]);
 
     const current = confirmed && areServerAccountScopesEqual(confirmed.scope, scope)
         && areServerProfileIdentifiersEquivalent(confirmed.scope.serverId, input.serverId) ? confirmed : null;
@@ -132,6 +142,6 @@ export function useRemoteAlertRegistrationStatus(input: Readonly<{
             deviceEnrollment: 'unavailable',
             refreshing: false,
         },
-        refresh,
+        refresh: () => refreshRegistration(accountPolicy === 'stale' ? current?.policy.settingsVersion : undefined),
     };
 }

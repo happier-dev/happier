@@ -137,7 +137,7 @@ export function AccountSessionFollowEditor(props: AccountSessionFollowEditorProp
                 accessibilityLiveRegion="polite"
                 showChevron={false}
             />
-            {state.online ? <Item testID="session-follow-retry" title={t('common.retry')} onPress={props.onRetry} showChevron={false} /> : null}
+            {state.online && state.error !== 'session_not_found' ? <Item testID="session-follow-retry" title={t('common.retry')} onPress={props.onRetry} showChevron={false} /> : null}
         </ItemGroup> : null}
         {props.archived && !pending ? <ItemGroup surface="none">
             <Item testID="session-follow-archived" title={t('session.follow.archived')} mode="info" titleLines={0} showChevron={false} />

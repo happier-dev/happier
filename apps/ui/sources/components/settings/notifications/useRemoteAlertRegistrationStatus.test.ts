@@ -236,6 +236,28 @@ describe('remote alert registration status', () => {
             await act(async () => { await deliver(version); });
             await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'stale', refreshing: false }));
             expect(pushReads).toBe(1);
+
+            posts.length = 0;
+            const staleVersion = ++version;
+            await act(async () => { await deliver(staleVersion, 'stale'); });
+            expect(posts).toHaveLength(0);
+            await act(async () => { hook.getCurrent().refresh(); });
+            await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'current', refreshing: false }));
+            expect(posts).toHaveLength(1);
+            expect(posts[0]).toMatchObject({ expectedVersion: staleVersion,
+                remoteAlertPolicy: deriveAccountRemoteAlertPolicyV1(raw) });
+            expect(policyVersion).toBe(version);
+
+            await act(async () => { await account.mutateRawSettings(current => ({ ...current,
+                machineOfflineAlertsV1: { machineIds: [] },
+            })); });
+            await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'disabled', refreshing: false }));
+            posts.length = 0;
+            pushReads = 0;
+            await act(async () => { hook.getCurrent().refresh(); });
+            await waitForHomeGovernance(() => expect(pushReads).toBe(1));
+            await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'disabled', refreshing: false }));
+            expect(posts).toHaveLength(0);
         } finally { account.dispose(); await hook.unmount(); }
     });
 
