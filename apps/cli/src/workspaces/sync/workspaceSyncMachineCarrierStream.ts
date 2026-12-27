@@ -13,6 +13,7 @@ type WorkspaceSyncMachineTunnelTarget = Readonly<{
 export type WorkspaceSyncMachineTunnelOpenInput =
   | (WorkspaceSyncMachineTunnelTarget & Readonly<{
       flow: 'file_transfer';
+      operationId?: string;
       prepareAdmittedFiniteTransfer?: (publicKey: string) => Promise<AdmittedFiniteTransferCarrierV1 | undefined>;
     }>)
   | (WorkspaceSyncMachineTunnelTarget & Readonly<{

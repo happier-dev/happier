@@ -310,6 +310,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
   /** Real remote Home HTTP issuance; only the native addon and loopback socket are substituted. */
   nativeCarrierHome?: Pick<Parameters<typeof createWorkspaceMachineCarrierTunnelOpen>[0],
     'resolveTrustRoots' | 'readTargetMachine' | 'mintGrant'> & Readonly<{
+      resolveVerifiedHomeId?: Parameters<typeof createWorkspaceMachineCarrierTunnelOpen>[0]['resolveVerifiedHomeId'];
       admitNativeTunnel: (input: Readonly<{ handshake: IrohMachineHandshakeV1; authenticatedRemoteEndpointId: string }>)
         => Promise<Readonly<{ port: number; localCapability: string }>>;
     }>;

@@ -13,6 +13,8 @@ import { tmpdir } from 'node:os';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
+import { IrohError } from '@happier-dev/iroh-native/node';
+import { createDirectRouteGrantSigningInputV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { z } from 'zod';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
@@ -2108,23 +2110,65 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
   });
 
-  it.each(['Home carrier refusal', 'Target admission refusal'] as const)('carries the %s when handoff bootstrap requests Git seed bytes from a shared Machine', async refusal => {
+  it.each([
+    { refusal: 'Home carrier refusal', code: 'peer_unavailable', stage: 'grant_mint', mints: true },
+    { refusal: 'Target admission refusal', code: 'RPC_FORBIDDEN', stage: null, mints: false },
+    { refusal: 'Missing source endpoint authority', code: 'endpoint_unavailable', stage: 'target_read', mints: false },
+    { refusal: 'Source endpoint renews during grant issuance', code: 'grant_endpoint_mismatch', stage: 'endpoint_revalidation', mints: true },
+    { refusal: 'Grant names a different source Machine', code: 'transport_identity_mismatch', stage: 'handshake_verify', mints: true },
+    { refusal: 'Home signing key renews before the trust snapshot refreshes', code: 'grant_unknown_key', stage: 'handshake_verify', mints: true },
+    { refusal: 'Missing verified Home binding', code: 'home_binding_missing', stage: 'home_binding', mints: true },
+    { refusal: 'No route without a relay', code: 'machines_unreachable_no_relay', stage: 'native_tunnel_open', mints: true },
+  ])('carries the $refusal from the seed carrier to the handoff result', async ({ refusal, code, stage, mints }) => {
+    const operationId = 'c3d6c785-e398-47d2-8d52-09b2beed349b';
+    vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
+    const warnings = vi.spyOn(logger, 'warnLocalFile');
+    onTestFinished(() => { warnings.mockRestore(); vi.unstubAllEnvs(); });
     const rows: ProjectAccountRowV1[] = [];
     const http = createProjectAccountRowsHttpBoundary(rows);
     const targetCredentials = { token: [Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'),
       Buffer.from(JSON.stringify({ sub: 'target-owner' })).toString('base64url'), 'fixture-signature'].join('.'), encryption: null };
     const targetApi = await ApiClient.create(targetCredentials);
-    const nativeDial = vi.fn(async () => { throw new Error('Home refused the carrier before a native dial'); });
+    const nativeDial = vi.fn(async () => { throw new IrohError('transport_timeout', 'private native address'); });
+    const signingIdentity = nacl.sign.keyPair();
+    const rotatedSigningIdentity = refusal === 'Home signing key renews before the trust snapshot refreshes'
+      ? nacl.sign.keyPair() : undefined;
+    let targetReads = 0;
+    const sourceEndpoint = { endpointId: 'a'.repeat(64), directAddresses: ['127.0.0.1:7777'] };
     let targetRpc: RpcHandlerManager | undefined;
     const grantScopes: unknown[] = [];
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, projectRowsFromHttp: true,
       separateTargetParent: true, gitWorktreeSeed: true, targetCredentials, useNativeSeedCarrier: true,
       nativeCarrierHome: {
-        resolveTrustRoots: () => [],
-        readTargetMachine: async id => ({ id, operationProtocolCapabilitiesRevision: 1,
-          operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1],
-            endpointId: 'a'.repeat(64), directAddresses: ['127.0.0.1:7777'] } } }),
-        mintGrant: async (request, signal) => await targetApi.mintPeerMediationRouteGrant(request, { signal }),
+        resolveTrustRoots: () => [{ keyId: 'current', publicKey: Buffer.from(signingIdentity.publicKey).toString('base64url') }],
+        readTargetMachine: async id => {
+          targetReads += 1;
+          if (refusal === 'Missing source endpoint authority') return { id };
+          const renewed = refusal === 'Source endpoint renews during grant issuance' && targetReads > 1;
+          return { id, operationProtocolCapabilitiesRevision: renewed ? 2 : 1,
+            operationProtocolCapabilities: { irohMachineEndpoint: { ...sourceEndpoint, protocolVersions: [1],
+              ...(renewed ? { endpointId: 'c'.repeat(64) } : {}) } } };
+        },
+        ...(refusal === 'Missing verified Home binding' ? { resolveVerifiedHomeId: async () => undefined } : {}),
+        mintGrant: async (request, signal) => {
+          if (refusal === 'Home carrier refusal') return await targetApi.mintPeerMediationRouteGrant(request, { signal });
+          if (request.kind !== 'ephemeral_ed25519') throw new Error('Expected the finite-carrier grant request');
+          grantScopes.push(request.scope);
+          const { kind, ttlMs, ...binding } = request;
+          const otherMachine = code === 'transport_identity_mismatch' ? 'different-source-machine' : undefined;
+          const now = Date.now();
+          const payload = { ...binding,
+            ...(otherMachine && binding.iroh ? { machineId: otherMachine,
+              iroh: { ...binding.iroh, target: { ...binding.iroh.target, machineId: otherMachine } } } : {}),
+            grantId: 'seed-carrier-grant', accountId: 'target-owner', iat: now, exp: now + ttlMs,
+            aud: 'happier-daemon-route-grant' as const, proofKind: kind };
+          const grant = { payload, signature: {
+            keyId: rotatedSigningIdentity ? 'renewed' : 'current',
+            alg: 'Ed25519' as const, valueBase64Url: Buffer.from(nacl.sign.detached(
+              Buffer.from(createDirectRouteGrantSigningInputV2(payload)), (rotatedSigningIdentity ?? signingIdentity).secretKey)).toString('base64url'),
+          } };
+          return refusal === 'Source endpoint renews during grant issuance' ? grant : { grant, targetEndpoint: sourceEndpoint };
+        },
         admitNativeTunnel: nativeDial,
       },
       readAdditionalHttpPostResponse: async (url, body) => {
@@ -2151,7 +2195,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       encryptionMode: 'plain', logger: () => {}, authorizeRequest: incoming => authorizeMachineRpcRequest(incoming, {
         machineId: fixture.targetRef.machineId, resolveInstallationId: () => 'target-parent-installation',
         resolveCustodianAccountId: async () => 'target-owner', resolveHomeServerIdentityId: async () => fixture.serverId,
-        verifyMachineAdmission: async () => refusal === 'Home carrier refusal',
+        verifyMachineAdmission: async () => refusal !== 'Target admission refusal',
       }) });
     registerMachineWorkspaceSyncRpcHandlers({ rpcHandlerManager: targetRpc, service: fixture.targetParent.workspaceSync });
     rows.push(createPlainProjectAccountRefRow(fixture.sourceRef, 0));
@@ -2172,14 +2216,16 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     const result = await runWithServerHttpBaseUrl('https://bind-child-home.invalid', async () => {
       await readProjectAccountRows({ credentials: fixture.credentials, serverId: fixture.serverId, publication: 'installed' });
       await fixture.settleProjects();
-      return await coordinate({ operationId: 'seed-carrier-refusal', actionInput: { sessionId: 'moving-session',
+      return await coordinate({ operationId, actionInput: { sessionId: 'moving-session',
         targetMachineId: fixture.targetRef.machineId, targetPath: fixture.targetPath, accountServerId: fixture.serverId,
         workspaceAction: { kind: 'create_relationship', mode: 'keep_synced', flushBeforeCommit: true,
           contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } },
         start, signal: new AbortController().signal, publishOwnerUpdate: () => {} });
     });
-    expect(grantScopes).toEqual(refusal === 'Home carrier refusal' ? [{ kind: 'bounded_transfer', mode: 'carrier' }] : []);
-    expect(nativeDial).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, errorCode: code });
+    expect(grantScopes).toEqual(mints ? [{ kind: 'bounded_transfer', mode: 'carrier' }] : []);
+    if (code === 'machines_unreachable_no_relay') expect(nativeDial).toHaveBeenCalled();
+    else expect(nativeDial).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
     await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
     if (refusal === 'Home carrier refusal') {
@@ -2187,9 +2233,20 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
         phase: 'rpc.handler', errorClass: 'RpcError', errorCode: 'peer_unavailable',
         httpStatus: null, nativeErrorReason: 'route_unavailable',
       } });
-    } else {
+    } else if (refusal === 'Target admission refusal') {
       expect(result).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN', effectAttempted: false });
+    } else {
+      expect(result).toMatchObject({ failureCause: { phase: 'rpc.handler', errorCode: code } });
     }
+    const stages = warnings.mock.calls.filter(([message]) => message === '[workspace-sync-carrier-stage]');
+    if (stage) {
+      const seedOperationId = deriveWorkspaceSyncRelationshipId(operationId);
+      expect(stages).toContainEqual(['[workspace-sync-carrier-stage]', { operationId: seedOperationId, stage: `${stage}.refused` }]);
+      for (const [, fields] of stages) {
+        expect(fields).toEqual({ operationId: seedOperationId, stage: expect.stringMatching(/^[a-z_]+\.(?:begin|end|refused)$/u) });
+      }
+    }
+    else expect(stages).toEqual([]);
   });
 
   it('composes one daemon-owned runtime and keeps it available after a transient engine start failure', async () => {

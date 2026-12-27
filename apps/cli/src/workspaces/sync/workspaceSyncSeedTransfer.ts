@@ -176,6 +176,7 @@ export async function prepareAdmittedWorkspaceSyncTransfer(input: Readonly<{
   let result: unknown;
   const tunnel = await input.openTunnel({
     flow: 'file_transfer',
+    operationId: input.request.operationId,
     sourceMachineId: input.request.targetMachineId,
     targetMachineId: input.sourceMachineId,
     ...(input.signal ? { signal: input.signal } : {}),

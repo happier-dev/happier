@@ -96,7 +96,7 @@ type OpenedDirectTransferPayload = Readonly<{
   dispose(): Promise<void>;
 }>;
 
-type DirectTransferPayloadOpenRequest = Readonly<{ transferId: string; failedPort?: number; signal?: AbortSignal }>;
+type DirectTransferPayloadOpenRequest = Readonly<{ transferId: string; operationId?: string; failedPort?: number; signal?: AbortSignal }>;
 
 export type DirectTransferCopy = Readonly<{
   openPayload(request: DirectTransferPayloadOpenRequest): Promise<OpenedDirectTransferPayload>;
@@ -125,6 +125,7 @@ export function createDirectTransferCopy(input: Readonly<{
     const failed = current;
     const connection: Connection = { users: 0, tunnel: input.openCarrier!({
       sourceMachineId: input.localMachineId, targetMachineId: input.sourceMachineId, flow: 'file_transfer',
+      ...(request.operationId ? { operationId: request.operationId } : {}),
       ...(request.signal ? { signal: request.signal } : {}),
     }) };
     current = connection;
@@ -171,12 +172,13 @@ export function createDirectTransferCopy(input: Readonly<{
 /** Fetch one file; when its connection broke, ask once for a new one and fetch that file again. */
 export async function fetchDirectTransferCopyFile<T, Opened extends Pick<OpenedDirectTransferPayload, 'replaceablePort' | 'dispose'>>(
   openPayload: (request: DirectTransferPayloadOpenRequest) => Promise<Opened>,
-  request: Readonly<{ transferId: string; signal?: AbortSignal }>,
+  request: Omit<DirectTransferPayloadOpenRequest, 'failedPort'>,
   fetchFile: (opened: Opened) => Promise<T>,
 ): Promise<T> {
   let failedPort: number | undefined;
   for (;;) {
-    const opened = await openPayload({ transferId: request.transferId, ...(request.signal ? { signal: request.signal } : {}),
+    const opened = await openPayload({ transferId: request.transferId,
+      ...(request.operationId ? { operationId: request.operationId } : {}), ...(request.signal ? { signal: request.signal } : {}),
       ...(failedPort === undefined ? {} : { failedPort }) });
     try {
       return await fetchFile(opened);
@@ -212,7 +214,7 @@ export async function fetchDirectTransferPayloadViaCarrier<T>(input: Readonly<{
   }
   try {
     return await fetchDirectTransferCopyFile(input.copy.openPayload, {
-      transferId: input.transferId, ...(input.signal ? { signal: input.signal } : {}),
+      transferId: input.transferId, operationId: input.prepared.transferId, ...(input.signal ? { signal: input.signal } : {}),
     }, async opened => {
       try {
         return await input.fetchPayloadFile({

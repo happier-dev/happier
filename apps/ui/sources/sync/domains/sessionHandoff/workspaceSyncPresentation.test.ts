@@ -18,6 +18,16 @@ function failure(message: string, code: string) {
 }
 
 describe('workspaceSyncPresentation', () => {
+    it.each([
+        ['endpoint_unavailable', 'workspaceSync.error.machineCarrierUnavailable'],
+        ['grant_endpoint_mismatch', 'workspaceSync.error.machineCarrierUnavailable'],
+        ['grant_unknown_key', 'workspaceSync.error.machineCarrierUnavailable'],
+        ['home_binding_missing', 'workspaceSync.error.machineCarrierUnavailable'],
+        ['machines_unreachable_no_relay', 'workspaceSync.error.machinesUnreachableNoRelay'],
+    ] as const)('shows existing handoff copy for %s and puts its code in Details', (code, key) => {
+        expect(presentWorkspaceSyncFailure({ ok: false, errorCode: code })).toMatchObject(failure(t(key), code));
+    });
+
     it('keeps the redacted originating create message under Technical details', () => {
         const error = { code: 'workspace_sync_unavailable', error: 'Native create failed: no space left on device; token=fixture-sync-secret',
             requestId: 'private-request-reference', failureCause: { phase: 'dispatch', errorClass: 'Error',

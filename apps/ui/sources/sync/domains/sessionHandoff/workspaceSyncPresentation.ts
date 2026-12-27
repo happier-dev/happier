@@ -186,7 +186,13 @@ export function resolveWorkspaceSyncErrorTranslationKey(value: unknown): Workspa
         case 'engine_unavailable':
         case 'mutagen_fork_release_commit_required':
             return 'workspaceSync.error.componentUnavailable';
-        case 'machine_carrier_unavailable': return 'workspaceSync.error.machineCarrierUnavailable';
+        case 'endpoint_unavailable':
+        case 'grant_endpoint_mismatch':
+        case 'grant_unknown_key':
+        case 'home_binding_missing':
+        case 'machine_carrier_unavailable':
+        case 'transport_identity_mismatch':
+            return 'workspaceSync.error.machineCarrierUnavailable';
         case 'controller_unavailable':
         case 'peer_unavailable':
             return 'workspaceSync.error.machineOffline';
