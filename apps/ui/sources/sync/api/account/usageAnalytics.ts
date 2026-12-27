@@ -1599,17 +1599,24 @@ export function buildUsageCostPerMtok(cost: UsagePageCostProjection): number | n
     return priced ? costPerMtok(cost.amountUsd, resolveUsageMeasuredTokens(priced.tokens).total) : null;
 }
 
+export function readUsageCacheHitRatePct(
+    input: number | null,
+    cacheRead: number | null,
+    cacheWrite: number | null,
+): number | null {
+    if (input === null || cacheRead === null || cacheWrite === null) return null;
+    // All input the Agent sent: a cache write is input that missed the cache, as Coach counts it.
+    const basis = input + cacheRead + cacheWrite;
+    return basis > 0 ? (cacheRead / basis) * 100 : null;
+}
+
 export function buildUsageEfficiency(
     overview: UsageTotals,
     cost: UsagePageCostProjection | NonNullable<UsageAnalyticsViewModel['costPresentation']>,
 ): UsageEfficiencyViewModel {
     const inputTokens = overview.tokenBreakdown.input ?? null;
     const cachedReadTokens = overview.tokenBreakdown.cacheRead ?? null;
-    // All input the Agent sent: a cache write is input that missed the cache, as Coach counts it.
-    const cacheWriteTokens = overview.tokenBreakdown.cacheWrite ?? null;
-    const cacheBasis = inputTokens !== null && cachedReadTokens !== null && cacheWriteTokens !== null
-        ? inputTokens + cachedReadTokens + cacheWriteTokens : 0;
-    const cacheHitRatePct = cacheBasis > 0 && cachedReadTokens !== null ? (cachedReadTokens / cacheBasis) * 100 : null;
+    const cacheHitRatePct = readUsageCacheHitRatePct(inputTokens, cachedReadTokens, overview.tokenBreakdown.cacheWrite ?? null);
     const costPerMtokUsd = 'accounting' in cost
         ? buildUsageCostPerMtok(cost)
         : costPerMtok(cost.effectiveUsd, overview.totalTokens);

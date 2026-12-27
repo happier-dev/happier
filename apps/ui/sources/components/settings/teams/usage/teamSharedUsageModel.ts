@@ -8,7 +8,7 @@ import { projectUsageCostBucket } from '@happier-dev/protocol/usage/usageCostFac
 import type { HappierSeries } from '@happier-dev/plugin-ui/presentation';
 
 import { fillUsageTrendCalendar, type UsageCalendarTrendPoint } from '@/components/settings/usage/usageSeriesPresentation';
-import { rankUsageTimelineSeries, USAGE_MODEL_MIX_OTHER_KEY } from '@/sync/api/account/usageAnalytics';
+import { rankUsageTimelineSeries, readUsageCacheHitRatePct, USAGE_MODEL_MIX_OTHER_KEY } from '@/sync/api/account/usageAnalytics';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
 import { formatUsageCalendarDate, formatUsageWeeklyBucketLabel, type UsageCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
 import type { TeamSharedUsageNameList, TeamSharedUsageNames } from '@/sync/ops/teams/teamUsageNames';
@@ -36,6 +36,21 @@ export function addTeamSharedUsageAmounts(amounts: readonly TeamSharedUsageAmoun
 /** Adds up what these members share, and says what their records leave open. */
 export function readTeamSharedUsageFigure(usages: readonly TeamSharedUsageV1[], metric: TeamSharedUsageMetric): TeamSharedUsageFigure {
   return readTeamSharedUsageFigureV1(usages, metric, (amounts) => addTeamSharedUsageAmounts(amounts, metric));
+}
+
+/** Measures the cache share of recorded input from members with all three input measurements. */
+export function readTeamSharedUsageCache(usages: readonly TeamSharedUsageV1[]): number | null {
+  let input = 0;
+  let cacheRead = 0;
+  let cacheWrite = 0;
+  for (const { totals } of usages) {
+    const { tokens } = totals;
+    if (totals.eventCount === 0 || tokens.input === null || tokens.cacheRead === null || tokens.cacheWrite === null) continue;
+    input += tokens.input;
+    cacheRead += tokens.cacheRead;
+    cacheWrite += tokens.cacheWrite;
+  }
+  return readUsageCacheHitRatePct(input, cacheRead, cacheWrite);
 }
 
 export function formatTeamSharedUsageAmount(value: number | null, metric: TeamSharedUsageMetric, currency: string): string {

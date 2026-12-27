@@ -4,7 +4,7 @@ import { TEAM_SHARED_USAGE_FIXTURE_RANGE as range, teamSharedUsageMemberFixture 
 
 import type { TeamSharedUsageNames } from '@/sync/ops/teams/teamUsageNames';
 
-import { addTeamSharedUsageAmounts, isSharingMember, orderTeamSharedUsageMembers, readTeamSharedUsageFigure, teamSharedUsageProjectRows, teamSharedUsageSeries, teamSharedUsageSessionRows, teamSharedUsageUnpricedBuckets } from './teamSharedUsageModel';
+import { addTeamSharedUsageAmounts, isSharingMember, orderTeamSharedUsageMembers, readTeamSharedUsageCache, readTeamSharedUsageFigure, teamSharedUsageProjectRows, teamSharedUsageSeries, teamSharedUsageSessionRows, teamSharedUsageUnpricedBuckets } from './teamSharedUsageModel';
 
 const usages = (members: readonly ReturnType<typeof member>[]) => members.filter(isSharingMember).map((row) => row.usage);
 const series = (members: readonly ReturnType<typeof member>[]) => teamSharedUsageSeries({ members, range, metric: 'cost',
@@ -15,6 +15,18 @@ describe('what a Team shares, added up', () => {
     const rows = [member({ accountId: 'ada', days: [1, 2.5] }), member({ accountId: 'bo' }), member({ accountId: 'cy', days: [4] })];
     expect(readTeamSharedUsageFigure(usages(rows), 'cost')).toMatchObject({ value: 7.5, bound: 'exact', costKind: 'estimated', currency: 'USD' });
     expect(readTeamSharedUsageFigure(usages(rows), 'tokens')).toMatchObject({ value: 750_000, bound: 'exact' });
+  });
+
+  it('calculates cache hit over the contributors who report all three input fields, even with incomplete history', () => {
+    const contribution = (accountId: string, input: number, cacheRead: number, cacheWrite: number | null) => {
+      const { usage } = member({ accountId, days: [1], coverage: { status: 'partial', reasons: ['incomplete_history'] } });
+      return { ...usage!, totals: { ...usage!.totals, tokens: { ...usage!.totals.tokens, input, cacheRead, cacheWrite } } };
+    };
+    const ada = contribution('ada', 100, 100, 0);
+    const bo = contribution('bo', 100, 0, 100);
+    const missingCacheWrite = contribution('cy', 900, 600, null);
+    expect(readTeamSharedUsageCache([ada, bo, missingCacheWrite])).toBe(25);
+    expect(readTeamSharedUsageCache([missingCacheWrite])).toBeNull();
   });
 
   it('says at least when one member’s records are incomplete, and calls an unwitnessed period unknown instead of zero', () => {

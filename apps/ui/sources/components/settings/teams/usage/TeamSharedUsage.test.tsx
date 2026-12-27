@@ -114,6 +114,36 @@ describe('Team usage on a Home without plans', () => {
     await screen.unmount();
   });
 
+  it('shows the recorded cache hit percentage beside incomplete Team totals', async () => {
+    const serverId = await home(ADMIN);
+    const contribution = (accountId: string, input: number | null, cacheRead: number | null, cacheWrite: number | null) => {
+      const { usage, ...entry } = member({ accountId, days: [1], coverage: { status: 'partial', reasons: ['incomplete_history'] } });
+      return { ...entry, usage: { ...usage!, totals: { ...usage!.totals, tokens: { ...usage!.totals.tokens, input, cacheRead, cacheWrite } } } };
+    };
+    const nora = contribution('account-nora', 100, 100, 0);
+    const jun = contribution('account-jun', 100, 0, 100);
+    const answer = (...members: ReturnType<typeof contribution>[]) => harness.answer(serverId, SHARED_PATH, { body: { members } });
+    const unknownCacheWrite = contribution('account-eva', 900, 600, null);
+    answer(nora, jun, unknownCacheWrite);
+    const screen = await usagePage(serverId);
+    const cache = () => names(screen, 'team-shared-usage.cacheHit');
+    await vi.waitFor(() => {
+      expect(ids(screen)).toContain('team-shared-usage.summary');
+      expect(ids(screen)).toContain('team-shared-usage.cacheHit');
+      expect(cache()).toContain('usage.board.page.cacheHit');
+      expect(cache()).toContain('25%');
+      expect(names(screen, 'team-shared-usage.hero')).toContain('usage.board.page.atLeast');
+    });
+
+    answer(unknownCacheWrite);
+    await wakeTeam(serverId);
+    await vi.waitFor(() => {
+      expect(text(screen)).toContain('teams.usage.shared.shareCount(shared=1,total=1)');
+      expect(ids(screen)).not.toContain('team-shared-usage.cacheHit');
+    });
+    await screen.unmount();
+  });
+
   it('tells a Team where nobody shares yet what members can do, and leads the viewer to their own choice', async () => {
     const serverId = await home(ADMIN);
     harness.answer(serverId, SHARED_PATH, { body: { members: roster.map((row) => member({ accountId: row.accountId })) } });

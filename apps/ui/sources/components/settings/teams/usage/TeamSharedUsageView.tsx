@@ -43,6 +43,7 @@ import {
   formatTeamSharedUsageAmount,
   isSharingMember,
   orderTeamSharedUsageMembers,
+  readTeamSharedUsageCache,
   readTeamSharedUsageFigure,
   sharesProjectNames,
   teamSharedUsageAgentMix,
@@ -205,6 +206,7 @@ function TeamSharedUsageTotal(props: TeamUsagePeople & Readonly<{ read: TeamShar
   const { read: { members, range }, metric } = props;
   const usages = React.useMemo(() => members.filter(isSharingMember).map((member) => member.usage), [members]);
   const figures = React.useMemo(() => ({ cost: readTeamSharedUsageFigure(usages, 'cost'), tokens: readTeamSharedUsageFigure(usages, 'tokens') }), [usages]);
+  const cacheRatePct = React.useMemo(() => readTeamSharedUsageCache(usages), [usages]);
   const { valueFormatter: format, formattedReadings } = usageSeriesValueFormatters(metric, figures.cost.currency);
   const series = React.useMemo(() => teamSharedUsageSeries({ members, range, metric, name: people.name,
     color: (index) => usageSeriesColor(theme, index), otherColor: usageOtherColor(theme) }), [members, range, metric, people, theme]);
@@ -231,6 +233,10 @@ function TeamSharedUsageTotal(props: TeamUsagePeople & Readonly<{ read: TeamShar
     };
   };
   const other = metric === 'cost' ? 'tokens' : 'cost';
+  const cacheMetric: UsageSummaryMetric | null = cacheRatePct === null ? null : {
+    id: 'cacheHit', label: t('usage.board.page.cacheHit'), value: `${Math.round(cacheRatePct)}%`,
+    caption: t('usage.efficiency.cacheHitCaption'),
+  };
   return (
     <>
       <SectionContentRow>
@@ -240,7 +246,7 @@ function TeamSharedUsageTotal(props: TeamUsagePeople & Readonly<{ read: TeamShar
           spacing={{ body: theme.space.s20, statColumns: theme.space.s24, statRows: theme.space.s16 }}
           hero={metricOf(metric)}
           subline={t('teams.usage.shared.shareCount', { shared: usages.length, total: members.length })}
-          stats={[metricOf(other)]}
+          stats={[metricOf(other), ...(cacheMetric ? [cacheMetric] : [])]}
         />
       </SectionContentRow>
       <SectionContentRow>
