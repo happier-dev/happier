@@ -1,5 +1,5 @@
-import { ProviderConnectionV1Schema } from '@happier-dev/protocol/providers/connections/v1';
-import { ProviderSettingsV1Schema } from '@happier-dev/protocol/providers/settings/v1';
+import { ProviderConnectionV1Schema, patchProviderEndpointOverrideV1, resolveEffectiveProviderEndpointV1 } from '@happier-dev/protocol/providers/connections/v1';
+import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
 import { createProviderDiscoveryCandidateIdV1 } from '@happier-dev/protocol/providers/detection/v1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { QualifiedConnectedAccountPurposeBindingsV1, ProviderConnectionV1, ProviderSettingsV1 } from '@happier-dev/protocol';
@@ -112,7 +112,26 @@ export function createProviderLocalOperations(context: ProviderConnectionService
             connectionId: allocatedConnectionId, machineId: input.machineId,
           });
         }
+        const savedOverrides = readOwnRecordValue(existing.endpointOverridesByMachineId, input.machineId);
+        let nextOverrides = savedOverrides;
+        for (const template of contribution.definition.endpointTemplates) {
+          const effective = resolveEffectiveProviderEndpointV1({ connection: existing, template, machineId: input.machineId });
+          if (effective.baseUrl !== null) continue;
+          const baseUrl = endpointOverrides.find((entry) => entry.endpointTemplateId === template.id)?.baseUrl;
+          if (baseUrl !== undefined) {
+            nextOverrides = patchProviderEndpointOverrideV1(nextOverrides, { endpointTemplateId: template.id, baseUrl });
+          }
+        }
         connection = existing;
+        if (nextOverrides !== savedOverrides) {
+          connection = ProviderConnectionV1Schema.parse({
+            ...existing,
+            endpointOverridesByMachineId: { ...existing.endpointOverridesByMachineId, [input.machineId]: nextOverrides },
+            revision: existing.revision + 1,
+            updatedAt: deps.now(),
+          });
+          settings = { ...settings, connections: settings.connections.map((entry) => entry.id === existing.id ? connection : entry) };
+        }
       } else {
         const mutation = prepareProviderConnectionCreationV1({
           settings,
@@ -131,27 +150,14 @@ export function createProviderLocalOperations(context: ProviderConnectionService
         settings = mutation.settings;
         connection = mutation.connection;
       }
-      const updatedConnection = matchedConnectionId ? ProviderConnectionV1Schema.parse({
-        ...connection,
-        endpointOverridesByMachineId: {
-          ...(connection.endpointOverridesByMachineId ?? {}),
-          [input.machineId]: endpointOverrides,
-        },
-        revision: connection.revision + 1,
-        updatedAt: deps.now(),
-      }) : connection;
-      settings = ProviderSettingsV1Schema.parse({
-        ...settings,
-        connections: settings.connections.map((entry) => entry.id === connection.id ? updatedConnection : entry),
-      });
       if (!matchedConnectionId || input.savedSecretId !== null) settings = bindProviderConnectionSecret({
         settings,
-        connectionId: updatedConnection.id,
+        connectionId: connection.id,
         machineId: input.machineId,
         slotId: credential?.slotId ?? 'apiKey',
         savedSecretId: input.savedSecretId,
       });
-      return { settings, connection: updatedConnection };
+      return { settings, connection };
     };
 
     const preview = prepare(readSnapshotSettings(snapshot), candidate.connection.status === 'enable_default');

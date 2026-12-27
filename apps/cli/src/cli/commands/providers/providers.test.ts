@@ -20,6 +20,9 @@ import type { ResolvedProviderContribution } from '@/plugins/projection/registry
 import type { ProviderContributionRegistryView } from '@/providers/registry';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { createProviderConnectionService } from '@/providers/connections/service';
+import { normalizeLocalServiceScan } from '@/daemon/local/services/inventory/scanner';
+import { projectProviderDiscoveryCandidates } from '@/providers/discovery/project';
+import { OLLAMA_PROVIDER_CONTRIBUTION } from '../../../../../../packages/plugins/ollama/src/provider/contribution';
 import { createInMemoryAccountProviderActions } from '@/providers/connections/service/accountActions.testkit';
 import type { ProviderConnectionServiceDeps } from '@/providers/connections/service/types';
 import type { ProviderModelLoadResult } from '@/providers/modelManagement/load';
@@ -111,7 +114,11 @@ function localContribution(
   };
 }
 
-function harness(overrides: Partial<ProviderCliDependencies> = {}, initialSecrets: readonly unknown[] = []) {
+function harness(
+  overrides: Partial<ProviderCliDependencies> = {},
+  initialSecrets: readonly unknown[] = [],
+  discoveryCandidates?: ProviderConnectionServiceDeps['discoveryCandidates'],
+) {
   let raw: Record<string, unknown> = { providerSettingsV1: DEFAULT_PROVIDER_SETTINGS_V1, secrets: [...initialSecrets] };
   const providersByContributionKey = new Map([[contributionKey, contribution()]]);
   const registry: ProviderContributionRegistryView = {
@@ -138,12 +145,14 @@ function harness(overrides: Partial<ProviderCliDependencies> = {}, initialSecret
   const dnsEvidence = new Map([
     ['https://gateway.example/v1', ['1.1.1.1']],
     ['https://changed.example/v1', ['1.1.1.2']],
+    ['http://127.0.0.1:11434/', ['127.0.0.1']],
     ['http://127.0.0.1:11434/v1', ['127.0.0.1']],
     ['http://127.0.0.1:1234/v1', ['127.0.0.1']],
     ['http://127.0.0.1:8080/v1', ['127.0.0.1']],
   ]);
   const connectionService = createProviderConnectionService({
     ...persistence,
+    ...(discoveryCandidates ? { discoveryCandidates } : {}),
     accountProviderActionExecute: createInMemoryAccountProviderActions(persistence),
     machineId: 'machine-a',
     featureGate: { isEnabled: () => true },
@@ -220,6 +229,100 @@ describe('happier providers command domain', () => {
       data: { connectionId: 'pc_1', name: 'Daemon connection' },
     });
     expect(settings(local.getRaw()).connections).toEqual([]);
+  });
+
+  it('keeps saved endpoint settings when enabling a detected connection and preserves its revision on repeat', async () => {
+    const machineId = 'machine-a';
+    const inventory = normalizeLocalServiceScan({
+      machineId, now: 100, previous: null, workspaces: [],
+      listeners: [{ pid: 42, address: '127.0.0.1', port: 11434, protocol: 'tcp' }],
+      processes: new Map([[42, { pid: 42, command: '/usr/local/bin/ollama serve' }]]),
+    });
+    const h = harness({}, [], async ({ registry, connections }) =>
+      projectProviderDiscoveryCandidates({ snapshot: inventory, registry, connections }));
+    const pluginId = 'happier.provider.ollama';
+    const ollamaKey = `${pluginId}/ollama`;
+    h.providersByContributionKey.set(ollamaKey, {
+      provenance: 'first_party', source: { kind: 'bundled' }, pluginId,
+      identity: { pluginId, localId: 'ollama' },
+      definition: ProviderContributionV1Schema.parse(OLLAMA_PROVIDER_CONTRIBUTION),
+    });
+    const connectionId = ProviderConnectionIdSchema.parse('pc_ollama');
+    const nativeAddress = { endpointTemplateId: 'ollama-native', baseUrl: 'http://127.0.0.1:11434/' };
+    const customAddress = { endpointTemplateId: 'ollama-openai-chat', baseUrl: 'http://127.0.0.1:8080/v1' };
+    const savedHeaders = { endpointTemplateId: 'ollama-openai-responses', publicHeaders: { 'x-client': 'local' } };
+    await h.persistence.updateProviderSettings(value => ProviderSettingsV1Schema.parse({
+      ...value,
+      connections: [{
+        v: 1, id: connectionId, role: 'default', displayName: 'Ollama', displayNameMode: 'automatic',
+        source: { kind: 'contribution', contributionKey: ollamaKey }, deployment: { kind: 'external' },
+        endpointOverrides: [nativeAddress],
+        endpointOverridesByMachineId: { [machineId]: [customAddress, savedHeaders] },
+        revision: 3, createdAt: 50, updatedAt: 75,
+      }],
+    }));
+
+    const actionId = 'providers.connections.enable_detected';
+    const approvalPreviews: unknown[] = [];
+    const signal = new AbortController().signal;
+    const context = { surface: 'cli', signal, serverId: 'home', runtimeAccountId: 'account' } as const;
+    const rpc = createProviderConnectionRpcAdapter(h.connectionService);
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      readActionsSettings: () => normalizeActionsSettingsV1({}),
+      hostActionApprovalLifetime: { actionId, signal },
+      isApprovalExecutionOriginCurrent: async ({ origin }) =>
+        origin.serverId === 'home' && origin.accountId === 'account',
+      approvalsCreate: async ({ request }) => {
+        approvalPreviews.push(request.preview);
+        return { artifactId: `approval-${approvalPreviews.length}` };
+      },
+      approvalsWaitForDecision: async ({ request }) => ({ decision: 'approve', request }),
+      approvalsUpdate: async () => ({ ok: true }),
+      providerActionExecute: createProviderActionExecuteV1({
+        assertCurrent() {},
+        account: accountActionHost(h.persistence),
+        setDefault: async () => { throw new Error('Unexpected default mutation'); },
+        // Machine RPC is the boundary. Describe, discovery and the mutation stay real.
+        rpc: async ({ method, request }) => method === 'daemon.providers.connections.describe'
+          ? rpc.describeConnections(DaemonProviderConnectionsDescribeRequestV1Schema.parse(request.input))
+          : rpc.mutateConnection(DaemonProviderConnectionMutationRequestV1Schema.parse(request.input)),
+      }),
+    });
+    const described = await executor.execute('providers.connections.describe', { machineId }, context);
+    expect(described).toMatchObject({ ok: true });
+    if (!described.ok) throw new Error(described.error);
+    const description = DaemonProviderConnectionsDescribeResponseV1Schema.parse(described.result);
+    if (description.status !== 'success') throw new Error(description.error.code);
+    const [candidate] = description.discoveryCandidates;
+    if (!candidate) throw new Error('Expected a detected provider');
+    expect(candidate.connection).toEqual({ status: 'matched', connectionId });
+
+    const enable = async (actionRequestId: string) => {
+      const result = await executor.execute(actionId, {
+        action: 'enableDetected', machineId, candidateId: candidate.candidateId, displayName: null, savedSecretId: null,
+      }, { ...context, actionRequestId });
+      expect(result, JSON.stringify(result)).toMatchObject({
+        ok: true, result: { status: 'success', connection: { connectionId, authorized: true } },
+      });
+    };
+    await enable('enable-first');
+    const afterFirstSettings = settings(h.getRaw());
+    expect(afterFirstSettings.machineGrants).toMatchObject([{ connectionId, machineId }]);
+    const [afterFirst] = afterFirstSettings.connections;
+    expect.soft(afterFirst).toMatchObject({
+      revision: 4, endpointOverrides: [nativeAddress],
+      endpointOverridesByMachineId: { [machineId]: [
+        customAddress, { ...savedHeaders, baseUrl: 'http://127.0.0.1:11434/v1' },
+      ] },
+    });
+
+    await enable('enable-repeat');
+    expect(settings(h.getRaw()).connections).toEqual([afterFirst]);
+    expect(approvalPreviews).toMatchObject([
+      { detectedProvider: { provider: 'Ollama', address: 'http://127.0.0.1:11434' } },
+      { detectedProvider: { provider: 'Ollama', address: 'http://127.0.0.1:11434' } },
+    ]);
   });
 
   it('lists, removes and adds Account connections without requiring the local daemon', async () => {
