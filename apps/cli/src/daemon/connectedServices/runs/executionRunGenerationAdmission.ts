@@ -48,16 +48,13 @@ export function isExecutionRunConnectedServiceGenerationCurrent(input: Readonly<
 }>): boolean {
   if (input.target.materializationKey !== input.runId) return false;
   if (input.target.activeBindings.length === 0) {
-    // Brokered Team routes retain no local Account credential generation.
-    // Their existing broker owner revalidates Team/source authority per request,
-    // just as it does for the parent Session. Missing local material is still a
-    // refusal for any route that actually requires a local credential.
+    // Admitted Team routes have no personal Account credential generation.
+    // A selected personal binding still requires its local generation.
     const parsed = ConnectedServiceBindingsV2Schema.safeParse(input.target.connectedServicesBindingsRaw);
     if (!parsed.success) return false;
     const bindings = Object.values(parsed.data.bindingsByServiceId);
-    return bindings.some(binding => binding.source === 'team_resource' && binding.deliveryMode === 'brokered')
-      && bindings.every(binding => binding.source === 'native'
-        || binding.source === 'team_resource' && binding.deliveryMode === 'brokered');
+    return bindings.some(binding => binding.source === 'team_resource')
+      && bindings.every(binding => binding.source === 'native' || binding.source === 'team_resource');
   }
   return input.target.activeBindings.every((binding) => {
     const currentRevision = input.projection.resolveCredentialRevision(binding.serviceId, binding.profileId);
