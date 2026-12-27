@@ -59,6 +59,27 @@ describe('log', () => {
     expect(lines.map(line => JSON.parse(line).level)).toEqual([40, 30]);
   });
 
+  it('writes a single local timestamp on each Fastify JSON record', async () => {
+    logger.level = 'info';
+    const lines: string[] = [];
+    const stream = (logger as unknown as { [symbols.streamSym]: DestinationStream })[symbols.streamSym];
+    vi.spyOn(stream, 'write').mockImplementation(message => {
+      lines.push(String(message));
+    });
+    const app = Fastify({ loggerInstance: logger });
+    app.get('/logging', async () => ({ ok: true }));
+    try {
+      expect((await app.inject('/logging')).statusCode).toBe(200);
+      expect(lines.map(line => JSON.parse(line).msg)).toEqual(['incoming request', 'request completed']);
+      for (const line of lines) {
+        expect(line.match(/"localTime":/g)).toHaveLength(1);
+        expect(JSON.parse(line).localTime).toEqual(expect.any(String));
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
   it('keeps info for entries without a recognised level', () => {
     logger.level = 'info';
     const records = captureOutput();

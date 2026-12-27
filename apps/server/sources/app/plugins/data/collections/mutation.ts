@@ -946,35 +946,6 @@ function conflictFor(input: Readonly<{
     return null;
 }
 
-export async function replaceIndexEntriesForRowTx(input: Readonly<{
-    tx: Tx;
-    resolved: ResolvedWritableCollection;
-    rowId: string;
-    revision: number;
-    projection: PluginCollectionProjectionV1 | null;
-    skipDelete?: boolean;
-}>): Promise<readonly PluginCollectionIndexEntryWrite[]> {
-    const entries = buildPluginCollectionIndexEntries(input);
-    const indexStatesById = new Map(input.resolved.indexStates.map((candidate) => [candidate.indexId, candidate]));
-    const stateIds: string[] = [];
-    for (const index of input.resolved.contract.indexes) {
-        const state = indexStatesById.get(index.id);
-        if (!state) throw new PluginCollectionMutationOperationError("collection_index_not_ready");
-        stateIds.push(state.id);
-    }
-    if (!input.skipDelete && stateIds.length > 0) {
-        for (const chunk of portableQueryChunks({ values: stateIds, bindingsPerValue: 1, fixedBindings: 2 })) {
-            await input.tx.pluginCollectionIndexEntry.deleteMany({
-                where: { indexStateId: { in: [...chunk] }, rowId: input.rowId },
-            });
-        }
-    }
-    if (entries.length > 0) {
-        await input.tx.pluginCollectionIndexEntry.createMany({ data: [...entries] });
-    }
-    return entries;
-}
-
 function hostRelationTargetKind(hostKind: PluginCollectionHostReferenceKind): string {
     return `host:${hostKind}`;
 }
@@ -1416,22 +1387,6 @@ export async function replaceRelationEdgesForRowsTx(input: Readonly<{
         contract: input.resolved.contract,
         prepared,
         maximumBatchRows: input.maximumBatchRows,
-    });
-}
-
-export async function replaceRelationEdgesForRowTx(input: Readonly<{
-    tx: Tx;
-    accountId: string;
-    resolved: ResolvedWritableCollection;
-    change: RelationRowChange;
-}>): Promise<void> {
-    await replaceRelationEdgesForRowsTx({
-        tx: input.tx,
-        accountId: input.accountId,
-        resolved: input.resolved,
-        changes: [input.change],
-        maximumBatchRows: 1,
-        authentication: undefined,
     });
 }
 

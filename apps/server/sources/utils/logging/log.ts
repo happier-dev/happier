@@ -37,8 +37,8 @@ function prepareConsolidatedLogFile(env: NodeJS.ProcessEnv): void {
 }
 
 // Format time as HH:MM:ss.mmm in local time
-function formatLocalTime(timestamp?: number) {
-  const date = timestamp ? new Date(timestamp) : new Date();
+function formatLocalTime() {
+  const date = new Date();
   const hours = String(date.getHours()).padStart(2, '0');
   const mins = String(date.getMinutes()).padStart(2, '0');
   const secs = String(date.getSeconds()).padStart(2, '0');
@@ -257,12 +257,6 @@ function createServerLogger(
       },
     },
     ...(transportTargets.length ? { transport: { targets: transportTargets } } : {}),
-    formatters: {
-      log: (object: Record<string, unknown>) => ({
-        ...object,
-        localTime: formatLocalTime(typeof object.time === 'number' ? object.time : undefined),
-      }),
-    },
     serializers: {
       req: serializeHttpRequestForLog,
       res: serializeHttpResponseForLog,

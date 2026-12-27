@@ -17,7 +17,7 @@ export async function removeMachinePluginDeclarationsInTx(
     tx: Tx, params: Readonly<{ accountId: string; machineId: string }>,
 ): Promise<void> {
     const { accountId, machineId } = params;
-    const rows = await readIntentRows(tx, { accountId, list: true, includeDisabled: true });
+    const rows = await readIntentRows(tx, { accountId, includeDisabled: true });
     const removals = rows.flatMap(({ pluginId, revision, releaseLessDeclarationSummaryText: text }) => {
         const plan = pluginId && text ? planMachineDeclarationRemoval(JSON.parse(text), pluginId, machineId) : null;
         return pluginId && plan ? [{ pluginId, revision: BigInt(revision), ...plan }] : [];

@@ -51,7 +51,7 @@ describe('Account declaration body deduplication PostgreSQL contract', () => {
         })).toEqual([{ declarationDigest: declaration.manifestDigestSha256, manifest }]);
         const refs = [{ pluginId: manifest.id, version: manifest.version }];
         expect([...(await inTx(tx => resolveCurrentPluginDeclarationsTx({ tx, accountId: account.id, refs }))).values()][0]?.manifest).toEqual(manifest);
-        const listed = await inTx(async tx => readIntentListDeclarations(await readIntentRows(tx, { accountId: account.id, list: true })));
+        const listed = await inTx(async tx => readIntentListDeclarations(await readIntentRows(tx, { accountId: account.id })));
         expect(listed.get(manifest.id)?.currentDeclaration).toEqual({ declarationDigestSha256: declaration.manifestDigestSha256 });
         expect((await inTx(tx => resolveCurrentPluginDeclarationsTx({ tx, accountId: other.id, refs }))).size).toBe(0);
         await expect(operations.claimCollectionWriters({ accountId: other.id, input: {

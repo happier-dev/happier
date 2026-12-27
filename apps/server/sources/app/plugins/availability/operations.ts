@@ -202,7 +202,6 @@ type BrowserArtifactFrameMetadataRawRow = Readonly<{
     link_platform: string | null;
     link_artifact_id: string | null;
     link_artifact_digest: string | null;
-    link_compatibility: unknown;
     artifact_account_id: string | null;
 }>;
 
@@ -267,7 +266,6 @@ type StoredUiArtifactLinkRow = Readonly<{
     platform: string;
     artifactId: string;
     artifactDigest: string;
-    compatibility: unknown;
     release: Readonly<{
         accountId: string;
         pluginId: string;
@@ -1148,7 +1146,6 @@ async function resolveStoredSlotLinkTx(
             platform: true,
             artifactId: true,
             artifactDigest: true,
-            compatibility: true,
             release: {
                 select: {
                     accountId: true,
@@ -1205,12 +1202,7 @@ function isStoredLinkForDeclaredSlot(
     slot: PluginUiReleaseSlotV1,
 ): boolean {
     try {
-        const stored = linkFromRow(row, slot);
-        return stored.artifactDigest === slot.artifactDigest
-            && stored.contributionId === slot.contributionId
-            && stored.tier === slot.tier
-            && stored.platform === slot.platform
-            && isPluginUiReleaseSlotCompatibleWithArtifactLinkV1(slot, stored);
+        return isPluginUiReleaseSlotCompatibleWithArtifactLinkV1(slot, linkFromRow(row, slot));
     } catch {
         return false;
     }
@@ -2013,7 +2005,6 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                     ...(named ? { pluginIds: named } : {}),
                     ...(list?.cursor ? { after: list.cursor } : {}),
                     ...(list && !named ? { take: PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE + 1 } : {}),
-                    list: true,
                     ...(omitDeclarations ? { omitDeclarations: true } : {}),
                 });
                 const account = capturedRows[0];
@@ -2051,7 +2042,6 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                                     platform: true,
                                     artifactId: true,
                                     artifactDigest: true,
-                                    compatibility: true,
                                     ...(omitUiArchivesWithoutOwnerSeal
                                         ? { artifact: { select: { accountId: true, dataEncryptionKey: true } } } : {}),
                                     release: {
@@ -2421,7 +2411,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         const current = new Map<string, StoredIntentRow>();
         for (const chunk of portableQueryChunks({ values: claims, bindingsPerValue: 1, fixedBindings: 1 })) {
             const rows = await readIntentRows(tx, {
-                accountId, pluginIds: chunk.map(claim => claim.pluginId), list: true, includeDisabled: true,
+                accountId, pluginIds: chunk.map(claim => claim.pluginId), includeDisabled: true,
             });
             for (const row of rows) {
                 if (row.pluginId) current.set(row.pluginId, decodeClaimIntentRow(row));
@@ -2640,7 +2630,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         if (batched) {
             current = batched.current;
         } else {
-            const [row] = await readIntentRows(tx, { accountId: params.accountId, pluginId, list: true, includeDisabled: true });
+            const [row] = await readIntentRows(tx, { accountId: params.accountId, pluginId, includeDisabled: true });
             current = row?.pluginId ? decodeClaimIntentRow(row) : null;
         }
         // A digest names only a previously admitted body in this Account.
@@ -3412,7 +3402,6 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                     link_row.platform AS link_platform,
                     link_row.${identifier("artifactId")} AS link_artifact_id,
                     link_row.${identifier("artifactDigest")} AS link_artifact_digest,
-                    link_row.compatibility AS link_compatibility,
                     artifact_row.${identifier("accountId")} AS artifact_account_id
                 FROM ${identifier("Account")} AS account_row
                 LEFT JOIN ${identifier("AccountPluginRelease")} AS release_row
@@ -3493,7 +3482,6 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             platform: row.link_platform,
             artifactId: row.link_artifact_id,
             artifactDigest: row.link_artifact_digest,
-            compatibility: parseRawJsonIfString(row.link_compatibility),
             release: {
                 accountId: row.release_account_id,
                 pluginId: row.release_plugin_id,
@@ -3812,7 +3800,6 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                     platform: true,
                     artifactId: true,
                     artifactDigest: true,
-                    compatibility: true,
                     release: {
                         select: {
                             accountId: true,

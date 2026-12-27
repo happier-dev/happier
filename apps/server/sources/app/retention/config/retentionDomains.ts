@@ -87,13 +87,3 @@ const RETENTION_DOMAIN_DEFINITIONS = Object.freeze({
 export function readRetentionDomainDefinitions(): readonly RetentionDomainDefinition[] {
     return Object.values(RETENTION_DOMAIN_DEFINITIONS);
 }
-
-/**
- * This module, rather than a second startup list, owns which domains have an Account-level
- * contract independent of global operator retention settings.
- */
-export function hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled(): boolean {
-    return readRetentionDomainDefinitions().some(
-        (definition) => definition.runsWhenGlobalPolicyIsDisabled === true,
-    );
-}

@@ -26,9 +26,8 @@ import { toTeamViewer } from "./viewer";
  * The logo reuses the existing image processing and public-blob mechanics, but
  * its custody is the Team's: the object lives under a Team-qualified prefix and
  * its metadata is a column on `Team`, not a row owned by whoever uploaded it.
- * That is the whole reason this is not `uploadImage` — an Account-owned
- * `UploadedFile` row is deleted with its uploader during Account erasure, which
- * would silently strip a company's branding when an employee leaves.
+ * Team custody preserves branding when an employee's Account and its
+ * `UploadedFile` rows are erased.
  *
  * A replacement deletes exactly the reference it displaced. A confirmed refusal
  * deletes the candidate. A thrown transaction error leaves the candidate in place
