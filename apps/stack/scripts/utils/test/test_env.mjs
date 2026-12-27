@@ -72,6 +72,8 @@ export function sanitizeStackTestRunnerEnv(env = {}, { isolatedStackRoot = '', r
     cleanEnv.HAPPIER_STACK_RUNTIME_DIR = join(root, 'runtime');
     cleanEnv.YARN_CACHE_FOLDER = join(root, 'cache', 'yarn');
     cleanEnv.npm_config_cache = join(root, 'cache', 'npm');
+    // The test's cache is empty: an offline install takes the pnpm that is here, whatever version a fixture names.
+    cleanEnv.pnpm_config_pm_on_fail = 'ignore';
   }
 
   const repo = String(repoDir ?? '').trim() || inheritedRepoDir;

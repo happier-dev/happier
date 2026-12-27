@@ -478,7 +478,7 @@ export async function ensureUiPostinstallOutputs(componentDir, installDir, {
   };
   const stdio = quiet ? 'ignore' : 'inherit';
   const runUiPm = (args, { signal, ...options }) => runPm(pm, args, {
-    stdio, ...options,
+    stdio, captureFailureDiagnostic: true, ...options,
     ...(useContainingProcessGroup
       ? { forwardParentSignals: false }
       : { signal, ownedProcessGroup: Boolean(signal) }),
@@ -501,7 +501,7 @@ export async function ensureUiPostinstallOutputs(componentDir, installDir, {
       });
       repairArgs.push('--ignore-scripts');
       const restoreEnv = pmIn ? repairEnv : await preparePmEnv(installDir, repairEnv);
-      await runUiPm(repairArgs, { cwd, env: restoreEnv, signal, captureFailureDiagnostic: true });
+      await runUiPm(repairArgs, { cwd, env: restoreEnv, signal });
     },
   });
 }

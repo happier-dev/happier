@@ -7,8 +7,9 @@ import test from 'node:test';
 
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { ensureUiPostinstallOutputs, inspectUiPostinstallOutputs } from './ui_postinstall.mjs';
-import { inspectDependencyRefresh, isDependencyRefreshLockActive, readDependencyPublicationState, resolveDependencyRefreshLockPath,
+import { dependencyInstallationFailure, inspectDependencyRefresh, isDependencyRefreshLockActive, readDependencyPublicationState, resolveDependencyRefreshLockPath,
   withDependencyRefresh, withDependencyRefreshLock } from './dependency_refresh.mjs';
+import { ensureUiPostinstallOutputs as preparePackageManagerUiOutputs } from './pm.mjs';
 import { withBuildInputDependencies } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
 
 test('UI WASM postinstall leaves the hardlinked package store pristine', async t => {
@@ -157,6 +158,18 @@ test('failed UI dependency restoration preserves the canonical pnpm error and le
     runPostinstall: async () => { throw new Error('restored output remains invalid'); },
     restoreDependencies: async () => {} }), /restored output remains invalid/u);
   assert.equal((await lstat(quarantine)).isDirectory(), true, 'failed postinstall retry preserves quarantine');
+});
+
+test('a failing UI postinstall reports its own reason, not only that the package manager failed', async t => {
+  const { fixture, uiDir, env } = await repairFixture(t);
+  const pnpm = fixture.path('pnpm.mjs');
+  await writeFile(pnpm, `if (process.argv.includes('postinstall:real')) {
+    console.error('The list patch lost a behaviour: keyed-measurement-current-data\\n\\nError: ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL\\n\\n  × "pnpm recursive run" failed in apps/ui');
+    process.exitCode = 1;
+  }`);
+  const pm = { name: 'pnpm', cmd: process.execPath, prefixArgs: [pnpm] };
+  const error = await preparePackageManagerUiOutputs(uiDir, fixture.root, { quiet: true, env, pm }).then(() => null, failure => failure);
+  assert.equal(dependencyInstallationFailure(error).diagnostic, 'The list patch lost a behaviour: keyed-measurement-current-data');
 });
 
 test('direct UI repair cannot certify a partial failed installation and an ordinary installer still recovers it', async t => {

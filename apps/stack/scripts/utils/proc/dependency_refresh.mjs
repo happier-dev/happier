@@ -789,7 +789,8 @@ const INSTALLER_OUTPUT_TAIL_LINES = 5;
 // chain wrapped at the terminal width, usually without an ERR_PNPM_* code.
 // Earlier pnpm prints `ERR_PNPM_<CODE>  reason` as its last lines.
 function summarizeInstallerOutput(output) {
-  const lines = redactFailureDiagnostic(output).split(/\r?\n/u);
+  // A failed package script says why itself; pnpm then only adds that a script failed.
+  const lines = redactFailureDiagnostic(output).replace(/^Error: ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL[\s\S]*/mu, '').split(/\r?\n/u);
   const headline = lines.findLastIndex(line => /^\s*(?:Error:\s*)?×\s/u.test(line));
   if (headline === -1) {
     const tail = lines.map(line => line.trim()).filter(Boolean).slice(-INSTALLER_OUTPUT_TAIL_LINES);
