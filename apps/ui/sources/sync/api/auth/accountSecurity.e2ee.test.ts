@@ -192,7 +192,7 @@ describe('E2EE Account Security mutation client', () => {
         const plainCredential = {
             v: 1 as const,
             kind: 'password_verifier' as const,
-            kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: credential().authVerifier.hash },
+            kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: credential().authVerifier,
         };
         const baseRequest = {
             toMode: 'plain' as const,
@@ -243,6 +243,7 @@ describe('E2EE Account Security mutation client', () => {
     it('rejects a substituted E2EE envelope during a Plain-to-E2EE password transition', async () => {
         await sodium.ready;
         const localCredential = credential();
+        if (localCredential.envelope.v !== 1) throw new Error('Expected the test credential to carry a version 1 envelope');
         const substitutedCredential = credential();
         substitutedCredential.envelope = {
             ...substitutedCredential.envelope,

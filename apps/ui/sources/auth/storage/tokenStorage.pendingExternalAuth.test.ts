@@ -180,7 +180,7 @@ describe('TokenStorage pending external auth (web)', () => {
         const targetCredential = {
             v: 1 as const,
             kind: 'password_verifier' as const,
-            kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: {
+            kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1 as const, hash: {
                 v: 1 as const,
                 algorithm: 'scrypt' as const,
                 parameters: { n: 2 ** 14, r: 8 as const, p: 5, keyLength: 32 as const },
