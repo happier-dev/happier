@@ -37,11 +37,21 @@ import { MarkdownWorkspaceFileLinksContext } from '../rendering/MarkdownLinkPoli
 import { useMarkdownAppLinkOpener } from './useMarkdownAppLinkOpener';
 
 const ENRICHED_REVEAL_STYLE_ID = 'happier-streaming-enriched-markdown-reveal-style';
+const ENRICHED_DIRECTION_STYLE_ID = 'happier-enriched-markdown-direction-style';
+const PROSE_DIRECTION_ATTRIBUTES = {
+    paragraph: { dir: 'auto' },
+    heading: { dir: 'auto' },
+    quote: { dir: 'auto' },
+    list: { dir: 'auto' },
+};
 // Registry-derived once, shared by every assistant render and streamed append.
 const ASSISTANT_ELEMENT_ATTRIBUTES = Object.fromEntries(
     Object.keys(THEME_SURFACE_REGISTRY['assistant-text'].parts)
         .filter(part => part !== 'root')
-        .map(part => [part, { 'data-surface': 'assistant-text', 'data-part': part, 'data-state': 'default' }]),
+        .map(part => [part, {
+            ...PROSE_DIRECTION_ATTRIBUTES[part as keyof typeof PROSE_DIRECTION_ATTRIBUTES],
+            'data-surface': 'assistant-text', 'data-part': part, 'data-state': 'default',
+        }]),
 );
 const ENRICHED_REVEAL_DURATION_VAR = '--happier-streaming-enriched-markdown-duration';
 const ENRICHED_REVEAL_EASING_VAR = '--happier-streaming-enriched-markdown-easing';
@@ -52,6 +62,14 @@ const ENRICHED_WIDGET_STYLE_ID = 'happier-enriched-markdown-widget-style';
 let enrichedRevealStyleInjected = false;
 let enrichedLeadingMarginStyleInjected = false;
 let enrichedWidgetStyleInjected = false;
+
+function injectEnrichedDirectionStyle(): void {
+    if (typeof document === 'undefined' || document.getElementById(ENRICHED_DIRECTION_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = ENRICHED_DIRECTION_STYLE_ID;
+    style.textContent = '[data-happier-enriched-markdown-profile] :is(pre, code) { direction: ltr; unicode-bidi: isolate; }';
+    document.head.appendChild(style);
+}
 
 /** Style the incumbent task checkbox; keep its native input semantics and keyboard focus. */
 function injectEnrichedWidgetStyle(): void {
@@ -293,12 +311,13 @@ export const EnrichedMarkdownTextAdapter = React.memo((props: EnrichedMarkdownTe
     });
 
     useWebRevealStyleInsertion({ enabled: props.profile === 'widget', injectStyle: injectEnrichedWidgetStyle });
+    useWebRevealStyleInsertion({ enabled: true, injectStyle: injectEnrichedDirectionStyle });
 
     const platformProps = React.useMemo<Record<string, unknown>>(() => {
         const userTextDataSet = props.profile === 'user' ? themeSurfaceDataSet('user-bubble', 'text', 'default') : null;
         if (Platform.OS === 'web') {
             const webProps: Record<string, unknown> = {
-                elementAttributes: isAssistantMarkdownProfile(props.profile) ? ASSISTANT_ELEMENT_ATTRIBUTES : undefined,
+                elementAttributes: isAssistantMarkdownProfile(props.profile) ? ASSISTANT_ELEMENT_ATTRIBUTES : PROSE_DIRECTION_ATTRIBUTES,
                 'data-testid': props.testID,
                 'data-happier-enriched-markdown-profile': props.profile,
                 ...(userTextDataSet ? { 'data-surface': userTextDataSet.surface, 'data-part': userTextDataSet.part, 'data-state': userTextDataSet.state } : {}),
