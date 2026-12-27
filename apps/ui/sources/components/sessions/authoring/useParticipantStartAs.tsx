@@ -127,6 +127,7 @@ export type ParticipantStartAsInput = Readonly<{
     placement: Placement | (() => Placement | null) | null;
     /** False while that place can't start one: its rows stay to choose, and none is chosen for the person. */
     canStart?: boolean;
+    unavailableReason?: string;
     /** This start asks for an answer: a Role that makes changes waits in Show all. */
     answersOnly?: true;
     /** The Agent and model the row names go with the choice, for what the Preset leaves open. */
@@ -141,7 +142,7 @@ export function useParticipantStartAsSections(input: ParticipantStartAsInput | u
     const { theme } = useUnistyles();
     return React.useMemo(() => {
         if (!input?.sources || !input.placement) return [];
-        const { sources, placement, kinds, answersOnly, canStart, includePresetEngineFallback } = input;
+        const { sources, placement, kinds, answersOnly, canStart, unavailableReason, includePresetEngineFallback } = input;
         const readPlacement = () => typeof placement === 'function' ? placement() : placement;
         const startMachineId = readPlacement()?.executionTarget.machineId;
         const needle = query.trim().toLocaleLowerCase();
@@ -164,7 +165,9 @@ export function useParticipantStartAsSections(input: ParticipantStartAsInput | u
             const options = [...gone, ...rows].filter(matches).map(row => {
                 const saved = chosen.get(startAsChoiceKey(row));
                 const start = row.kind === 'preset' && startMachineId ? sources.presetStart(row.id, startMachineId) : null;
-                return { ...present(start ? { ...row, summary: start.label } : row), disabled: row.unavailable !== undefined && !saved, pick: row.unavailable === undefined && canStart !== false
+                const summary = unavailableReason ?? start?.label ?? row.summary;
+                return { ...present({ ...row, summary }), disabled: (row.unavailable !== undefined || unavailableReason !== undefined) && !saved,
+                    pick: row.unavailable === undefined && canStart !== false
                     && (!answersOnly || row.kind !== 'role' || row.handsOff === true),
                     detailContent: () => <StartAsDetailsBody row={row} composerFacts={[]} />,
                     onSelect: () => {
@@ -184,5 +187,5 @@ export function useParticipantStartAsSections(input: ParticipantStartAsInput | u
             ? section(category, t('newSession.startAs.rolesTitle'), sources.roles, row => ({ kind: 'role', roleId: row.id }))
             : section(category, t('newSession.startAs.presetsTitle'), sources.presets,
                 row => ({ kind: 'preset', presetId: row.id, presetName: row.title })) }));
-    }, [input?.answersOnly, input?.canStart, input?.includePresetEngineFallback, input?.kinds, input?.placement, input?.sources, onChoose, present, query, selected, theme.colors.text.secondary]);
+    }, [input?.answersOnly, input?.canStart, input?.includePresetEngineFallback, input?.kinds, input?.placement, input?.sources, input?.unavailableReason, onChoose, present, query, selected, theme.colors.text.secondary]);
 }

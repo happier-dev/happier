@@ -72,7 +72,8 @@ export function useContextualStartParticipantSource(input: ContextualStartCompos
     const sources = useParticipantStartAsSources(accountLifetime, place?.machineId ?? null,
         input.enabled && input.startAs !== undefined);
     return useContextualStartParticipantSourceFromDiscovery({ ...input,
-        ...(input.startAs ? { startAs: { sources, placement: place && placement, canStart: place?.ready, ...input.startAs } } : {}) }, discovery);
+        ...(input.startAs ? { startAs: { sources, placement: place && placement, canStart: place?.ready,
+            unavailableReason: place?.unavailableReason, ...input.startAs } } : {}) }, discovery);
 }
 
 /** Bind one picker's authored choices to discovery shared by all steps of its start. */
@@ -92,7 +93,7 @@ export function useContextualStartParticipantSourceFromDiscovery(input: Contextu
     const { startAs } = input;
     const startAsSections = useParticipantStartAsSections(startAs?.sources && startAs.placement
         ? { kinds: startAs.kinds, answersOnly: startAs.answersOnly, sources: startAs.sources, placement: startAs.placement, canStart: startAs.canStart,
-            includePresetEngineFallback: startAs.includePresetEngineFallback } : undefined,
+            unavailableReason: startAs.unavailableReason, includePresetEngineFallback: startAs.includePresetEngineFallback } : undefined,
     input.query ?? query, input.selected, input.onChoose);
     const sections = React.useMemo(() => [...startAsSections, ...[...(who.peopleSection ? [who.peopleSection] : []), ...[...who.sections]
             .sort((a, b) => Number(a.id !== 'agents-models') - Number(b.id !== 'agents-models')).map(section => ({ ...section,

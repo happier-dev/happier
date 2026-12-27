@@ -82,7 +82,7 @@ function setSharing(serverId: string, enabled: boolean, workflowHomeId?: string)
 }
 
 async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opinion' | 'discuss'; pane?: boolean; sheet?: boolean; longList?: boolean;
-  sourceText?: string; directory?: string; resultAndMarkers?: boolean; approvalReview?: boolean; suggestion?: 'pending'; machines?: Readonly<Record<string, 'on' | 'off'>>; sharedWorkflow?: boolean } = {}) {
+  sourceText?: string; directory?: string; resultAndMarkers?: boolean; approvalReview?: boolean; suggestion?: 'pending'; machines?: Readonly<Record<string, 'on' | 'off' | 'role-off'>>; sharedWorkflow?: boolean } = {}) {
   await setUpBoundary(options.sharedWorkflow ? { secondaryServerIdentityId: workflowHomeId } : undefined);
   const serverId = boundary.serverIds[1]!;
   const sourceText = options.sourceText ?? 'The source answer.';
@@ -114,8 +114,9 @@ async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opini
       })) }) } };
   } });
   boundary.http.answer(serverId, 'POST /v1/discussions', { status: 503, body: { error: 'unavailable' } });
-  const machines = Object.entries(options.machines ?? { 'review-machine': 'off' }).map(([id, power]) => createMachineFixture({ id, active: power === 'on',
-    activeAt: power === 'on' ? Date.now() : 0, metadata: { ...createMachineFixture().metadata!, displayName: id === 'review-machine' ? 'Review computer' : id } }));
+  const machines = Object.entries(options.machines ?? { 'review-machine': 'off' }).map(([id, power]) => createMachineFixture({ id, active: power !== 'off',
+    activeAt: power !== 'off' ? Date.now() : 0, metadata: { ...createMachineFixture().metadata!, displayName: id === 'review-machine' ? 'Review computer' : id,
+      ...(power === 'role-off' ? { rolesV1: { active: ['broker'] } } : {}) } }));
   storage.setState({ machineListByServerId: { ...storage.getState().machineListByServerId, [serverId]: machines } });
   // Otherwise nothing is known yet about whether the computer is on.
   if (options.machines) publishMachineActivityForTest(machines);
@@ -855,9 +856,11 @@ it('opens ready to ask the first suitable one, and asks somebody else instead on
 it.each([
   ['a computer that is on when this Session\'s own is off', { 'review-machine': 'off', 'a-spare': 'off', 'z-laptop': 'on' }, 'z-laptop'],
   ['no new one while no computer is on', { 'review-machine': 'off', 'a-spare': 'off' }, null],
+  ['no new one while Sessions are off on the online computer', { 'review-machine': 'role-off' }, null],
+  ['the same online computer when Sessions are on', { 'review-machine': 'on' }, 'review-machine'],
 ] as const)('preselects %s', async (_case, machines, machineId) => {
-  const { screen, serverId, previewPath } = await mount({ sheet: true, suggestion: 'pending', machines });
-  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
+  const { screen, serverId, previewPath } = await mount({ pane: true, suggestion: 'pending', machines });
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.question')).not.toBeNull());
   if (machineId) {
     await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
     const { reviewers } = boundary.http.requestsFor(previewPath).at(-1)!.input as { reviewers: unknown[] };
@@ -866,12 +869,15 @@ it.each([
   } else {
     // The saved choices are there to pick; none is picked for the person. (Where a listed Session runs isn't known here.)
     await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewers-more')).not.toBeNull());
-    await screen.pressByTestIdAsync('second-opinion.reviewers-more');
-    await vi.waitFor(() => expect(screen.findAllByType(ListOptionPressable)
-      .some(tile => String(tile.props.testID).startsWith('start-as-row:preset:'))).toBe(true));
     const kinds = boundary.http.requestsFor(previewPath)
       .flatMap(request => (request.input as { reviewers: Array<{ selection: { kind: string } }> }).reviewers.map(reviewer => reviewer.selection.kind));
     expect(kinds).not.toContain('agent');
+    await screen.pressByTestIdAsync('second-opinion.reviewers-more');
+    await screen.pressByTestIdAsync('contextual-start-who-filter:preset');
+    await vi.waitFor(() => expect(screen.findByTestId('start-as-row:preset:builtin:work')).not.toBeNull());
+    if (Object.values(machines).includes('role-off')) {
+      expect(screen.getTextContent()).toContain(t('machineDetailPage.startUnavailable.sessionsOff', { machine: 'Review computer' }));
+    }
   }
   await screen.unmount();
 });

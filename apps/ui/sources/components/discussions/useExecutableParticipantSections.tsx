@@ -35,6 +35,8 @@ import type { SharePrincipalPresentation } from '@/components/sharing/shareSheet
 import { useChosenSharePrincipalPresentations } from '@/components/sharing/useChosenSharePrincipalPresentations';
 import { t } from '@/text';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { describeMachineStartUnavailable } from '@/components/machines/page/machineStartAvailability';
+import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { buildMachineAddHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { describeMachineReadinessCause, presentSessionReadiness } from '@/components/sessions/model/sessionReadinessPresentation';
@@ -85,7 +87,7 @@ export function executableParticipantOptionId(
 }
 
 /** `ready`: the Machine can start one now, as far as is known. */
-export type NewParticipantPlace = Readonly<{ machineId: string; directory?: string; ready: boolean }>;
+export type NewParticipantPlace = Readonly<{ machineId: string; directory?: string; ready: boolean; unavailableReason?: string }>;
 
 /**
  * Where a new participant starts: the Machine the caller names, else New Session's own order for a start whose
@@ -109,7 +111,10 @@ export function resolveNewParticipantPlace(input: Readonly<{
     ?? launchMachines[0]?.id;
   const machine = launchMachines.find(candidate => candidate.id === machineId);
   if (!machineId || !machine) return null;
-  return { machineId, ready: readinessCause(resolveMachineSpawnReadiness({ machine, selectedMachineId: machineId, scope })) === null,
+  const readiness = resolveMachineSpawnReadiness({ machine, selectedMachineId: machineId, scope });
+  return { machineId, ready: readiness.status === 'ready',
+    ...(readiness.status === 'roleInactive'
+      ? { unavailableReason: describeMachineStartUnavailable(readiness, getMachineSentenceName(machine)) } : {}),
     ...(metadata?.machineId === machineId && metadata.path ? { directory: metadata.path } : {}) };
 }
 
