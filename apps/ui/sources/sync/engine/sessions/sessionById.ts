@@ -193,10 +193,9 @@ function createSessionPublication(destination: object, signal?: AbortSignal, lis
       // existing row publication owns its output. It creates no Session carrier
       // or full-publication receipt and emits no full-Session transition effects.
       if (listDisplay && entry.kind === 'session') {
-        const session = entry.session;
-        publishedListRow = buildSessionListRenderableFromSession({ ...session,
-          presence: session.presence ?? (session.active ? 'online' : session.activeAt),
-        }, listDisplay.getCurrentRow?.(session.id) ?? undefined);
+        publishedListRow = buildSessionListRenderableFromSession(
+          entry.session, listDisplay.getCurrentRow?.(entry.session.id) ?? undefined,
+        );
         entry = { kind: 'list', projection: { serverId: listDisplay.serverId, row: publishedListRow },
           applyRows: listDisplay.applyRows, isCurrent: entry.isCurrent, ensureCurrent: entry.ensureCurrent,
           resolve: entry.resolve, reject: entry.reject };
