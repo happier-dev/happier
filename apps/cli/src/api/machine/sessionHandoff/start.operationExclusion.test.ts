@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -10,6 +10,7 @@ import { createExternalSessionOperationExclusion, type ExternalSessionOperationC
 import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import { buildPrepareJobRecord, buildStartPendingStatus, buildStartRecoveryStatus, invalidRequest } from './prepareTargetState';
+import { prepareStartedState } from './prepareStartedState';
 import { createSessionHandoffStartActionHandler } from './start';
 
 
@@ -72,6 +73,78 @@ describe('session handoff start operation exclusion', () => {
       expect(next.status).toBe('acquired');
       if (next.status === 'acquired') await next.claim.release();
     } finally { await retained?.release(); await rm(activeServerDir, { recursive: true, force: true }); }
+  });
+
+  it('allows another move with the kept transcript after export fails following Stop', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-source-export-failure-'));
+    const owner = createExternalSessionOperationExclusion({ activeServerDir, ownerId: 'source-export-test' });
+    const sourceExportStore = createSessionHandoffSourceExportStore({ activeServerDir });
+    const transcriptPath = join(activeServerDir, 'native-transcript.jsonl');
+    const exportPath = join(activeServerDir, 'native-export.jsonl');
+    const transcript = Buffer.from('{"message":"kept before the move"}\n');
+    const claims = new Map<string, ExternalSessionOperationClaim>();
+    let active = true;
+    let attempt = 0;
+    const exportSessionBundle = async () => ({
+      targetPath: activeServerDir,
+      agentBundle: {
+        agentId: 'claude' as const,
+        remoteSessionId: 'native-source',
+        transcriptBase64: (await readFile(exportPath)).toString('base64'),
+      },
+    });
+    const handler = createSessionHandoffStartActionHandler({
+      activeServerDir,
+      createUuid: () => `source-export-${++attempt}`,
+      loadSessionMetadata: async () => ({ path: activeServerDir }),
+      resolveServerFeaturesSnapshot: () => enabledServerFeaturesSnapshot,
+      stopSessionForHandoff: async () => {
+        if (!active) return 'already_inactive';
+        active = false;
+        return 'stopped';
+      },
+      sourceExportStore,
+      prepareJobStore: createSessionHandoffPrepareTargetJobStore({ activeServerDir }),
+      prepareStartedState: (callInput) => prepareStartedState({
+        activeServerDir, callInput, exportSessionBundle, sourceExportStore, buildStartPendingStatus,
+      }),
+      exportSessionBundle,
+      buildPrepareJobRecord, buildStartPendingStatus, buildStartRecoveryStatus, invalidRequest,
+      sessionOperationExclusion: owner,
+      retainSessionOperationClaim: (id, claim) => { claims.set(id, claim); },
+      releaseSessionOperationClaim: async (id) => {
+        await claims.get(id)?.release();
+        claims.delete(id);
+      },
+    });
+    const input = {
+      sessionId: `c${'b'.repeat(24)}`,
+      sourceMachineId: 'source',
+      targetMachineId: 'target',
+      sessionStorageMode: 'persisted',
+      preferredTransportStrategies: ['direct_peer', 'server_routed_stream'],
+      negotiatedTransportStrategy: 'direct_peer',
+    };
+    try {
+      await writeFile(transcriptPath, transcript);
+      const failedMove = await handler(input);
+      expect(failedMove).toMatchObject({
+        ok: false,
+        errorCode: 'source_export_failed',
+        failureCause: { errorCode: 'ENOENT' },
+        status: { status: 'awaiting_recovery', recoveryActions: ['restart_on_source', 'keep_stopped'] },
+      });
+      expect.soft(failedMove).toMatchObject({ details: { handoffRecovery: { kind: 'session_handoff_source_stopped' } } });
+      expect(await readFile(transcriptPath)).toEqual(transcript);
+      await writeFile(exportPath, await readFile(transcriptPath));
+      await expect(handler(input)).resolves.toMatchObject({
+        handoffId: 'handoff_source-export-2',
+        handoffMetadataV2: { agentBundleTransferPublication: { transferId: expect.any(String) } },
+      });
+    } finally {
+      for (const claim of claims.values()) await claim.release();
+      await rm(activeServerDir, { recursive: true, force: true });
+    }
   });
 
   it('defers transport acquisition to the receiver even when an older caller prefers the V1 relay', async () => {

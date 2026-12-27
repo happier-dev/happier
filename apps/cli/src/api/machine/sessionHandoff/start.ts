@@ -8,6 +8,7 @@ import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/s
 import type { SessionHandoffMetadataV2, SessionHandoffStartRequest, SessionHandoffStatus, TransferEndpointCandidate } from '@happier-dev/protocol';
 import { SessionHandoffStartRequestSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { SessionHandoffPrepareTargetJobRecordInput } from '../../../session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
@@ -367,13 +368,12 @@ export function createSessionHandoffStartActionHandler(
           failureCause,
           ...(isActionExecuteFailure(error) && error.details !== undefined ? { details: error.details } : {}),
         } as const;
-      if (!exportAfterStop) {
-        await releaseSessionOperationClaim(handoffId);
-        return failure;
-      }
+      await releaseSessionOperationClaim(handoffId);
+      if (!exportAfterStop) return failure;
       const status = buildStartRecoveryStatus(handoffId);
       return {
         ...failure,
+        details: { ...readRecord(failure.details), handoffRecovery: { kind: 'session_handoff_source_stopped' } },
         handoffId,
         status,
       } as const;
