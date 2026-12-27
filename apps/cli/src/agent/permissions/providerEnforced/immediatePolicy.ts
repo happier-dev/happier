@@ -269,7 +269,7 @@ export function resolveImmediateToolPermission(input: Readonly<{
   if (mode === 'read-only' || mode === 'plan') {
     if (listed && lower.startsWith('mcp__')) return native({ decision: 'approved_for_session' });
     const command = shell ? extractShellCommand(toolInput) : null;
-    if (command && isReadOnlyWorkspaceShellCommand(command)) return native({ decision: 'approved' });
+    if (command && isReadOnlyWorkspaceShellCommand(command)) return native({ decision: 'approved' }, 'execution_run');
     return native({ decision: !lower || isPermissionGuardToolName(lower) || isSharedPermissionWriteLikeToolName(lower)
       ? 'denied' : 'approved' });
   }

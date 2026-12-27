@@ -13,6 +13,7 @@ const READ_ONLY_SHELL_PATTERNS: Array<{ kind: 'exact' | 'prefix'; value: string 
     { kind: 'prefix', value: 'git status' },
     { kind: 'exact', value: 'git diff' },
     { kind: 'exact', value: 'git log' },
+    { kind: 'exact', value: 'git log -n 3 --oneline' },
     { kind: 'exact', value: 'git branch --show-current' },
     { kind: 'exact', value: 'git rev-parse --show-toplevel' },
     { kind: 'exact', value: 'git --no-pager diff --no-ext-diff --no-textconv --stat' },
