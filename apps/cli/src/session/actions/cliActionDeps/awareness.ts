@@ -36,6 +36,7 @@ export function createCliAwarenessActionDeps(
         read: async () => {
           const turnsPromise = input.condition.kind === 'turn_terminal' && turnsHttp
             ? turnsHttp.fetchSessionTurnsProjection({ token: params.token, sessionId,
+                turnIds: [input.condition.turnId],
                 ...(options.signal ? { signal: options.signal } : {}),
                 resolveAuthorizationHeaders: (request) => resolveServerRequestHeaders(context, 'session.activity.get', request),
               }).then(

@@ -414,11 +414,66 @@ describe('CLI activity compatibility awareness', () => {
     await expect(waiting).resolves.toMatchObject({ disposition: 'matched', snapshot: {
       awareness: { runtime: 'idle', freshness: 'live', availability: 'complete' },
     } });
+    expect(vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).endsWith('/turns'))).toEqual([]);
     expect(socket.listenerCount('ephemeral')).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
     row.active = false;
     expect(await owner.sessionActivityGet({ context, sessionId })).toMatchObject({ presence: 'offline' });
   });
+  it('requests only the tracked turn on each read until a Session change completes it', async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const turnId = 'tracked-turn';
+    const row = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}',
+      active: true, activeAt: now, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now });
+    const history = Array.from({ length: 20 }, (_, index) => ({
+      turnId: `older-turn-${index}`, status: 'completed', startedAt: now - 2, terminalAt: now - 1, updatedAt: now - 1,
+    }));
+    let completed = false;
+    const turnQueries: unknown[] = [];
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith('/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: row } };
+      if (path === `/v1/sessions/${sessionId}/turns`) {
+        const ids: readonly string[] | undefined = config?.params?.turnIds;
+        turnQueries.push(ids);
+        const tracked = { turnId, startedAt: now, updatedAt: now, ...(completed ? { terminalAt: now } : {}),
+          status: completed ? 'completed' : 'in_progress' };
+        const turns = [...history, tracked];
+        return { status: 200, data: { v: 1, sessionId, updatedAt: now,
+          turns: ids ? turns.filter((turn) => ids.includes(turn.turnId)) : turns } };
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    const socket = new EventEmitter();
+    socketBoundary.socket = socket;
+    const owner = createCliActionDeps({ token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null,
+      serverId: 'local-profile', serverIdentityId: 'srv_awareness_home', serverHttpBaseUrl: 'https://home.example' });
+    const condition = { kind: 'turn_terminal', turnId } as const;
+    const lifetime = new AbortController();
+    const settled = vi.fn();
+    const waiting = owner.sessionAwarenessWait!({ context,
+      input: { target: { kind: 'session', serverId: 'srv_awareness_home', sessionId }, condition },
+      options: { condition, timeoutMs: null, deadlineMs: null, signal: lifetime.signal },
+      readAwareness: () => owner.sessionActivityGet({ context, sessionId, view: 'awareness' }),
+    }).then((result) => { settled(result); return result; });
+
+    try {
+      await settleLazyImports();
+      expect(settled).not.toHaveBeenCalled();
+      completed = true;
+      socket.emit('ephemeral', { type: 'activity', id: sessionId, active: true, activeAt: now });
+      await expect(waiting).resolves.toMatchObject({ disposition: 'matched', snapshot: {
+        turn: { turnId, status: 'completed' },
+      } });
+      expect(turnQueries).toEqual([[turnId], [turnId], [turnId]]);
+    } finally {
+      lifetime.abort();
+      await waiting;
+    }
+  });
+
   it.each([
     ['Team', { kind: 'team' as const, teamId: 'team-1', requiredByTeamPolicy: false }],
     ['Group', { kind: 'group' as const, teamId: 'team-1', groupId: 'group-1' }],
