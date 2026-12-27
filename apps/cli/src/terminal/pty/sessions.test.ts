@@ -1285,7 +1285,7 @@ describe('TerminalPtySessionManager', () => {
     });
   });
 
-  it('includes detected URL control frames in byte-stream reads', async () => {
+  it('emits one auth URL frame for the visible URL inside an OSC 8 hyperlink', async () => {
     const provider = new FakePtyProvider();
     const manager = createTerminalPtySessionManager({
       ptyProvider: provider,
@@ -1301,19 +1301,20 @@ describe('TerminalPtySessionManager', () => {
     const pty = provider.spawned[0]?.pty;
     if (!pty) throw new Error('missing fake pty');
 
-    pty.emitData(Buffer.from('Open https://example.com/path\n', 'utf8'));
+    pty.emitData(Buffer.from('\u001b]8;;https://example.com/link-target\u001b\\https://example.com/oauth/authorize\u001b]8;;\u001b\\\n', 'utf8'));
 
     const read = manager.readByteStream({ terminalId: ensured.terminalId, byteOffset: 0, maxBytes: 1024, maxFrames: 10 });
     expect(read).toMatchObject({ ok: true, terminalId: ensured.terminalId });
     if (!read.ok) throw new Error('expected ok');
-    expect(read.frames).toEqual(expect.arrayContaining([
+    expect(read.frames.filter((frame) => frame.t === 'url')).toEqual([
       expect.objectContaining({
         t: 'url',
         terminalId: ensured.terminalId,
-        url: 'https://example.com/path',
-        kind: 'generic',
+        url: 'https://example.com/oauth/authorize',
+        kind: 'auth',
+        suggestOpen: true,
       }),
-    ]));
+    ]);
   });
 
   it('keeps URL control frames available to independent byte and control readers', async () => {
