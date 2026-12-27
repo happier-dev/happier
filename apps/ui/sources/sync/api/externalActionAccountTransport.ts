@@ -1102,10 +1102,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             restrictedStartValues = { ...restrictedStartValues, roles: await readUiRequesterRoles(account, params.signal, spawnInput.roleId) };
         }
         // The Session's key and grants are published on the Machine's accepted receipt, so this start always asks for it.
-        const plainBotMemory = !encryptedRestrictedSpawn && spawnInput.identity?.bot?.kind === 'bot' && spawnInput.memoryEnabled === undefined
-            ? (await account.readSettings()).memoryUseInNewBots : undefined;
+        const memorySetting = spawnInput.identity?.bot?.kind === 'bot' ? 'memoryUseInNewBots' : 'memoryUseInNewSessions';
+        const plainMemoryDefault = !encryptedRestrictedSpawn && spawnInput.memoryEnabled === undefined
+            ? (await account.readSettings())[memorySetting] : undefined;
         const published = { observeSessionCommit: true as const,
-            ...(plainBotMemory === undefined ? {} : { memoryEnabled: plainBotMemory }),
+            ...(plainMemoryDefault === undefined ? {} : { memoryEnabled: plainMemoryDefault }),
             ...(prepared.secretReferenceOverlay ? { secretReferenceOverlay: prepared.secretReferenceOverlay } : {}),
             ...(prepared.connectedServices ? { connectedServices: prepared.connectedServices } : {}) };
         spawnInput = { ...spawnInput, ...published };

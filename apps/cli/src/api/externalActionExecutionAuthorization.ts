@@ -1946,7 +1946,7 @@ async function prepareOriginalAccountAction(
   }
   const restrictedSpawnBeforeActionSelection = encryptedRestrictedSpawn ? input.restrictedSpawnBeforeActionSelection : undefined;
   let restrictedStart: Extract<Awaited<ReturnType<typeof import('@/session/creation/restrictedSessionStart').prepareRestrictedSessionStart>>, { ok: true }> | undefined;
-  let requesterBotMemory: boolean | undefined;
+  let requesterMemoryDefault: boolean | undefined;
   // A Pool goes to the other Machine as the account it uses now; without a pick, the person's default for the Agent goes.
   let startConnectedServices = sessionInput?.success ? sessionInput.data.connectedServices : undefined;
   if (restrictedSpawn && sessionInput?.success) {
@@ -1961,8 +1961,9 @@ async function prepareOriginalAccountAction(
         ...(input.signal ? { signal: input.signal } : {}) }));
       if (!prepared.ok) return prepared;
       restrictedStart = prepared;
-      if (sessionInput.data.identity?.bot?.kind === 'bot' && sessionInput.data.memoryEnabled === undefined) {
-        requesterBotMemory = (await prepared.readRequesterAccountSettings())?.memoryUseInNewBots;
+      if (sessionInput.data.memoryEnabled === undefined) {
+        const memorySetting = sessionInput.data.identity?.bot?.kind === 'bot' ? 'memoryUseInNewBots' : 'memoryUseInNewSessions';
+        requesterMemoryDefault = (await prepared.readRequesterAccountSettings())?.[memorySetting];
       }
       // That Machine can't open this Account. An encrypted start seals its Roles further below.
       if (!encryptedRestrictedSpawn && sessionInput.data.roleId) {
@@ -2171,7 +2172,7 @@ async function prepareOriginalAccountAction(
     // The Session's key and grants are published on the Machine's accepted receipt, so a scoped start always asks for it.
     const envelopeInput = restrictedStart
       ? projectNativeJsonValueForTransport({ ...readRecord(requestedInput), observeSessionCommit: true,
-        ...(!encryptedRestrictedSpawn && requesterBotMemory !== undefined ? { memoryEnabled: requesterBotMemory } : {}),
+        ...(!encryptedRestrictedSpawn && requesterMemoryDefault !== undefined ? { memoryEnabled: requesterMemoryDefault } : {}),
         ...(restrictedStart.secretReferenceOverlay ? { secretReferenceOverlay: restrictedStart.secretReferenceOverlay } : {}),
         ...(restrictedStart.connectedServices ? { connectedServices: restrictedStart.connectedServices } : {}) })
       : requestedInput;
@@ -2513,7 +2514,7 @@ async function prepareOriginalAccountAction(
             restrictedStart?.secretReferenceOverlay, listRestrictedStartProviderSessionGrantsV1(restrictedStart?.startValues?.provider)),
           metadata: { ...buildScopedSessionBirthMetadata(root.machineId, { ...sessionInput.data, directory: sessionSpawnAdmission.directory,
             initialSessionRolesV1: input.invocation?.admittedSessionRolesV1,
-            ...(requesterBotMemory === undefined ? {} : { accountSettings: { memoryUseInNewBots: requesterBotMemory } }) }),
+            ...(requesterMemoryDefault === undefined ? {} : { memoryEnabled: requesterMemoryDefault }) }),
             // The person's own devices read here which accounts to lend again.
             ...(startConnectedServices ? { connectedServices: startConnectedServices } : {}) }, agentState: null,
           writePolicy: account.admittedWritePolicy,

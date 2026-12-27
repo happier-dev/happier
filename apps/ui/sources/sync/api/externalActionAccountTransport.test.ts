@@ -1637,12 +1637,20 @@ describe('captured Account Action response decoding', () => {
         } finally { installHomeGovernanceBoundaries(homes); }
     }, 25_000);
 
-    it.each(['another person\'s', 'their own'] as const)('lends a plain Account\'s picked sign-in, and no other, to its Session on %s Restricted Machine', async whose => {
+    it.each([
+        { whose: "another person's", bot: true, memoryDefault: false },
+        { whose: "another person's", bot: false, memoryDefault: true },
+        { whose: 'their own', bot: false, memoryDefault: false },
+    ])('lends a plain Account\'s picked sign-in and Memory choice on $whose Restricted Machine (Bot $bot, Memory default $memoryDefault)', async ({ whose, bot, memoryDefault }) => {
         if (!account) throw new Error('Expected captured Account');
         const guest = account;
         const gitIdentity = { name: 'Guest Commit Author', email: 'guest-author@example.test' };
         homes.answer(serverId, '/v2/account/settings', { body: { version: 7,
-            content: { t: 'plain', v: { memoryUseInNewBots: false, scmGitIdentity: gitIdentity } } } });
+            content: { t: 'plain', v: {
+                memoryUseInNewBots: bot ? memoryDefault : !memoryDefault,
+                memoryUseInNewSessions: bot ? !memoryDefault : memoryDefault,
+                scmGitIdentity: gitIdentity,
+            } } } });
         await installOwnCodexAccount(guest, 'plain');
         const target = { machineId: 'machine-1', installationId: 'installation-1' };
         const sessionId = 'plain-restricted-session';
@@ -1679,8 +1687,9 @@ describe('captured Account Action response decoding', () => {
             account: guest, actionId: 'session.spawn_new', requestId, authority: 'present_user', machineId: target.machineId,
             input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                 creationKey: requestId, executionTarget: { serverId, machineId: target.machineId },
-                directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default', identity: { bot: { kind: 'bot' } },
-                ...(requestId === 'own-account-picked' ? { memoryEnabled: true } : {}),
+                directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
+                ...(bot ? { identity: { bot: { kind: 'bot' } } } : {}),
+                ...(requestId === 'own-account-picked' ? { memoryEnabled: !memoryDefault } : {}),
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
                 ...(connectedServices ? { connectedServices } : {}), ...(roleId ? { roleId } : {}),
             })),
@@ -1704,7 +1713,7 @@ describe('captured Account Action response decoding', () => {
         expect(await lastGrants()).toEqual(lent);
         expect(homes.requestsFor(actionPath).slice(0, 2).map(({ input }) =>
             ExternalActionExecutionAuthorizationRequestV1Schema.parse(input).envelope)).toMatchObject([
-            { input: { memoryEnabled: false } }, { input: { memoryEnabled: true } },
+            { input: { memoryEnabled: memoryDefault } }, { input: { memoryEnabled: !memoryDefault } },
         ]);
 
         // Before the stopped Session continues, the sign-in the Home says it has is read and lent again.
