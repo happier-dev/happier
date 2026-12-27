@@ -2784,6 +2784,11 @@ jobs:
         with:
           args: --frozen-lockfile
 
+      - name: Record the installed dependency tree's admission
+        # Stack commands use the dependency refresh owner. Publish the frozen
+        # installation before tests launch Stack under an isolated home.
+        run: node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir="$GITHUB_WORKSPACE"
+
       - name: Run unit tests
         run: |
           source scripts/ci/watch-runner-memory.sh
