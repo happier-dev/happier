@@ -9,7 +9,7 @@ import { DeploymentTeardownDispositionV1Schema, computeDeploymentTransitionReque
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { canTransitionDeploymentV1, isDeploymentSettledV1, isDeploymentRollbackSourceEligibleV1, DeploymentStateV1Schema, getDeploymentTargetLinkLineageV1, type DeploymentStateV1 } from '@happier-dev/deployments/contracts/v1';
+import { canTransitionDeploymentV1, isDeploymentSettledV1, isDeploymentRollbackSourceEligibleV1, DeploymentStateV1Schema, getDeploymentTargetLinkLineageV1, getDeploymentTargetLinkCustodyLineageV1, type DeploymentStateV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
@@ -864,10 +864,18 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         && !await haveDeploymentMembershipRoutesInTx(tx, { environmentId: row.environmentId,
             targetLinkId: link.id, members: joining, mode: 'join' })) return deploymentFailure('deployment_conflict');
     const accountIds = await resolveProjectSourceAudienceInTx(tx, [loaded.source]);
+    // A platform target has no Machines; its proof names the controller, where an earlier target's App may still run.
+    const targetHeaders = input.teardownProof && !removeEnvironment && link.predecessorTargetLinkId && isOwnServerDeploymentTarget(link)
+        ? await readDeploymentTargetsInTx(tx, loaded.row.id) : [];
+    const targetHeader = targetHeaders.find(target => target.id === link.id);
     const revokeAppMachines = input.teardownProof ? await prepareDeploymentAppMachineRevocationInTx(tx, {
         environmentId: loaded.row.id,
         ...(!removeEnvironment ? { targetLinkId: link.id,
-            ...(!completeTeardown ? { removedMachines: input.teardownProof.machines } : {}) } : {}),
+            // Members a later target took over still serve, so only the removed installations end.
+            ...(!completeTeardown || input.teardownProof.machines.length < link.machines.length
+                ? { removedMachines: input.teardownProof.machines } : {}),
+            ...(targetHeader ? { predecessors: { removedMachines: input.teardownProof.machines,
+                targetLinkIds: getDeploymentTargetLinkCustodyLineageV1(targetHeader, targetHeaders) } } : {}) } : {}),
         publicationAccountIds: accountIds,
         ...(input.contentUpdate ? { contentArtifactId: nextContent.contentArtifactId } : {}),
         ...(removeEnvironment || completeTeardown && loaded.row.runtimeTargetLinkId === link.id

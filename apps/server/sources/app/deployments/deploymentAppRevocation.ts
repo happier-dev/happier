@@ -13,6 +13,9 @@ import { listAuthorizedAccountIdsForResourcesInTx } from '@/app/account/savedSec
 export async function prepareDeploymentAppMachineRevocationInTx(tx: Tx, input: Readonly<{
     environmentId: string; targetLinkId?: string;
     removedMachines?: readonly Readonly<{ machineId: string; installationId: string }>[];
+    /** Earlier targets whose workload this target took over. Their Apps end only on the removed installations. */
+    predecessors?: Readonly<{ targetLinkIds: ReadonlySet<string>;
+        removedMachines: readonly Readonly<{ machineId: string; installationId: string }>[] }>;
     publicationAccountIds: readonly string[];
     contentArtifactId?: string;
     disableEnvironmentAutomations?: Readonly<{ observationOnly?: boolean }>;
@@ -25,22 +28,27 @@ export async function prepareDeploymentAppMachineRevocationInTx(tx: Tx, input: R
     const rows = await tx.$queryRaw<Array<{
         id: string;
         accountId: string;
+        targetLinkId: string;
         acceptedControllerMachineId: string | null;
         acceptedControllerInstallationId: string | null;
     }>>(sql`
-        SELECT m.${identifier('id')}, m.${identifier('accountId')},
+        SELECT m.${identifier('id')}, m.${identifier('accountId')}, d.${identifier('targetLinkId')},
             d.${identifier('acceptedControllerMachineId')}, d.${identifier('acceptedControllerInstallationId')}
         FROM ${identifier('Machine')} m
         JOIN ${identifier('Deployment')} d ON d.${identifier('id')} = m.${identifier('deploymentAppDeploymentId')}
         WHERE m.${identifier('revokedAt')} IS NULL
             AND m.${identifier('deploymentAppDeploymentId')} IS NOT NULL
             AND d.${identifier('environmentId')} = ${input.environmentId}
-            ${input.targetLinkId ? sql`AND d.${identifier('targetLinkId')} = ${input.targetLinkId}` : empty}
+            ${input.targetLinkId && !input.predecessors ? sql`AND d.${identifier('targetLinkId')} = ${input.targetLinkId}` : empty}
     `);
     const machines = rows
-        .filter(row => !input.removedMachines || input.removedMachines.some(member =>
-            member.machineId === row.acceptedControllerMachineId
-            && member.installationId === row.acceptedControllerInstallationId))
+        .filter(row => {
+            const own = !input.targetLinkId || row.targetLinkId === input.targetLinkId;
+            if (!own && !input.predecessors?.targetLinkIds.has(row.targetLinkId)) return false;
+            const removed = own ? input.removedMachines : input.predecessors?.removedMachines;
+            return !removed || removed.some(member => member.machineId === row.acceptedControllerMachineId
+                && member.installationId === row.acceptedControllerInstallationId);
+        })
         .map(row => ({ id: row.id, accountId: row.accountId }));
     if (!machines.length) return async () => {};
     const audiences = [

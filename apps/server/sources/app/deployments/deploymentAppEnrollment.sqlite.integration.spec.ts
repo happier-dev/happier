@@ -160,6 +160,72 @@ describe('deployment App enrollment through ordinary registration', () => {
         }, { authentication: 'real' });
     });
 
+    it.each(['removal', 'drain', 'removal of the earlier target', 'removal of a platform'] as const)('withdraws the App enrolled before a target was added on %s, and only what was removed', async disposition => {
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { controller, keys, reference, environment, link: detached, receipt } = await createDeploymentAppFixture(custodian.id, requester.id);
+        const bearer = await auth.createToken(custodian.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const machine = (accountId: string, deploymentAppDeploymentId?: string) => db.machine.create({ data: { id: randomUUID(),
+            accountId, metadata: '{}', installationId: randomUUID(), ...(deploymentAppDeploymentId ? { deploymentAppDeploymentId } : {}) } });
+        const peer = await machine(custodian.id), left = await machine(custodian.id);
+        const member = (row: { id: string; installationId: string | null }) => ({ machineId: row.id, installationId: row.installationId! });
+        const createLink = (machines: readonly ReturnType<typeof member>[], predecessorTargetLinkId?: string) =>
+            db.deploymentTargetLink.create({ data: { environmentId: environment.id, createdByAccountId: custodian.id, role: 'runtime',
+                sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', state: 'deployed', predecessorTargetLinkId,
+                machines: { create: machines.map((value, position) => ({ ...value, position, state: 'active' })) }, ...reference } });
+        const deployedApp = async (targetLinkId: string, host: { id: string; installationId: string | null }) => {
+            const deployment = await db.deployment.create({ data: { environmentId: environment.id, targetLinkId, requestedByAccountId: requester.id,
+                requestKey: randomUUID(), actionOperationId: randomUUID(), operation: 'deploy', state: 'succeeded',
+                acceptedControllerMachineId: host.id, acceptedControllerInstallationId: host.installationId, ...reference } });
+            return { deployment, app: await machine(requester.id, deployment.id) };
+        };
+        await db.deployment.update({ where: { id: receipt.id }, data: { state: 'succeeded' } });
+        // Kept running on purpose by an earlier Unlink: its App is no longer this target's.
+        const detachedApp = await machine(requester.id, receipt.id);
+        await db.deploymentTargetLink.update({ where: { id: detached.id }, data: { state: 'detached', deletedAt: new Date(), detachedAt: new Date() } });
+        const first = await createLink([member(controller), member(left)], detached.id);
+        const enrolled = await deployedApp(first.id, controller);
+        // Still held by the earlier target, which this removal doesn't touch.
+        const leftApp = await deployedApp(first.id, left);
+        // Fleet Add keeps the serving version of the earlier target.
+        const platform = disposition === 'removal of a platform';
+        const added = platform ? await db.deploymentTargetLink.create({ data: { environmentId: environment.id, createdByAccountId: custodian.id,
+            role: 'runtime', sourceKind: 'plugin', pluginId: 'happier.deploy.vercel', contributionLocalId: 'vercel', targetKind: 'vercel',
+            state: 'deployed', predecessorTargetLinkId: first.id, ...reference } })
+            : await createLink([member(controller), member(peer)], first.id);
+        await db.deploymentTargetLink.update({ where: { id: added.id }, data: { activeDeploymentId: enrolled.deployment.id } });
+        await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: added.id } });
+        const peerApp = await deployedApp(added.id, peer);
+        const sibling = await deployedApp((await createLink([member(controller)])).id, controller);
+        const subject = disposition === 'removal of the earlier target' ? first : added;
+        // The added target took over the shared Machine; only the other one is left to remove from the earlier target.
+        const removed = subject === first ? [member(left)] : disposition === 'drain' || platform ? [member(controller)] : [member(controller), member(peer)];
+        const teardown = await db.deployment.create({ data: { environmentId: environment.id, targetLinkId: subject.id,
+            requestedByAccountId: custodian.id, requestKey: randomUUID(), actionOperationId: randomUUID(), operation: 'teardown', state: 'running',
+            acceptedControllerMachineId: controller.id, acceptedControllerInstallationId: controller.installationId,
+            ...(disposition === 'drain' ? { teardownProof: { admittedMachines: removed } } : {}), ...reference } });
+        const body: Omit<DeploymentTransitionInputV1, 'proof'> = { serverId: homeId, environmentId: environment.id, deploymentId: teardown.id,
+            expectedRevision: teardown.revision, actionOperationId: teardown.actionOperationId, machineId: controller.id,
+            installationId: controller.installationId!, kind: 'settle', state: 'succeeded',
+            teardownProof: { targetLinkRevision: subject.revision, machines: removed, workloadAbsent: true, retainedProviderResource: false,
+                steps: ['admit', 'settleDeploy', 'removeTarget', 'removeDomain', 'removeRelease', 'withdrawBindings', 'verify'] } };
+        await withAuthenticatedTestApp(app => { registerDeploymentRoutes(app); }, async app => {
+            const settled = await app.inject({ method: 'POST',
+                url: `/v1/deployments/environments/${environment.id}/deployments/${teardown.id}/transitions`,
+                headers: { authorization: `Bearer ${bearer}` }, payload: { ...body, proof: signMachineInstallationProof({ payload: { version: 1,
+                    accountId: custodian.id, machineId: controller.id, installationId: controller.installationId!, deploymentTransition: {
+                        serverId: homeId, environmentId: environment.id, deploymentId: teardown.id, actionOperationId: teardown.actionOperationId,
+                        expectedRevision: teardown.revision, requestBodyDigest: computeDeploymentTransitionRequestDigestV1(body) } },
+                    privateKey: keys.secretKey }) } });
+            expect(settled.statusCode, settled.body).toBe(200);
+        }, { authentication: 'real' });
+        const withdrawn = async (id: string) => (await db.machine.findUniqueOrThrow({ where: { id } })).revokedAt !== null;
+        expect({ enrolled: await withdrawn(enrolled.app.id), peer: await withdrawn(peerApp.app.id), left: await withdrawn(leftApp.app.id),
+            sibling: await withdrawn(sibling.app.id), detached: await withdrawn(detachedApp.id) })
+            // A platform has no Machines of its own: its removal leaves the App on the controller running.
+            .toEqual({ enrolled: subject === added && !platform, peer: disposition === 'removal' || platform, left: subject === first, sibling: false, detached: false });
+    });
+
     it.each(['teardown', 'delete'] as const)('binds the requester’s App on another member’s host and revokes its Account credential on %s', async disposition => {
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
