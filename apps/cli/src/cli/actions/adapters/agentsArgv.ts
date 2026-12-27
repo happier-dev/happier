@@ -26,6 +26,9 @@ import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import { parseActionCliInput, composeActionCliInput } from '../parseCommandInput';
 import { readActionCliServerId, resolveActionCliCredentialTarget } from '../actionServerTarget';
 import { runCompiledActionCliCommand, stripTransportTokens, type ActionCliExecutionDeps } from '../executeCommand';
+import { throwCliActionFailure } from '@/cli/commands/session/shared/cliActionFailureError';
+import { describeDaemonNotRunning } from '@/daemon/describeDaemonRestartFailure';
+import { readDaemonPresenceForServerId } from '@/daemon/multiDaemon';
 
 export type AgentCliInstallOutcome = Readonly<{ agentId: string; jobId: string; outcome: AgentInstallJobOutcome }>;
 type AgentCliOptions = Readonly<{ argv: readonly string[]; signal?: AbortSignal; confirmedByPerson?: boolean; actionExecutionDeps?: Partial<ActionCliExecutionDeps>;
@@ -112,8 +115,16 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
   }
   const capturedHomeId = captured.fixedServer?.serverId ?? configuration.activeServerId;
   const capturedHomeUrl = normalizeServerHttpBaseUrl(captured.fixedServer?.serverApiUrl ?? resolveServerHttpBaseUrl());
-  const createExecutor = deps?.createExecutorFn ?? (async input => (
-    await import('@/session/actions/createCliActionExecutorFromCredentials')).createCliActionExecutorFromCredentials(input));
+  // Without --machine the job runs in this computer's daemon; updating to a registry version asks every computer.
+  const runsOnThisComputer = machineAction && (parsed.canonicalBase ?? parsed.callerOverlay).machineId === undefined
+    && !(command.path[1] === 'update' && typeof parsed.callerOverlay.version === 'string');
+  const createExecutor = deps?.createExecutorFn ?? (async input => {
+    if (runsOnThisComputer && await readDaemonPresenceForServerId(capturedHomeId) === 'not_running') {
+      const { daemonState, nextStep } = describeDaemonNotRunning(captured.fixedServer?.serverId);
+      throwCliActionFailure({ ok: false, errorCode: 'daemon_unavailable', error: `${daemonState} ${nextStep}` });
+    }
+    return (await import('@/session/actions/createCliActionExecutorFromCredentials')).createCliActionExecutorFromCredentials(input);
+  });
   let scopedExecutor: ReturnType<typeof createExecutor> | undefined;
   const scopedDeps: Partial<ActionCliExecutionDeps> = { ...deps, createExecutorFn: input => {
     if (!sameStoredCredentials(capturedCredentials, input.credentials)

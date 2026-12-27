@@ -10,6 +10,8 @@ import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@hap
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { writeCredentialsTokenOnly } from '@/persistence';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { tryHandleAgentCliCommand } from '@/cli/actions/adapters/agentsArgv';
 import { configuration } from '@/configuration';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { buildChildExitBeforeWebhookFailure } from '@/daemon/spawn/childStderrDiagnostic';
@@ -67,6 +69,52 @@ afterEach(() => {
     vi.unstubAllEnvs();
     process.exitCode = priorExitCode;
   }
+});
+
+it.each([
+  { argv: ['agents', 'install', 'claude'], json: false, code: 'daemon_unavailable' },
+  { argv: ['agents', 'install', 'claude'], json: true, code: 'daemon_unavailable' },
+  { argv: ['agents', 'remove', 'claude'], json: true, code: 'daemon_unavailable' },
+  { argv: ['agents', 'install', 'claude', '--machine', 'local-machine'], json: true, code: 'access_denied' },
+])('reports $code for $argv (JSON $json) with no local daemon', async ({ argv, json, code }) => {
+  const origin = 'http://127.0.0.1:48252';
+  const home = Fastify();
+  const features = FeaturesResponseSchema.parse({ features: {} });
+  home.get('/v1/features/authenticated', async () => features);
+  home.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
+  home.get('/v2/account/settings', async () => ({ content: null, version: 0 }));
+  home.get('/v1/machines/:id', async (_request, reply) => reply.code(404).send({ error: 'Machine not found' }));
+  const restoreHttp = installAxiosFastifyAdapter({ app: home, origin });
+  onTestFinished(async () => { restoreHttp(); await home.close(); });
+  vi.stubGlobal('fetch', async (url: string | URL | Request) => {
+    const response = await home.inject({ url: String(url instanceof Request ? url.url : url) });
+    return new Response(response.body, { status: response.statusCode });
+  });
+
+  await withConfiguredDaemonTestHome({ prefix: 'cli-agent-install-refusal-', env: {
+    HAPPIER_SERVER_URL: origin, HAPPIER_WEBAPP_URL: origin, HAPPIER_CLI_INVOKER_NAME: 'happier',
+  } }, async () => {
+    const claims = { sub: 'owner', tokenEpoch: 0, provenance: { v: 1, kind: 'account', authority: 'present_user' } };
+    const token = `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
+    await writeCredentialsTokenOnly({ token });
+    await updateMachineRegistration(() => ({ accountId: 'owner', machineId: 'local-machine', confirmedByServer: true }));
+    const output = captureStdoutJsonOutput();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await tryHandleAgentCliCommand({ argv: json ? [...argv, '--json'] : argv });
+      expect(process.exitCode).toBe(1);
+      if (json) {
+        expect(output.json()).toMatchObject({ ok: false, error: { code } });
+      } else {
+        const message = error.mock.calls.flat().join(' ');
+        expect(message).toMatch(/daemon (is )?not running/i);
+        expect(message).toContain('happier daemon start');
+      }
+    } finally {
+      output.restore();
+      error.mockRestore();
+    }
+  });
 });
 
 it('exits 1 and prints the failure code when Action status cannot find an exact Session', async () => {

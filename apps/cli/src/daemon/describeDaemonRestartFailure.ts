@@ -35,10 +35,19 @@ export function describeDaemonRestartFailure(failure: RestartDaemonAndWaitFailur
       recoveryCommand: `${invoker} daemon status`,
     };
   }
+  return { failedStep, ...describeDaemonNotRunning() };
+}
+
+export function describeDaemonNotRunning(serverId?: string): Readonly<{
+  daemonState: string;
+  nextStep: string;
+  recoveryCommand: string;
+}> {
+  const invoker = resolveInvokerName() ?? 'happier';
+  const recoveryCommand = `${invoker}${serverId ? ` --server ${serverId}` : ''} daemon start`;
   return {
-    failedStep,
     daemonState: 'The daemon is not running: this machine has no daemon until one is started.',
-    nextStep: `Start it again with \`${invoker} daemon start\`.`,
-    recoveryCommand: `${invoker} daemon start`,
+    nextStep: `Start it again with \`${recoveryCommand}\`.`,
+    recoveryCommand,
   };
 }
