@@ -1,4 +1,3 @@
-import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { decodeStoredSessionMessage, decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
 import { UsageTimingBoundsV1Schema, type UsageTimingBoundsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { isPrismaErrorCode, isPrismaUniqueConstraintError } from '@/storage/prisma';
@@ -761,11 +760,11 @@ export async function writeSessionTranscriptMessageInTx(
         sessionId: params.sessionId,
         writeAuthority: params.writeAuthority,
         count: 1,
-        select: withSessionContentSelect({ tag: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT }),
+        select: { tag: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT },
         ...(params.recordsMeaningfulActivity ? { meaningfulActivityAt: createdAt } : {}),
     });
     if (!allocation.ok) return allocation;
-    const next = decodeSessionStoredContent(allocation.session);
+    const next = allocation.session;
     const surfaceItemReference = params.surfaceItemReference === undefined
         ? undefined
         : await admitSessionTranscriptSurfaceItemReferenceInTx(tx, {

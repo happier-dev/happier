@@ -1,4 +1,3 @@
-import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import {
     buildSessionMessagesPublicationWhere,
@@ -94,11 +93,8 @@ export async function loadUsageMessageCountsBySessionInTx(
                 { usageReports: { some: { updatedAt: dateFilter } } },
             ],
         },
-        select: withSessionContentSelect({
-            id: true,
-            ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
-        }),
-    }).then(decodeSessionStoredContent);
+        select: { id: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT },
+    });
     // The lookup binds the Account, LIMIT/OFFSET, both date bounds per relation,
     // and the excluded sources. The candidate filter can exceed that budget too.
     const publicationIdChunks = sessionIds === undefined ? [undefined] : portableQueryChunks({

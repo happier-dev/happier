@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { Session as InspectorSession } from 'node:inspector/promises';
 import { UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -30,7 +31,20 @@ it("counts published messages across distinct Session ceilings beyond SQLite's b
             loadUsageMessageCountsBySessionInTx(tx, accountId, request, sessionIds), { readOnly: true });
         expect(await readCounts([population[0]!.id])).toEqual(new Map([[population[0]!.id, 1]]));
         const expected = new Map(population.map(({ id }) => [id, 1]));
-        expect(await readCounts()).toEqual(expected);
+        const inspector = new InspectorSession();
+        inspector.connect();
+        try {
+            await inspector.post('Profiler.enable');
+            await inspector.post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+            expect(await readCounts()).toEqual(expected);
+            const { result } = await inspector.post('Profiler.takePreciseCoverage');
+            const visits = result.filter(script => script.url.includes('sessionMachineStoredContent.'))
+                .flatMap(script => script.functions).filter(fn => fn.functionName === 'decodeSessionRow')
+                .reduce((count, fn) => count + fn.ranges[0]!.count, 0);
+            expect(visits).toBe(0);
+        } finally {
+            inspector.disconnect();
+        }
         expect(await readCounts([...expected.keys()])).toEqual(expected);
     } finally {
         await harness.close();
