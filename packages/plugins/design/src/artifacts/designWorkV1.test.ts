@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DesignLayerEditV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from './designWorkV1.js';
+import { assertDesignFrameReplacementPreservesLocks, DesignLayerEditV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from './designWorkV1.js';
 
 function workWithImages() {
     const image = {
@@ -129,6 +129,18 @@ describe('Work parameters and brand locks', () => {
             expect(() => editDesignWorkLayers(work, 'card', [DesignLayerEditV1Schema.parse(edit)], 2))
                 .toThrow(expect.objectContaining({ code: 'design_layer_locked' }));
         }
+    });
+
+    it('keeps the order of locked layers when a whole frame is replaced, while unlocked layers may move and join', () => {
+        const before = lockedWork('full').frames.card!.layerTree;
+        const layer = before.nodes.placeholder!;
+        if (layer.kind !== 'element') throw new Error('Expected an element');
+        const tree = (roots: string[]) => ({ roots, nodes: { ...before.nodes, added: layer,
+            second: { ...layer, attributes: { 'data-design-lock': 'content' } } } });
+        const original = tree(['box', 'placeholder', 'second']);
+        expect(() => assertDesignFrameReplacementPreservesLocks(original, tree(['second', 'placeholder', 'box'])))
+            .toThrow(expect.objectContaining({ code: 'design_layer_locked' }));
+        expect(() => assertDesignFrameReplacementPreservesLocks(original, tree(['added', 'box', 'second', 'placeholder']))).not.toThrow();
     });
 
     it('protects a locked descendant when removing its parent and supports an explicit override', () => {

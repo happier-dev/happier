@@ -555,7 +555,8 @@ function assertDesignLayerUnlocked(tree: DesignLayerTreeV1, id: string, changesC
 
 /** A whole-frame write cannot remove or change layers that direct editing protects. */
 export function assertDesignFrameReplacementPreservesLocks(before: DesignLayerTreeV1, after: DesignLayerTreeV1) {
-    for (const [id, lock] of designLayerLocks(before)) {
+    const locks = designLayerLocks(before);
+    for (const [id, lock] of locks) {
         const previous = before.nodes[id]!;
         const replacement = after.nodes[id];
         let ancestor: string | null = id;
@@ -580,6 +581,19 @@ export function assertDesignFrameReplacementPreservesLocks(before: DesignLayerTr
             assertDesignLockAllows(lock, id, contentOnly);
         } else {
             assertDesignLockAllows(lock, id, false);
+        }
+    }
+    if (!locks.size) return;
+    // Locked siblings keep their order; unlocked layers may still move between them.
+    const siblings = Object.values(before.nodes).flatMap(layer => layer.kind === 'element' ? [layer.children] : []);
+    for (const children of [before.roots, ...siblings]) {
+        let last = -1;
+        for (const id of children) {
+            const lock = locks.get(id);
+            if (!lock) continue;
+            const index = designLayerLocation(after, id)!.index;
+            if (index < last) assertDesignLockAllows(lock, id, false);
+            last = index;
         }
     }
 }
