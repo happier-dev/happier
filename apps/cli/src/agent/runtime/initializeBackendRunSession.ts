@@ -213,10 +213,6 @@ function normalizeExistingSessionId(existingSessionId: string | undefined): stri
   return readNonBlankOpaqueIdentifier(existingSessionId) ?? ''
 }
 
-function isTerminalStartedSession(metadata: Metadata): boolean {
-  return String(metadata.startedBy ?? '').trim().toLowerCase() === 'terminal'
-}
-
 /** Returns the server session ID, excluding offline placeholders. */
 function readOnlineSessionId(session: ApiSessionClient): string | null {
   const sessionId = readNonBlankOpaqueIdentifier(session.sessionId)
@@ -438,7 +434,7 @@ export async function initializeBackendRunSession(
   const reportedSessionId = response ? response.id : null
   let ranStartupSideEffects = false
   const freshSessionDaemonReportMode: DaemonReportMode =
-    opts.waitForDaemonReportReadiness || isTerminalStartedSession(metadata)
+    opts.waitForDaemonReportReadiness || metadata.startedBy === 'terminal'
       ? 'background'
       : 'await'
   const runStartupSideEffectsOnce = async (sessionToUse: ApiSessionClient, sessionId: string): Promise<void> => {
