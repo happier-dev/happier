@@ -632,6 +632,17 @@ describe('machineRpcWithServerScope', () => {
         const port = createUiUsageSourceActionPort({ serverId: b.id, accountId: 'account-b', assertCurrent() {} });
         await expect(port({ actionId: 'usage.sources.discover', input: payload }, { surface: 'ui', serverId: b.id }))
             .resolves.toEqual({ sources: [source] });
+
+        // A Stop that never left keeps its own reason; one that was sent without a usable answer stays uncertain.
+        const sent = calls.length;
+        const stop = (machineId: string) => port({ actionId: 'usage.sources.stop',
+            input: { serverId: b.id, machineId, sourceId: source.sourceId } }, { surface: 'ui', serverId: b.id });
+        const refused = await stop('machine-absent');
+        expect(calls).toHaveLength(sent);
+        expect(refused).toMatchObject({ ok: false, errorCode: expect.not.stringMatching('usage_source_mutation_outcome_unknown') });
+        answer = () => { throw new Error('connection lost after sending'); };
+        await expect(stop('machine-plain')).resolves.toMatchObject({ ok: false, errorCode: 'usage_source_mutation_outcome_unknown' });
+        expect(calls.length).toBeGreaterThan(sent);
     });
 
     it('keeps the requester sign-in installation-sealed on the existing Plain Machine carrier', async () => {

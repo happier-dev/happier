@@ -6,6 +6,7 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { prepareApprovalRequest } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { markRpcRequestDisposition } from '@happier-dev/sync-client';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
@@ -197,6 +198,14 @@ describe('credentialed Session Project mutation and Sync row ports', () => {
           .catch(error => ({ errorCode: error.code }));
         expect.soft(usage).toEqual({ sources: [] });
         expect(usageHop).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine-a', method: 'usage.sources.discover' }));
+        // A Stop that never left this computer keeps its own reason; one without an answer stays uncertain.
+        const stopUsage = () => actions.usageSourceAction!({ actionId: 'usage.sources.stop',
+          input: { serverId: homeId, machineId: 'machine-a', sourceId: 'source-a' } }, context);
+        const refused = Object.assign(new Error('Machine unavailable'), { code: 'MACHINE_RPC_UNREACHABLE' });
+        usageHop.mockRejectedValueOnce(markRpcRequestDisposition(refused, 'notSent'));
+        expect.soft(await stopUsage()).toMatchObject({ ok: false, errorCode: 'MACHINE_RPC_UNREACHABLE' });
+        usageHop.mockRejectedValueOnce(markRpcRequestDisposition(refused, 'outcomeUnknown'));
+        expect.soft(await stopUsage()).toMatchObject({ ok: false, errorCode: 'usage_source_mutation_outcome_unknown' });
         usageHop.mockRestore();
         const listed = await executor.execute('projects.list', { serverId: homeId }, context);
         expect(listed, JSON.stringify(listed))

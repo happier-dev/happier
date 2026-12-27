@@ -664,6 +664,8 @@ export function createCliMachineResourceActionDeps(
         ...(usageSourceDismissalTransport ? {
           dismissalTransport: (key, context) => usageSourceDismissalTransport(key, action, context),
         } : {}),
+        wasNotSent: async error =>
+          (await import('@/session/transport/rpc/machineRpc')).readMachineRpcRequestDisposition(error) === 'notSent',
         rpc: async (request, context) => {
           if (!credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
           const call = () => callMachineAction({ machineId: request.input.machineId, serverId: request.input.serverId,

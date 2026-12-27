@@ -41,6 +41,8 @@ export function createUsageSourceActionPort(host: Readonly<{
   serverId: string;
   assertCurrent(context: ActionExecutorContext): void | Promise<void>;
   rpc(request: MachineRequest, context: ActionExecutorContext): Promise<unknown>;
+  /** Whether the transport knows that a failed request never left or was refused before it took effect. */
+  wasNotSent?(error: unknown): boolean | Promise<boolean>;
   dismissalTransport?(key: string, context: ActionExecutorContext): UsageSourceDismissalTransport | Promise<UsageSourceDismissalTransport>;
 }>): UsageSourceActionPort {
   const machine: (request: MachineRequest, context: ActionExecutorContext) => ReturnType<UsageSourceActionPort> = async (request, context) => {
@@ -48,10 +50,10 @@ export function createUsageSourceActionPort(host: Readonly<{
     let raw: unknown;
     try { raw = await host.rpc(request, context); }
     catch (error) {
-      // A read keeps the transport's own reason (locked, not answering, refused): the reader decides what it retains.
+      // A read and a change that was never sent keep the transport's own reason (locked, not answering, refused).
       const code = readRpcErrorCode(error) ?? (error && typeof error === 'object' && 'code' in error
         && typeof error.code === 'string' ? error.code : undefined);
-      return failure(read ? code ?? 'usage_source_unavailable' : 'usage_source_mutation_outcome_unknown');
+      return failure(read || await host.wasNotSent?.(error) ? code ?? 'usage_source_unavailable' : 'usage_source_mutation_outcome_unknown');
     }
     const refused = readActionFailureEnvelope(raw);
     if (refused) return refused;
