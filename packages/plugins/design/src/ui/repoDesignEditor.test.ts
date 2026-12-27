@@ -8,7 +8,7 @@ import {
 } from '../actions/designRepoContracts.js';
 import { createPricingWork } from '../testkit/pricingWork.js';
 import type { DesignEditorMountInput } from './mountDesignEditor.js';
-import { readRepoDesignEditor } from './repoDesignEditor.js';
+import { mergeCheckoutDraft, readRepoDesignEditor } from './repoDesignEditor.js';
 
 const ref: DesignRepoRef = {
   kind: 'repo',
@@ -16,6 +16,22 @@ const ref: DesignRepoRef = {
   machineId: 'machine',
   path: `${DESIGN_REPO_DIRECTORY}/pricing/work.json`,
 };
+
+describe('mergeCheckoutDraft', () => {
+  it('keeps a one-sided parameter edit and refuses when both copies edited the parameter list', () => {
+    const work = createPricingWork();
+    const parameters = [
+      { kind: 'text' as const, key: 'headline', label: 'Headline' },
+      { kind: 'text' as const, key: 'subtitle', label: 'Subtitle' },
+    ];
+    const previous = { ...work, parameters };
+    const draft = { ...work, parameters: [{ ...parameters[0]!, label: 'Draft headline' }, parameters[1]!] };
+    const refreshed = { ...work, parameters: [parameters[0]!, { ...parameters[1]!, label: 'Checkout subtitle' }] };
+    expect(mergeCheckoutDraft(previous, draft, previous).parameters).toEqual(draft.parameters);
+    expect(mergeCheckoutDraft(previous, previous, refreshed).parameters).toEqual(refreshed.parameters);
+    expect(() => mergeCheckoutDraft(previous, draft, refreshed)).toThrow(expect.objectContaining({ code: 'design_invalid_edit' }));
+  });
+});
 
 describe('readRepoDesignEditor', () => {
   it('still closes the media transfer after the read is aborted mid-transfer', async () => {

@@ -62,9 +62,9 @@ function checkoutDraftOverlap(): never {
     message: say('plugins.design.ui.theDraftOverlapsChangesIn', 'The draft overlaps changes in the checkout. Save a copy to keep it.') });
 }
 
-function applyDraftChanges(previous: unknown, draft: unknown, refreshed: unknown, key?: string): unknown {
+function applyDraftChanges(previous: unknown, draft: unknown, refreshed: unknown): unknown {
   if (previous === draft || pluginJsonValuesEqual(previous, draft)) return refreshed;
-  if ((key === 'roots' || key === 'children') && Array.isArray(previous) && Array.isArray(draft) && Array.isArray(refreshed)
+  if ((Array.isArray(previous) || Array.isArray(draft) || Array.isArray(refreshed))
     && !pluginJsonValuesEqual(previous, refreshed) && !pluginJsonValuesEqual(draft, refreshed)) checkoutDraftOverlap();
   if (!isRecord(previous) || !isRecord(draft) || !isRecord(refreshed)) return draft;
   const keys = new Set([...Object.keys(previous), ...Object.keys(draft), ...Object.keys(refreshed)]);
@@ -72,7 +72,7 @@ function applyDraftChanges(previous: unknown, draft: unknown, refreshed: unknown
     const current = Object.hasOwn(refreshed, key) ? refreshed[key] : undefined;
     const before = Object.hasOwn(previous, key) ? previous[key] : undefined;
     const after = Object.hasOwn(draft, key) ? draft[key] : undefined;
-    const value = applyDraftChanges(before, after, current, key);
+    const value = applyDraftChanges(before, after, current);
     return value === undefined ? [] : [[key, value]];
   }));
 }
