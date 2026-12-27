@@ -236,7 +236,11 @@ export type PostgresSessionAccessRawRow = Readonly<{
     grants: readonly PostgresSessionAccessGrantJson[] | string | null;
 }>;
 
-function buildPostgresSessionAccessProjectionSql(includePlacement: boolean): string {
+export type PostgresSessionPageAccessRawRow = PostgresSessionAccessRawRow & Readonly<{
+    needsTeamAuthQualification: boolean;
+}>;
+
+function buildPostgresSessionAccessProjectionSql(includePlacement: boolean, includePageQualification = false): string {
     return `SELECT
     s."id",
     s."primaryTeamId",
@@ -251,11 +255,13 @@ function buildPostgresSessionAccessProjectionSql(includePlacement: boolean): str
     s."latestTurnId",
     s."updatedAt",
     CAST(owner_acc."status" AS TEXT) AS "accountStatus",
-    grant_agg."grants" AS "grants"
+    grant_agg."grants" AS "grants"${includePageQualification ? `,
+    s."accountId" <> ($2::text[])[1] AND grant_agg."hasCollectiveGrant" AS "needsTeamAuthQualification"` : ''}
 FROM "Session" s
 INNER JOIN "Account" owner_acc ON owner_acc."id" = s."accountId"
 LEFT JOIN LATERAL (
-    SELECT COALESCE(jsonb_agg(grant_row), '[]'::jsonb) AS "grants"
+    SELECT COALESCE(jsonb_agg(grant_row), '[]'::jsonb) AS "grants"${includePageQualification ? `,
+        COALESCE(bool_or(grant_row->>'principalKind' IN ('team', 'group')), FALSE) AS "hasCollectiveGrant"` : ''}
     FROM (
         SELECT
             jsonb_build_object(
@@ -367,6 +373,8 @@ WHERE s."id" = ANY($1::text[])`;
 }
 
 export const POSTGRES_SESSION_ACCESS_PROJECTION_SQL = buildPostgresSessionAccessProjectionSql(false);
+// Page callers supply one requester and qualify collective grants through the portable reader.
+export const POSTGRES_SESSION_PAGE_ACCESS_PROJECTION_SQL = buildPostgresSessionAccessProjectionSql(false, true);
 const POSTGRES_SESSION_ACCESS_WITH_PLACEMENT_SQL = buildPostgresSessionAccessProjectionSql(true);
 
 

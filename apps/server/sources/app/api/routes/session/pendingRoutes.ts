@@ -45,9 +45,9 @@ import { postgresAccountDisplayProfileJsonSql, type AccountDisplayProfileRow } f
 import {
     isSessionCollaborationEnabled,
     parsePostgresSessionAccessRawRow,
-    POSTGRES_SESSION_ACCESS_PROJECTION_SQL,
+    POSTGRES_SESSION_PAGE_ACCESS_PROJECTION_SQL,
     resolveSessionAccessForOperation,
-    type PostgresSessionAccessRawRow,
+    type PostgresSessionPageAccessRawRow,
 } from "@/app/session/access/sessionAccess";
 import { mapPendingMessageRow, type PendingMessageRowRaw } from "@/app/session/pending/mapPendingMessageRow";
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
@@ -141,7 +141,7 @@ function pendingAuthenticationStatus(error: string): 403 | 503 | null {
     return null;
 }
 
-type PostgresSingleStatementPendingRow = PostgresSessionAccessRawRow & Readonly<{
+type PostgresSingleStatementPendingRow = PostgresSessionPageAccessRawRow & Readonly<{
     session_pendingVersion: number | bigint;
     authorProfiles: readonly AccountDisplayProfileRow[] | string | null;
     pm_localId: string | null;
@@ -250,7 +250,7 @@ async function tryListMainPendingMessagesPostgres(params: Readonly<{
         [...PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1],
     ];
     const cteSql = `WITH session_access AS (
-${POSTGRES_SESSION_ACCESS_PROJECTION_SQL}
+${POSTGRES_SESSION_PAGE_ACCESS_PROJECTION_SQL}
 ),
 queued_rows AS (
     SELECT
@@ -262,6 +262,7 @@ queued_rows AS (
         ON pm."sessionId" = sa."id"
        AND pm."targetExecutionRunId" IS NULL
        AND pm."status" = 'queued'
+    WHERE NOT sa."needsTeamAuthQualification"
 ),
 discarded_rows AS (
     SELECT
@@ -274,7 +275,7 @@ discarded_rows AS (
        AND pm."targetExecutionRunId" IS NULL
        AND pm."status" = 'discarded'
        AND (pm."discardedReason" IS NULL OR pm."discardedReason" <> ALL($6::text[]))
-    WHERE $5::boolean
+    WHERE $5::boolean AND NOT sa."needsTeamAuthQualification"
 ),
 pending_rows AS (
     SELECT * FROM queued_rows
@@ -292,7 +293,7 @@ SELECT
     sa."acceptedThroughServerSeq", sa."materializationPublicationId",
     sa."materializedThroughSourceAt", sa."publishedThroughServerSeq",
     sa."metadataLayoutVersion", sa."latestTurnId", sa."updatedAt",
-    sa."accountStatus",
+    sa."accountStatus", sa."needsTeamAuthQualification",
     s_ver."pendingVersion" AS "session_pendingVersion",
     CASE WHEN op."__ord" IS NULL OR op."__ord" = 1 THEN sa."grants" ELSE NULL END AS "grants",
     op."pm_localId"${localIdsOnly ? "" : POSTGRES_PENDING_FULL_OUTER_COLUMNS_SQL}
@@ -315,11 +316,9 @@ ORDER BY op."__ord" ASC NULLS LAST`;
     if (!firstRow) return { ok: false, error: "session-not-found" };
     if (typeof firstRow.id !== "string" || typeof firstRow.accountId !== "string") return null;
 
-    const sessionAccessRow = parsePostgresSessionAccessRawRow(firstRow);
-    const needsTeamAuthQualification = sessionAccessRow.accountId !== params.actorUserId
-        && sessionAccessRow.grants.some(grant => grant.team !== null || grant.teamGroup !== null);
-    if (needsTeamAuthQualification) return null;
+    if (firstRow.needsTeamAuthQualification) return null;
 
+    const sessionAccessRow = parsePostgresSessionAccessRawRow(firstRow);
     const decision = await resolveSessionAccessForOperation(db, {
         accountId: params.actorUserId,
         sessionId: params.sessionId,

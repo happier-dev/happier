@@ -15,7 +15,7 @@ import { resolveSessionTurnProjectionSeqs, type SessionTurnProjectionSeqs } from
 import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import { postgresAccountDisplayProfileJsonSql, type AccountDisplayProfileRow } from "@/app/account/profile/accountDisplayProfile";
-import { isSessionCollaborationEnabled, parsePostgresSessionAccessRawRow, POSTGRES_SESSION_ACCESS_PROJECTION_SQL, readSessionAccessProjectionRowInTx, resolveSessionAccessForOperation, type PostgresSessionAccessRawRow } from '@/app/session/access/sessionAccess';
+import { isSessionCollaborationEnabled, parsePostgresSessionAccessRawRow, POSTGRES_SESSION_PAGE_ACCESS_PROJECTION_SQL, readSessionAccessProjectionRowInTx, resolveSessionAccessForOperation, type PostgresSessionPageAccessRawRow } from '@/app/session/access/sessionAccess';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
@@ -41,7 +41,7 @@ function buildSingleStatementMessagePageCteSql(
     let sql = messagePageCteSqlCache.get(key);
     if (sql !== undefined) return sql;
     sql = `WITH session_access AS (
-${POSTGRES_SESSION_ACCESS_PROJECTION_SQL}
+${POSTGRES_SESSION_PAGE_ACCESS_PROJECTION_SQL}
 ),
 page_rows AS (
     SELECT
@@ -70,7 +70,7 @@ page_rows AS (
         (m."toolOutputBytes" IS NOT NULL) AS "msg_hasToolOutput"
     FROM session_access sa
     INNER JOIN "SessionMessage" m ON m."sessionId" = sa."id"
-    WHERE ${filterSql}
+    WHERE NOT sa."needsTeamAuthQualification" AND ${filterSql}
     ORDER BY m."seq" ${orderDirection}
     LIMIT ${limitParam}
 ),
@@ -91,7 +91,7 @@ SELECT
     sa."acceptedThroughServerSeq", sa."materializationPublicationId",
     sa."materializedThroughSourceAt", sa."publishedThroughServerSeq",
     sa."metadataLayoutVersion", sa."latestTurnId", sa."updatedAt",
-    sa."accountStatus",
+    sa."accountStatus", sa."needsTeamAuthQualification",
     CASE WHEN pr."__rn" IS NULL OR pr."__rn" = 1 THEN sa."grants" ELSE NULL END AS "grants",
     CASE WHEN pr."__rn" IS NULL OR pr."__rn" = 1 THEN ap."profiles" ELSE NULL END AS "authorProfiles",
     pr."msg_id", pr."msg_sessionId", pr."msg_seq", pr."msg_localId", pr."msg_sidechainId",
@@ -120,7 +120,7 @@ ORDER BY pr."__rn" ASC NULLS LAST`;
     return sql;
 }
 
-type PostgresSingleStatementMessagePageRow = PostgresSessionAccessRawRow & Readonly<{
+type PostgresSingleStatementMessagePageRow = PostgresSessionPageAccessRawRow & Readonly<{
     authorProfiles: readonly AccountDisplayProfileRow[] | string | null;
     reactionFacts: readonly unknown[] | string | null;
     msg_id: string | null;
@@ -287,10 +287,8 @@ export async function readSessionMessagePage(input: Readonly<{
             if (!firstRow) {
                 return { status: 404, body: { error: 'Session not found' } };
             }
-            const sessionAccessRow = parsePostgresSessionAccessRawRow(firstRow);
-            const needsTeamAuthQualification = sessionAccessRow.accountId !== userId
-                && sessionAccessRow.grants.some(grant => grant.team !== null || grant.teamGroup !== null);
-            if (!needsTeamAuthQualification) {
+            if (!firstRow.needsTeamAuthQualification) {
+                const sessionAccessRow = parsePostgresSessionAccessRawRow(firstRow);
                 const accessDecision = await resolveSessionAccessForOperation(db, {
                     accountId: userId,
                     sessionId,
