@@ -19,6 +19,7 @@ export const WEB_HMR_OPT_OUT_SESSION_STORAGE_KEY = 'happier.web.hmrOptOut';
 
 declare global {
     // Per-tab opt-out flag used by our Expo async-require shim (see metro.config.js).
+    // An automated browser opts out by default: with many of them open, one change reloaded them all together.
     // When true, web HMR is initialized but disabled (no Fast Refresh / autoreload).
     // When false/undefined, default Expo web dev behavior remains unchanged.
     // eslint-disable-next-line no-var
@@ -55,9 +56,11 @@ export function stripWebHmrOptOutQueryParam(url: URL): boolean {
 export function resolveWebHmrOptOutResolution({
     url,
     sessionValue,
+    automated = false,
 }: {
     url: URL;
     sessionValue: string | null;
+    automated?: boolean;
 }): WebHmrOptOutResolution {
     const action = resolveWebHmrOptOutActionFromUrl(url);
     const hadQueryParam = url.searchParams.has(WEB_HMR_OPT_OUT_QUERY_PARAM);
@@ -66,13 +69,14 @@ export function resolveWebHmrOptOutResolution({
         return { disabled: true, nextSessionValue: 'disabled', shouldStripQueryParam: true };
     }
 
-    if (action === 'enable' || action === 'reset') {
-        return { disabled: false, nextSessionValue: null, shouldStripQueryParam: true };
+    if (action === 'enable') {
+        return { disabled: false, nextSessionValue: 'enabled', shouldStripQueryParam: true };
     }
 
+    const nextSessionValue = action === 'reset' ? null : sessionValue;
     return {
-        disabled: sessionValue === 'disabled',
-        nextSessionValue: sessionValue ?? null,
+        disabled: nextSessionValue === 'disabled' || (automated && nextSessionValue !== 'enabled'),
+        nextSessionValue,
         shouldStripQueryParam: hadQueryParam,
     };
 }
@@ -150,11 +154,7 @@ export function setWebHmrOptOutDisabledForWebTab({
     sessionStorage: SessionStorageLike;
     globalTarget?: WebSocketGlobalTargetLike;
 }): WebHmrOptOutRuntimeState {
-    if (disabled) {
-        sessionStorage.setItem(WEB_HMR_OPT_OUT_SESSION_STORAGE_KEY, 'disabled');
-    } else {
-        sessionStorage.removeItem(WEB_HMR_OPT_OUT_SESSION_STORAGE_KEY);
-    }
+    sessionStorage.setItem(WEB_HMR_OPT_OUT_SESSION_STORAGE_KEY, disabled ? 'disabled' : 'enabled');
 
     globalTarget.__HAPPIER_WEB_HMR_OPT_OUT__ = disabled;
     return readWebHmrOptOutRuntimeState({ sessionStorage, globalTarget });
@@ -334,7 +334,9 @@ export function installWebHmrOptOutForWebTab({
     history: HistoryLike;
 }): boolean {
     const sessionValue = sessionStorage.getItem(WEB_HMR_OPT_OUT_SESSION_STORAGE_KEY);
-    const res = resolveWebHmrOptOutResolution({ url, sessionValue });
+    const automated = typeof navigator !== 'undefined'
+        && (navigator.webdriver === true || /Headless/.test(navigator.userAgent ?? ''));
+    const res = resolveWebHmrOptOutResolution({ url, sessionValue, automated });
 
     if (res.nextSessionValue === null) {
         if (sessionValue !== null) {
