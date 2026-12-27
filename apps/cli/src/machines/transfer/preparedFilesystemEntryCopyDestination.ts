@@ -1,5 +1,5 @@
-import { lstat, mkdir, readdir, readlink, rename } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { lstat, mkdir, rename } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { currentWorkspaceSource, runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
@@ -10,6 +10,7 @@ import type { WorkspaceSyncEntryExpectationV1 } from '@happier-dev/protocol';
 import {
   authorizeFilesystemMutationPath,
   isFilesystemMutationRootPath,
+  refuseFilesystemMaterial,
   type FilesystemMutationDeps,
 } from '@/rpc/handlers/fileSystem/pathMutationExecution';
 import { stageWorkspaceSyncEntryExport } from '@/workspaces/sync/workspaceSyncEntryTransfer';
@@ -39,10 +40,13 @@ export type PreparedFilesystemEntryCopyDestinationInput = Readonly<{
   /** Owned by the containing prepared copy operation, never a caller-supplied OS path. */
   stagingDirectory: string;
   recoveryDirectory: string;
-  requestPayload: Parameters<typeof stageWorkspaceSyncEntryExport>[0]['requestPayload'];
   assertCurrentAuthority: () => Promise<void>;
   signal?: AbortSignal;
-}>;
+}> & (
+  | Readonly<{ requestPayload: Parameters<typeof stageWorkspaceSyncEntryExport>[0]['requestPayload'] }>
+  /** A private copy captured on this Machine, permissions included. */
+  | Readonly<{ materialPath: string | null }>
+);
 
 function refuse(code: string, message: string): never {
   throw Object.assign(new Error(message), { code });
@@ -108,26 +112,13 @@ export function createPreparedFilesystemEntryCopyDestination(
     if (missingParent && expectedDestination.kind !== 'missing') refuse('conflict_changed', 'A missing destination parent changed before staging');
     if (expectedDestination.kind !== 'missing' && !input.overwrite) refuse('destination_exists', 'Destination already exists');
 
-    const materialPath = await stageWorkspaceSyncEntryExport({
+    const materialPath = 'materialPath' in input ? input.materialPath : await stageWorkspaceSyncEntryExport({
       operationId: input.operationId, stagingDirectory: input.stagingDirectory, expectation: input.expectation,
       requestPayload: async (request) => { await assertAuthority(); await input.requestPayload(request); },
     });
     if (materialPath === null) refuse('source_missing', 'The prepared source entry is missing');
-    const validateMaterial = async (material: string, prospective: string): Promise<void> => {
-      const authorized = authorizeFilesystemMutationPath(prospective, root.resolvedPath, 'write', admission);
-      if (!authorized.valid) refuse('access_denied', authorized.error);
-      const stats = await lstat(material);
-      if (stats.isSymbolicLink()) {
-        // A symlink's tilde is literal. Resolve it before the canonical user-path
-        // helper so it cannot be mistaken for home expansion at this boundary.
-        const target = resolve(dirname(prospective), await readlink(material));
-        const admittedTarget = authorizeFilesystemMutationPath(target, root.resolvedPath, 'write', admission);
-        if (!admittedTarget.valid) refuse('access_denied', admittedTarget.error);
-      } else if (stats.isDirectory()) {
-        for (const name of await readdir(material)) await validateMaterial(join(material, name), join(prospective, name));
-      }
-    };
-    await validateMaterial(materialPath, destination.resolvedPath);
+    const refused = await refuseFilesystemMaterial(materialPath, destination.resolvedPath, root.resolvedPath, 'write', admission);
+    if (refused) refuse('access_denied', refused.error);
     let applyMaterialPath = materialPath;
     let selectedExpectation: WorkspaceSyncEntryExpectationV1 = input.expectation;
     if (missingParent) {

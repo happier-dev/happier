@@ -1,7 +1,7 @@
 import * as z from 'zod/mini';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { realpathSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readlink, rm } from 'fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -32,9 +32,8 @@ import { validatePath } from '../pathSecurity';
 import { filesystemPathComparisonKey, type FilesystemAccessPolicy } from './accessPolicy/filesystemAccessPolicy';
 import { authorizeFilesystemPath, authorizeFilesystemPathWithinRoot } from './accessPolicy/filesystemPathAuthorization';
 import { assertFilesystemEffectCurrent } from './accessPolicy/filesystemEffectAdmission';
-import { writeTransferPayloadSourceToFile } from '@/machines/transfer/transferPayloadFileSink';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
-import { installWorkspaceTree } from '@/workspaces/source/copyWorkspaceTree';
+import { installWorkspaceTree, replaceWorkspaceEntry } from '@/workspaces/source/copyWorkspaceTree';
 
 type StatFileRequest = WorkspaceStatFileRequestV1 | WorkspaceStatFileRequestV2;
 
@@ -144,6 +143,27 @@ function authorizeMutationPath(path: string, rootPath: string | undefined, mode:
   });
 }
 
+/** The refusal for the first entry of private material that may not stand at `path`, links by their target. */
+export async function refuseFilesystemMaterial(
+  material: string, path: string, rootPath: string, mode: 'read' | 'write', deps: FilesystemMutationDeps,
+): Promise<Extract<ReturnType<typeof authorizeFilesystemMutationPath>, { valid: false }> | null> {
+  const admitted = authorizeFilesystemMutationPath(path, rootPath, mode, deps);
+  if (!admitted.valid) return admitted;
+  const stats = await lstat(material);
+  if (stats.isSymbolicLink()) {
+    // A symlink's tilde is literal. Resolve it before the canonical user-path
+    // helper so it cannot be mistaken for home expansion at this boundary.
+    const target = authorizeFilesystemMutationPath(resolvePath(dirname(path), await readlink(material)), rootPath, mode, deps);
+    return target.valid ? null : target;
+  }
+  if (!stats.isDirectory()) return null;
+  for (const name of await readdir(material)) {
+    const refused = await refuseFilesystemMaterial(join(material, name), join(path, name), rootPath, mode, deps);
+    if (refused) return refused;
+  }
+  return null;
+}
+
 async function pathExists(path: string): Promise<boolean> {
   try {
     await currentWorkspaceSource().lstat(path);
@@ -199,7 +219,11 @@ export async function executeFilesystemMutationAction(
     }
     // Establish source existence before any destructive overwrite of the destination.
     const sourceEntry = await source.lstat(from.resolvedPath);
-    if (await pathExists(to.resolvedPath) && !input.overwrite) return filesystemMutationFailure('Destination already exists', 'destination_exists');
+    const destinationEntry = await source.lstat(to.resolvedPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (destinationEntry && !input.overwrite) return filesystemMutationFailure('Destination already exists', 'destination_exists');
     if (actionId === 'daemon.filesystem.copy') {
       const recursive = 'recursive' in input && input.recursive;
       if (sourceEntry.isDirectory() && !recursive) return filesystemMutationFailure('Refusing to copy a directory without recursive=true', 'recursive_required');
@@ -215,10 +239,9 @@ export async function executeFilesystemMutationAction(
       // Resolve after this owner is initialized: the shared destination port
       // consumes these canonical admission helpers, not a second effect path.
       const [{ observeWorkspaceSyncEntryAtRoot }, { captureWorkspaceSyncEntryAtRoot },
-        { createWorkspaceSyncEntryExport }, { createPreparedFilesystemEntryCopyDestination }] = await Promise.all([
+        { createPreparedFilesystemEntryCopyDestination }] = await Promise.all([
         import('@/workspaces/sync/workspaceSyncFileRead'),
         import('@/workspaces/sync/workspaceSyncConflicts'),
-        import('@/workspaces/sync/workspaceSyncEntryTransfer'),
         import('@/machines/transfer/preparedFilesystemEntryCopyDestination'),
       ]);
       const assertCurrentAuthority = async () => {
@@ -241,27 +264,13 @@ export async function executeFilesystemMutationAction(
         const captured = await captureWorkspaceSyncEntryAtRoot({ rootPath,
           relativePath: relative(rootPath, from.resolvedPath), expected: expectation,
           captureDirectory, operationId, assertCurrentAuthority });
-        const exported = await createWorkspaceSyncEntryExport({ operationId, ...captured,
-          assertEntryAllowed: entry => {
-            const sourcePath = join(from.resolvedPath, ...entry.relativePath.split('/').slice(1));
-            const admitted = authorizeMutationPath(sourcePath, rootPath, 'read', params);
-            if (!admitted.valid) throw Object.assign(new Error(admitted.error), { code: admitted.errorCode });
-            if (entry.kind === 'symlink') {
-              const target = authorizeMutationPath(resolvePath(dirname(sourcePath), entry.target), rootPath, 'read', params);
-              if (!target.valid) throw Object.assign(new Error(target.error), { code: target.errorCode });
-            }
-          },
-        });
+        const refused = captured.materialPath === null ? null
+          : await refuseFilesystemMaterial(captured.materialPath, from.resolvedPath, rootPath, 'read', params);
+        if (refused) throw Object.assign(new Error(refused.error), { code: refused.errorCode });
         const outcome = await createPreparedFilesystemEntryCopyDestination(params)({ operationId, rootPath,
           path: to.resolvedPath, overwrite: input.overwrite, recursive, expectation: captured.expectation,
           stagingDirectory: join(custody, 'stage'), recoveryDirectory, assertCurrentAuthority, signal: params.signal,
-          requestPayload: async ({ transferId, destinationPath }) => {
-            const payload = transferId === operationId ? exported.payloadSource
-              : await exported.onDemandScope.resolvePayloadSourceOnOpen({ transferId, requestBody: null });
-            if (payload.kind === 'buffer') await writeFile(destinationPath, payload.payload);
-            else if (payload.kind === 'file') await copyFile(payload.filePath, destinationPath);
-            else await writeTransferPayloadSourceToFile({ source: payload, destinationPath });
-          },
+          materialPath: captured.materialPath,
         });
         if (outcome.status === 'recovery_needed') {
           retainCustody = true;
@@ -274,14 +283,14 @@ export async function executeFilesystemMutationAction(
         if (!retainCustody) await rm(custody, { recursive: true, force: true });
       }
     }
-    if (input.overwrite && await pathExists(to.resolvedPath)) {
-      await params.assertCurrentAuthority?.();
-      await source.rm(to.resolvedPath, { recursive: true, force: true });
-    }
     await params.assertCurrentAuthority?.();
     await source.mkdir(dirname(to.resolvedPath), { recursive: true });
     await params.assertCurrentAuthority?.();
-    await source.rename(from.resolvedPath, to.resolvedPath);
+    // The system replaces a file by a file in one step, on Windows too, but not where a folder is involved.
+    if (destinationEntry && (sourceEntry.isDirectory() || destinationEntry.isDirectory())) {
+      const outcome = await replaceWorkspaceEntry(source, from.resolvedPath, to.resolvedPath);
+      if (outcome.status === 'restored') throw outcome.error;
+    } else await source.rename(from.resolvedPath, to.resolvedPath);
     return { success: true };
   } catch (error) {
     if (params.signal?.aborted) return filesystemMutationFailure('Filesystem mutation cancelled before commit', 'cancelled');
