@@ -97,12 +97,10 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
       const run = presentNewSessionManagedRun(
         draft({ progress: { kind: 'failed', code: errorCode, operation } }),
       );
-      expect(run?.kind === 'run' && run.failure?.cause).toContain(
-        errorCode === 'native_install_failed'
-          ? t('managedMachines.creation.stoppedAtStep', { step: t('managedMachines.creation.create') })
-          : t('managedMachines.creation.homeNotGuestReachable'),
-      );
-      if (errorCode === 'native_install_failed') expect(run?.kind === 'run' && run.failure?.cause).not.toContain(raw);
+      // Its step strip names the failed step, so a failure without a known cause adds no words to it.
+      expect(run?.kind === 'run' && run.failure?.cause).toBe(
+        errorCode === 'native_install_failed' ? '' : t('managedMachines.creation.homeNotGuestReachable'));
+      expect(stepStates(run)?.[0]).toEqual(['create', 'failed']);
     },
   );
 
@@ -121,10 +119,10 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
     },
   );
 
-  it('names the step when a refusal before any operation has no words', () => {
+  it('leaves it to the step strip when a refusal before any operation has no words', () => {
     const run = presentNewSessionManagedRun(draft({ progress: { kind: 'failed', code: 'some_unknown_code' } }));
-    expect(run?.kind === 'run' && run.failure?.cause).toBe(
-      t('managedMachines.creation.stoppedAtStep', { step: t('managedMachines.creation.create') }));
+    expect(run?.kind === 'run' && run.failure).toEqual({ cause: '', details: 'some_unknown_code' });
+    expect(stepStates(run)?.[0]).toEqual(['create', 'failed']);
   });
 
   it('asks to keep this device open only while it does the work itself', () => {
@@ -240,6 +238,7 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
     const progress = { kind: 'failed', code: 'installation_failed', managedId: row.id, retryInstallationAvailable: true } as const;
     const mayBill = t('managedMachines.creation.interruptedMayBill');
     expect(failedWith(progress, row)?.failure?.cause).toContain(mayBill);
+    expect(failedWith({ ...progress, code: 'some_unknown_code' }, row)?.failure?.cause).toBe(mayBill);
     // Nothing was made, or nobody knows of a computer: no such claim.
     expect(failedWith(progress, { ...row, allocation: 'unsubmitted', resource: undefined })?.failure?.cause).not.toContain(mayBill);
     expect(failedWith({ kind: 'failed', code: 'home_not_guest_reachable' })?.failure?.cause).not.toContain(mayBill);

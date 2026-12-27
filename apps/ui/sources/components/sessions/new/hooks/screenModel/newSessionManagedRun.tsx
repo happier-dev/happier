@@ -196,7 +196,7 @@ export function presentNewSessionManagedRun(
     const left = progress.kind !== 'failed' || progress.stateUnread || made?.allocation !== 'bound' ? null
       : funding?.kind !== 'home' && mayBill(made, receipt) ? t('managedMachines.creation.interruptedMayBill') : t('managedMachines.creation.stoppedCause');
     const stoppedByPerson = progress.kind === 'failed' && progress.stoppedByPerson === true;
-    const cause = left ? [...new Set([...(stoppedByPerson ? [] : [run.failure.cause]), left])].join(' ') : run.failure.cause;
+    const cause = left ? [...new Set([...(stoppedByPerson || !run.failure.cause ? [] : [run.failure.cause]), left])].join(' ') : run.failure.cause;
     return {
       kind: 'run',
       title: run.title,

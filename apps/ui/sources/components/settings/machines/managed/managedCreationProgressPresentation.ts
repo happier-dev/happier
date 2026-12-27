@@ -237,16 +237,16 @@ export function presentManagedCreationRun(
         : progress.removalFailed ? { title: t('managedMachines.creation.removalFailedTitle', { name: machineName }),
           cause: described.failureMessage ?? t('managedMachines.creation.stoppedCause') }
         : null;
-  // No cause in words: the step that failed is what is known, and Technical details only hold the cause when they say more than the code.
+  // No cause in words: the step that failed is what is known. The step strip shows it, so its sentence is apart, for a
+  // place without the strip. Technical details only hold the cause when they say more than the code.
   const failedStep = runSteps.find(step => step.state === 'failed');
   const detailsSayMore = code !== undefined && describeManagedActionFailureDiagnostic(code, described.operation?.error?.details, undefined,
     progress.kind === 'failed' && progress.diagnosticDetail ? progress.failureCause : undefined) !== code;
-  const unworded = [
-    ...(failedStep ? [t('managedMachines.creation.stoppedAtStep', { step: CREATION_STAGE_TITLE[failedStep.id]() })] : []),
-    ...(!failedStep || detailsSayMore ? [t('approvals.failureUnworded')] : []),
-  ].join(' ');
+  const unworded = !failedStep || detailsSayMore ? t('approvals.failureUnworded') : '';
   const cause = settled ? settled.cause : setupFailed ? t('managedMachines.creation.setupFailedCause')
     : described.failureMessage ?? (described.failed ? code ? unworded : t('newSession.failedToStart') : null);
+  const stoppedAtStep = failedStep && described.failed && code && cause === unworded
+    ? t('managedMachines.creation.stoppedAtStep', { step: CREATION_STAGE_TITLE[failedStep.id]() }) : undefined;
   return {
     title: settled ? settled.title : setupFailed ? t('managedMachines.creation.setupFailedTitle', { name: machineName })
       : described.failed ? t('managedMachines.creation.startFailed', { name: machineName })
@@ -255,7 +255,7 @@ export function presentManagedCreationRun(
       : t('managedMachines.creation.starting', { name: machineName }),
     steps,
     activeStepStartedAtMs: runSteps.find(step => step.state === 'running')?.startedAt ?? null,
-    failure: described.failed && cause ? { cause, ...(diagnostic && !(progress.kind === 'failed' && progress.stoppedByPerson) ? { details: diagnostic } : {}) } : null,
+    failure: described.failed && cause !== null ? { cause, ...(stoppedAtStep ? { stoppedAtStep } : {}), ...(diagnostic && !(progress.kind === 'failed' && progress.stoppedByPerson) ? { details: diagnostic } : {}) } : null,
     line: settled ? settled.title : described.failed ? t('managedMachines.creation.startFailedQueued')
       : described.stopping ? t('runs.stop.stoppingLabel')
       : currentIndex >= 0 ? t('managedMachines.creation.startingStep', { name: machineName, current: currentIndex + 1, total: steps.length })

@@ -1100,7 +1100,7 @@ export function useCreateNewSession(params: Readonly<{
                     // The card went with its composer, so a Delete that failed says so by itself.
                     if (!isCurrent() || value.kind !== 'failed' || value.stoppedByPerson) return;
                     const run = presentManagedCreationRun(readManagedMachineSelectionName(managedDraft) ?? t('managedMachines.picker.newMachine'), value);
-                    if (run?.failure) Modal.alert(run.title, run.failure.cause);
+                    if (run?.failure) Modal.alert(run.title, [run.failure.stoppedAtStep, run.failure.cause].filter(Boolean).join(' '));
                     return;
                 }
                 if (isCurrent()) setManagedProgress({ signature: cancelled.signal.aborted ? readLaunchIntent(latestParamsRef.current) : signature,

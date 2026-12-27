@@ -1390,6 +1390,16 @@ describe('PendingMessagesTranscriptBlock', () => {
             await failed.unmount();
         });
 
+        it('leaves a failure without a known cause to the failed step above, and keeps its technical details', async () => {
+            const screen = await renderWithRun({ kind: 'run', rowId: 'p1', title: 'Couldn’t start box', mark: null,
+                steps: [{ id: 'create', label: 'Create machine', state: 'succeeded' }, { id: 'install', label: 'Install Happier', state: 'failed' }],
+                activeStepStartedAtMs: null, failure: { cause: '', details: 'bootstrap.failed' }, busy: false }, ['p1']);
+            expect(screen.findByTestId('pendingMessages.managedRun.details')).not.toBeNull();
+            const row = screen.findByTestId('pendingMessages.managedRun.cause')!;
+            expect(row.findAll(node => node.props.name === 'warning')).toEqual([]);
+            await screen.unmount();
+        });
+
         it.each([null, 'installation_failed'])('names what Cancel does when its producer says so (failure %s)', async cause => {
             const screen = await renderWithRun({ kind: 'run', rowId: 'p1', title: 'Starting box', mark: null, steps, activeStepStartedAtMs: null,
                 failure: cause ? { cause } : null, busy: false, onCancel: vi.fn(), cancelLabel: 'Cancel and delete' }, ['p1']);

@@ -10630,8 +10630,9 @@ export const zhHans: TranslationStructure = {
           count > 0 ? `待发送 (+${count})` : "待发送",
         updatesWaiting: ({ count }: { count: number }) => `${count} 条更新等待下一轮`,
         answerWaitsForComputer: '智能体的电脑开机后就会收到',
-        answerWakesComputer: '智能体的电脑正在休眠。你回答后它会被唤醒。',
-        answerWaitsForSleepingComputer: '智能体的电脑正在休眠。你的回答会等到它开机。',
+        answerComputerAsleep: '智能体的电脑正在休眠。',
+        answerWakesComputer: '你回答后它会被唤醒。',
+        answerWaitsForSleepingComputer: '你的回答会等到它开机。',
         deliveryStatus: {
           blocked: '已阻止',
           held: '暂缓',
