@@ -372,8 +372,11 @@ export async function resolveManagedWakeTargetInTx(tx: Tx, input: ManagedWakeTar
 }
 
 /** Workflows recover or publish each origin from one set of current wake bindings. */
-async function resolveManagedWakeTargetsInTx(tx: Tx, inputs: readonly ManagedWakeTargetInput[]) {
-    const bindings = await readManagedWakeTargetBindingsInTx(tx, inputs);
+async function resolveManagedWakeTargetsInTx(tx: Tx, inputs: readonly ManagedWakeTargetInput[],
+    admittedBindings?: ReadonlyMap<string, Awaited<ReturnType<typeof readManagedWakeTargetBindingInTx>>>) {
+    const bindings = admittedBindings
+        ? inputs.map(({ machineId }) => admittedBindings.get(machineId))
+        : await readManagedWakeTargetBindingsInTx(tx, inputs);
     return inputs.flatMap((input, index) => {
         const binding = bindings[index];
         const target = projectManagedWakeTarget(input, binding);
@@ -760,6 +763,7 @@ export async function publishManagedRunWakeInTx(tx: Tx, input: Readonly<{
     accountId: string;
     runId: string;
     cursor: AccountChangePublication;
+    admittedWakeBindings?: ReadonlyMap<string, Awaited<ReturnType<typeof readManagedWakeTargetBindingInTx>>>;
     prefetchedRun?: Readonly<{
         id: string;
         accountId: string;

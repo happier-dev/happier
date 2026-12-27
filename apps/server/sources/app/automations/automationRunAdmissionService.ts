@@ -23,6 +23,7 @@ import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/wo
 import { afterTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { publishManagedPresetAcquisitionWakeInTx, publishManagedRunWakeInTx, type AdmittedManagedPresetTarget } from '@/app/machines/managed/managedWake';
+import { readManagedWakeTargetBindingsInTx, type readManagedWakeTargetBindingInTx } from '@/app/machines/managed/managedWakeBinding';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { choosesComputerAtAdmission, PRESET_MANAGED_BY_OTHER_MEMBER, readAutomationMachinePoolSelection, readPresetsManagedByOtherMembersInTx, type AutomationMachinePoolRefusalCode, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
 import { projectAdmittedAutomationPresetPlacement, withAdmittedTriggerDefinition } from './automationRunPresetPlacement';
@@ -329,15 +330,7 @@ const automationAdmissionDefinitionSelect = {
                     replacedByMachineId: true,
                     active: true,
                     presenceTransitions: true,
-                    managedResource: {
-                        select: {
-                            creationState: true,
-                            archivedAt: true,
-                            desired: true,
-                            allocation: true,
-                            wakeOnAcceptedMessage: true,
-                        },
-                    },
+                    managedResource: { select: { id: true } },
                 },
             },
         },
@@ -388,6 +381,8 @@ type QualifyNewAutomationRuns = (
     triggers: ReadonlyMap<string, AutomationAdmissionTrigger & AutomationActionTriggerColumns>,
 ) => Promise<ReadonlyMap<AutomationRunAdmissionRequest, NewAutomationRunQualification>>;
 
+type ManagedWakeBindings = ReadonlyMap<string, Awaited<ReturnType<typeof readManagedWakeTargetBindingInTx>>>;
+
 type PreparedAutomationRunAdmission = Readonly<{
     request: AutomationRunAdmissionRequest;
     cause: AutomationRunAdmissionCause;
@@ -400,6 +395,7 @@ type PreparedAutomationRunAdmission = Readonly<{
             machine: Readonly<{ accountId: string; installationId: string | null }> }>[];
     }>;
     presetTarget?: AdmittedManagedPresetTarget;
+    admittedWakeBindings?: ManagedWakeBindings;
     /** The Machine Pool the preset's new computer is made for. */
     presetPoolId?: string;
     terminal: { state: "skipped"; errorCode: "bot_paused" | "no_work" | "overlap_coalesced" | "source_unavailable"
@@ -608,6 +604,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
     cause: AutomationRunAdmissionCause;
     automationsById: ReadonlyMap<string, AutomationAdmissionDefinition>;
     triggersById: ReadonlyMap<string, AutomationAdmissionTrigger>;
+    oneTimeWakeBindings: ManagedWakeBindings;
     recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
     scopedConversationMatches: boolean;
     invocationPlacement: boolean;
@@ -725,20 +722,10 @@ function prepareAutomationRunAdmission(params: Readonly<{
     const availableAssignments = automation.assignments.filter(assignmentMayBeFrozen);
     const once = cause.kind === "trigger" && cause.triggerKind === "schedule"
         && params.triggersById.get(cause.triggerId)?.scheduleKind === "once";
-    const isWakeableManagedMachine = (
-        managedResource: AutomationAdmissionDefinition["assignments"][number]["machine"]["managedResource"],
-    ): boolean => (
-        managedResource !== null
-        && managedResource.creationState === "active"
-        && managedResource.archivedAt === null
-        && managedResource.allocation === "bound"
-        && managedResource.desired !== "delete"
-        && managedResource.wakeOnAcceptedMessage === true
-    );
     const presenceAtDue = once && cause.kind === "trigger" && cause.triggerKind === "schedule"
         ? availableAssignments.map(assignment => ({
             assignment,
-            presence: isWakeableManagedMachine(assignment.machine.managedResource)
+            presence: params.oneTimeWakeBindings.get(assignment.machineId)?.wakeOnAcceptedMessage
                 ? "present" as const
                 : classifyMachinePresenceAtInstant(assignment.machine, cause.evidence.scheduledFor),
         }))
@@ -836,6 +823,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
             automation: { ...admissionAutomation, cloudScheduledPostId: socialPost,
                 cloudMediaHandoffs: cloudMedia, cloudGrowthTarget: socialTargets },
             ...(params.cloudLearning ? { cloudLearning: params.cloudLearning } : {}),
+            ...(once && params.request.runTargetMachineId === undefined ? { admittedWakeBindings: params.oneTimeWakeBindings } : {}),
             ...(usePresetTarget && admittedPreset ? { presetTarget: admittedPreset,
                 ...(params.poolId ? { presetPoolId: params.poolId } : {}) } : {}),
             terminal: botPaused ? { state: "skipped", errorCode: "bot_paused" }
@@ -1084,6 +1072,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
                 accountId: params.accountId,
                 runId: run.id,
                 cursor,
+                admittedWakeBindings: params.admission.admittedWakeBindings,
                 prefetchedRun: {
                     ...run,
                     assignments: automation.assignments,
@@ -1560,6 +1549,17 @@ export async function admitAutomationRunsTx(params: Readonly<{
         .filter(row => row.cloudJobKind === 'workflow_template')
         .map(async row => [row.id, await freezeCloudGrowthLearningOccurrence({ automationId: row.id,
             workflow: row.workflowDefinitionId, target: row.cloudGrowthTarget })] as const)));
+    const managedOneTimeMachineIds = new Set(placedAdmissions.flatMap(({ request, cause }) => {
+        if (cause.kind !== 'trigger' || cause.triggerKind !== 'schedule'
+            || triggersById.get(cause.triggerId)?.scheduleKind !== 'once') return [];
+        const automation = automationsById.get(request.automationId);
+        if (!automation || automation.cloudJobKind !== null || request.runTargetMachineId !== undefined) return [];
+        return automation.assignments.flatMap(assignment =>
+            assignment.machine.managedResource ? [assignment.machineId] : []);
+    }));
+    const oneTimeTargets = [...managedOneTimeMachineIds].map(machineId => ({ actorAccountId: params.accountId, machineId }));
+    const oneTimeBindings = await readManagedWakeTargetBindingsInTx(params.tx, oneTimeTargets);
+    const oneTimeWakeBindings = new Map(oneTimeTargets.map(({ machineId }, index) => [machineId, oneTimeBindings[index]]));
     const prepared = placedAdmissions.map(({ request, cause, invocationPlacement, poolSelection }, index) => {
         const cloudAutomation = automationsById.get(request.automationId);
         const cloudSiteId = cloudAutomation?.cloudSiteId;
@@ -1575,6 +1575,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
             cause,
             automationsById,
             triggersById,
+            oneTimeWakeBindings,
             recipeFeaturePolicy,
             scopedConversationMatches: scopedConversationMatches[index] === true,
             invocationPlacement,

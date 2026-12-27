@@ -371,6 +371,62 @@ describe('managed preset acquisition for unattended automation runs (real storag
         }] });
     });
 
+    it.each(['healthy', 'provider absent', 'member access ended', 'wake off'] as const)(
+        'settles a one-time schedule on a sleeping managed Machine (%s)', async (scenario) => {
+            const { account: custodian, controller } = await createControllerAccount();
+            await db.machine.update({ where: { id: controller.id }, data: { active: false } });
+            const member = scenario === 'member access ended' ? await db.account.create({ data: { encryptionMode: 'plain' } }) : null;
+            const requester = member ?? custodian;
+            const presetId = `preset_${randomUUID()}`;
+            const { guest, managed } = await createEnrolledSandbox({
+                custodianAccountId: custodian.id, enrolledAccountId: requester.id,
+                controllerMachineId: controller.id, controllerInstallationId: controller.installationId!,
+                presetId, runId: randomUUID(), stopped: true,
+            });
+            const dueAt = new Date(Date.now() + 10_000);
+            const automation = await createAutomation({ accountId: requester.id, input: {
+                automationId: randomUUID(), name: 'One-time managed run', enabled: true,
+                executionRecipe: createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/repo', prompt: 'Run once' }),
+                assignments: [{ machineId: guest.id, enabled: true, priority: 1 }],
+                triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: {
+                    kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: dueAt.getTime() },
+                } }],
+            } });
+            if (member) {
+                const team = await db.team.create({ data: { name: 'One-time run team' } });
+                await db.teamMembership.createMany({ data: [
+                    { teamId: team.id, accountId: custodian.id, role: 'owner' },
+                    { teamId: team.id, accountId: member.id, role: 'member' },
+                ] });
+                await createStoredPreset(custodian.id, controller, presetId);
+                await db.managedMachinePreset.update({ where: { id: presetId }, data: {
+                    custodianAccountId: null, teamId: team.id, teamAcquireDelegated: true,
+                } });
+                await db.managedMachine.update({ where: { id: managed.id }, data: { admittedInput: { enrollmentAccountId: member.id } } });
+                await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: member.id } });
+            }
+            if (scenario === 'provider absent') await db.managedMachine.update({ where: { id: managed.id }, data: {
+                observation: { observedAt: 2, availability: 'absent', power: 'unknown', storage: 'unknown' },
+            } });
+            if (scenario === 'wake off') await db.managedMachine.update({ where: { id: managed.id }, data: { wakeOnAcceptedMessage: false } });
+
+            await expect(runAutomationScheduleWorkerPass({ now: dueAt })).resolves.toMatchObject({ progressed: true, failed: false });
+            const readRuns = () => db.automationRun.findMany({ where: { automationId: automation.id } });
+            const runs = await readRuns();
+            const wakes = await readWakeChanges(managed.id);
+            if (scenario === 'healthy') {
+                expect(runs).toMatchObject([{ state: 'queued', causeScheduledFor: dueAt }]);
+                expect(wakes).toMatchObject([{ accountId: custodian.id, hint: { managedMachinePolicy: true, machineId: controller.id } }]);
+            } else {
+                expect(runs).toMatchObject([{ state: 'missed', errorCode: 'machine_offline', causeScheduledFor: dueAt }]);
+                expect(wakes).toEqual([]);
+            }
+            await runAutomationScheduleWorkerPass({ now: dueAt });
+            await expect(readRuns()).resolves.toEqual(runs);
+            await expect(readWakeChanges(managed.id)).resolves.toEqual(wakes);
+        },
+    );
+
     it('admits a preset-targeted run, wakes the controller, deduplicates retries, and binds the enrolled sandbox idempotently', async () => {
         const { account, controller } = await createControllerAccount();
         const presetId = `preset_${randomUUID()}`;
