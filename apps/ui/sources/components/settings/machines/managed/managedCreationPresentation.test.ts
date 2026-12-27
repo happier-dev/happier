@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { ManagedOpaquePresetMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import {
+  hydrateManagedOpaquePresetMachineV1, prepareManagedOpaquePresetReportV1, reconcileManagedMachine,
+} from '@happier-dev/cli-common/machines/managed';
+import { resolveManagedGuestCliBuildIdentity } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
+import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { ManagedControllerReportV1Schema, projectManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { openManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
@@ -134,6 +141,56 @@ const machine = {
 } satisfies ManagedMachineV1;
 
 describe('managed creation presentation', () => {
+  it('explains a refused guest payload on a freshly read creation without the daemon receipt', async () => {
+    const { launch, resource: _resource, ...fields } = machine;
+    let retained = ManagedOpaquePresetMachineV1Schema.parse({ ...fields, allocation: 'unsubmitted',
+      preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' } });
+    const opened = { v: 1 as const, name: launch.name, launch };
+    let content: import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1').ManagedMachinePresetStoredContentV1 = { t: 'plain', v: opened };
+    const admitted = hydrateManagedOpaquePresetMachineV1({ machine: retained, opened });
+    if (!admitted) throw new Error('Expected the admitted preset to open');
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected native effect'); };
+
+    await expect(reconcileManagedMachine({
+      machine: admitted, requestId: 'creation', action: 'machines.managed.acquire',
+      home: {
+        projectEnrollmentCorrelation: projectManagedEnrollmentCorrelationV1,
+        correlation: row => ({ homeId: row.homeId, managedId: row.id, requestId: 'creation',
+          expectedIntentRevision: row.intentRevision, controller: row.controller }),
+        submit: unexpected, reportIssuedAcquireFact: unexpected, preparePendingAcquireBoundReport: unexpected,
+        row: async (path, body) => {
+          expect(path).toBe('report');
+          const nativeResult = AcquireResultV1Schema.parse(ManagedControllerReportV1Schema.parse(body).result);
+          expect(nativeResult.kind).toBe('rejected');
+          const report = prepareManagedOpaquePresetReportV1({ machine: retained, content, opened, recipients: [],
+            accountId: retained.custodianAccountId, nativeResult, randomBytes: () => { throw new Error('Expected plain preset content'); } });
+          if (report?.content.t !== 'plain') throw new Error('Expected a plain preset report');
+          content = report.content;
+          retained = { ...retained, allocation: 'confirmed-absent' };
+          return admitted;
+        },
+      },
+      createNative: () => ({ prepareRoles: async () => {}, invoke: unexpected }),
+      prepareAcquire: async () => {
+        await resolveManagedGuestCliBuildIdentity({ guestCli: { source: 'home-payload', line: '0.3', channel: 'preview' },
+          homeUrl: 'https://home.test', target: { os: 'linux', arch: 'x64' } });
+        throw new Error('Expected the Home payload selection to refuse');
+      },
+      bootstrap: { preflight: async () => {}, readCredential: unexpected, enroll: unexpected },
+      waitForObservation: unexpected,
+    })).rejects.toMatchObject({ code: 'guest_payload_missing' });
+
+    const reopened = openManagedMachinePresetContentV1({ presetId: retained.preset.id, mode: 'plain', content });
+    if (!reopened) throw new Error('Expected the retained preset to open');
+    const read = hydrateManagedOpaquePresetMachineV1({ machine: retained, opened: reopened });
+    if (!read) throw new Error('Expected the retained machine to open');
+    expect(describeManagedCreation(read)).toMatchObject({
+      cause: t('managedMachines.creation.homeFilesMissing'), word: t('managedMachines.inspect.notCreated'),
+      actions: ['remove'],
+    });
+    expect(isManagedMachineListArchived(read)).toBe(true);
+  });
+
   it('retires a cancelled power receipt after the enrolled guest wakes', () => {
     const awake = {
       ...machine,

@@ -12,9 +12,11 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { resolveMachineRegistrationPath, type MachineRegistration } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
-import { ManagedAcquireInputV1Schema, type ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedAcquireInputV1Schema, ManagedGetOutputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import type { ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { hydrateManagedOpaquePresetMachineV1 } from '@happier-dev/cli-common/machines/managed';
 import { PresetMutationResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
-import { createManagedMachinePresetAcquireOverrideV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { createManagedMachinePresetAcquireOverrideV1, openManagedMachinePresetRecipientProjectionWithDataKeyV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -552,6 +554,27 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
                     : scenario === 'missing-payload-root' ? 'guest_payload_missing' : 'remote_command_failed',
             } } });
             if (scenario === 'missing-native-option') {
+                const domainRef = terminal?.domainRef;
+                if (domainRef?.kind !== 'managedMachine') throw new Error('Expected the managed machine receipt');
+                const managedId = domainRef.id;
+                const response = await fetch(home.baseUrl + managedMachineActionEndpointPathV1('machines.managed.get'), {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${owner.token}`, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ homeId: home.serverId, managedId }),
+                });
+                expect(response.status).toBe(200);
+                const read = ManagedGetOutputV1Schema.parse(await response.json());
+                if (!('machine' in read)) throw new Error('Expected the requester’s encrypted preset projection');
+                expect(read.machine).toMatchObject({ id: managedId, allocation: 'confirmed-absent' });
+                expect(read.machine.startRefusal).toBeUndefined();
+                const opened = await openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, projection: read.presetContent,
+                    openDataKey: dataEncryptionKey => openResourceDataKeyEnvelope({
+                        credentials: owner, dataEncryptionKey, purpose: 'machine-preset',
+                    }),
+                });
+                if (!opened) throw new Error('Expected the requester to reopen the sealed refusal');
+                expect(hydrateManagedOpaquePresetMachineV1({ machine: read.machine, opened }))
+                    .toMatchObject({ startRefusal: 'provider_unavailable' });
                 expect(terminal?.requestId).toEqual(expect.any(String));
                 expect(terminal?.error).toMatchObject({ errorCode: 'provider_unavailable',
                     details: { kind: 'managedNative', nativeCause: { httpStatusClass: '4xx', code: 'not_found' } } });

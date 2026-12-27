@@ -485,31 +485,40 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
         const { submit, reportIssuedAcquireFact } = input.home;
         if (!submit || !reportIssuedAcquireFact || !native.prepareRoles || !input.bootstrap.preflight)
             throw new ManagedMachineControllerError('native_acquisition_unconfirmed');
-        if (input.acquisitionMode !== 'resource-bound') await input.bootstrap.preflight(machine);
-        await native.prepareRoles();
-        let configuration = input.acquisitionMode === 'resource-bound'
-            ? await captureManagedAcquireConfiguration(machine, provisioner, native) : undefined;
-        const preparedAcquire = await input.prepareAcquire?.(machine, configuration, async () =>
-            configuration ??= await captureManagedAcquireConfiguration(machine, provisioner, native));
-        if (preparedAcquire) machine = preparedAcquire.machine;
-        let bootstrapPublicKey: string | undefined;
-        let guestHostPublicKey: string | undefined;
-        if (bootstrapCredentialKind) {
-            if (!input.bootstrap.prepareCredential) throw new ManagedMachineControllerError('credential_unavailable');
-            const prepared = await input.bootstrap.prepareCredential(machine, bootstrapCredentialKind);
-            machine = prepared.machine;
-            bootstrapPublicKey = prepared.publicKey;
-            guestHostPublicKey = prepared.guestHostPublicKey;
-            credentialRevision = prepared.credentialRevision;
-        }
-        const submitted = await submit(machine, preparedAcquire?.presetContent);
-        machine = submitted.machine;
-        if (!submitted.submitted) return machine;
         const reportRefusal = async (result: Extract<AcquireResultV1, { kind: 'rejected' }>, refusal: unknown): Promise<never> => {
             try { await input.home.row('report', { ...input.home.correlation(machine), result }, null); }
             catch (error) { input.onReportFailure?.(error); }
             throw refusal;
         };
+        let configuration: Awaited<ReturnType<typeof captureManagedAcquireConfiguration>>;
+        let preparedAcquire: Awaited<ReturnType<NonNullable<ManagedMachineReconciliation['prepareAcquire']>>> | undefined;
+        let bootstrapPublicKey: string | undefined;
+        let guestHostPublicKey: string | undefined;
+        try {
+            if (input.acquisitionMode !== 'resource-bound') await input.bootstrap.preflight(machine);
+            await native.prepareRoles();
+            configuration = input.acquisitionMode === 'resource-bound'
+                ? await captureManagedAcquireConfiguration(machine, provisioner, native) : undefined;
+            preparedAcquire = await input.prepareAcquire?.(machine, configuration, async () =>
+                configuration ??= await captureManagedAcquireConfiguration(machine, provisioner, native));
+            if (preparedAcquire) machine = preparedAcquire.machine;
+            if (bootstrapCredentialKind) {
+                if (!input.bootstrap.prepareCredential) throw new ManagedMachineControllerError('credential_unavailable');
+                const prepared = await input.bootstrap.prepareCredential(machine, bootstrapCredentialKind);
+                machine = prepared.machine;
+                bootstrapPublicKey = prepared.publicKey;
+                guestHostPublicKey = prepared.guestHostPublicKey;
+                credentialRevision = prepared.credentialRevision;
+            }
+        } catch (error) {
+            if (input.signal?.aborted
+                || !(error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError)) throw error;
+            // A typed refusal is definite: none of this preparation can have submitted native acquisition.
+            return reportRefusal({ kind: 'rejected', code: error.code }, error);
+        }
+        const submitted = await submit(machine, preparedAcquire?.presetContent);
+        machine = submitted.machine;
+        if (!submitted.submitted) return machine;
         const acquire = async () => {
             try {
                 const reviewedEffectDigest = readReviewedEffectDigest();

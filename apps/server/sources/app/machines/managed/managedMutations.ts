@@ -1199,10 +1199,15 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
     expectedPresetContentDigest?: string;
 }> = {}) {
     return await inManagedMachinePublicationTx(canonical, async (tx) => {
-        const row = await requireCurrentManagedMachineInTx(tx, canonical, { requestAuthority: options.requestAuthority ?? 'creation',
-            allowCanceledResourceReport: (canonical.result.kind === "bound" || canonical.result.kind === "pending") && options.requestAuthority !== 'intent',
-            allowInactiveCurrentIntent: options.requestAuthority === 'intent' });
+        const requestAuthority = options.requestAuthority ?? 'creation';
+        const row = await requireCurrentManagedMachineInTx(tx, canonical, { requestAuthority,
+            allowCanceledResourceReport: (canonical.result.kind === "bound" || canonical.result.kind === "pending") && requestAuthority === 'creation',
+            allowInactiveCurrentIntent: requestAuthority === 'intent' });
         if (options.cleanupReconciliation && row.allocation !== 'may-exist') throw new ManagedMachineError('intent_changed');
+        const refusedBeforeSubmit = requestAuthority === 'creation' && canonical.result.kind === 'rejected' && row.allocation === 'unsubmitted';
+        if (canonical.result.kind !== 'bound' && row.allocation !== 'may-exist' && !refusedBeforeSubmit) {
+            throw new ManagedMachineError('intent_changed');
+        }
         if (isStoredOpaquePresetMachine(row)) {
             if (!('presetContent' in canonical)) throw new ManagedMachineError('invalid_request');
             if (options.expectedPresetContentDigest !== undefined
@@ -1253,10 +1258,9 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
                 if (row.allocation === 'may-exist') await recordManagedInfrastructureActionInTx(tx, row.id, 'create');
                 return { machine: projectManagedMachine(updated) };
             }
-            if (row.allocation !== "may-exist") throw new ManagedMachineError("intent_changed");
             const result = canonical.result;
             const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: row.intentRevision,
-                creationState: row.creationState, allocation: "may-exist", launch: { equals: readManagedJsonEqualityOperand(row.launch) },
+                creationState: row.creationState, allocation: row.allocation, launch: { equals: readManagedJsonEqualityOperand(row.launch) },
                 admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } }, data: {
                 launch: replacementLaunch,
                 admittedInput: result.kind === "rejected" ? withoutHostedTeardownCopyDataKey(nextAdmission) : nextAdmission,
@@ -1328,7 +1332,6 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
             if (row.allocation === 'may-exist') await recordManagedInfrastructureActionInTx(tx, row.id, 'create');
             return { machine: projectManagedMachine(updated) };
         }
-        if (row.allocation !== "may-exist") throw new ManagedMachineError("intent_changed");
         const result = canonical.result;
         if (result.kind === "pending") {
             if (!declaration.reconciliation) throw new ManagedMachineError("provider_unavailable");
@@ -1336,8 +1339,14 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
                 .safeParse({ ...projectManagedMachine(row), nativeOperationRef: result.nativeOperationRef });
             if (!parsed.success) throw new ManagedMachineError("resource_mismatch");
         }
-        const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: row.intentRevision, creationState: row.creationState, allocation: "may-exist" }, data: {
+        const refused = requestAuthority === 'creation' && result.kind === 'rejected';
+        const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: row.intentRevision,
+            creationState: row.creationState, allocation: row.allocation,
+            ...(refused ? { admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } } : {}),
+        }, data: {
             ...factsUpdate,
+            ...(refused ? { admittedInput: { ...readManagedAdmissionState(row.admittedInput),
+                refusedStart: { errorCode: result.code, intentRevision: row.intentRevision } } } : {}),
             // The found handle answers an earlier unknown result.
             ...(result.kind === "pending" ? { nativeOperationRef: result.nativeOperationRef, recovery: getActivePrismaRuntime().DbNull } : {}),
             ...(result.kind === "unknown" ? { recovery: result.recovery } : {}),

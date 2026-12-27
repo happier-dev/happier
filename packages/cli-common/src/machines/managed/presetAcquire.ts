@@ -182,7 +182,11 @@ export function hydrateManagedOpaquePresetMachineV1(params: Readonly<{
     const sealed = params.opened.observation;
     const observation = sealed && params.machine.observation && params.machine.observation.observedAt > sealed.observedAt
         ? { ...sealed, ...params.machine.observation } : sealed ?? params.machine.observation;
+    const startRefusal = params.machine.startRefusal ?? (params.machine.allocation === 'confirmed-absent'
+        && !params.machine.enrolledMachineId && params.opened.nativeResult?.kind === 'rejected'
+        ? params.opened.nativeResult.code : undefined);
     const full = ManagedMachineFullV1Schema.safeParse({ ...params.machine, ...nativeProjection, launch,
+        ...(startRefusal === undefined ? {} : { startRefusal }),
         ...(params.opened.enrollmentIdentity === undefined ? {} : { enrollmentIdentity: params.opened.enrollmentIdentity }),
         ...(params.opened.reviewedFacts === undefined ? {} : { reviewedFacts: params.opened.reviewedFacts }),
         ...(observation === undefined ? {} : { observation }),

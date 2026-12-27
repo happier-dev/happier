@@ -291,7 +291,7 @@ const managedMachineFullReadSchema = lazyDefinition(() => {
 
 /** Compose a raw snapshot. The owning Account's admitted one-off inventory can use it directly. */
 export function projectManagedMachineFull(row: ManagedMachineProjectionRow, admission?: 'owned-inventory'): ManagedMachineFullV1 {
-    const { structural, enrollmentIdentity, workspaceAttachment } = projectManagedMachineStructural(row);
+    const { structural, enrollmentIdentity, workspaceAttachment, startRefusal } = projectManagedMachineStructural(row);
     const storedReviewedFacts = row.reviewedFacts as (Omit<NonNullable<ManagedMachineFullV1['reviewedFacts']>, 'provisioner'> & {
         provisioner?: ManagedDeclaration['provisioner'] | Pick<ManagedDeclaration, 'provisioner'>;
     }) | null;
@@ -309,6 +309,7 @@ export function projectManagedMachineFull(row: ManagedMachineProjectionRow, admi
         ...(structural.preset ? { preset: { ...structural.preset, contentEncryptionMode: 'plain' } } : {}),
         ...(enrollmentIdentity ? { enrollmentIdentity } : {}),
         ...(workspaceAttachment ? { workspaceAttachment } : {}),
+        ...(startRefusal ? { startRefusal } : {}),
         ...(resource ? { resource } : {}),
         ...(devcontainerChild ? { devcontainerChild } : {}),
         ...(row.nativeOperationRef !== null ? { nativeOperationRef: row.nativeOperationRef } : {}),

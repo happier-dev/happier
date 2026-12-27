@@ -507,8 +507,8 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
         input.onAcquisitionChange(acquisition);
     }
     if (deletes && alreadyAdmitted && isManagedMachineGone(alreadyAdmitted)) return alreadyDeleted(alreadyAdmitted.id);
-    if (!deletes && alreadyAdmitted && alreadyAdmitted.creationState !== 'active') {
-        return fail(homeCreationFailure(alreadyAdmitted, input.scope.serverId) ?? 'enrollment_retired');
+    if (!deletes && alreadyAdmitted && isManagedMachineCreationEnded(alreadyAdmitted)) {
+        return fail(alreadyAdmitted.startRefusal ?? homeCreationFailure(alreadyAdmitted, input.scope.serverId) ?? 'enrollment_retired');
     }
     if (!acquisition.managedId || input.retryInstallation) {
         if (input.retryInstallation && (!alreadyAdmitted?.resource || alreadyAdmitted.allocation !== 'bound')) return fail('installation_retry_unavailable');
@@ -660,8 +660,8 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
     if (!machine) return unread(readFailureCode, readFailure);
     const operationError = observedOperation?.state === 'failed' ? observedOperation.error : undefined;
     if (deletes && isManagedMachineGone(machine)) return alreadyDeleted(machine.id);
-    if (!deletes && machine.creationState !== 'active' || machine.allocation === 'confirmed-absent') {
-        return fail(operationError?.errorCode ?? homeCreationFailure(machine, input.scope.serverId) ?? 'enrollment_retired');
+    if ((!deletes && machine.creationState !== 'active') || machine.allocation === 'confirmed-absent') {
+        return fail(machine.startRefusal ?? operationError?.errorCode ?? homeCreationFailure(machine, input.scope.serverId) ?? 'enrollment_retired');
     }
     // The App follows the row while the Home finishes creation.
     if (machine.homeCreation?.pending && !deletes) {

@@ -282,6 +282,41 @@ describe("managed acquisition durable authority", () => {
         expect((await post('current', current, current)).statusCode).toBe(200);
     });
 
+    it('settles an admitted opaque creation refusal before native submission', async () => {
+        const { replaceManagedMachinePresetLaunchNameV1, openManagedMachinePresetContentV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+        const { hydrateManagedOpaquePresetMachineV1 } = await import('@happier-dev/cli-common/machines/managed');
+        const homeId = `srv_${'a'.repeat(32)}`;
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const launch = { provider: { pluginId: 'fixture.refusal', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} };
+        const content = { t: 'plain' as const, v: { v: 1 as const, name: 'Preset', launch } };
+        const stored = storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', content, recipients: [] });
+        const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: account.id, name: '', launch: stored } });
+        // This fixture is the admitted Home row, before any provider effect.
+        const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: account.id,
+            admittedActionRequestId: crypto.randomUUID(), admittedInput: {}, presetId: preset.id, presetRevision: 1, launch: stored,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+        const correlation = { homeId, managedId: row.id, requestId: row.admittedActionRequestId, expectedIntentRevision: 0 };
+        const nativeResult = { kind: 'rejected' as const, code: 'guest_payload_missing' };
+        const presetContent = replaceManagedMachinePresetLaunchNameV1({ presetId: preset.id, mode: 'plain', content,
+            launchName: launch.name, nativeResult });
+        if (!presetContent) throw new Error('Expected the refusal report to seal');
+        const report = { ...correlation, result: { kind: 'rejected' as const }, presetContent };
+        await expect(reportManagedAcquire({ ...report, expectedIntentRevision: 1 }, { requestAuthority: 'creation' }))
+            .rejects.toMatchObject({ code: 'intent_changed' });
+        await expect(reportManagedAcquire({ ...report, result: { kind: 'unknown' } }, { requestAuthority: 'creation' }))
+            .rejects.toMatchObject({ code: 'intent_changed' });
+        await expect(reportManagedAcquire(report, { requestAuthority: 'creation' }))
+            .resolves.toMatchObject({ machine: { id: row.id, allocation: 'confirmed-absent' } });
+        const fresh = await getManagedMachine({ actorAccountId: account.id, input: { homeId, creationRequestId: row.admittedActionRequestId } });
+        if (!('machine' in fresh)) throw new Error('Expected the creator’s preset read');
+        const reopened = openManagedMachinePresetContentV1({ presetId: preset.id, mode: 'plain', content: fresh.presetContent.content });
+        if (!reopened) throw new Error('Expected the refusal to reopen after the report');
+        expect(hydrateManagedOpaquePresetMachineV1({ machine: fresh.machine, opened: reopened }))
+            .toMatchObject({ allocation: 'confirmed-absent', startRefusal: 'guest_payload_missing' });
+        await expect(submitManagedAcquire(correlation)).resolves.toMatchObject({ submitted: false,
+            machine: { allocation: 'confirmed-absent' } });
+    });
+
     it('retains the selected warm execution atomically before native spend and restores it after the submit window', async () => {
         const { replaceManagedMachinePresetLaunchNameV1, openManagedMachinePresetContentV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
         const { hydrateManagedOpaquePresetMachineV1 } = await import('@happier-dev/cli-common/machines/managed');

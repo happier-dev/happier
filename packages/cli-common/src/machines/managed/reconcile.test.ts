@@ -9,6 +9,7 @@ import { bindManagedMachineRoleCredentials, captureManagedPendingNativeIdentity,
 import { executeManagedMachineAcquire } from './acquire.js';
 import { executeManagedMachineDeleteIntent, prepareManagedMachineDeleteIntent } from './destroy.js';
 import { SystemTaskExecutionError } from '../../systemTasks/runSystemTask.js';
+import { selectManagedGuestCliPayload } from '../../systemTasks/ssh/managedGuestCliSupplier.js';
 import { ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { ManagedControllerReportV1Schema, projectManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineControllerError, ManagedMachineNativeRefusal } from './controllerErrors.js';
@@ -66,6 +67,27 @@ describe('portable issued native identity', () => {
 });
 
 describe('definite acquisition refusals', () => {
+    it('sends the Home payload refusal to the retained row before submission', async () => {
+        const run = boundary();
+        const reports: unknown[] = [];
+        await expect(reconcileManagedMachine({ ...run.input,
+            home: { ...run.input.home, row: async (path, body) => {
+                if (path === 'report') reports.push(ManagedControllerReportV1Schema.parse(body));
+                return run.input.home.row(path, body);
+            } },
+            prepareAcquire: async () => {
+                selectManagedGuestCliPayload({
+                    guestCli: { source: 'home-payload', line: '0.3', channel: 'preview' },
+                    homeUrl: 'https://home.test', target: { os: 'linux', arch: 'x64' },
+                });
+                throw new Error('Expected the Home payload selection to refuse');
+            },
+        })).rejects.toMatchObject({ code: 'guest_payload_missing' });
+        expect(reports).toEqual([expect.objectContaining({ managedId: machine.id,
+            result: { kind: 'rejected', code: 'guest_payload_missing' } })]);
+        expect(run.events).not.toContain('submit');
+    });
+
     it.each(['throws', 'returns'] as const)('keeps a native refusal the provider %s when Home cannot record it', async kind => {
         const run = boundary();
         const reportFailure = new ManagedMachineControllerError('controller_unavailable');
