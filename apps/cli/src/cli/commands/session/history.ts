@@ -396,7 +396,6 @@ export async function cmdSessionHistory(
       includeEvents: true,
       includeRaw: true,
       maxRawPayloadChars: null,
-      ...(includeMeta ? { includeMeta: true } : {}),
       ...(includeStructuredPayload ? { includeStructuredPayload: true } : {}),
     },
     { surface: 'cli', defaultSessionId: null },

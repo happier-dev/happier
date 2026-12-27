@@ -922,7 +922,6 @@ describe('happier session history (action executor)', () => {
           includeEvents: true,
           includeRaw: true,
           maxRawPayloadChars: null,
-          includeMeta: true,
           includeStructuredPayload: true,
         },
         { surface: 'cli', defaultSessionId: null },

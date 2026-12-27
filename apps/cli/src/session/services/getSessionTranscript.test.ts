@@ -168,7 +168,7 @@ describe('getSessionTranscript', () => {
     expect(await getSessionEvents({ credentials, idOrPrefix: sessionId, includeRaw: true }))
       .toMatchObject({ ok: true, items: [{ raw }], diagnostics: { payloadTruncations: 0 } });
     expect(await getSessionHistory({ credentials, idOrPrefix: sessionId, limit: 1,
-      format: 'raw', includeMeta: false, includeStructuredPayload: true }))
+      format: 'raw', includeStructuredPayload: true }))
       .toMatchObject({ ok: true, messages: [{ raw }] });
     expect(await readRawSessionHistoryRows({ token: credentials.token, sessionId, limit: 1,
       mode: 'plain', ctx: null }))

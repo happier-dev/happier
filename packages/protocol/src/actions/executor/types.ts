@@ -3360,7 +3360,6 @@ export type ActionExecutorDeps = Readonly<{
     sessionId: string;
     limit?: number;
     format?: 'compact' | 'raw';
-    includeMeta?: boolean;
     includeStructuredPayload?: boolean;
     serverId?: string | null;
   }>) => Promise<unknown>;
@@ -3379,7 +3378,6 @@ export type ActionExecutorDeps = Readonly<{
     includeTools?: boolean;
     includeReasoning?: boolean;
     includeEvents?: boolean;
-    includeMeta?: boolean;
     includeStructuredPayload?: boolean;
     includeRaw?: boolean;
     maxCharsPerMessage?: number | null;
@@ -3397,7 +3395,6 @@ export type ActionExecutorDeps = Readonly<{
     roles?: readonly ('user' | 'agent' | 'event' | 'unknown')[];
     kinds?: readonly string[];
     format?: 'compact' | 'raw';
-    includeMeta?: boolean;
     includeStructuredPayload?: boolean;
     includeRaw?: boolean;
     maxTextChars?: number;

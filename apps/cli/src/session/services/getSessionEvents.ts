@@ -53,7 +53,6 @@ export async function getSessionEvents(params: Readonly<{
   roles?: readonly StoredTranscriptRole[];
   kinds?: readonly string[];
   format?: 'compact' | 'raw';
-  includeMeta?: boolean;
   includeRaw?: boolean;
   includeStructuredPayload?: boolean;
   maxTextChars?: number;

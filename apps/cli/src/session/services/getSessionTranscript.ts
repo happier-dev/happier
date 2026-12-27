@@ -49,7 +49,6 @@ type GetSessionTranscriptParams = Readonly<{
   includeTools?: boolean;
   includeReasoning?: boolean;
   includeEvents?: boolean;
-  includeMeta?: boolean;
   includeRaw?: boolean;
   includeStructuredPayload?: boolean;
   maxCharsPerMessage?: number | null;

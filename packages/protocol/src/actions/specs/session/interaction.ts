@@ -664,7 +664,7 @@ function createSessionInteractionActionSpecs() {
         {
           path: 'modeId',
           title: 'Mode id',
-          description: 'Use default to clear the override and return to the provider default mode.',
+          description: 'Use an empty string to clear the override. Use "default" to select a mode with that id when the Agent offers it.',
           widget: 'select',
           required: true,
           optionsSourceId: 'session.modes.available',

@@ -2,7 +2,7 @@ import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1 } from '../../actionIds.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import type { ActionInputOption } from '../../actionInputHints.js';
 import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from '../definition.js';
-import { SessionStoredTranscriptRoleSchema, SessionTranscriptGetPublicInputSchema, SessionTranscriptGetExternalShareableInputV1Schema, SessionTranscriptGetInputSchema, SessionTranscriptGetExternalShareableResultV1Schema, SessionTranscriptGetResultSchema } from './transcript.js';
+import { LegacySessionReadIncludeMetaSchema, SessionStoredTranscriptRoleSchema, SessionTranscriptGetPublicInputSchema, SessionTranscriptGetExternalShareableInputV1Schema, SessionTranscriptGetInputSchema, SessionTranscriptGetExternalShareableResultV1Schema, SessionTranscriptGetResultSchema } from './transcript.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SessionTargetV1Schema } from '../../sessionTargetV1.js';
 import { actionInputRefinementMessage } from '../../executor/actionInputValidation.js';
@@ -37,7 +37,7 @@ export const SessionHistoryGetInputSchema = lazyZodSchema(() => z.looseObject({
   sessionId: z.string().check(z.minLength(1)),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(250))),
   format: z.optional(z.enum(['compact', 'raw'])),
-  includeMeta: z.optional(z.boolean()),
+  includeMeta: LegacySessionReadIncludeMetaSchema,
   includeStructuredPayload: z.optional(z.boolean()),
 }));
 
@@ -51,7 +51,7 @@ export const SessionEventsGetInputSchema = lazyZodSchema(() => z.looseObject({
   roles: z.optional(z.array(SessionStoredTranscriptRoleSchema)),
   kinds: z.optional(z.array(z.string().check(z.minLength(1)))),
   format: z.optional(z.enum(['compact', 'raw'])),
-  includeMeta: z.optional(z.boolean()),
+  includeMeta: LegacySessionReadIncludeMetaSchema,
   includeStructuredPayload: z.optional(z.boolean()),
   includeRaw: z.optional(z.boolean()),
   maxTextChars: z.optional(z.number().check(z.int(), z.minimum(0), z.maximum(4000))),
@@ -313,7 +313,6 @@ function createSessionReadActionSpecs() {
             { value: 'raw', label: 'Raw' },
           ],
         },
-        { path: 'includeMeta', title: 'Include meta', widget: 'boolean' },
         { path: 'includeStructuredPayload', title: 'Include structured payload', widget: 'boolean' },
       ],
     },

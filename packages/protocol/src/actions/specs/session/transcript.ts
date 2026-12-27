@@ -19,6 +19,10 @@ export const SessionTranscriptGetExternalShareableProjectionSchema = lazyZodSche
  */
 export const SESSION_TRANSCRIPT_GET_MAX_LIMIT = 100;
 
+export const LegacySessionReadIncludeMetaSchema = z.optional(z.boolean()).check(z.describe(
+  'Accepted for compatibility. Has no effect on Action results.',
+));
+
 export const SessionTranscriptGetInputShape = {
   sessionId: z.string().check(z.minLength(1)),
   messageId: z.optional(z.string().check(z.minLength(1))),
@@ -32,7 +36,7 @@ export const SessionTranscriptGetInputShape = {
   includeTools: z.optional(z.boolean()),
   includeReasoning: z.optional(z.boolean()),
   includeEvents: z.optional(z.boolean()),
-  includeMeta: z.optional(z.boolean()),
+  includeMeta: LegacySessionReadIncludeMetaSchema,
   includeStructuredPayload: z.optional(z.boolean()),
   includeRaw: z.optional(z.boolean()),
   maxCharsPerMessage: z.optional(z.nullable(z.number().check(z.int(), z.minimum(0), z.maximum(50_000)))),

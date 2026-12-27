@@ -47,7 +47,7 @@ export function createCliTranscriptActionDeps(
   };
   return {
 
-    sessionHistoryGet: async ({ sessionId, serverId, limit, format, includeMeta, includeStructuredPayload }) => readFromHome(serverId, undefined, async () => {
+    sessionHistoryGet: async ({ sessionId, serverId, limit, format, includeStructuredPayload }) => readFromHome(serverId, undefined, async () => {
 	      if (!credentials) {
 	        return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
 	      }
@@ -64,7 +64,6 @@ export function createCliTranscriptActionDeps(
 	        idOrPrefix: sessionId,
 	        limit: normalizedLimit,
 	        format: normalizedFormat,
-	        includeMeta: includeMeta === true,
 	        includeStructuredPayload: includeStructuredPayload === true,
 	      })).catch(homeRefusalResult);
 	    }),
@@ -98,7 +97,6 @@ export function createCliTranscriptActionDeps(
       includeTools,
       includeReasoning,
       includeEvents,
-      includeMeta,
       includeRaw,
       includeStructuredPayload,
       maxCharsPerMessage,
@@ -139,7 +137,6 @@ export function createCliTranscriptActionDeps(
         ...(typeof includeTools === 'boolean' ? { includeTools } : {}),
         ...(typeof includeReasoning === 'boolean' ? { includeReasoning } : {}),
         ...(typeof includeEvents === 'boolean' ? { includeEvents } : {}),
-        ...(typeof includeMeta === 'boolean' ? { includeMeta } : {}),
         ...(typeof includeRaw === 'boolean' ? { includeRaw } : {}),
         ...(typeof includeStructuredPayload === 'boolean' ? { includeStructuredPayload } : {}),
         ...(maxCharsPerMessage !== undefined ? { maxCharsPerMessage } : {}),
@@ -159,7 +156,6 @@ export function createCliTranscriptActionDeps(
       roles,
       kinds,
       format,
-      includeMeta,
       includeRaw,
       includeStructuredPayload,
       maxTextChars,
@@ -186,7 +182,6 @@ export function createCliTranscriptActionDeps(
         ...(roles ? { roles } : {}),
         ...(kinds ? { kinds } : {}),
         ...(format ? { format } : {}),
-        ...(typeof includeMeta === 'boolean' ? { includeMeta } : {}),
         ...(typeof includeRaw === 'boolean' ? { includeRaw } : {}),
         ...(typeof includeStructuredPayload === 'boolean' ? { includeStructuredPayload } : {}),
         ...(typeof maxTextChars === 'number' ? { maxTextChars } : {}),

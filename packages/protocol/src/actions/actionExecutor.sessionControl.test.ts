@@ -2723,7 +2723,6 @@ describe('createActionExecutor (session control)', () => {
       sessionId: 's1',
       limit: 25,
       format: 'compact',
-      includeMeta: false,
       includeStructuredPayload: false,
       serverId: 'server-a',
     }, expect.objectContaining({
