@@ -49,7 +49,7 @@ class TestPermissionHandler extends BasePermissionHandler {
 }
 
 function createCountingMediationStore() {
-  const list = vi.fn(async () => ({
+  const list = vi.fn<PermissionMediationRecordStore['list']>(async () => ({
     status: 'ready' as const,
     records: [],
     nextCursor: null,
@@ -95,6 +95,27 @@ describe('BasePermissionHandler remote mediation hydration cost contract', () =>
     expect(list).toHaveBeenCalledTimes(3);
 
     await handler.reset();
+  });
+
+  it('shares an unavailable hydration and retries when the same Session next requests grants', async () => {
+    const { store, list } = createCountingMediationStore();
+    list.mockResolvedValueOnce({ status: 'unavailable' });
+    const session = new FakeSession();
+    const handler = new TestPermissionHandler(session as any, { mediationRecordStore: store });
+    const query = { viewer: { kind: 'mediatorPlugin', pluginId: 'happier.channels' }, limit: 50 } as const;
+
+    try {
+      await Promise.allSettled([
+        handler.listMediatedPermissionGrants(query),
+        handler.listMediatedPermissionGrants(query),
+      ]);
+      expect(list).toHaveBeenCalledTimes(1);
+
+      await expect(handler.listMediatedPermissionGrants(query)).resolves.toEqual({ grants: [], nextCursor: null });
+      expect(list).toHaveBeenCalledTimes(3);
+    } finally {
+      await handler.reset();
+    }
   });
 
   it('still eagerly hydrates on startup when persisted agentState carries a remote mediation settlement or claim', async () => {

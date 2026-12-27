@@ -1129,12 +1129,10 @@ export abstract class BasePermissionHandler {
     private startRemoteMediationGrantHydration(): void {
         this.activeRemoteMediationGrants.clear();
         this.inertRemoteMediationRequestIdentities.clear();
-        const store = this.mediationRecordStore;
-        const session = this.session;
-        const sessionId = session.sessionId;
-        this.remoteMediationGrantHydration = store && this.hasPersistedRemoteMediationState(session)
-            ? this.hydrateRemoteMediationGrants({ store, session, sessionId })
-            : null;
+        this.remoteMediationGrantHydration = null;
+        if (this.mediationRecordStore && this.hasPersistedRemoteMediationState(this.session)) {
+            void this.ensureRemoteMediationGrantsHydrated();
+        }
     }
 
     private async hydrateRemoteMediationGrants(params: Readonly<{
@@ -1328,10 +1326,16 @@ export abstract class BasePermissionHandler {
     private async ensureRemoteMediationGrantsHydrated(): Promise<boolean> {
         if (this.remoteMediationGrantHydration === null) {
             const store = this.mediationRecordStore;
+            if (!store) return false;
             const session = this.session;
-            this.remoteMediationGrantHydration = store
-                ? this.hydrateRemoteMediationGrants({ store, session, sessionId: session.sessionId })
-                : Promise.resolve(false);
+            const attempt = this.hydrateRemoteMediationGrants({ store, session, sessionId: session.sessionId })
+                .then(hydrated => {
+                    if (!hydrated && this.remoteMediationGrantHydration === attempt) {
+                        this.remoteMediationGrantHydration = null;
+                    }
+                    return hydrated;
+                });
+            this.remoteMediationGrantHydration = attempt;
         }
         return await this.remoteMediationGrantHydration;
     }
