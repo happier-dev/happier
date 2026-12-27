@@ -12,7 +12,7 @@ import { resolveTerminalAuthRequestPolicyFromEnv, terminalAuthRequestExpiresAt }
 import { resolveEffectiveHomeAuthMethods } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { readHomeLoginEligibilityEnv } from "@/app/home/settings/homeSettings";
 import { resolveAuthMethodRegistry } from "@/app/auth/methods/registry";
-import { z } from "zod/mini";
+import { registerAuthPingRoute } from "./registerAuthPingRoute";
 import { registerHomeLoginRoute } from "@/app/accountDirectory/accountDirectoryRoutes";
 import type { HomeConnectionDescriptorResolver } from "@/app/accountDirectory/accountDirectoryService";
 import { registerHomeLoginApprovalRoutes } from "./homeApprovalGate";
@@ -34,20 +34,7 @@ export function authRoutes(app: Fastify, params: Readonly<{
     // One readiness owner: mail can be sent and its link can be built from these same facts.
     const isEmailDeliveryReady = params.isEmailDeliveryReady
         ?? (async () => await resolveAuthEmailReadiness({ transportReady: await authEmailDelivery.isReady(), resolveApplicationLinkTarget }));
-    app.get(
-        "/v1/auth/ping",
-        {
-            preHandler: app.authenticate,
-            schema: {
-                response: {
-                    200: z.object({ ok: z.literal(true) }),
-                },
-            },
-        },
-        async (_request, reply) => {
-            return reply.send({ ok: true });
-        },
-    );
+    registerAuthPingRoute(app);
 
     registerAuthEntryRoute(app, { isEmailDeliveryReady });
 

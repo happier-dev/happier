@@ -6,6 +6,7 @@ import { currentAccountStoredContentCompatibilityHeaders } from "@/app/api/testk
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { machinesRoutes } from "./machinesRoutes";
 
 describe("machinesRoutes (revoke machine)", () => {
@@ -43,9 +44,18 @@ describe("machinesRoutes (revoke machine)", () => {
 
     it("marks a machine revoked and deletes its access keys", async () => {
         const f = await fixture();
-        expect(await f.revoke(currentAccountStoredContentCompatibilityHeaders)).toMatchObject({ status: 200,
-            body: { machine: { id: f.machine.id, active: false, revokedAt: expect.any(Number) } } });
+        let machineReads = 0;
+        const stop = observeSqliteRequests({ before: (request) => {
+            if (request.transactionId && request.model === "Machine" && request.action === "findFirst") machineReads++;
+        } });
+        try {
+            expect(await f.revoke(currentAccountStoredContentCompatibilityHeaders)).toMatchObject({ status: 200,
+                body: { machine: { id: f.machine.id, active: false, revokedAt: expect.any(Number) } } });
+        } finally {
+            stop();
+        }
         expect(await f.state()).toEqual({ machine: { active: false, revokedAt: expect.any(Date) }, accessKeys: 0, published: 1 });
+        expect(machineReads).toBe(1);
     });
 
     it("returns machine_not_found for an unknown machine", async () => {

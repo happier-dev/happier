@@ -20,23 +20,16 @@ import { MachinePoolErrorV1Schema } from '../machines/pools/v1.js';
 import { HomeMonitorPlacementSetFailureV1Schema } from '../automations/automationApiV3.js';
 import { AlwaysOnAddOnSetFailureV1Schema, AlwaysOnServerEnrollmentSetFailureV1Schema,
   CustomerReferralFailureV1Schema, PlanResetRedeemFailureV1Schema } from '../plans/accountPlanV1.js';
-import { REVIEW_HUMAN_ACTION_IDS_V1, type ReviewHumanActionIdV1 } from './actionIdsReviewHumanV1.js';
+import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
 import { FriendsMutationErrorSchema } from '../social/friends.js';
 
-import {
-  HOME_GOVERNANCE_ACTION_IDS_V1,
-  type HomeGovernanceActionIdV1,
-} from '../home/governance/actionsV1.js';
+import { HOME_GOVERNANCE_ACTION_IDS_V1 } from '../home/governance/actionsV1.js';
 import { TEAM_HOME_ACTION_IDS_V1 } from '../teams/actionsV1.js';
-import {
-  MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1,
-  type ManagedIdentityProviderActionIdV1,
-} from '../identity/providers.js';
+import { MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1 } from '../identity/providers.js';
 import {
   MANAGED_GITHUB_APP_ACTION_IDS_V1,
   MANAGED_GITHUB_APPS_REGISTRATION_QUERY_V1,
   ManagedGitHubAppsListInputV1Schema,
-  type ManagedGitHubAppActionIdV1,
 } from '../identity/githubApps.js';
 import { getActionSpec } from './actionSpecs.js';
 import {
@@ -52,7 +45,7 @@ import { HomeMtlsMappingReviewV1Schema, HomeSettingsInvalidErrorV1Schema } from 
 import { TeamErrorV1Schema } from '../teams/errors.js';
 import { TeamSeatPaymentFailedV1Schema } from '../teams/teamSeatsV1.js';
 import { TeamIdentityErrorV1Schema } from '../teams/identity/errors.js';
-import { HOME_IDENTITY_ACTION_IDS_V1, type HomeIdentityActionIdV1 } from '../teams/identity/actionIds.js';
+import { HOME_IDENTITY_ACTION_IDS_V1 } from '../teams/identity/actionIds.js';
 import { TeamDirectoryErrorV1Schema } from '../teams/directory/v1.js';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceErrorV1Schema } from '../teams/credentials/resourceV1.js';
 import { ManagedIdentityProviderErrorV1Schema } from '../identity/providers.js';
@@ -68,7 +61,7 @@ import { ProjectSourcesFailureV1Schema } from '../projects/sources/projectSource
 import {
   SavedSecretResourceActionErrorV1Schema,
 } from '../account/settings/savedSecretResourceActionsV1.js';
-import { SHARED_SAVED_SECRET_ACTION_IDS_V1, isSharedSavedSecretHomeActionIdV1, type SharedSavedSecretHomeActionIdV1 } from '../account/settings/savedSecretResourceActionIdsV1.js';
+import { SHARED_SAVED_SECRET_ACTION_IDS_V1, isSharedSavedSecretHomeActionIdV1 } from '../account/settings/savedSecretResourceActionIdsV1.js';
 import { PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1, PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1 } from '../plugins/webhooks/endpointActionIdsV1.js';
 import { HOSTED_DATA_VIEW_ACTION_IDS_V1 } from '../dataViews/hostedDataViewActionIdsV1.js';
 import { HostedDataViewActionFailureV1Schema } from '../dataViews/hostedDataViewActionsV1.js';
@@ -152,58 +145,7 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   'projects.sources.delete',
 ] as const;
 
-export type HomeDomainActionIdV1 =
-  | typeof ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1
-  | typeof ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1
-  | typeof MACHINE_MAINTENANCE_GET_ACTION_ID_V1
-  | typeof MACHINE_MAINTENANCE_SET_ACTION_ID_V1
-  | typeof MACHINE_DRIVE_REACH_GET_ACTION_ID_V1
-  | typeof MACHINE_DRIVE_REACH_SET_ACTION_ID_V1
-  | typeof ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1
-  | typeof ACCOUNT_MACHINE_DRIVE_REACH_SET_ACTION_ID_V1
-  | typeof MACHINE_POOL_ACTION_IDS_V1[number]
-  | typeof HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1
-  | typeof USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1
-  | typeof DEPLOYMENT_ENVIRONMENT_ANALYTICS_ACTION_IDS_V1[number]
-  | typeof ACCOUNT_PLAN_GET_ACTION_ID
-  | typeof SUPPORTER_RING_SET_ACTION_ID_V1
-  | typeof SUPPORTER_ASK_CLOSE_ACTION_ID_V1
-  | typeof SESSION_RETENTION_COPY_DELETE_ACTION_ID_V1
-  | typeof SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1
-  | typeof SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1
-  | typeof PLANS_RESET_REDEEM_ACTION_ID
-  | typeof AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1
-  | typeof CUSTOMER_REFERRAL_LINK_ACTION_ID
-  | typeof CUSTOMER_REFERRAL_CLAIM_ACTION_ID
-  | AccountProfileHomeDomainActionIdV1
-  | typeof ACTION_ID_FAMILIES_V1.friends[number]
-  | typeof ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1
-  | HomeGovernanceActionIdV1
-  | typeof COMMUNITY_INDEX_ACTION_IDS_V1[keyof typeof COMMUNITY_INDEX_ACTION_IDS_V1]
-  | HomeIdentityActionIdV1
-  | typeof TEAM_HOME_ACTION_IDS_V1[number]
-  | ManagedIdentityProviderActionIdV1
-  | ManagedGitHubAppActionIdV1
-  | SharedSavedSecretHomeActionIdV1
-  | typeof HOSTED_DATA_VIEW_ACTION_IDS_V1[number]
-  | typeof SOCIAL_SCHEDULED_POST_METADATA_ACTION_IDS_V1[number]
-  | typeof ACTION_ID_FAMILIES_V1.copied_stock_media[number]
-  | typeof ACTION_ID_FAMILIES_V1.unsplash_media[number]
-  | typeof PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1
-  | typeof PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1
-  | typeof PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID
-  | typeof ACTION_ID_FAMILIES_V1.session_organization_resources[number]
-  | typeof ACTION_ID_FAMILIES_V1.collection_space_membership[number]
-  | typeof HOME_REVIEW_READ_ACTION_IDS_V1[number]
-  | ReviewHumanActionIdV1
-  | 'session.delete' | 'session.folder.set' | 'session.tags.set'
-  | typeof PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1
-  | 'projects.deploymentDefaults.set'
-  | typeof PROJECT_SOURCE_LIST_ACTION_ID_V1
-  | typeof PROJECT_SOURCE_READ_ACTION_ID_V1
-  | typeof PROJECT_SOURCE_CREATE_ACTION_ID_V1
-  | typeof PROJECT_SOURCE_UPDATE_ACTION_ID_V1
-  | 'projects.sources.delete';
+export type HomeDomainActionIdV1 = typeof HOME_DOMAIN_ACTION_IDS_V1[number];
 
 export const HomeDomainActionIdV1Schema = lazyZodSchema(() => z.enum(HOME_DOMAIN_ACTION_IDS_V1));
 

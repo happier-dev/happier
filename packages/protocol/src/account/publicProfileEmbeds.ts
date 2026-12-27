@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { PublicProfileReadResultV1Schema, type PublicProfileReadResultV1 } from './publicProfilePublication.js';
+import type { PublicProfileReadResultV1 } from './publicProfilePublication.js';
 
 const presentation = { theme: z.enum(['auto', 'light', 'dark']), syntax: z.enum(['url', 'markdown', 'html', 'picture']) };
 export const PublicEmbedInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
@@ -23,9 +23,7 @@ function markdown(value: string): string {
 }
 
 /** Formatting receives the currently admitted view, never an owner record or private Usage. */
-export function buildPublicProfileEmbed(rawSource: PublicProfileReadResultV1, rawInput: PublicEmbedInputV1): PublicEmbedResultV1 {
-  const source = PublicProfileReadResultV1Schema.parse(rawSource);
-  const input = PublicEmbedInputV1Schema.parse(rawInput);
+export function buildPublicProfileEmbed(source: PublicProfileReadResultV1, input: PublicEmbedInputV1): PublicEmbedResultV1 {
   if (source.kind !== 'published') return { kind: 'unavailable', reason: 'not_published' };
   const { view } = source;
   if (input.kind === 'badge') {

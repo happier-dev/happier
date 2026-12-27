@@ -1317,23 +1317,19 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
         const lifecyclePoolSelections = app.machineDaemonPresence
             ? await prepareMachineRunsEndPoolSelections({ machineId: id, io: app.machineDaemonPresence }) : undefined;
         const result = await inTx(async (tx) => {
-            const machine = await tx.machine.findFirst({
-                where: {
-                    accountId: userId,
-                    id,
-                },
-            }).then(decodeMachineStoredContent);
-            if (!machine) return { kind: 'not_found' as const };
-            if (
-                isPlainMachineDataKeyMarker(machine.dataEncryptionKey)
-                && !supportsCurrentStoredContentProtocol
-            ) {
-                return { kind: 'upgrade_required' as const };
+            if (!supportsCurrentStoredContentProtocol) {
+                const machine = await tx.machine.findFirst({
+                    where: { accountId: userId, id },
+                    select: { dataEncryptionKey: true },
+                });
+                if (!machine) return { kind: 'not_found' as const };
+                if (isPlainMachineDataKeyMarker(machine.dataEncryptionKey)) {
+                    return { kind: 'upgrade_required' as const };
+                }
+                recheckMachineStoredContentMutationAdmissionInTx(tx, {
+                    accountId: userId, machineId: id, supportsCurrentStoredContentProtocol,
+                });
             }
-
-            recheckMachineStoredContentMutationAdmissionInTx(tx, {
-                accountId: userId, machineId: id, supportsCurrentStoredContentProtocol,
-            });
             const revoked = await revokeMachineInTx(tx, {
                 accountId: userId,
                 machineId: id,

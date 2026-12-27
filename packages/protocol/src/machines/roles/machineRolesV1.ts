@@ -177,18 +177,6 @@ export function resolveManagedMachineEnrollmentRolesV1(
   return { active: [...active] };
 }
 
-/** A creation child may only seed its reviewed default over the missing field. */
-export function matchesManagedMachineEnrollmentRolesV1(target: Readonly<{
-  homeId: string; machineId: string; enrollmentIdentity?: ManagedMachineEnrollmentIdentityV1;
-  resource?: Pick<ManagedResourceV1, 'origin'>;
-}>, request: MachineRolesMutationV1 & Readonly<{ serverId?: string; machineId: string }>): boolean {
-  const policy = resolveManagedMachineEnrollmentRolesV1(target.enrollmentIdentity, target.resource?.origin);
-  return policy !== null && request.machineId === target.machineId
-    && (request.serverId === undefined || request.serverId === target.homeId)
-    && sameRoleSet(request.expectedPolicy, machineRolesMetadataFieldV1.defaultValue())
-    && sameRoleSet(request.policy, policy);
-}
-
 /** A plugin's admitted `machineRoles` declarations, qualified by plugin id. */
 export type PluginMachineRoleDeclarationV1 = Readonly<{ pluginId: string; declaration: MachineRoleDeclarationV1 }>;
 export const PluginMachineRoleDeclarationV1Schema = lazyZodSchema(() => z.strictObject({
