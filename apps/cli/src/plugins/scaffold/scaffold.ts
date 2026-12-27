@@ -711,6 +711,7 @@ function createHostedWebSource(params: Readonly<{ displayName: string }>): strin
     '',
     "  const title = document.createElement('h1');",
     "  title.dataset.role = 'title';",
+    "  title.style.lineHeight = 'normal';",
     "  const status = document.createElement('p');",
     "  status.dataset.role = 'status';",
     "  status.textContent = 'Connecting to Happier…';",
