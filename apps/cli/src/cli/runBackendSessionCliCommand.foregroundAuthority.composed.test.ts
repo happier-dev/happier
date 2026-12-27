@@ -78,6 +78,7 @@ type ForegroundAuthorityCase = Readonly<{
   nativeForkPolicy?: 'directly' | 'sandbox';
   /** What the person typed after the Agent's name. */
   typed?: 'text' | 'unknown-option';
+  configuredLiteral?: 'direct' | 'preset';
   modelSelection?: 'native' | 'provider';
   diagnosticDebug?: Readonly<{ host: string | undefined; session: string | undefined }>;
 }>;
@@ -109,6 +110,8 @@ describe('foreground CLI runner authority scope', () => {
     { prior: undefined, definitionId: undefined, missingCli: false, profileRouting: true },
     { prior: undefined, definitionId: undefined, missingCli: false, profileRouting: true, anotherPersons: true },
     { prior: undefined, definitionId: 'profile-choice', missingCli: false, profileRouting: true },
+    { prior: undefined, definitionId: 'literal-direct', missingCli: false, typed: 'text', configuredLiteral: 'direct' },
+    { prior: undefined, definitionId: 'literal-preset', missingCli: false, typed: 'text', profileRouting: true, configuredLiteral: 'preset' },
     { prior: undefined, definitionId: 'profile-disabled', missingCli: false, profileRouting: true, disabled: true },
     { prior: undefined, definitionId: 'profile-explicit', missingCli: false, profileRouting: true, explicitProfile: true },
     { prior: undefined, definitionId: undefined, missingCli: false, profileRouting: true,
@@ -120,7 +123,7 @@ describe('foreground CLI runner authority scope', () => {
     }))),
   ];
   it.each(cases.map(testCase => ({ ...testCase, scenario: testCase.presetModel ? 'Preset supplies model'
-    : testCase.modelSelection ? 'CLI supplies model' : JSON.stringify(testCase) })))('exposes foreground admission through the CLI sink ($scenario)', async ({ prior, definitionId, missingCli, profileRouting, disabled, explicitProfile, fileStoreAgent, hostedScope, providerConnectionId, modelSelection, diagnosticDebug, policyHandoff, nativeForkPolicy, admittedPermission, anotherPersons, presetModel, typed }) => {
+    : testCase.modelSelection ? 'CLI supplies model' : JSON.stringify(testCase) })))('exposes foreground admission through the CLI sink ($scenario)', async ({ prior, definitionId, missingCli, profileRouting, disabled, explicitProfile, fileStoreAgent, hostedScope, providerConnectionId, modelSelection, diagnosticDebug, policyHandoff, nativeForkPolicy, admittedPermission, anotherPersons, presetModel, typed, configuredLiteral }) => {
     const home = await mkdtemp(join(tmpdir(), 'happier-foreground-cli-authority-'));
     const fileStorePlugin = fileStoreAgent === 'pi' ? PI_PLUGIN : OH_MY_PI_PLUGIN;
     const fileStoreTestkit = fileStoreAgent ? await createPluginTestkit({
@@ -246,6 +249,7 @@ describe('foreground CLI runner authority scope', () => {
         }
         if (path === FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH) {
           const admission = ForegroundAgentRuntimeAdmissionRequestV1Schema.parse(JSON.parse(text));
+          if (configuredLiteral) expect(admission.runtimeDescriptorV1?.agent?.definitionId).toBe(definitionId);
           if (admittedPermission) expect(admission).toMatchObject({ permissionMode: 'read-only', permissionModeUpdatedAt: 1 });
           if (nativeForkPolicy) expect(admission.nativeFork).toBe(true);
           if (nativeForkPolicy === 'sandbox') return respond(200, await prepareForegroundAgentRuntimeAdmission({ ...admission, machineId: 'policy-machine' }, {
@@ -472,7 +476,14 @@ describe('foreground CLI runner authority scope', () => {
         } finally { terminal.dispose(); }
         return;
       }
-      const invoke = () => explicitProfile ? handleConfiguredAcpCatalogCliCommand({ args: ['acp-catalog', '--backend', definitionId!, '--profile', 'ignored-profile', '--profile', profile.id], rawArgv: [], terminalRuntime: null }) : profileRouting ? dispatchCli({ args: ['--profile', 'ignored-profile', '--profile', profile.id], rawArgv: diagnosticDebug ? ['happier', '--api-token', 'foreground-fixture-token', 'session-diagnostic-fixture'] : [], terminalRuntime: null }) : runBackendSessionCliCommand({ resolveSessionRuntimePreferences: null, context: { args: nativeForkPolicy ? nativeForkArgs : typed ? [...(typed === 'text' ? [] : ['--native-flag']), 'say', 'hello'] : policyHandoff ? ['say hello'] : admittedPermission ? ['--permission-mode', 'read-only', '--permission-mode-updated-at', '1'] : agentTarget || modelSelection ? ['--model', 'fixture-native-model', ...(providerConnectionId ? ['--provider-connection', providerConnectionId] : [])] : [], rawArgv: [], terminalRuntime: null },
+      const literalPrompt = '--help --backend other';
+      const invoke = () => configuredLiteral ? dispatchCli({
+        args: [
+          ...(configuredLiteral === 'direct' ? ['acp-catalog', '--backend', definitionId!] : ['--profile', profile.id, '--started-by', 'terminal']),
+          '--', ...literalPrompt.split(' '),
+        ],
+        rawArgv: [], terminalRuntime: null,
+      }) : explicitProfile ? handleConfiguredAcpCatalogCliCommand({ args: ['acp-catalog', '--backend', definitionId!, '--profile', 'ignored-profile', '--profile', profile.id], rawArgv: [], terminalRuntime: null }) : profileRouting ? dispatchCli({ args: ['--profile', 'ignored-profile', '--profile', profile.id], rawArgv: diagnosticDebug ? ['happier', '--api-token', 'foreground-fixture-token', 'session-diagnostic-fixture'] : [], terminalRuntime: null }) : runBackendSessionCliCommand({ resolveSessionRuntimePreferences: null, context: { args: nativeForkPolicy ? nativeForkArgs : typed ? [...(typed === 'text' ? [] : ['--native-flag']), 'say', 'hello'] : policyHandoff ? ['say hello'] : admittedPermission ? ['--permission-mode', 'read-only', '--permission-mode-updated-at', '1'] : agentTarget || modelSelection ? ['--model', 'fixture-native-model', ...(providerConnectionId ? ['--provider-connection', providerConnectionId] : [])] : [], rawArgv: [], terminalRuntime: null },
         backendIdForSessionRuntime: agentId, runtimeAuthorityAgentId: agentId,
         ...(fileStoreAgent ? { agentIdForAccountSettings: agentId } : {}),
         ...(agentTarget || admittedPermission ? { resolveExtraOptions: () => ({
@@ -490,7 +501,10 @@ describe('foreground CLI runner authority scope', () => {
         } : {}),
         ...(diagnosticDebug ? { DEBUG: diagnosticDebug.session } : {}) },
         workingDirectory: directory, end: code => { endCodes.push(code); } }, invoke) : invoke();
-      if (attachHandoff || hosted || policyHandoff === 'approval') await run;
+      if (configuredLiteral) await run.catch(error => {
+        expect(error).toEqual(new Error('foreground-command-exit'));
+      });
+      else if (attachHandoff || hosted || policyHandoff === 'approval') await run;
       else await expect(run).rejects.toThrow('foreground-command-exit');
       expect(boundaryErrors).toEqual([]);
       if (attachHandoff) {
@@ -518,7 +532,7 @@ describe('foreground CLI runner authority scope', () => {
       }
       if (typed) {
         expect(sentMessages, JSON.stringify([requests, vi.mocked(console.error).mock.calls])).toHaveLength(1);
-        expect(JSON.stringify(sentMessages[0])).toContain('say hello');
+        expect(JSON.stringify(sentMessages[0])).toContain(JSON.stringify(configuredLiteral ? literalPrompt : 'say hello'));
         // This terminal starts the Session; the computer's daemon must not be asked to.
         expect(sentMessages[0]).toMatchObject({ requestedAction: { kind: 'enqueue' } });
         expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toContain('Your message was not sent');

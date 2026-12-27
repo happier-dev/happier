@@ -635,6 +635,20 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
+    if (flag === '--agent-args-v1') {
+      const raw = equalsValue ?? readRequiredNext(input, i, flag, 'Agent argument JSON array');
+      if (equalsValue === undefined) i += 1;
+      try {
+        const args: unknown = JSON.parse(raw);
+        if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string')) throw new Error('Expected Agent arguments');
+        providerArgs.push(...args);
+      } catch {
+        console.error(chalk.red('Invalid --agent-args-v1 value'));
+        process.exit(1);
+      }
+      continue;
+    }
+
     if (flag === '--happy-starting-mode') {
       const raw = equalsValue ?? input[i + 1];
       if (!equalsValue && typeof raw === 'string' && !raw.startsWith('-')) i += 1;

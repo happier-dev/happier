@@ -7,6 +7,7 @@ import type {
   ResolvedActionContribution,
   ResolvedContributionRegistry,
 } from '@/plugins/projection/registry/types';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import {
@@ -142,6 +143,7 @@ function wantsPluginCommandJson(args: readonly string[]): boolean {
 type ResolvedPluginCommandInvocation = Readonly<{
   qualifiedCommandId: string;
   qualifiedActionId: string;
+  sessionActionId: string;
   input: unknown;
 }>;
 
@@ -225,6 +227,7 @@ function resolvePluginCommandInvocation(params: Readonly<{
   return {
     qualifiedCommandId: matched.qualifiedId,
     qualifiedActionId: matched.qualifiedActionId,
+    sessionActionId: contribution.identity ? formatQualifiedPluginActionId(contribution.identity) : matched.qualifiedActionId,
     input: parsed.input,
   };
 }
@@ -304,7 +307,7 @@ export async function handlePluginCommandCliCommand(
     return;
   }
   const { executeAgentShellAction } = await import('@/session/actions/agentShellAction');
-  const asked = await executeAgentShellAction(invocation.qualifiedActionId, invocation.input);
+  const asked = await executeAgentShellAction(invocation.sessionActionId, invocation.input, { signal: context.signal });
   const requestAsPerson = async () => {
     const [{ ensureDaemonRunningForSessionCommand }, { requestDaemonPluginActionExecution }] = await Promise.all([
       import('@/daemon/ensureDaemon'),
@@ -315,7 +318,7 @@ export async function handlePluginCommandCliCommand(
       actionId: invocation.qualifiedActionId,
       input: invocation.input,
       surface: 'cli',
-    });
+    }, { signal: context.signal });
   };
   const attempt = asked ? { matched: true as const, result: asked } : await requestAsPerson();
   const result: PluginCommandExecutionResult = !attempt.matched

@@ -14,6 +14,7 @@ import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import { AccountApiTokenSelfV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createServer } from 'node:http';
+import { resolve } from 'node:path';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { createCompactSessionListRowFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
@@ -131,18 +132,21 @@ function retireAndReenterToolsAccount() {
 }
 
 describe('happier tools --json', () => {
-  it.each(['owner', 'member', 'read-only call', 'read-only run', 'Session-scoped call', 'Session-scoped run'] as const)(
-    'qualifies opaque API automation through the actual CLI initializer and Home (%s)', async scenario => {
+  it.each(['owner', 'member', 'read-only call', 'read-only run', 'Session-scoped call', 'Session-scoped run', 'Session-scoped run with equals'] as const)(
+    'selects tools through the actual CLI initializer and Home (%s)', async scenario => {
     const accountId = scenario === 'member' ? 'member' : 'owner';
     const readOnly = scenario === 'read-only call' || scenario === 'read-only run';
-    const sessionScoped = scenario === 'Session-scoped call' || scenario === 'Session-scoped run';
+    const sessionScoped = scenario.startsWith('Session-scoped');
+    const scriptScoped = scenario === 'Session-scoped run' || scenario === 'Session-scoped run with equals';
+    const workspace = resolve('tools-workspace-fixture');
     if (readOnly) listToolsAtBoundary = async () => ({ tools: [{ name: 'write_record', inputSchema: { type: 'object' } }] });
     const sessionId = 'c0d863a4-cc25-4bdb-a56b-0b64506a8de9';
     const sessionPrefix = sessionId.slice(0, 8);
     const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}' });
     const installation = readOrCreateInstallationIdentitySync();
     const credentialId = 'afbc64cb-68d1-4a57-b55d-4096ab268c80';
-    const token = `hap_v1_${credentialId}_${'A'.repeat(43)}`;
+    const signIn = scriptScoped ? await createBaseDeps().readCredentials() : undefined;
+    const token = signIn?.token ?? `hap_v1_${credentialId}_${'A'.repeat(43)}`;
     const principal = AccountApiTokenSelfV1Schema.parse({ accountId, accountEncryptionMode: 'plain', credentialId,
       parentTokenId: null, expiresAt: null, grant: readOnly
         ? { ...API_TOKEN_FULL_GRANT_V1, approvalProfile: { profileId: READ_ONLY_APPROVAL_PROFILE_ID } }
@@ -151,10 +155,12 @@ describe('happier tools --json', () => {
     let selfReads = 0;
     let machineReads = 0;
     let catalogReads = 0;
+    let readSessionId: string | undefined;
     mcpCatalog = { v: 1, servers: [{ id: 'api-server', name: 'api-server', transport: 'stdio',
       stdio: { command: 'api-fixture', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }],
       bindings: [{ id: 'api-binding', serverId: 'api-server', enabled: true,
-        target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }] };
+        target: scriptScoped ? { t: 'workspace', machineId: 'machine-1', workspaceRoot: workspace } : { t: 'allMachines' },
+        createdAt: 1, updatedAt: 1 }] };
     const home = createServer((request, response) => {
       request.resume();
       response.setHeader('content-type', 'application/json');
@@ -172,7 +178,10 @@ describe('happier tools --json', () => {
       else if (path === '/v2/sessions' || path === '/v2/sessions/archived') body = {
         sessions: path === '/v2/sessions' ? [createCompactSessionListRowFixture(session)] : [], nextCursor: null, hasNext: false,
       };
-      else if (path === `/v2/sessions/${sessionId}`) body = { session };
+      else if (path === `/v2/sessions/${sessionId}`) {
+        readSessionId = sessionId;
+        body = { session };
+      }
       else if (path === '/v1/auth/api-tokens/self') { selfReads++; body = principal; }
       else if (path === '/v1/machines/machine-1') { machineReads++; body = { machine: { id: 'machine-1',
         installationId: installation.installationId, metadata: null, metadataVersion: 0, daemonState: null,
@@ -207,13 +216,19 @@ describe('happier tools --json', () => {
           ? ['run', '--session-id', sessionId, '--code', 'return await mcp["api-server"].write_record({})']
           : scenario === 'Session-scoped call'
             ? ['call', '--session-id', sessionPrefix, '--source', 'api-server', '--tool', 'open_page', '--args-json', '{}', '--json']
-            : scenario === 'Session-scoped run'
-              ? ['run', '--session-id', sessionPrefix, '--code', 'return await mcp["api-server"].open_page({})']
+            : scriptScoped
+              ? ['run', ...(scenario === 'Session-scoped run with equals'
+                ? [`--session-id=${sessionPrefix}`, `--directory=${workspace}`]
+                : ['--session-id', sessionPrefix, '--directory', workspace]),
+                '--code', 'return await mcp["api-server"].open_page({})']
           : ['list', '--directory', '/tmp/workspace', ...(accountId === 'member' ? ['--json'] : [])];
-      await withCliApiToken(token, () => handleToolsCommand(argv, {
+      const invoke = () => handleToolsCommand(argv, {
+        ...(signIn ? { readCredentials: async () => signIn } : {}),
         bootstrapAccountSettingsContext: bootstrapToolSettings(),
         listBuiltInHappierTools: projectBuiltInHappierTools,
-      }));
+      });
+      if (signIn) await invoke();
+      else await withCliApiToken(token, invoke);
       if (readOnly) {
         expect.soft(JSON.parse(output.stdoutChunks.join(''))).toMatchObject({
           ok: false, error: { code: 'credential_scope_denied' },
@@ -223,14 +238,17 @@ describe('happier tools --json', () => {
         const stdout = output.stdoutChunks.join('');
         expect.soft(JSON.parse(stdout), stdout).toMatchObject({ ok: true });
         expect(outwardCalls).toEqual(['open_page']);
+        if (signIn) expect(readSessionId).toBe(sessionId);
       } else if (accountId === 'owner') {
         expect(output.logs.join('\n').includes('api-server\n- open_page:')).toBe(true);
         expect(catalogReads).toBeGreaterThan(0);
       } else {
         expect(JSON.parse(output.stdoutChunks.join(''))).toMatchObject({ ok: false, error: { code: 'agent_isolation_unavailable' } });
       }
-      expect(selfReads).toBe(1);
-      expect(machineReads).toBe(1);
+      if (!signIn) {
+        expect(selfReads).toBe(1);
+        expect(machineReads).toBe(1);
+      }
       expect(openToolConnections).toBe(0);
     } finally {
       if (sessionScoped) vi.mocked(axios.post).mockReset();

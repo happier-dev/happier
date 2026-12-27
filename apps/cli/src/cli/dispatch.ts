@@ -646,7 +646,7 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
     applyDaemonAutostartEnvForInvocation({ args: [...globalOptionArgs], env: invocationEnv });
     if (target?.kind === 'agent' && target.definitionId !== undefined) {
       const { handleConfiguredAcpCatalogCliCommand } = await import('@/agent/acp/catalog/configured/handleCatalogCliCommand');
-      await handleConfiguredAcpCatalogCliCommand(await buildCommandContext([...args, '--backend', target.definitionId], true));
+      await handleConfiguredAcpCatalogCliCommand(await buildCommandContext(['--backend', target.definitionId, ...args], true));
       return;
     }
     if (!entry.getCliCommandHandler) {

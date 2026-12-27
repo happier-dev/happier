@@ -117,24 +117,23 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
   const kind = resolveCommandKind(args);
   const subcommand = String(args[0] ?? '').trim();
   const surface = resolveToolsCommandSurface(args);
-  const explicitSessionId = getFlagValue(args, '--session-id');
-  const ambientSessionMcp = !explicitSessionId && hasSessionMcpContext();
-  const useSessionMcp = (surface === 'agent' && (supportsSessionMcpLocalTransport() || hasSessionMcpContext())) || ambientSessionMcp;
+  const ambientSessionMcp = hasSessionMcpContext();
+  const agentUsesSessionMcp = surface === 'agent' && (supportsSessionMcpLocalTransport() || ambientSessionMcp);
+  const selectsSessionMcp = (sessionId: string | null) => agentUsesSessionMcp || (!sessionId && ambientSessionMcp);
 
   try {
     if (subcommand === 'run') {
-      if (surface === 'agent' && !useSessionMcp) {
+      if (surface === 'agent' && !agentUsesSessionMcp) {
         process.exitCode = Math.max(Number(process.exitCode ?? 0), 1);
         await writeJsonStdout({ ok: false, error: { code: 'session_requester_unavailable',
           message: 'Session tool transport is unavailable.' }, calls: [] });
         return;
       }
       const { runToolsScript, refuseToolsScript } = await import('./toolsRun');
-      await runToolsScript({ argv: args.slice(1), signal, connect: async scriptSignal => {
-        if (!useSessionMcp) {
+      await runToolsScript({ argv: args.slice(1), signal, connect: async (scriptSignal, scope) => {
+        if (!selectsSessionMcp(scope.sessionId)) {
           const { connectAccountToolScript } = await import('./toolsAccount');
-          return connectAccountToolScript({ sessionId: explicitSessionId,
-            directory: getFlagValue(args, '--directory') ?? process.cwd(), json }, scriptSignal, overrides);
+          return connectAccountToolScript({ ...scope, json }, scriptSignal, overrides);
         }
         const { connectSessionToolScript } = await import('./toolsSessionMcp');
         const connection = await connectSessionToolScript(scriptSignal);
@@ -149,6 +148,7 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
       return;
     }
 
+    const useSessionMcp = selectsSessionMcp(getFlagValue(args, '--session-id'));
     if (subcommand === 'search' || subcommand === 'describe' || (subcommand === 'list' && args.includes('--query'))) {
       const operation = subcommand === 'describe' ? 'describe' : 'search';
       const query = getFlagValue(args, '--query') ?? (args[1] && !args[1].startsWith('-') ? args[1] : null);
