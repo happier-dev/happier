@@ -132,6 +132,10 @@ export const BrowserCommandErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'debugger_detached',
   'cdp_method_blocked',
   'url_scheme_blocked',
+  // Why the page's input owner did not take the command; the Automation Actions name the same reasons.
+  'human_interrupted',
+  'stale_navigation',
+  'automation_busy',
 ]));
 export type BrowserCommandErrorCodeV1 = z.infer<typeof BrowserCommandErrorCodeV1Schema>;
 

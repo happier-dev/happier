@@ -9162,6 +9162,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       reviewedFormChanged: 'Non è stato inviato nulla, perché il modulo è cambiato dopo la domanda. L’agente deve chiedere di nuovo.',
       browserFieldValueRejected: 'La pagina non ha accettato ciò che è stato inserito in quel campo.',
       personHadControl: 'Una persona aveva il controllo, quindi l’agente si è fermato. Restituisci il controllo e chiedigli di riprovare.',
+      agentMustLookAgain: 'L’agente deve guardare di nuovo la pagina prima di agire. Chiedigli di riprovare.',
       agentIsolationUnavailable:
         "L’isolamento degli agenti non è pronto su questa macchina. Chiedi al proprietario della macchina di controllare la configurazione, poi riprova.",
       tryAgain: "Per favore riprova",

@@ -9033,6 +9033,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       reviewedFormChanged: 'Nada foi enviado, porque o formulário mudou depois da pergunta. O agente precisa perguntar de novo.',
       browserFieldValueRejected: 'A página não aceitou o que foi inserido nesse campo.',
       personHadControl: 'Uma pessoa estava no controle, então o agente parou. Devolva o controle e peça para ele tentar de novo.',
+      agentMustLookAgain: 'O agente precisa olhar a página de novo antes de agir nela. Peça para ele tentar de novo.',
       agentIsolationUnavailable:
         "O isolamento de agentes não está pronto nesta máquina. Peça ao proprietário da máquina para verificar a configuração e tente novamente.",
       tryAgain: "Por favor, tente novamente",

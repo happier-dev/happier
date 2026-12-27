@@ -8754,6 +8754,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       reviewedFormChanged: 'Rien n’a été envoyé, car le formulaire a changé après la question. L’agent doit redemander.',
       browserFieldValueRejected: 'La page n’a pas accepté ce qui a été saisi dans ce champ.',
       personHadControl: 'Une personne avait le contrôle, l’agent s’est donc arrêté. Rendez le contrôle, puis demandez-lui de réessayer.',
+      agentMustLookAgain: 'L’agent doit regarder à nouveau la page avant d’y agir. Demandez-lui de réessayer.',
       agentIsolationUnavailable:
         "L’isolement des agents n’est pas prêt sur cette machine. Demande au propriétaire de la machine de vérifier sa configuration, puis réessaie.",
       tryAgain: "Réessaie",

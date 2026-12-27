@@ -8931,6 +8931,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       reviewedFormChanged: 'No se envió nada porque el formulario cambió después de la pregunta. El agente tiene que volver a preguntar.',
       browserFieldValueRejected: 'La página no aceptó lo que se introdujo en ese campo.',
       personHadControl: 'Una persona tenía el control, así que el agente se detuvo. Devuelve el control y pídele que lo intente de nuevo.',
+      agentMustLookAgain: 'El agente tiene que volver a mirar la página antes de actuar en ella. Pídele que lo intente de nuevo.',
       agentIsolationUnavailable:
         "El aislamiento de agentes no está listo en esta máquina. Pide al propietario de la máquina que revise la configuración y vuelve a intentarlo.",
       tryAgain: "Intenta de nuevo",

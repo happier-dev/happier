@@ -8778,6 +8778,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       reviewedFormChanged: 'Nic nie wysłano, bo formularz zmienił się po zadaniu pytania. Agent musi zapytać ponownie.',
       browserFieldValueRejected: 'Strona nie przyjęła tego, co wpisano w tym polu.',
       personHadControl: 'Sterowanie miała osoba, więc agent przerwał. Oddaj sterowanie i poproś go o ponowną próbę.',
+      agentMustLookAgain: 'Agent musi ponownie obejrzeć stronę, zanim coś na niej zrobi. Poproś go o ponowną próbę.',
       agentIsolationUnavailable:
         "Izolacja agentów nie jest gotowa na tej maszynie. Poproś właściciela maszyny o sprawdzenie konfiguracji i spróbuj ponownie.",
       tryAgain: "Spróbuj ponownie",

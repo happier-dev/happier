@@ -659,6 +659,7 @@ describe('Action failure presentation', () => {
             { consumer: 'Browser form approval', errorCode: 'reviewed_form_changed', expected: t('errors.reviewedFormChanged') },
             { consumer: 'Review of nothing', errorCode: 'no_changes_in_scope', expected: t('reviewWalkthrough.detail.noChangesToReview') },
             { consumer: 'Browser under a person', errorCode: 'human_interrupted', expected: t('errors.personHadControl') },
+            { consumer: 'Browser page the Agent has to read again', errorCode: 'stale_navigation', expected: t('errors.agentMustLookAgain') },
             { consumer: 'provider CLI', errorCode: 'managed_cli_unavailable', expected: t('errors.machineManagedCliUnavailable') },
             { consumer: 'file save', errorCode: 'file_save_failed', expected: t('files.fileWriteFailed') },
         ];

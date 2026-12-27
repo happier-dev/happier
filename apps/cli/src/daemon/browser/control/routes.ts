@@ -1,5 +1,5 @@
 import { BrowserCommandDispatchResultV1Schema, BrowserCommandV1Schema } from '@happier-dev/protocol/browser/control/v1';
-import type { BrowserCommandDispatchResultV1, BrowserCommandV1, BrowserDaemonViewV1, BrowserEventV1, ActionExecutorContext } from '@happier-dev/protocol';
+import type { BrowserCommandDispatchErrorV1, BrowserCommandDispatchResultV1, BrowserCommandV1, BrowserDaemonViewV1, BrowserEventV1, ActionExecutorContext } from '@happier-dev/protocol';
 
 import {
   browserCommandDispatchFailure,
@@ -8,6 +8,7 @@ import {
 } from './types';
 import type { MachineLiveStreamCaptureRegistry, MachineLiveStreamRegisteredCaptureSource } from '../../peer/mediation/stream/captureRegistry';
 import type { BrowserAutomationDaemonService } from '../automation/service';
+import type { SurfaceInputAdmissionFailure } from '../../surfaces/inputControl';
 import type { createBrowserProfileCookieImporter } from '../profiles/importCookies';
 import type { BrowserProfilePasskeyActivation } from '../profiles/passkeys';
 import type { BrowserProfileLoginsImportResultV1 } from '@happier-dev/protocol/browser/profile/v1';
@@ -37,6 +38,17 @@ function readCommandId(input: unknown): string {
   const commandId = (input as Record<string, unknown>).commandId;
   const trimmedCommandId = typeof commandId === 'string' ? commandId.trim() : '';
   return trimmedCommandId.length > 0 ? trimmedCommandId : 'unknown';
+}
+
+/** The input owner's reason, in the same codes the Automation Actions use, with what helps next. */
+function describeInputRefusal(errorCode: SurfaceInputAdmissionFailure): Pick<BrowserCommandDispatchErrorV1, 'code' | 'message'> {
+  switch (errorCode) {
+    case 'human_interrupted': return { code: 'human_interrupted', message: 'A person has control of this page. Ask them to hand it back.' };
+    case 'observation_required': return { code: 'stale_navigation',
+      message: 'A person had control of this page. Look at it again, for example with browser.automation.snapshot, then repeat the command.' };
+    case 'busy': return { code: 'automation_busy', message: 'Another command is still running on this page.' };
+    default: return { code: 'permission_denied', message: `Browser input controller refused the command: ${errorCode}.` };
+  }
 }
 
 export function createBrowserDaemonControlRoutes(input: Readonly<{
@@ -142,7 +154,7 @@ export function createBrowserDaemonControlRoutes(input: Readonly<{
                 signal: context?.signal ? AbortSignal.any([context.signal, signal]) : signal,
               } : context));
             if (!execution.ok) return browserCommandDispatchFailure({ commandId: command.data.commandId,
-              code: 'permission_denied', message: `Browser input controller refused the command: ${execution.errorCode}.` });
+              ...describeInputRefusal(execution.errorCode) });
             const result = execution.value;
             return result.status === 'dispatched' ? { ...result, events: [...events, ...result.events] } : result;
           } finally { unsubscribe(); }

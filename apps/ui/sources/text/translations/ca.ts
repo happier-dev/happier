@@ -8425,6 +8425,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         reviewedFormChanged: 'No s’ha enviat res, perquè el formulari ha canviat després de la pregunta. L’agent ho ha de tornar a preguntar.',
         browserFieldValueRejected: 'La pàgina no ha acceptat el que s’ha introduït en aquest camp.',
         personHadControl: 'Una persona tenia el control, així que l’agent s’ha aturat. Torna-li el control i demana-li que ho torni a provar.',
+        agentMustLookAgain: 'L’agent ha de tornar a mirar la pàgina abans d’actuar-hi. Demana-li que ho torni a provar.',
         agentIsolationUnavailable:
             'L’aïllament d’agents no està a punt en aquesta màquina. Demana al propietari de la màquina que en revisi la configuració i torna-ho a provar.',
         tryAgain: 'Torna-ho a provar',

@@ -8922,6 +8922,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         reviewedFormChanged: 'Es wurde nichts gesendet, weil sich das Formular nach der Frage geändert hat. Der Agent muss erneut fragen.',
         browserFieldValueRejected: 'Die Seite hat die Eingabe in diesem Feld nicht angenommen.',
         personHadControl: 'Eine Person hatte die Steuerung, deshalb hat der Agent aufgehört. Gib die Steuerung zurück und bitte ihn, es erneut zu versuchen.',
+        agentMustLookAgain: 'Der Agent muss sich die Seite noch einmal ansehen, bevor er dort etwas tun kann. Bitte ihn, es erneut zu versuchen.',
         agentIsolationUnavailable:
             'Die Agentenisolierung ist auf diesem Rechner nicht bereit. Bitte den Besitzer des Rechners, die Einrichtung zu prüfen, und versuche es dann erneut.',
         tryAgain: 'Versuche es noch einmal',

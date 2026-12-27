@@ -7753,6 +7753,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         reviewedFormChanged: '未傳送任何內容，因為詢問之後表單發生了變化。代理需要重新詢問。',
         browserFieldValueRejected: '頁面未接受在該欄位中輸入的內容。',
         personHadControl: '當時由人控制，因此代理已停止。請交還控制權，然後讓它重試。',
+        agentMustLookAgain: '代理需要先重新查看頁面，才能繼續操作。請讓它重試。',
         agentIsolationUnavailable:
             '這台機器上的智慧體隔離尚未就緒。請讓機器擁有者檢查設定，然後重試。',
         tryAgain: '請重試',

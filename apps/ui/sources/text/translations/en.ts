@@ -9306,6 +9306,7 @@ const enErrors = {
   reviewedFormChanged: 'Nothing was sent, because the form changed after you were asked. The Agent has to ask again.',
   browserFieldValueRejected: 'The page didn’t accept what was entered in that field.',
   personHadControl: 'A person had control, so the Agent stopped. Hand control back, then ask it to try again.',
+  agentMustLookAgain: 'The Agent has to look at the page again before it can act there. Ask it to try again.',
   agentIsolationUnavailable:
     'Agent isolation isn’t ready on this machine. Ask the machine owner to check its setup, then try again.',
   tryAgain: 'Please try again',

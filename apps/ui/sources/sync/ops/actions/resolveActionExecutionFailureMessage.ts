@@ -556,6 +556,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'field_value_rejected') return t('errors.browserFieldValueRejected');
     if (code === 'no_changes_in_scope') return t('reviewWalkthrough.detail.noChangesToReview');
     if (code === 'human_interrupted') return t('errors.personHadControl');
+    if (code === 'stale_navigation') return t('errors.agentMustLookAgain');
     if (code === 'profile_exists') return t('browserShell.profile.management.profileExists');
     if (code === 'profile_not_found') return t('browserShell.profile.management.profileNotFound');
     if (code === 'profile_unavailable') return t('browserShell.profile.management.profileUnavailable');

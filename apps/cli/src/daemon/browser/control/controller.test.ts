@@ -261,7 +261,7 @@ describe('daemon browser controller commands', () => {
           ? { ...harness.view, kind, commandId: 'agent', url: 'https://example.test/agent' }
           : { ...harness.view, kind, commandId: 'agent' };
         expect(await harness.routes.dispatchCommand(command, { authority: 'account_automation' }))
-          .toMatchObject({ status: 'failed', error: { code: 'permission_denied' } });
+          .toMatchObject({ status: 'failed', error: { code: 'human_interrupted' } });
         expect(harness.pageCommands).toHaveLength(before);
         expect(harness.automation.getStatus(harness.view).controller).toBe('human');
       } finally { harness.dispose(); }
@@ -303,7 +303,7 @@ describe('daemon browser controller commands', () => {
       expect(await harness.routes.dispatchCommand({ ...harness.view, kind: 'handBack', commandId: 'back' }, { authority: 'present_user' }))
         .toMatchObject({ status: 'dispatched' });
       expect(await harness.routes.dispatchCommand({ ...harness.view, kind: 'reload', commandId: 'unobserved' }, { authority: 'account_automation' }))
-        .toMatchObject({ status: 'failed', error: { code: 'permission_denied' } });
+        .toMatchObject({ status: 'failed', error: { code: 'stale_navigation' } });
       expect(harness.pageCommands).not.toContain('Page.reload');
       await harness.automation.execute({ ...harness.request, automationRequestId: 'observe', actionKind: 'snapshot', payload: {} });
       expect(harness.automation.getStatus(harness.view).uncertain).toBe(false);
