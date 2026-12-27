@@ -4,6 +4,7 @@ import { readHappierActionToolResultCandidates } from '@happier-dev/protocol/act
 import { resolveCodeBuddyAcpToolName } from '../../../../../packages/plugins/codebuddy/src/agent/runtime/factory';
 import { ScriptToolInputV2Schema, ScriptToolResultV2Schema } from '@happier-dev/protocol/tools/v2';
 import { createCodexAppServerToolEventProjector } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/projection/toolEvents';
+import { projectLegacyAcpToolResultMessage } from '@/agent/acp/toolCalls/legacy/projectAgentMessages';
 import { buildAcpToolNameResolverInput } from '@/agent/acp/toolCalls/toolNameResolverInput';
 
 import {
@@ -13,6 +14,92 @@ import {
 
 const SOURCE = { protocol: 'acp', agent: { pluginId: 'example.agent', localId: 'test' } } as const;
 const NATIVE_SOURCE = { ...SOURCE, protocol: 'native' } as const;
+
+function normalizeAcpTool(provider: string, source: Parameters<typeof normalizeAcpSessionMessageBody>[0]['source'] = SOURCE) {
+  const caches: Pick<Parameters<typeof normalizeAcpSessionMessageBody>[0],
+    'toolCallCanonicalNameByProviderAndId' | 'permissionToolCallRawInputByProviderAndId' | 'toolCallInputByProviderAndId'> = {
+    toolCallCanonicalNameByProviderAndId: new Map(),
+    permissionToolCallRawInputByProviderAndId: new Map(),
+    toolCallInputByProviderAndId: new Map(),
+  };
+  return (body: Parameters<typeof normalizeAcpSessionMessageBody>[0]['body']) =>
+    normalizeAcpSessionMessageBody({ ...caches, source, provider, body });
+}
+
+describe('outbound tool body normalization', () => {
+  it('preserves XML and the exit code from a native command result', () => {
+    const stdout = '<report><output>hello</output><status>ok</status></report>\n';
+    const command = { type: 'commandExecution', id: 'command-1', command: 'print-report' };
+    const projector = createCodexAppServerToolEventProjector();
+    const events = [
+      ...projector.project({ method: 'item/started', scopeId: 'turn', notificationParams: {
+        item: { ...command, status: 'inProgress' },
+      } }),
+      ...projector.project({ method: 'item/completed', scopeId: 'turn', notificationParams: {
+        item: { ...command, status: 'completed', aggregatedOutput: stdout, exitCode: 0 },
+      } }),
+    ];
+    const normalize = normalizeAcpTool('codex', NATIVE_SOURCE);
+    const bodies = events.map(({ sidechainId, ...event }) => normalize({
+      ...event, id: event.callId, ...(sidechainId ? { sidechainId } : {}),
+    }));
+    expect(bodies).toMatchObject([
+      { type: 'tool-call', name: 'Bash' },
+      { type: 'tool-result', output: { stdout, exit_code: 0 }, isError: false },
+    ]);
+  });
+
+  it('keeps numbered Read rows containing a literal closing tag and reports the footer total', () => {
+    const normalize = normalizeAcpTool('opencode');
+    normalize({ type: 'tool-call', id: 'read-call', callId: 'read', name: 'read', input: { filePath: '/project/example.xml' } });
+    const output = [
+      '<path>/project/example.xml</path>',
+      '<type>file</type>',
+      '<content>14: <content>',
+      '15: </content>',
+      '16: after the tag',
+      '',
+      '(End of file - total 16 lines)',
+      '</content>',
+    ].join('\n');
+    expect(normalize({ type: 'tool-result', id: 'read-result', callId: 'read', output: { output } })).toMatchObject({
+      output: { file: { content: '<content>\n</content>\nafter the tag', startLine: 14, numLines: 3, totalLines: 16 } },
+    });
+  });
+
+  it.each([
+    {
+      provider: 'auggie', toolName: 'fetch', input: { query: 'example documentation' },
+      rawOutput: '- [Example documentation](https://example.com/docs)\n  Getting started',
+      visible: { results: [{ snippet: '- [Example documentation](https://example.com/docs)\n  Getting started' }] },
+    },
+    {
+      provider: 'gemini',
+      toolName: 'search',
+      input: { description: "'beta' within example.txt", _acp: { kind: 'search', title: "'beta' within example.txt" } },
+      rawOutput: [{ type: 'content', content: { type: 'text', text: 'Found 1 match' } }],
+      visible: { matches: [{ excerpt: 'Found 1 match' }] },
+    },
+    {
+      provider: 'example', toolName: 'Grep', input: { pattern: 'beta' },
+      rawOutput: [{ type: 'text', text: '/project/example.txt:4: beta' }],
+      visible: { matches: [{ filePath: '/project/example.txt', line: 4, excerpt: 'beta' }] },
+    },
+  ])('publishes the $provider $toolName excerpt from the ACP tool result', ({ provider, toolName, input, rawOutput, visible }) => {
+    const normalize = normalizeAcpTool(provider);
+    normalize({ type: 'tool-call', id: 'search-call', callId: 'search', name: toolName, input });
+    const projected = projectLegacyAcpToolResultMessage({
+      sessionId: 'session', turnId: 'turn', sidechainId: null, toolCallId: 'search',
+      localId: 'search-result', callLocalId: 'search-call', status: 'completed',
+      toolName, isError: false, observedAtMs: 1,
+    }, 'search', rawOutput);
+    if (projected.type !== 'tool-result') throw new Error('Expected a tool result');
+    expect(normalize({
+      type: projected.type, id: 'search-result', callId: projected.callId,
+      output: projected.result, isError: projected.isError,
+    })).toMatchObject({ output: visible, isError: false });
+  });
+});
 
 describe('normalizeAcpSessionMessageBody', () => {
   it('preserves a native Script result for the transcript readers after outbound normalization', () => {

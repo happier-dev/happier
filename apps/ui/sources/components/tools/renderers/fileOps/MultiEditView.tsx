@@ -6,7 +6,6 @@ import { ToolSectionView } from '../../shell/presentation/ToolSectionView';
 import { ToolViewProps } from '../core/_registry';
 import { ToolDiffView } from '@/components/tools/shell/presentation/ToolDiffView';
 import { knownTools } from '../../catalog';
-import { trimIdent } from '@/utils/strings/trimIdent';
 import { useSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
@@ -23,7 +22,7 @@ function readMultiEditInput(input: unknown) {
     if (parsed.success && Array.isArray(parsed.data.edits)) {
         filePath = typeof parsed.data.file_path === 'string' ? parsed.data.file_path : null;
         edits = parsed.data.edits.flatMap((edit) => typeof edit.old_string === 'string' && typeof edit.new_string === 'string'
-            ? [{ old_string: trimIdent(edit.old_string), new_string: trimIdent(edit.new_string), replace_all: Boolean(edit.replace_all) }]
+            ? [{ old_string: edit.old_string, new_string: edit.new_string, replace_all: Boolean(edit.replace_all) }]
             : []);
     }
     return { edits, filePath };

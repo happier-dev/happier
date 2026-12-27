@@ -157,14 +157,10 @@ export function normalizeBashResult(rawOutput: unknown): UnknownRecord {
                 : typeof out.aggregated_output === 'string'
                     ? out.aggregated_output
                     : null;
-        if (candidate != null) out.stdout = candidate;
-    }
-
-    if (typeof out.stdout === 'string') {
-        const extracted = extractTaggedReturnCodeOutput(out.stdout);
-        if (extracted) {
-            if (typeof extracted.stdout === 'string') out.stdout = extracted.stdout;
-            if (typeof extracted.exit_code === 'number' && typeof out.exit_code !== 'number') out.exit_code = extracted.exit_code;
+        if (candidate != null) {
+            const extracted = extractTaggedReturnCodeOutput(candidate);
+            out.stdout = extracted?.stdout ?? candidate;
+            if (typeof extracted?.exit_code === 'number' && typeof out.exit_code !== 'number') out.exit_code = extracted.exit_code;
         }
     }
 

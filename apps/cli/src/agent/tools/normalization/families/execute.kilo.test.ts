@@ -23,10 +23,12 @@ describe('normalizeBashResult (Kilo ACP shapes)', () => {
     expect(normalized.exit_code).toBe(7);
   });
 
-  it('extracts tagged return-code/output envelopes from stdout', () => {
-    const normalized = normalizeBashResult(
-      '<return-code>23</return-code>\n<output>\nhello\nworld\n</output>',
-    );
+  const taggedOutput = '<return-code>23</return-code>\n<output>\nhello\nworld\n</output>';
+  it.each([
+    { format: 'text', output: taggedOutput },
+    { format: 'record', output: { output: taggedOutput } },
+  ])('extracts tagged return-code and output from legacy $format results', ({ output }) => {
+    const normalized = normalizeBashResult(output);
     expect(normalized.exit_code).toBe(23);
     expect(normalized.stdout).toBe('hello\nworld');
   });

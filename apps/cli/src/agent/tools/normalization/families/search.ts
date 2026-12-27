@@ -1,3 +1,5 @@
+import { coerceTextFromContentBlocks } from './toolEnvelope';
+
 type UnknownRecord = Record<string, unknown>;
 
 function asRecord(value: unknown): UnknownRecord | null {
@@ -69,26 +71,6 @@ function parseFileGroupedLineSearch(text: string): { matches: Array<{ filePath: 
 
     if (matches.length === 0) return null;
     return { matches };
-}
-
-function coerceTextFromContentBlocks(content: unknown): string | null {
-    if (typeof content === 'string') return content;
-    if (!Array.isArray(content)) return null;
-    const parts: string[] = [];
-    for (const item of content) {
-        if (!item || typeof item !== 'object') continue;
-        const rec = item as UnknownRecord;
-        if (typeof rec.text === 'string') {
-            parts.push(rec.text);
-            continue;
-        }
-        const nested = rec.content;
-        if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
-            const nestedRec = nested as UnknownRecord;
-            if (typeof nestedRec.text === 'string') parts.push(nestedRec.text);
-        }
-    }
-    return parts.length > 0 ? parts.join('\n') : null;
 }
 
 export function normalizeGlobInput(rawInput: unknown): UnknownRecord {
@@ -228,21 +210,20 @@ export function normalizeCodeSearchResult(rawOutput: unknown): UnknownRecord {
 
     const metadata = asRecord((record as any).metadata);
     const textCandidate =
-        typeof (record as any).output === 'string'
-            ? (record as any).output
-            : typeof metadata?.output === 'string'
-                ? metadata.output
-                : typeof (record as any).aggregated_output === 'string'
-                    ? (record as any).aggregated_output
-                    : typeof (record as any).formatted_output === 'string'
-                        ? (record as any).formatted_output
-                        : typeof (record as any).stdout === 'string'
-                            ? (record as any).stdout
-                            : typeof (record as any).text === 'string'
-                                ? (record as any).text
-                                : typeof (record as any).value === 'string'
-                                    ? (record as any).value
-                                    : null;
+        coerceTextFromContentBlocks(record.output)
+        ?? (typeof metadata?.output === 'string'
+            ? metadata.output
+            : typeof record.aggregated_output === 'string'
+                ? record.aggregated_output
+                : typeof record.formatted_output === 'string'
+                    ? record.formatted_output
+                    : typeof record.stdout === 'string'
+                        ? record.stdout
+                        : typeof record.text === 'string'
+                            ? record.text
+                            : typeof record.value === 'string'
+                                ? record.value
+                                : null);
 
     if (typeof textCandidate === 'string' && textCandidate.trim().length > 0) {
         const parsed = parseFileGroupedLineSearch(textCandidate);
@@ -277,37 +258,26 @@ export function normalizeGrepInput(rawInput: unknown): UnknownRecord {
 }
 
 export function normalizeGrepResult(rawOutput: unknown): UnknownRecord {
-    if (typeof rawOutput === 'string') {
-        const lines = rawOutput.replace(/\r\n/g, '\n').split('\n');
+    const rawRecord = asRecord(rawOutput);
+    const record = rawRecord ? normalizeTextualProcessFields(rawRecord) : null;
+    if (Array.isArray(record?.matches)) return { matches: record.matches };
+
+    const text = typeof rawOutput === 'string'
+        ? rawOutput
+        : coerceTextFromContentBlocks(record?.content) ?? coerceTextFromContentBlocks(record?.output);
+    if (text != null) {
+        const excerpt = text.trim();
+        if (!excerpt) return record ?? {};
+
         const matches: Array<{ filePath: string; line?: number; excerpt?: string }> = [];
-        for (const line of lines) {
+        for (const line of text.replace(/\r\n/g, '\n').split('\n')) {
             const parsed = parseGrepLine(line);
             if (parsed) matches.push(parsed);
         }
-        if (matches.length > 0) return { matches };
-        const trimmed = rawOutput.trim();
-        if (trimmed.length > 0) return { matches: [{ excerpt: trimmed }] };
-        return {};
+        return { ...record, matches: matches.length > 0 ? matches : [{ excerpt }] };
     }
 
-    const rawRecord = asRecord(rawOutput);
-    const record = rawRecord ? normalizeTextualProcessFields(rawRecord) : null;
-    if (record) {
-        const contentText = coerceTextFromContentBlocks((record as any).content);
-        if (contentText && contentText.trim().length > 0) {
-            const lines = contentText.replace(/\r\n/g, '\n').split('\n');
-            const matches: Array<{ filePath: string; line?: number; excerpt?: string }> = [];
-            for (const line of lines) {
-                const parsed = parseGrepLine(line);
-                if (parsed) matches.push(parsed);
-            }
-            if (matches.length > 0) return { ...record, matches };
-            return { ...record, matches: [{ excerpt: contentText.trim() }] };
-        }
-    }
-    if (record && Array.isArray((record as any).matches)) return { matches: (record as any).matches };
-    if (record) return { ...record };
-    return { value: rawOutput };
+    return record ?? { value: rawOutput };
 }
 
 export function normalizeLsInput(rawInput: unknown): UnknownRecord {
