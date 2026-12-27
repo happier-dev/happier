@@ -1,4 +1,5 @@
 import { z } from "zod/mini";
+import type { ManagedIdentityProviderKindV1 } from "@happier-dev/protocol/home/governance";
 import { computeCanonicalDomainSeparatedDigest } from "@happier-dev/protocol/crypto/canonicalDigest";
 
 const ExactExternalIdSchema = z.string().check(z.minLength(1), z.maxLength(512));
@@ -16,6 +17,13 @@ const TeamDirectoryBindingConfigV1Schema = z.discriminatedUnion("kind", [
 ]);
 
 export type TeamDirectoryBindingConfigV1 = z.infer<typeof TeamDirectoryBindingConfigV1Schema>;
+
+export const DIRECTORY_SOURCE_PROVIDER_KINDS = {
+    workos_directory: "workos_sso",
+    github_organization: "github_app_identity",
+} as const satisfies Readonly<Record<TeamDirectoryBindingConfigV1["kind"], ManagedIdentityProviderKindV1>>;
+
+export const DIRECTORY_SOURCE_KINDS = Object.keys(DIRECTORY_SOURCE_PROVIDER_KINDS) as TeamDirectoryBindingConfigV1["kind"][];
 
 export function parseTeamDirectoryBindingConfigV1(value: unknown): TeamDirectoryBindingConfigV1 {
     return TeamDirectoryBindingConfigV1Schema.parse(value);

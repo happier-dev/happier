@@ -47,7 +47,7 @@ import {
 import { resolveTeamMembershipCapabilitiesV1 } from "../capabilities";
 import { readHomeGovernanceAccountInTx, resolveHomeGovernanceAuthority } from "@/app/home/governance/homeCapabilities";
 import { acquireTeamMembershipAccountAdmissionInTx, admitTeamMemberInTx, hasPendingTeamSeatRequestInTx, queueTeamSeatRequestInTx, setTeamMembershipStatusInTx, withdrawWaitingTeamSeatRequestInTx, type TeamMemberSeatPending } from "./membershipService";
-import { assertTeamCanGrowInTx, hasActiveTeamPlan, type TeamGrowthRefusal } from "./teamGrowth";
+import { assertTeamCanGrowInTx, assertTeamCanReactivateMemberInTx, hasActiveTeamPlan, type TeamGrowthRefusal } from "./teamGrowth";
 import { isSeatedTeamRole } from "./effectiveMembership";
 import { sessionHistoryAccessOf } from "./sessionHistory";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
@@ -813,14 +813,10 @@ async function setTeamMemberStatusForActorInTx(
                     });
                 }
             }
-            if (target.role === TeamRole.guest || !paid) {
-                const refusal = await assertTeamCanGrowInTx(tx, {
-                    teamId: input.teamId, env: await readHomeEffectiveEnv({ tx }), now,
-                    countPending: false, role: target.role, teamPlan: context.team,
-                    checkRetainedLimit: false,
-                });
-                if (refusal) return refusal;
-            }
+            const refusal = await assertTeamCanReactivateMemberInTx(tx, {
+                teamId: input.teamId, now, role: target.role, teamPlan: context.team,
+            });
+            if (refusal) return refusal;
         }
         // Ordinary administration may not revoke the final owner's access. This
         // is the routine path only: security offboarding revokes through the

@@ -158,7 +158,6 @@ async function scanGithubDirectory(params: Parameters<DirectoryProjectionScan>[0
             }
             const { controller: batchController, cleanup: cleanupBatchAbort } = createLinkedAbortController(params.signal);
             const batchSignal = batchController.signal;
-            const activePromises: ReturnType<typeof readManagedGitHubDirectoryPage>[] = [];
             let batchCompleted = false;
             try {
                 for (let batchStart = 0; batchStart < parsedTeamIds.length; batchStart += GROUP_MEMBER_FETCH_CONCURRENCY) {
@@ -167,15 +166,19 @@ async function scanGithubDirectory(params: Parameters<DirectoryProjectionScan>[0
                         return false;
                     }
                     const batchTeamIds = parsedTeamIds.slice(batchStart, batchStart + GROUP_MEMBER_FETCH_CONCURRENCY);
-                    const firstPagePromises = batchTeamIds.map((githubTeamId) => batchSignal.aborted
-                        ? Promise.resolve({ ok: false, code: "request_cancelled" } as const)
-                        : readManagedGitHubDirectoryPage({
-                            context: began.context,
-                            resource: { kind: "team_members", githubTeamId },
-                            cursor: null,
-                            signal: batchSignal,
-                        }));
-                    activePromises.push(...firstPagePromises);
+                    const firstPagePromises = batchTeamIds.map((githubTeamId) => {
+                        const pending = batchSignal.aborted
+                            ? Promise.resolve({ ok: false, code: "request_cancelled" } as const)
+                            : readManagedGitHubDirectoryPage({
+                                context: began.context,
+                                resource: { kind: "team_members", githubTeamId },
+                                cursor: null,
+                                signal: batchSignal,
+                            });
+                        // Observe early rejections while the original promise waits its turn below.
+                        void pending.catch(() => {});
+                        return pending;
+                    });
 
                     for (let i = 0; i < batchTeamIds.length; i += 1) {
                         if (batchSignal.aborted) {
@@ -220,7 +223,6 @@ async function scanGithubDirectory(params: Parameters<DirectoryProjectionScan>[0
             } finally {
                 if (!batchCompleted) {
                     batchController.abort();
-                    for (const pending of activePromises) pending.catch(() => {});
                 }
                 cleanupBatchAbort();
             }

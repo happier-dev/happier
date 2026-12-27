@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createGitHubAppRegistrationConfigV1, encryptGitHubAppRegistrationSecretsV1 } from "@/app/integrations/github/githubManagedApp";
+import { setHomeGovernancePolicy } from "@/app/home/governance/governancePolicy";
 import { db } from "@/storage/db";
-import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import type { DirectoryProjectionCatchUp, DirectoryProjectionScan } from "../directoryReconciler";
 import { runEnterpriseIdentitySyncWorkerPass, startEnterpriseIdentitySyncWorker } from "./worker";
 import {
@@ -8,15 +10,17 @@ import {
     stageActiveWorkosGroupMemberEventPage,
 } from "../directoryProjectionRepository";
 import { NON_RETRYABLE_DIRECTORY_ERRORS } from "../directorySourceProjection";
+import { requestDirectorySourceSync } from "../directorySourceService";
 import type { TeamDirectorySafeErrorCodeV1 } from "@happier-dev/protocol/teams";
 
 describe("enterprise identity sync worker", () => {
-    let harness: LightSqliteHarness;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({
+        harness = await createDatabaseIntegrationHarness({
             tempDirPrefix: "happier-directory-worker-",
             initAuth: false,
+            initEncrypt: true,
             env: { HAPPIER_FEATURE_TEAMS__ENABLED: "1" },
         });
         await db.homeGovernancePolicy.create({
@@ -210,6 +214,63 @@ describe("enterprise identity sync worker", () => {
         expect(catchUp).toHaveBeenCalledOnce();
         await expect(db.teamDirectorySource.findUniqueOrThrow({ where: { id: source.id } }))
             .resolves.toMatchObject({ state: "active", eventCursor: "event_1", lastFullReconcileAt: now });
+    });
+
+    it("imports a fresh WorkOS snapshot and catches up from its start after explicit repair", async () => {
+        const source = await createRunnableSource("fresh-repair");
+        const now = new Date();
+        await db.teamDirectorySource.update({
+            where: { id: source.id },
+            data: {
+                state: "active",
+                manualSyncRequestedAt: null,
+                eventCursor: "before_failed_event",
+                lastAttemptAt: new Date(now.getTime() - 10 * 60_000),
+                lastSuccessAt: new Date(now.getTime() - 10 * 60_000),
+                lastFullReconcileAt: now,
+            },
+        });
+        const scan = vi.fn<DirectoryProjectionScan>(async ({ writePeoplePage }) => {
+            expect(await writePeoplePage([{ externalUserId: "snapshot_person", active: true }])).toBe(true);
+            return { ok: true };
+        });
+        const catchUp = vi.fn<DirectoryProjectionCatchUp>(async ({ source, writeWorkosEvent }) => {
+            if (source.eventCursor === "before_failed_event") {
+                return { ok: false, code: "directory_source_identity_mismatch" };
+            }
+            if (source.eventCursor !== null || source.eventRangeStart === null) {
+                throw new Error("Missing fresh WorkOS event boundary");
+            }
+            expect(source.eventRangeStart.getTime()).toBeGreaterThanOrEqual(now.getTime());
+            expect(await writeWorkosEvent({
+                expectedPosition: { eventCursor: null, eventRangeStart: source.eventRangeStart },
+                eventId: "unrelated_new_event",
+                people: [{ externalUserId: "event_person", active: true }],
+            })).toBe(true);
+            return { ok: true };
+        });
+
+        await expect(runEnterpriseIdentitySyncWorkerPass({ scan, catchUp }))
+            .resolves.toEqual({ status: "failed", sourceId: source.id });
+        expect(scan).not.toHaveBeenCalled();
+        await expect(db.teamDirectorySource.findUniqueOrThrow({ where: { id: source.id } }))
+            .resolves.toMatchObject({ state: "needs_attention", eventCursor: "before_failed_event" });
+
+        await expect(requestDirectorySourceSync({ sourceId: source.id }))
+            .resolves.toEqual({ ok: true, status: "requested" });
+        await expect(runEnterpriseIdentitySyncWorkerPass({ scan, catchUp }))
+            .resolves.toEqual({ status: "completed", sourceId: source.id });
+        expect(scan).toHaveBeenCalledOnce();
+        await expect(db.teamDirectorySource.findUniqueOrThrow({ where: { id: source.id } }))
+            .resolves.toMatchObject({ state: "active", eventCursor: "unrelated_new_event" });
+        await expect(db.teamProvisionedIdentity.findMany({
+            where: { directorySourceId: source.id },
+            orderBy: { externalUserId: "asc" },
+            select: { externalUserId: true, state: true },
+        })).resolves.toEqual([
+            { externalUserId: "event_person", state: "active" },
+            { externalUserId: "snapshot_person", state: "active" },
+        ]);
     });
 
     it.each(["one-shot", "paginated"] as const)("records the second %s WorkOS event failure at the committed cursor", async (kind) => {
@@ -637,7 +698,8 @@ describe("enterprise identity sync worker", () => {
             .resolves.toMatchObject({ state: "active", activeReconcileRunId: null });
     });
 
-    it("schedules zero idle timers and zero idle DB queries when no directory sources are runnable, and wakes immediately on nudge", async () => {
+    // This fake-clock cost probe uses the in-process SQLite driver.
+    it.skipIf(process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID !== undefined)("schedules zero idle timers and zero idle DB queries when no directory sources are runnable, and wakes immediately on nudge", async () => {
         // Pause all sources from prior tests in this shared harness DB so no source is runnable.
         await db.teamDirectorySource.updateMany({
             data: { state: "paused", activeReconcileRunId: null, activeReconcileStartedAt: null, manualSyncRequestedAt: null },
@@ -706,4 +768,92 @@ describe("enterprise identity sync worker", () => {
             db.teamDirectorySource.findMany = findManySources;
         }
     });
+
+    it.each(["workos_directory", "github_organization"] as const)(
+        "wakes a parked worker when Home policy restores %s",
+        async (kind) => {
+            await db.teamDirectorySource.updateMany({ data: { state: "paused" } });
+            const owner = await db.account.create({ data: { homeRole: "owner", publicKey: `directory-policy-${kind}` } });
+            const narrowed = {
+                v: 1,
+                allowedTeamProviderKinds: [],
+                teamJitAllowed: false,
+                approvedGitHubEnterpriseOrigins: [],
+            };
+            const policy = await db.homeGovernancePolicy.update({
+                where: { id: "home" },
+                data: { teamProviderPolicy: narrowed },
+            });
+            const registrationId = crypto.randomUUID();
+            const secrets = { v: 1, clientSecret: "test-client", privateKey: "test-key" } as const;
+            const source = kind === "workos_directory"
+                ? await createRunnableSource("policy-restore")
+                : await db.teamDirectorySource.create({
+                    data: {
+                        team: { create: { name: "GitHub policy restore" } },
+                        githubAppInstallation: { create: {
+                            githubInstallationId: 71n,
+                            githubOrganizationId: 72n,
+                            githubOrganizationLogin: "policy-restore",
+                            repositorySelection: "all",
+                            state: "verified",
+                            verifiedPermissions: { members: "read" },
+                            registration: { create: {
+                                id: registrationId,
+                                githubHost: "https://github.com",
+                                githubAppId: 73n,
+                                githubClientId: "directory-fixture",
+                                state: "verified",
+                                config: createGitHubAppRegistrationConfigV1(secrets),
+                                encryptedSecrets: encryptGitHubAppRegistrationSecretsV1({ registrationId, secrets }),
+                            } },
+                        } },
+                        kind,
+                        state: "needs_attention",
+                        displayName: "GitHub",
+                        externalSourceKey: "github-policy-restore",
+                        bindingConfig: { v: 1, kind, githubOrganizationLogin: "policy-restore" },
+                        manualSyncRequestedAt: new Date(),
+                    },
+                });
+
+            await db.teamDirectorySource.update({ where: { id: source.id }, data: { state: "paused" } });
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+            const scheduleReads = vi.spyOn(db.teamDirectorySource, "findMany");
+            const scan = vi.fn<DirectoryProjectionScan>(async () => ({ ok: true }));
+            const worker = startEnterpriseIdentitySyncWorker({
+                env: { HAPPIER_FEATURE_TEAMS__ENABLED: "1" },
+                scan,
+                catchUp: async () => ({ ok: true }),
+            });
+            try {
+                expect(worker).not.toBeNull();
+                await vi.advanceTimersByTimeAsync(0);
+                await vi.waitFor(() => expect(scheduleReads).toHaveBeenCalled());
+                await expect(scheduleReads.mock.results[0]?.value).resolves.toEqual([]);
+                expect(scan).not.toHaveBeenCalled();
+                await db.teamDirectorySource.update({ where: { id: source.id }, data: { state: "needs_attention" } });
+                await expect(setHomeGovernancePolicy({
+                    actorAccountId: owner.id,
+                    env: { HAPPIER_FEATURE_TEAMS__ENABLED: "1" },
+                    patch: { expectedRevision: policy.revision, teamProviderPolicy: null },
+                })).resolves.toMatchObject({ status: "applied" });
+                await vi.advanceTimersByTimeAsync(0);
+                await vi.waitFor(async () => {
+                    await expect(db.teamDirectorySource.findUniqueOrThrow({ where: { id: source.id } }))
+                        .resolves.toMatchObject({ state: "active", manualSyncRequestedAt: null });
+                });
+                expect(scan).toHaveBeenCalledOnce();
+            } finally {
+                await worker?.stop();
+                vi.useRealTimers();
+                scheduleReads.mockRestore();
+                await db.teamDirectorySource.update({ where: { id: source.id }, data: { state: "paused" } });
+                await db.homeGovernancePolicy.update({
+                    where: { id: "home" },
+                    data: { teamProviderPolicy: { ...narrowed, allowedTeamProviderKinds: ["workos_sso"] } },
+                });
+            }
+        },
+    );
 });

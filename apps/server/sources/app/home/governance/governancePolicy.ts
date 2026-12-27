@@ -13,7 +13,9 @@ import { resolveGitHubAuthRestrictionsFromEnv } from "@/app/auth/providers/githu
 import { validateManagedIdentityNetworkPolicyForSave } from "@/app/auth/providers/managed/managedIdentityNetworkPolicyValidation";
 import { isHomeTeamProviderPolicyWithinDeploymentCeiling } from "@/app/auth/providers/teamProviderDeploymentCeiling";
 import { getActivePrismaRuntime } from "@/storage/prisma";
-import { inTx, type Tx } from "@/storage/inTx";
+import { afterTx, inTx, type Tx } from "@/storage/inTx";
+import { DIRECTORY_SOURCE_PROVIDER_KINDS } from "@/app/teams/directory/directorySourceBinding";
+import { requestEnterpriseIdentitySyncNudge } from "@/app/teams/directory/runtime/directorySyncWake";
 import { readTeamsUsingHomeIdentityMethodsInTx } from "@/app/teams/identity/teamIdentityConnectionProjection";
 
 import { authorizeHomeGovernanceMutationInTx } from "./homeCapabilities";
@@ -550,5 +552,14 @@ export async function setHomeGovernancePolicyInTx(
         widening,
         audience,
     });
-    return { status: "applied", policy: projectPolicyRow(await findPolicyRowInTx(tx)) };
+    const policy = projectPolicyRow(await findPolicyRowInTx(tx));
+    if (input.patch.teamProviderPolicy !== undefined) {
+        const previous = projectPolicyRow(current);
+        if (Object.values(DIRECTORY_SOURCE_PROVIDER_KINDS).some(kind =>
+            resolveTeamProviderKindPolicy(previous, kind) !== "allowed"
+            && resolveTeamProviderKindPolicy(policy, kind) === "allowed")) {
+            afterTx(tx, requestEnterpriseIdentitySyncNudge);
+        }
+    }
+    return { status: "applied", policy };
 }

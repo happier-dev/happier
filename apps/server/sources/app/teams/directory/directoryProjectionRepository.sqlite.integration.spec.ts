@@ -1,7 +1,7 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "@/storage/db";
-import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import {
     commitDirectoryProjectionPage,
     commitActiveWorkosProjectionEvent,
@@ -22,10 +22,10 @@ import { setIdentityProviderInstanceEnabledInTx } from "@/app/auth/providers/man
 import { resolveTeamWorkosConnectionRuntimeInTx } from "@/app/auth/providers/workos/teamWorkosConnectionRuntime";
 
 describe("directoryProjectionRepository", () => {
-    let harness: LightSqliteHarness;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({
+        harness = await createDatabaseIntegrationHarness({
             tempDirPrefix: "happier-directory-projection-",
             initAuth: false,
             env: {
@@ -722,6 +722,71 @@ describe("directoryProjectionRepository", () => {
             await expect(returningMembership()).resolves.toMatchObject({ status: "active", role: "member" });
             await expect(db.teamDirectorySource.findUniqueOrThrow({ where: { id: source.id } }))
                 .resolves.toMatchObject({ eventCursor: "returning-update" });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it.each(["free", "paid"] as const)("keeps a returning member suspended while a %s Team is full", async (plan) => {
+        const paid = plan === "paid";
+        const role = paid ? "guest" : "member";
+        const team = await db.team.create({ data: { name: "Returning directory member", paidSeats: paid ? 1 : 0 } });
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const returning = await db.account.create({ data: { encryptionMode: "plain" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const occupants = Array.from({ length: paid ? 5 : 2 }, (_, i) => ({ id: `${team.id}-occupant-${i}`, encryptionMode: "plain" as const }));
+        await db.account.createMany({ data: occupants });
+        await db.teamMembership.createMany({
+            data: occupants.map(({ id }) => ({ teamId: team.id, accountId: id, role })),
+        });
+        const departing = await db.teamMembership.findUniqueOrThrow({
+            where: { teamId_accountId: { teamId: team.id, accountId: occupants[0]!.id } },
+        });
+        const horizon = new Date("2026-09-05T10:00:00.000Z");
+        const retained = await db.teamMembership.create({
+            data: { teamId: team.id, accountId: returning.id, role, status: "suspended", sessionAccessStartsAt: horizon },
+        });
+        const provider = await db.identityProviderInstance.create({
+            data: { ownerTeamId: team.id, kind: "workos_sso", displayName: "WorkOS", enabled: true, config: { v: 1, kind: "workos_sso" } },
+        });
+        const connection = await db.teamIdentityConnection.create({
+            data: { teamId: team.id, providerInstanceId: provider.id, externalReference: { v: 1 }, settings: { v: 1 } },
+        });
+        const source = await db.teamDirectorySource.create({
+            data: { teamId: team.id, kind: "workos_directory", state: "active", displayName: "Directory",
+                externalSourceKey: `workos-returning:${team.id}`, bindingConfig: { v: 1, kind: "workos_directory", workosDirectoryId: "returning" },
+                teamIdentityConnectionId: connection.id, eventCursor: "before" },
+        });
+        await db.teamProvisionedIdentity.createMany({
+            data: [
+                { directorySourceId: source.id, teamId: team.id, externalUserId: "returning", state: "suspended",
+                    boundAccountId: returning.id, teamMembershipId: retained.id, teamMembershipTeamId: team.id },
+                { directorySourceId: source.id, teamId: team.id, externalUserId: "departing", state: "active",
+                    boundAccountId: departing.accountId, teamMembershipId: departing.id, teamMembershipTeamId: team.id },
+            ],
+        });
+        const membership = () => db.teamMembership.findUniqueOrThrow({ where: { id: retained.id } });
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", "cloud");
+        vi.stubEnv("HAPPIER_TEAMS__MAX_MEMBERS", String(occupants.length + 2));
+        try {
+            await expect(commitActiveWorkosProjectionEvent({
+                sourceId: source.id, expectedPosition: { eventCursor: "before" }, eventId: "return",
+                people: [{ externalUserId: "returning", active: true }],
+            })).resolves.toEqual({ applied: true });
+            await expect(membership()).resolves.toMatchObject({ status: "suspended", role, sessionAccessStartsAt: horizon });
+            await expect(commitActiveWorkosProjectionEvent({
+                sourceId: source.id, expectedPosition: { eventCursor: "return" }, eventId: "departure",
+                people: [{ externalUserId: "departing", active: false }],
+            })).resolves.toEqual({ applied: true });
+            await expect(db.teamMembership.findUniqueOrThrow({ where: { id: departing.id } }))
+                .resolves.toMatchObject({ status: "suspended" });
+            await expect(commitActiveWorkosProjectionEvent({
+                sourceId: source.id, expectedPosition: { eventCursor: "departure" }, eventId: "active",
+                people: [{ externalUserId: "returning", active: true }],
+            })).resolves.toEqual({ applied: true });
+            await expect(membership()).resolves.toMatchObject({ status: "active", role, sessionAccessStartsAt: horizon });
+            await expect(db.teamDirectorySource.findUniqueOrThrow({ where: { id: source.id } }))
+                .resolves.toMatchObject({ eventCursor: "active" });
         } finally {
             vi.unstubAllEnvs();
         }

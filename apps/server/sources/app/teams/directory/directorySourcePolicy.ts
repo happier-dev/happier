@@ -24,7 +24,7 @@ import type { IdentityProviderRuntimeCurrentness } from "@/app/auth/providers/id
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { teamIdentityConnectionReferenceKey } from "../identity/teamIdentityConnectionLifecycle";
 
-import { parseTeamDirectoryBindingConfigV1, type TeamDirectoryBindingConfigV1 } from "./directorySourceBinding";
+import { DIRECTORY_SOURCE_PROVIDER_KINDS, parseTeamDirectoryBindingConfigV1, type TeamDirectoryBindingConfigV1 } from "./directorySourceBinding";
 
 export type DirectorySourceCompletedEvidence = Readonly<{
     id: string;
@@ -71,7 +71,7 @@ export function isDirectorySourceProjectionComplete(
 export function resolveDirectorySourceProviderKind(
     kind: TeamDirectoryBindingConfigV1["kind"],
 ): ManagedIdentityProviderKindV1 {
-    return kind === "workos_directory" ? "workos_sso" : "github_app_identity";
+    return DIRECTORY_SOURCE_PROVIDER_KINDS[kind];
 }
 
 export async function isDirectorySourceKindAllowedInTx(

@@ -192,14 +192,20 @@ const TeamDirectoryPageInputFieldsV1 = {
   teamId: TeamIdSchema,
   sourceId: DirectoryIdSchema,
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(TEAM_DIRECTORY_SOURCE_PAGE_LIMIT_MAX_V1))),
-  cursor: z.optional(z.nullable(z.string().check(z.minLength(1), z.maxLength(512)))),
 } as const;
 
-export const TeamDirectoryPeopleListInputV1Schema = lazyZodSchema(() => z.strictObject(TeamDirectoryPageInputFieldsV1));
+// The keyset decoder owns the encoded length bound for Group name/ID positions.
+const DirectoryGroupCursorV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1)));
+
+export const TeamDirectoryPeopleListInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...TeamDirectoryPageInputFieldsV1,
+  cursor: z.optional(z.nullable(z.string().check(z.minLength(1), z.maxLength(512)))),
+}));
 export type TeamDirectoryPeopleListInputV1 = z.infer<typeof TeamDirectoryPeopleListInputV1Schema>;
 
 export const TeamDirectoryGroupsListInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...TeamDirectoryPageInputFieldsV1,
+  cursor: z.optional(z.nullable(DirectoryGroupCursorV1Schema)),
   query: z.optional(z.string().check(z.maxLength(256))),
 }));
 export type TeamDirectoryGroupsListInputV1 = z.infer<typeof TeamDirectoryGroupsListInputV1Schema>;
@@ -277,7 +283,7 @@ export const TeamDirectorySourceSetupListQueryV1Schema = lazyZodSchema(() => z.s
 export const TeamDirectoryPeopleListQueryV1Schema = TeamDirectorySourceListQueryV1Schema;
 export const TeamDirectoryGroupsListQueryV1Schema = lazyZodSchema(() => z.strictObject({
   limit: z.optional(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(TEAM_DIRECTORY_SOURCE_PAGE_LIMIT_MAX_V1))),
-  cursor: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
+  cursor: z.optional(DirectoryGroupCursorV1Schema),
   query: z.optional(z.string().check(z.maxLength(256))),
 }));
 export const TeamDirectorySourceCreateBodyV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [

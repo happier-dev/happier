@@ -1,6 +1,7 @@
 import { withTeamSessionAccessEffectsInTx } from "../memberships/sessionAccessEffects";
 import { createHash } from "node:crypto";
 
+import { computeCanonicalDomainSeparatedHexDigest } from "@happier-dev/protocol/crypto/canonicalDigest";
 import type { PrivateLabelStoredV1 } from "@happier-dev/protocol/crypto/privateLabelV1";
 
 import type {
@@ -705,10 +706,6 @@ export async function getTeamGroupForActorInTx(
     return { ok: true, value: await projectGroupInTx(tx, { context: qualified.value, row }) };
 }
 
-function groupCreateRequestKey(actorAccountId: string, teamId: string, requestKey: string): string {
-    return `teams.groups.create:${actorAccountId}:${teamId}:${requestKey}`;
-}
-
 function groupCreatePayloadDigest(input: Readonly<{
     groupId: string;
     name: PrivateLabelStoredV1;
@@ -750,7 +747,8 @@ export async function createTeamGroupForActorInTx(
     const qualified = await qualifyTeamViewerInTx(tx, { context, authentication: input.authentication });
     if (!qualified.ok) return qualified;
 
-    const dedupeKey = groupCreateRequestKey(context.actorAccountId, input.teamId, input.requestKey);
+    const scope = "teams.groups.create.v1";
+    const dedupeKey = `${scope}:${computeCanonicalDomainSeparatedHexDigest(scope, [context.actorAccountId, input.teamId, input.requestKey])}`;
     const digest = groupCreatePayloadDigest({
         groupId: input.groupId,
         name: input.name,
@@ -758,10 +756,10 @@ export async function createTeamGroupForActorInTx(
     });
     const now = await readTransactionDatabaseTime(tx);
     const recorded = await fetchRepeatKey(tx, dedupeKey, now);
+    const result = `${digest}:${input.groupId}`;
     if (recorded !== null) {
-        const [recordedDigest, recordedGroupId] = recorded.split(":");
-        if (recordedDigest !== digest || !recordedGroupId) return denied("team_conflict");
-        const replayed = await readGroupRowInTx(tx, { teamId: input.teamId, groupId: recordedGroupId });
+        if (recorded !== result) return denied("team_conflict");
+        const replayed = await readGroupRowInTx(tx, input);
         if (!replayed) return denied("team_conflict");
         return { ok: true, value: await projectGroupInTx(tx, { context, row: replayed }) };
     }
@@ -791,7 +789,7 @@ export async function createTeamGroupForActorInTx(
         select: TEAM_GROUP_ROW_SELECT,
     });
 
-    await saveRepeatKey(tx, dedupeKey, `${digest}:${created.id}`, defaultRepeatKeyExpiresAt(now));
+    await saveRepeatKey(tx, dedupeKey, result, defaultRepeatKeyExpiresAt(now));
     await publishTeamChangedInTx(tx, { teamId: input.teamId });
     return { ok: true, value: await projectGroupInTx(tx, { context, row: created }) };
 }

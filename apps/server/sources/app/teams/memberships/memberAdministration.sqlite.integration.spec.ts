@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
-import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
 import { admitTeamMemberInTx } from "./membershipService";
 import { applyExternalGroupContributionInTx, applyExternalTeamMembershipInTx } from "./externalFacts";
@@ -27,9 +27,9 @@ import {
 } from "./memberAdministration";
 
 describe("Team member administration (SQLite integration)", () => {
-    let harness: LightSqliteHarness;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({
+        harness = await createDatabaseIntegrationHarness({
             tempDirPrefix: "happier-team-member-admin-",
             initAuth: false,
         });
@@ -82,7 +82,7 @@ describe("Team member administration (SQLite integration)", () => {
                 // production creator begins at `initializing`; this fixture is
                 // the post-readiness source the transfer contract exercises.
                 state: "active",
-                externalSourceKey: `workos:${teamId}:${crypto.randomUUID()}`,
+                externalSourceKey: `workos:${crypto.randomUUID()}`,
                 bindingConfig: { v: 1, kind: "workos_directory" },
                 teamIdentityConnectionId: connection.id,
             },
