@@ -2263,7 +2263,8 @@ export function createCodexAppServerRuntime(
       activeTurn.resolve();
       return;
     }
-    const diagnostic = readCodexAppServerFailureCause(failure);
+    // The provider's sentence may repeat the conversation: the issue carries it to the person, the log never does.
+    const { providerErrorMessage: _providerMessage, ...diagnostic } = readCodexAppServerFailureCause(failure);
     const issue = buildCodexAppServerTurnFailureIssue(failure, activeTurn);
     Object.assign(error, { runtimeIssueV1: issue });
     activeTurn.failureSettling = true;

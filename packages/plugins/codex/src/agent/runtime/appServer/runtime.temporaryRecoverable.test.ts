@@ -1431,6 +1431,26 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     }));
   });
 
+  it('gives the person the provider reason of a failed turn and keeps it out of the logs', async () => {
+    const reason = 'Provider refused the request: echoed user transcript';
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const runtime = createRuntime({ ctx: { logger } });
+    const events: CodexAppServerEvent[] = [];
+    runtime.events.subscribe(event => events.push(event));
+    try {
+      await runtime.send({ v: 1, text: 'prompt' }, { turnId: 'host-turn-provider-reason' });
+      const error = { message: reason, codexErrorInfo: 'badRequest', additionalDetails: null, misalignment: null };
+      emitNotification('error', { threadId: 'thread-1', turnId: 'turn-1', willRetry: false, error });
+      emitNotification('turn/completed', { threadId: 'thread-1', turn: { id: 'turn-1', status: 'failed', error } });
+      await expect(waitForCodexAppServerRuntimeTurnCompletion(runtime)).rejects.toThrow();
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-failed', issue: expect.objectContaining({
+        failureCause: expect.objectContaining({ providerErrorMessage: reason }),
+      }) }));
+      expect(logger.warn).toHaveBeenCalledWith('Codex app-server turn failed', expect.objectContaining({ phase: 'turn' }));
+      expect(JSON.stringify(Object.values(logger).flatMap(log => log.mock.calls))).not.toContain('echoed user transcript');
+    } finally { await runtime.dispose(); }
+  });
+
   it('does not project provider-echoed transcript or startup content into failed-turn diagnostics', async () => {
     const providerMessageSentinel = 'VOICE_PRIVATE_MESSAGE_SENTINEL: user transcript';
     const providerAdditionalDetailsSentinel = 'VOICE_PRIVATE_DETAILS_SENTINEL: startup instructions';
@@ -2960,10 +2980,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
           causeCode: status === 'rejected' ? 'usage_limit' : 'codex_app_server_turn_failed', phase: 'turn_start',
           failureReason: error.name === 'JsonRpcApplicationError' ? 'usage_limit' : 'plan',
           retryable: false,
-          ...(error.name === 'JsonRpcApplicationError' ? {
-            providerErrorCode: -32000,
-            providerErrorMessage: 'Codex rejected turn/start (JSON-RPC -32000).',
-          } : { providerErrorMessage: "The connected account cannot use model 'gpt-6.1-sol'." }),
+          ...(error.name === 'JsonRpcApplicationError' ? { providerErrorCode: -32000 } : {}),
           providerStartAcknowledged: false,
         }],
       ]);
