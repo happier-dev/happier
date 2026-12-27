@@ -5,6 +5,10 @@ import {
     sendAgentMessageEphemeralDeltaViaPort,
     sendAgentMessageEphemeralViaPort,
 } from './sendMessages';
+import { createTranscriptStreamSegmentAssembler, readTranscriptStreamSegmentText } from '@happier-dev/session-core/live';
+import { RawRecordSchema } from '@happier-dev/session-core/raw';
+import { buildOutboundSessionMessagePayload } from '../transport/outboundSessionMessagePayload';
+import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '../transport/transcriptSecretRedaction';
 
 function createPort(overrides: Partial<SessionClientTranscriptSendPort> = {}): SessionClientTranscriptSendPort {
     return {
@@ -27,6 +31,40 @@ function createPort(overrides: Partial<SessionClientTranscriptSendPort> = {}): S
 }
 
 describe('ephemeral transcript local acceptance', () => {
+    it('uses the visible prefix length for deltas after content masking', () => {
+        const fixture = 'registered-stream-fixture-value';
+        const release = registerTranscriptSecret(fixture);
+        const emit = vi.fn();
+        const port = createPort({ socket: { connected: true, emit },
+            buildOutboundSessionMessagePayload: content => buildOutboundSessionMessagePayload({ mode: 'plain' }, content),
+        });
+        try {
+            const prefix = `start ${fixture}`;
+            sendAgentMessageEphemeralViaPort(port, 'codex', { type: 'message', message: prefix }, { localId: 'segment' });
+            expect(sendAgentMessageEphemeralDeltaViaPort(port, 'codex', { type: 'message', message: ' end' }, {
+                localId: 'segment', tick: 2, baseLength: prefix.length,
+                snapshotBody: { type: 'message', message: `${prefix} end` },
+            })).toMatchObject({ accepted: true });
+            expect(emit.mock.calls[0]?.[1]).toMatchObject({ message: { content: { v: {
+                content: { data: { message: `start ${TRANSCRIPT_SECRET_REDACTED}` } },
+            } } } });
+            expect(emit.mock.calls[1]).toMatchObject(['transcript-stream-segment-delta', { message: {
+                baseLength: `start ${TRANSCRIPT_SECRET_REDACTED}`.length,
+                content: { v: { content: { data: { message: ' end' } } } },
+            } }]);
+            const snapshot = emit.mock.calls[0]?.[1].message;
+            const delta = emit.mock.calls[1]?.[1].message;
+            const assembler = createTranscriptStreamSegmentAssembler();
+            assembler.noteTranscriptStreamSegmentSnapshot({
+                sessionId: 'session-1', localId: 'segment',
+                record: RawRecordSchema.parse(snapshot.content.v), tick: snapshot.tick ?? null,
+            });
+            expect(assembler.applyTranscriptStreamSegmentDelta({
+                sessionId: 'session-1', localId: 'segment', tick: delta.tick, baseLength: delta.baseLength,
+                deltaText: readTranscriptStreamSegmentText(RawRecordSchema.parse(delta.content.v)) ?? '',
+            })).toBe(`start ${TRANSCRIPT_SECRET_REDACTED} end`);
+        } finally { release(); }
+    });
     it('reports disconnected snapshot and delta sends without attempting transport work', () => {
         const emit = vi.fn();
         const port = createPort({

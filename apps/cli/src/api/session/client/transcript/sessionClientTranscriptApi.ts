@@ -50,6 +50,7 @@ import {
     prepareSessionEventMessageViaPort,
     type SessionClientTranscriptSendPort,
 } from './sendMessages';
+import { projectProtectedTranscriptAppend } from '../transport/outboundSessionMessagePayload';
 import { SESSION_STREAM_APPEND_BINDING_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import {
     prepareCommittedAgentMessageViaPort,
@@ -646,18 +647,19 @@ export function createSessionClientTranscriptApi(
         assertCommittedTranscriptAdmission(opts.admission);
         // The append crosses the same envelope/encryption choke point as the full body, with its
         // binding (message, base, result) sealed inside so Home cannot splice it elsewhere.
-        const append = opts.append
+        const protectedAppend = opts.append && projectProtectedTranscriptAppend(normalizedBody, opts.append.body, opts.append.baseLength);
+        const append = opts.append && protectedAppend
             ? {
                 content: (await prepareCommittedAgentMessageViaPort(getTranscriptSendPort(), provider, opts.append.body, {
                     localId,
                     meta: {
                         ...opts.meta,
                         [SESSION_STREAM_APPEND_BINDING_META_KEY]: {
-                            v: 1, localId, baseLength: opts.append.baseLength, length: opts.append.length,
+                            v: 1, localId, ...protectedAppend,
                         },
                     },
                 })).payload,
-                baseLength: opts.append.baseLength,
+                baseLength: protectedAppend.baseLength,
                 baseUpdatedAt: opts.append.baseUpdatedAt,
             }
             : undefined;

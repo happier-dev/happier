@@ -20,6 +20,7 @@ import {
     resolveSessionEventMessageRole,
 } from '../../messageRole';
 import { extractAssistantTextSnapshotFromAcpMessage } from '../../turns/extractAssistantTextSnapshot';
+import { projectProtectedTranscriptAppend } from '../transport/outboundSessionMessagePayload';
 import type { TurnAssistantTextSnapshotStore } from '../../turns/assistantTextSnapshot';
 import {
     createEphemeralSendFailure,
@@ -271,7 +272,14 @@ export function sendAgentMessageEphemeralDeltaViaPort(
     const { normalizedBody, content, localId, sidechainId } = prepared;
     const messageRole = resolveAcpSessionMessageRole(normalizedBody);
     let payload: PlainOrEncryptedPayload;
+    let append: ReturnType<typeof projectProtectedTranscriptAppend>;
     try {
+        append = projectProtectedTranscriptAppend(opts.snapshotBody, normalizedBody, Math.max(0, Math.trunc(opts.baseLength)));
+        if (!append) {
+            return opts.snapshotBody
+                ? sendAgentMessageEphemeralViaPort(port, provider, opts.snapshotBody, opts)
+                : createEphemeralSendFailure('prepare_failed', epoch);
+        }
         payload = port.buildOutboundSessionMessagePayload(content);
     } catch (error) {
         return createEphemeralSendFailure('serialize_failed', readEphemeralStreamConnectionEpoch(port), error);
@@ -310,7 +318,7 @@ export function sendAgentMessageEphemeralDeltaViaPort(
                 ...(sidechainId ? { sidechainId } : {}),
                 messageRole,
                 tick: Math.max(1, Math.trunc(opts.tick)),
-                baseLength: Math.max(0, Math.trunc(opts.baseLength)),
+                baseLength: append.baseLength,
                 content: payload,
                 createdAt,
                 updatedAt,

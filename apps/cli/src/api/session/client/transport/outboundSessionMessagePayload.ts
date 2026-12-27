@@ -9,11 +9,36 @@ import { isRecord } from '@happier-dev/protocol/actions/happierActionToolResult'
 
 import { redactSessionMessageContentSecrets as protectSessionMessageContent } from '@happier-dev/agent-session-host/transcriptContentProtection';
 
+import type { ACPMessageData } from '../../sessionMessageTypes';
+
 import { readTranscriptTextMask } from './transcriptSecretRedaction';
 
 export function redactSessionMessageContentSecrets(message: unknown): unknown {
     const mask = readTranscriptTextMask();
     return mask ? protectSessionMessageContent(message, mask) : message;
+}
+
+function readStreamedText(body: ACPMessageData | undefined): string | undefined {
+    if (body?.type === 'message') return body.message;
+    if (body?.type === 'thinking') return body.text;
+    return undefined;
+}
+
+/** An append is valid only when the protected suffix extends the protected prefix. */
+export function projectProtectedTranscriptAppend(
+    snapshot: ACPMessageData | undefined,
+    delta: ACPMessageData,
+    baseLength: number,
+): Readonly<{ baseLength: number; length: number }> | null {
+    const suffix = readStreamedText(delta);
+    const mask = readTranscriptTextMask();
+    if (!mask) return { baseLength, length: baseLength + (suffix?.length ?? 0) };
+    const full = readStreamedText(snapshot);
+    if (full === undefined || suffix === undefined) return null;
+    const prefix = mask(full.slice(0, baseLength));
+    const protectedFull = mask(full);
+    if (!protectedFull.startsWith(prefix) || protectedFull.slice(prefix.length) !== mask(suffix)) return null;
+    return { baseLength: prefix.length, length: protectedFull.length };
 }
 
 /** Socket transcript payload shape; encryption stays owned by the Session codec. Live host-minted secrets are redacted first. */

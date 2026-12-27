@@ -4,6 +4,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { logger } from '@/ui/logger';
 import { withToolTraceFile } from '@/testkit/logger/toolTraceFile';
 import { createSessionClientTranscriptApi } from './sessionClientTranscriptApi';
+import { createTranscriptStreamSegmentAssembler, readTranscriptStreamSegmentText } from '@happier-dev/session-core/live';
+import { RawRecordSchema } from '@happier-dev/session-core/raw';
+import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '../transport/transcriptSecretRedaction';
 import { buildDurableOutboundSessionMessagePayload } from '../transport/outboundSessionMessagePayload';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { createTurnAssistantTextSnapshotStore } from '../../turns/assistantTextSnapshotStore';
@@ -96,6 +99,49 @@ function createTranscriptApi(params?: Readonly<{
 const toolNormalizationSource = { protocol: 'acp', agent: { pluginId: 'example.agent', localId: 'fixture' } } as const;
 
 describe('createSessionClientTranscriptApi hook dispatch', () => {
+    it('chains two durable protected revisions and falls back to the full row when the prefix changes', async () => {
+        const fixture = 'registered-stream-fixture-value';
+        const release = registerTranscriptSecret(fixture);
+        const { api, enqueueCommittedTranscriptMessage } = createTranscriptApi({ splitToolOutput: true });
+        const prefix = `start ${fixture}`;
+        const visiblePrefix = `start ${TRANSCRIPT_SECRET_REDACTED}`;
+        const opts = { localId: 'segment', createdAt: 1,
+            meta: { happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentState: 'streaming' } }, provenance: { kind: 'non_dependent', source: 'background' } } as const;
+        const identity = { sessionId: 'session-1', messageId: 'row-1', localId: opts.localId };
+        const assembler = createTranscriptStreamSegmentAssembler();
+        try {
+            await api.enqueueAgentMessageCommitted('codex', { type: 'message', message: prefix }, { ...opts, updatedAt: 2 });
+            const opening = enqueueCommittedTranscriptMessage.mock.calls[0]?.[0].message;
+            expect(opening?.t).toBe('plain');
+            if (opening?.t !== 'plain') throw new Error('Expected the durable opening revision');
+            assembler.noteTranscriptStreamSegmentDurableRevision({
+                ...identity, updatedAt: 2, record: RawRecordSchema.parse(opening.v),
+            });
+            await api.enqueueAgentMessageCommitted('codex', { type: 'message', message: `${prefix} end` }, {
+                ...opts, updatedAt: 3,
+                append: { body: { type: 'message', message: ' end' }, baseLength: prefix.length, baseUpdatedAt: 2, length: prefix.length + 4 },
+            });
+            const append = enqueueCommittedTranscriptMessage.mock.calls[1]?.[0].append;
+            expect(append?.baseLength).toBe(visiblePrefix.length);
+            if (append?.content.t !== 'plain') throw new Error('Expected a durable append fragment');
+            expect(readTranscriptStreamSegmentText(assembler.applyTranscriptStreamSegmentDurableAppend({
+                ...identity, updatedAt: 3, base: { updatedAt: append.baseUpdatedAt, length: append.baseLength },
+                record: RawRecordSchema.parse(append.content.v),
+            }))).toBe(`${visiblePrefix} end`);
+
+            const split = fixture.slice(0, -4);
+            await api.enqueueAgentMessageCommitted('codex', { type: 'message', message: fixture }, {
+                ...opts, localId: 'split-segment', updatedAt: 5,
+                append: { body: { type: 'message', message: fixture.slice(-4) }, baseLength: split.length, baseUpdatedAt: 4, length: fixture.length },
+            });
+            const recomputed = enqueueCommittedTranscriptMessage.mock.calls[2]?.[0];
+            expect(recomputed?.append).toBeUndefined();
+            expect(recomputed?.message).toMatchObject({ t: 'plain', v: {
+                content: { data: { message: TRANSCRIPT_SECRET_REDACTED } },
+            } });
+        } finally { release(); }
+    });
+
     it('queues a normalized shell result with its detached output in the same durable message', async () => {
         const { api, enqueueCommittedTranscriptMessage } = createTranscriptApi({ splitToolOutput: true });
         await api.enqueueAgentMessageCommitted('codex', {
