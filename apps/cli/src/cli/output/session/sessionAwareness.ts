@@ -4,6 +4,7 @@ import { isAgentStateRequestCoveredByCompletedRequests, resolveAgentStateRequest
 import { projectSessionAwarenessV1 } from '@happier-dev/protocol/sessions/awareness/projectV1';
 import { readSessionRuntimeWorkStatusV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { resolveAgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { readSessionTerminalControlServiceabilityStateV1 } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { readSessionAuthoredDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
@@ -179,7 +180,7 @@ function buildCliSessionAwarenessInputFromPresentationV1(
     ...(forkParentSessionId ? { lineage: { relation: 'fork', sourceSessionId: forkParentSessionId } } : {}),
     work: metadata ? readSessionWorkStateV1FromMetadata(metadata) : null,
     workflowHeadline: workflow.success ? workflow.data : null,
-    ...(path || machineId ? { workspace: {
+    ...(readSessionDirectoryKind(metadata) !== 'managed' && (path || machineId) ? { workspace: {
       ...(path ? { path } : {}),
       ...(machineId ? { machineId } : {}),
     } } : {}),

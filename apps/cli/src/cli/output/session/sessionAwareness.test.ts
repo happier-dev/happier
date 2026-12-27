@@ -31,6 +31,15 @@ function project(row: Parameters<typeof createSessionRecordFixture>[0], nowMs = 
 }
 
 describe('projectCliSessionAwarenessV1', () => {
+  it('only exposes a workspace for the path-backed Session', () => {
+    const row = { id: 'session', encryptionMode: 'plain' as const };
+    const workspace = { path: '/workspace', machineId: 'computer' };
+    expect(project({ ...row, metadata: JSON.stringify(workspace) }).workspace).toEqual(workspace);
+    expect(project({ ...row, metadata: JSON.stringify({
+      ...workspace, path: '/private/allocation', sessionDirectoryV1: { v: 1, kind: 'managed' },
+    }) }).workspace).toBeUndefined();
+  });
+
   it('distinguishes computer deletion and Stop from a disconnected Session', () => {
     const metadata = { path: '/work', host: 'host' };
     const initial = createSessionRecordFixture({
