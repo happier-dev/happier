@@ -6,6 +6,7 @@ import { getArtifactKindPolicyV1 } from './artifactSharingV1.js';
 import type { ArtifactActionInputV1 } from './artifactActionsV1.js';
 import type { ArtifactLockedAvailabilityV1 } from './artifactAccessV1.js';
 import { BOT_TEMPLATE_ARTIFACT_KIND_V1 } from '../bots/templates/botTemplateV1.js';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '../activity/accountNoticeArtifactKindsV1.js';
 
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, compareArtifactStoredSizeV1, type ArtifactListSortV1 } from './artifactListPageV1.js';
 export { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from './artifactListPageV1.js';
@@ -46,7 +47,8 @@ export function artifactActionListSelectionV1(input: ArtifactActionInputV1<'arti
   if (requested === undefined) return { ...selection, ...(input.sharedWithTeamId ? {} : { browserListed: true }) };
   const selected = requested.filter(value => (kind === undefined || value === kind)
     && (getArtifactKindPolicyV1(value).browserListed || isApprovalArtifactKindV1(value)
-      || value === BOT_TEMPLATE_ARTIFACT_KIND_V1 || value === ANALYTICS_VIEW_ARTIFACT_KIND_V1));
+      || value === BOT_TEMPLATE_ARTIFACT_KIND_V1 || value === ANALYTICS_VIEW_ARTIFACT_KIND_V1
+      || value === ACCOUNT_NOTICE_ARTIFACT_KIND_V1));
   return { ...selection, kinds: selected,
     ...(selected.some(isApprovalArtifactKindV1) && approvalStates !== undefined ? { approvalStates } : {}) };
 }

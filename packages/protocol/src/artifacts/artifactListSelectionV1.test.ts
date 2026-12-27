@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { artifactActionListSelectionV1, listArtifactHeadersV1 } from './artifactListSelectionV1.js';
 import { ArtifactListInputV1Schema } from './artifactActionsV1.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from './artifactKindV1.js';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '../activity/accountNoticeArtifactKindsV1.js';
 import { createRoleSourceReaderV1 } from '../prompts/roles/accountRoleActions.js';
 import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
 import { readCompleteSkillLibraryInventoryV1 } from '../prompts/library/skills/readSkillLibraryCatalog.js';
@@ -40,6 +41,22 @@ describe('Artifact coarse selection', () => {
     expect((await list('owner', exact)).items).toEqual(views.map(project));
     expect((await list('another-account', exact)).items).toEqual([]);
     expect((await list('owner', {})).items).toEqual([ownerPrompt]);
+  });
+
+  it('lists the Account\'s own Inbox notices when a caller names their kind, and keeps them out of the general browser', async () => {
+    const notice = { artifactId: 'notice', header: { kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }, createdAt: 1, updatedAt: 2 };
+    const list = (input: unknown) => listArtifactHeadersV1({
+      options: artifactActionListSelectionV1(ArtifactListInputV1Schema.parse(input)),
+      encodeCursor,
+      readPage: async request => ({
+        items: [notice, prompt].filter(item => (request?.kinds === undefined || request.kinds.includes(item.header.kind))
+          && (!request?.browserListed || item !== notice)),
+        kindCoverage: completeKindCoverage,
+      }),
+    });
+
+    expect((await list({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 })).items).toEqual([notice]);
+    expect((await list({})).items).toEqual([prompt]);
   });
 
   it('fills one Project Work page through other project headers without exposing the Project key to transport', async () => {
