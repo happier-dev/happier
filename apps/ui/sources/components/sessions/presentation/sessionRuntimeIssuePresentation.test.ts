@@ -906,6 +906,9 @@ describe('closed startup-failure recovery copy', () => {
                 expect(resolveSessionStartFailureNotice({ issue: issue({ code }), sessionActive: false })?.message).toContain(
                     t('workflows.recovery.reloadSourceRuntime'),
                 );
+            } else if (code === 'connected_service_auth_group_authority_group_missing') {
+                expect(message).not.toContain(code);
+                expect(presentSessionRuntimeIssue(issue({ code })).details).toContain(code);
             } else expect(message).toContain(code);
             expect(message).toContain(body!);
             expect(message).not.toContain('private native response');
