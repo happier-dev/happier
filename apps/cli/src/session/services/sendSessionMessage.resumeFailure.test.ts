@@ -159,13 +159,23 @@ describe('a message send after Stop', () => {
   };
   const transport = () => vi.fn(async (_method: string, _request: unknown) => ({ type: 'success', sessionId }));
 
-  it.each(['person', 'disabled', 'foreign'] as const)('preserves %s Voice authority across the signed Account relay', async origin => {
+  // 'another' computer was installed by somebody else; the person works on it through a Team or a share.
+  it.each([
+    { origin: 'person', surface: 'voice', computer: 'own', stoppedBy: 'person' },
+    { origin: 'disabled', surface: 'voice', computer: 'own', stoppedBy: 'person' },
+    { origin: 'person', surface: 'ui', computer: 'another', stoppedBy: 'person' },
+    { origin: 'person', surface: 'voice', computer: 'another', stoppedBy: 'person' },
+    { origin: 'person', surface: 'voice', computer: 'another', stoppedBy: 'manager' },
+    { origin: 'disabled', surface: 'voice', computer: 'another', stoppedBy: 'person' },
+    { origin: 'disabled', surface: 'voice', computer: 'another', stoppedBy: 'manager' },
+    { origin: 'noAccess', surface: 'voice', computer: 'another', stoppedBy: 'person' },
+  ] as const)('preserves $origin $surface authority on $computer computer after a $stoppedBy Stop across the signed Account relay', async ({ origin, surface, computer, stoppedBy }) => {
     const stop = heldStop();
-    if (origin === 'foreign') receiverMetadata.sessionExplicitStopV1 = { ...stop, managerSessionId: 'manager-session' };
+    if (stoppedBy === 'manager') receiverMetadata.sessionExplicitStopV1 = { ...stop, managerSessionId: 'manager-session' };
     const currentnessChannel = await createRequesterCurrentnessSocketHarness({ preserveScopedRpcOrigin: true });
     onTestFinished(() => currentnessChannel.close());
     const accountId = 'speaker';
-    const custodianAccountId = origin === 'foreign' ? 'manager' : accountId;
+    const custodianAccountId = computer === 'another' ? 'manager' : accountId;
     const tokenBody = Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url');
     const credentials = { token: `header.${tokenBody}.signature`, credentialProvenance: 'stored_session' as const, encryption: null };
@@ -187,10 +197,10 @@ describe('a message send after Stop', () => {
     const envelope = { v: 1 as const, requestId: 'spoken-send', target,
       input: { sessionId, message: 'Pick this back up', localId: 'spoken-send', reply: 'none' } };
     const authentication = { kind: 'account' as const, tokenEpoch: 0 };
-    const authority = resolveInvocationAuthority({ credential: 'account', surface: 'voice',
+    const authority = resolveInvocationAuthority({ credential: 'account', surface,
       voiceCanApproveRequests: origin !== 'disabled' });
     const invocation = projectExternalActionRequesterInvocationV1({ actionId, authentication, target,
-      account: { accountId, serverId: serverIdentityId }, context: { actionCaller: { kind: 'host' }, surface: 'voice', authority },
+      account: { accountId, serverId: serverIdentityId }, context: { actionCaller: { kind: 'host' }, surface, authority },
       requesterPolicy: { requestId: envelope.requestId, input: envelope.input, settings: ActionsSettingsV1Schema.parse({ v: 1 }), settingsVersion: 1 },
     });
     if (!invocation || 'ok' in invocation) throw new Error('Voice invocation was refused before relay');
@@ -203,6 +213,7 @@ describe('a message send after Stop', () => {
     });
     const readSession = http.get.getMockImplementation();
     http.get.mockImplementation(async (url: string) => {
+      if (origin === 'noAccess' && url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 404, data: { error: 'Session not found' } };
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: accountId } };
       if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
@@ -210,7 +221,7 @@ describe('a message send after Stop', () => {
         id: machineId, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
         seq: 1, active: true, activeAt: 1, createdAt: 1, updatedAt: 1,
         access: { custodian: { accountId: custodianAccountId, displayName: 'Manager' },
-          role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+          role: computer === 'another' ? 'use' : 'manage', resourceMode: 'plain', accessState: 'ready' },
       } } };
       return readSession?.(url);
     });
@@ -233,7 +244,7 @@ describe('a message send after Stop', () => {
       prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({
         authorization: request.authorization, purpose: { kind: 'external_action' }, machineId, installationId,
         installationPrivateKey: installation.secretKey, serverId, serverIdentityId, serverHttpBaseUrl,
-        ...(origin === 'foreign' ? {} : { ownCredentials: credentials, resolveAuthenticatedOwnAccountId: async () => accountId }),
+        ...(computer === 'another' ? {} : { ownCredentials: credentials, resolveAuthenticatedOwnAccountId: async () => accountId }),
         isCurrent: async () => true,
         createExecutor: admitted => createCliActionExecutorFromCredentials({ credentials: admitted.credentials,
           serverId, serverIdentityId, serverApiUrl: serverHttpBaseUrl, machineId,
@@ -243,14 +254,18 @@ describe('a message send after Stop', () => {
       }),
     });
     const observed = JSON.stringify(result.kind === 'response' ? result.response : result);
-    if (origin === 'person') {
+    if (origin === 'noAccess') {
+      expect(observed).toContain('"errorCode":"target_unavailable"');
+      expect(acceptPending).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
+    } else if (origin === 'person') {
       expect(result, observed).toMatchObject({ kind: 'response', response: { execution: { ok: true, result: { status: 'accepted' } } } });
       expect(resume).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
         executionAuthorization: { provenance: 'user_request', requestId: 'spoken-send' },
       }), expect.anything());
     } else {
       expect(result, observed).toMatchObject({ kind: 'response', response: { execution: { ok: true,
-        result: { status: 'held', localId: 'spoken-send', failureCause: { errorCode: origin === 'foreign' ? 'held_by_manager' : 'held_by_person' } } } } });
+        result: { status: 'held', localId: 'spoken-send', failureCause: { errorCode: stoppedBy === 'manager' ? 'held_by_manager' : 'held_by_person' } } } } });
       expect(acceptPending).toHaveBeenCalledWith(expect.objectContaining({ requestedAction: { v: 1, kind: 'enqueue' } }), expect.anything());
       expect(resume).not.toHaveBeenCalled();
     }

@@ -646,9 +646,14 @@ export function createCliActionHost(params: CliActionExecutorParams):
     const admission = context?.machineAdmission;
     const requesterAccount = authorization?.requesterAccountProjection;
     const requesterHttp = authorization?.requesterHttpProjection;
-    const admittedPrivateUiCustody = Boolean(authorization
+    // Voice Send reaches this receiver with the Session resolved from its signed Machine route.
+    const admittedVoiceSend = Boolean(authorization && surface === 'voice'
+      && invocation?.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
+      && authorization.binding.actionId === invocation.actionId
+      && readRetainedVerifiedExternalActionRequester(authorization));
+    const admittedPrivateHostCustody = Boolean(authorization
       && readExternalActionBindingAuthority(authorization.binding) === 'present_user'
-      && surface === 'ui' && context?.authority === 'present_user' && context.actionCaller?.kind === 'host'
+      && (surface === 'ui' || admittedVoiceSend) && context?.authority === 'present_user' && context.actionCaller?.kind === 'host'
       && context.causalPermissionAuthority == null
       && requesterAccount && requesterHttp
       && requesterAccount.accountId === runtimeAccountId && requesterAccount.serverId === params.serverId
@@ -665,12 +670,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
     // Ordinary Account host ingress retains its human cause only at its exact
     // credential-backed receiver, after the incumbent Home verifier checks
     // the installed destination's signed request. A raw origin cannot confer it.
-    // Voice Send reaches this receiver with the Session resolved from its signed Machine route.
     const admittedReconciledSession = Boolean(authorization
-      && (admittedPrivateUiCustody || surface === 'voice'
-        && invocation?.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
-        && authorization.binding.actionId === invocation.actionId
-        && readRetainedVerifiedExternalActionRequester(authorization))
+      && (admittedPrivateHostCustody || admittedVoiceSend)
       && authorization.binding.target.kind === 'machine'
       && authorization.binding.target.machineId === authorization.binding.machineId
       && context?.externalActionTarget?.kind === 'session'
@@ -682,7 +683,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
       && context?.authority === 'present_user'
       && privateKey && params.serverId && params.serverIdentityId === authorization.binding.serverIdentityId
       && runtimeAccountId === authorization.binding.accountId
-      && (runtimeAccountId === authorization.binding.custodianAccountId || admittedPrivateUiCustody)
+      && (runtimeAccountId === authorization.binding.custodianAccountId || admittedPrivateHostCustody)
       && params.externalActionMachineInstallationId === authorization.binding.installationId
       && context.actionRequestId === authorization.binding.requestId
       && context.defaultSessionMachineId === authorization.binding.machineId
