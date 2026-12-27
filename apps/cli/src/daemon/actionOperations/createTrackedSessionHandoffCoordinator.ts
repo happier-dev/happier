@@ -741,7 +741,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
           ...(stateTransfer ? { stateTransfer } : {}),
         });
         if (source.sessionStorageMode === 'direct') {
-          if (prepared.resume.transcriptStorage === 'persisted') {
+          if (prepared.resume?.transcriptStorage === 'persisted') {
             linkRelocation = null;
           } else if (prepared.remoteSessionId && prepared.directSource) {
             linkRelocation = { movedAtMs: Date.now(), target: { machineId: targetMachineId,

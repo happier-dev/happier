@@ -1739,7 +1739,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                         if (prerequisite.kind !== 'managedDependency') return true;
                         const identity = qualifyPluginContributionReferenceV1(prerequisite.id, pluginId);
                         const dependency = registry.managedDependenciesByKey?.get(buildQualifiedPluginContributionKey(identity))?.definition;
-                        return !dependency || !('architectures' in dependency)
+                        return !dependency || !('architectures' in dependency) || !Array.isArray(dependency.architectures)
                             || supportsManagedDependencyArchitectureV2(dependency.architectures, process.arch);
                     }));
                 const entries = providers.flatMap(provider => {
