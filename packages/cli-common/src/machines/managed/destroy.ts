@@ -1,4 +1,5 @@
-import type { JsonValue } from '@happier-dev/protocol';
+import type { JsonValue, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedDeleteTailnetWarningV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { MachineReachabilityObservationV1 } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
@@ -43,16 +44,33 @@ export async function prepareManagedMachineDeleteIntent(input: Readonly<Pick<Man
 }
 
 /** The connections of the Account that owns the machine. */
-export type ManagedDeleteConnections = Pick<ConnectedAccountPurposeTargetSource, 'listAccounts'>;
+export type ManagedDeleteConnections = Pick<ConnectedAccountPurposeTargetSource, 'listAccounts'> & Readonly<{
+    readConfigurationValues?(profile: QualifiedConnectedAccountProfileV4, signal: AbortSignal): Promise<Readonly<Record<string, unknown>> | undefined>;
+}>;
 
 /** The calls by which Delete ends a computer and learns that it is gone. */
 const DELETE_ROLES: ReadonlySet<string> = new Set(['destroy', 'cleanup', 'inspect', 'reconcile']);
 
-/** A provider that writes its own organization into the resource also names it on each connection; nothing else proves one account. */
-export function readRetainedOrganizationId(machine: ManagedMachineFullV1): string | undefined {
+const VERCEL_PROVISIONER = 'happier.machine.vercel/vercel';
+const VERCEL_ACCOUNT_SERVICE = 'happier.machine.vercel/vercel-account';
+
+function readRetainedDeleteScope(machine: ManagedMachineFullV1) {
     const operation = readJsonObject(machine.nativeOperationRef?.value);
-    const organizationId = readJsonObject(machine.resource?.value ?? operation?.resource)?.organizationId;
-    return typeof organizationId === 'string' && organizationId ? organizationId : undefined;
+    const resource = readJsonObject(machine.resource?.value ?? operation?.resource);
+    if (buildQualifiedPluginContributionKey(machine.launch.provider) === VERCEL_PROVISIONER) {
+        const { teamId, projectId } = resource ?? {};
+        if (typeof teamId === 'string' && teamId && typeof projectId === 'string' && projectId) {
+            return { kind: 'vercel-project' as const, teamId, projectId };
+        }
+        return;
+    }
+    const organizationId = resource?.organizationId;
+    if (typeof organizationId === 'string' && organizationId) return { kind: 'organization' as const, organizationId };
+}
+
+/** Whether the retained resource identifies the provider scope a replacement must prove. */
+export function canReconnectManagedDeleteConnection(machine: ManagedMachineFullV1): boolean {
+    return readRetainedDeleteScope(machine) !== undefined;
 }
 
 function readJsonObject(value: unknown): Readonly<Record<string, unknown>> | undefined {
@@ -98,15 +116,26 @@ export function withManagedDeleteConnections(invoke: ManagedNativeInvocation, re
             failure = error;
             settle = () => { throw error; };
         }
-        const accounts = await connections.listAccounts(recorded.account.service, io?.signal ?? new AbortController().signal).catch(() => undefined);
+        const signal = io?.signal ?? new AbortController().signal;
+        const accounts = await connections.listAccounts(recorded.account.service, signal).catch(() => undefined);
         const active = accounts?.filter(profile => isQualifiedConnectedAccountProfileActiveV4(profile, Date.now()));
         const recordedActive = active?.some(profile => sameQualifiedConnectedAccountRef(profile.ref, recorded.account));
         if (!active || recordedActive && !keyRefused) return settle();
-        const organizationId = readRetainedOrganizationId(machine);
-        const replacement = organizationId === undefined ? undefined : active.find(profile =>
-            profile.providerIdentity?.organizationId === organizationId && !sameQualifiedConnectedAccountRef(profile.ref, recorded.account));
-        if (replacement) {
-            selected = [{ purpose: recorded.purpose, account: replacement.ref }];
+        const scope = readRetainedDeleteScope(machine);
+        if (scope) for (const profile of active) {
+            if (sameQualifiedConnectedAccountRef(profile.ref, recorded.account)) continue;
+            if (scope.kind === 'organization') {
+                if (profile.providerIdentity?.organizationId !== scope.organizationId) continue;
+                selected = [{ purpose: recorded.purpose, account: profile.ref }];
+            } else {
+                if (!connections.readConfigurationValues || !profile.configurationRevision
+                    || buildQualifiedPluginContributionKey(profile.ref.service) !== VERCEL_ACCOUNT_SERVICE
+                    || profile.providerIdentity?.organizationId !== scope.teamId) continue;
+                const values = await connections.readConfigurationValues(profile, signal).catch(() => undefined);
+                signal.throwIfAborted();
+                if (values?.teamId !== scope.teamId || values.projectId !== scope.projectId) continue;
+                selected = [{ purpose: recorded.purpose, account: profile.ref, configurationRevision: profile.configurationRevision }];
+            }
             // An attempt that reached the native role has already signed the guest out.
             return await invoke(role, body, { ...io, beforeDestroy, credentials: selected });
         }

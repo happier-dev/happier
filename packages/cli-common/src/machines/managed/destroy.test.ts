@@ -140,6 +140,39 @@ it.each([
     expect(listed).toBe(scenario.recorded === 'works' ? 0 : 1);
 });
 
+it('uses the exact Vercel project replacement for Delete', async () => {
+    const provider = { pluginId: 'happier.machine.vercel', localId: 'vercel' };
+    const service = { pluginId: provider.pluginId, localId: 'vercel-account' };
+    const scope = { teamId: 'team-one', projectId: 'project-right' };
+    const machine = ManagedMachineFullV1Schema.parse({
+        id: 'retained', homeId: 'home', custodianAccountId: 'owner',
+        launch: { provider, schemaVersion: 1, name: 'guest', choices: {},
+            credentials: [{ purpose: { consumer: provider, purpose: 'cloud-api' }, account: { service, accountId: 'recorded' } }] },
+        resource: { contributionRef: provider, schemaVersion: 1, value: { ...scope, name: 'guest', managedId: 'retained', createdAt: 1 } },
+        allocation: 'bound', creationState: 'active', desired: 'delete', desiredWhen: 'now', intentRevision: 1,
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+    });
+    const accounts = ['wrong', 'right'].map(accountId => ({
+        ...connection(accountId, scope.teamId), ref: { service, accountId }, configurationRevision: 'current',
+    }));
+    const connections = {
+        listAccounts: async () => accounts,
+        readConfigurationValues: async (account: typeof accounts[number]) => ({
+            ...scope, projectId: account.ref.accountId === 'wrong' ? 'project-wrong' : scope.projectId,
+        }),
+    };
+    const used: string[] = [];
+    const invoke = withManagedDeleteConnections(async (_role, _body, io): Promise<JsonValue> => {
+        const binding = (io?.credentials ?? machine.launch.credentials)?.[0];
+        if (!binding || !('account' in binding)) throw new Error('Expected a connected account');
+        if (binding.account.accountId === 'recorded') throw new ManagedMachineControllerError('plugin_connected_account_binding_unavailable');
+        used.push(binding.account.accountId);
+        return { kind: 'confirmed' };
+    }, () => machine, connections);
+    await expect(executeManagedMachineDeleteIntent({ machine, invoke })).resolves.toMatchObject({ result: { kind: 'confirmed' } });
+    expect(used).toEqual(['right']);
+});
+
 it('keeps the refusal of the effect guard, whatever happened to the connection', async () => {
     const provider = { pluginId: 'acme.compute', localId: 'vm' };
     const machine = ManagedMachineFullV1Schema.parse({ id: 'retained', homeId: 'home', custodianAccountId: 'owner',

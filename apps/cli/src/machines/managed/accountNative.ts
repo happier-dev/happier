@@ -14,7 +14,11 @@ import { readMachineProvisionerActionRolesV1, type MachineProvisionerContributio
 import { resolvePluginContributionHostAccessRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { readPluginActionFailureHandlerInvocation } from '@happier-dev/protocol/plugins/actions/invocation';
-import { listQualifiedConnectedAccountsV4 } from '@/api/client/qualifiedConnectedAccountApi';
+import { listQualifiedConnectedAccountsV4, readQualifiedConnectedAccountConfigurationV4 } from '@/api/client/qualifiedConnectedAccountApi';
+import { parseConnectedAccountConfigurationRecordContent } from '@happier-dev/cli-common/connectedAccounts';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
+import { openConnectedAccountContent } from '@/daemon/connectedServices/accountScopedCryptoMaterial';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
@@ -158,8 +162,25 @@ export function resolveManagedDeleteConnections(machine: ManagedMachineFullV1, i
 }>): ManagedDeleteConnections | undefined {
     const requesterId = input.context?.externalActionExecutionAuthorization?.binding.accountId ?? machine.custodianAccountId;
     if (requesterId !== machine.custodianAccountId || readAccountIdFromToken(input.credentials.token) !== machine.custodianAccountId) return undefined;
-    return { listAccounts: async (service, signal) => (await runWithServerHttpBaseUrl(input.serverUrl, () => listQualifiedConnectedAccountsV4({
-        token: input.credentials.token, service, signal, requestPurpose: 'connected-accounts:purpose-binding' }))).accounts };
+    return {
+        listAccounts: async (service, signal) => (await runWithServerHttpBaseUrl(input.serverUrl, () => listQualifiedConnectedAccountsV4({
+            token: input.credentials.token, service, signal, requestPurpose: 'connected-accounts:purpose-binding' }))).accounts,
+        readConfigurationValues: async (profile, signal) => runWithServerHttpBaseUrl(input.serverUrl, async () => {
+            const row = await readQualifiedConnectedAccountConfigurationV4({
+                token: input.credentials.token, target: { kind: 'account', ref: profile.ref },
+                requestPurpose: 'connected-accounts:purpose-binding', signal,
+            });
+            if (!row || row.revisionSemantics !== 'revisioned' || row.configurationRevision !== profile.configurationRevision
+                || row.target.kind !== 'account' || !sameQualifiedConnectedAccountRef(row.target.ref, profile.ref)) return;
+            const { mode } = await resolveCliAccountContentStorageContext({
+                credentials: input.credentials, serverBaseUrl: input.serverUrl, signal, usage: 'identity',
+            });
+            const opened = await openConnectedAccountContent({ credentials: input.credentials, serverBaseUrl: input.serverUrl,
+                kind: 'configuration', accountMode: mode, envelope: row.configurationContent, signal });
+            if (opened.status !== 'opened') return;
+            return parseConnectedAccountConfigurationRecordContent(opened.value, row.configurationRevision, 'account').values;
+        }),
+    };
 }
 
 /** The Account-selected declaration is the local effect-time provider owner. */

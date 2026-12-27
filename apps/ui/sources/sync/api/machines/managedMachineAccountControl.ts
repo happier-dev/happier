@@ -1,5 +1,8 @@
 import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createUiConnectedAccountMetadataSource } from '@/sync/ops/connectedAccounts/connectedAccountFormOptions';
+import { createUiConnectedAccountCredentialPersistence } from '@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence';
+import { parseConnectedAccountConfigurationRecordContent } from '@happier-dev/cli-common/connectedAccounts';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { ManagedMachineControllerError, createManagedNativeObservationWait, prepareManagedMachineDeleteIntent, settleManagedMachineDeleteIntent, withManagedDeleteConnections,
     assertManagedPowerIntentConfirmed, executeManagedMachinePowerIntent, projectManagedDeleteTailnetWarning, settleManagedMachineResize, settleManagedNativeIntent } from '@happier-dev/cli-common/machines/managed';
 import { ManagedControlAdmissionInputV1Schema, ManagedAdmissionOutputV1Schema, ManagedControllerSubmitOutputV1Schema,
@@ -119,7 +122,17 @@ export async function executeUiManagedAccountControl(params: Readonly<{
             const credential = createUiManagedAccountCredential({ account: params.account, home: client.home, signal: params.signal });
             const native = createUiManagedAccountNative({ ...params, requestId }, admitted, () => machine, () => undefined, credential);
             const deleteInvoke = withManagedDeleteConnections(native.invoke, () => machine,
-                params.account.accountLifetime.scope.accountId === machine.custodianAccountId ? createUiConnectedAccountMetadataSource(params.account) : undefined);
+                params.account.accountLifetime.scope.accountId === machine.custodianAccountId ? {
+                    listAccounts: createUiConnectedAccountMetadataSource(params.account).listAccounts,
+                    async readConfigurationValues(profile, signal) {
+                        const persistence = createUiConnectedAccountCredentialPersistence(params.account, signal);
+                        const row = await persistence.readConfiguration(profile.ref);
+                        if (!row || row.revisionSemantics !== 'revisioned' || row.configurationRevision !== profile.configurationRevision
+                            || row.target.kind !== 'account' || !sameQualifiedConnectedAccountRef(row.target.ref, profile.ref)) return;
+                        const opened = await persistence.content.open('configuration', undefined, row.configurationContent);
+                        return parseConnectedAccountConfigurationRecordContent(opened, row.configurationRevision, 'account').values;
+                    },
+                } : undefined);
             if (control.action === MANAGED_DELETE_ACTION_ID_V1) {
                 machine = await prepareManagedMachineDeleteIntent({ machine, requestId, provisioner: admitted.provisioner,
                     home: client.home, invoke: deleteInvoke, signal: params.signal });

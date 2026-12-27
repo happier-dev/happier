@@ -32,7 +32,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useServerScopedMachine, useMachineListForServer } from '@/sync/domains/state/storage';
 import { useProfile, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { useConnectedAccountTargetLabel } from '@/components/settings/connectedServices/account/useConnectedAccountTargetLabel';
-import { readRetainedOrganizationId } from '@happier-dev/cli-common/machines/managed';
+import { canReconnectManagedDeleteConnection } from '@happier-dev/cli-common/machines/managed';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { useOpenManagedMachineApprovalIds } from '@/hooks/inbox/useOpenManagedMachineStartApprovalId';
 import { resolveActionTitle } from '@/text/actionTitles';
@@ -897,16 +897,15 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             ...(account ? { intent: 'reconnect', account } : {}) }),
             { tag: 'ManagedMachineSections.reconnect' });
     };
-    // Without that connection or an organization to replace it by, the computer can only be deleted at its provider.
+    // Without a usable connection or retained provider scope, the computer can only be deleted at its provider.
+    const canReconnectDelete = canReconnectManagedDeleteConnection(machine);
     const connectionRemoved = useProfile(profile => missesConnection && recordedAccount !== undefined && profile.id === machine.custodianAccountId
         && profile.connectedAccountsV4?.every(candidate => !sameQualifiedConnectedAccountRef(candidate.ref, recordedAccount)) === true, ['id', 'connectedAccountsV4'])
-        && readRetainedOrganizationId(machine) === undefined ? t('managedMachines.creation.connectionRemoved', { provider: providerName }) : undefined;
+        && !canReconnectDelete ? t('managedMachines.creation.connectionRemoved', { provider: providerName }) : undefined;
     const removedInBanner = connectionRemoved !== undefined && deleteOperationMissesConnection
         && managedCreationState(machine, creationContext).kind === 'cleanupPending';
     const reconnectAction = missesConnection && canMutate && props.binding?.accountId === machine.custodianAccountId
-        // A connection that was removed can't be signed in to again. A new one takes over only where the machine's record
-        // names the provider's organization; elsewhere it would change nothing, and Remove is the way out.
-        && (recordedProfile || readRetainedOrganizationId(machine) !== undefined)
+        && (recordedProfile || canReconnectDelete)
         ? { label: t('managedMachines.actions.reconnect'), onPress: () => connectProviderAccount(recordedProfile ? recordedAccount : undefined) } : undefined;
     // A Setup, installation or Check now failure answers beside the control that was pressed; the others close the page.
     const failureCard = removedInBanner ? null : error ? <SurfaceStateCard kind="error" size="line" title={error === 'intent_changed'
