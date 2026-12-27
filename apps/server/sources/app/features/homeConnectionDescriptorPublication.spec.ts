@@ -3,6 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { validateHomeSettingsWrite } from "@happier-dev/protocol/serverConfig/homeSettingsWrite";
 
 /**
  * Capture gate for the OS rename boundary the continuity writer uses for its
@@ -40,6 +41,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     };
 });
 
+import { buildStartupHomeEnv } from "@/app/home/settings/startupHomeEnv";
+import { SERVER_CONFIG_REGISTRY } from "@/config/serverConfigRegistry";
 import type { HomeIrohEndpointState } from "@/app/iroh/homeIrohEndpoint";
 import { projectHomeReachability } from "@/app/home/reachability/homeReachability";
 import { logger } from "@/utils/logging/log";
@@ -1241,11 +1244,22 @@ describe("home connection descriptor production read path", () => {
             HAPPIER_PUBLIC_SERVER_URL: "https://ingress.example.test",
         };
 
+        const key = SERVER_CONFIG_REGISTRY.HAPPIER_IROH_RELAY_URLS.key;
+        const writeRelays = (value: readonly string[] | null) =>
+            validateHomeSettingsWrite(SERVER_CONFIG_REGISTRY, { values: { [key]: value } });
+        const restartWith = (value: readonly string[] | null) => {
+            const saved = writeRelays(value);
+            if (!saved.ok) throw new Error(`Relay settings write failed: ${saved.reason}`);
+            return buildStartupHomeEnv({
+                env: baseEnv,
+                stored: { values: saved.values, secrets: {} },
+                registry: SERVER_CONFIG_REGISTRY,
+                now: new Date(),
+            }).env;
+        };
+
         const initial = await readHomeConnectionDescriptor({
-            env: {
-                ...baseEnv,
-                HAPPIER_IROH_RELAY_URLS: "https://relay-b.example.test, https://relay-a.example.test",
-            },
+            env: restartWith(["https://relay-b.example.test", "https://relay-a.example.test"]),
             continuityStore,
             visibility: "authenticated",
             resolveIrohEndpointState: inactiveIroh,
@@ -1318,16 +1332,20 @@ describe("home connection descriptor production read path", () => {
         expect(updated?.machineRelayUrls).toEqual(["https://relay-c.example.test"]);
 
         const removed = await readHomeConnectionDescriptor({
-            env: {
-                ...baseEnv,
-                HAPPIER_IROH_RELAY_POLICY: "disabled",
-            },
+            env: restartWith(null),
             continuityStore,
             visibility: "authenticated",
             resolveIrohEndpointState: inactiveIroh,
         });
         expect(removed?.revision).toBe(3);
         expect(removed?.machineRelayUrls).toBeUndefined();
+        expect(removed?.endpoints).toEqual(initial?.endpoints);
+        expect(writeRelays(["http://relay.example.test"])).toMatchObject({
+            ok: false, error: "home_settings_invalid", key, reason: "out_of_bounds",
+        });
+        expect(writeRelays(["https://relay.example.test", "https://relay.example.test/"])).toMatchObject({
+            ok: false, error: "home_settings_invalid", key, reason: "out_of_bounds",
+        });
     });
 
     it("fails closed on invalid relay env without breaking ordinary HTTPS Home descriptor publication", async () => {

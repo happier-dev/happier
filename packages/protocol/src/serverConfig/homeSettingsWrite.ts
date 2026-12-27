@@ -1,3 +1,5 @@
+import { IrohRelayUrlsV1Schema } from '../connectivity/iroh/endpointDescriptorV1.js';
+
 import {
     serializeServerConfigValue,
     validateServerConfigText,
@@ -76,6 +78,10 @@ export function validateHomeSettingsWrite(
         }
         const validated = validateServerConfigValue(found.entry, value);
         if (!validated.ok) return refuse(key, validated.reason);
+        if (key === 'HAPPIER_IROH_RELAY_URLS' && Array.isArray(validated.value) && validated.value.length > 0
+            && !IrohRelayUrlsV1Schema.safeParse(validated.value).success) {
+            return refuse(key, 'out_of_bounds');
+        }
         values[key] = validated.value;
     }
 
