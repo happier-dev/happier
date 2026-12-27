@@ -481,7 +481,9 @@ export function deriveProviderAccountUsageUnusedCapacity(input: Readonly<{ histo
     group.samples.push(snapshot);
   }
   return { historyStatus: input.history === undefined ? 'not_loaded' : input.partial ? 'partial' : 'returned_page', windows: [...groups.values()].flatMap<z.infer<typeof ProviderAccountUsageUnusedCapacityV1Schema>['windows'][number]>(({ meterId, samples }) => {
-    const sorted = [...samples].sort((a, b) => a.observedAtMs - b.observedAtMs);
+    // A failed refresh repeats the last reading at the same time. The measured one speaks for the window.
+    const sorted = [...samples].sort((a, b) => a.observedAtMs - b.observedAtMs
+      || Number(a.state === 'loaded_data') - Number(b.state === 'loaded_data'));
     const latest = sorted[sorted.length - 1]!;
     // Close and report the window with the latest exact provider reading.
     const window = resolveProviderAccountUsagePaceWindow(latest, meterId, operands)!;

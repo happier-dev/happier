@@ -124,14 +124,20 @@ export function readProviderAccountUsagePaceHistoryV1(exactSnapshots: readonly P
   return mergeRetainedUsageSnapshots(exactSnapshots, readRetainedProviderAccountUsageWindowSnapshots(daySummaries));
 }
 
-/** Retained meter endpoints survive detail retention; exact admitted observations win an overlapping endpoint. */
+/** Retained meter endpoints survive detail retention; exact admitted observations win an overlapping endpoint,
+ * except that a failed refresh, which repeats the last reading, never hides the measured one. */
 function mergeRetainedUsageSnapshots(details: readonly ProviderAccountUsageSnapshotV1[] | undefined,
   retained: readonly ProviderAccountUsageSnapshotV1[] | undefined): readonly ProviderAccountUsageSnapshotV1[] | undefined {
   if (!retained?.length) return details;
   const key = (snapshot: ProviderAccountUsageSnapshotV1, meterId: string) => JSON.stringify([snapshot.recordId, snapshot.fetchedAtMs, snapshot.observedAtMs, meterId]);
   const remaining = new Set<string>();
   for (const snapshot of retained) for (const meter of snapshot.meters) remaining.add(key(snapshot, meter.meterId));
-  for (const snapshot of details ?? []) for (const meter of snapshot.meters) remaining.delete(key(snapshot, meter.meterId));
+  const measured = new Set(retained.filter(snapshot => snapshot.state === 'loaded_data')
+    .flatMap(snapshot => snapshot.meters.map(meter => key(snapshot, meter.meterId))));
+  for (const snapshot of details ?? []) for (const meter of snapshot.meters) {
+    const overlap = key(snapshot, meter.meterId);
+    if (snapshot.state === 'loaded_data' || !measured.has(overlap)) remaining.delete(overlap);
+  }
   const snapshots: ProviderAccountUsageSnapshotV1[] = [];
   for (const snapshot of retained) {
     const meters = snapshot.meters.filter(meter => remaining.delete(key(snapshot, meter.meterId)));
