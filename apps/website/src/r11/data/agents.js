@@ -1,19 +1,7 @@
 import { NAMED_AGENTS, REVIEW_ENGINES } from '../agentRoster';
-// Round 11 · Agents v8 (brief: r11/briefs/agents-complete-inventory.md §1 accuracy fixes + §3 upgrade proposal; playbook v5;
-// COMPONENT-CATALOG §3 Agents). Centred hero over a clean 0.3 orchestration frame (session-orchestration-1126 W2, no Gemini)
-// → the dotted wall (coding agents, review engines, and any ACP CLI) → an 18-row feature index (`gets`, every row a jump
-// or a link-out) → "One thread, any agent" (`custom`, a live Agent-picker scene) → R10's living diagram → the terminal + phone
-// mirror with a third `happier attach` tab (`custom`) → "Approve the plan first" (`loop`) → model providers into the
-// Happier Router on dotted wires (`custom`) → four 50/50 spotlights (bring your sessions, checkpoints, desktop notch, screen
-// capture) → MCP servers & Skills with "Found on your machines" (`custom`) → five session tools as one tabbed showcase
-// (`tabs`) → account-pool rotation on dot bars → fifteen "everything else" tiles, most of them whole-tile links → a
-// four-row technical ledger → thirteen FAQ → dusk. After R10's diagram, "Run Codex or Antigravity as a subagent inside
-// Claude Code" (`custom`, #subagents-vs-sessions) plays a two-mode scene: native cross-engine subagents reporting back into
-// the lead's thread, or a separate Session on another machine and branch (truth: extending/subagents.mdx,
-// extending/happier-tools.mdx: execution runs hosted in the invoking session; session.spawn_new is a separate Session). It
-// links to /features/workflows#in-session. Custom section styles are scoped in /features/agents.
-// Copy: Locked Copy Sheet v2, r11/copy/agents.md, verbatim. Spotlights and tabs show lab captures only, never code panels.
-// Gemini CLI is retired on this page: Antigravity takes its place everywhere.
+// Agents and subagents: every agent in one conversation, helpers from other makers, terminal and phone, undo, and accounts that take
+// over from each other. A live scene opens each chapter (../scenes/agents); the demos, the real screenshots and the facts follow it.
+// Hundreds of agents have a page of their own (agent-swarms.js).
 //
 // Truth sources: coding agents, review engines and Custom ACP from agentRoster.ts;
 // permission modes from apps/docs/.../sessions/permissions.mdx (Read-only / Default / Auto /
@@ -31,7 +19,6 @@ import { NAMED_AGENTS, REVIEW_ENGINES } from '../agentRoster';
 // many, walkthrough wt5 R1 (review).
 import { icon as auiIcon, mark as auiMark, spin as auiSpin, state as auiState, head as auiHead, you as auiYou, say as auiSay, ok as auiOk, tools as auiTools, digest as auiDigest, composer as auiComposer, pop as auiPop, run as auiRun, tabs as auiTabs, step as auiStep, row as auiRow, group as auiGroup, toggle as auiToggle, btn as auiBtn, seg as auiSeg, field as auiField } from '../engines/aui.js';
 import R10_AGENTS from '../engines/diagram/agents.data.js';
-import { deviceHTML, screenOf } from '../engines/phone.js';
 import { theme } from '../engines/runtime.ts';
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { paintMarks } from '../engines/marks-r11.js';
@@ -39,10 +26,16 @@ import { pickerOrbitHTML } from '../engines/machine-picker.js';
 import { wireStage, armTabKeys, srcColHTML, TOOLS_HUB_CSS } from '../engines/tools-hub.js';
 import { stepRailHTML, armStepRail } from '../engines/step-rail.js';
 import { reserveHTML } from '../engines/reserve.js';
+import * as build from '../scenes/agents/build.js';
+import * as constellation from '../scenes/agents/constellation.js';
+import * as desk from '../scenes/agents/desk.js';
+import * as mirror from '../scenes/agents/mirror.js';
+import * as river from '../scenes/agents/river.js';
+import * as scrub from '../scenes/agents/scrub.js';
+import * as tracks from '../scenes/agents/tracks.js';
 
 const DESK = [2880, 1840];
 const PHONE = [780, 1688];
-
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const dotIcon = (name, size) => `<canvas data-dot-icon="${name}" data-size="${size}" aria-hidden="true"></canvas>`;
@@ -278,216 +271,6 @@ function mountProviders(sec) {
   };
   tabs.forEach((b) => b.addEventListener('click', () => select(b.dataset.phTab)));
   armTabKeys(tabs, (b) => select(b.dataset.phTab, true));
-}
-
-/* ── Terminal + phone mirror ─────────────────────────────────────────────────────────────────────────────────────────
-   One scripted turn plays in the terminal and arrives on the phone step by step. It stops at a permission prompt; the
-   phone's "Approve on phone" button (or an automatic tap after a pause while on screen) approves it, and both sides finish
-   the turn. The third tab runs it the other way: the session starts on the phone, `happier attach` joins it from a
-   terminal, and Ctrl-] detaches while the session keeps running. Reduced motion shows each state at once and never taps
-   for you. */
-const TOOL = {
-  read: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>',
-  edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
-  run: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 7l5 5-5 5M12 18h7"/></svg>',
-};
-const CLAUDE_ASK = [['k', '╭ Bash command'], ['k', '│ yarn test auth'], ['k', '│ Do you want to proceed?'], ['k', '╰ ❯ 1. Yes   2. No'], ['d', '  …or answer from Happier on your phone']];
-const ENGINES = {
-  claude: { name: 'Claude Code', you: '>', dot: '●', ask: CLAUDE_ASK },
-  codex: {
-    name: 'Codex', you: '›', dot: '•',
-    ask: [['k', '▌ Allow command?'], ['k', '▌ $ yarn test auth'], ['k', '▌ [y] Yes   [a] Always   [n] No'], ['d', '  …or answer from Happier on your phone']],
-  },
-  attach: { name: 'Claude Code', you: '>', dot: '●', ask: CLAUDE_ASK },
-};
-const ASK = 'Fix the auth redirect loop and run the auth tests.';
-const EDIT_STEP = (e, ms) => ({ ms, t: [['a', `${e.dot} Edit src/auth/guard.tsx`], ['r', "  − if (!user) return redirect('/login')"], ['g', '  + await session.restored()'], ['g', "  + if (!session.user) return redirect('/login')"]], ph: { k: 'tool', icon: 'edit', verb: 'Edit', code: 'guard.tsx', diff: ['+4', '−2'] } });
-const SAY_STEP = (e, ms) => ({ ms, t: [['', `${e.dot} The guard redirected before the session restored. It now waits for the restore first.`]], ph: { k: 'msg', text: 'The guard redirected before the session restored. It now waits for the restore first.' } });
-const RAN_STEP = (e, ms) => ({ ms, t: [['a', `${e.dot} Bash yarn test auth`], ['d', '  ✓ 12 passed · 0 failed · 3.1s']], ph: { k: 'tool', icon: 'run', verb: 'Ran', code: 'yarn test auth', ok: '12 passed' } });
-/** The turn: `t` lines for the terminal (`typed` types the first one), `ph` the matching item on the phone, `ms` the pause
-    before the step, `dir` which way the sync pulse runs, `say` an optional status line. The step with `gate` waits for
-    approval; the `end` step paints `prompt` (or the agent's own prompt) with a cursor and says `endSay`. */
-const script = (e, cmd) => [
-  { ms: 0, t: [['p', `$ happier ${cmd}`]] },
-  { ms: 650, t: [['d', '◆ Happier · session synced to your devices']], ph: { k: 'sys', text: 'Started in your terminal · mac-studio' } },
-  { ms: 700, typed: true, t: [['u', `${e.you} ${ASK}`]], ph: { k: 'you', text: ASK } },
-  { ms: 800, t: [['a', `${e.dot} Read src/auth/guard.tsx`]], ph: { k: 'tool', icon: 'read', verb: 'Read', code: 'src/auth/guard.tsx' } },
-  EDIT_STEP(e, 900),
-  SAY_STEP(e, 1000),
-  { ms: 900, gate: true, t: e.ask, ph: { k: 'ask', name: e.name, code: 'yarn test auth' } },
-  { ms: 0, dir: 'l', t: [['ok', '  ✓ Approved from Happier on iPhone']] },
-  RAN_STEP(e, 700),
-  { ms: 1000, t: [['', `${e.dot} Done. The redirect loop is fixed and all 12 auth tests pass.`]], ph: { k: 'msg', text: 'Done. The redirect loop is fixed and all 12 auth tests pass.' } },
-  { ms: 600, end: true, ph: { k: 'end', text: 'Turn finished · ready for your next message' } },
-];
-/* The status line's words for each moment; the line reserves the longest of them (engines/reserve.js). */
-const TM_SAY = {
-  idle: 'Your terminal session, mirrored to your phone as it runs.',
-  start: (eng) => (eng === 'attach' ? 'The session is already running from your phone. Watch a terminal attach to it.' : `${ENGINES[eng].name} is working in your terminal. Every step arrives on your phone as it happens.`),
-  gate: (e) => `${e.name} is waiting to run yarn test auth. Approve it on the phone and the terminal carries on.`,
-  approved: (e) => `Approved on the phone. ${e.name} carries on in your terminal.`,
-  done: (e) => `Approved on the phone. ${e.name} finished the turn in your terminal and on your phone.`,
-};
-const tmSays = () =>
-  [TM_SAY.idle, ...Object.keys(ENGINES).flatMap((k) => {
-    const e = ENGINES[k];
-    const steps = k === 'attach' ? attachScript(e) : script(e, k);
-    return [TM_SAY.start(k), TM_SAY.gate(e), TM_SAY.approved(e), TM_SAY.done(e), ...steps.flatMap((st) => [st.say, st.endSay]).filter(Boolean)];
-  })].map(esc);
-const attachScript = (e) => [
-  { ms: 0, t: [['d', '# The session started on your phone.']] },
-  { ms: 500, dir: 'l', ph: { k: 'sys', text: 'Started on this phone · runs on mac-studio' }, say: 'You started the session from your phone. It runs on mac-studio.' },
-  { ms: 700, dir: 'l', ph: { k: 'you', text: ASK } },
-  { ms: 800, dir: 'l', ph: { k: 'tool', icon: 'read', verb: 'Read', code: 'src/auth/guard.tsx' } },
-  { ms: 1000, typed: true, t: [['p', '$ happier attach 8f2c']], say: 'At your desk, happier attach joins the running session from any terminal on mac-studio.' },
-  { ms: 450, dir: 'l', t: [['d', '◆ Attached to “Auth redirect fix” · Claude Code'], ['u', `> ${ASK}`], ['a', '● Read src/auth/guard.tsx']] },
-  EDIT_STEP(e, 900),
-  SAY_STEP(e, 1000),
-  { ms: 900, gate: true, t: e.ask, ph: { k: 'ask', name: e.name, code: 'yarn test auth' } },
-  { ms: 0, dir: 'l', t: [['ok', '  ✓ Approved from Happier on iPhone']] },
-  RAN_STEP(e, 700),
-  { ms: 1000, t: [['d', '^]'], ['d', '◆ Detached. The session keeps running.']], ph: { k: 'sys', text: 'Terminal detached · session still running' }, say: 'Ctrl-] detaches the terminal. The session keeps running on mac-studio.' },
-  { ms: 1100, dir: 'l', ph: { k: 'msg', text: 'Done. The redirect loop is fixed and all 12 auth tests pass.' } },
-  { ms: 600, end: true, prompt: '$ ', ph: { k: 'end', text: 'Turn finished · ready for your next message' }, endSay: 'You detached with Ctrl-]. The session kept running and finished on your phone.' },
-];
-
-const phoneItem = (p) => {
-  if (p.k === 'sys' || p.k === 'end') return `<p class="tmp__sys${p.k === 'end' ? ' tmp__sys--end' : ''}">${p.k === 'end' ? CHECK : '<i></i>'}${esc(p.text)}</p>`;
-  if (p.k === 'you') return `<p class="tmp__you">${esc(p.text)}</p>`;
-  if (p.k === 'msg') return `<p class="tmp__msg">${esc(p.text)}</p>`;
-  if (p.k === 'tool') return `<p class="tmp__tool"><span class="tmp__ti">${TOOL[p.icon]}</span><b>${esc(p.verb)}</b><code>${esc(p.code)}</code>${p.diff ? `<em><ins>${p.diff[0]}</ins> <del>${p.diff[1]}</del></em>` : ''}${p.ok ? `<em class="tmp__okv">${CHECK}${esc(p.ok)}</em>` : ''}</p>`;
-  // The permission card: the one thing on the phone you can press.
-  return `<div class="tmp__ask" data-tm-card><p class="tmp__askh"><i></i>Needs you · ${esc(p.name)} wants to run</p><code>${esc(p.code)}</code>
-    <button type="button" class="tmp__ok" data-tm-approve>Approve on phone</button><p class="tmp__done">${CHECK}Approved on this phone</p></div>`;
-};
-
-const mirrorHTML = () => {
-  const phoneInner = `<div class="tmp">
-    <div class="tmp__head"><span class="tmp__back" aria-hidden="true">‹</span><div class="tmp__ttl"><b>Auth redirect fix</b><small><canvas data-mark="claude" data-size="14" data-tm-only="claude" aria-hidden="true"></canvas><canvas data-mark="codex" data-size="14" data-tm-only="codex" aria-hidden="true"></canvas><span data-tm-agent>Claude Code</span> · mac-studio</small></div><span class="tmp__live"><i></i>Live</span></div>
-    <div class="tmp__feed" role="log" aria-label="The same session on your phone"><div class="tmp__items" data-tm-feed></div></div>
-    <div class="tmp__compose" aria-hidden="true"><span>Message <span data-tm-agent>Claude Code</span>…</span><i>↑</i></div>
-  </div>`;
-  return `<div class="tm" data-tm data-engine="claude">
-    <div class="tm__top" data-quiet>
-      <div class="seg tm__eng" role="radiogroup" aria-label="How the terminal joins the session">
-        <button type="button" role="radio" aria-checked="true" data-tm-eng="claude"><canvas data-mark="claude" data-size="16" aria-hidden="true"></canvas>happier claude</button>
-        <button type="button" role="radio" aria-checked="false" data-tm-eng="codex"><canvas data-mark="codex" data-size="16" aria-hidden="true"></canvas>happier codex</button>
-        <button type="button" role="radio" aria-checked="false" data-tm-eng="attach">${dotIcon('terminal', 16)}happier attach</button>
-      </div>
-      <button type="button" class="ed-bars__replay tm__replay" data-tm-replay>${AGAIN}<span>Replay</span></button>
-    </div>
-    <div class="ed-plate tm__stage" data-palette="aurora" data-disc="0.5,0.18,1.05"><canvas class="art" aria-hidden="true"></canvas>
-      <figure class="tm__term" aria-label="Your terminal running happier claude (illustration)" data-tm-termfig>
-        <div class="tm__bar"><i></i><i></i><i></i><span data-tm-title>~/acme-web · happier claude</span></div>
-        <div class="tm__body"><pre data-tm-term aria-hidden="true"></pre></div>
-      </figure>
-      <div class="tm__link" aria-hidden="true"><span class="tm__wire"><i data-tm-pulse></i></span><small>Synced live<br>end-to-end encrypted</small></div>
-      <div class="tm__phone">${deviceHTML(screenOf('tm-mirror'), phoneInner)}</div>
-    </div>
-    <div class="tm__foot" data-quiet><p class="tm__status ed-reserve" tabindex="-1"><span aria-live="polite" data-tm-status>${TM_SAY.idle}</span>${reserveHTML(tmSays())}</p></div>
-  </div>`;
-};
-
-function mountMirror(sec) {
-  const root = sec.querySelector('[data-tm]');
-  const q = (s) => root.querySelector(s), qa = (s) => [...root.querySelectorAll(s)];
-  const term = q('[data-tm-term]'), feed = q('[data-tm-feed]'), status = q('[data-tm-status]'), pulse = q('[data-tm-pulse]');
-  let eng = 'claude', steps = [], i = 0, lines = [], timers = [], autoT = 0, gated = false, visible = false, started = false, run = 0;
-  const line = ([c, s]) => `<span class="c-${c || 'n'}">${esc(s)}</span>\n`;
-  const cursor = '<span class="tm__cur"></span>';
-  const paintTerm = (extra = '') => { term.innerHTML = lines.join('') + extra; };
-  const say = (t) => { status.textContent = t; };
-  const later = (fn, ms) => { const id = setTimeout(fn, ms); timers.push(id); return id; };
-  const stop = () => { timers.forEach(clearTimeout); timers = []; clearTimeout(autoT); autoT = 0; };
-  const sync = (dir = 'r') => { if (reduced()) return; pulse.removeAttribute('data-dir'); void pulse.offsetWidth; pulse.dataset.dir = dir; };
-  const addPhone = (p) => {
-    if (!p) return;
-    feed.insertAdjacentHTML('beforeend', phoneItem(p));
-    const el = feed.lastElementChild;
-    if (!reduced()) { el.classList.add('is-new'); requestAnimationFrame(() => requestAnimationFrame(() => el.classList.remove('is-new'))); }
-    const b = el.querySelector('[data-tm-approve]');
-    if (b) b.addEventListener('click', () => approve());
-  };
-  const E = () => ENGINES[eng];
-  const cmd = () => (eng === 'attach' ? 'attach' : eng);
-
-  // One step: its terminal lines (typed or printed), then its phone item; a gate stops and waits for the approval.
-  const show = (s, token) => {
-    const finish = () => {
-      if (token !== run) return;
-      if (s.t && !s.typed) lines.push(...s.t.map(line));
-      paintTerm(s.end ? line(['p', s.prompt || `${E().you} `]).replace(/\n$/, '') + cursor : '');
-      if (s.ph) { addPhone(s.ph); sync(s.dir || 'r'); } else if (s.dir) sync(s.dir);
-      if (s.say) say(s.say);
-      if (s.gate) { gated = true; say(TM_SAY.gate(E())); armAuto(); return; }
-      if (s.end) { say(s.endSay || TM_SAY.done(E())); root.dataset.state = 'done'; return; }
-      next(token);
-    };
-    if (s.typed && !reduced()) {
-      const [c, text] = s.t[0]; let j = 0;
-      const type = () => {
-        if (token !== run) return;
-        j = Math.min(text.length, j + 2);
-        paintTerm(`<span class="c-${c}">${esc(text.slice(0, j))}</span>${cursor}`);
-        if (j < text.length) later(type, 26); else { lines.push(line(s.t[0])); later(finish, 240); }
-      };
-      type();
-    } else {
-      if (s.typed) lines.push(line(s.t[0]));
-      finish();
-    }
-  };
-  function next(token) {
-    if (token !== run || i >= steps.length) return;
-    const s = steps[i++];
-    if (reduced()) show(s, token); else later(() => show(s, token), s.ms);
-  }
-  function armAuto() {
-    clearTimeout(autoT); autoT = 0;
-    if (!gated || reduced() || !visible) return;
-    // A gentle demo: if nobody presses, the phone taps itself after a pause.
-    autoT = setTimeout(() => { const b = q('[data-tm-approve]'); if (!b) return; b.classList.add('is-press'); autoT = setTimeout(() => approve(), 380); }, 4800);
-  }
-  function approve() {
-    if (!gated) return;
-    gated = false; clearTimeout(autoT); autoT = 0;
-    const card = q('[data-tm-card]'); if (card) card.dataset.done = '';
-    const b = q('[data-tm-approve]');
-    if (b && document.activeElement === b) status.parentElement.focus();
-    say(TM_SAY.approved(E()));
-    root.dataset.state = 'running';
-    next(run);
-  }
-  const reset = () => {
-    stop(); run++; gated = false; i = 0; lines = []; feed.innerHTML = ''; root.dataset.state = 'idle';
-    steps = eng === 'attach' ? attachScript(E()) : script(E(), eng);
-    root.dataset.engine = eng;
-    q('[data-tm-title]').textContent = `~/acme-web · happier ${cmd()}`;
-    q('[data-tm-termfig]').setAttribute('aria-label', `Your terminal running happier ${cmd()} (illustration)`);
-    qa('[data-tm-agent]').forEach((n) => { n.textContent = E().name; });
-    paintTerm(`${line(steps[0].t[0]).replace(/\n$/, '')}${cursor}`);
-  };
-  const play = () => {
-    reset(); started = true; root.dataset.state = 'running';
-    say(TM_SAY.start(eng));
-    i = 1; lines = [line(steps[0].t[0])]; paintTerm(cursor);
-    next(run);
-  };
-
-  qa('[data-tm-eng]').forEach((b) => b.addEventListener('click', () => {
-    if (b.dataset.tmEng === eng) return;
-    eng = b.dataset.tmEng;
-    qa('[data-tm-eng]').forEach((o) => o.setAttribute('aria-checked', String(o === b)));
-    if (started) play(); else reset();
-  }));
-  q('[data-tm-replay]').addEventListener('click', play);
-  reset();
-  new IntersectionObserver(([e]) => {
-    visible = e.isIntersecting;
-    if (visible && !started) play();
-    else if (visible && gated) armAuto();
-    else if (!visible) { clearTimeout(autoT); autoT = 0; q('[data-tm-approve]')?.classList.remove('is-press'); }
-  }, { threshold: 0.35 }).observe(q('.tm__stage'));
 }
 
 /* ── Attention & Approval Routing (#attention-routing) ─────────────────────────────────────────────────────────────────
@@ -922,135 +705,118 @@ const launchProfileHTML = `<div class="aui aui--sheet" role="img" aria-label="Ne
   </div>
 </div>`;
 
+const AGENT_WALL = [
+  ['claude', 'Claude Code'], ['codex', 'Codex'], ['antigravity', 'Antigravity'], ['opencode', 'OpenCode'], ['cursor', 'Cursor'], ['copilot', 'GitHub Copilot'], ['grok', 'Grok'], ['devin', 'Devin'], ['droid', 'Factory Droid'], ['auggie', 'Auggie'],
+  ['qwen', 'Qwen Code'], ['kimi', 'Kimi'], ['kiro', 'Kiro'], ['kilo', 'Kilo'], ['codebuddy', 'CodeBuddy'], ['fx', 'FX'], ['pi', 'Pi'], ['ohMyPi', 'Oh My Pi'], ['muse', 'Muse'],
+].map(([mark, label]) => ({ mark, label }));
+const REVIEW_WALL = [...[['coderabbit', 'CodeRabbit'], ['deepsec', 'DeepSec'], ['roborev', 'RoboRev'], ['clawpatch', 'Clawpatch']].map(([mark, label]) => ({ mark, label, note: 'review' })), { mark: 'custom-acp', label: 'Custom ACP', note: 'any ACP CLI' }];
+
 export default {
   docs: 'https://docs.happier.dev/agents',
 
+  // The look around live scenes, and its styles.
+  look: 'scenes',
+  styles: ['scenes'],
+
   hero: {
     layout: 'center',
-    title: 'Run all your coding agents from one app, on any&nbsp;device.',
-    lede: `Drive Claude Code, Codex, Antigravity, and ${NAMED_AGENTS.length - 3} other coding agents on your own machines. Switch agents mid-thread, delegate to a Happier Subagent that uses another Agent or model, and approve changes from your desk or phone.`,
-    desk: { r11: 'agents/work-W2-top', size: DESK, crop: [700, 64, 2100, 1776], alt: 'Ship Channels v2, a Claude Code lead session, running four worker sessions on Claude Code and Codex. Its Work panel shows the goal at 2 of 4 and one question waiting in Needs you.' },
-    narrow: { r11: 'agents/work-W2-390', size: PHONE, crop: [0, 200, 780, 1160], alt: 'The Ship Channels v2 Work tab on a phone: the goal at 2 of 4 and one question from the Slack worker, answerable in place.' },
-    cap: 'One session coordinating parallel workers, tracking the goal, and surfacing only what needs your decision.',
-    disc: '0.42,0.1,1.15',
+    title: 'Every coding agent.<br>One conversation.',
+    lede: `Run Claude Code, Codex, Antigravity and ${NAMED_AGENTS.length - 3} other coding agents on your own machines. Change agents mid-thread, let one lead the others, and approve changes from your desk or phone.`,
+    scene: constellation.html,
+    mount: constellation.mount,
   },
 
   sections: [
     {
-      type: 'ecosystem',
-      style: 'wall',
-      id: 'agents-wall',
-      label: `${NAMED_AGENTS.length} coding agents · ${REVIEW_ENGINES.length} review engines · any ACP-compatible CLI`,
-      items: [
-        { mark: 'claude', label: 'Claude Code' },
-        { mark: 'codex', label: 'Codex' },
-        { mark: 'antigravity', label: 'Antigravity' },
-        { mark: 'opencode', label: 'OpenCode' },
-        { mark: 'cursor', label: 'Cursor' },
-        { mark: 'copilot', label: 'GitHub Copilot' },
-        { mark: 'grok', label: 'Grok' },
-        { mark: 'devin', label: 'Devin' },
-        { mark: 'droid', label: 'Factory Droid' },
-        { mark: 'auggie', label: 'Auggie' },
-        { mark: 'qwen', label: 'Qwen Code' },
-        { mark: 'kimi', label: 'Kimi' },
-        { mark: 'kiro', label: 'Kiro' },
-        { mark: 'kilo', label: 'Kilo' },
-        { mark: 'codebuddy', label: 'CodeBuddy' },
-        { mark: 'fx', label: 'FX' },
-        { mark: 'pi', label: 'Pi' },
-        { mark: 'ohMyPi', label: 'Oh My Pi' },
-        { mark: 'muse', label: 'Muse' },
-        { mark: 'coderabbit', label: 'CodeRabbit', note: 'review' },
-        { mark: 'deepsec', label: 'DeepSec', note: 'review' },
-        { mark: 'roborev', label: 'RoboRev', note: 'review' },
-        { mark: 'clawpatch', label: 'Clawpatch', note: 'review' },
-        { mark: 'custom-acp', label: 'Custom ACP', note: 'any ACP CLI' },
-      ],
-    },
-
-    {
-      type: 'gets',
-      id: 'gets',
-      eyebrow: 'WHAT YOU CAN DO',
-      title: 'Everything Happier gives your coding&nbsp;agents.',
-      items: [
-        // Run
-        { icon: 'agent', href: '#agents-wall', title: `${NAMED_AGENTS.length} coding agents, plus any ACP CLI`, text: 'Claude Code, Codex, Antigravity, OpenCode, Cursor, Copilot and more, on your own machines.' },
-        { icon: 'cloud', href: '#where-sessions-run', title: 'Local machines, local sandboxes, or the cloud', text: 'Run sessions on your laptop, inside local Docker/Lima sandboxes, on cloud VPSs, or in on-demand cloud sandboxes.' },
-        { icon: 'sessions', href: '#switch-agent', title: 'Switch agents mid-thread', text: 'Hand the next step to another agent and switch back, in the same session.' },
-        { icon: 'folder', href: '#bring-sessions', title: 'Bring your existing sessions', text: 'Open or import the Claude, Codex and OpenCode sessions you started elsewhere.' },
-        { icon: 'terminal', href: '#terminal-mirror', title: 'Start in the terminal, steer from your phone', text: 'Run happier claude or happier codex, or attach to a running session.' },
-        // Delegate
-        { icon: 'subagents', href: '/features/agent-swarms', title: 'Agent swarms', text: 'One lead with crews below it, across agents, accounts and computers, and one report back.' },
-        { icon: 'branch', href: '#subagents-vs-sessions', title: 'Cross-engine subagents', text: 'Claude Code runs a Codex, Antigravity or OpenCode subagent inside the same session.' },
-        { icon: 'terminal', href: '/features/plugins#code-mode', title: 'Code Mode', text: 'Your agent chains MCP tools and Happier Actions in one script instead of many round-trips.' },
-        { icon: 'machines', href: '/features/remote-workspaces#worker-pool', title: 'Workspace sync & remote command pools', text: 'Sync your repo across machines and offload heavy tests, typechecks, builds, and searches to a pool of worker machines.' },
-        { icon: 'plan', href: '#orchestrate', title: 'Approve the plan first', text: 'Nothing runs until you approve the task list.' },
-        { icon: 'chat', href: '#session-tools', title: 'Message many sessions at once', text: 'Send one follow-up to dozens of sessions and retry any that failed.' },
-        { icon: 'target', href: '/features/sessions#side-questions', title: 'Side questions with /btw', text: 'Ask about the work while the agent keeps going; the answer stays out of the main chat.' },
-        // Context
-        { icon: 'capture', href: '#capture', title: 'Capture and annotate your screen', text: 'Mark up a window and send it straight to the agent.' },
-        { icon: 'bookmark', href: '#session-tools', title: 'Attach files, Skills and templates', text: 'Type @, $ or / in the composer to add exactly the context you need.' },
-        { icon: 'server', href: '/features/plugins#configure-once', title: 'MCP servers and Skills, set up once', text: 'Set up MCP tools once. Choose where they run, which compatible sessions get them, and what each tool may do.' },
-        // Control
-        { icon: 'lock', href: '#session-tools', title: 'Permission modes', text: 'Choose how much an agent may do without asking you.' },
-        { icon: 'clock', href: '#undo', title: 'Checkpoints and rollback', text: 'Undo code changes or rewind a turn in one click.' },
-        { icon: 'review', href: '#session-tools', title: 'Review diffs and open PRs', text: 'Comment on a line for the agent to fix, then open the pull request.' },
-        // Models
-        { icon: 'key', href: '#providers-hub', title: 'Model, effort and provider', text: 'Pick the exact model and reasoning effort for each session.' },
-        { icon: 'gauge', href: '#rotation', title: 'Switch accounts before a usage limit', text: 'Pooled Claude Code and Codex sessions move to another account with quota left before a limit hits, and the turn keeps going.' },
-        // Reach
-        { icon: 'bell', href: '#attention-routing', title: 'Notifications when you’re needed', text: 'Hear from an agent only when it finishes, asks or needs approval.' },
-        { icon: 'devices', href: '#steer', title: 'Desktop notch and Live Activities', text: 'Approve and reply without switching windows.' },
-      ],
-    },
-
-    {
       type: 'custom',
       id: 'switch-agent',
-      eyebrow: 'NO LOCK-IN',
-      title: 'Switch coding agents in the middle of a&nbsp;thread.',
-      lede: 'Start in Claude Code, hand the next step to Codex or Antigravity, and switch back anytime. Your session ID, transcript, and permissions stay intact.',
+      title: 'Change the agent.<br>Keep the thread.',
+      lede: 'Switch coding agents in the middle of a thread, and switch back anytime. Your session ID, transcript and permissions stay intact, so there’s no lock-in.',
       html: switchHTML(),
       mount: mountSwitch,
     },
 
     {
-      type: 'diagram',
-      id: 'how-agents-work',
-      eyebrow: 'MULTI-AGENT COORDINATION',
-      title: 'Coordinate multiple agents across your machines in one&nbsp;thread.',
-      lede: 'Delegate sub-tasks to other agents or remote machines, steer them while they work, and review every result in the same conversation.',
-      model: R10_AGENTS.model,
+      type: 'spotlights',
+      id: 'spotlights',
+      label: 'Bring the sessions you already have',
+      items: [
+        {
+          id: 'bring-sessions',
+          flip: false,
+          title: 'Started it somewhere else? Bring it along.',
+          text: 'Continue sessions you started outside Happier, with zero migration. Browse the local Claude, Codex and OpenCode sessions already on your machine, open them directly, or import them in one click.',
+          points: [
+            '<strong>Find it fast</strong>: browse, search and resume external Claude Code, Codex and OpenCode sessions, grouped by project folder.',
+            '<strong>Three ways in</strong>: open a session directly, import it to stay in sync, or take over one running in a terminal.',
+            '<strong>From anywhere</strong>: filter across machines and agents, or start a new Happier session from any Resume ID.',
+          ],
+          marks: [{ mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'opencode', label: 'OpenCode' }],
+          pic: { r11: 'agents/local-history', size: DESK, crop: [560, 160, 1760, 1400], alt: 'External sessions on a MacBook Pro: Claude Code sessions grouped by folder, one working, one already in Happier and one imported, with search and machine and agent filters.' },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'helpers',
+      title: 'One agent leads.<br>The others lend a hand.',
+      lede: 'Delegate a review or a second opinion to a Happier Subagent that uses another Agent or model. It works beside your thread and brings back an answer.',
+      html: `${river.html}<p class="ed-more"><a href="/features/agent-swarms">Need hundreds? See Agent swarms <span aria-hidden="true">→</span></a></p>`,
+      mount: river.mount,
+      bleed: true,
     },
 
     {
       type: 'custom',
       id: 'subagents-vs-sessions',
-      eyebrow: 'CROSS-ENGINE SUBAGENTS',
-      title: 'Run Codex or Antigravity as a subagent inside Claude&nbsp;Code.',
-      lede: 'Ask in your thread or press + in Work to run any engine as a subagent on the same machine, with its own model and account. Watch and steer it live while its result lands back in the thread, or start a separate Session that messages you back.',
+      title: 'Codex as a subagent inside Claude&nbsp;Code.',
+      lede: 'Or Antigravity, or any other engine. Ask in your thread or press + in Work: it runs on the same machine with its own model and account. Or start a separate Session that messages you back.',
       html: subagentsHTML(),
       mount: mountSubagents,
     },
 
     {
       type: 'custom',
-      id: 'terminal-mirror',
-      eyebrow: 'TERMINAL & PHONE IN SYNC',
-      title: 'Start in your terminal. Steer and approve from your&nbsp;phone.',
-      lede: 'Run <code>happier claude</code>, <code>happier codex</code>, or attach to a running session with <code>happier attach</code>. Every turn streams live to your phone, and detaching never stops the work.',
-      html: mirrorHTML(),
-      mount: mountMirror,
+      id: 'parallel',
+      title: 'You approve the plan.<br>They build it side by side.',
+      lede: 'Give one session the Orchestrator role and a job that splits. The lead hands out the work, and each worker reports back to it.',
+      html: build.html,
+      mount: build.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'work-panel-more',
+      label: 'The lead and its workers on one screen',
+      items: [
+        {
+          id: 'work-panel',
+          wide: true,
+          title: 'Everyone’s work, and the one thing they need from you.',
+          text: 'One session coordinates the parallel workers, tracks the goal and surfaces only what needs your decision. Watch the workers and steer them live, or answer in place, at your desk or on your phone.',
+          points: [
+            '<strong>The goal, counted</strong>: the lead keeps track of what is done and what is still open.',
+            '<strong>Questions on top</strong>: what waits for you comes first, and you answer it right there.',
+            '<strong>Every worker, one press away</strong>: see who is working on what, on which agent, and open any of them.',
+          ],
+          pic: {
+            r11: 'agents/work-W2-top',
+            size: DESK,
+            crop: [700, 64, 2100, 1420],
+            alt: 'Ship Channels v2, a Claude Code lead session, running four worker sessions on Claude Code and Codex. Its Work panel shows the goal at 2 of 4 and one question waiting in Needs you.',
+            narrow: { r11: 'agents/work-W2-390', size: PHONE, crop: [0, 200, 780, 1160], alt: 'The Ship Channels v2 Work tab on a phone: the goal at 2 of 4 and one question from the Slack worker, answerable in place.' },
+          },
+        },
+      ],
     },
 
     {
       type: 'loop',
       id: 'orchestrate',
-      eyebrow: 'ORCHESTRATOR SESSIONS',
-      title: 'Approve the plan first. Let subagents build in&nbsp;parallel.',
-      lede: 'Give one session the Orchestrator role and a job that splits. The lead hands out the work, and each worker reports back to it. For crews inside crews, see <a href="/features/agent-swarms">Agent swarms →</a>',
+      title: 'From a plan to a report, in&nbsp;five&nbsp;steps.',
+      lede: 'Orchestrator sessions work the way you would: approve the plan first, let subagents build in parallel, then review the result. For crews inside crews, see <a href="/features/agent-swarms">Agent swarms →</a>',
       gateLabel: 'Wait for me at this step',
       stops: [
         { id: 'plan', label: 'Plan', icon: 'plan', title: 'The lead proposes a plan', text: 'It reads the code and issues, then splits the work into ordered tasks, each with an agent and a worktree. Nothing starts yet.', pic: { r11: 'agents/plan-P1-open', size: DESK, crop: [748, 536, 1114, 690], alt: 'A plan of four tasks for Channels v2: Discord and Slack start now, Telegram after Discord, docs last.' } },
@@ -1069,131 +835,150 @@ export default {
         {
           id: 'make-coordinator',
           flip: false,
-          eyebrow: 'MAKE COORDINATOR',
-          title: 'Turn a session you already have into the&nbsp;lead',
+          title: 'Turn a session you already have into the&nbsp;lead.',
           text: 'Choose <b>Make coordinator</b> on any session, pick Project or Home scope, then <b>Put under</b> the sessions it should run. They keep their machine and transcript.',
           points: [
-            '<b>Routine answers stay with the lead.</b> It replies to questions the brief settles; your decisions still reach you.',
-            '<b>One tree.</b> Open Agents to see every worker under its lead, as a list or a map, on desktop and phone.',
-            '<b>Reuse a Crew.</b> Save the lead and everyone under it, and start them together next time. <a href="/features/agent-swarms#crew-shape">See how crews nest</a>.',
-            '<b>Consult a specialist.</b> Ask a specialist for a second opinion, inspect what they used, and save the useful method or role instructions for later.',
+            '<strong>Routine answers stay with the lead.</strong> It replies to questions the brief settles; your decisions still reach you.',
+            '<strong>One tree.</strong> Open Agents to see every worker under its lead, as a list or a map, on desktop and phone.',
+            '<strong>Reuse a Crew.</strong> Save the lead and everyone under it, and start them together next time. <a href="/features/agent-swarms#crew-shape">See how crews nest</a>.',
+            '<strong>Consult a specialist.</strong> Ask a specialist for a second opinion, inspect what they used, and save the useful method or role instructions for later.',
           ],
           link: { href: '/use-cases/orchestration', label: 'Follow the orchestration walkthrough →' },
           pic: { html: coordinatorHTML, ar: 1.05, w: 460 },
-          cap: 'Two running sessions put under a new coordinator.',
         },
         {
           id: 'launch-profiles',
           flip: true,
-          eyebrow: 'PRESETS & ROLES',
-          title: 'Start from a Session preset and a reusable&nbsp;role',
-          text: 'A Session preset saves your agent, machine and permissions once. Pick a built-in or custom Agent and an eligible Role right from the composer on a personal or Team account, and show, group or hide controls while keeping essential status visible.',
+          title: 'Set it up once. Start from it every&nbsp;time.',
+          text: 'A Session preset saves your agent, machine and permissions once. Pick a built-in or custom Agent and an eligible, reusable Role right from the composer on a personal or Team account, and show, group or hide controls while keeping essential status visible.',
           points: [
-            '<b>Review before you send.</b> New Session shows every setting the Session preset filled in, and you can adjust a Role for one session without changing the saved one.',
-            '<b>Update a role once.</b> Apply the change to the workers under a lead in one step.',
+            '<strong>Review before you send.</strong> New Session shows every setting the Session preset filled in, and you can adjust a Role for one session without changing the saved one.',
+            '<strong>Update a role once.</strong> Apply the change to the workers under a lead in one step.',
           ],
           pic: { html: launchProfileHTML, ar: 1.12, w: 460 },
-          cap: 'A saved Session preset and the Reviewer role, edited for this session.',
         },
       ],
     },
 
     {
       type: 'custom',
-      id: 'providers-hub',
-      eyebrow: 'MODEL PROVIDERS',
-      title: 'Connect subscriptions, gateways, and local models&nbsp;once.',
-      lede: 'Route any agent session through your Claude or ChatGPT subscriptions, Vercel AI Gateway, OpenRouter, direct APIs, or local Ollama and LM Studio models, with saved reasoning-effort presets.',
-      html: providersHTML(),
-      mount: mountProviders,
-    },
-
-    {
-      type: 'spotlights',
-      id: 'spotlights',
-      label: 'Sessions, undo, notifications and screen capture',
-      items: [
-        {
-          id: 'bring-sessions',
-          eyebrow: 'ZERO MIGRATION',
-          title: 'Continue sessions you started outside&nbsp;Happier.',
-          text: 'Browse local Claude, Codex, and OpenCode sessions already on your machine, open them directly, or import them in one click.',
-          points: [
-            'Browse external Claude Code, Codex, and OpenCode sessions grouped by project folder',
-            'Open a session directly, import it to stay in sync, or take over one running in a terminal',
-            'Filter across machines and agents, or start a new Happier session from any Resume ID',
-          ],
-          marks: [{ mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'opencode', label: 'OpenCode' }],
-          pic: { r11: 'agents/local-history', size: DESK, crop: [560, 160, 1760, 1400], alt: 'External sessions on a MacBook Pro: Claude Code sessions grouped by folder, one working, one already in Happier and one imported, with search and machine and agent filters.' },
-          cap: 'Browse, search, and resume local sessions started outside Happier.',
-        },
-        {
-          id: 'undo',
-          eyebrow: 'SAFE UNDO',
-          title: 'Roll back code changes in one&nbsp;click.',
-          text: 'Every edit is protected by checkpoints. Rewind a Claude turn, roll Codex back to an earlier prompt as an editable draft, or discard any hunk safely.',
-          points: [
-            'Roll code changes back to any turn’s checkpoint without losing your conversation thread',
-            'Rewind a Claude turn, roll Codex back to an editable draft, or fork from any message',
-            'Discard a single unwanted hunk while keeping the rest of the edit',
-          ],
-          pic: { r11: 'agents/checkpoints', size: DESK, crop: [960, 160, 1680, 1400], alt: 'A finished turn that edited 4 files, with its checkpoint menu open: roll back code to this checkpoint, rewind the conversation, fork from this turn, or discard one hunk.' },
-          cap: 'Checkpoint rollback restores files cleanly without losing your thread.',
-        },
-        {
-          id: 'steer',
-          eyebrow: 'STAY IN FLOW',
-          title: 'Approve and reply from your desktop&nbsp;notch.',
-          text: 'See running sessions and pending approvals right in your macOS notch or iOS Live Activities, or jump to the next waiting session with Cmd-Shift-J.',
-          points: [
-            'Approve file edits and commands inline with Allow once, Always allow, or Deny',
-            'Track active sessions and waiting prompts in your macOS notch or iOS Live Activities',
-            'Jump straight to the next waiting session from anywhere with Cmd-Shift-J',
-          ],
-          pic: { r11: 'agents/notch', size: [1328, 1040], alt: 'The desktop notch open over a code editor: Flake hunter needs you to allow a file edit, with Always allow, Deny, Allow once and a reply field.' },
-          cap: 'Inline approval and quick reply right from the desktop notch.',
-        },
-        {
-          id: 'capture',
-          eyebrow: 'VISUAL CONTEXT',
-          title: 'Capture a window, mark it up, send&nbsp;it.',
-          text: 'Press Shift-Cmd-2 to capture any region, blur secrets, draw arrows on bugs, or record a clip with keyframes and drop it straight into your session.',
-          points: [
-            'Capture any window or region with Shift-Cmd-2 and blur sensitive details before sending',
-            'Draw numbered arrows, boxes, and notes directly onto UI bugs',
-            'Record a clip with keyframes and drop the visual context straight into your active session',
-          ],
-          pic: { r11: 'agents/screen-capture', size: DESK, alt: 'A captured checkout page being annotated: numbered arrows and a box point at the cut-off total, with a note and Send to the Fix checkout total clipping session.' },
-          cap: 'Annotated window capture sent directly into the active session.',
-        },
-      ],
+      id: 'terminal-mirror',
+      title: 'Start in your terminal.<br>Carry on from your phone.',
+      lede: 'Run <code>happier claude</code>, <code>happier codex</code>, or attach to a running session with <code>happier attach</code>. Every turn streams live to your phone, and detaching never stops the work.',
+      html: mirror.html,
+      mount: mirror.mount,
+      bleed: true,
     },
 
     {
       type: 'custom',
       id: 'where-sessions-run',
-      eyebrow: 'LOCAL, SANDBOXED OR IN THE CLOUD',
-      title: 'Run sessions on your desk, in local sandboxes or on cloud&nbsp;machines.',
-      lede: 'Every new session opens the same machine picker: straight on your computer, in a Docker container or Lima VM on it, on your own Hetzner, DigitalOcean or SSH server, or in a cloud sandbox that starts when you press Send and is removed when you archive. <a href="/features/machines#topology">See every place a session can run →</a>',
+      title: 'On your desk, in a sandbox or in the&nbsp;cloud.',
+      lede: 'Run sessions straight on your computer, in a Docker container or Lima VM on it, on your own Hetzner, DigitalOcean or SSH server, or in a cloud sandbox that starts when you press Send and is removed when you archive. Every new session opens the same machine picker. <a href="/features/machines#topology">See every place a session can run →</a>',
       html: pickerOrbitHTML({ plate: true, crop: 'presets', label: 'Machine providers in the picker' }),
+    },
+
+    {
+      type: 'diagram',
+      id: 'how-agents-work',
+      title: 'Many machines.<br>Still one thread.',
+      lede: 'Multi-agent coordination across your machines: delegate sub-tasks to other agents or remote machines, steer them while they work, and review every result in the same conversation.',
+      model: R10_AGENTS.model,
+    },
+
+    {
+      type: 'custom',
+      id: 'rewind',
+      title: 'Go back to when<br>everything worked.',
+      lede: 'Every edit is protected by checkpoints. Drag back through the work, and roll the code back to the turn you liked.',
+      html: scrub.html,
+      mount: scrub.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'undo-more',
+      label: 'Undo as much or as little as you want',
+      items: [
+        {
+          id: 'undo',
+          flip: true,
+          title: 'Undo a day, a turn or a single line.',
+          text: 'Roll back code changes in one click. A checkpoint restores your files cleanly without losing your conversation thread.',
+          points: [
+            '<strong>Back to any turn</strong>: roll code changes back to any turn’s checkpoint, and the thread stays.',
+            '<strong>Try another way</strong>: rewind a Claude turn, roll Codex back to an earlier prompt as an editable draft, or fork from any message.',
+            '<strong>Keep the good part</strong>: safely discard a single unwanted hunk while keeping the rest of the edit.',
+          ],
+          pic: { r11: 'agents/checkpoints', size: DESK, crop: [960, 160, 1680, 1400], alt: 'A finished turn that edited 4 files, with its checkpoint menu open: roll back code to this checkpoint, rewind the conversation, fork from this turn, or discard one hunk.' },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'step-away',
+      title: 'Step away.<br>The thread goes on.',
+      lede: 'Your agents keep working at an empty desk. You only hear about it when a decision is yours.',
+      html: desk.html,
+      mount: desk.mount,
+      bleed: true,
     },
 
     {
       type: 'custom',
       id: 'attention-routing',
-      eyebrow: 'STEP AWAY · ONLY HEAR WHEN IT MATTERS',
-      title: 'Step away. Only hear about the decisions that are&nbsp;yours.',
+      title: 'Only the decisions that are&nbsp;yours.',
       lede: 'Turn on the optional Approval reviewer to handle eligible routine permission prompts inside your configured ceiling. Pushes, deploys, credential requests, destructive commands, and user questions still wait for you in Needs you, on your desktop notch, iOS Live Activities, and phone.',
       html: attentionRoutingHTML(),
       mount: mountAttentionRouting,
     },
 
     {
+      type: 'spotlights',
+      id: 'steer-more',
+      label: 'Answer from the notch',
+      items: [
+        {
+          id: 'steer',
+          flip: false,
+          title: 'Answer from the notch. Stay in&nbsp;flow.',
+          text: 'Approve and reply right from your desktop notch. Your macOS notch and iOS Live Activities show the running sessions and pending approvals, wherever you are.',
+          points: [
+            '<strong>Right there</strong>: approve file edits and commands inline with Allow once, Always allow, or Deny, or send a quick reply.',
+            '<strong>Always in sight</strong>: track active sessions and waiting prompts without switching windows.',
+            '<strong>Next, please</strong>: jump straight to the next waiting session from anywhere with Cmd-Shift-J.',
+          ],
+          pic: { r11: 'agents/notch', size: [1328, 1040], alt: 'The desktop notch open over a code editor: Flake hunter needs you to allow a file edit, with Always allow, Deny, Allow once and a reply field.' },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'rotation',
+      title: 'Three accounts.<br>One uninterrupted run.',
+      lede: 'Claude Code and Codex pools switch accounts before hitting a usage limit, early at 15% remaining by default. The request in flight finishes, then the turn continues on the next account without a restart.',
+      html: `${tracks.html}<ul class="trk__f"><li><b>Automatic.</b> The pool moves to the next account that still has quota.</li><li><b>Expiring first.</b> It spends the quota that resets soonest.</li><li><b>Always in view.</b> Live quota gauges in the composer show what’s left.</li><li><b>All used up?</b> The session can wait and pick up again at the first reset.</li></ul>`,
+      mount: tracks.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'providers-hub',
+      title: 'Use the subscriptions you already&nbsp;have.',
+      lede: 'Connect subscriptions, gateways and local models once. Route any agent session through your Claude or ChatGPT subscriptions, Vercel AI Gateway, OpenRouter, direct APIs, or local Ollama and LM Studio models, with saved reasoning-effort presets.',
+      html: providersHTML(),
+      mount: mountProviders,
+    },
+
+    {
       type: 'tabs',
       id: 'session-tools',
-      eyebrow: 'INSIDE EVERY SESSION',
       title: 'From first prompt to merged&nbsp;PR.',
-      lede: 'Pick a capability below to inspect how Happier handles diffs, attachments, bulk actions, permissions, and session sharing.',
+      lede: 'What every session brings along, whichever agent is in it: diffs, attachments, bulk actions, permissions and session sharing.',
       items: [
         { id: 'review-changes', label: 'Diffs & PRs', icon: 'review', pic: { r11: 'agents/review', size: DESK, crop: [1230, 220, 1560, 1480], alt: 'A walkthrough of a session’s changes: a diff of SettingsSheet.tsx, a Codex finding with Accept, Defer and Reject, and a draft line comment for the agent.' }, title: 'Review diffs, comment on lines, and open PRs.', text: 'Inspect changes by turn or session, leave line comments for your agent to fix, and open pull requests on GitHub, GitLab, Bitbucket, or Azure DevOps.',
           points: [
@@ -1229,25 +1014,75 @@ export default {
     },
 
     {
-      type: 'bars',
-      id: 'rotation',
-      eyebrow: 'UNINTERRUPTED RUNS',
-      title: 'Switch accounts before hitting a usage&nbsp;limit.',
-      lede: 'Claude Code and Codex pools switch accounts automatically, early at 15% remaining by default, to the next account in the pool that still has quota. The request in flight finishes, then the turn continues on that account without a restart. Live quota gauges stay in the composer.',
-      status: 'Your Codex session is on maya@mayapark.dev.',
-      switchAt: 85, // the pool's default: move at 15% remaining, before the limit
+      type: 'spotlights',
+      id: 'capture-more',
+      label: 'Show the agent what you see',
       items: [
-        { name: 'maya@mayapark.dev', plan: 'ChatGPT · Personal', pct: 74, state: 'active', reset: '2 h 10 min' },
-        { name: 'maya@northstar.studio', plan: 'ChatGPT · Work', pct: 31, reset: '4 h 40 min' },
-        { name: 'oncall@northstar.studio', plan: 'ChatGPT · On-call', pct: 12, reset: '6 days' },
+        {
+          id: 'capture',
+          flip: true,
+          title: 'Don’t describe it. Show&nbsp;it.',
+          text: 'Press Shift-Cmd-2 to capture a window, mark it up and send it. Your agent gets the visual context straight in the active session.',
+          points: [
+            '<strong>Any window or region</strong>: capture it with Shift-Cmd-2 and blur secrets and sensitive details before sending.',
+            '<strong>Point at the bug</strong>: draw numbered arrows, boxes, and notes directly onto it.',
+            '<strong>When it moves</strong>: record a clip with keyframes and drop it straight into your session.',
+          ],
+          pic: { r11: 'agents/screen-capture', size: DESK, alt: 'A captured checkout page being annotated: numbered arrows and a box point at the cut-off total, with a note and Send to the Fix checkout total clipping session.' },
+        },
       ],
-      note: 'Expiring first: the pool spends the quota that resets soonest. Composer gauges show what’s left, and if every account runs out, the session can wait and pick up again at the first reset.',
+    },
+
+    {
+      type: 'ecosystem',
+      id: 'agents-wall',
+      title: 'The one you use is here.',
+      lede: 'All of them run in the same app, with the same thread, the same controls and your own sign-in.',
+      groups: [
+        { label: `${NAMED_AGENTS.length} coding agents`, items: AGENT_WALL },
+        { label: `${REVIEW_ENGINES.length} review engines, and any ACP-compatible CLI`, items: REVIEW_WALL },
+      ],
+    },
+
+    {
+      type: 'gets',
+      id: 'gets',
+      title: 'Everything Happier gives your coding&nbsp;agents.',
+      items: [
+        // Run
+        { icon: 'agent', href: '#agents-wall', title: `${NAMED_AGENTS.length} coding agents, plus any ACP CLI`, text: 'Claude Code, Codex, Antigravity, OpenCode, Cursor, Copilot and more, on your own machines.' },
+        { icon: 'cloud', href: '#where-sessions-run', title: 'Local machines, local sandboxes, or the cloud', text: 'Run sessions on your laptop, inside local Docker/Lima sandboxes, on cloud VPSs, or in on-demand cloud sandboxes.' },
+        { icon: 'sessions', href: '#switch-agent', title: 'Switch agents mid-thread', text: 'Hand the next step to another agent and switch back, in the same session.' },
+        { icon: 'folder', href: '#bring-sessions', title: 'Bring your existing sessions', text: 'Open or import the Claude, Codex and OpenCode sessions you started elsewhere.' },
+        { icon: 'terminal', href: '#terminal-mirror', title: 'Start in the terminal, steer from your phone', text: 'Run happier claude or happier codex, or attach to a running session.' },
+        // Delegate
+        { icon: 'subagents', href: '/features/agent-swarms', title: 'Agent swarms', text: 'One lead with crews below it, across agents, accounts and computers, and one report back.' },
+        { icon: 'branch', href: '#subagents-vs-sessions', title: 'Cross-engine subagents', text: 'Claude Code runs a Codex, Antigravity or OpenCode subagent inside the same session.' },
+        { icon: 'terminal', href: '/features/plugins#code-mode', title: 'Code Mode', text: 'Your agent chains MCP tools and Happier Actions in one script instead of many round-trips.' },
+        { icon: 'machines', href: '/features/remote-workspaces#worker-pool', title: 'Workspace sync & remote command pools', text: 'Sync your repo across machines and offload heavy tests, typechecks, builds, and searches to a pool of worker machines.' },
+        { icon: 'plan', href: '#orchestrate', title: 'Approve the plan first', text: 'Nothing runs until you approve the task list.' },
+        { icon: 'chat', href: '#session-tools', title: 'Message many sessions at once', text: 'Send one follow-up to dozens of sessions and retry any that failed.' },
+        { icon: 'target', href: '/features/sessions#side-questions', title: 'Side questions with /btw', text: 'Ask about the work while the agent keeps going; the answer stays out of the main chat.' },
+        // Context
+        { icon: 'capture', href: '#capture', title: 'Capture and annotate your screen', text: 'Mark up a window and send it straight to the agent.' },
+        { icon: 'bookmark', href: '#session-tools', title: 'Attach files, Skills and templates', text: 'Type @, $ or / in the composer to add exactly the context you need.' },
+        { icon: 'server', href: '/features/plugins#configure-once', title: 'MCP servers and Skills, set up once', text: 'Set up MCP tools once. Choose where they run, which compatible sessions get them, and what each tool may do.' },
+        // Control
+        { icon: 'lock', href: '#session-tools', title: 'Permission modes', text: 'Choose how much an agent may do without asking you.' },
+        { icon: 'clock', href: '#undo', title: 'Checkpoints and rollback', text: 'Undo code changes or rewind a turn in one click.' },
+        { icon: 'review', href: '#session-tools', title: 'Review diffs and open PRs', text: 'Comment on a line for the agent to fix, then open the pull request.' },
+        // Models
+        { icon: 'key', href: '#providers-hub', title: 'Model, effort and provider', text: 'Pick the exact model and reasoning effort for each session.' },
+        { icon: 'gauge', href: '#rotation', title: 'Switch accounts before a usage limit', text: 'Pooled Claude Code and Codex sessions move to another account with quota left before a limit hits, and the turn keeps going.' },
+        // Reach
+        { icon: 'bell', href: '#attention-routing', title: 'Notifications when you’re needed', text: 'Hear from an agent only when it finishes, asks or needs approval.' },
+        { icon: 'devices', href: '#steer', title: 'Desktop notch and Live Activities', text: 'Approve and reply without switching windows.' },
+      ],
     },
 
     {
       type: 'extras',
       id: 'everything-else',
-      eyebrow: 'AROUND YOUR AGENTS',
       title: 'The rest of Happier, one page&nbsp;away.',
       items: [
         { icon: 'review', href: '/features/reviews', title: 'Reviews and second opinions', text: 'Ask for a read-only second opinion, or run CodeRabbit, DeepSec, RoboRev and your own agents in rounds.' },
@@ -1271,7 +1106,6 @@ export default {
     {
       type: 'ledger',
       id: 'under-hood',
-      eyebrow: 'UNDER THE HOOD',
       title: 'Open protocol. Local execution. Full CLI&nbsp;control.',
       rows: [
         {
@@ -1388,3 +1222,4 @@ export default {
     gaText: 'Open-source app, running Claude Code, Codex, Antigravity, OpenCode, Cursor and any ACP agent on machines you control.',
   },
 };
+
