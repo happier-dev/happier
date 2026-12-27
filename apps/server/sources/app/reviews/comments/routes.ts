@@ -355,10 +355,20 @@ async function resolveDefaultPrincipal(
         if (workflowAccess.some(current => current.status !== "allowed")) {
             throw new ReviewCommentOperationError("review_comment_permission_denied", "Workflow review Session access is unavailable");
         }
-        if (actor.kind === "agent" && (request.method === "GET"
+        const isCollectionList = request.method === "GET" && request.path === "/v1/reviews/comments";
+        const selectedSessionId = isCollectionList && request.query && typeof request.query === "object"
+            && "sessionId" in request.query && typeof request.query.sessionId === "string"
+            ? request.query.sessionId : undefined;
+        if (actor.kind === "agent" && isCollectionList) {
+            if (selectedSessionId && selectedSessionId !== actor.sessionId) {
+                ledSubtreeSessionIds = await readSessionManagedSubtreeSessionIdsInTx(db, {
+                    accountId: request.userId, rootSessionId: actor.sessionId, authentication,
+                    sessionIds: [selectedSessionId],
+                });
+            }
+        } else if (actor.kind === "agent" && (request.method === "GET"
             || request.path?.endsWith("/transition") || request.path?.endsWith("/disposition")
             || canonicalRequest?.mutation.actionId === "reviews.comments.transition" || canonicalRequest?.mutation.actionId === "reviews.comments.setDisposition" || canonicalRequest?.mutation.actionId === "reviews.comments.bulkTransition")) {
-            const authentication = readSessionAccessAuthenticationFromRequest(request);
             ledSubtreeSessionIds = await readSessionManagedSubtreeSessionIdsInTx(db, {
                 accountId: request.userId, rootSessionId: actor.sessionId, authentication,
             });

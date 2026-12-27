@@ -15,6 +15,7 @@ import {
 } from "@/app/encryption/accountEncryptionTransition";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import {
     createTrustedMachineInstallation,
@@ -288,6 +289,7 @@ describe("review comment durable storage", () => {
             tempDirPrefix: "happier-review-comments-storage-",
             initAuth: false,
             sqliteConnectionLimit: 2,
+            env: { HAPPIER_SQL_TELEMETRY: "1", HAPPIER_SQL_TELEMETRY_FINGERPRINTS: "1" },
         });
     }, 120_000);
 
@@ -786,7 +788,7 @@ describe("review comment durable storage", () => {
         await withAuthenticatedTestApp(registerReviewCommentRoutes, async (app) => {
             const workspace = { machineId, path: "/repo" };
             const comments = new Map<string, { id: string }>();
-            for (const sessionId of [childId, unrelatedId, unreadableId, readOnlyId, nestedId]) {
+            for (const sessionId of [leadId, childId, unrelatedId, unreadableId, readOnlyId, nestedId]) {
                 const response = await app.inject({ method: "POST", url: "/v1/reviews/comments", headers: { "x-test-user-id": account.id },
                     payload: { workspace, sessionId, anchor: { kind: "file", filePath: "src/example.ts" }, snapshot: textSnapshot(),
                         body: "Check this value", authorIntent: "open", clientMutationId: `lead-comment-${sessionId}` },
@@ -799,8 +801,15 @@ describe("review comment durable storage", () => {
             const signedRequest = (path: string, body?: unknown, method: "GET" | "POST" = "POST", principalActor: ReviewCommentActorRefV1 = actor) => ({
                 headers: { "x-test-user-id": account.id, [REVIEW_COMMENT_PRINCIPAL_HEADER_V1]: createSignedPrincipalHeader({ actor: principalActor, keyPair, machineId, installationId, path, body, method }) },
             });
-            const list = (sessionId: string) => app.inject({ ...signedRequest("/v1/reviews/comments", undefined, "GET"),
-                method: "GET", url: `/v1/reviews/comments?sessionId=${sessionId}` });
+            const list = (sessionId?: string) => app.inject({ ...signedRequest("/v1/reviews/comments", undefined, "GET"),
+                method: "GET", url: sessionId ? `/v1/reviews/comments?sessionId=${sessionId}` : "/v1/reviews/comments" });
+            for (const sessionId of [undefined, leadId]) {
+                const { result, summary } = await captureSqlTelemetry(() => list(sessionId));
+                expect(result.statusCode, result.body).toBe(200);
+                expect(ReviewCommentListResponseV1Schema.parse(result.json()).items.map((comment) => comment.id))
+                    .toEqual([comments.get(leadId)!.id]);
+                expect(summary?.sqlFingerprints?.some((query) => query.table === "SessionFollowEdge")).toBe(false);
+            }
             const listResponse = await list(childId);
             expect(listResponse.statusCode, listResponse.body).toBe(200);
             const listed = ReviewCommentListResponseV1Schema.parse(listResponse.json());

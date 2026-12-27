@@ -399,10 +399,10 @@ export async function submitAdmittedReviewVerdictInTx(tx: Tx, input: Readonly<{
     const added = isRequested ? [] : await admitReviewRequestedReviewersInTx(tx, { reviewId: input.request.reviewId,
         roundOrdinal: input.request.roundOrdinal, reviewers: [{ principal: { kind: 'account', accountId: input.actorAccountId }, required: false }] });
     let nextVerdictRows = verdictRows;
-    let publishedAudience: readonly string[] | undefined;
     // An identical prose-free retry preserves the existing prose and its revision binding.
     // A different verdict without prose replaces it; old ciphertext cannot bind to the new revision.
-    if (!(previous?.verdict === input.request.verdict && content === undefined)) {
+    const verdictChanged = previous?.verdict !== input.request.verdict || content !== undefined;
+    if (verdictChanged) {
         const key = { reviewId: input.request.reviewId, roundOrdinal: input.request.roundOrdinal, accountId: input.actorAccountId };
         const next = { verdict: input.request.verdict, revision: revision + 1 };
         // Another write since the read above: the replay reads it, and the revision check there answers.
@@ -418,13 +418,14 @@ export async function submitAdmittedReviewVerdictInTx(tx: Tx, input: Readonly<{
                 select: { reviewId: true, accountId: true, roundOrdinal: true, verdict: true, content: true, revision: true, submittedAt: true } })
                 .catch(error => { throw isPrismaUniqueConstraintError(error) ? changed() : error; });
         }
-        publishedAudience = await publishReviewChangeInTx(tx, { reviewId: input.request.reviewId });
         const replaced = verdictRows.filter(row => row !== previous);
         replaced.push(saved);
         replaced.sort((left, right) => left.roundOrdinal - right.roundOrdinal || left.accountId.localeCompare(right.accountId));
         nextVerdictRows = replaced;
     }
-    const audience = publishedAudience ?? await resolveArtifactAudienceInTx(tx, input.request.reviewId);
+    const audience = verdictChanged || added.length > 0
+        ? await publishReviewChangeInTx(tx, { reviewId: input.request.reviewId })
+        : await resolveArtifactAudienceInTx(tx, input.request.reviewId);
     const rows = await projectHumanRows(tx, {
         actorAccountId: input.actorAccountId,
         access: input.access,
