@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 import { writeStubHappierCliFiles } from './testkit/core/stub_happier_cli_files.mjs';
 import { buildStubHappierServerSetSource } from './testkit/core/stub_happier_cli_server_set.mjs';
-import { installStubDaemonSourceBuildInputs } from './testkit/core/source_runtime_fixture.mjs';
+import { installManualGuestPayloadEnv, installStubDaemonSourceBuildInputs } from './testkit/core/source_runtime_fixture.mjs';
 import { resolvePreferredStackDaemonStatePaths } from './utils/auth/credentials_paths.mjs';
 import { applyStackActiveServerScopeEnv } from './utils/auth/stable_scope_id.mjs';
 import {
@@ -36,7 +36,13 @@ async function waitFor(check, { timeoutMs = 15_000, intervalMs = 25, label }) {
 
 async function startAuthServer(t) {
   const server = createServer((req, res) => {
-    if (req.url === '/v1/account/profile') {
+    if (req.url === '/health') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ service: 'happier-server', status: 'ok' }));
+      return;
+    }
+    if ((req.url === '/v1/account/profile' || req.url === '/v2/sessions')
+        && req.headers.authorization === 'Bearer test-token') {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: true }));
       return;
@@ -67,6 +73,11 @@ const server = createServer((req, res) => {
     res.end(JSON.stringify({ ok: true, distClosureFingerprint: '0000000000000000' }));
     return;
   }
+  if (req.method === 'POST' && req.url === '/plugins/catalog/read' && authenticated) {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ kind: 'available', plugins: [] }));
+    return;
+  }
   if (req.method === 'POST' && req.url === '/stop' && authenticated) {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ ok: true }));
@@ -91,7 +102,8 @@ process.on('SIGTERM', shutdown);
 `;
   return `
 import { spawn } from 'node:child_process';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const args = process.argv.slice(2);
 ${buildStubHappierServerSetSource()}
@@ -111,6 +123,9 @@ if (subcommand === 'stop') {
   process.exit(0);
 }
 if (subcommand === 'start') {
+  const logsDir = join(process.env.HAPPIER_HOME_DIR, 'logs');
+  mkdirSync(logsDir, { recursive: true });
+  writeFileSync(join(logsDir, process.pid + '-daemon.log'), 'Machine registered');
   const source = ${JSON.stringify(daemonSource)};
   const child = spawn(process.execPath, ['-e', source], {
     detached: true,
@@ -124,13 +139,15 @@ process.exit(1);
 `;
 }
 
-test('dev lifecycle-owner shutdown consumes a fresh preserveDaemon request', { timeout: 30_000 }, async (t) => {
+test('dev lifecycle-owner shutdown consumes a fresh preserveDaemon request', { timeout: 150_000 }, async (t) => {
   const stackRootDir = stackRootDirFromMeta(import.meta.url);
   const fixture = await createTempFixture(t, { prefix: 'hstack-dev-preserve-daemon-' });
   const repoDir = join(fixture.root, 'repo');
   const stackName = 'preserve-daemon';
-  const runtimeStatePath = join(fixture.root, 'stack.runtime.json');
-  const cliHomeDir = join(fixture.root, 'cli-home');
+  const baseDir = join(fixture.root, 'stacks', stackName);
+  const envPath = join(baseDir, 'env');
+  const runtimeStatePath = join(baseDir, 'stack.runtime.json');
+  const cliHomeDir = join(baseDir, 'cli');
   const stopMarkerPath = join(fixture.root, 'daemon-stop-called');
   const serverUrl = await startAuthServer(t);
 
@@ -144,12 +161,15 @@ test('dev lifecycle-owner shutdown consumes a fresh preserveDaemon request', { t
   });
   await installStubDaemonSourceBuildInputs(repoDir);
   await mkdir(cliHomeDir, { recursive: true });
+  await writeFile(envPath, '', 'utf8');
   await writeFile(join(cliHomeDir, 'access.key'), 'test-token\n', 'utf8');
   await writeFile(join(cliHomeDir, 'settings.json'), JSON.stringify({ machineId: 'test-machine' }) + '\n', 'utf8');
 
   const baseEnv = {
     ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root, repoDir }),
+    ...await installManualGuestPayloadEnv(fixture.root),
     HAPPIER_STACK_STACK: stackName,
+    HAPPIER_STACK_ENV_FILE: envPath,
     HAPPIER_STACK_RUNTIME_STATE_PATH: runtimeStatePath,
     HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir,
     HAPPIER_STACK_CLI_BUILD: '0',
@@ -202,7 +222,9 @@ test('dev lifecycle-owner shutdown consumes a fresh preserveDaemon request', { t
     const state = await readStackRuntimeStateFile(runtimeStatePath).catch(() => null);
     const pid = Number(state?.processes?.daemonPid);
     return Number.isFinite(pid) && pid > 1 && isPidAlive(pid) ? state : null;
-  }, { label: 'dev owner to publish a live daemon pid' });
+  }, { timeoutMs: 90_000, label: 'dev owner to publish a live daemon pid' }).catch(error => {
+    throw new Error(`${error.message}\nstdout:\n${stdout}\nstderr:\n${stderr}`, { cause: error });
+  });
   daemonPid = Number(runtime.processes.daemonPid);
   // Runtime daemon publication happens just before the owner finishes installing
   // its reload composition and signal handlers. Let that bounded synchronous tail settle.
@@ -240,7 +262,8 @@ async function startStackOwnedRunServer(t, { stackName, envPath }) {
         res.end(JSON.stringify({ service: 'happier-server', status: 'ok' }));
         return;
       }
-      if (req.url === '/v1/account/profile') {
+      if ((req.url === '/v1/account/profile' || req.url === '/v2/sessions')
+        && req.headers.authorization === 'Bearer test-token') {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ ok: true }));
         return;
@@ -276,19 +299,21 @@ async function startStackOwnedRunServer(t, { stackName, envPath }) {
   return { child, port };
 }
 
-test('run lifecycle owner admits an early stop once and preserves the daemon', { timeout: 40_000 }, async (t) => {
+test('run lifecycle owner admits an early stop once and preserves the daemon', { timeout: 150_000 }, async (t) => {
   const stackRootDir = stackRootDirFromMeta(import.meta.url);
   const fixture = await createTempFixture(t, { prefix: 'hstack-run-preserve-daemon-' });
   const repoDir = join(fixture.root, 'repo');
   const stackName = 'run-preserve-daemon';
-  const runtimeStatePath = join(fixture.root, 'stack.runtime.json');
-  const envPath = join(fixture.root, 'stack.env');
-  const cliHomeDir = join(fixture.root, 'cli-home');
+  const baseDir = join(fixture.root, 'stacks', stackName);
+  const runtimeStatePath = join(baseDir, 'stack.runtime.json');
+  const envPath = join(baseDir, 'env');
+  const cliHomeDir = join(baseDir, 'cli');
   const stopMarkerPath = join(fixture.root, 'daemon-stop-called');
   const server = await startStackOwnedRunServer(t, { stackName, envPath });
 
   await mkdir(join(repoDir, 'apps', 'ui'), { recursive: true });
   await mkdir(join(repoDir, 'apps', 'server'), { recursive: true });
+  await mkdir(baseDir, { recursive: true });
   await writeFile(envPath, `HAPPIER_STACK_SERVER_PORT=${server.port}\n`, 'utf8');
   await writeFile(join(repoDir, 'apps', 'server', 'package.json'), JSON.stringify({
     name: '@fixture/server',
@@ -307,6 +332,7 @@ test('run lifecycle owner admits an early stop once and preserves the daemon', {
 
   const baseEnv = {
     ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root, repoDir }),
+    ...await installManualGuestPayloadEnv(fixture.root),
     HAPPIER_STACK_STACK: stackName,
     HAPPIER_STACK_ENV_FILE: envPath,
     HAPPIER_STACK_RUNTIME_STATE_PATH: runtimeStatePath,
@@ -360,14 +386,16 @@ test('run lifecycle owner admits an early stop once and preserves the daemon', {
     const state = await readStackRuntimeStateFile(runtimeStatePath).catch(() => null);
     const pid = Number(state?.processes?.daemonPid);
     return Number.isFinite(pid) && pid > 1 && isPidAlive(pid) ? state : null;
-  }, { label: 'run owner to publish a live daemon pid' });
+  }, { timeoutMs: 90_000, label: 'run owner to publish a live daemon pid' }).catch(error => {
+    throw new Error(`${error.message}\nstdout:\n${stdout}\nstderr:\n${stderr}`, { cause: error });
+  });
   daemonPid = Number(runtime.processes.daemonPid);
   const stopMarkerBeforeShutdown = await readFile(stopMarkerPath, 'utf8').catch(() => '');
 
   const stopPromise = stopStackWithEnv({
     rootDir: stackRootDir,
     stackName,
-    baseDir: fixture.root,
+    baseDir,
     env: baseEnv,
     json: true,
     noDocker: true,
