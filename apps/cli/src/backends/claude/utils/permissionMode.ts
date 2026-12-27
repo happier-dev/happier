@@ -1,6 +1,8 @@
 import type { QueryOptions } from '@/backends/claude/sdk';
 import type { PermissionMode } from '@/api/types';
 
+import { getToolDescriptor } from './getToolDescriptor';
+
 /** Derived from SDK's QueryOptions - the modes Claude actually supports */
 export type ClaudeSdkPermissionMode = NonNullable<QueryOptions['permissionMode']>;
 
@@ -65,11 +67,17 @@ export function readClaudeSetModeUpdate(updatedPermissions: unknown): ClaudeSdkP
 }
 
 /**
- * "Allow all edits" asks for acceptEdits. Auto already covers edits, and clients show both as Auto,
- * so entering acceptEdits from Auto would only make Claude ask for the other tools again.
+ * Keep Auto after an "Allow all edits" reply. A plan approval names the mode for the work that
+ * follows, so its explicit mode update still takes effect.
  */
-export function keepClaudeAutoMode(updatedPermissions: unknown): unknown {
-    if (!Array.isArray(updatedPermissions)) return updatedPermissions;
+export function resolveClaudePermissionReplyUpdates(
+    claudeMode: string,
+    toolName: string,
+    updatedPermissions: unknown,
+): unknown {
+    if (claudeMode !== 'auto' || !Array.isArray(updatedPermissions) || getToolDescriptor(toolName.trim()).exitPlan) {
+        return updatedPermissions;
+    }
     return updatedPermissions.filter((update) => !(isSetModeUpdate(update) && update.mode === 'acceptEdits'));
 }
 

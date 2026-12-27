@@ -11,7 +11,7 @@ import type { Session } from '../session';
 import type { PermissionHookData, PermissionHookResponse, SessionHookData } from '../utils/startHookServer';
 import type { PermissionRpcConsumerOutcome } from '../utils/permissionRpcRouter';
 import { buildClaudePermissionHookResponse } from '../utils/buildClaudePermissionHookResponse';
-import { keepClaudeAutoMode, mapToClaudeMode } from '../utils/permissionMode';
+import { mapToClaudeMode, resolveClaudePermissionReplyUpdates } from '../utils/permissionMode';
 import { deepEqual } from '@/utils/deterministicJson';
 import type { PermissionRpcPayload } from '../utils/permissionRpc';
 import { isToolAllowedForSession } from '@/agent/permissions/permissionToolIdentifier';
@@ -814,9 +814,7 @@ export class ClaudeLocalPermissionBridge {
         resolvedMode: PermissionMode | string | undefined;
     }): unknown {
         if (typeof params.payload.updatedPermissions !== 'undefined') {
-            return params.claudeMode === 'auto' && !getToolDescriptor(params.toolName).exitPlan
-                ? keepClaudeAutoMode(params.payload.updatedPermissions)
-                : params.payload.updatedPermissions;
+            return resolveClaudePermissionReplyUpdates(params.claudeMode, params.toolName, params.payload.updatedPermissions);
         }
         if (params.payload.approved && getToolDescriptor(params.toolName).exitPlan) {
             const followupMode = mapToClaudeMode(this.resolveFollowupPermissionMode(params.resolvedMode));
