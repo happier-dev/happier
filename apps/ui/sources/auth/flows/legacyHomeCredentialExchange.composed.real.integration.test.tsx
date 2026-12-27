@@ -18,6 +18,9 @@ import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { buildMachineContentRootUpgradePathV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
+import { encodePasswordCredentialFieldV1, PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
+import { installProductionPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -41,6 +44,7 @@ import { createInferredTailscaleAddress } from '../../../../server/sources/testk
 import { createAuthenticatedTestApp } from '../../../../server/sources/app/api/testkit/sqliteFastify';
 import type { Fastify as HomeApp } from '../../../../server/sources/app/api/types';
 import { db as homeDb } from '../../../../server/sources/storage/db';
+import { hashPasswordMaterial } from '../../../../server/sources/app/auth/password/passwordMaterialVerifier';
 import { fetchAccountEncryptionCurrentnessFromServer } from '../../../../cli/src/api/client/accountEncryptionCurrentness';
 import { encodeBase64 as encodeCliBase64, encryptLegacy } from '../../../../cli/src/api/encryption';
 import { configuration as cliConfiguration } from '../../../../cli/src/configuration';
@@ -404,6 +408,59 @@ it.each(['on', 'off'] as const)('renews an unenrolled Account without replacing 
   expect(held.isCurrent(), 'the real renewal should preserve the admitted Machine read').toBe(true);
   await TokenStorage.removeCredentialsForServerUrl(homeUrl, { serverId: home.id });
   expect(held.isCurrent(), 'sign-out must retire the admitted Machine read').toBe(false);
+}, integrationTimeout);
+
+it('renews an encrypted password sign-in on a Home with key sign-in off', async () => {
+  const home = await focusHome();
+  const { accountId, secret } = await seedReleasedAccount(home.id);
+  const email = 'password-renewal@example.test';
+  const password = 'a fixture password for the Home';
+  const { derivePasswordKeys, sealPasswordEnvelope } = await import('@/auth/password/passwordEnvelope');
+  const { loginEmailPassword } = await import('@/auth/password/loginEmailPassword');
+  await installProductionPasswordKdfWorkerBoundary();
+  try {
+    const kdf = { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: encodePasswordCredentialFieldV1(nacl.randomBytes(16)) };
+    const { authKey, wrapKey } = await derivePasswordKeys(password, kdf);
+    const envelope = await sealPasswordEnvelope({ secret, wrapKey, kdf, nonce: nacl.randomBytes(12) });
+    await homeDb.accountIdentity.create({ data: { accountId, provider: 'email', providerUserId: email, profile: {} } });
+    await homeDb.accountPasswordCredential.create({ data: { accountId, credential: {
+      v: 1, kind: 'e2ee_password_envelope', envelope, authVerifier: { v: 1, hash: await hashPasswordMaterial(authKey) },
+    } } });
+    database.resetEnv({
+      HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '1',
+      HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '0',
+    });
+    const target = { serverId: home.id, serverIdentityId: homeIdentity, endpointUrl: homeUrl,
+      canonicalServerUrl: homeUrl, addressAnchorUrl: homeUrl };
+    const credentials = await loginEmailPassword({ target, email, password });
+    const before = parseTokenPayload(credentials.token);
+    expect(typeof before.sid).toBe('string');
+    expect(readLegacy(credentials.token)?.provenance).toMatchObject({
+      evidence: [{ kind: 'home_method', methodId: 'email_password' }],
+    });
+    expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: home.id }, credentials)).toBe(true);
+    await restoreConnectionToActiveServer(credentials);
+    const renewable = await vi.waitFor(async () => {
+      const current = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
+      expect(current?.refreshCredential).toBeDefined();
+      return current!;
+    });
+    const renewed = await refreshStoredCredentialsForServer({
+      serverUrl: homeUrl, serverId: home.id, credentials: renewable, force: true,
+    });
+    expect(renewed).toMatchObject({ secret: encodeBase64(secret, 'base64url') });
+    expect(renewed?.refreshCredential).not.toBe(renewable.refreshCredential);
+    expect(parseTokenPayload(renewed!.token).sid).toBe(before.sid);
+    expect(readLegacy(renewed!.token)?.provenance).toMatchObject({
+      evidence: [{ kind: 'home_method', methodId: 'email_password' }],
+    });
+    expect(await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id })).toEqual(renewed);
+    expect(await ordinaryHomeStatus(home.id, renewed!)).toBe(200);
+    expect(requests).toContainEqual({ path: ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, status: 200 });
+    expect(requests).toContainEqual({ path: ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1, status: 200 });
+  } finally {
+    vi.unstubAllGlobals();
+  }
 }, integrationTimeout);
 
 describe('one-time exchange of a released 0.2 Home credential (real Home routes)', () => {

@@ -2,6 +2,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { retireLocalAccountPresentation } from '@/sync/domains/scope/activeServerAccountScope';
 import { TokenStorage, areCredentialsEqual, holdsAccountE2eeMaterial, homeAccountCredentialScope, isSignInHeldForNewKey, type AuthCredentials, type HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { isPasswordHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveHomeCarrierDescriptor } from '@/sync/domains/server/serverProfiles';
 import {
@@ -542,9 +543,9 @@ export async function resolveCredentialsForActiveServer(
 }
 
 function bootstrapAppliedCredentials(credentials: AuthCredentials | null, target: SyncServerTarget): void {
-    if (!credentials) return;
+    if (!credentials || credentials.refreshCredential) return;
     // Bootstrap upgrades a usable bearer on the transport already admitted for the applied Home.
-    if ('secret' in credentials) {
+    if ('secret' in credentials && !isPasswordHomeAccountToken(credentials.token)) {
         fireAndForget(import('@/auth/flows/legacyHomeCredentialExchange').then(({ exchangeLegacyHomeCredentialOnce }) =>
             exchangeLegacyHomeCredentialOnce({
                 serverId: target.serverId,
@@ -553,7 +554,6 @@ function bootstrapAppliedCredentials(credentials: AuthCredentials | null, target
             }, credentials)), { tag: 'connectionManager.bootstrapAppliedCredentials.legacyCredentialExchange' });
         return;
     }
-    if (credentials.refreshCredential) return;
     fireAndForget(import('@/auth/storage/refreshStoredCredentials').then(({ refreshStoredCredentialsForServer }) =>
         refreshStoredCredentialsForServer({
             serverUrl: target.serverUrl,

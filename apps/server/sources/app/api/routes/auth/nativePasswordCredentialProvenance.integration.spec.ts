@@ -284,7 +284,7 @@ describe("native password credential provenance through Key Challenge finalizati
         } finally { await app.close(); }
     });
 
-    it("records only key_challenge for a recovery-key login over the same signing identity", async () => {
+    it("preserves recovery-key evidence when renewing a sign-in on a Home that offers it", async () => {
         const enrolled = await createEnrolledAccount("recovery-only@example.test");
         const app = createApp();
         await app.ready();
@@ -299,6 +299,17 @@ describe("native password credential provenance through Key Challenge finalizati
             const verified = await auth.verifyToken(redeemed.json().token);
             expect(verified).toMatchObject({
                 userId: enrolled.account.id,
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const headers = { authorization: `Bearer ${redeemed.json().token}` };
+            const renewalChallenge = await app.inject({ method: "POST", url: "/v1/auth/challenge",
+                payload: { expectedAccountId: enrolled.account.id } });
+            expect(renewalChallenge.statusCode, renewalChallenge.body).toBe(200);
+            const renewed = await app.inject({ method: "POST", url: "/v1/auth", headers,
+                payload: redeemPayload(enrolled, KeyChallengeV2IssueResponseSchema.parse(renewalChallenge.json())) });
+            expect(renewed.statusCode, renewed.body).toBe(200);
+            expect(await auth.verifyToken(renewed.json().token)).toMatchObject({
+                signIn: { id: verified?.signIn?.id },
                 authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
             });
         } finally { await app.close(); }

@@ -29,3 +29,14 @@ export function isLegacyHomeAccountToken(token: string): boolean {
         return false;
     }
 }
+
+/** Choose the App renewal transport. The Home verifies the bearer at bootstrap. */
+export function isPasswordHomeAccountToken(token: string): boolean {
+    try {
+        const provenance = readAuthTokenProvenance(parseTokenPayload(token), { allowLegacyHome: false })?.provenance;
+        return provenance?.kind === 'account' && provenance.v === 2
+            && provenance.evidence.some(item => item.kind === 'home_method' && item.methodId === 'email_password');
+    } catch {
+        return false;
+    }
+}

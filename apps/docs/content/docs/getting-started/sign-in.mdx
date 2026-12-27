@@ -54,6 +54,10 @@ method you want beneath that Home's name:
 | **Use a key** | Enters an existing recovery key instead of authenticating interactively. |
 | **Sign in with certificate** | Client-certificate (mTLS) sign-in, on Homes that require it. |
 
+In 0.3 Developer Preview, an encrypted Account can sign in with **Email and
+password** on a Home that offers it, even when **Use a key** is disabled.
+The app also renews that password sign-in on that Home.
+
 Underneath those come the sign-in service's own methods, when a service is
 offered. They look the same but are subtitled with the service's name, and the
 "new here" card among them reads *Create an account with …, then find or add your
