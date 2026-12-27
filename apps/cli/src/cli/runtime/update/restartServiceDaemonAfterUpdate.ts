@@ -97,6 +97,22 @@ export function planServiceDaemonRestartAfterUpdate(params: Readonly<{
   return { kind: 'restart', channel: params.channel, targetMode: service.targetMode, instanceId: service.instanceId };
 }
 
+/** The environment in which `happier service …` addresses exactly the planned service. */
+export function buildPlannedServiceCommandEnv(
+  plan: Extract<ServiceDaemonRestartPlan, { kind: 'restart' }>,
+  processEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const env = { ...processEnv };
+  for (const key of DEFINITION_OWNED_SERVICE_ENV_KEYS) delete env[key];
+  return {
+    ...env,
+    HAPPIER_DAEMON_SERVICE_CHANNEL: plan.channel,
+    HAPPIER_PUBLIC_RELEASE_CHANNEL: getReleaseRingCatalogEntry(plan.channel).publicLabel,
+    HAPPIER_DAEMON_SERVICE_TARGET_MODE: plan.targetMode,
+    HAPPIER_DAEMON_SERVICE_INSTANCE_ID: plan.instanceId,
+  };
+}
+
 /**
  * Restart the planned service daemon onto the CLI the channel's `current` names now, through the
  * CLI service owner run BY THAT CLI (`<current>/happier service restart`): only its own
@@ -116,15 +132,7 @@ export async function restartServiceDaemonOntoInstalledCli(params: Readonly<{
     channel,
     processEnv,
   }).binaryPath;
-  const env = { ...processEnv };
-  for (const key of DEFINITION_OWNED_SERVICE_ENV_KEYS) delete env[key];
-  const serviceEnv: NodeJS.ProcessEnv = {
-    ...env,
-    HAPPIER_DAEMON_SERVICE_CHANNEL: channel,
-    HAPPIER_PUBLIC_RELEASE_CHANNEL: getReleaseRingCatalogEntry(channel).publicLabel,
-    HAPPIER_DAEMON_SERVICE_TARGET_MODE: params.plan.targetMode,
-    HAPPIER_DAEMON_SERVICE_INSTANCE_ID: params.plan.instanceId,
-  };
+  const serviceEnv = buildPlannedServiceCommandEnv(params.plan, processEnv);
   await repairLegacyWindowsServiceLauncher({
     channel, target: params.plan, binaryPath, serviceEnv, expectedVersion: params.expectedVersion,
   });
