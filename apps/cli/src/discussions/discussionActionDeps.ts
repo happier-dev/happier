@@ -23,7 +23,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareTaskDiscussionKeyV1, sealDiscussionArtifactWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import { createCliTaskResourceOptions } from '@/api/client/taskResourceTransport';
-import { openCliDiscussionKey } from './taskDiscussionKeys';
+import { openCliDiscussionKey, readCommittedDiscussionCreation } from './taskDiscussionKeys';
 import { cryptoContext, openPayload } from './storedContent';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { buildDiscussionMutationRequestBodyV1, discussionCreateHasOtherReadersV1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_HTTP_PATHS_V1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionAgentPostRequestV1Schema, DiscussionAgentPostResponseV1Schema, DiscussionAgentCreateRequestV1Schema, DiscussionAgentCreateResponseV1Schema, type DiscussionAgentPublisherRequestV1, type DiscussionAgentPublisherResponseV1, type DiscussionMessagesResponseV1, DiscussionPostResponseV1Schema, DiscussionReadResponseV1Schema } from '@happier-dev/protocol/discussions/api';
@@ -395,20 +395,6 @@ export function createDiscussionActionDeps(options: Readonly<{
       const cutoff = addressed?.success && addressed.data.discussionId === args.discussionId ? addressed.data.throughSeq : undefined;
       return cutoff === undefined ? args : { ...args, throughSeq: Math.min(args.throughSeq ?? cutoff, cutoff) };
     }
-    async function recoverCreation(creationLocalId: string) {
-      for (const state of ['active', 'archived'] as const) {
-        let cursor: string | undefined;
-        do {
-          const value = DiscussionListResponseV1Schema.parse(await request(bindDiscussionActionHttpRequestV1('discussion.list', {
-            creationLocalId, state, ...(cursor === undefined ? {} : { cursor }),
-          })));
-          const row = value.discussions.find(row => row.creationLocalId === creationLocalId);
-          if (row) return row;
-          cursor = value.nextCursor ?? undefined;
-        } while (cursor !== undefined);
-      }
-      return null;
-    }
     const commitRecipientKeys = async (discussionId: string, body: ResourceRecipientKeyEnvelopeCommitInputV1) =>
       DiscussionRecipientKeyEnvelopeCommitResponseV1Schema.parse(await request({
         method: 'PUT', path: DISCUSSION_HTTP_PATHS_V1.recipientEnvelopes.replace(':discussionId', encodeURIComponent(discussionId)), body,
@@ -586,7 +572,7 @@ export function createDiscussionActionDeps(options: Readonly<{
         }) : null;
         const existing = signedBinding?.discussionTask === undefined
           && (workflowCanvas || args.creationLocalId || context.approvedActionReplay) && (currentness?.mode === 'e2ee' || internalTask)
-          ? await recoverCreation(creationLocalId) : null;
+          ? await readCommittedDiscussionCreation(creationLocalId, request) : null;
         const commentedArtifactId = readCommentedArtifactIdV1(args);
         const followsItemMode = commentedArtifactId !== null && !isDiscussionArtifactEditProposalContentV1(args.firstMessage.content);
         if (!followsItemMode && args.expectedItemEncryptionMode !== undefined) return failure('discussion_invalid_content');

@@ -1,6 +1,10 @@
 import { openDiscussionArtifactWrappedKeyV1, openDiscussionTaskWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import type { DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
-import type { DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
+import { DiscussionListResponseV1Schema, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
+import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
+import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
+import axios from '@/api/client/credentialAxios';
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { createCliTaskResourceClient } from '@/api/client/taskResourceTransport';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -46,11 +50,43 @@ export async function openCliDiscussionKey(credentials: DiscussionKeyCredentials
   return openResourceDataKey({ credentials, mode: row.encryptionMode, dataEncryptionKey: row.dataEncryptionKey, purpose: 'discussion', history });
 }
 
+export async function readCommittedDiscussionCreation(creationLocalId: string,
+  request: (bound: ReturnType<typeof bindDiscussionActionHttpRequestV1>) => Promise<unknown>,
+): Promise<DiscussionSummaryV1 | null> {
+  for (const state of ['active', 'archived'] as const) {
+    let cursor: string | undefined;
+    do {
+      const bound = bindDiscussionActionHttpRequestV1('discussion.list', {
+        creationLocalId, state, ...(cursor === undefined ? {} : { cursor }),
+      });
+      const value = DiscussionListResponseV1Schema.parse(await request(bound));
+      const row = value.discussions.find(row => row.creationLocalId === creationLocalId);
+      if (row) return row;
+      cursor = value.nextCursor ?? undefined;
+    } while (cursor !== undefined);
+  }
+  return null;
+}
+
 /** The admitted Session publisher verifies the supplied ciphertext before relaying it. */
 export async function openCliDiscussionCreationKey({ credentials, serverUrl, request, signal }: Readonly<{
   credentials: StoredCredentials; serverUrl: string; request: DiscussionCreateRequestV1; signal?: AbortSignal;
 }>): Promise<ResourceDataKey> {
   const { anchor, taskKey, dataEncryptionKey } = request;
+  if (!taskKey && !dataEncryptionKey && request.titleContent.t === 'encrypted') {
+    // A replay of an already committed create omits creation-only key fields.
+    // Read the original creator's envelope locally; the request stays intact.
+    const accountId = readAccountIdFromToken(credentials.token);
+    if (!accountId) throw new ResourceDataKeyUnavailableError();
+    const id = deriveDiscussionIdV1({ createdByAccountId: accountId, creationLocalId: request.creationLocalId, anchor });
+    const row = await readCommittedDiscussionCreation(request.creationLocalId, async ({ path }) => {
+      const response = await axios.get(serverUrl.replace(/\/+$/, '') + path, { signal,
+        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${credentials.token}` } });
+      return response.data;
+    });
+    if (!row?.keyReadiness || row.id !== id || row.encryptionMode !== 'e2ee') throw new ResourceDataKeyUnavailableError();
+    return openCliDiscussionKey(credentials, row);
+  }
   if (!taskKey) return openResourceDataKey({ credentials, mode: request.titleContent.t === 'plain' ? 'plain' : 'e2ee',
     dataEncryptionKey: dataEncryptionKey ?? null, purpose: 'discussion' });
   if (anchor?.kind !== 'task' || !isInternalTaskReferenceV1(anchor.entry)) throw new ResourceDataKeyUnavailableError();
