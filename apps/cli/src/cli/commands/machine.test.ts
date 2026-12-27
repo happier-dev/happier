@@ -1037,6 +1037,20 @@ describe('handleMachineCommand', () => {
     expect(errorSpy.mock.calls.flat().join('\n')).toContain('SHA256:pinned');
   });
 
+  it('asks again after an invalid pairing answer and declines on Enter', async () => {
+    const boundary = createEnrollmentBoundary(true);
+    boundary.poll.mockResolvedValueOnce({
+      events: [], nextCursor: 0, result: null,
+      pendingPrompt: { kind: 'auth.approveRemoteProvisioning', data: { publicKey: 'pub-key' } },
+    });
+    const promptInput = vi.fn(async () => '').mockResolvedValueOnce('n o');
+
+    await handleMachineCommand(['setup', '--ssh', 'tester@example.test'], { ...boundary.deps, promptInput });
+
+    expect(boundary.respond).toHaveBeenCalledExactlyOnceWith({ taskId: 'identity-entry', answer: { approved: false } });
+    expect(promptInput).toHaveBeenCalledTimes(2);
+  });
+
   it('fails closed in non-interactive mode without --yes when a prompt is required', async () => {
     const respond = vi.fn(async () => undefined);
     await handleMachineCommand(

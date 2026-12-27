@@ -403,8 +403,12 @@ async function resolvePromptAnswer(params: Readonly<{
   }
 
   if (params.prompt.kind === 'auth.approveRemoteProvisioning') {
-    const answer = await params.promptInput(`${message}\nApprove pairing? [Y/n]: `);
-    return { approved: !/^n(?:o)?$/i.test(answer.trim()) };
+    const { promptConfirmYesNo } = await import('@/terminal/prompts/promptConfirmYesNo');
+    const approved = await promptConfirmYesNo(`${message}\nApprove pairing?`, {
+      default: 'no',
+      promptInputFn: params.promptInput,
+    });
+    return { approved };
   }
   await params.promptInput(`${message}\nPress Enter to continue...`);
   return {};
