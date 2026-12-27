@@ -781,18 +781,18 @@ describe('MemorySearchPanel corpus coverage', () => {
         await hook.rerender();
         expect(machineRpc.mock.calls).toHaveLength(1);
         await hook.rerender({ basis: 'changed', projectKey: 'payments' });
-        expect(hook.getCurrent()).toMatchObject({ state: 'unavailable', cause: { reason: 'status_pending' } });
+        expect(hook.getCurrent()).toMatchObject({ state: 'pending', cause: { reason: 'status_pending' } });
         await hook.rerender({ basis: 'latest', projectKey: 'payments' });
         expect(machineRpc.mock.calls[1]?.[0].signal.aborted).toBe(true);
         await act(async () => pending[0]!(response(2)));
-        expect(hook.getCurrent()).toMatchObject({ state: 'unavailable', cause: { reason: 'status_pending' } });
+        expect(hook.getCurrent()).toMatchObject({ state: 'pending', cause: { reason: 'status_pending' } });
         await act(async () => pending[1]!(response(3)));
         expect(hook.getCurrent()).toEqual({ state: 'ready', loadedFactCount: 3, indexedFactCount: 5 });
         await hook.rerender();
         expect(machineRpc.mock.calls).toHaveLength(3);
         if (scopeType === 'project') {
             await hook.rerender({ basis: 'latest', projectKey: 'billing' });
-            expect(hook.getCurrent()).toMatchObject({ state: 'unavailable', cause: { reason: 'status_pending' } });
+            expect(hook.getCurrent()).toMatchObject({ state: 'pending', cause: { reason: 'status_pending' } });
             expect(machineRpc.mock.calls[2]?.[0].signal.aborted).toBe(true);
             expect(machineRpc.mock.calls[3]?.[0].payload.scope).toEqual({
                 type: 'project', projectRef: { serverId, projectKey: 'billing' },
@@ -853,7 +853,7 @@ describe('MemorySearchPanel corpus coverage', () => {
             expect(requests[0]![0].payload.scope).toEqual(searchScope);
         } finally { await screen.unmount(); }
     });
-    it.each(['ready', 'pending', 'failed'] as const)('reports unavailable counts with the selected-daemon cause while an unanswered read remains cancellable, then accepts a late %s result', async outcome => {
+    it.each(['ready', 'pending', 'failed'] as const)('keeps counts pending while the selected Machine read remains cancellable, then accepts a late %s result', async outcome => {
         const serverId = administration.serverIds[0]!;
         const artifactId = await sync.createArtifactWithHeader({ v: 1, kind: 'memory_doc.v1', title: 'Memory' }, JSON.stringify({
             v: 1, index: [{ id: 'key', text: 'Key fact', createdAtMs: 1, sourceSessionRef: null }], topics: [],
@@ -874,7 +874,7 @@ describe('MemorySearchPanel corpus coverage', () => {
                 await flushHookEffects();
                 expect(machineRpc.mock.calls.some(([request]) => request.method === RPC_METHODS.DAEMON_MEMORY_STATUS)).toBe(true);
             });
-            expect(hook.getCurrent()).toMatchObject({ state: 'unavailable', cause: {
+            expect(hook.getCurrent()).toMatchObject({ state: 'pending', cause: {
                 reason: 'status_pending', target: { serverId: administration.targets[0]!.serverIdentityId,
                     machineId: administration.targets[0]!.machineId },
             } });

@@ -54,11 +54,9 @@ export function useMemoryDocumentSummary(params: Readonly<{
     : selectedTarget && account && areServerProfileIdentifiersEquivalent(selectedTarget.serverId, account.serverId)
       ? { state: 'unavailable', cause: { reason: 'machine_unavailable', target: selectedTarget } }
       : UNAVAILABLE, [account, machineChoiceNeeded, selectedTarget]);
-  // An admitted status operation follows its caller's lifetime and may not answer.
-  // Unknown counts are unavailable now, not a promise that a loading row will finish.
-  // Keep that same read alive so a late answer can still supply the counts.
+  // The read in flight ends with the Machine's answer, its failure, or the Machine going away.
   const awaitingStatus = React.useMemo<MemoryDocumentSummary>(() => target
-    ? { state: 'unavailable', cause: { reason: 'status_pending', target } }
+    ? { state: 'pending', cause: { reason: 'status_pending', target } }
     : UNAVAILABLE, [target]);
   const key = JSON.stringify([account?.serverId, account?.accountId, target?.serverId, target?.machineId,
     custody?.key, custody?.scope.serverId, custody?.scope.accountId,
@@ -94,6 +92,7 @@ export function useMemoryDocumentSummary(params: Readonly<{
       scope: stableScope,
     }).then(summary => {
       if (!controller.signal.aborted && custody.isCurrent()) setLoaded({ key, summary: summary.state === 'pending'
+        // The Machine has answered and nothing asks it again by itself, so this offers Retry instead of a loading row.
         ? { state: 'unavailable', cause: { reason: 'coverage_pending', target } }
         : summary });
     }).catch((error: unknown) => {
@@ -108,8 +107,7 @@ export function useMemoryDocumentSummary(params: Readonly<{
   if (!inUse) return NOT_IN_USE;
   if (!target) return unavailableMachine;
   const summary = loaded?.key === key ? loaded.summary : awaitingStatus;
-  const pending = summary.state === 'pending' || summary.state === 'unavailable'
-    && (summary.cause?.reason === 'status_pending' || summary.cause?.reason === 'coverage_pending');
+  const pending = summary.state === 'pending' || summary.state === 'unavailable' && summary.cause?.reason === 'coverage_pending';
   return pending && lastKnownCounts.current?.key === countsKey && lastKnownCounts.current.isCurrent()
     ? lastKnownCounts.current.summary : summary;
 }

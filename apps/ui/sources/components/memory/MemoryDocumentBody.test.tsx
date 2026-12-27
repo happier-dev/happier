@@ -56,6 +56,7 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -1124,23 +1125,31 @@ it('says a switched-off memory has no counts, instead of an error with Retry, a 
   await screen.unmount();
 });
 
-it('shows unavailable counts instead of a permanent skeleton when the selected daemon never answers', async () => {
-  const ref = await seedDocument({
-    v: 1,
-    index: [fact('one', 'One')],
-    topics: [],
-  });
+it.each(['ready', 'pending'] as const)('keeps a calm counts row while the Machine is asked, and offers Retry only after a %s answer without counts', async (state) => {
+  const ref = await seedDocument({ v: 1, index: [fact('one', 'One')], topics: [] });
   await selectSummaryDaemon(serverId, 'srv_memory_body');
   await sync.refreshMachines();
-  machineRpc.mockReturnValue(new Promise(() => {}));
+  const response = summaryStatus(ref, { headerVersion: 1, bodyVersion: 1 });
+  const reply = createDeferred<unknown>();
+  machineRpc.mockReturnValue(reply.promise);
   const screen = await renderDocument(ref);
-  await settled(() => expect(machineRpc).toHaveBeenCalled());
-  const rendered = screen.getTextContent();
-  expect(rendered).not.toContain('common.loading');
-  expect(screen.findByTestId('memory.summaryUnavailable')).toBeTruthy();
-  expect(screen.findByTestId('memory.summary')).toBeNull();
-  expect(rendered).not.toContain('memoryContext.memory.alwaysRemembered');
-  await screen.unmount();
+  try {
+    await settled(() => expect(machineRpc).toHaveBeenCalledTimes(1));
+    expect(screen.findByTestId('memory.summaryUnavailable')).toBeNull();
+    const row = screen.findByTestId('memory.summary');
+    expect(row).toBeTruthy();
+    expect(screen.getTextContent()).not.toContain('memoryContext.memory.alwaysRemembered');
+
+    await act(async () => reply.resolve(state === 'ready' ? response : { ...response, documents: { state } }));
+    // Indexing that isn't finished has no counts to wait for on this screen: nothing asks again by itself.
+    expect(screen.findByTestId('memory.summary') === row).toBe(state === 'ready');
+    expect(screen.findByTestId('memory.summaryUnavailable') !== null).toBe(state === 'pending');
+    expect(screen.getTextContent().includes('memoryContext.memory.alwaysRemembered')).toBe(state === 'ready');
+    expect(machineRpc).toHaveBeenCalledTimes(1);
+  } finally {
+    reply.resolve(response);
+    await screen.unmount();
+  }
 });
 
 it('keeps last-known counts for the same document and preparation basis while a later revision has no status answer', async () => {
@@ -1278,7 +1287,7 @@ it('owns last-known counts in the summary reader and retires them with Account c
   const replacement = { ...revised, draftCustody: { ...source.draftCustody,
     scope: { ...source.draftCustody.scope, accountId: 'account-b' } } };
   await hook.rerender({ source: replacement, basis: 'initial' });
-  expect(hook.getCurrent().state).toBe('unavailable');
+  expect(hook.getCurrent().state).toBe('pending');
   await hook.unmount();
   await document.unmount();
 });
@@ -1299,7 +1308,7 @@ it('does not present one Machine coverage count while its replacement Machine st
   await act(async () => selectSummaryDaemon(serverId, 'srv_memory_body', 'account-a', 'replacement-machine'));
   await sync.refreshMachines();
   await settled(() => expect(machineRpc.mock.calls.at(-1)?.[0].machineId).toBe('replacement-machine'));
-  expect(hook.getCurrent()).toMatchObject({ state: 'unavailable', cause: { reason: 'status_pending', target: { machineId: 'replacement-machine' } } });
+  expect(hook.getCurrent()).toMatchObject({ state: 'pending', cause: { reason: 'status_pending', target: { machineId: 'replacement-machine' } } });
   await hook.unmount();
   await document.unmount();
 });
@@ -2386,7 +2395,16 @@ describe('MemoryDocumentBody', () => {
         {section !== 'memory' && <SessionContextSection session={current()} serverId={serverId} />}
       </InjectedAuthProvider>;
     };
-    return { remember, stack, work, refuseAttachment: (refuse: boolean) => { refuseAttachment = refuse; } };
+    const advanceMetadata = async () => {
+      const expectedMetadataRevision = current().metadataVersion;
+      const result = await createDefaultActionExecutor().execute('session.context.update', {
+        sessionId: session.id, serverId, expectedMetadataRevision,
+        intent: { kind: 'inherited_enable', entryId: 'other-context', enabled: false },
+      }, { serverId, surface: 'ui' });
+      expect(result.ok).toBe(true);
+      expect(current().metadataVersion).toBeGreaterThan(expectedMetadataRevision);
+    };
+    return { advanceMetadata, remember, stack, work, refuseAttachment: (refuse: boolean) => { refuseAttachment = refuse; } };
   }
 
   it('recovers the Bot memory attachment through the picker after reopening Work', async () => {
@@ -2456,6 +2474,41 @@ describe('MemoryDocumentBody', () => {
     expect(replacement.artifactId).not.toBe(ref.artifactId);
     expect(stack()).toEqual([expect.objectContaining({ id: 'session.memory', ref: replacement })]);
     expect(storedBody(replacement).index).toMatchObject([{ text: 'Start a new memory.' }]);
+  });
+
+  it('keeps the first Bot fact saved when Session metadata moves while the draft is open', async () => {
+    const { advanceMetadata, work } = serveSessionMemory();
+    const screen = await renderScreen(work('memory'));
+    await screen.pressByTestIdAsync('session-work-memory.remember');
+    await act(async () => { screen.changeTextByTestId('session-work-memory.doc.draft', 'Save across a Session change.'); });
+    await advanceMetadata();
+
+    await screen.pressByTestIdAsync('session-work-memory.doc.draft.save');
+    await settled(() => expect(screen.findByTestId('session-work-memory.doc.draft')).toBeNull());
+    expect(screen.findByTestId('session-work-memory.doc.refused')).toBeNull();
+    const rows = homes.artifacts(serverId).list();
+    expect(rows).toHaveLength(1);
+    expect(storedBody({ kind: 'doc', artifactId: rows[0]!.id, serverId: homeIdentity }).index)
+      .toMatchObject([{ text: 'Save across a Session change.' }]);
+  });
+
+  it('holds a deleted Bot memory detach when its Session revision moved on the Home', async () => {
+    const ref = await seedDocument({ v: 1, index: [], topics: [] });
+    const { advanceMetadata, stack, work } = serveSessionMemory(ref);
+    const deleted = await homes.artifacts(serverId).handle('/v1/artifacts/' + ref.artifactId, { method: 'DELETE' });
+    expect(deleted?.ok).toBe(true);
+    storage.getState().deleteArtifact(ref.artifactId);
+    const screen = await renderScreen(work('memory'));
+    await settled(() => expect(screen.findByTestId('session-work-memory.doc.not_found')).toBeTruthy());
+    await advanceMetadata();
+
+    await screen.pressByTestIdAsync('session-work-memory.doc.not_found-action');
+    await settled(() => expect(screen.findByTestId('session-work-memory.attachmentConflict')).toBeTruthy());
+    expect(screen.findByTestId('session-work-memory.attachmentRefused')).toBeNull();
+    expect(stack()).toEqual([expect.objectContaining({ id: 'session.memory', ref })]);
+    await screen.update(work('memory'));
+    await screen.pressByTestIdAsync('session-work-memory.attachmentConflict.apply');
+    await settled(() => expect(stack()).toEqual([]));
   });
 
   it('sets the Bot memory budget and detaches it from Work', async () => {
