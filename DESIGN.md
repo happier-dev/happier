@@ -957,14 +957,15 @@ live in the page-presentation owners in code.
      In a column (a Settings rail, a phone's collection page) the same described row keeps its
      content (mark, name, one description line) on the column's own geometry: the mark in the
      column's glyph box on the text edge, so it shares one axis with the column's index, tree and
-     group glyphs; name and description one line each; `describedRowMinHeight` (46) for every row;
+     group glyphs; name and description one line each; `describedRowMinHeight` (48) for a row with its description, the one-line
+     `rowMinHeight` for a peer without one;
      a title meta joins the description line instead of competing with the name (owner, 2026-10-30).
   2. **The single-line row** — title-only navigation, menus and indexes of names use the compact
      `rowMinHeight` step with the glyph or mark in the shared leading column.
   3. **The preference row** — one decision with its switch, select, segmented control, field or
      button uses the divided page row on a sheet (`Item`, page density).
-  A described collection keeps its described floor for a peer missing its description and centres
-  its title; no invented copy. A title-only navigation group above it stays compact. Narrow rails
+  On a page a described collection keeps its described floor for a peer missing its description and
+  centres its title; in a column that peer is a one-line row. No invented copy. A title-only navigation group above it stays compact. Narrow rails
   use the shared Collection rule: name, meaningful scope, status and fix survive; description
   yields first. Full text remains in the accessible name, preview and opened detail.
 - **Controls are truthful.** A control acting on an empty set is hidden (no "Show archived" when

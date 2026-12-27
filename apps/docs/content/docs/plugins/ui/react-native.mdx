@@ -2269,8 +2269,9 @@ const gridAnatomy: CollectionAnatomy<Item> = {
 Without `card.headerRight`, the card uses `reason` and `action`; without
 `card.facts`, it uses the held byline/where, signal, agent and age facts.
 An explicit slot replaces its default, so include any controls or safety facts
-the item still needs. Header and body controls are separate press and focus
-targets from card-open. Cards have no divided footer band. An item with no
+the item still needs. Put controls in `card.headerRight`, `card.footer`
+or the item's actions: each is a separate press and focus target from card-open.
+`card.body` is for reading, and pressing it opens the card. Cards have no divided footer band. An item with no
 description adds no empty description band; truly title-only cards remain compact.
 List and table still consume the shared semantic anatomy.
 

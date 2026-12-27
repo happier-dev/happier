@@ -6561,15 +6561,15 @@ describe('board', () => {
     } finally { view.unmount(); }
   });
 
-  it.each(['board', 'grid'] as const)('keeps bounded %s body and header controls outside card-open through resize', async (presentation) => {
+  it.each(['board', 'grid'] as const)('keeps %s footer and header controls outside card-open through resize, over a passive body', async (presentation) => {
     let mounts = 0;
     let effects = 0;
-    function Body() {
+    function FooterControls() {
       const [value, setValue] = React.useState('draft');
       React.useEffect(() => { mounts += 1; }, []);
       return <View>
         <input data-testid="bounded-input" defaultValue={value} />
-        <Button testID="bounded-body-control" title="Edit" onPress={() => { effects += 1; setValue('edited'); }} />
+        <Button testID="bounded-footer-control" title="Edit" onPress={() => { effects += 1; setValue('edited'); }} />
         <Text testID="bounded-value">{value}</Text>
       </View>;
     }
@@ -6578,7 +6578,8 @@ describe('board', () => {
       card: {
         headerRight: (entry) => entry.id === 'a' ? <Button testID="bounded-header-control" title="Run" onPress={() => { effects += 1; }} /> : null,
         facts: (entry) => <Text testID={`bounded-facts:${entry.id}`}>{entry.repo}</Text>,
-        body: { render: (entry) => entry.id === 'b' ? <Body /> : null },
+        body: { render: (entry) => <Text testID={`bounded-body:${entry.id}`}>{entry.title}</Text> },
+        footer: { render: (entry) => entry.id === 'b' ? <FooterControls /> : null, heightAtNormalText: 28 },
       },
     };
     const view = mount({ presentation, grouped: false, anatomy: bounded });
@@ -6588,9 +6589,12 @@ describe('board', () => {
       expect(input).not.toBeNull();
       expect(view.query('bounded-facts:a')?.textContent).toBe('payments-api');
       const target = view.query('row:a')!;
-      expect(view.query('row:b')!.contains(view.query('bounded-body-control'))).toBe(false);
+      expect(view.query('row:b')!.contains(view.query('bounded-footer-control'))).toBe(false);
+      expect(resolvedPointerEvents(view.query('bounded-footer-control')!)).toBe('auto');
+      expect(resolvedPointerEvents(view.query('bounded-header-control')!)).toBe('auto');
+      expect(resolvedPointerEvents(view.query('bounded-body:b')!)).toBe('none');
       expect(target.contains(view.query('bounded-header-control'))).toBe(false);
-      act(() => { view.query('bounded-header-control')!.click(); view.query('bounded-body-control')!.click(); });
+      act(() => { view.query('bounded-header-control')!.click(); view.query('bounded-footer-control')!.click(); });
       expect(effects).toBe(2);
       expect(view.openChanges).toEqual([]);
       expect(view.query('bounded-value')?.textContent).toBe('edited');

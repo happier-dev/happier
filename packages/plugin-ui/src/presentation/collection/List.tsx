@@ -966,7 +966,7 @@ export function HappierListItem({
   // stack flush, so a finger's target never grows the row or reaches into its neighbours (DESIGN.md →
   // touch targets are hit areas, not drawn sizes).
   const rowHeight = pageCatalogRow ? HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight
-    : navigationRow ? (catalogRow ? HAPPIER_COLLECTION_LIST_METRICS.describedRowMinHeight : HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight)
+    : navigationRow ? (catalogRow && described ? HAPPIER_COLLECTION_LIST_METRICS.describedRowMinHeight : HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight)
     : pageSection && pageRowMetrics ? pageRowMetrics.minHeightPx
     // A Collection plans each row's exact height from the shared row pitches; a density floor would grow it past them.
     : collectionRow ? 0 : requestedRowHeight;

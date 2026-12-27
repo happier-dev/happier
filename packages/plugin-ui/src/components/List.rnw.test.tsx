@@ -13,7 +13,7 @@ import { Item, ItemGroup, List } from './List.js';
 import { useListMultiSelectionController } from './ListMultiSelection.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
 import { Text } from './Text.js';
-import { HappierCollectionListRowScope } from '../presentation/collection/CollectionList.js';
+import { HAPPIER_COLLECTION_LIST_METRICS, HappierCollectionListRowScope } from '../presentation/collection/CollectionList.js';
 import { HappierRowOperationContext } from '../presentation/collection/rowOperation.js';
 
 function mountList(children: ReactNode) {
@@ -174,6 +174,30 @@ describe('plugin-ui List item presentation', () => {
       expect(rows).toHaveLength(titles.length);
       expect(titles.filter((_, index) => rows[index]?.querySelector('[data-testid="happier-list-row-rule"]')))
         .toEqual(ruledTitles);
+    } finally { mount.unmount(); }
+  });
+
+  it('gives a column row its described height only when it has a description', () => {
+    const context = createSurfaceContext();
+    const mount = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <HappierCollectionListRowScope>
+          <List accessibilityLabel="Servers">
+            <List.Item testID="described" rowRole="catalogRow" title="Linear" subtitle="Reads your issues" onPress={() => undefined} />
+            <List.Item testID="named" rowRole="catalogRow" title="Sentry" onPress={() => undefined} />
+          </List>
+        </HappierCollectionListRowScope>
+      </PluginUiProvider>,
+    );
+    const height = (id: string) => {
+      const row = mount.container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+      return Math.max(...[row, ...row.querySelectorAll<HTMLElement>('*')]
+        .map(node => Number.parseFloat(getComputedStyle(node).minHeight) || 0));
+    };
+    try {
+      const { describedRowMinHeight, rowMinHeight } = HAPPIER_COLLECTION_LIST_METRICS;
+      expect(height('described')).toBeGreaterThan(rowMinHeight);
+      expect(height('described') - height('named')).toBe(describedRowMinHeight - rowMinHeight);
     } finally { mount.unmount(); }
   });
 

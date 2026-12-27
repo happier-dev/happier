@@ -309,7 +309,7 @@ export const HAPPIER_COLLECTION_LIST_METRICS = Object.freeze({
    * A described row in a column (a Settings rail, a phone's collection page): the navigation row with its
    * description under the title, on the same glyph column, so every row of the column shares one icon axis
    * and one title edge. Its height (title 18 + description 16, 7 above and below, on the 4 px grid; lab `sfcols:*`
-   * drew 46) is also the floor of a title-only peer, so a described column keeps one row pitch (owner, 2026-10-30).
+   * drew 46) belongs to a row with its description; a title-only peer keeps the one-line {@link rowMinHeight}.
    */
   describedRowMinHeight: 48,
   /**
