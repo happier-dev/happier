@@ -35,6 +35,57 @@ afterEach(async () => {
     await records.clearBrowserRecords();
 });
 
+it('queues the first reply from an existing Discussion opened offline and commits it once', async () => {
+    await prepareSessionDraftPersistenceStorage();
+    let online = false;
+    const committed: ReturnType<typeof message>[] = [];
+    const retained = summary(discussionId, null, 0);
+    const repository = createDiscussionRepository({ scope, address: home, client: client({
+        get: async () => online ? { kind: 'succeeded', value: { v: 1, serverId: home.serverId, discussion: retained } }
+            : { kind: 'failed', errorCode: 'offline' },
+        read: async () => online ? { kind: 'succeeded', value: readResult(committed, false, committed.length) }
+            : { kind: 'failed', errorCode: 'offline' },
+        post: async input => {
+            if (!online) return interrupted;
+            const accepted = { ...message(committed.length + 1, input.localId), content: input.content };
+            committed.push(accepted);
+            return { kind: 'succeeded', value: { v: 1, serverId: home.serverId, message: accepted, messageSeq: accepted.seq } };
+        },
+    }) });
+    const leave = repository.mount({ discussionId });
+    await repository.refreshDiscussion(discussionId, undefined, { initialSummary: retained });
+    const hook = await renderHook(() => {
+        const snapshot = useSyncExternalStore(repository.subscribe, repository.getSnapshot);
+        const thread = snapshot.threads[discussionId];
+        const draft = useDiscussionDraft({ scope, address: draftAddress });
+        const post = useDiscussionPost({ scope, discussionId, repository, mutations: snapshot.mutations,
+            threadStatus: thread?.status, messages: thread?.messages ?? [], draft, draftAddress,
+            canPost: thread?.summary?.capabilities.postMessages === true,
+            recipientSelection: { prepareContent: content => content } });
+        return { thread, draft, post };
+    });
+    try {
+        await vi.waitFor(() => expect(hook.getCurrent().thread).toMatchObject({ status: 'offline', summary: retained }));
+        expect(hook.getCurrent().post.composerDisabled).toBe(false);
+        await act(async () => { hook.getCurrent().draft.setText('Written while offline'); });
+        expect(hook.getCurrent().post.sendDisabled).toBe(false);
+        const content = buildDiscussionContent('Written while offline', []);
+        await act(async () => { await hook.getCurrent().post.send(content); });
+        expect(hook.getCurrent().post.mutation).toMatchObject({ status: 'outcome_unknown', content });
+        expect(committed).toEqual([]);
+
+        online = true;
+        await act(async () => { publishHomeAccountChange(scope.serverId, undefined, { source: 'connected', changesCatchUp: true }); });
+        await vi.waitFor(() => expect(hook.getCurrent().thread?.messages).toEqual(committed));
+        expect(committed).toEqual([expect.objectContaining({ content })]);
+        await vi.waitFor(() => expect(hook.getCurrent().draft.pendingMutationAttempt).toBeNull());
+    } finally {
+        await hook.unmount();
+        leave();
+        repository.clear();
+    }
+});
+
 it('restores a waiting reply beside the next draft and sends the original once on reconnect', async () => {
     await prepareSessionDraftPersistenceStorage();
     const writes: Array<{ localId: string; content: unknown }> = [];

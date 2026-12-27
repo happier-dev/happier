@@ -43,8 +43,8 @@ export function useDiscussionPost(input: Readonly<{
     const composerBlocked = discussionMutationBlocksComposer(mutation);
     const hasWaitingMessage = restoredPostAttempt?.localId === activePostLocalId && restoredPostAttempt?.retryOnReconnect === true;
     const editUnavailable = draft.status === 'error' || draft.status === 'conflict'
-        || input.threadStatus === 'locked' || input.threadStatus === 'error';
-    const sendDisabled = composerBlocked || editUnavailable || draft.status === 'offline' || input.threadStatus === 'offline';
+        || input.threadStatus === 'locked' || input.threadStatus === 'error' || input.threadStatus === 'revoked';
+    const sendDisabled = composerBlocked || editUnavailable;
     const composerDisabled = (hasWaitingMessage && !keepComposerOnReconnect) || mutation?.heldComposer
         ? editUnavailable : sendDisabled;
     React.useEffect(() => {
@@ -84,7 +84,7 @@ export function useDiscussionPost(input: Readonly<{
     }, [draft, mutation, repository]);
     const trackAttachments = useDiscussionAttachmentSettlement(mutations);
     const send = React.useCallback(async (textContent: DiscussionMessageContentV1, attachments?: DiscussionAttachmentSendSubmission) => {
-        if (discussionId === null || !canPost || composerBlocked) { attachments?.settle('failed', 'canceled'); return; }
+        if (discussionId === null || !canPost || sendDisabled) { attachments?.settle('failed', 'canceled'); return; }
         const replyTarget = draft.replyTarget ?? undefined;
         const answered = replyTarget?.kind === 'message' ? messages.find(item => item.id === replyTarget.messageId) : undefined;
         // An answer to a link's guest goes out through the link under this name; it addresses nobody inside.
@@ -102,6 +102,6 @@ export function useDiscussionPost(input: Readonly<{
             ...(replyTarget ? { replyTarget } : {}), draftSubmission: { ...draftSubmission, keepComposerOnReconnect },
             ...(attachments ? { attachmentSources: attachments.sources } : {}) });
         await (attachments ? trackAttachments(id, attachments, posted) : posted);
-    }, [canPost, composerBlocked, discussionId, dismissRefusal, draft, keepComposerOnReconnect, messages, mutation, publicReviewName, recipientSelection, repository, trackAttachments]);
+    }, [canPost, sendDisabled, discussionId, dismissRefusal, draft, keepComposerOnReconnect, messages, mutation, publicReviewName, recipientSelection, repository, trackAttachments]);
     return { mutation, composerBlocked, composerDisabled, sendDisabled, dismissRefusal, send };
 }
