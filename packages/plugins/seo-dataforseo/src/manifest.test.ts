@@ -124,6 +124,20 @@ it('requires paid approval and returns gap, broken destinations and independentl
     }
 });
 
+it('measures one AI mention question with one billable request', async () => {
+    const { services, request } = boundaries([[{ total_count: 2 }]]);
+    const host = await createPluginTestkit({ manifest, module: { activate, activateAccount }, services });
+    try {
+        const input = { credentialRef, ...locale, domain: 'example.test', platform: 'google' };
+        await expect(host.invokeAction('ai/visibility', { ...input, queries: [] })).rejects.toThrow();
+        expect(request).not.toHaveBeenCalled();
+        await expect(host.invokeAction('ai/visibility', { ...input, queries: ['best tool'] })).resolves.toMatchObject({
+            successfulRuns: 1, mentionRate: 1, range: { min: 2, max: 2 },
+        });
+        expect(request).toHaveBeenCalledOnce();
+    } finally { await host.dispose(); }
+});
+
 it.each(['saved', 'refused'] as const)('keeps paid AI mentions as an Artifact and in the answer when saving is %s', async (saving) => {
     const { services, request } = boundaries([[{ total_count: 0 }], [{ total_count: 2 }], []]);
     const documents: unknown[] = [];

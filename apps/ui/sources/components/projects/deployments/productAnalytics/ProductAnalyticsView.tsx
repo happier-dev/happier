@@ -18,6 +18,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { HorizontalScrollableRow } from '@/components/ui/scroll/HorizontalScrollableRow';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -81,6 +82,7 @@ type ImpactState = typeof CLOSED_IMPACT | (Readonly<{ marker: ProductDeployMarke
 export type ProductAnalyticsViewProps = Readonly<{
   /** Null while the first read is in flight. */
   data: ProductAnalyticsData | null;
+  refreshing?: boolean;
   /** The owner's typed failure, passed through unchanged (plan P02). */
   failure: Readonly<{ code: string; message?: string; detail?: string }> | null;
   onRetry?: () => void;
@@ -259,6 +261,12 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
       }
     },
     [onExportEvents, onDeleteActor, createView, viewMetric],
+  );
+  // Its place is kept while nothing loads, so a refresh moves nothing.
+  const refreshSign = (
+    <View style={styles.refreshSign}>
+      {props.refreshing ? <ActivitySpinner size={14} testID={`${testID}.refreshing`} /> : null}
+    </View>
   );
   const moreMenu = hasMoreActions ? (
     <View ref={moreAnchorRef} collapsable={false}>
@@ -607,6 +615,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
       <View style={[styles.pageInset, styles.topLine, phone ? styles.topLinePhone : null]}>
         {phone && (ready.live || props.onLiveOpenChange || moreMenu) ? (
           <View style={styles.topActions}>
+            {refreshSign}
             {ready.live || props.onLiveOpenChange ? (
               <ProductLiveNowButton
                 live={ready.live}
@@ -627,6 +636,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         {filterLine}
         {!phone && (ready.live || props.onLiveOpenChange || ready.lastEventAt !== null || moreMenu) ? (
           <View style={styles.topActions}>
+            {refreshSign}
             {ready.live || props.onLiveOpenChange ? (
               <ProductLiveNowButton
                 live={ready.live}
@@ -864,6 +874,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s8,
     flexShrink: 0,
   },
+  refreshSign: { width: 14, height: 14 },
   // The filter line keeps one height whatever is on, so nothing below moves (BRIEF §12).
   filterLine: {
     flexDirection: 'row',

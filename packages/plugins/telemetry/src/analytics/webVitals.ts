@@ -1,16 +1,15 @@
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
 import type { ProtocolSchemaInput } from '@happier-dev/plugin-sdk/protocol';
-import type { AnalyticsWindow } from './types.js';
+import type { AnalyticsFilterV1, AnalyticsWindow } from './types.js';
 
-const { metrics, metric: webVitalMetricSchema, maximumPageSize, hostedInput, result } = TELEMETRY_ANALYTICS_SCHEMAS_V1.webVitals;
+const { metrics, metric: webVitalMetricSchema, devices, maximumPageSize, hostedInput, result } = TELEMETRY_ANALYTICS_SCHEMAS_V1.webVitals;
 export const webVitalMetricSql = metrics.map(metric => `'${metric}'`).join(', ');
 export const webVitalPageSize = maximumPageSize;
 export const webVitalEvent = '$web_vital';
 const ratings = ['good', 'needs-improvement', 'poor'];
-const devices = ['desktop', 'mobile', 'tablet'];
 
-export function isWebVitalDevice(device: unknown): device is string {
-    return typeof device === 'string' && devices.includes(device);
+export function isWebVitalDevice(device: unknown): device is (typeof devices)[number] {
+    return devices.some(value => value === device);
 }
 
 export function isWebVitalSample(properties: Record<string, string | number | boolean> | undefined): boolean {
@@ -26,12 +25,11 @@ export function isWebVitalSample(properties: Record<string, string | number | bo
 export type WebVitalsQuery = AnalyticsWindow & Omit<ProtocolSchemaInput<typeof hostedInput>, 'serverId' | 'environmentId'>;
 export type WebVitalsRow = ReturnType<typeof result.parse>['rows'][number];
 
-export function selectWebVitalSamples({ path, filters, ...window }: WebVitalsQuery): AnalyticsWindow & { event: string } {
-    return {
-        ...window,
-        event: webVitalEvent,
-        filters: path === undefined ? filters : [...(filters ?? []), { kind: 'path', operator: 'is', value: path }],
-    };
+export function selectWebVitalSamples({ path, device, filters, ...window }: WebVitalsQuery): AnalyticsWindow & { event: string } {
+    const sampleFilters: AnalyticsFilterV1[] = [...(filters ?? [])];
+    if (path !== undefined) sampleFilters.push({ kind: 'path', operator: 'is', value: path });
+    if (device !== undefined) sampleFilters.push({ kind: 'device', operator: 'is', value: device });
+    return { ...window, event: webVitalEvent, filters: sampleFilters };
 }
 
 export function projectWebVitalsPage(rows: readonly WebVitalsRow[], limit: number) {

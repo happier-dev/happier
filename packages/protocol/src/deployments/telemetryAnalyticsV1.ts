@@ -53,6 +53,8 @@ const page = { limit: positive.check(z.maximum(maximumPageSize)), offset: z.opti
 const range = <T extends { since: number; until: number }>() => z.refine<T>(value => value.since < value.until);
 const webVitalMetrics = ['LCP', 'INP', 'CLS', 'TTFB', 'FCP'] as const;
 const webVitalMetric = z.enum(webVitalMetrics);
+const webVitalDevices = ['desktop', 'mobile', 'tablet'] as const;
+const webVitalDevice = z.enum(webVitalDevices);
 const referralChannels = ['organic_search', 'ai_referrals', 'social_referrals'] as const;
 const conversionGoalEvent = boundedText(128).check(z.refine(name => name !== '$pageview'));
 const maximumAttributionPosts = (goalEvents: readonly string[]) => Math.floor(
@@ -60,6 +62,7 @@ const maximumAttributionPosts = (goalEvents: readonly string[]) => Math.floor(
 );
 const webVitalsInput = {
     ...address, ...time, bucketMs: positive, metric: z.optional(webVitalMetric),
+    device: z.optional(webVitalDevice),
     groupBy: z.optional(z.literal('page')),
     limit: z.optional(page.limit), offset: page.offset, path: z.optional(boundedPath),
 };
@@ -199,6 +202,7 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
     webVitals: {
         metrics: webVitalMetrics,
         metric: projectZodProtocolSchema(webVitalMetric),
+        devices: webVitalDevices,
         maximumPageSize,
         input: projectZodProtocolSchema(z.strictObject(webVitalsInput)),
         hostedInput: projectZodProtocolSchema(z.strictObject(webVitalsInput).check(range())),

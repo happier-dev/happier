@@ -17,7 +17,7 @@ const positive = defineProtocolNumber({ integer: true, minimum: 1 });
 const numeric = defineProtocolNumber();
 const closed = { policy: 'closed' } as const;
 const options = { ...localSearch, limit: positive.optional() };
-const aiVisibilityInput = defineProtocolObject({ ...localSearch, domain: text, queries: defineProtocolArray(text, { minItems: 2 }),
+const aiVisibilityInput = defineProtocolObject({ ...localSearch, domain: text, queries: defineProtocolArray(text, { minItems: 1 }),
     platform: defineProtocolUnion([defineProtocolLiteral('google'), defineProtocolLiteral('chat_gpt')]),
 }, closed);
 type AccountInput = { credentialRef: ReturnType<typeof credentialRef.parse> };

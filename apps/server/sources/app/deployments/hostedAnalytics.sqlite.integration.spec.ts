@@ -298,7 +298,11 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             if (sql.includes('quantileExactInclusive')) {
                 expect(input.searchParams.get('param_filter0')).toBe('/pricing');
                 const deploymentId = sql.includes('CAST(NULL AS Nullable(String)) AS deploymentId') ? null : 'blue';
-                return new Response(JSON.stringify({ at: 0, metric: 'LCP', path: '/pricing', deploymentId, p75: 55, samples: 4 }));
+                const device = input.searchParams.get('param_filter1');
+                if (device) expect(sql).toContain('device = {filter1:String}');
+                const stats = device === 'mobile' ? { p75: 3800, samples: 1 }
+                    : device === 'desktop' ? { p75: 400, samples: 1 } : { p75: 55, samples: 4 };
+                return new Response(JSON.stringify({ at: 0, metric: 'LCP', path: '/pricing', deploymentId, ...stats }));
             }
             if (sql.includes('GROUP BY channel')) {
                 return new Response(JSON.stringify({ channel: 'social_referrals', entries: 2 }));
@@ -356,6 +360,12 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             selection: { bucketMs: 86_400_000, path: '/pricing', limit: 1, groupBy: 'page' },
             result: { rows: [{ at: 0, metric: 'LCP', path: '/pricing', deploymentId: null, p75: 55, samples: 4 }], hasMore: false },
         },
+        ...(['mobile', 'desktop'] as const).map(device => ({
+            operation: 'webVitals',
+            selection: { bucketMs: 86_400_000, path: '/pricing', limit: 1, groupBy: 'page', device },
+            result: { rows: [{ at: 0, metric: 'LCP', path: '/pricing', deploymentId: null,
+                p75: device === 'mobile' ? 3800 : 400, samples: 1 }], hasMore: false },
+        })),
         {
             operation: 'referralChannels',
             selection: {},

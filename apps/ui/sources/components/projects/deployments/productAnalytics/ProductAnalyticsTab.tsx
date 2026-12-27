@@ -168,6 +168,7 @@ export function ProductAnalyticsTab(
       serverId: lifetime.scope.serverId, projectSourceId, environmentId, deploymentId: marker.id,
     }));
   }, [lifetime, projectSourceId, environmentId, push]);
+  const [overviewPending, startOverviewRefresh] = React.useTransition();
   const [overviewResult, setOverviewResult] = React.useState<ProductRead<ProductSelection, OverviewRead> | null>(null);
   const [funnelResult, setFunnelResult] = React.useState<FunnelRead | null>(null);
   const [attempt, setAttempt] = React.useState(0);
@@ -244,7 +245,7 @@ export function ProductAnalyticsTab(
     );
     return () => controller.abort();
   }, [reads, active, servingDeploymentId, attempt, language]);
-  useProductAnalyticsRead(presentedRefreshKey, props.refreshRevision, React.useCallback(async (lastEventAt, signal) => {
+  const readOverview = React.useCallback(async (lastEventAt: number | null, signal: AbortSignal) => {
     const query = { now: Date.now(), windowMs: selection.windowMs, filters: selection.filters };
     try {
       const next = await readProductAnalytics(selection.source, {
@@ -260,7 +261,12 @@ export function ProductAnalyticsTab(
           : { selection, kind: 'failed', failure });
       }
     }
-  }, [selection, attempt, collectorReadiness]));
+  }, [selection, attempt, collectorReadiness]);
+  useProductAnalyticsRead(presentedRefreshKey, props.refreshRevision, React.useCallback((lastEventAt, signal) => {
+    const pending = readOverview(lastEventAt, signal);
+    startOverviewRefresh(() => pending);
+    return pending;
+  }, [readOverview, startOverviewRefresh]));
   useProductAnalyticsRead(presentedRefreshKey, props.refreshRevision, React.useCallback(async (_lastEventAt, signal) => {
     const { product, funnelId } = funnelSelection;
     try {
@@ -450,6 +456,7 @@ export function ProductAnalyticsTab(
   return (
     <ProductAnalyticsView
       data={data}
+      refreshing={presentedRefreshKey !== undefined && overviewPending}
       failure={failure}
       onRetry={() => setAttempt((value) => value + 1)}
       environmentName={props.environmentName}

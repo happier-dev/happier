@@ -143,12 +143,15 @@ export function SeoSiteSpeed(
       ? async (signal) => {
           const rows: SeoRumRow[] = [];
           const path = pathOf(start.page);
+          const device = formFactor === 'PHONE' ? 'mobile' : 'desktop';
+          const vital = metric.toUpperCase() as Uppercase<SeoCwvMetric>;
           const address = { serverId: site.serverId, environmentId };
           const read = deploymentProductAnalyticsReader(host, address, signal);
           for (let offset = 0; ;) {
             signal.throwIfAborted();
             const result = TELEMETRY_ANALYTICS_SCHEMAS_V1.webVitals.result.safeParse(await read({
-              operation: 'webVitals', input: { ...address, since, until: today + DAY, bucketMs: DAY, groupBy: 'page', path, offset },
+              operation: 'webVitals',
+              input: { ...address, since, until: today + DAY, bucketMs: DAY, groupBy: 'page', path, device, metric: vital, offset },
             }));
             if (!result.success || (result.data.hasMore && result.data.rows.length === 0))
               throw new PluginError({ code: 'analytics_result_unavailable' });
@@ -159,7 +162,7 @@ export function SeoSiteSpeed(
           }
         }
       : null,
-    [host, site.serverId, environmentId, start.page, since, today],
+    [host, site.serverId, environmentId, start.page, since, today, formFactor, metric],
     true,
   );
   const rum: SeoOptional<readonly SeoRumRow[]> = environmentId

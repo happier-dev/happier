@@ -14935,6 +14935,11 @@ before pagination. Referral Channels counts each matching pageview once under
 the shared Telemetry classifier. The new operations require matching 0.3
 caller and Home builds. Existing operations and stored events keep their shapes.
 
+The optional Web Vitals `device` selector filters recorded samples before
+aggregation and pagination. Speed sends it with the selected metric on the same
+read. Update the Home and collector with Speed so both strict readers accept the
+new field. Omitted devices continue to select all devices.
+
 Unreleased 0.3 Telemetry accepts optional `evidence: "application"` on
 `capture/trace/get` and `kind: "log"` on `capture/query/get`. These selections
 keep application detail reads within ordinary source admission. Requests that

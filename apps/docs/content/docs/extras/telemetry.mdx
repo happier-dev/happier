@@ -197,8 +197,8 @@ the same Action and the same Environment access rules.
 
 In 0.3 development builds, use `webVitals` to read p75 and sample counts by
 time bucket, metric, pathname, and deployment. Supply `path` for one exact
-pathname and advance `offset` by the number of rows returned while `hasMore`
-is true. Use `referralChannels` to count pageviews from organic search, AI
+pathname or `device` for one device (`desktop`, `mobile`, or `tablet`).
+Advance `offset` by the number of rows returned while `hasMore` is true. Use `referralChannels` to count pageviews from organic search, AI
 referrers, and social referrals over the selected time window. A classified
 pageview contributes to one channel.
 

@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -1610,6 +1612,34 @@ describe('ProductAnalyticsView', () => {
     );
     await vi.waitFor(() => expect(screen.findByTestId('project-deployments.telemetry.product.onboarding')).not.toBeNull());
     expect(calls).not.toContain(database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1);
+  });
+
+  it('marks a pending Overview refresh while keeping the previous numbers visible', async () => {
+    const gate = createDeferred<void>();
+    let holdRefresh = false;
+    const { reads } = productReads({
+      beforeRead: async (actionId) => {
+        if (holdRefresh && actionId === database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1) await gate.promise;
+      },
+    });
+    const screen = await renderScreen(productTab(reads));
+    const root = 'project-deployments.telemetry.product';
+    const pageviews = () => textIn(screen.findByTestId(`${root}.kpi.pageviews`));
+    const marker = () => screen.findByTestId(`${root}.refreshing`);
+    try {
+      await vi.waitFor(() => expect(pageviews()).toContain('4'));
+      expect(marker()).toBeNull();
+      holdRefresh = true;
+      await screen.update(productTab(reads, PRODUCT_ANALYTICS_NOW));
+      expect(pageviews()).toContain('4');
+      expect(marker()).not.toBeNull();
+      await act(async () => gate.resolve(undefined));
+      expect(marker()).toBeNull();
+      expect(pageviews()).toContain('4');
+    } finally {
+      gate.resolve(undefined);
+      await screen.unmount();
+    }
   });
 
   it('keeps Overview visible while Funnel is pending, then retries just the failed Funnel', async () => {
