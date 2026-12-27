@@ -46,6 +46,10 @@ async function refreshEntry(entry: PluginUiResourceEntry, signal?: AbortSignal):
     finally { release(); }
 }
 
+function refreshEntries(entries: readonly PluginUiResourceEntry[], signal?: AbortSignal): Promise<PluginUiResourceSnapshot[]> {
+    return Promise.all(Array.from(new Set(entries), entry => refreshEntry(entry, signal)));
+}
+
 /** Admit the qualified instance before reaching its native owner or declared plugin Resources. */
 export function createWidgetRefreshActionDepsV1(account: LazyActionAccountContext | null | undefined, deps: ActionExecutorDeps): Pick<ActionExecutorDeps, 'widgetRefresh'> {
     if (!account) return {};
@@ -155,7 +159,8 @@ export function createWidgetRefreshActionDepsV1(account: LazyActionAccountContex
                 pluginId: row.reference.pluginId, accountLifetime: account.accountLifetime! }));
             try {
                 if (leases.some(lease => !lease)) return unavailable();
-                const results = await Promise.all(resources.map((row, index) => refreshEntry(leases[index]!.store.getEntry(row.reference), signal)));
+                const entries = resources.map((row, index) => leases[index]!.store.getEntry(row.reference));
+                const results = await refreshEntries(entries, signal);
                 account.assertCurrent();
                 if (!runtime.isCurrent()) return unavailable();
                 const failed = results.find(snapshot => snapshot.error || !snapshot.value);
@@ -185,7 +190,7 @@ export function createWidgetRefreshActionDepsV1(account: LazyActionAccountContex
             try {
                 if (leases.some(lease => !lease)) return unavailable();
                 const entries = resources.map((row, index) => leases[index]!.store.getEntry(row.resource));
-                const results = await Promise.all(entries.map(entry => refreshEntry(entry, signal)));
+                const results = await refreshEntries(entries, signal);
                 account.assertCurrent();
                 if (!runtime.isCurrent()) return unavailable();
                 const failed = results.find(snapshot => snapshot.error || !snapshot.value);
@@ -221,7 +226,7 @@ export function createWidgetRefreshActionDepsV1(account: LazyActionAccountContex
             // Resolve every declaration/context before issuing any read. Surface
             // provenance cannot be invented from an instance ref or physical host.
             const entries = candidate.resources.map(resource => store.getEntry(resource));
-            const results = await Promise.all(entries.map(entry => refreshEntry(entry, signal)));
+            const results = await refreshEntries(entries, signal);
             account.assertCurrent();
             if (!runtime.isCurrent()) return unavailable();
             const failed = results.find(snapshot => snapshot.error || !snapshot.value);

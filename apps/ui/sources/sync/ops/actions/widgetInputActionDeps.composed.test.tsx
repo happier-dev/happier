@@ -1328,8 +1328,13 @@ it('admits and refreshes a B-only stored widget using current B inputs and Resou
             { path: 'mode', title: 'Mode', widget: 'select' as const, required: true, options: [{ value: choice, label: choice }] },
         ] } });
         const installed = { [surface.pluginId]: { ...widgetInstalledPackage(surface.pluginId, 'Binding'), occurrenceId: 'binding-occurrence', source: { kind: 'local', locator: `/plugins/${surface.pluginId}` } } };
-        const resources = (choice: string) => ({ [buildQualifiedPluginContributionKey({ pluginId: surface.pluginId, localId: `${choice}-state` })]: { id: `${choice}-state`, pluginId: surface.pluginId, resourceKind: 'config' as const,
-            contentType: 'application/json', scope: 'session' as const } });
+        const globalResource = { pluginId: surface.pluginId, localId: 'global-state' };
+        const resources = (choice: string) => ({
+            [buildQualifiedPluginContributionKey({ pluginId: surface.pluginId, localId: `${choice}-state` })]: { id: `${choice}-state`, pluginId: surface.pluginId, resourceKind: 'config' as const,
+                contentType: 'application/json', scope: 'session' as const },
+            [buildQualifiedPluginContributionKey(globalResource)]: { id: globalResource.localId, pluginId: surface.pluginId,
+                resourceKind: 'config' as const, contentType: 'application/json', scope: 'global' as const },
+        });
         const projection = (choice?: string) => PluginProjectionV2Schema.parse({ v: 2, generation: 1, installedPackagesById: installed, actionsById: {},
             resourcesById: choice ? resources(choice) : {},
             familiesById: { pluginUi: { family: 'pluginUi', entriesById: choice ? { widget: widgetProjectionEntry(entry(choice)) } : {} } } });
@@ -1513,22 +1518,38 @@ it('admits and refreshes a B-only stored widget using current B inputs and Resou
             expect(await pending).toEqual({ ok: true, result: { ref: request.ref, status: 'refreshed' } });
             expect(daemon.resourceRead).toHaveBeenCalledTimes(2);
         } finally { releaseMount(); mount.dispose(); }
+        const metric = (resource: typeof globalResource, label: string) => ({
+            kind: 'metric' as const, label, data: { kind: 'resource' as const, resource,
+                inputSchema, outputSchema: { type: 'number' as const } }, value: { path: [], type: 'number' as const },
+        });
         const copiedDefinition = { v: 1 as const, id: 'copied-declarative', name: 'Copied checks', inputSchema, sizeDeclaration: entry('current-b').sizeDeclaration,
             inputs: entry('current-b').inputs, sessionInputPath: 'session', provenance: { source: { kind: 'authored' as const } },
-            body: { kind: 'declarative' as const, document: { version: 1 as const, root: { kind: 'metric' as const, label: 'Checks',
-                data: { kind: 'resource' as const, resource: { pluginId: surface.pluginId, localId: 'current-b-state' },
-                    inputSchema, outputSchema: { type: 'number' as const } }, value: { path: [], type: 'number' as const } } } } };
-        const copiedInstance = { ...instance, definition: { kind: 'inline' as const, definition: copiedDefinition } };
-        itemVersion += 1;
-        boardItem = { v: 1, title: 'Copied checks', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
-            source: { kind: 'widget', instance: copiedInstance } };
+            body: { kind: 'declarative' as const, document: { version: 1 as const, root: {
+                kind: 'stack' as const, children: [metric(globalResource, 'Checks'), metric(globalResource, 'Total')],
+            } } } };
+        const refreshDeclarative = async (definition: typeof copiedDefinition) => {
+            itemVersion += 1;
+            boardItem = { v: 1, title: 'Copied checks', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
+                source: { kind: 'widget', instance: { ...instance, definition: { kind: 'inline', definition } } } };
+            daemon.resourceRead.mockClear();
+            expect(await executor.execute('widgets.item.refresh', { ref: request.ref }, context))
+                .toEqual({ ok: true, result: { ref: request.ref, status: 'refreshed' } });
+        };
         daemon.resourceRead.mockResolvedValue(resourceResult);
-        expect(await executor.execute('widgets.item.refresh', { ref: request.ref }, context))
-            .toEqual({ ok: true, result: { ref: request.ref, status: 'refreshed' } });
-        expect(daemon.resourceRead.mock.calls.at(-1)?.slice(0, 2)).toEqual(['machine-b', expect.objectContaining({
-            resource: { pluginId: surface.pluginId, localId: 'current-b-state' }, context: { kind: 'session', sessionId: b.id },
-            expectedCallerOccurrenceId: 'binding-occurrence',
-        })]);
+        await refreshDeclarative(copiedDefinition);
+        expect(daemon.resourceRead).toHaveBeenCalledTimes(1);
+        expect(daemon.resourceRead.mock.calls[0]?.[1]).toMatchObject({ resource: globalResource, context: { kind: 'global' } });
+
+        const sessionResource = { pluginId: surface.pluginId, localId: 'current-b-state' };
+        await refreshDeclarative({ ...copiedDefinition, body: { ...copiedDefinition.body, document: { version: 1, root: {
+            kind: 'stack', children: [metric(globalResource, 'Total'), metric(sessionResource, 'Session checks')],
+        } } } });
+        expect(daemon.resourceRead).toHaveBeenCalledTimes(2);
+        expect(daemon.resourceRead.mock.calls.map(([machineId, request]) => [machineId, request])).toEqual(expect.arrayContaining([
+            ['machine-b', expect.objectContaining({ resource: globalResource, context: { kind: 'global' } })],
+            ['machine-b', expect.objectContaining({ resource: sessionResource, context: { kind: 'session', sessionId: b.id },
+                expectedCallerOccurrenceId: 'binding-occurrence' })],
+        ]));
         const htmlDefinition = { ...copiedDefinition, body: { kind: 'html' as const,
             source: artifactHtmlBundleFromBodyV1('<main>Viewer resource</main>'),
             requestedCapabilities: { hostMethods: ['readResource' as const], resources: [{ pluginId: surface.pluginId, localId: 'current-b-state' }] } } };
