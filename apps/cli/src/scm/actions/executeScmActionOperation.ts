@@ -36,7 +36,7 @@ import { WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES } from '@happier-dev/protoco
 import { resolveFilesystemAccessPolicy, type FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { authorizeFilesystemPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
 import type { ScmBackendRegistry } from '@/scm/registry';
-import { resolveCwd, describeScmGitIdentity } from '@/scm/runtime';
+import { resolveCwd, describeScmGitIdentity, normalizeRepoRootRelativePath } from '@/scm/runtime';
 import { createNonRepositoryScmSnapshotResponse, notRepositoryResponse, runScmRoute } from '@/scm/rpc/dispatch';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { captureScmComparison, readCapturedScmComparison, readCapturedScmComparisonFile, readCapturedScmComparisonPage, readCurrentWholeWorkingTreeComparison } from '@/scm/comparisons/captureScmComparison';
@@ -83,6 +83,11 @@ function atRepositoryRoot(context: ScmBackendContext, paths: readonly string[] =
     return { ...context, cwd };
 }
 
+/** A request on Windows may name a file with `\\`; the changed files of the repository never do. */
+const isWithinRequestedPath = (changedPath: string, requestedPath: string) => {
+    const requested = normalizeRepoRootRelativePath(requestedPath);
+    return scmPathMatchesScopePath({ changedPath, scopePath: requested.ok ? requested.relativePath : requestedPath });
+};
 const namedChangePaths = ({ paths = [], patch }: scm.ScmChangeApplyRequest) => [...paths, ...(patch ? parseScmPatchPaths(patch) : [])];
 
 /** The Session's own folder as the repository names it; empty at the repository's own folder. */
@@ -601,7 +606,7 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                     const { changedPaths } = headNoteEvidence;
                     if (folder && changedPaths) {
                         // Whoever counted from the Session's folder means another file: never discard on a guess.
-                        const isChanged = (scopePath: string) => changedPaths.some(changedPath => scmPathMatchesScopePath({ changedPath, scopePath }));
+                        const isChanged = (scopePath: string) => changedPaths.some(changedPath => isWithinRequestedPath(changedPath, scopePath));
                         const misread = request.entries.find(({ path, kind }) => kind !== 'comparison' && !isChanged(path) && isChanged(`${folder}/${path}`));
                         if (misread) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.NOT_FOUND,
                             error: `Paths count from the repository's folder, and ${misread.path} has no changes there. ${folder}/${misread.path} has.` };
@@ -706,7 +711,7 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                             noteDeliveryFailed = true;
                             continue;
                         }
-                        if (!headNoteEvidence.changedPaths.some(changedPath => scmPathMatchesScopePath({ changedPath, scopePath: entry.path }))) continue;
+                        if (!headNoteEvidence.changedPaths.some(changedPath => isWithinRequestedPath(changedPath, entry.path))) continue;
                     }
                     const restore = entry.kind === 'comparison' && !entry.changeKeys && !entry.changeRefs;
                     // Captured refs select Git hunks, which may contain several review runs.

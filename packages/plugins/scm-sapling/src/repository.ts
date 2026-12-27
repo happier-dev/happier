@@ -13,7 +13,7 @@ import { createSaplingCapabilities } from './capabilities.js';
 import { runSaplingCommand as runScmCommand, type SaplingExecResult } from './runtime.js';
 import { parseGitPatchDiffStats } from './parsing/diffStats.js';
 import { parseSaplingPaths } from './parsing/remotePathsParser.js';
-import { parseSaplingStatusLine } from './parsing/statusParser.js';
+import { parseSaplingStatusLine, toRepositoryPath } from './parsing/statusParser.js';
 
 
 function detectionUnavailable(detail: string): Error {
@@ -105,7 +105,7 @@ function parseSaplingResolveList(rawOutput: string): Set<string> {
     for (const rawLine of rawOutput.split(/\r?\n/g)) {
         const line = rawLine.trimEnd();
         if (!line.startsWith('U ')) continue;
-        const path = line.slice(2);
+        const path = toRepositoryPath(line.slice(2));
         if (!path) continue;
         unresolved.add(path);
     }

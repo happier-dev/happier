@@ -31,8 +31,8 @@ export function normalizeScmRepoRootRelativePath(
     return { ok: true, relativePath: normalized, pathspec: `:(top)${normalized}` };
 }
 
-function normalizeScopeToken(raw: string): string {
-  const normalized = raw.replace(/\\/g, '/');
+/** Repository paths are literal: `\\` is part of a file name. Hosts whose tool prints it as a separator convert it first. */
+function normalizeScopeToken(normalized: string): string {
   if (!normalized) return '';
   if (normalized === '.') return '.';
   const withoutDotPrefix = normalized.replace(/^\.\//, '');
