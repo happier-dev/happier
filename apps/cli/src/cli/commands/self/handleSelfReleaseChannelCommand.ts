@@ -3,8 +3,7 @@ import { existsSync } from 'node:fs';
 import {
   resolveDesiredShimTargets,
   resolveInstalledFirstPartyComponentPaths,
-  syncInstalledFirstPartyShims,
-  writeDefaultManagedReleaseChannel,
+  selectInstalledCliReleaseChannel,
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import {
   deriveManagedReleaseChannelInventory,
@@ -149,25 +148,9 @@ async function cmdReleaseChannelList(argv: readonly string[]): Promise<void> {
 
 async function cmdReleaseChannelUse(argv: readonly string[]): Promise<void> {
   const releaseChannel = resolveReleaseChannelArg(argv);
-  if (releaseChannel === 'alpha') throw new Error('Alpha uses the independent halpha launcher.');
-  const installPaths = resolveInstalledFirstPartyComponentPaths({
-    componentId: 'happier-cli',
-    channel: releaseChannel,
-    processEnv: process.env,
-  });
-  if (!existsSync(installPaths.binaryPath)) {
-    const label = releaseChannel === 'publicdev' ? 'dev' : releaseChannel;
-    throw new Error(`Cannot set default release channel to ${label}: managed CLI install is missing`);
-  }
-
-  await writeDefaultManagedReleaseChannel({
+  await selectInstalledCliReleaseChannel({
     processEnv: process.env,
     releaseChannel,
-  });
-  await syncInstalledFirstPartyShims({
-    componentId: 'happier-cli',
-    channel: releaseChannel,
-    processEnv: process.env,
   });
 
   console.log(`Default release channel set to ${releaseChannel === 'publicdev' ? 'dev' : releaseChannel}.`);

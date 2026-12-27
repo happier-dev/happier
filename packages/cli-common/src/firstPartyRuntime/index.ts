@@ -131,7 +131,7 @@ export {
 } from './embeddedPublicReleaseRingMarker.js';
 
 export { listInstalledVersionIdsNewestFirst } from './listInstalledVersionIdsNewestFirst.js';
-export { installVersionedPayload } from './installVersionedPayload.js';
+export { installVersionedPayload, selectInstalledCliReleaseChannel } from './installVersionedPayload.js';
 export { promoteVersionedPayload } from './promoteVersionedPayload.js';
 export type { FirstPartyPayloadPromotionResult } from './promoteVersionedPayload.js';
 export { FirstPartyPayloadStateRestoreIncompleteError } from './restoreInstalledPayloadState.js';

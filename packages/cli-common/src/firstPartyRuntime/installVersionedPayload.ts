@@ -1,10 +1,11 @@
 import { withDesktopResourceOwnership } from './desktopResourceOwnership.js';
 import { randomUUID } from 'node:crypto';
 import type { FirstPartyAcquisitionOptions } from './acquisitionProgress.js';
+import { existsSync } from 'node:fs';
 import { lstat, rename } from 'node:fs/promises';
 
 import type { FirstPartyComponentId } from './componentCatalog.js';
-import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { getReleaseRingPublicLabel, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { listInstalledVersionIdsNewestFirst } from './listInstalledVersionIdsNewestFirst.js';
 import { promoteVersionedPayloadWithoutLock, type FirstPartyPayloadPromotionResult } from './promoteVersionedPayload.js';
 import { pruneRetainedVersions } from './pruneRetainedVersions.js';
@@ -15,6 +16,13 @@ import {
   writeDefaultManagedReleaseChannel,
 } from './defaultReleaseChannelState.js';
 import { syncInstalledFirstPartyShims } from './syncInstalledFirstPartyShims.js';
+import { resolveInstalledFirstPartyComponentPaths } from './resolveInstalledComponentPaths.js';
+import {
+  captureShimActivationState,
+  discardActivationStateSnapshot,
+  FirstPartyPayloadStateRestoreIncompleteError,
+  restoreShimActivationState,
+} from './restoreInstalledPayloadState.js';
 import { joinPathForPathShape } from '../path/pathShape.js';
 import { resolveFirstPartyActivationLockTarget, resolveFirstPartyInstallLayout, resolveFirstPartyVersionInstallPath, type FirstPartyInstallLayout } from './installLayout.js';
 import { withFirstPartyActivationLock, withFirstPartyPayloadMutationLock } from './withFirstPartyPayloadMutationLock.js';
@@ -338,22 +346,73 @@ export async function activateVersionedPayload(params: VersionedPayloadActivatio
     processEnv: params.processEnv,
   });
 
+  await activateInstalledShims(layout, releaseChannel, params.processEnv);
+  return promotion;
+}
+
+async function activateInstalledShims(
+  layout: FirstPartyInstallLayout,
+  releaseChannel: PublicReleaseRingId,
+  processEnv?: NodeJS.ProcessEnv,
+): Promise<void> {
   await syncInstalledFirstPartyShims({
-    componentId: params.componentId,
-    channel: params.channel,
+    componentId: layout.componentId,
+    channel: layout.channel,
     defaultReleaseChannelOverride: releaseChannel,
-    releaseRing: params.releaseRing,
-    processEnv: params.processEnv,
+    processEnv,
   });
 
-  if (shouldPersistDefaultManagedReleaseChannel(params.componentId, layout.channel)) {
+  if (shouldPersistDefaultManagedReleaseChannel(layout.componentId, layout.channel)) {
     await writeDefaultManagedReleaseChannel({
       releaseChannel,
-      processEnv: params.processEnv,
+      processEnv,
     });
   }
+}
 
-  return promotion;
+export async function selectInstalledCliReleaseChannel(params: Readonly<{
+  releaseChannel: PublicReleaseRingId;
+  processEnv?: NodeJS.ProcessEnv;
+}>): Promise<void> {
+  const { releaseChannel, processEnv } = params;
+  if (releaseChannel === 'alpha') throw new Error('Alpha uses the independent halpha launcher.');
+  const target = { componentId: 'happier-cli' as const, channel: releaseChannel, processEnv };
+  const layout = resolveFirstPartyInstallLayout(target);
+  await withFirstPartyPayloadMutationLock({
+    layout,
+    operation: async () => await withFirstPartyActivationLock({
+      activationLockTarget: resolveFirstPartyActivationLockTarget(layout),
+      happyHomeDir: layout.happyHomeDir,
+      operation: async () => {
+        const paths = resolveInstalledFirstPartyComponentPaths(target);
+        if (!existsSync(paths.resolvedBinaryPath ?? paths.binaryPath)) {
+          throw new Error(`Cannot set default release channel to ${getReleaseRingPublicLabel(releaseChannel)}: managed CLI install is missing`);
+        }
+        const snapshot = await captureShimActivationState({
+          layout,
+          processEnv,
+          defaultReleaseChannelOverride: releaseChannel,
+        });
+        try {
+          await activateInstalledShims(layout, releaseChannel, processEnv);
+        } catch (mutationError) {
+          try {
+            await restoreShimActivationState(snapshot);
+          } catch (restorationError) {
+            throw new FirstPartyPayloadStateRestoreIncompleteError({
+              mutationError,
+              restorationErrors: restorationError instanceof AggregateError
+                ? restorationError.errors
+                : [restorationError],
+            });
+          }
+          await discardActivationStateSnapshot(snapshot);
+          throw mutationError;
+        }
+        await discardActivationStateSnapshot(snapshot);
+      },
+    }),
+  });
 }
 
 /** Keep activation's current + previous and native users through the shared retention policy. */

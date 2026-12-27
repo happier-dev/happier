@@ -51,11 +51,11 @@ export async function syncInstalledFirstPartyShims(
     };
   }
 
-  await Promise.all(targets.map(async ({ shimPath, binaryPath }) => {
+  for (const { shimPath, binaryPath } of targets) {
     await mkdir(dirname(shimPath), { recursive: true });
     await rm(shimPath, { force: true, recursive: true });
     await symlink(relative(dirname(shimPath), binaryPath), shimPath);
-  }));
+  }
 
   return {
     shimPaths: targets.map((target) => target.shimPath),
