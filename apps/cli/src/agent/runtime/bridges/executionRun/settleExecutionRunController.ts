@@ -97,23 +97,19 @@ export async function settleExecutionRunController(args: Readonly<{
       // cleanup. Backend registrations also carry target input custody.
       await releaseExecutionRunSessionInput(args.controller);
       if (args.controller.kind === 'backend') {
-        const backend = args.controller.backend;
-        try {
-          await backend.abortPendingPermissionRequests?.('Execution run settled');
-        } catch {
-          // Permission cleanup is best effort, but it is awaited so a healthy
-          // runtime settles its exact pending rows before controller retirement.
-        } finally {
-          args.controller.currentInputPermissionRequestStore = undefined;
-        }
-        // Plugin cleanup starts only after terminal-marker custody is settled,
-        // but is deliberately detached. A provider may never settle dispose;
-        // terminal waiters and controller retirement remain host-owned truth.
+        const { controller, runId } = args;
+        const { backend } = controller;
+        // Keep the exact permission binding available to its cleanup. A delayed
+        // Home write cannot hold provider disposal or terminal waiters open.
+        void Promise.resolve()
+          .then(() => backend.abortPendingPermissionRequests?.('Execution run settled'))
+          .catch(() => logger.warnLocalFile('[EXECUTION RUN] Could not retire pending permissions', { runId }))
+          .finally(() => { controller.currentInputPermissionRequestStore = undefined; });
         void Promise.resolve()
           .then(async () => await backend.dispose())
           .catch(() => undefined);
       }
-      // A detached Run ends once its Agent has exited, so who waits for the end can resume it at once.
+      // An owned Agent must exit before the Run can be run again.
       // An exit that can't be verified keeps the controller, and Stop can try again.
       const agentExited = processStop ? await processStop.then(() => true, () => false) : true;
       if (agentExited && args.controllers.get(args.runId) === args.controller) {

@@ -2404,6 +2404,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
         throw new Error(`Agent runtime '${params.lease.agentId}' does not support sessions`);
     }
     const supportsResume = params.sessionCapabilities.open.includes('resume');
+    const processOwner = params.options.nativeProcessOwner ?? createNativeProcessCustodyForHost();
     const requireResume = () => {
         if (!supportsResume) throw createExecutionRunCodedError('execution_run_protocol_unsupported',
             `Agent runtime '${params.lease.agentId}' must declare Session resume support to reopen this Run`);
@@ -2491,6 +2492,8 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             // trigger a native open side effect after this host is unusable.
             try {
                 assertUsable();
+                const qualifier = sessionContext.context.session.services.nativeLaunch;
+                if (qualifier) bindAgentNativeProcessCustodyForHost(qualifier, processOwner);
             } catch (error) {
                 await sessionContext.dispose();
                 throw error;
@@ -2815,6 +2818,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
     };
 
     return Object.freeze({
+        stopOwnedProcesses: processOwner.custody.requestStop,
         async executeAction(actionId: string, input: unknown, actionRequestId: string) {
             const { sessionMcpContext } = await prepareSessionContext();
             if (!sessionMcpContext) return sessionActionTransportUnavailable();

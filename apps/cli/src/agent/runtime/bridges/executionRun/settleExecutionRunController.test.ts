@@ -3,13 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { settleExecutionRunController } from './settleExecutionRunController';
 
 describe('settleExecutionRunController', () => {
-  it('awaits this runtime permission cleanup before retiring the controller', async () => {
-    let finishPermissionCleanup!: () => void;
-    const abortPendingPermissionRequests = vi.fn(async () => {
-      await new Promise<void>((resolve) => {
-        finishPermissionCleanup = resolve;
-      });
-    });
+  it('retires only the ended Run while its permission cleanup is pending', async () => {
+    const permissionCleanup = Promise.withResolvers<void>();
+    const abortPendingPermissionRequests = vi.fn(() => permissionCleanup.promise);
     const resolveTerminal = vi.fn();
     const controller = {
       kind: 'backend',
@@ -36,18 +32,16 @@ describe('settleExecutionRunController', () => {
       ['run-2', sibling],
     ]);
 
-    const settlement = settleExecutionRunController({ runId: 'run-1', controller, controllers });
-    await vi.waitFor(() => expect(abortPendingPermissionRequests).toHaveBeenCalledOnce());
-    expect(resolveTerminal).not.toHaveBeenCalled();
-    expect(controllers.get('run-2')).toBe(sibling);
-    expect(siblingAbortPendingPermissionRequests).not.toHaveBeenCalled();
-
-    finishPermissionCleanup();
-    await settlement;
-
-    expect(resolveTerminal).toHaveBeenCalledOnce();
-    expect(controllers.has('run-1')).toBe(false);
-    expect(controllers.get('run-2')).toBe(sibling);
+    try {
+      await settleExecutionRunController({ runId: 'run-1', controller, controllers });
+      expect(abortPendingPermissionRequests).toHaveBeenCalledOnce();
+      expect(resolveTerminal).toHaveBeenCalledOnce();
+      expect(controllers.has('run-1')).toBe(false);
+      expect(controllers.get('run-2')).toBe(sibling);
+      expect(siblingAbortPendingPermissionRequests).not.toHaveBeenCalled();
+    } finally {
+      permissionCleanup.resolve();
+    }
   });
 
   it.each(['verified', 'unverified'] as const)('ends the Run for its waiters only after its Agent exit is %s', async (outcome) => {
