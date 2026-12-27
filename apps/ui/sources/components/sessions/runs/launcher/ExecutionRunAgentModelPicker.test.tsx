@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { AgentModelsProbeObservationSchema, type CapabilitiesInvokeRequest } from '@happier-dev/protocol/capabilities';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -235,10 +235,10 @@ it('offers the shared connect sheet instead of an empty account picker when an e
     expect(screen.findByTestId('execution-run-account:coderabbit:connect')).not.toBeNull();
     await screen.pressByTestIdAsync('execution-run-account:coderabbit:connect');
     const { ConnectSheetContent } = await import('@/components/settings/connectedServices/setup/ConnectSheetContent');
-    expect(screen.findAllByType(ConnectSheetContent)[0]?.props.request).toMatchObject({
+    await vi.waitFor(() => expect(screen.findAllByType(ConnectSheetContent)[0]?.props.request).toMatchObject({
         initialMachineTarget: { serverIdentityId: 'srv_review_connect', machineId },
         intent: 'add', service: choice.agentCatalogEntry!.connectedAccounts[0]!.service,
-    });
+    }), { timeout: 15_000 });
 });
 
 it.each([
