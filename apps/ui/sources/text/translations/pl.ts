@@ -12615,7 +12615,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       reject: "Odrzuć",
       requestChanges: "Poproś o zmiany",
       planMissing:
-        "Nie podano treści planu. Sprawdź plan w wiadomości powyżej albo poproś agenta, aby dołączył go do prośby o zatwierdzenie.",
+        "Nie podano treści planu. Sprawdź plan w sesji albo poproś agenta, aby dołączył go do prośby o zatwierdzenie.",
       requestChangesPlaceholder:
         "Napisz Claude, co chcesz zmienić w tym planie…",
       requestChangesSend: "Wyślij uwagi",

@@ -13683,7 +13683,7 @@ const enTools = {
     reject: 'Reject',
     requestChanges: 'Request changes',
     planMissing:
-      'Plan text was not provided. See the plan in the message above, or ask the agent to include it in the approval request.',
+      'Plan text was not provided. See the plan in the Session, or ask the agent to include it in the approval request.',
     requestChangesPlaceholder:
       'Tell Claude what you want to change in this plan…',
     requestChangesSend: 'Send feedback',

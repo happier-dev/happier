@@ -12777,7 +12777,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       reject: "Rechazar",
       requestChanges: "Solicitar cambios",
       planMissing:
-        "No se proporcionó el texto del plan. Consulta el plan en el mensaje anterior o pide al agente que lo incluya en la solicitud de aprobación.",
+        "No se proporcionó el texto del plan. Consulta el plan en la sesión o pide al agente que lo incluya en la solicitud de aprobación.",
       requestChangesPlaceholder:
         "Dile a Claude qué quieres cambiar de este plan…",
       requestChangesSend: "Enviar comentarios",

@@ -12888,7 +12888,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       reject: "Rejeitar",
       requestChanges: "Solicitar alterações",
       planMissing:
-        "O texto do plano não foi fornecido. Veja o plano na mensagem acima ou peça ao agente para incluí-lo na solicitação de aprovação.",
+        "O texto do plano não foi fornecido. Veja o plano na sessão ou peça ao agente para incluí-lo na solicitação de aprovação.",
       requestChangesPlaceholder:
         "Diga ao Claude o que você quer mudar neste plano…",
       requestChangesSend: "Enviar feedback",

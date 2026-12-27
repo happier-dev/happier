@@ -12442,7 +12442,7 @@ export const zhHans: TranslationStructure = {
       reject: "拒绝",
       requestChanges: "请求修改",
       planMissing:
-        "未提供计划文本。请查看上方消息中的计划，或请代理在审批请求中包含计划文本。",
+        "未提供计划文本。请在会话中查看计划，或请代理在审批请求中包含计划文本。",
       requestChangesPlaceholder: "告诉 Claude 你希望如何修改这个计划…",
       requestChangesSend: "发送反馈",
       requestChangesEmpty: "请填写你希望修改的内容。",

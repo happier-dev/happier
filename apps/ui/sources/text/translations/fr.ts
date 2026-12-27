@@ -12613,7 +12613,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       reject: "Rejeter",
       requestChanges: "Demander des changements",
       planMissing:
-        "Le texte du plan n’a pas été fourni. Consulte le plan dans le message ci-dessus, ou demande à l’agent de l’inclure dans la demande d’approbation.",
+        "Le texte du plan n’a pas été fourni. Consulte le plan dans la session, ou demande à l’agent de l’inclure dans la demande d’approbation.",
       requestChangesPlaceholder:
         "Dis à Claude ce que tu veux changer dans ce plan…",
       requestChangesSend: "Envoyer le retour",

@@ -10547,7 +10547,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             approve: '批准計畫',
             reject: '拒絕',
             requestChanges: '要求修改',
-            planMissing: '未提供計畫文字。請查看上方訊息中的計畫，或請代理在審批請求中包含計畫文字。',
+            planMissing: '未提供計畫文字。請在工作階段中查看計畫，或請代理在審批請求中包含計畫文字。',
             requestChangesPlaceholder: '告訴 Claude 你希望如何修改這個計畫…',
             requestChangesSend: '送出回饋',
             requestChangesEmpty: '請填寫你希望修改的內容。',

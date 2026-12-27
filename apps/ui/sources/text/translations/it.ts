@@ -12943,7 +12943,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       reject: "Rifiuta",
       requestChanges: "Richiedi modifiche",
       planMissing:
-        "Il testo del piano non è stato fornito. Consulta il piano nel messaggio precedente oppure chiedi all’agente di includerlo nella richiesta di approvazione.",
+        "Il testo del piano non è stato fornito. Consulta il piano nella sessione oppure chiedi all’agente di includerlo nella richiesta di approvazione.",
       requestChangesPlaceholder:
         "Spiega a Claude cosa vuoi cambiare in questo piano…",
       requestChangesSend: "Invia feedback",
