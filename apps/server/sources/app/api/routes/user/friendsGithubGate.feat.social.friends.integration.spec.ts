@@ -482,6 +482,43 @@ describe("Friends + GitHub gating (integration)", () => {
         await app.close();
     });
 
+    it("continues past the first page when the last username is as long as the Home allows", async () => {
+        applyFriendsRouteEnv(harness);
+
+        const app = createTestApp();
+        await userRoutes(app as any);
+        await app.ready();
+
+        const current = await db.account.create({
+            data: { publicKey: "pk-search-long-current", username: "search_long_current" },
+            select: { id: true },
+        });
+        const prefix = "\u9577".repeat(126);
+        const matches = await Promise.all(Array.from({ length: 11 }, async (_, index) => await db.account.create({
+            data: { publicKey: `pk-search-long-${index}`, username: `${prefix}${String(index).padStart(2, "0")}` },
+            select: { id: true },
+        })));
+
+        const first = await app.inject({
+            method: "GET",
+            url: `/v1/user/search?${new URLSearchParams({ query: prefix })}`,
+            headers: { "x-test-user-id": current.id },
+        });
+        expect(first.statusCode, first.body).toBe(200);
+        const firstBody = first.json() as { users: Array<{ id: string }>; nextCursor: string | null };
+        expect(firstBody.users).toHaveLength(10);
+
+        const second = await app.inject({
+            method: "GET",
+            url: `/v1/user/search?${new URLSearchParams({ query: prefix, cursor: firstBody.nextCursor! })}`,
+            headers: { "x-test-user-id": current.id },
+        });
+        expect(second.statusCode, second.body).toBe(200);
+        expect((second.json() as { users: Array<{ id: string }> }).users.map((user) => user.id)).toEqual([matches[10]!.id]);
+
+        await app.close();
+    });
+
     it("GET /v1/user/search uses portable prefix filters with provider mysql", async () => {
         applyFriendsRouteEnv(harness, {
             HAPPIER_SERVER_FLAVOR: "light",

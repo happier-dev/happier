@@ -3,7 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { ImageRefSchema } from '../common/imageRef.js';
 import { ProfileBadgeSchema } from '../common/profileBadge.js';
 import { AccountRecipientEnvelopeReadinessSchema } from '../account/encryptionMode.js';
-import { KEYSET_CURSOR_MAX_LENGTH_V1 } from '../pagination/keysetCursorV1.js';
+import { keysetCursorMaxEncodedLengthV1 } from '../pagination/keysetCursorV1.js';
 import { readAccountNameFromLegacyProfileV1 } from '../account/accountDisplayProfileV1.js';
 
 export const RelationshipStatusSchema = lazyZodSchema(() => z.enum(['none', 'requested', 'pending', 'friend', 'rejected']));
@@ -56,13 +56,18 @@ export type UserRecipientEnvelopeResponse = z.infer<typeof UserRecipientEnvelope
 export const FriendsResponseSchema = lazyZodSchema(() => z.object({ friends: z.array(UserProfileSchema) }));
 export type FriendsResponse = z.infer<typeof FriendsResponseSchema>;
 
+const USERNAME_MAX_LENGTH = 128;
+const ACCOUNT_ID_MAX_LENGTH = 256;
+/** The continuation carries a username and an Account ID, so it must fit the longest username a Home may allow. */
+export const USERS_SEARCH_CURSOR_MAX_LENGTH_V1 = keysetCursorMaxEncodedLengthV1([USERNAME_MAX_LENGTH, ACCOUNT_ID_MAX_LENGTH]);
+
 /**
  * Username discovery is a keyset-paged directory. The continuation is opaque
  * and query-bound by the server; clients only carry it back unchanged.
  */
 export const UsersSearchQueryV1Schema = lazyZodSchema(() => z.strictObject({
   query: z.string(),
-  cursor: z.optional(z.string().check(z.minLength(1), z.maxLength(KEYSET_CURSOR_MAX_LENGTH_V1))),
+  cursor: z.optional(z.string().check(z.minLength(1), z.maxLength(USERS_SEARCH_CURSOR_MAX_LENGTH_V1))),
   /** Narrow the directory to Accounts the caller may name in a collaboration grant. */
   purpose: z.optional(z.literal('collaboration')),
 }));
@@ -72,7 +77,7 @@ export const UsersSearchResponseSchema = lazyZodSchema(() => z.object({
   users: z.array(UserProfileSchema),
   // Optional while current clients can still meet a released Home. Absence is
   // the released bounded result and therefore has no continuation.
-  nextCursor: z.optional(z.nullable(z.string().check(z.minLength(1), z.maxLength(KEYSET_CURSOR_MAX_LENGTH_V1)))),
+  nextCursor: z.optional(z.nullable(z.string().check(z.minLength(1), z.maxLength(USERS_SEARCH_CURSOR_MAX_LENGTH_V1)))),
 }));
 export type UsersSearchResponse = z.infer<typeof UsersSearchResponseSchema>;
 
