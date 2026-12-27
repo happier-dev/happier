@@ -2,9 +2,9 @@ import dotenv from "dotenv";
 import { execSync } from "node:child_process";
 import { parseDevFullArgs } from "./dev.fullArgs";
 
-const args = parseDevFullArgs(process.argv.slice(2), process.env);
-
 dotenv.config({ path: '.env.dev', quiet: true });
+
+const args = parseDevFullArgs(process.argv.slice(2), process.env);
 process.env.PORT = String(args.port);
 
 if (args.killPort) {

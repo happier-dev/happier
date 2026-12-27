@@ -22,6 +22,41 @@ async function receive(child: ChildProcess) {
     ]);
 }
 
+async function prepareDevFullFixture(dir: string) {
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
+    await mkdir(join(dir, 'scripts'));
+    await mkdir(join(dir, 'sources'));
+    await symlink(resolve(__dirname, '../node_modules'), join(dir, 'node_modules'), 'junction');
+    for (const name of ['dev.full.ts', 'dev.fullArgs.ts']) {
+        await copyFile(join(__dirname, name), join(dir, 'scripts', name));
+    }
+    await writeFile(join(dir, 'sources', 'main.ts'), 'process.stdout.write(String(process.env.PORT));\n');
+}
+
+it.each([
+    { env: {}, args: [], filePort: '4101', port: '4101' },
+    { env: { PORT: '4102' }, args: [], filePort: '4101', port: '4102' },
+    { env: { PORT: '4102' }, args: ['--port=4103'], filePort: '4101', port: '4103' },
+    { env: {}, args: ['--port=4104'], filePort: 'invalid', port: '4104' },
+])('passes port $port to server startup', async ({ env, args, filePort, port }) => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-server-dev-full-'));
+    try {
+        await prepareDevFullFixture(dir);
+        await writeFile(join(dir, '.env.dev'), `PORT=${filePort}\n`);
+        const result = spawnSync(process.execPath, [
+            '--import', import.meta.resolve('tsx'), './scripts/dev.full.ts', ...args,
+        ], {
+            cwd: dir,
+            env: { PATH: process.env.PATH, HOME: dir, ...env },
+            encoding: 'utf8',
+        });
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toBe(port);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
 it('stops its port listener while the connected client stays alive', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-server-dev-full-'));
     const listener = startFixture(`
@@ -40,14 +75,7 @@ it('stops its port listener while the connected client stays alive', async () =>
         `, [String(port)]);
         expect(await receive(client.child)).toBe('connected');
 
-        await writeFile(join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
-        await mkdir(join(dir, 'scripts'));
-        await mkdir(join(dir, 'sources'));
-        await symlink(resolve(__dirname, '../node_modules'), join(dir, 'node_modules'), 'junction');
-        for (const name of ['dev.full.ts', 'dev.fullArgs.ts']) {
-            await copyFile(join(__dirname, name), join(dir, 'scripts', name));
-        }
-        await writeFile(join(dir, 'sources', 'main.ts'), 'process.stdout.write(String(process.env.PORT));\n');
+        await prepareDevFullFixture(dir);
         // The lsof boundary returns only the PIDs created by this test.
         await writeFile(join(dir, 'lsof'), `#!/bin/sh
 [ "$2" = "tcp:${port}" ] || exit 1
