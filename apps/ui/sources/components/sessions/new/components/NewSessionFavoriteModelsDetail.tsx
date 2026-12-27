@@ -95,9 +95,8 @@ type FavoriteModelOption = Readonly<{
     disabled?: boolean;
 }>;
 
-type FavoriteModelChoice = Omit<FavoriteModelTogglePayload, 'modelSelection'> & {
-    modelId: string;
-    modelSelection: SessionModelSelection;
+type FavoriteModelChoice = FavoriteModelTogglePayload & {
+    modelSelection: FavoriteModelSelectionV1['selection'];
     modelConfigOptions?: Parameters<typeof sanitizeNewSessionConfigOverridesForModelSelection>[0]['selectedModelConfigOptions'];
 };
 

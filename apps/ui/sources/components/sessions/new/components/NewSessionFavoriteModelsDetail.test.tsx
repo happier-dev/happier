@@ -1354,6 +1354,40 @@ describe('NewSessionFavoriteModelsDetail', () => {
         expect(onRemoveFavoriteModelSelection).toHaveBeenCalledWith(favorite);
     });
 
+    it('says that a favorite saved with an account can no longer be chosen', async () => {
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        const purpose = { consumer: { pluginId: 'happier.provider.vercel-ai-gateway', localId: 'vercel-ai-gateway' }, purpose: 'model-inference' };
+        const favorite = FavoriteModelSelectionV1Schema.parse({
+            selection: { v: 2, updatedAt: 1, ref: { source: 'connected_account', agentTargetKey, purpose,
+                modelId: 'anthropic/claude-sonnet-4.6', endpointTemplateId: 'vercel-anthropic' } },
+            connectedAccountBinding: { purpose, target: { kind: 'account', account: {
+                service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'vercel-work',
+            } } },
+        });
+        const { NewSessionFavoriteModelsDetail } = await import('./NewSessionFavoriteModelsDetail');
+
+        await renderScreen(<NewSessionFavoriteModelsDetail
+            favoriteModelSelections={[favorite]}
+            resolvedBackendEntries={[createBuiltInEntry('claude', 'Claude')]}
+            selectedBackendTargetKey={agentTargetKey}
+            selectedModelId="default"
+            selectedMachineId="machine-1"
+            capabilityServerId="server-1"
+            projectionCurrent
+            cwd="/repo"
+            settings={settings}
+            onSelectFavoriteModel={vi.fn()}
+            onToggleFavoriteModel={vi.fn()}
+            onRemoveFavoriteModelSelection={vi.fn()}
+        />);
+
+        const option = optionPickerOverlayProps.at(-1)?.options.find(({ label }) => label === 'anthropic/claude-sonnet-4.6');
+        expect(option?.disabled).toBe(true);
+        const { en } = await import('@/text/translations/en');
+        expect(option?.description).toContain('session.startFailure.modelUnavailable');
+        expect(en.session.startFailure.modelUnavailable).toBeTruthy();
+    });
+
     it('routes an extended-context favorite control through model selection instead of config overrides', async () => {
         const onSelectFavoriteModel = vi.fn();
         const onSelectFavoriteModelOptionValue = vi.fn();

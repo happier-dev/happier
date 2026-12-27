@@ -300,6 +300,7 @@ function resolveSessionStartupFailureCause(
         || isAgentIsolationLaunchMaterialFailureCode(preparation)) {
         return t('errors.agentIsolationUnavailable');
     }
+    if (preparation === 'project_account_rows_unavailable') return t('workflows.readState.storageBody');
     if (preparation === REASONING_EFFORT_NOT_ALLOWED) {
         return teamCredentialShareRefusalForMember(preparation, undefined, failureCause?.actionCause);
     }

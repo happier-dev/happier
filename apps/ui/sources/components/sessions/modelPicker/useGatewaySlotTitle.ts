@@ -64,7 +64,7 @@ function useModelSlotPresentations(
     const unavailableReason = React.useCallback((target: SlotTarget) => {
         const presentation = presentationsByKey[slotTargetKey(target)];
         return presentation?.unavailableReason ?? (resolved && presentation?.targetMissing
-            ? t('connectedServices.purposeTargets.targetMissing') : t('startFailure.modelUnavailable'));
+            ? t('connectedServices.purposeTargets.targetMissing') : t('session.startFailure.modelUnavailable'));
     }, [presentationsByKey, resolved]);
     return { slotTitle, unavailableReason };
 }
