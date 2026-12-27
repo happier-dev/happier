@@ -62,6 +62,7 @@ export type QualifiedExternalSessionHookTransportIngress = Readonly<{
     enable(principalRef: string): Readonly<{ state: string }>;
     disable(principalRef: string): Readonly<{ state: string }>;
     revoke(principalRef: string): Readonly<{ state: string }>;
+    proveListener(challenge: string, signal: AbortSignal): Promise<readonly string[]>;
     handleAuthenticatedEvent(
         input: QualifiedExternalSessionHookDeliveryInput,
     ): Promise<QualifiedExternalSessionHookDeliveryResult>;
@@ -347,6 +348,8 @@ export async function startQualifiedExternalSessionHookListener(
         ?? resolveCliRuntimeAssetPath('scripts', 'session_hook_forwarder.cjs');
     const server = await startSessionHookServerWithPersistedPortTakeover({
         ...(persistedPort === null ? {} : { requestedPort: persistedPort }),
+        proveQualifiedExternalSessionListener: async (challenge, signal) =>
+            await params.ingress.proveListener(challenge, signal),
         onQualifiedExternalSessionHook: async (request) =>
             await params.ingress.handleAuthenticatedEvent(request),
     }, { predecessorPid: params.predecessorPid, signal: params.signal });

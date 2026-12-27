@@ -235,6 +235,9 @@ function createIngressRecorder() {
             revoked.push(principalRef);
             return { state: 'revoked' };
         },
+        async proveListener() {
+            return [];
+        },
         async handleAuthenticatedEvent() {
             return { state: 'ignored' };
         },

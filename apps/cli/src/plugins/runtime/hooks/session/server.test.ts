@@ -695,7 +695,7 @@ describe('startSessionHookServer', () => {
 
   it.each([
     { hookEventName: 'Stop', qualifiedExternalSession: false, route: '/hook/session-start' },
-    { hookEventName: 'SessionStart', qualifiedExternalSession: true, route: QUALIFIED_EXTERNAL_SESSION_HOOK_PATH },
+    { hookEventName: 'SessionStart', qualifiedExternalSession: true, route: `${QUALIFIED_EXTERNAL_SESSION_HOOK_PATH}/proof` },
   ])('fails open when $route accepts an observation and withholds its response', async ({
     hookEventName, qualifiedExternalSession, route,
   }) => {

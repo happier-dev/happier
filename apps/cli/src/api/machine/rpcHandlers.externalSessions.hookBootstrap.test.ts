@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, open, readFile, rm } from 'node:fs/promises';
 import { createServer, type RequestListener } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -200,6 +200,14 @@ it.each([
       getServerFeaturesSnapshot: () => snapshot,
     });
     await readStarted.promise;
+    if (startup === 'restored') {
+      const challenge = randomBytes(32).toString('base64url');
+      const proof = await fetch(`http://127.0.0.1:${port}${QUALIFIED_EXTERNAL_SESSION_HOOK_PATH}/proof`, {
+        headers: { 'x-happier-hook-challenge': challenge, Connection: 'close' },
+      });
+      expect((await proof.text()).split('\n'))
+        .toContain(createHmac('sha256', token).update(`happier-hook-listener:${port}:${challenge}`).digest('base64url'));
+    }
     expect(await sendStop(token)).toBe(expectedStatus);
     if (startup === 'restored') {
       expect(await sendStop(randomBytes(32).toString('base64url'))).toBe(403);

@@ -106,6 +106,8 @@ export type StartSessionHookServerOptions = Readonly<{
     ) => number | null | undefined | Promise<number | null | undefined>;
     requestReadTimeoutMs?: number;
     publishHostEvent?: (name: string, payload?: unknown) => Promise<void>;
+    /** One proof per known hook secret; the hook looks for its own. */
+    proveQualifiedExternalSessionListener?: (challenge: string, signal: AbortSignal) => Promise<readonly string[]>;
     onQualifiedExternalSessionHook?: (
         request: QualifiedExternalSessionHookRequest,
     ) => Promise<QualifiedExternalSessionHookResponse>;
@@ -287,6 +289,29 @@ function readQualifiedExternalSessionHookBody(
         forwardingStartedAtMs: Number(data.forwardingStartedAtMs),
         nativePayload: nativePayload.data as JsonValue,
     };
+}
+
+async function handleQualifiedExternalSessionProof(
+    req: IncomingMessage,
+    res: ServerResponse,
+    options: StartSessionHookServerOptions,
+): Promise<void> {
+    const challenge = req.headers['x-happier-hook-challenge'];
+    if (!options.proveQualifiedExternalSessionListener
+        || typeof challenge !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(challenge)) {
+        res.writeHead(403).end('forbidden');
+        return;
+    }
+    req.resume();
+    const controller = new AbortController();
+    res.once('close', () => controller.abort());
+    try {
+        const proofs = await options.proveQualifiedExternalSessionListener(
+            `${req.socket.localPort}:${challenge}`, controller.signal);
+        res.writeHead(200, { 'Content-Type': 'text/plain' }).end(proofs.join('\n'));
+    } catch {
+        if (!res.destroyed) res.writeHead(403).end('forbidden');
+    }
 }
 
 async function handleQualifiedExternalSessionHook(
@@ -663,6 +688,10 @@ export async function startSessionHookServer(
                 && req.url === QUALIFIED_EXTERNAL_SESSION_HOOK_PATH
             ) {
                 void handleQualifiedExternalSessionHook(req, res, options);
+                return;
+            }
+            if (req.method === 'GET' && req.url === `${QUALIFIED_EXTERNAL_SESSION_HOOK_PATH}/proof`) {
+                void handleQualifiedExternalSessionProof(req, res, options);
                 return;
             }
             res.writeHead(404).end('not found');
