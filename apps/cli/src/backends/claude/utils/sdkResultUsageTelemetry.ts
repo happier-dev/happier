@@ -4,13 +4,14 @@ import type { SDKResultMessage } from '@/backends/claude/sdk'
 type ClaudeResultModelUsageEntry = NonNullable<SDKResultMessage['modelUsage']>[string]
 
 export type ClaudeSdkResultUsageTelemetry = Readonly<{
-    modelId: string
+    modelId?: string
     usage: Usage
 }>
 
 export type BuildClaudeSdkResultUsageTelemetryOptions = Readonly<{
     contextUsedTokens?: number | null
     contextModelId?: string | null
+    contextChanged?: boolean
 }>
 
 function readNonNegativeInteger(value: unknown): number | undefined {
@@ -84,23 +85,34 @@ export function buildClaudeSdkResultUsageTelemetry(
     result: SDKResultMessage,
     options: BuildClaudeSdkResultUsageTelemetryOptions = {},
 ): ClaudeSdkResultUsageTelemetry | null {
-    if (result.subtype !== 'success') return null
-
     const selectedModelUsage = selectResultModelUsage(result.modelUsage, options.contextModelId)
-    if (!selectedModelUsage) return null
+    const contextUsedTokens = readNonNegativeInteger(options.contextUsedTokens)
+    const contextOnly = (): ClaudeSdkResultUsageTelemetry | null => {
+        if (!options.contextChanged || contextUsedTokens === undefined) return null
+        const modelId = selectedModelUsage?.modelId ?? options.contextModelId
+        return {
+            ...(modelId ? { modelId } : {}),
+            usage: {
+                input_tokens: 0,
+                output_tokens: 0,
+                context_only: true,
+                context_used_tokens: contextUsedTokens,
+                ...(selectedModelUsage ? { context_window_tokens: selectedModelUsage.contextWindowTokens } : {}),
+            },
+        }
+    }
+    if (result.subtype !== 'success' || !selectedModelUsage) return contextOnly()
 
     const inputTokens = readNonNegativeInteger(result.usage?.input_tokens)
         ?? readNonNegativeInteger(selectedModelUsage.usage.inputTokens)
     const outputTokens = readNonNegativeInteger(result.usage?.output_tokens)
         ?? readNonNegativeInteger(selectedModelUsage.usage.outputTokens)
-    if (inputTokens === undefined || outputTokens === undefined) return null
+    if (inputTokens === undefined || outputTokens === undefined) return contextOnly()
 
     const cacheCreationInputTokens = readNonNegativeInteger(result.usage?.cache_creation_input_tokens)
         ?? readNonNegativeInteger(selectedModelUsage.usage.cacheCreationInputTokens)
     const cacheReadInputTokens = readNonNegativeInteger(result.usage?.cache_read_input_tokens)
         ?? readNonNegativeInteger(selectedModelUsage.usage.cacheReadInputTokens)
-    const contextUsedTokens = readNonNegativeInteger(options.contextUsedTokens)
-
     return {
         modelId: selectedModelUsage.modelId,
         usage: {

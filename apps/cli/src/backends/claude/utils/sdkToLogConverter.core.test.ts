@@ -282,6 +282,15 @@ describe('SDKToLogConverter core conversion', () => {
       converter.observeMainStreamEvent({ type: 'message_delta', usage: { output_tokens: 6 } });
       converter.observeMainStreamEvent({ type: 'message_stop' });
       expectContext(1_617);
+
+      completeRequest(740, 2_000);
+      converter.observeMainStreamEvent({ type: 'message_start', message: { usage: { input_tokens: 99_000 } } });
+      expect(converter.convert({ ...result, subtype: 'error_during_execution', is_error: true })).toMatchObject({
+        message: { usage: { input_tokens: 0, output_tokens: 0, context_only: true, context_used_tokens: 2_740 } },
+      });
+
+      converter.convert({ type: 'system', subtype: 'compact_boundary', compact_metadata: { pre_tokens: 2_740 } });
+      expect(converter.convert(result)).not.toHaveProperty('message.usage.context_used_tokens');
     });
 
     it('converts successful result usage into assistant usage telemetry with the runtime context window', () => {

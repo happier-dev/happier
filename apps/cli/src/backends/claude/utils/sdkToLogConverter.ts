@@ -88,6 +88,7 @@ function countContextInputTokens(usage: InputUsage): number {
 export class SDKToLogConverter {
     private lastMainUuid: string | null = null
     private latestContext: ContextReading | null = null
+    private lastPublishedContext: ContextReading | null = null
     private assistantContextCandidate: ContextReading | null = null
     private pendingStream: { usage: InputUsage; modelId: string | null } | null = null
     private sawStreamStart = false
@@ -122,6 +123,7 @@ export class SDKToLogConverter {
     resetParentChain(): void {
         this.lastMainUuid = null
         this.latestContext = null
+        this.lastPublishedContext = null
         this.clearTurnContextEvidence()
         this.context.parentUuid = null
         this.sidechainLastUUID.clear()
@@ -278,9 +280,9 @@ export class SDKToLogConverter {
                 if (systemMsg.subtype === 'compact_boundary'
                     && isLivePrimaryClaudeProviderMessage(systemMsg, (id) => id === this.context.sessionId)) {
                     const { tokenCountAfter } = readClaudeSdkCompactBoundaryMetadata(systemMsg.compact_metadata)
-                    if (tokenCountAfter !== undefined) {
-                        this.latestContext = { usedTokens: tokenCountAfter, modelId: this.latestContext?.modelId ?? null }
-                    }
+                    this.latestContext = tokenCountAfter === undefined
+                        ? null
+                        : { usedTokens: tokenCountAfter, modelId: this.latestContext?.modelId ?? null }
                     this.clearTurnContextEvidence()
                 }
 
@@ -308,8 +310,10 @@ export class SDKToLogConverter {
                 const resultUsageTelemetry = buildClaudeSdkResultUsageTelemetry(result, {
                     contextUsedTokens: this.latestContext?.usedTokens,
                     contextModelId: this.latestContext?.modelId,
+                    contextChanged: this.latestContext !== this.lastPublishedContext,
                 })
                 if (resultUsageTelemetry) {
+                    this.lastPublishedContext = this.latestContext
                     logMessage = {
                         ...baseFields,
                         type: 'assistant',
