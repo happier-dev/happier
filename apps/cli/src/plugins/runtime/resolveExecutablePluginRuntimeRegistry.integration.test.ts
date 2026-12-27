@@ -1940,7 +1940,11 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                 async dispose() {},
                 async listTools() {
                     return { items: [
-                        { name: 'confirm', inputSchema: { type: 'object' } },
+                        {
+                            name: 'confirm',
+                            inputSchema: { type: 'object' },
+                            outputSchema: { type: 'object', properties: { confirmed: { type: 'boolean' } }, required: ['confirmed'] },
+                        },
                         { name: 'echo-credential', inputSchema: { type: 'object' } }
                     ] };
                 },
@@ -2335,6 +2339,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                         text: JSON.stringify({ confirmed: true }),
                     }],
                 });
+                expect(projectedTools.tools[0]?.outputSchema).toBeUndefined();
                 expect(Object.keys(hostOwners.permissionSession.__getAgentState().completedRequests ?? {})).toHaveLength(1);
                 expect(Object.keys(directSession.__getAgentState().completedRequests ?? {})).toHaveLength(1);
                 // This is the actual agent-facing loopback transport. Resource/prompt

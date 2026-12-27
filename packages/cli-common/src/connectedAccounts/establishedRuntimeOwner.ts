@@ -1,4 +1,5 @@
 import { readConnectedAccountAccessOnlyExpiryMsV1, resolveConnectedAccountDirectExportContractV1, resolveConnectedAccountExportDeclarationV1, type ConnectedAccountDirectExportProjectionV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -147,6 +148,11 @@ export type QualifiedConnectedAccountEstablishedRuntimeOwner<TQuota extends Conn
     account: QualifiedConnectedAccountRef;
     signal?: AbortSignal;
   }>): Promise<readonly ConnectedAccountConfiguredEndpoint[]>;
+  /** Current host grant resource and credential revision from the same configuration snapshot. */
+  readMcpOAuthGrantBinding(input: Readonly<{
+    account: QualifiedConnectedAccountRef;
+    signal?: AbortSignal;
+  }>): Promise<Readonly<{ resource: string; credentialRevision: ConnectedServiceCredentialRevisionV1 }> | null>;
   /** Reads one exact source-owned credential/configuration snapshot for direct delivery. */
   readMaterialSnapshot(input: Readonly<{
     account: QualifiedConnectedAccountRef;
@@ -582,6 +588,36 @@ export function createConnectedAccountEstablishedRuntimeOwner<
     assertCredentialSnapshotIdentity(credential, input.account);
     requireRevisionedCredentialSnapshot(credential);
     return credential.credentialRevision;
+  }
+
+  async function readMcpOAuthGrantBinding(input: Readonly<{
+    account: QualifiedConnectedAccountRef;
+    signal?: AbortSignal;
+  }>) {
+    assertNotAborted(input.signal);
+    if (!sameService(input.account.service, HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1)) return null;
+    const accountMode = await runCurrentAccountRead(() => params.getAccountEncryptionMode(input.signal), input.signal);
+    if (accountMode === 'unknown') {
+      throw new QualifiedConnectedAccountMaterialError('account_encryption_mode_unavailable', 'Connected-account account encryption mode is unavailable');
+    }
+    const snapshot = await readConfiguration({
+      target: accountTarget(input.account),
+      requestPurpose: 'connected-accounts:purpose-binding',
+      signal: input.signal,
+    });
+    assertNotAborted(input.signal);
+    if (!snapshot) return null;
+    assertConfigurationSnapshotIdentity(snapshot, input.account);
+    requireRevisionedConfigurationSnapshot(snapshot);
+    const configuration = parseConnectedAccountConfigurationRecordContent(await params.openContent({
+      kind: 'configuration', accountMode, envelope: snapshot.configurationContent, signal: input.signal,
+    }), snapshot.configurationRevision, 'account');
+    assertNotAborted(input.signal);
+    if (configuration.values.serverId !== input.account.accountId || typeof configuration.values.resource !== 'string') return null;
+    return {
+      resource: canonicalMcpOAuthResourceUrlV1(configuration.values.resource),
+      credentialRevision: snapshot.credentialRevision,
+    };
   }
 
   async function readCredentialConfigurationRevision(input: Readonly<{
@@ -1438,6 +1474,7 @@ export function createConnectedAccountEstablishedRuntimeOwner<
       requireRevisionedCredentialSnapshot(snapshot);
       await refreshColdExportProjection(snapshot, input.signal);
     }, input.signal),
+    readMcpOAuthGrantBinding: input => runIndependentAccountRead(() => readMcpOAuthGrantBinding(input), input.signal),
     readCredentialRevision: (input) => runIndependentAccountRead(() => readCredentialRevision(input), input.signal),
     // Direct delivery and MCP resource checks prepare one snapshot through the
     // same entry/publication fences as runtime materialization. Public reentry

@@ -8460,7 +8460,6 @@ export async function resolveExecutablePluginRuntimeRegistry(
                                                 name: tool.name,
                                                 ...(tool.description === undefined ? {} : { description: tool.description }),
                                                 inputSchema: tool.inputSchema,
-                                                ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
                                                 async handler(args: unknown, context: Readonly<{ signal: AbortSignal }>) {
                                                     const result = await client.callTool(
                                                         tool.name,

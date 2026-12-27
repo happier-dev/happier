@@ -31,7 +31,7 @@ export type McpRequestAuthIssuanceContext = Readonly<{
   catalogCredentials?: StoredCredentials;
   /** From this Session's retained preparation or the finite Machine Test admission. */
   admittedPluginRemote?: McpPluginItemMetadataV1['remote'];
-  establishedOwner: Pick<QualifiedConnectedAccountEstablishedRuntimeOwner, 'readMaterialSnapshot'>;
+  establishedOwner: Pick<QualifiedConnectedAccountEstablishedRuntimeOwner, 'readMcpOAuthGrantBinding'>;
   activatePurposeBindings: ConnectedAccountPurposeBindingOwner['activatePurposeBindings'];
   registry: ConnectedAccountRequestAuthSubjectRegistry;
   httpPort: number;
@@ -85,10 +85,6 @@ export async function issueMcpRequestAuthCapability(
       if (!server || server.transport === 'stdio' || !remote || remote.auth?.kind !== 'oauth') throw new Error('mcp_request_auth_not_active');
       if (canonicalMcpOAuthResourceUrlV1(remote.url) !== resource) throw new Error('mcp_resource_mismatch');
     }
-    const grant = await context.establishedOwner.readMaterialSnapshot({ account, signal: requestSignal });
-    const storedResource = grant.configuration?.values.resource;
-    if (typeof storedResource !== 'string' || canonicalMcpOAuthResourceUrlV1(storedResource) !== resource) throw new Error('mcp_resource_mismatch');
-    if (!await grant.isCurrent()) throw new Error('mcp_request_auth_not_active');
     if (input.executionRun) {
       if (!context.parentSessionId || !context.readExecutionRunAuthority) throw new Error('mcp_request_auth_not_active');
       const proof = SessionExecutionRunBrokerAuthorityRequestV1Schema.parse({ v: 1, executionRunId: input.executionRun.runId,
@@ -97,10 +93,14 @@ export async function issueMcpRequestAuthCapability(
       if (current.status !== 'current' || current.executionRunId !== input.executionRun.runId
         || current.occurrenceId !== input.executionRun.occurrenceId || current.parentSessionId !== context.parentSessionId) throw new Error('mcp_request_auth_not_active');
     }
-    // Nested catalog/credential readers share the opening proof. Re-measure
+    // Nested catalog and Run readers share the opening proof. Re-measure
     // requester authority after those reads, before it can authorize an effect.
     await (() => context.assertCurrent(requestSignal))();
     if (!context.isCurrent() || requestSignal.aborted) throw new Error('mcp_request_auth_not_active');
+  };
+  const assertGrantResource = async () => {
+    const grant = await context.establishedOwner.readMcpOAuthGrantBinding({ account, signal });
+    if (grant?.resource !== resource) throw new Error('mcp_resource_mismatch');
   };
   const validateCurrent = async (requestSignal: AbortSignal): Promise<boolean> => {
     try {
@@ -125,6 +125,7 @@ export async function issueMcpRequestAuthCapability(
           lifetimeToken: catalogLifetime, signal, maintainSource: false }));
         if (catalog.status === 'unavailable') throw new McpServerCatalogUnavailableError(catalog.reason);
       }
+      await assertGrantResource();
       await assertAdmitted(signal);
     })());
   } catch (error) {
@@ -154,7 +155,10 @@ export async function issueMcpRequestAuthCapability(
       materializationId: input.materializationId, httpPort: context.httpPort,
       onRetire: () => { unregister?.(); lease.dispose(); },
       finalizeStagedAuthorityCommit: async (_descriptor, commit) => {
-        if (!await observe('authority_commit', () => validateCurrent(signal))) throw new Error('mcp_request_auth_not_active');
+        await observe('authority_commit', async () => {
+          await assertGrantResource();
+          await assertAdmitted(signal);
+        });
         commit();
       },
     });

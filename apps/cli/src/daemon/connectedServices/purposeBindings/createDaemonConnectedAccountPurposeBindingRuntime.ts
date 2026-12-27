@@ -66,7 +66,7 @@ type QualifiedConnectedAccountMaterializationOwner = Pick<
   'invokeWithReceipt' | 'invokeDirectMaterial'
 > & Partial<Pick<
   QualifiedConnectedAccountEstablishedRuntimeOwner,
-  'readCredentialRevision' | 'readCredentialConfigurationRevision'
+  'readCredentialRevision' | 'readCredentialConfigurationRevision' | 'readMcpOAuthGrantBinding'
 >>;
 
 type ResolvedDaemonConnectedAccountService = Readonly<{
@@ -831,6 +831,9 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     async resolveCredentialConfigurationRevision(account, signal) {
       if (!params.establishedRuntimeOwner.readCredentialConfigurationRevision) throw listedAccountOutOfScope();
       return await params.establishedRuntimeOwner.readCredentialConfigurationRevision({ account, signal });
+    },
+    async readMcpOAuthGrantBinding(input) {
+      return await params.establishedRuntimeOwner.readMcpOAuthGrantBinding?.(input) ?? null;
     },
     async resolveCredentialRevision(account, signal) {
       signal.throwIfAborted();

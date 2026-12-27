@@ -19,7 +19,7 @@ import { StdioServerTransport } from "@/mcp/sdk/serverStdio";
 import { runMcpStdioBridgeLifecycle } from '@/mcp/runtime/runMcpStdioBridgeLifecycle';
 import { createForwardingMcpServer } from './forwardingMcpServer';
 import { createOutboundMcpHttpTransport } from './outboundMcpHttpTransport';
-import type { OutboundMcpTransport } from './outboundMcpTransport';
+import type { OutboundMcpListen, OutboundMcpTransport } from './outboundMcpTransport';
 
 function parseArgs(argv: string[]): { url: string | null; toolNameMaxLength?: number } {
   let url: string | null = null;
@@ -50,7 +50,13 @@ async function main() {
     process.exit(2);
   }
 
-  type HttpUpstream = Readonly<{ client: Client; transport: OutboundMcpTransport }>;
+  type Notify = Parameters<OutboundMcpListen>[1]['onNotification'];
+  type ResourceWatch = Readonly<{ notify: Notify; subscribed: Promise<unknown> }>;
+  type HttpUpstream = Readonly<{
+    client: Client;
+    transport: OutboundMcpTransport;
+    resources: Map<string, ResourceWatch>;
+  }>;
   let httpClientPromise: Promise<HttpUpstream> | null = null;
 
   async function ensureHttpClient(): Promise<HttpUpstream> {
@@ -62,8 +68,12 @@ async function main() {
         headers: { 'accept-encoding': 'br, gzip, deflate' },
       });
       try {
+        const resources = new Map<string, ResourceWatch>();
+        client.setNotificationHandler('notifications/resources/updated', async notification => {
+          await resources.get(notification.params.uri)?.notify({ ...notification, jsonrpc: '2.0' });
+        });
         await client.connect(transport);
-        return { client, transport };
+        return { client, transport, resources };
       } catch (error) {
         await client.close().catch(() => undefined);
         throw error;
@@ -85,14 +95,41 @@ async function main() {
       if (upstream.transport.protocolVersion !== '2025-11-25') {
         return await upstream.transport.listen(params, { signal, onNotification });
       }
-      // Legacy servers publish list changes on their persistent notification channel.
+      if (signal.aborted) return {};
+      // Legacy catalog and resource updates share the upstream notification channel.
       const toolsListChanged = params.notifications?.toolsListChanged === true;
       if (toolsListChanged) upstream.client.setNotificationHandler('notifications/tools/list_changed',
         notification => onNotification({ ...notification, jsonrpc: '2.0' }));
+      let stop!: () => void;
+      const stopped = new Promise<void>(resolve => { stop = resolve; });
+      signal.addEventListener('abort', stop, { once: true });
       try {
-        if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        await Promise.all([
+          stopped,
+          ...(params.notifications?.resourceSubscriptions ?? []).map(async uri => {
+            // A replacement feed can claim the existing subscription while its first request settles.
+            const watch = {
+              notify: (notification: Parameters<Notify>[0]) => signal.aborted ? Promise.resolve() : onNotification(notification),
+              subscribed: upstream.resources.get(uri)?.subscribed ?? upstream.client.subscribeResource({ uri }),
+            };
+            upstream.resources.set(uri, watch);
+            let subscribed = false;
+            try {
+              await watch.subscribed;
+              subscribed = true;
+              await stopped;
+            } finally {
+              if (upstream.resources.get(uri) === watch) {
+                upstream.resources.delete(uri);
+                if (subscribed) await upstream.client.unsubscribeResource({ uri });
+              }
+            }
+          }),
+        ]);
         return {};
       } finally {
+        stop();
+        signal.removeEventListener('abort', stop);
         if (toolsListChanged) upstream.client.removeNotificationHandler('notifications/tools/list_changed');
       }
     },

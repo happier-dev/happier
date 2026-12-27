@@ -38,7 +38,7 @@ describe('daemon requester request-auth Account callbacks', () => {
         const purpose = host ? MCP_REQUEST_AUTH_PURPOSE : { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'primary' };
         const binding = { purpose, target: { kind: 'account' as const, account: { service, accountId: 'work' } } };
         const materialization = { kind: 'httpHeaders' as const, origin: host ? 'https://mcp.example.test' : 'https://chatgpt.com', headerNames: ['authorization'] };
-        const revision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
+        let revision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
         const establishedOwners = new Map<string, ReturnType<typeof createQualifiedConnectedAccountEstablishedRuntimeOwner>>();
         const accounts = new Map(['alice', 'bob'].map(accountId => {
             const credentials = { token: `${accountId}-token`, encryption: null };
@@ -65,8 +65,11 @@ describe('daemon requester request-auth Account callbacks', () => {
                 runtime.registry.connectedAccountContributions?.registerHostConnectedAccountRuntime(createMcpSignInConnectedAccountRegistration());
             }
             let current = true;
-            let credentialFailure: 'missing' | 'schema' | 'unexpected' | null = null;
+            type SnapshotFailure = 'missing' | 'schema' | 'unexpected' | null;
+            let credentialFailure: SnapshotFailure = null;
+            let configurationFailure: Exclude<SnapshotFailure, 'missing'> = null;
             let grantResource = 'https://mcp.example.test/path';
+            let grantRevision = 'configuration-host-1';
             const credentialAccounts: string[] = [];
             // Account HTTP transport is the only substituted boundary; actual catalog,
             // purpose authority, service cache and vendor materialization remain real.
@@ -76,7 +79,7 @@ describe('daemon requester request-auth Account callbacks', () => {
                 if (path === '/v4/connect/qualified/accounts') return { status: 200,
                     data: QualifiedConnectedAccountListResponseV4Schema.parse({ service, accounts: [{ ref: { service, accountId: 'work' },
                         status: 'connected', authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision: revision,
-                        configurationReady: true, configurationRevision: host ? 'configuration-host-1' : null, scopes: [] }] }) };
+                        configurationReady: true, configurationRevision: host ? grantRevision : null, scopes: [] }] }) };
                 if (path === '/v4/connect/qualified/credential') {
                     if (credentialFailure === 'missing') return { status: 404, data: { error: 'connect_credential_not_found' } };
                     if (credentialFailure === 'schema') return { status: 200, data: { private: 'secret-payload' } };
@@ -84,15 +87,19 @@ describe('daemon requester request-auth Account callbacks', () => {
                     credentialAccounts.push(accountId);
                     return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: { service, accountId: 'work' },
                         authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision: revision,
-                        configurationRevision: host ? 'configuration-host-1' : null, metadata: { scopes: [] }, content: { t: 'plain', v: { v: 1, values: {
+                        configurationRevision: host ? grantRevision : null, metadata: { scopes: [] }, content: { t: 'plain', v: { v: 1, values: {
                             accessToken: `${accountId}-subscription`, refreshToken: `${accountId}-refresh`, idToken: `${accountId}-id`,
                             providerAccountId: `${accountId}-billing` } } } }) };
                 }
-                if (path === '/v4/connect/qualified/configuration') return host ? { status: 200, data: QualifiedConnectedAccountConfigurationSnapshotV4Schema.parse({
+                if (path === '/v4/connect/qualified/configuration') {
+                    if (configurationFailure === 'schema') return { status: 200, data: { private: 'secret-payload' } };
+                    if (configurationFailure === 'unexpected') throw Object.assign(new TypeError('secret-message'), { code: 'secret-code' });
+                    return host ? { status: 200, data: QualifiedConnectedAccountConfigurationSnapshotV4Schema.parse({
                     target: { kind: 'account', ref: { service, accountId: 'work' } }, authenticationModeId: 'oauth',
-                    revisionSemantics: 'revisioned', credentialRevision: revision, configurationRevision: 'configuration-host-1',
+                    revisionSemantics: 'revisioned', credentialRevision: revision, configurationRevision: grantRevision,
                     configurationContent: { t: 'plain', v: { values: { serverId: 'work', resource: grantResource }, secretRefs: {} } },
                 }) } : { status: 404, data: null };
+                }
                 throw new Error(`Unexpected Account transport path: ${path}`);
             });
             const bob = accounts.get('bob')!;
@@ -128,9 +135,10 @@ describe('daemon requester request-auth Account callbacks', () => {
                 if (!resolved) throw new Error('The genuine requester purpose binding was unavailable');
                 await expect(bob.materializeRequestAuthBearer({ subjectId: lease.subjectId, binding, resolved, materialization,
                     signal: new AbortController().signal })).resolves.toMatchObject({ headers: { authorization: 'Bearer ' + ('bob-subscription') }, facts: {},  });
-                const owner = createConnectedAccountRequestAuthService({ ...callbacks,
+                const createRequestAuthOwner = () => createConnectedAccountRequestAuthService({ ...callbacks,
                     refreshAfterAuthFailure: async () => ({ status: 'current_unchanged' }),
                     reportQuotaFailure: async () => ({ status: 'current_unchanged' }) });
+                const owner = createRequestAuthOwner();
                 const aliceSubject = scopeConnectedAccountPurposeBindingLease({ lease: aliceLease, subjectId: aliceLease.subjectId,
                     parentSessionId: 'alice-session', uses: [{ purpose, materialization }], registerRedaction: () => undefined });
                 await expect(owner.lookupRequestAuth({ subject: aliceSubject, purpose })).resolves.toMatchObject({ headers: { authorization: 'Bearer ' + ('alice-subscription') }, facts: {},  });
@@ -144,7 +152,9 @@ describe('daemon requester request-auth Account callbacks', () => {
                     ['schema', 'connected_account_v4_contract_violation'],
                     ['unexpected', 'binding_resolution_failed'],
                 ] as const) {
-                    credentialFailure = failure;
+                    if (host && failure === 'missing') continue;
+                    if (host) configurationFailure = failure === 'missing' ? null : failure;
+                    else credentialFailure = failure;
                     diagnostics.mockClear();
                     await expect(owner.lookupRequestAuth({ subject, purpose })).rejects.toMatchObject({
                         code: 'request_auth_binding_unavailable', diagnostic: { causeCode },
@@ -154,6 +164,7 @@ describe('daemon requester request-auth Account callbacks', () => {
                     if (failure === 'unexpected') expect(records[0]?.[1]).toMatchObject({ errorClass: 'TypeError', exceptionCode: null });
                     expect(JSON.stringify(records)).not.toContain('secret-');
                 }
+                configurationFailure = null;
                 credentialFailure = 'unexpected';
                 await expect(callbacks.materializeHeaders({ subject, binding, resolved: resolved!, materialization,
                     signal: new AbortController().signal })).rejects.toMatchObject({
@@ -168,7 +179,7 @@ describe('daemon requester request-auth Account callbacks', () => {
                         stopSession: async () => ({ status: 'not_found' }),
                         spawnSession: async () => ({ type: 'error', errorCode: 'UNEXPECTED', errorMessage: 'unused' }),
                         requestShutdown: () => undefined, onHappySessionWebhook: () => undefined, controlToken: 'control-fixture',
-                        connectedAccountRequestAuth: { authenticate: registry.authenticate, ...owner } });
+                        connectedAccountRequestAuth: { authenticate: registry.authenticate, ...createRequestAuthOwner() } });
                     await app.listen({ host: '127.0.0.1', port: 0 });
                     const address = app.server.address();
                     if (!address || typeof address === 'string') throw new Error('Request-auth listener unavailable');
@@ -187,11 +198,27 @@ describe('daemon requester request-auth Account callbacks', () => {
                     const principal = registry.authenticate(capability);
                     if (!principal) throw new Error('Issued MCP capability was unavailable');
                     const client = await createConnectedAccountRequestAuthClient({ capabilityFile: issued.capabilityFile });
+                    credentialAccounts.length = 0;
                     await expect(client.lookupConnectedAccountRequestAuth({ purpose })).resolves.toMatchObject({ headers: { authorization: 'Bearer ' + ('bob-subscription') }, facts: {},  });
+                    expect(credentialAccounts).toContain('bob');
+                    const fillCredentialReads = credentialAccounts.length;
+                    await expect(client.lookupConnectedAccountRequestAuth({ purpose })).resolves.toMatchObject({
+                        headers: { authorization: 'Bearer bob-subscription' },
+                    });
+                    const warmCredentialReads = credentialAccounts.length - fillCredentialReads;
                     grantResource = 'https://mcp.example.test/other';
+                    grantRevision = 'configuration-host-2';
                     await expect(client.lookupConnectedAccountRequestAuth({ purpose })).rejects.toThrow('request_auth_not_active');
                     await expect(issueMcpRequestAuthCapability({ serverId: 'work', resource: 'https://mcp.example.test/path', materializationId: 'mismatched-bob' }, issuanceContext, signal)).rejects.toThrow('mcp_resource_mismatch');
                     grantResource = 'https://mcp.example.test/path';
+                    grantRevision = 'configuration-host-3';
+                    expect(warmCredentialReads).toBe(0);
+                    revision = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
+                    const readsBeforeRevisionChange = credentialAccounts.length;
+                    await expect(client.lookupConnectedAccountRequestAuth({ purpose })).resolves.toMatchObject({
+                        headers: { authorization: 'Bearer bob-subscription' },
+                    });
+                    expect(credentialAccounts.length).toBeGreaterThan(readsBeforeRevisionChange);
                     // The Session RPC response is the external Home boundary; the issuer's
                     // exact Run/occurrence/parent checks and both account owners stay real.
                     let runParent = 'bob-session';

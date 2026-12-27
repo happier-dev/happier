@@ -195,6 +195,10 @@ export type ConnectedAccountPurposeBindingOwnerDependencies = Readonly<{
     request: ConnectedAccountMaterializationRequest;
     signal: AbortSignal;
   }>): Promise<void | ConnectedAccountConfiguredOriginAssertion>;
+  readMcpOAuthGrantBinding?: (input: Readonly<{
+    account: QualifiedConnectedAccountRef;
+    signal: AbortSignal;
+  }>) => Promise<Readonly<{ resource: string; credentialRevision: ConnectedServiceCredentialRevisionV1 }> | null>;
   /** Host-private revision reader used by the daemon request-auth broker. */
   resolveCredentialRevision?: (
     account: QualifiedConnectedAccountRef,
@@ -1812,7 +1816,16 @@ export function createConnectedAccountPurposeBindingOwner(
     };
     const before = await readCurrent();
     if (!before) return null;
+    const hostGrant = purposeBindingsBySubjectId.get(subjectId)?.hostMcpRequestAuth;
+    const account = before.current.resolved.account;
+    const mcpBinding = hostGrant
+      ? await dependencies.readMcpOAuthGrantBinding?.({ account, signal: input.signal })
+      : null;
+    if (hostGrant && (!mcpBinding || mcpBinding.resource !== hostGrant.resource)) {
+      throw new ConnectedAccountRequestAuthError('request_auth_not_active');
+    }
     const revisionLike = before.current.directMaterialOrigin?.resourceId
+      ?? mcpBinding?.credentialRevision
       ?? (dependencies.resolveCredentialRevision
         ? await dependencies.resolveCredentialRevision(
             before.current.resolved.account,
