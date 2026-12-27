@@ -908,6 +908,27 @@ describe('AskUserQuestionView', () => {
         }, answerDetails: { goal: { freeText: 'Custom goal, with commas' } } });
     });
 
+    it('shows the saved free text and note on a question answered from another device', async () => {
+        const input = {
+            questions: [{
+                id: 'location', question: 'Where should the report go?', selection: 'single',
+                required: true, allowCustom: true, options: [{ id: 'archive', label: 'Archive' }],
+            }, {
+                id: 'format', question: 'What format should it use?', selection: 'single',
+                required: true, allowNote: true, options: [{ id: 'plain', label: 'Plain text' }],
+            }],
+        };
+        askUserQuestionSessionState.current = { agentState: { requests: {}, completedRequests: { toolu_1: {
+            tool: 'AskUserQuestion', kind: 'user_action', arguments: input, createdAt: 1, completedAt: 2,
+            status: 'approved', structuredAnswersV1: { location: [], format: ['plain'] },
+            answerDetails: { location: { freeText: 'the blue folder' }, format: { note: 'The team needs a copy.' } },
+        } } } };
+        const screen = await renderView(makeTool({ state: 'completed', input,
+            result: { answers: { location: '', format: 'plain' } } }));
+        expect(findTestInstanceByTypeContainingText(screen, 'Text', 'the blue folder')).toBeTruthy();
+        expect(findTestInstanceByTypeContainingText(screen, 'Text', 'Plain text\nThe team needs a copy.')).toBeTruthy();
+    });
+
     it('sends a question\'s optional note beside its answer, and offers the note only where the question allows one', async () => {
         sessionAllowWithAnswers.mockResolvedValueOnce(undefined);
 

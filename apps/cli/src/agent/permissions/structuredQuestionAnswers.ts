@@ -46,8 +46,9 @@ export function normalizeQuestionAnswers(
         if (detail?.note !== undefined && !question.allowNote) return null;
         const note = detail?.note === undefined ? {} : { note: detail.note };
         if (question.type === 'text') {
-            if (values.length !== 1) return null;
-            output[question.id] = Object.freeze({ kind: 'text', value: values[0]!, ...note });
+            const text = detail?.freeText === undefined ? values : [...values, detail.freeText];
+            if (text.length !== 1) return null;
+            output[question.id] = Object.freeze({ kind: 'text', value: text[0]!, ...note });
             continue;
         }
         if (detail?.freeText !== undefined && !question.allowCustom) return null;
@@ -112,7 +113,13 @@ export function normalizeStructuredQuestionPermissionAnswers(input: Readonly<{
             : answerDetails?.[id] ? [] : [selection.value])];
     }));
     const parsed = StructuredQuestionAnswersV1Schema.safeParse(answers);
-    return parsed.success ? { answers: parsed.data, ...(answerDetails === undefined ? {} : { answerDetails }) } : null;
+    if (!parsed.success) return null;
+    const details = Object.fromEntries(Object.entries(answerDetails ?? {}).flatMap(([id, detail]) => {
+        if (normalized[id]?.kind !== 'text' || detail.freeText === undefined) return [[id, detail] as const];
+        // Text fields store their answer in the array. Keep only the separate note here.
+        return detail.note === undefined ? [] : [[id, { note: detail.note }] as const];
+    }));
+    return { answers: parsed.data, ...(Object.keys(details).length > 0 ? { answerDetails: details } : {}) };
 }
 
 /** The same normalized form drives answers and the manager's question offer. */

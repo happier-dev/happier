@@ -1,6 +1,6 @@
 import { z } from 'zod/mini';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
-import { StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema,
+import { formatStructuredQuestionAnswer, StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema,
     type StructuredQuestionAnswerDetailsV1, type StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
@@ -26,10 +26,8 @@ const QuestionResponseTarget = z.strictObject({
 function readableQuestionAnswer(question: unknown, answers: StructuredQuestionAnswersV1,
     details: StructuredQuestionAnswerDetailsV1 | undefined): string {
     return buildAgentRequestSemanticSummary({ kind: 'user_action', toolName: 'AskUserQuestion', toolInput: question }).questions.map(asked => {
-        const detail = details?.[asked.answerKey];
         const chosen = (answers[asked.answerKey] ?? []).map(value => asked.choices.find(choice => choice.value === value)?.label ?? value);
-        const answer = [...chosen, detail?.freeText].filter(Boolean).join(', ') || '-';
-        return [asked.header ?? asked.question, answer, detail?.note].filter(Boolean).join('\n');
+        return `${asked.header ?? asked.question}\n${formatStructuredQuestionAnswer(chosen, details?.[asked.answerKey])}`;
     }).join('\n\n');
 }
 

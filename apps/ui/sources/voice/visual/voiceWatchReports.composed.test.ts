@@ -1208,6 +1208,79 @@ describe('a call before the person speaks', () => {
         });
     });
 
+    const location = 'Where should the report go?';
+    const format = 'What format should it use?';
+    const reportQuestions = [
+        { id: 'location', question: location, selection: 'single', required: true, allowCustom: true, allowNote: true,
+            options: [{ id: 'archive', label: 'Archive' }] },
+        { id: 'format', question: format, selection: 'single', required: true,
+            options: [{ id: 'plain', label: 'Plain text' }] },
+    ];
+    it.each([
+        { name: 'text field', said: 'Use the blue folder in my home', answers: [{ freeText: 'the blue folder in my home' }],
+            received: { answers: { location: ['the blue folder in my home'] } } },
+        { name: 'free text', said: 'Use the blue folder in my home', answers: [{ freeText: 'the blue folder in my home' }],
+            received: { answers: { location: [] }, answerDetails: { location: { freeText: 'the blue folder in my home' } } } },
+        { name: 'choice with note', said: 'Archive, because the team needs a copy',
+            answers: [{ question: location, values: ['Archive'], note: 'The team needs a copy.' }],
+            received: { answers: { location: ['archive'] }, answerDetails: { location: { note: 'The team needs a copy.' } } } },
+        { name: 'multiple questions', said: 'Use the blue folder, in plain text',
+            answers: [{ question: location, freeText: 'the blue folder' }, { question: format, values: ['Plain text'] }],
+            received: { answers: { location: [], format: ['plain'] }, answerDetails: { location: { freeText: 'the blue folder' } } } },
+        { name: 'choices only', said: 'Archive', answers: [{ question: location, values: ['Archive'] }],
+            received: { answers: { location: ['archive'] } } },
+        { name: 'legacy answer', said: 'Archive', answers: [{ question: location, answer: 'Archive' }],
+            received: { answers: { location: ['archive'] } } },
+    ])('delivers $name from the spoken question to the Agent', async ({ answers, name, received, said }) => {
+        const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
+        const { SessionUserActionAnswerRpcParamsV1Schema } = await import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1');
+        const { normalizeStructuredQuestionPermissionAnswers } = await import('../../../../cli/src/agent/permissions/structuredQuestionAnswers');
+        const { sync } = await import('@/sync/syncEngine');
+        const { handleUpdate } = sync as unknown as { handleUpdate(update: unknown): Promise<void> };
+        const session = prepareSession(null);
+        storage.getState().applySessions([session]);
+        await sync.ensureSessionVisibleForMessageRoute(session.id, { forceRefresh: true, hydrateMessages: false });
+        const toolName = 'AskUserQuestion';
+        const toolInput = { questions: name === 'multiple questions' ? reportQuestions
+            : name === 'text field' ? [{ id: 'location', question: location, selection: 'text', required: true, options: [] }]
+            : reportQuestions.slice(0, 1) };
+        let delivery: ReturnType<typeof normalizeStructuredQuestionPermissionAnswers> | undefined;
+        sessionRpc.mockImplementation((method, params) => {
+            if (method !== `${session.id}:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`) return undefined;
+            const payload = SessionUserActionAnswerRpcParamsV1Schema.parse(params);
+            if (!('approved' in payload) || !payload.approved || payload.id !== 'report') return { ok: false };
+            delivery = normalizeStructuredQuestionPermissionAnswers({
+                toolName, toolInput, answers: payload.answers ?? {}, answerDetails: payload.answerDetails,
+            });
+            return delivery ? { ok: true } : { ok: false, errorCode: 'permission_response_invalid' };
+        });
+
+        await withCall(async call => {
+            useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: environment.accountConnection.home.id, sessionId: session.id });
+            const createdAt = Date.now();
+            const agentState = { requests: { report: { kind: 'user_action' as const, tool: toolName, createdAt, arguments: toolInput } } };
+            environment.sessionHttp.updateAgentState(session.id, agentState, 2);
+            await handleUpdate({ id: 'report-question', seq: 2, createdAt,
+                body: { t: 'update-session', id: session.id, pendingPermissionRequestCount: 0,
+                    pendingUserActionRequestCount: 1, pendingRequestObservedAt: createdAt,
+                    agentState: { version: 2, value: JSON.stringify(agentState) } } });
+            await vi.waitFor(() => expect(call.spokenTexts()[0]).toContain(location));
+            if (name === 'multiple questions') expect(call.spokenTexts()[0]).toContain(format);
+            call.beginReply('read_report_question');
+            call.playReply('read_report_question');
+            await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('speaking'));
+            call.endReply('read_report_question');
+            for (const source of call.speaker.sources) source.onended?.();
+            await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).not.toBe('speaking'));
+
+            const result = await call.askFor(said, 'answerUserActionRequest', {
+                sessionId: session.id, requestId: 'report', answers,
+            });
+            expect(delivery, JSON.stringify(result)).toEqual(received);
+            expect(result).toMatchObject({ ok: true });
+        });
+    });
+
     it.each([true, false])('keeps an existing open question quiet (loaded before the call: %s)', async loaded => {
         const session = prepareSession({ requests });
         if (loaded) storage.getState().applySessions([session]);

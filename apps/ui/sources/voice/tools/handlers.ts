@@ -951,8 +951,10 @@ export function createVoiceToolHandlers(
               : typeof entry!.answer === 'string'
                 ? [entry!.answer]
                 : [],
+            ...(typeof entry!.freeText === 'string' ? { freeText: entry!.freeText } : {}),
+            ...(typeof entry!.note === 'string' ? { note: entry!.note } : {}),
           }))
-          .filter((entry) => entry.values.length > 0)
+          .filter((entry) => entry.values.length > 0 || entry.freeText !== undefined || entry.note !== undefined)
       : [];
     const decision = typeof data.decision === 'string' ? data.decision : null;
     const disposition = data.disposition === 'pass_up' ? data.disposition : undefined;

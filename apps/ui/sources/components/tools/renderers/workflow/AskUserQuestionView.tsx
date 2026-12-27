@@ -11,7 +11,8 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
-import { isStructuredQuestionSelectionCountValid, type StructuredQuestionAnswerDetailsV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
+import { formatStructuredQuestionAnswer, isStructuredQuestionSelectionCountValid, StructuredQuestionAnswerDetailsV1Schema,
+    StructuredQuestionAnswersV1Schema, type StructuredQuestionAnswerDetailsV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import {
     useOpenAttachedSessionTerminal,
@@ -455,12 +456,14 @@ function parseAskUserQuestionAnswersFromToolResult(result: unknown): Record<stri
 }
 
 /** What a kept answer chose, in the choices' own words, by question. */
-function describeWaitingAnswers(questions: readonly Question[], { answers, answerDetails }: PendingNativeAnswerContent): Record<string, string> {
+function describeRecordedAnswers(
+    questions: readonly Question[],
+    { answers, answerDetails }: Pick<PendingNativeAnswerContent, 'answers' | 'answerDetails'>,
+): Record<string, string> {
     return Object.fromEntries(questions.map((question) => {
         const chosen = (answers?.[question.answerKey] ?? []).map((value) =>
             question.options.find((option) => option.answerValue === value)?.label ?? value);
-        const typed = answerDetails?.[question.answerKey]?.freeText;
-        return [question.answerKey, [...chosen, ...(typed ? [typed] : [])].join(', ') || '-'];
+        return [question.answerKey, formatStructuredQuestionAnswer(chosen, answerDetails?.[question.answerKey])];
     }));
 }
 
@@ -1249,13 +1252,18 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
 
     // Show submitted state
     if (submissionOutcome === 'answered' || waitingAnswer || tool.state === 'completed') {
-        const answersFromResult = waitingAnswer ? describeWaitingAnswers(questions, waitingAnswer)
+        const settledAnswers = StructuredQuestionAnswersV1Schema.safeParse(completedRequest?.structuredAnswersV1).data;
+        const recordedAnswer = waitingAnswer ?? (settledAnswers ? {
+            answers: settledAnswers,
+            answerDetails: StructuredQuestionAnswerDetailsV1Schema.safeParse(completedRequest?.answerDetails).data,
+        } : null);
+        const answersFromResult = recordedAnswer ? describeRecordedAnswers(questions, recordedAnswer)
             : parseAskUserQuestionAnswersFromToolResult(tool.result);
         const answerRows = questions.map((q, qIndex) => {
-            // A kept answer is read from the Home: this device's form may hold another draft.
-            const selected = waitingAnswer ? undefined : selections.get(qIndex);
+            // A recorded answer comes from the Home, where another device may have answered.
+            const selected = recordedAnswer ? undefined : selections.get(qIndex);
             const options = Array.isArray(q.options) ? q.options : [];
-            const freeform = waitingAnswer ? { value: '', present: false } : resolveFreeformAnswer(q, qIndex, freeformAnswers);
+            const freeform = recordedAnswer ? { value: '', present: false } : resolveFreeformAnswer(q, qIndex, freeformAnswers);
             const selectedLabels =
                 options.length === 0
                     ? (freeform.value.length > 0 || freeform.present
