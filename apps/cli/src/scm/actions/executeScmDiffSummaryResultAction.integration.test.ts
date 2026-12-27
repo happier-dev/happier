@@ -223,10 +223,13 @@ describe('saved SCM result Action boundary', () => {
   it.each([
     ['scm.diffSummary.refine', 'failed'], ['scm.diffSummary.refine', 'cancelled'],
     ['scm.diffSummary.discuss', 'failed'], ['scm.diffSummary.discuss', 'cancelled'],
-    ['scm.diffSummary.addOutputs', 'running'],
+    ['scm.diffSummary.addOutputs', 'running'], ['scm.diffSummary.addOutputs', 'failed'],
   ] as const)(
     'admits %s to its %s original only after explicit recovery when required', async (actionId, status) => {
-      const saved = await scmDiffSummaryResultStore.create({ cwd, sessionId: 'session', output });
+      const initialOutput = actionId === 'scm.diffSummary.addOutputs'
+        ? ScmDiffSummaryGenerateOutputSchema.parse({ ...output, requestedOutputs: ['walkthrough'],
+          outputs: { walkthrough: output.outputs?.walkthrough } }) : output;
+      const saved = await scmDiffSummaryResultStore.create({ cwd, sessionId: 'session', output: initialOutput });
       const admissions: string[] = [];
       let recoveryAccepted = status === 'running';
       const executor = createScmResultActionExecutor(({ actionId, input, context, executeCanonicalAction }) =>
@@ -256,9 +259,26 @@ describe('saved SCM result Action boundary', () => {
       expect(response).toMatchObject({ ok: true, result: { success: true, runId: run.runId } });
       expect(admissions).toHaveLength(1);
       expect(await scmDiffSummaryResultStore.readInput({ cwd, resultId: saved.resultId, inputIds: admissions })).not.toBeNull();
+      if (actionId === 'scm.diffSummary.addOutputs') {
+        const complete = await publishSavedScmDiffSummaryTurn({ start: { ...run, sessionId: 'session', backendId: 'codex',
+          instructions: '', intentInput: { cwd, comparison: output.comparison, resultId: saved.resultId } },
+          turnId: 'add-summary', inputIds: admissions,
+          previousStructuredMeta: { kind: 'scm_diff_summary.v1', payload: saved.output },
+          rawText: JSON.stringify({ summaryMarkdown: 'Added summary' }), finishedAtMs: 10,
+        }, () => null);
+        expect(complete?.toolResultMeta).toMatchObject({ scmResultUpdate: { status: 'published',
+          outputs: [{ kind: 'summary', change: 'created' }] } });
+        expect(complete?.toolResultOutput).toMatchObject({ outputs: { summary: { value: { summaryMarkdown: 'Added summary' } },
+          walkthrough: initialOutput.outputs?.walkthrough } });
+      }
     });
 
-  it.each(['refused', 'transportFailure', 'typedTransportFailure'] as const)('preserves %s explicit recovery failure without admitting Refine input', async outcome => {
+  it.each([
+    ['scm.diffSummary.refine', 'refused'],
+    ['scm.diffSummary.refine', 'transportFailure'],
+    ['scm.diffSummary.refine', 'typedTransportFailure'],
+    ['scm.diffSummary.addOutputs', 'refused'],
+  ] as const)('preserves the typed recovery outcome for %s on %s without admitting input', async (actionId, outcome) => {
     const saved = await scmDiffSummaryResultStore.create({ cwd, sessionId: 'session', output });
     const send = vi.fn<NonNullable<ActionExecutorDeps['sessionSendMessage']>>(async request => ({ status: 'accepted', localId: request.localId }));
     const executor = createScmResultActionExecutor(({ actionId, input, context, executeCanonicalAction }) =>
@@ -272,8 +292,9 @@ describe('saved SCM result Action boundary', () => {
       },
       sessionSendMessage: send,
     });
-    expect(await executor.execute('scm.diffSummary.refine', { cwd, resultId: saved.resultId, expectedRevision: 0,
-      output: 'walkthrough', instructions: 'Shorten it.' }, { surface: 'cli', bypassApprovals: true }))
+    expect(await executor.execute(actionId, { cwd, resultId: saved.resultId, expectedRevision: 0,
+      ...(actionId === 'scm.diffSummary.addOutputs' ? { outputs: ['summary'] } : { output: 'walkthrough', instructions: 'Shorten it.' }),
+    }, { surface: 'cli', bypassApprovals: true }))
       .toMatchObject(outcome === 'refused'
         ? { ok: false, errorCode: 'execution_run_not_allowed', error: 'Explicit recovery refused' }
         : outcome === 'typedTransportFailure'

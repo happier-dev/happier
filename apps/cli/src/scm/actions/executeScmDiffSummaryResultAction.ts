@@ -184,10 +184,9 @@ export async function executeScmDiffSummaryResultAction(params: Readonly<{
   }
   if (!previousRunId || (!affordances.canSend && !affordances.canResume)) return { success: false,
     errorCode: 'discussion_unavailable', error: 'The generator cannot continue. Start a new conversation explicitly.' };
-  // Refine and Discuss explicitly recover their retained generator. Ordinary
+  // Recover the retained generator before admitting Session follow-up input.
   // Pending input never grants authority to reopen a terminal Run.
-  if (sessionId && affordances.canResume
-    && (params.actionId === 'scm.diffSummary.refine' || params.actionId === 'scm.diffSummary.discuss')) {
+  if (sessionId && affordances.canResume) {
     const ensured = await execute('execution.run.ensure', { ...runTarget, runId: previousRunId, resume: true });
     // The canonical child Action already normalizes transport failures. Keep its
     // failure envelope intact rather than recoding it as a saved-result failure.
