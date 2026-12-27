@@ -229,7 +229,9 @@ async function openEditor(published: boolean, usage?: Readonly<{ eventCount: num
       return null;
     },
   } : {});
-  await vi.waitFor(() => expect(screen.findByTestId('public-profile-editor-submit')?.props.disabled).toBe(false));
+  await vi.waitFor(() => eventCount === 0
+    ? expect(screen.getTextContent()).toContain(t('publicIdentity.profile.reasons.no_eligible_personal_usage'))
+    : expect(screen.findByTestId('public-profile-editor-submit')?.props.disabled).toBe(false));
   return { screen, writes, serverId, deliveries, batchRequests,
     unpublish: async () => {
       if (!actionExecution) throw new Error('Expected mounted Action Session');
@@ -260,6 +262,13 @@ it.each(['before response', 'after response'])('confirm Publish reads once when 
     await vi.waitFor(() => expect(editor().props.status).toBe('published'));
     expect(screen.findByTestId('public-profile-editor-copy-link')).not.toBeNull();
     expect(reads() - before).toBe(1);
+  } finally { await screen.unmount(); }
+});
+
+it('offers no Publish while it says there is no usage to share', async () => {
+  const { screen } = await openEditor(false, { eventCount: 0 });
+  try {
+    expect(screen.findByTestId('public-profile-editor-submit')?.props.disabled).toBe(true);
   } finally { await screen.unmount(); }
 });
 

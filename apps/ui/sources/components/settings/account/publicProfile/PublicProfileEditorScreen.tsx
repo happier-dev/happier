@@ -322,6 +322,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
   const pictureRef = lookPresentation?.source === 'picture' ? lookPresentation.picture.ref : null;
   const creditPicture = pictureRef?.kind === 'builtin' ? pictures.find(picture => picture.id === pictureRef.id) : undefined;
   const credit = creditPicture ? pictureCreditLine(creditPicture) : null;
+  const nothingToShow = !previewSnapshot && previewReason !== null;
   const awaitingReason = previewReason ? t(`publicIdentity.profile.reasons.${previewReason}`) : t('publicIdentity.editor.preparing');
   // While preparing, the period line says so; a known reason is said by the unavailable line with its Retry instead.
   const pendingLine = previewReason ? undefined : t('publicIdentity.editor.preparing');
@@ -583,7 +584,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
           ownerView={views?.owner ?? null}
           visitorView={views?.visitor ?? null}
           shellView={shellView}
-          unavailable={!previewSnapshot && previewReason
+          unavailable={nothingToShow
             ? { reason: awaitingReason, onRetry: () => setAttempt(value => value + 1) } : null}
           hiddenBlockIds={views?.hidden ?? new Set()}
           pageLabels={labels}
@@ -604,7 +605,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
           noticeSecondaryAction={noticeState?.link ? { testID: 'public-profile-editor-badge', label: t('publicIdentity.share.output_badge'),
             onPress: () => openUsageRecapComposer({ query: normalizeUsageQuery(query), serverId, initialOutput: 'badge' }, RecapCommandBridge) } : null}
           submitting={submitting || consent.state.kind === 'pending'}
-          canSubmit={widgetArea.candidate !== null}
+          canSubmit={widgetArea.candidate !== null && !nothingToShow}
           consentStatus={panel === 'publicData' ? null : consentStatus}
           onSubmit={() => {
             void submit();
