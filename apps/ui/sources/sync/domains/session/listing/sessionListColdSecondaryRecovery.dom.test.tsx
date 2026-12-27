@@ -10,6 +10,7 @@ import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testH
 import { createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionListFilterQueryHomes, createSessionListViewFilterDefaults } from '@/components/sessions/shell/search/sessionListViewFilters';
 import { resolveSessionListViewEmptyState } from '@/components/sessions/shell/sessionListViewEmptyStateModel';
+import { useMyWorkSources } from '@/components/sessions/shell/useMyWorkSources';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createConcurrentCacheNetworkHarness } from '@/dev/testkit/harness/concurrentCacheNetworkHarness';
 import { useVisibleSessionListSourceState } from '@/hooks/session/useVisibleSessionListSourceState';
@@ -26,7 +27,7 @@ afterAll(async () => {
     try { await h.dispose(); } finally { locks.restore(); }
 });
 
-it('reads the returning secondary Home once in My work and clears Retry without a click', async () => {
+it('recovers the secondary Home’s My work lists at HTTPS readiness and catches up on first socket connect', async () => {
     const { homeA, homeB } = h;
     vi.stubGlobal('__TAURI_INTERNALS__', undefined);
     let workerScriptFailed = false;
@@ -56,6 +57,9 @@ it('reads the returning secondary Home once in My work and clears Retry without 
     const secondaryId = h.profiles.resolveServerProfileScopeIdForIdentifier(profile.id);
     const selected = [homeA.id, secondaryId];
     await h.select(selected);
+    h.network.setSocketConfigurator(({ serverUrl, socket }) => {
+        if (serverUrl === homeB.serverUrl) socket.connect.mockImplementation(() => {});
+    });
     const fixtures = [[homeA, 'work-session'], [homeB, 'returned-session']] as const;
     const rowsByOrigin = new Map(fixtures.map(([home, id]) => {
         const session = createSessionFixture({ id, active: true, activeAt: Date.now() });
@@ -65,7 +69,7 @@ it('reads the returning secondary Home once in My work and clears Retry without 
         return [home.serverUrl, rows] as const;
     }));
 
-    let reachable = false;
+    let reachable = true;
     let secondaryPingSucceeded = false;
     h.setResponder(async (input) => {
         const url = new URL(String(input));
@@ -85,9 +89,16 @@ it('reads the returning secondary Home once in My work and clears Retry without 
             return Response.json({ sessions: rowsByOrigin.get(url.origin) ?? [], nextCursor: null, hasNext: false,
                 attentionNextCursor: null, attentionHasNext: false });
         }
+        if (url.pathname === '/v1/discussions') return Response.json({ discussions: [], nextCursor: null });
+        if (url.pathname === '/v1/reviews/list') return Response.json({ items: [], cursor: null });
         return null;
     });
     const queryReads = (origin: string) => h.requests('/v2/sessions/query').filter(request => request.url.origin === origin);
+    const mixedReads = (origin: string) => ({
+        discussions: h.requests('/v1/discussions').filter(({ url }) =>
+            url.origin === origin && url.searchParams.get('scope') === 'myWork').length,
+        reviews: h.requests('/v1/reviews/list').filter(({ url }) => url.origin === origin).length,
+    });
     const filters = createSessionListViewFilterDefaults({ scope: 'my_work' });
     const homes = buildSessionListFilterQueryHomes(filters, {
         storage: 'active', includeInactive: false, mountedHomeServerIds: selected,
@@ -96,9 +107,14 @@ it('reads the returning secondary Home once in My work and clears Retry without 
     document.body.appendChild(container);
     const root = createRoot(container);
     let listState = '';
+    let mixedStates: ReturnType<typeof useMyWorkSources>['snapshots'] = [];
+    const statusesFor = (serverId: string) => Object.fromEntries(mixedStates
+        .filter(({ source }) => source.binding.serverId === serverId)
+        .map(({ kind, snapshot }) => [kind, snapshot.status]));
 
     function Sessions() {
         const { query } = useVisibleSessionListSourceState({ queryHomes: homes });
+        mixedStates = useMyWorkSources(selected, { active: true, discussions: true, reviews: true }).snapshots;
         const rows = selected.flatMap(serverId =>
             (query.byServerId[serverId] ?? []).flatMap(item => item.type === 'session' ? [item] : []));
         const presentation = resolveSessionListQueryPresentation({
@@ -116,6 +132,11 @@ it('reads the returning secondary Home once in My work and clears Retry without 
     }
 
     try {
+        await import('@/sync/ops/actions/defaultActionExecutor');
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const features = await getServerFeaturesSnapshot({ serverId: secondaryId, force: true });
+        expect(features.status === 'ready' ? features.features.features.sharing.session.enabled : features).toBe(true);
+        reachable = false;
         await h.startFocused();
         const { ConcurrentSessionCacheRuntime } = await import('@/auth/context/AuthContext');
         await React.act(async () => { root.render(<ConcurrentSessionCacheRuntime><Sessions /></ConcurrentSessionCacheRuntime>); });
@@ -123,10 +144,17 @@ it('reads the returning secondary Home once in My work and clears Retry without 
             await React.act(async () => {});
             expect(container.textContent, `List states: ${listState}, work reads: ${queryReads(homeA.serverUrl).length}`).toContain('work-session');
             expect(container.querySelector('button')?.textContent).toBe('Retry');
+            expect(statusesFor(homeA.id)).toEqual({ discussions: 'ready', reviews: 'ready' });
+            expect(statusesFor(secondaryId)).toEqual({ discussions: expect.stringMatching(/^(loading|error|offline)$/), reviews: 'error' });
             expect(workerScriptFailed).toBe(true);
         });
         expect(queryReads(homeB.serverUrl)).toHaveLength(0);
         const workReads = queryReads(homeA.serverUrl).length;
+        const workMixedReads = mixedReads(homeA.serverUrl);
+        const privateMixedReads = mixedReads(homeB.serverUrl);
+        // Record a stuck first read as well as a missed wake in the same failure.
+        await vi.waitFor(() => expect(statusesFor(secondaryId).discussions).toBe('error'), { timeout: 3_000 }).catch(() => undefined);
+        const outage = statusesFor(secondaryId);
         reachable = true;
         await vi.waitFor(() => expect(secondaryPingSucceeded).toBe(true), { timeout: 10_000 });
         await vi.waitFor(async () => {
@@ -137,8 +165,30 @@ it('reads the returning secondary Home once in My work and clears Retry without 
 
         expect(queryReads(homeB.serverUrl)).toHaveLength(1);
         expect(queryReads(homeA.serverUrl)).toHaveLength(workReads);
+        const secondarySocket = h.socket();
+        expect(secondarySocket.socket.connected).toBe(false);
+        await vi.waitFor(async () => {
+            await React.act(async () => {});
+            expect(statusesFor(secondaryId)).toEqual({ discussions: 'ready', reviews: 'ready' });
+        }, { timeout: 12_000 }).catch(() => undefined);
+        expect({ outage, returned: statusesFor(secondaryId), reads: mixedReads(homeB.serverUrl) }).toEqual({
+            outage: { discussions: 'error', reviews: 'error' },
+            returned: { discussions: 'ready', reviews: 'ready' },
+            reads: {
+                discussions: privateMixedReads.discussions + 1,
+                reviews: privateMixedReads.reviews + 1,
+            },
+        });
+        // A write between that answer and the socket would otherwise be missed.
+        await React.act(async () => { secondarySocket.trigger('connect'); });
+        await vi.waitFor(() => expect(mixedReads(homeB.serverUrl)).toEqual({
+            discussions: privateMixedReads.discussions + 2,
+            reviews: privateMixedReads.reviews + 2,
+        }));
+        expect(mixedReads(homeA.serverUrl)).toEqual(workMixedReads);
     } finally {
         await React.act(async () => { root.unmount(); });
+        (await import('@/sync/ops/discussions/discussionRepositoryRegistry')).clearDiscussionRepositoryRegistryForTests();
         container.remove();
     }
-});
+}, 60_000);

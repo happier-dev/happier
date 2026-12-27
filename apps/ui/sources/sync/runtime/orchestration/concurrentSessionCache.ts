@@ -132,7 +132,7 @@ import {
     startPushTokenReconciliation,
     stopPushTokenReconciliation,
 } from '@/sync/engine/account/syncAccount';
-import { refreshAuthenticatedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { expireFailedServerFeaturesSnapshotForConnect, refreshAuthenticatedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resolveSessionListQueryPageDemand, type SessionListQueryPageRequest } from '@/sync/domains/session/listing/sessionListQueryController';
 import { HappyError } from '@/utils/errors/errors';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -1553,6 +1553,10 @@ async function connectManagedServer(
         if (previousPhase !== 'online') {
             schedulePushTokenReconciliationForHome(entry.id);
             queueRefresh(entry);
+            // Readers that failed while this Home was away read again as soon as it answers; the
+            // others wait for the socket's own wake, which covers writes missed before it connected.
+            expireFailedServerFeaturesSnapshotForConnect({ serverId: entry.id });
+            publishHomeAccountChange(entry.id, undefined, { source: 'connected', changesCatchUp: true, firstConnect: true });
         }
 
         if (!entry.socketSupervisor) {
