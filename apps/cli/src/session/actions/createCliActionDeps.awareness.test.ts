@@ -414,7 +414,7 @@ describe('CLI activity compatibility awareness', () => {
     await expect(waiting).resolves.toMatchObject({ disposition: 'matched', snapshot: {
       awareness: { runtime: 'idle', freshness: 'live', availability: 'complete' },
     } });
-    expect(vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).endsWith('/turns'))).toEqual([]);
+    expect(vi.mocked(axios.get).mock.calls.filter(([url]) => new URL(url).pathname.endsWith('/turns'))).toEqual([]);
     expect(socket.listenerCount('ephemeral')).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
     row.active = false;
@@ -430,20 +430,19 @@ describe('CLI activity compatibility awareness', () => {
       turnId: `older-turn-${index}`, status: 'completed', startedAt: now - 2, terminalAt: now - 1, updatedAt: now - 1,
     }));
     let completed = false;
-    const turnQueries: unknown[] = [];
-    vi.mocked(axios.get).mockImplementation(async (url, config) => {
-      const path = new URL(String(url)).pathname;
+    const turnQueries: string[][] = [];
+    vi.mocked(axios.get).mockImplementation(async url => {
+      const { pathname: path, searchParams } = new URL(url);
       if (path.endsWith('/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: row } };
       if (path === `/v1/sessions/${sessionId}/turns`) {
-        const params: Readonly<{ turnIds?: readonly string[] }> = config?.params ?? {};
-        const ids = params.turnIds;
+        const ids = searchParams.getAll('turnIds');
         turnQueries.push(ids);
         const tracked = { turnId, startedAt: now, updatedAt: now, ...(completed ? { terminalAt: now } : {}),
           status: completed ? 'completed' : 'in_progress' };
         const turns = [...history, tracked];
         return { status: 200, data: { v: 1, sessionId, updatedAt: now,
-          turns: ids ? turns.filter((turn) => ids.includes(turn.turnId)) : turns } };
+          turns: ids.length > 0 ? turns.filter((turn) => ids.includes(turn.turnId)) : turns } };
       }
       throw new Error(`Unexpected request: ${url}`);
     });

@@ -174,7 +174,13 @@ export async function fetchSessionTurnsProjection(params: Readonly<{
   signal?: AbortSignal;
   resolveAuthorizationHeaders?: (request: Readonly<{ method: 'GET'; path: string }>) => Readonly<Record<string, string>> | null;
 }>): Promise<SessionTurnsProjectionV1 | null> {
-  const path = `/v1/sessions/${encodeSessionIdPathSegment(params.sessionId)}/turns`;
+  const resourcePath = `/v1/sessions/${encodeSessionIdPathSegment(params.sessionId)}/turns`;
+  const query = new URLSearchParams();
+  if (params.projection) query.set('projection', params.projection);
+  if (params.recentCommittedTurns !== undefined) query.set('recentCommittedTurns', String(params.recentCommittedTurns));
+  for (const turnId of params.turnIds ?? []) query.append('turnIds', turnId);
+  const search = query.toString();
+  const path = search ? `${resourcePath}?${search}` : resourcePath;
   const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'GET', path })
     ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
   if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
@@ -184,12 +190,6 @@ export async function fetchSessionTurnsProjection(params: Readonly<{
       ...authorizationHeaders,
       'Content-Type': 'application/json',
     },
-    ...((params.projection || params.recentCommittedTurns !== undefined || params.turnIds?.length) ? { params: {
-      ...(params.projection ? { projection: params.projection } : {}),
-      ...(params.recentCommittedTurns !== undefined ? { recentCommittedTurns: params.recentCommittedTurns } : {}),
-      ...(params.turnIds?.length ? { turnIds: params.turnIds } : {}),
-    } } : {}),
-    ...(params.turnIds?.length ? { paramsSerializer: { indexes: null } } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
     timeout: configuration.sessionControlHttpTimeoutMs,
     validateStatus: () => true,
@@ -197,7 +197,7 @@ export async function fetchSessionTurnsProjection(params: Readonly<{
   if (response.status === 404) return null;
   if (isAuthenticationStatus(response.status)) throwAuthenticationStatusError(response.status, response.data);
   if (response.status < 200 || response.status >= 300) {
-    throwUnexpectedStatusError(path, response.status);
+    throwUnexpectedStatusError(resourcePath, response.status);
   }
   const parsed = SessionTurnsProjectionV1Schema.safeParse(response.data);
   return parsed.success && parsed.data.sessionId === params.sessionId ? parsed.data : null;

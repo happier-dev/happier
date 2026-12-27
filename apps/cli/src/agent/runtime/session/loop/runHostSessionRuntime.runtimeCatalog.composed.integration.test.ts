@@ -10994,7 +10994,7 @@ describe('runHostSessionRuntime', () => {
         createSessionRecordFixture({ id: harness.session.sessionId, active: true, encryptionMode: 'plain',
           machineId: 'machine-1', metadata: JSON.stringify({ machineId: 'machine-1', path: '/repo' }) }) } };
       if (url.endsWith('/pending')) return { status: 200, data: { pending: [] } };
-      if (url.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId: harness.session.sessionId, updatedAt: 1, turns: [] } };
+      if (new URL(url).pathname.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId: harness.session.sessionId, updatedAt: 1, turns: [] } };
       throw new Error(`Unexpected refusal read: ${url}`);
     });
     const running = runHostSessionRuntime(harness.opts, harness.config, harness.deps);

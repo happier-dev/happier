@@ -689,8 +689,8 @@ describe('getSessionStatus awareness acquisition', () => {
     let archivedAt: number | null = 300;
     const turns = buildSessionTurnsProjectionV1({ sessionId, updatedAt: 300,
       turns: [{ turnId: 'older-turn', status: 'cancelled', startedAt: 1, updatedAt: 300 }] });
-    const turnReadParams: unknown[] = [];
-    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+    const turnReadIds: string[][] = [];
+    vi.mocked(axios.get).mockImplementation(async url => {
       if (String(url).endsWith('/encryption/currentness')) return { status: 200,
         data: createAccountEncryptionCurrentnessFixture(mode === 'plain' ? {} : { mode: 'e2ee',
           recipientEnvelopeReadiness: { status: 'available' },
@@ -703,8 +703,9 @@ describe('getSessionStatus awareness acquisition', () => {
         ...(mode === 'e2ee' ? { dataEncryptionKey } : {}),
         latestTurnId: 'newer-turn', latestTurnStatus: 'completed',
       }) } };
-      if (String(url).endsWith(`/v1/sessions/${sessionId}/turns`)) {
-        turnReadParams.push(config?.params);
+      const turnsUrl = new URL(url);
+      if (turnsUrl.pathname === `/v1/sessions/${sessionId}/turns`) {
+        turnReadIds.push(turnsUrl.searchParams.getAll('turnIds'));
         return { status: 200, data: turns };
       }
       throw new Error(`Unexpected request: ${url}`);
@@ -714,6 +715,6 @@ describe('getSessionStatus awareness acquisition', () => {
     archivedAt = null;
     expect(await getSessionStatus({ credentials: selectedCredentials, idOrPrefix: sessionId, live: false }))
       .toMatchObject({ ok: true, pendingRequests: [{ requestId: 'lasting', kind: 'user_action' }] });
-    expect(turnReadParams).toEqual([{ turnIds: ['older-turn'] }]);
+    expect(turnReadIds).toEqual([['older-turn']]);
   });
 });

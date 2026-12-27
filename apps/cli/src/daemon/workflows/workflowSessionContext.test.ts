@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { createProductionWorkflowSessionContextReader } from './workflowSessionContext';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/actionSpecs';
-import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { addUsageMeasuredTokens, createEmptyUsageTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import { evaluateWorkflowCondition } from './input';
@@ -92,7 +91,7 @@ describe('production workflow session context', () => {
         { id: 'new', seq: 3, createdAt: 3, messageRole: 'agent', content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'new' } } } },
         { id: 'old', seq: 1, createdAt: 1, messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'old' } } } },
       ], hasMore: false } };
-      if (String(url).endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 4, turns: [
+      if (new URL(url).pathname.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 4, turns: [
         { turnId: 'turn-1', initiator: 'workflow', status: 'completed', startedAt: 1, updatedAt: 4,
           transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 3 } },
       ] } };
@@ -194,7 +193,7 @@ describe('production workflow session context', () => {
     let pages = 0;
     const totalMessages = SESSION_TRANSCRIPT_GET_MAX_LIMIT + 1;
     vi.mocked(axios.get).mockImplementation(async (url, config) => {
-      if (String(url).endsWith('/turns')) {
+      if (new URL(url).pathname.endsWith('/turns')) {
         return { status: 200, data: { v: 1, sessionId, updatedAt: totalMessages + 1, turns: [
           { turnId: 'turn-1', initiator: 'workflow', status: 'completed', startedAt: 1, updatedAt: totalMessages + 1,
             transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: totalMessages } },
@@ -219,18 +218,18 @@ describe('production workflow session context', () => {
     expect(context.turns[0]?.text.startsWith('text-1\n\ntext-2\n\ntext-3')).toBe(true);
     expect(vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).endsWith('/v1/account/encryption/currentness'))).toHaveLength(1);
     expect(vi.mocked(axios.get).mock.calls.filter(([url]) => !String(url).includes('/messages')
-      && !String(url).endsWith('/turns') && !String(url).endsWith('/currentness'))).toHaveLength(1);
+      && !new URL(url).pathname.endsWith('/turns') && !String(url).endsWith('/currentness'))).toHaveLength(1);
   });
 
   it('joins the owner-selected recent committed turns in their published order', async () => {
     const get = vi.mocked(axios.get).getMockImplementation()!;
     vi.mocked(axios.get).mockImplementation(async (url, config) => {
-      if (String(url).endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 6, turns: [
+      if (new URL(url).pathname.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 6, turns: [
         { turnId: 'old', initiator: 'user', status: 'completed', startedAt: 1, updatedAt: 2,
           transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 1 } },
         { turnId: 'new', initiator: 'workflow', status: 'completed', startedAt: 3, updatedAt: 4,
           transcriptAnchors: { startSeqInclusive: 3, endSeqInclusive: 3 } },
-      ].slice(-Number(readCapturedField(config?.params, 'recentCommittedTurns'))) } };
+      ].slice(-Number(new URL(url).searchParams.get('recentCommittedTurns'))) } };
       return get(url, config);
     });
     const reader = createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId });
@@ -244,12 +243,12 @@ describe('production workflow session context', () => {
     const get = vi.mocked(axios.get).getMockImplementation()!;
     let deliveredTurns = 0;
     vi.mocked(axios.get).mockImplementation(async (url, config) => {
-      if (String(url).endsWith('/turns')) {
+      if (new URL(url).pathname.endsWith('/turns')) {
         const all = Array.from({ length: historySize }, (_, i) => ({ turnId: `turn-${i}`, initiator: 'workflow',
           status: 'completed', startedAt: i, updatedAt: i,
           transcriptAnchors: { startSeqInclusive: i + 1, endSeqInclusive: i + 1 } }));
-        const demanded = readCapturedField(config?.params, 'recentCommittedTurns');
-        const turns = typeof demanded === 'number' ? all.slice(-demanded) : all;
+        const demanded = new URL(url).searchParams.get('recentCommittedTurns');
+        const turns = demanded === null ? all : all.slice(-Number(demanded));
         deliveredTurns += turns.length;
         return { status: 200, data: { v: 1, sessionId, updatedAt: historySize, turns } };
       }
@@ -263,7 +262,7 @@ describe('production workflow session context', () => {
     const value = await reader.resolveSessionContext(2);
     expect(value.turns).toEqual([historySize - 1, historySize].map(seq => ({ initiator: 'workflow', text: `text-${seq}` })));
     expect(deliveredTurns).toBe(2);
-    expect(vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).endsWith('/turns'))).toHaveLength(1);
+    expect(vi.mocked(axios.get).mock.calls.filter(([url]) => new URL(url).pathname.endsWith('/turns'))).toHaveLength(1);
   });
 
   it('fails preparation for unknown committed turn facts or an origin on a different Machine', async () => {
@@ -272,7 +271,7 @@ describe('production workflow session context', () => {
     const get = vi.mocked(axios.get).getMockImplementation()!;
     vi.mocked(axios.get).mockImplementation(async (url, config) => {
       const response = await get(url, config);
-      if (String(url).endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 4, turns: [
+      if (new URL(url).pathname.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 4, turns: [
         { turnId: 'legacy', status: 'completed', startedAt: 1, updatedAt: 4,
           transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 3 } },
       ] } };
@@ -285,7 +284,7 @@ describe('production workflow session context', () => {
   it('cannot supply transcript text for a cancelled turn without anchors', async () => {
     const get = vi.mocked(axios.get).getMockImplementation()!;
     vi.mocked(axios.get).mockImplementation(async (url, config) => {
-      if (String(url).endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 0, turns: [
+      if (new URL(url).pathname.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 0, turns: [
         { turnId: 'stopped', initiator: 'user', status: 'cancelled', startedAt: 1, terminalAt: 4, updatedAt: 4 },
       ] } };
       return get(url, config);

@@ -2936,7 +2936,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null,
           contentKeyFingerprint: null, updatedAt: 1 } };
       }
-      if (url.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId: 'origin', updatedAt: 4, turns: [] } };
+      if (new URL(url).pathname.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId: 'origin', updatedAt: 4, turns: [] } };
       if (!url.endsWith('/v2/sessions/origin')) throw new Error(`Unexpected Session read: ${url}`);
       return { status: 200, data: { session: createSessionRecordFixture({ id: 'origin', encryptionMode: 'plain',
         metadata: JSON.stringify({ machineId: workspace.machineId, path: workspace.directory, sessionWorkStateV1: {

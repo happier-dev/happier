@@ -147,7 +147,7 @@ describe('waitForSessionInputResult', () => {
       }
       // These retained inputs predate the Turn ledger. A current empty ledger
       // would authoritatively mean that this input has not begun a turn yet.
-      if (url.endsWith('/turns')) return { status: 404, data: { error: 'Not found' } };
+      if (new URL(url).pathname.endsWith('/turns')) return { status: 404, data: { error: 'Not found' } };
       if (url.includes('/messages?')) {
         const query = new URL(url).searchParams;
         if (query.get('scope') !== 'main') return { status: 400, data: {} };
@@ -365,7 +365,7 @@ describe('waitForSessionInputResult', () => {
           ...(committed ? { outcome } : {}),
         } } };
       }
-      if (url.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 102, turns: [{
+      if (new URL(url).pathname.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 102, turns: [{
         turnId: 'turn-1', status: 'completed', startedAt: 100, updatedAt: 102, initiator: 'workflow', workDepth: 1,
         transcriptAnchors: { startUserMessageSeq: 7, userMessageSeqs: [7], finalAssistantMessageSeq: 8, endSeqInclusive: 8 },
       }] } };
@@ -639,7 +639,7 @@ describe('waitForSessionInputResult', () => {
     let reads = 0;
     let failed = false;
     httpGet.mockImplementation(async (url, config) => {
-      if (!url.endsWith('/turns')) return read(url, config);
+      if (!new URL(url).pathname.endsWith('/turns')) return read(url, config);
       reads += 1;
       if (reads === 1) firstTurnRead.resolve();
       if (reads === 2) unrelatedTurnRead.resolve();
