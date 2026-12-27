@@ -130,6 +130,7 @@ export type SkillsActionResultById = {
             inLibrary: null | string;
             masksLibrary: boolean;
             happierInstalled: boolean;
+            managedSkillId: null | string;
             pluginOwned: null | {
                 pluginName: string;
             };
