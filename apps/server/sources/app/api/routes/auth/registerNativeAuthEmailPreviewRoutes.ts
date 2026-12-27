@@ -23,6 +23,8 @@ import {
 import { resolveTeamInvitationMailboxVerificationAdmissionInTx } from "@/app/teams/invitations/freshAccountAdmission";
 import { isAccountDirectoryServiceEnabled } from "@/app/features/accountDirectoryFeature";
 import { loadValidFreshAccountAuthContinuation } from "@/app/api/routes/connect/connectRoutes.oauthPending";
+import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
+import { resolvePublicSignupProvisioningActionMode } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
 
 const NO_REFERRER_HEADER = "Referrer-Policy";
 const NO_REFERRER_VALUE = "no-referrer";
@@ -67,16 +69,25 @@ export function registerNativeAuthEmailOperationRoutes(
                 return { resolved, methods };
             })
             : null;
+        const requestHomeEnv = recipient && emailDeliveryReady && !request.body.admission && deps.env === process.env
+            ? await readRequestHomeEnv(request)
+            : deps.env;
         const methods = recipient && emailDeliveryReady
             ? request.body.admission ? invitation?.methods ?? null
-                : await resolveEffectiveHomeAuthMethods({ env: deps.env, emailDeliveryReady })
+                : await resolveEffectiveHomeAuthMethods({ env: requestHomeEnv, emailDeliveryReady })
             : null;
         const continuation = recipient && !request.body.admission && request.body.continuationId
             ? await loadValidFreshAccountAuthContinuation(request.body.continuationId)
             : null;
         const provisionEnabled = methods?.status === "ready" && methods.decisions.some((decision) =>
             decision.id === "email_password"
-            && decision.actions.some((action) => action.id === "provision" && action.enabled));
+            && decision.actions.some((action) => action.id === "provision" && action.enabled
+                && (invitation !== null || resolvePublicSignupProvisioningActionMode({
+                    env: requestHomeEnv,
+                    requestIp: request.ip,
+                    methodId: decision.id,
+                    mode: action.mode,
+                }) !== null)));
         const continuationAccepted = request.body.continuationId === undefined || continuation !== null;
         if (recipient && provisionEnabled && continuationAccepted) {
             await requestNativeEmailVerification({ delivery: deps.delivery, resolveApplicationLinkTarget: deps.resolveApplicationLinkTarget }, {
