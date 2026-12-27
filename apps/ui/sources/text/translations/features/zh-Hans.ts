@@ -6981,6 +6981,7 @@ const zhHans = {
             sourceContractIncompatible: '来源需要更新',
             admissionUnavailable: '无法接纳',
             machine_deleted: '所用的计算机已不存在。请选择另一台。',
+            access_denied: '来源拒绝了访问。请检查其登录。',
             mcp_event_source_unavailable: '这台计算机无法从其 MCP 服务器获取该事件。请检查服务器并重新测试。',
             plugin_action_form_connected_account_options_unavailable: '所用的账户已不再连接。请重新连接或选择另一个。',
         },

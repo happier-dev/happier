@@ -7108,6 +7108,7 @@ const pl = {
             sourceContractIncompatible: 'Źródło wymaga aktualizacji',
             admissionUnavailable: 'Przyjęcie niedostępne',
             machine_deleted: 'Używany komputer już nie istnieje. Wybierz inny.',
+            access_denied: 'Źródło odmówiło dostępu. Sprawdź jego logowanie.',
             mcp_event_source_unavailable: 'Ten komputer nie może odebrać zdarzenia z jego serwera MCP. Sprawdź serwer i przetestuj go ponownie.',
             plugin_action_form_connected_account_options_unavailable: 'Używane konto nie jest już połączone. Połącz je ponownie lub wybierz inne.',
         },

@@ -7119,6 +7119,7 @@ const eventAutomationComposerTranslations = { fr: {
             sourceContractIncompatible: 'La source doit être mise à jour',
             admissionUnavailable: 'Admission indisponible',
             machine_deleted: 'L’ordinateur utilisé n’existe plus. Choisissez-en un autre.',
+            access_denied: 'La source a refusé l’accès. Vérifie ses identifiants.',
             mcp_event_source_unavailable: 'Cet ordinateur ne peut pas recevoir l’événement de son serveur MCP. Vérifiez le serveur et testez-le à nouveau.',
             plugin_action_form_connected_account_options_unavailable: 'Le compte utilisé n’est plus connecté. Reconnectez-le ou choisissez-en un autre.',
         },

@@ -60,6 +60,7 @@ export const english = {
             sourceContractIncompatible: 'Source needs updating',
             admissionUnavailable: 'Admission unavailable',
             machine_deleted: 'The computer it uses is gone. Choose another one.',
+            access_denied: 'The source refused access. Check its sign-in.',
             mcp_event_source_unavailable: 'This computer can’t get the event from its MCP server. Check the server and test it again.',
             plugin_action_form_connected_account_options_unavailable: 'The account it uses isn’t connected any more. Connect it again or choose another one.',
         },

@@ -7041,6 +7041,7 @@ const ja = {
             sourceContractIncompatible: 'ソースの更新が必要',
             admissionUnavailable: '受付できません',
             machine_deleted: '使用していたコンピューターはもうありません。別のものを選んでください。',
+            access_denied: 'ソースがアクセスを拒否しました。サインインを確認してください。',
             mcp_event_source_unavailable: 'このコンピューターは MCP サーバーからイベントを受け取れません。サーバーを確認して、もう一度テストしてください。',
             plugin_action_form_connected_account_options_unavailable: '使用していたアカウントはもう接続されていません。もう一度接続するか、別のものを選んでください。',
         },

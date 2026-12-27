@@ -7001,6 +7001,7 @@ const zhHant = {
             sourceContractIncompatible: '來源需要更新',
             admissionUnavailable: '無法接納',
             machine_deleted: '所用的電腦已不存在。請選擇另一台。',
+            access_denied: '來源拒絕了存取。請檢查其登入。',
             mcp_event_source_unavailable: '這台電腦無法從其 MCP 伺服器取得該事件。請檢查伺服器並重新測試。',
             plugin_action_form_connected_account_options_unavailable: '所用的帳戶已不再連接。請重新連接或選擇另一個。',
         },

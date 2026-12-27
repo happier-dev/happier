@@ -6979,6 +6979,7 @@ const es = {
             sourceContractIncompatible: 'La fuente necesita actualizarse',
             admissionUnavailable: 'Admisión no disponible',
             machine_deleted: 'El ordenador que usa ya no existe. Elige otro.',
+            access_denied: 'La fuente ha denegado el acceso. Revisa su inicio de sesión.',
             mcp_event_source_unavailable: 'Este ordenador no puede recibir el evento de su servidor MCP. Revisa el servidor y pruébalo de nuevo.',
             plugin_action_form_connected_account_options_unavailable: 'La cuenta que usa ya no está conectada. Vuelve a conectarla o elige otra.',
         },
