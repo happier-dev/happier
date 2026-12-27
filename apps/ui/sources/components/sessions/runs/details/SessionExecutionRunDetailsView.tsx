@@ -1114,6 +1114,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         && !renderMarker && (!failedBeforeReply || runTranscriptMessages.length > 0 || isRunSidechainHydrating);
     const accountRecovery = turnFailure?.recovery ? <RoundButton
         testID="session-run-details-turn-failure-action" size="small" display="default" title={turnFailure.recovery}
+        style={{ alignSelf: 'flex-start' }}
         onPress={() => {
             props.onRequestClose?.();
             router.push('/(app)/settings/connected-services');
@@ -1252,8 +1253,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             text={[turnFailure.message, turnFailure.reset].filter(Boolean).join(' · ')}
                             issue={turnIssue ?? null}
                             recovery={accountRecovery ?? (sessionRecovery ? <RoundButton
-                                testID="session-run-details-turn-failure-action" size="small" display="default"
-                                title={sessionRecovery.title} onPress={sessionRecovery.onPress}
+                                testID="session-run-details-turn-failure-action" size="small" display="secondary"
+                                style={{ alignSelf: 'flex-start' }} title={sessionRecovery.title} onPress={sessionRecovery.onPress}
                             /> : null)}
                         />
                     </View>
