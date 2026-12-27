@@ -607,4 +607,5 @@ fs.copyFileSync(${JSON.stringify(initialEnv.HAPPIER_STACK_IROH_RELAY_BIN)}, path
   assert.equal(await readFile(statePath, 'utf8'), hostState, 'a placed opt-out cannot retire the shared host relay');
   assert.equal((await inspectHostRelay({ env })).exposure, 'public');
   assert.equal(controllerBinaryForwards, 0);
+  assert.deepEqual(await stopHostRelay({ env }), { stopped: true });
 });

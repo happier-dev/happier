@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createChildErrorLineReader } from './childErrorLine.mjs';
 import { terminateProcessGroup } from './terminate.mjs';
 import { spawnChildWithLauncherLifeline } from '../execution_host/foreground_child.mjs';
+import { resolveReleasedSpawn } from './released_spawn.mjs';
 import { resolveCommandInvocation } from '../process/resolveCommandInvocation.mjs';
 import {
   createBoundedLogWriteStream,
@@ -299,6 +300,7 @@ export function spawnProc(label, cmd, args, env, options = {}) {
     teeMaxBytes = DEFAULT_TEE_MAX_BYTES,
     lineFilter,
     onLine,
+    releaseFromLauncher = false,
     ...spawnOptions
   } = options ?? {};
 
@@ -355,7 +357,8 @@ export function spawnProc(label, cmd, args, env, options = {}) {
     });
   };
 
-  const spawnImplementation = ownedProcessGroup ? spawnForegroundCommand : spawn;
+  const spawnImplementation = releaseFromLauncher ? resolveReleasedSpawn()
+    : ownedProcessGroup ? spawnForegroundCommand : spawn;
   const child = spawnImplementation(invocation.command, invocation.args, {
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
