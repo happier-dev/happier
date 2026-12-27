@@ -36,7 +36,7 @@ it.each([false, true])('keeps parked native rows contiguous during local resizin
     const id = DATA[THINKING_INDEX].id;
     const replyId = DATA[streamIndex].id;
     const replyHeight = 3_900;
-    const heights = new Map([[replyId, replyHeight]]);
+    const heights = new Map<string, number>([[replyId, replyHeight]]);
     const versions = new Map<string, number>();
     const heightOf = (id: string) => heights.get(id) ?? ROW_HEIGHT;
     const list = React.createRef<LegendListRef>();
