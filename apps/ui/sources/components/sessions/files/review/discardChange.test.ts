@@ -189,7 +189,7 @@ describe('comparison Discard and guarded Undo', () => {
     expect(readPresentationNotice()).toMatchObject({ message: t('hunkReview.noticeUnsupported'), severity: 'error' });
   });
 
-  it('undoes a captured selected hunk through restore at the repository root from a nested Session cwd', async () => {
+  it('undoes a captured selected hunk beside a passing message at the repository root', async () => {
     const { ScmComparisonSchema } = await import('@happier-dev/protocol/scm');
     const { buildReviewUnits } = await import('@happier-dev/protocol/scm/comparisonOccurrences');
     const comparison = ScmComparisonSchema.parse({ id: 'c'.repeat(64),
@@ -203,9 +203,10 @@ describe('comparison Discard and guarded Undo', () => {
       { ok: true, results: [{ path: 'nested/a.txt', status: 'restored', hash: beforeHash }] });
     await act(async () => { await hook.getCurrent().discard({ path: 'nested/a.txt', changeKey: unit.key,
       source: { kind: 'captured', comparison }, unit }); });
-    const undo = readPresentationNotice()?.undo;
-    if (!undo) throw new Error('Selected Discard must retain Undo');
-    expect(await undo.run()).toEqual({ success: true });
+    await act(async () => { publishPresentationNotice({ key: 'copied', message: 'Copied', severity: 'info' }); });
+    expect(hook.getCurrent().undoAvailable).toBe(true);
+    await act(async () => { hook.getCurrent().undo(); });
+    await vi.waitFor(() => expect(rpc.responses).toHaveLength(0));
     expect(rpc.requests).toEqual(expect.arrayContaining([expect.objectContaining({ payload: expect.objectContaining({
       rootPath: '/repo', operation: { kind: 'restore', files: [{ path: 'nested/a.txt', expectedHash: afterHash,
         edits: [{ startUtf16: 1, deleteLength: 3, insertText: 'old', originalText: 'new' }] }] },
@@ -382,7 +383,7 @@ describe('comparison Discard and guarded Undo', () => {
     if (!result.ok || !result.undo) throw new Error('Undo must be available');
     const original = readPresentationNotice()!;
     if (retirement === 'dismissed') retirePresentationNotice(original.key);
-    else publishPresentationNotice({ key: retirement === 'same-key replacement' ? original.key : 'new-operation', message: 'new notice', severity: 'info' });
+    else publishPresentationNotice({ key: retirement === 'same-key replacement' ? original.key : 'new-operation', message: 'new notice', severity: 'info', sticky: retirement === 'replaced' });
     const successor = readPresentationNotice();
     const requestsBeforeUndo = rpc.requests.length;
     expect(await result.undo()).toEqual({ success: false });
@@ -420,7 +421,7 @@ describe('comparison Discard and guarded Undo', () => {
     expect(rpc.requests).toHaveLength(count);
   });
 
-  it('retains File-page restore Undo on the same file until used, and retires it on file change or unmount', async () => {
+  it('retains File-page restore Undo beside a passing message and retires it on file change or unmount', async () => {
     const initialProps: { path: string; rootPath?: string } = { path: 'a.txt' };
     const hook = await renderHook(({ path, rootPath = '/repo' }: { path: string; rootPath?: string }) => useFileChangesReview({
       scope: { machineId: 'm1', rootPath, serverId }, filePath: path,
@@ -436,6 +437,7 @@ describe('comparison Discard and guarded Undo', () => {
       expect(readPresentationNotice()?.undo).toBeDefined();
     };
     await restore();
+    await act(async () => { publishPresentationNotice({ key: 'copied', message: 'Copied', severity: 'info' }); });
     await hook.rerender();
     expect(hook.getCurrent().undoAvailable).toBe(true);
     rpc.responses.push({ success: true, hash: beforeHash });
@@ -444,6 +446,7 @@ describe('comparison Discard and guarded Undo', () => {
       content: 'b2xkCg==', expectedHash: afterHash,
     }) })])));
     expect(hook.getCurrent().undoAvailable).toBe(false);
+    retirePresentationNotice('copied');
     await restore();
     const fileUndo = readPresentationNotice()!.undo!.run;
     await hook.rerender({ path: 'b.txt' });

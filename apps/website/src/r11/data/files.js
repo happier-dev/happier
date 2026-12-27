@@ -217,7 +217,7 @@ export default {
           points: [
             "<b>Compare and merge with Undo.</b> When a file changes beneath your draft, pick Compare, Use mine, or Use the agent's, all backed by an Undo that never expires.",
             '<b>Keep typing offline.</b> Your draft stays on your device if the machine drops off, and nothing saves behind your back.',
-            '<b>Big files too.</b> No size limit on what you can edit.',
+            '<b>Big files too.</b> Choose Edit to load the full text when View shows only a preview.',
           ],
           pic: {
             ...CONFLICT,

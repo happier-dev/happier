@@ -1,5 +1,12 @@
 import type { WorkspaceFileDetailsFileContent, WorkspaceFileDetailsRefreshResult } from './refreshWorkspaceFileDetails';
 
+export type SavedWorkspaceFileDetails = Readonly<{
+    text: string;
+    hash: string;
+    sizeBytes: number;
+    encoding?: WorkspaceFileDetailsFileContent['encoding'];
+}>;
+
 export type WorkspaceFileDetailsPublication = Readonly<{
     fileContent: WorkspaceFileDetailsFileContent | null;
     diffContent: string | null;
@@ -40,9 +47,9 @@ export function reconcileWorkspaceFileDetails(
 
 /** Publish the acknowledged write version, superseding pre-write reads at the loader's request boundary. */
 export function publishSavedWorkspaceFileDetails(previous: WorkspaceFileDetailsPublication,
-    value: Readonly<{ text: string; hash: string }>): WorkspaceFileDetailsPublication {
+    value: SavedWorkspaceFileDetails): WorkspaceFileDetailsPublication {
     return { ...previous,
-        fileContent: { ...previous.fileContent, content: value.text, contentHash: value.hash, isBinary: false },
+        fileContent: { ...previous.fileContent, content: value.text, contentHash: value.hash, isBinary: false, encoding: value.encoding },
         fileWriteSupported: true, staleSince: null, lastOwnWriteHash: value.hash,
     };
 }

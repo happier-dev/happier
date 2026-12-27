@@ -16,14 +16,14 @@ import {
 } from './workspaceFileDetailsTestHelpers';
 installWorkspaceFileDetailsCommonModuleMocks();
 installWorkspaceFileDetailsActionBoundary();
-const transport = vi.hoisted(() => ({ diff: vi.fn(), stat: vi.fn() }));
+const transport = vi.hoisted(() => ({ diff: vi.fn(), stat: vi.fn(), previewMaxBytes: 1000000 }));
 // Remote filesystem/SCM and platform digest boundaries; the loader stays real.
 vi.mock('@/sync/ops/scm/machineScm', () => ({ machineScmDiffFile: transport.diff }));
 vi.mock('@/sync/domains/transfers/runtime/transferRuntime', async importOriginal => ({
     ...await importOriginal<typeof import('@/sync/domains/transfers/runtime/transferRuntime')>(),
     callDaemonWorkspaceStatFileRpc: transport.stat,
 }));
-vi.mock('@/config', () => ({ config: { filesPreviewMaxBytes: 1000000 } }));
+vi.mock('@/config', () => ({ config: { get filesPreviewMaxBytes() { return transport.previewMaxBytes; } } }));
 vi.mock('@/platform/digest', async () => {
     const { createHash } = await import('node:crypto');
     return { digest: async (_algorithm: string, bytes: Uint8Array) => new Uint8Array(createHash('sha256').update(bytes).digest()) };
@@ -38,6 +38,7 @@ const { machineWorkspaceFileReplaceApply } = await import('@/sync/ops/machineWor
 let current: ReturnType<typeof useWorkspaceFileDetailsLoading>;
 function Harness(props: Parameters<typeof useWorkspaceFileDetailsLoading>[0]) { current = useWorkspaceFileDetailsLoading(props); return null; }
 beforeEach(async () => {
+    transport.previewMaxBytes = 1000000;
     input.scope.serverId = await prepareWorkspaceFileDetailsActionBoundary(input.scope.machineId);
     transport.diff.mockReset().mockResolvedValue({ success: true, diff: patch('new') });
     transport.stat.mockReset().mockResolvedValue({ success: true, exists: true, sizeBytes: 4 });
@@ -46,7 +47,7 @@ beforeEach(async () => {
 });
 afterEach(cleanupWorkspaceFileDetailsActionBoundary);
 it.each(['matching bytes', 'changed bytes', 'failed read'] as const)('keeps a restored draft editable and admits Save only after its initial byte metadata: %s', async outcome => {
-    const initialBytes = '\uFEFFbase\r\n';
+    const initialBytes = '\uFEFFbase\r\nsecond\nthird\r\n';
     const originalHash = createHash('sha256').update(initialBytes).digest('hex');
     const pendingRead = createDeferred<{ success: true; content: string } | { success: false; error: string }>();
     let blocked = true;
@@ -62,8 +63,9 @@ it.each(['matching bytes', 'changed bytes', 'failed read'] as const)('keeps a re
         return blocked ? pendingRead.promise : { success: true, content: Buffer.from(diskBytes).toString('base64') };
     });
     let editor!: ReturnType<typeof useWorkspaceFileEditorState>;
+    let loader!: ReturnType<typeof useWorkspaceFileDetailsLoading>;
     function RestoredDraft() {
-        const loader = useWorkspaceFileDetailsLoading({ ...input, accountId: 'account-a', includeFile: true, includeDiff: false });
+        loader = useWorkspaceFileDetailsLoading({ ...input, accountId: 'account-a', includeFile: true, includeDiff: false });
         editor = useWorkspaceFileEditorState({ scope: input.scope, accountId: 'account-a', filePath: input.filePath, displayMode: 'file',
             fileText: loader.fileContent?.content ?? null, fileHash: loader.fileContent?.contentHash ?? null, encoding: loader.fileContent?.encoding,
             fileWriteSupported: loader.fileWriteSupported, setFileWriteSupported: loader.setFileWriteSupported,
@@ -98,6 +100,9 @@ it.each(['matching bytes', 'changed bytes', 'failed read'] as const)('keeps a re
             expect(writes).toHaveLength(1);
             expect(Buffer.from(writes[0]!.content, 'base64').toString('utf8')).toBe('\uFEFFedited\r\n');
             expect(writes[0]!.expectedHash).toBe(originalHash);
+            expect(loader.fileContent?.encoding).toMatchObject({ hasBom: true, eol: 'crlf', mixedEol: false });
+            await act(async () => editor.onEditorChange('next edit'));
+            expect(editor.lineEndingNormalization).toBeNull();
         } else {
             expect(writes).toEqual([]);
             expect(editor.getEditorText()).toBe('edited\n');
@@ -295,7 +300,7 @@ it('publishes the saved version and rejects a read that started before that writ
     workspaceFileDetailsActionBoundary.read.mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
     let tree!: renderer.ReactTestRenderer;
     await act(async () => { tree = renderer.create(<Harness {...input} />); });
-    await act(async () => { current.publishSavedFile({ text: 'saved', hash: 'saved-hash' }); });
+    await act(async () => { current.publishSavedFile({ text: 'saved', hash: 'saved-hash', sizeBytes: 5 }); });
     await act(async () => { finishRead({ success: true, content: 'b2xkCg==' }); });
     expect(current.fileContent).toMatchObject({ content: 'saved', contentHash: 'saved-hash' });
     await act(async () => { tree.unmount(); });
@@ -374,6 +379,78 @@ it('uses the selected slice in read identity and never reuses head bytes for tai
     expect(workspaceFileDetailsActionBoundary.read).toHaveBeenCalledTimes(2);
     await act(async () => { tree.unmount(); });
 });
+it('keeps a failed preview upgrade read-only, then saves and reopens against the hash of the whole file', async () => {
+    transport.previewMaxBytes = 10;
+    let disk = 'first line\nlast line\n';
+    const originalHash = createHash('sha256').update(disk).digest('hex');
+    const pending = createDeferred<{ success: false; error: string }>();
+    let blocked = true;
+    const writes: ReturnType<typeof FilesystemWriteFileInputSchema.parse>[] = [];
+    transport.stat.mockImplementation(() => ({ success: true, exists: true, sizeBytes: Buffer.byteLength(disk) }));
+    workspaceFileDetailsActionBoundary.read.mockImplementation((request: { payload: { offset?: number; length?: number } }) => {
+        const write = FilesystemWriteFileInputSchema.safeParse(request.payload);
+        if (write.success) {
+            writes.push(write.data);
+            disk = Buffer.from(write.data.content, 'base64').toString('utf8');
+            return { success: true, hash: createHash('sha256').update(disk).digest('hex') };
+        }
+        const { offset, length } = request.payload;
+        if (offset !== undefined && length !== undefined) {
+            const bytes = Buffer.from(disk);
+            return { success: true, content: bytes.subarray(offset, offset + length).toString('base64'),
+                sizeBytes: bytes.length, eof: offset + length >= bytes.length };
+        }
+        return blocked ? pending.promise : { success: true, content: Buffer.from(disk).toString('base64') };
+    });
+    let loader!: ReturnType<typeof useWorkspaceFileDetailsLoading>;
+    let editor!: ReturnType<typeof useWorkspaceFileEditorState>;
+    const mountedRef = { current: true };
+    function Editor({ edit }: { edit: boolean }) {
+        loader = useWorkspaceFileDetailsLoading({ ...input, accountId: 'account-a',
+            includeFile: true, includeDiff: edit, previewSlice: 'head', readForEdit: edit });
+        editor = useWorkspaceFileEditorState({ scope: input.scope, accountId: 'account-a', filePath: input.filePath, displayMode: 'file',
+            fileText: loader.fileContent?.partial ? null : loader.fileContent?.content ?? null,
+            fileHash: loader.fileContent?.contentHash ?? null, encoding: loader.fileContent?.encoding,
+            fileWriteSupported: loader.fileWriteSupported || Boolean(loader.fileContent?.partial),
+            setFileWriteSupported: loader.setFileWriteSupported,
+            fileEditorFeatureEnabled: true, filesEditorWebMonacoEnabled: true, filesEditorNativeCodeMirrorEnabled: true,
+            filesEditorAutoSave: false, filesEditorChangeDebounceMs: 0, mountedRef,
+            refreshAll: loader.refreshAll, readFileForSave: loader.readFileForSave, publishSavedFile: loader.publishSavedFile,
+            initialEditing: edit,
+        });
+        return null;
+    }
+    let tree!: renderer.ReactTestRenderer;
+    try {
+        await act(async () => { tree = renderer.create(<Editor edit={false} />); });
+        await waitForHomeGovernance(() => expect(loader.fileContent).toMatchObject({ content: 'first line', contentHash: null, partial: { slice: 'head' } }));
+        await act(async () => { editor.startEditingFile(); tree.update(<Editor edit />); });
+        expect(loader.isLoading).toBe(true);
+        expect(editor.isEditingFile).toBe(false);
+        await act(async () => { pending.resolve({ success: false, error: 'Machine refused the download' }); });
+        expect(loader.error).toBe('Machine refused the download');
+        await waitForHomeGovernance(() => expect(loader.fileContent).toMatchObject({ content: 'first line', contentHash: null, partial: { slice: 'head' } }));
+        await act(async () => { expect(await editor.saveFileEdits()).toBe(false); });
+        expect(writes).toEqual([]);
+
+        blocked = false;
+        await act(async () => { await loader.refreshAll(); });
+        expect(editor.getEditorText()).toBe('first line\nlast line\n');
+        expect(loader.fileContent?.contentHash).toBe(originalHash);
+        await act(async () => { editor.onEditorChange('first line\nedited last\n'); });
+        await act(async () => { expect(await editor.saveFileEdits()).toBe(true); });
+        expect(writes).toHaveLength(1);
+        expect(writes[0]?.expectedHash).toBe(originalHash);
+        expect(loader.tooLarge).toEqual({ sizeBytes: Buffer.byteLength(disk), maxPreviewBytes: 10 });
+
+        await act(async () => { tree.unmount(); tree = renderer.create(<Editor edit={false} />); });
+        await waitForHomeGovernance(() => expect(loader.fileContent).toMatchObject({ content: 'first line', contentHash: null, partial: { slice: 'head' } }));
+        await act(async () => { editor.startEditingFile(); tree.update(<Editor edit />); });
+        expect(editor.getEditorText()).toBe('first line\nedited last\n');
+        expect(loader.fileContent?.contentHash).toBe(createHash('sha256').update(disk).digest('hex'));
+    } finally { await act(async () => { tree?.unmount(); }); }
+});
+
 it('retains useful content on refresh failure but never carries it into another file', async () => {
     let tree!: renderer.ReactTestRenderer;
     await act(async () => { tree = renderer.create(<Harness {...input} />); });
@@ -433,7 +510,7 @@ it('remembers only acknowledged own-write hashes and resets them for another res
     let tree!: renderer.ReactTestRenderer;
     await act(async () => { tree = renderer.create(<Harness {...input} />); });
     expect(current.lastOwnWriteHash).toBe(null);
-    await act(async () => { current.publishSavedFile({ text: 'mine', hash: 'own-ack' }); });
+    await act(async () => { current.publishSavedFile({ text: 'mine', hash: 'own-ack', sizeBytes: 4 }); });
     expect(current.lastOwnWriteHash).toBe('own-ack');
     await act(async () => { await current.refreshAll(); });
     expect(current.lastOwnWriteHash).toBe('own-ack');

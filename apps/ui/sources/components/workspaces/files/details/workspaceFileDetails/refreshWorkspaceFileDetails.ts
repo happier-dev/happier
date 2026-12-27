@@ -50,6 +50,13 @@ function resolveMaxPreviewBytes(): number | null {
     return Math.floor(maxPreviewBytesRaw);
 }
 
+export function describeOversizeTextPreview(sizeBytes: number | null): WorkspaceFileDetailsRefreshResult['tooLarge'] {
+    const previewRead = resolveFilePreviewRead({ sizeBytes, maxPreviewBytes: resolveMaxPreviewBytes() });
+    return previewRead.kind === 'tooLarge'
+        ? { sizeBytes: previewRead.sizeBytes, maxPreviewBytes: previewRead.maxPreviewBytes }
+        : undefined;
+}
+
 function resolveOptionalMaxBytes(value: unknown): number | null {
     if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
         return null;
@@ -69,9 +76,10 @@ export async function refreshWorkspaceFileDetails(input: Readonly<{
     fileHasIncludedDelta?: boolean;
     maxImagePreviewBytes?: number | null;
     previewSlice?: 'head' | 'tail';
+    readForEdit?: boolean;
     includeDiff?: boolean;
     includeFile?: boolean;
-    reuseFile?: Readonly<{ fileContent: WorkspaceFileDetailsFileContent; fileWriteSupported: boolean }>;
+    reuseFile?: Pick<WorkspaceFileDetailsRefreshResult, 'fileWriteSupported' | 'tooLarge'> & Readonly<{ fileContent: WorkspaceFileDetailsFileContent }>;
     snapshotSignature?: string | null;
     forceRefresh?: boolean;
     onDiffContent?: (diff: string | null) => void;
@@ -79,7 +87,9 @@ export async function refreshWorkspaceFileDetails(input: Readonly<{
 }>): Promise<WorkspaceFileDetailsRefreshResult> {
     const viewer = resolveFileViewerKind({ path: input.filePath, isBinaryContent: input.isBinaryContent });
     const textReadable = input.readAsText === true || isTextReadableFileViewerKind(viewer.kind);
-    const includeDiff = input.readAsText !== true && input.includeDiff !== false && textReadable && !input.previewSlice && !input.reuseFile?.fileContent.partial;
+    const readForEdit = input.readForEdit === true && !input.readAsText && textReadable;
+    const previewSlice = readForEdit ? undefined : input.previewSlice;
+    const includeDiff = input.readAsText !== true && input.includeDiff !== false && textReadable && !previewSlice && !input.reuseFile?.fileContent.partial;
     // A saved file can be refreshed before the next SCM snapshot advances.
     if (input.forceRefresh && !includeDiff) {
         invalidateWorkspaceUnifiedDiffPath({ scope: input.scope, path: input.filePath });
@@ -149,8 +159,8 @@ export async function refreshWorkspaceFileDetails(input: Readonly<{
                 }
 
                 const previewRead = resolveFilePreviewRead({ sizeBytes: statSizeBytes, maxPreviewBytes,
-                    previewSlice: textReadable ? input.previewSlice : undefined });
-                if (previewRead.kind === 'tooLarge') return {
+                    previewSlice: textReadable ? previewSlice : undefined });
+                if (!readForEdit && previewRead.kind === 'tooLarge') return {
                     status: 'ready', error: textReadable ? null : t('files.fileTooLargeToPreview'),
                     diffContent, fileContent: null, fileWriteSupported: false,
                     ...(textReadable ? { tooLarge: { sizeBytes: previewRead.sizeBytes, maxPreviewBytes: previewRead.maxPreviewBytes } } : {}),
@@ -168,7 +178,7 @@ export async function refreshWorkspaceFileDetails(input: Readonly<{
                 }
 
                 const readResponse = await workspaceReadFile(target, input.filePath, {
-                    maxBytes: maxPreviewBytes ?? 256 * 1024,
+                    ...(readForEdit ? { wholeFile: true } : { maxBytes: maxPreviewBytes ?? 256 * 1024 }),
                     knownSizeBytes: statSizeBytes,
                     signal: input.signal,
                     ...(previewRead.kind === 'partial' ? { range: previewRead.range } : {}),
@@ -178,6 +188,7 @@ export async function refreshWorkspaceFileDetails(input: Readonly<{
                 }
 
                 const encodedContent = readResponse.content || '';
+                const tooLarge = readForEdit ? describeOversizeTextPreview(readResponse.sizeBytes ?? null) : undefined;
 
                 if (previewRead.kind === 'partial') {
                     const bytes = decodeBase64(encodedContent);
@@ -226,6 +237,7 @@ export async function refreshWorkspaceFileDetails(input: Readonly<{
                     diffContent,
                     fileContent,
                     fileWriteSupported: true,
+                    ...(tooLarge ? { tooLarge } : {}),
                 };
             } catch (err) {
                 return fileFailure(err instanceof Error ? err.message : t('files.fileReadFailed'));

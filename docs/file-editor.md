@@ -325,8 +325,11 @@ It does not cache or decide file-pane draft state.
 
 A held complete text read, or a restored draft with its original hash, remains
 editable while the Machine is unreachable. With neither, there is no offline
-file content to edit. Saving still attempts the Machine write and keeps the
-draft on failure. The existing checkout reachability owner supplies retry and
+file content to edit. Pressing Save keeps the draft editable and waits for
+reconnection before attempting one guarded write with the latest text. The
+Saving status and offline notice show that the write is waiting. Choosing Save
+when closing leaves the tab open. Choosing Discard on a later close cancels the
+waiting write. The existing checkout reachability owner supplies retry and
 reconnection facts; the editor adds no second poller or retry policy. A device
 storage failure must be visible while the in-memory buffer remains editable.
 The pane persistence owner reports asynchronous device-write failures through
@@ -391,9 +394,12 @@ is BOM metadata is therefore not a reachable user state. The persisted draft
 keeps its four fields; no encoding field or second metadata owner is needed.
 
 The inline size threshold chooses the transfer path, not editing eligibility.
-Larger guarded saves carry the same `expectedHash` through upload finalization.
-The removed editor-size setting imposes no replacement cap. Existing read and
-transfer bounds still apply, and a partial preview is not an editable document.
+View keeps its preview budget. For text beyond that budget, Edit loads the
+whole file, using file transfer above the inline threshold. A failed read leaves
+the preview available and shows the reason.
+Save uses the hash of the complete file. Larger guarded saves carry the same
+`expectedHash` through upload finalization. The Machine's transfer limits
+still apply and an over-limit upload reports the Machine's configured limit.
 Native editor surfaces set their transport chunk size at the WebView bridge.
 
 ## Conflict resolution and Undo

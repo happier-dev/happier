@@ -9,7 +9,7 @@ import {
   createBufferedTransferDestination,
   downloadDaemonWorkspaceFileToDestination,
 } from '@/sync/domains/transfers/runtime/transferRuntime';
-import { publishPresentationNotice, readPresentationNotice, retirePresentationNotice, subscribePresentationNotices,
+import { publishPresentationNotice, readPresentationNotices, retirePresentationNotice, subscribePresentationNotices,
   type PresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { sendFileReviewNote } from './sendFileReviewNote';
 import { t } from '@/text';
@@ -60,7 +60,7 @@ export async function discardChange(params: DiscardChangeParams): Promise<Discar
     previousBytes = undefined;
     unsubscribe?.();
     unsubscribe = undefined;
-    if (ownedNotice && readPresentationNotice() === ownedNotice) retirePresentationNotice(key);
+    if (ownedNotice && readPresentationNotices().includes(ownedNotice)) retirePresentationNotice(key);
   };
   retirePresentationNotice(key);
   const notice = (message: string, severity: 'info' | 'error' = 'info') => publishPresentationNotice({ key, message, severity, sticky: true });
@@ -154,7 +154,7 @@ export async function discardChange(params: DiscardChangeParams): Promise<Discar
     ...(undo ? { undo: { label: params.messages.undo, run: undo } } : {}) };
   publishPresentationNotice(ownedNotice);
   if (undo) unsubscribe = subscribePresentationNotices(() => {
-    if (readPresentationNotice() !== ownedNotice) retire();
+    if (!ownedNotice || !readPresentationNotices().includes(ownedNotice)) retire();
   });
   return { ok: true, entry, fileReplaced: entry.status !== 'kept_edited', ...(undo ? { undo } : {}), retire, refreshFailed: !await refresh(),
     ...(undoUnavailable ? { undoUnavailable: true } : {}),

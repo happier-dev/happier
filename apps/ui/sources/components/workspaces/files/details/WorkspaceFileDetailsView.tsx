@@ -894,6 +894,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         })
         : EMPTY_WORKSPACE_FILE_VIEWER_MATCHES,
     [canOpenPathViewer, fileEntry?.stats.isBinary, filePath, viewerCandidates]);
+    const readForEdit = fileView.mode === 'edit' && !evidenceOnly;
     const { fileContent, diffContent, setDiffContent, isLoading, isDiffLoading, error, fileWriteSupported, setFileWriteSupported, staleSince, lastOwnWriteHash, tooLarge, refreshAll, readFileForSave, publishSavedFile } = useWorkspaceFileDetailsLoading({
         scope, filePath, diffMode,
         accountId: editorAccountScope?.accountId ?? null,
@@ -902,6 +903,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         isBinaryContent: fileEntry?.stats.isBinary,
         fileHasIncludedDelta: fileEntry?.hasIncludedDelta,
         previewSlice: fileView.previewSlice,
+        readForEdit,
         readAsText: builtinViewer === 'text',
         maxImagePreviewBytes: typeof filesImagePreviewMaxBytes === 'number' ? filesImagePreviewMaxBytes : null,
         // The shared data owner also acquires current after-text for Changes' document holder.
@@ -912,6 +914,8 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         isActive: isActive && !evidenceOnly && (builtinViewer !== undefined || pathMatches.length === 0),
         refreshFingerprint: `${lineSelectionFingerprint ?? 'none'}:${scmSnapshot?.fetchedAt ?? 'none'}`,
     });
+    const canLoadEditableText = builtinViewer !== 'text' && fileEntry?.stats.isBinary !== true
+        && fileContent?.isBinary !== true && Boolean(tooLarge || fileContent?.partial);
     const recentActivation = React.useRef<string | null>(null);
     React.useEffect(() => {
         if (!isActive || embedded) { recentActivation.current = null; return; }
@@ -1090,8 +1094,8 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         fileText: fileContent?.isBinary || fileContent?.partial ? null : (fileContent?.content ?? null),
         fileHash: fileContent?.isBinary || fileContent?.partial ? null : (fileContent?.contentHash ?? null),
         encoding: fileContent?.encoding, unreachable: checkoutReachability.unreachable,
-        fileWriteSupported, setFileWriteSupported,
-        fileEditorFeatureEnabled: fileEditorFeatureEnabled === true && !fileContent?.partial && !evidenceOnly,
+        fileWriteSupported: fileWriteSupported || canLoadEditableText, setFileWriteSupported,
+        fileEditorFeatureEnabled: fileEditorFeatureEnabled === true && !evidenceOnly,
         filesEditorWebMonacoEnabled: filesEditorWebMonacoEnabled === true,
         filesEditorNativeCodeMirrorEnabled: filesEditorNativeCodeMirrorEnabled === true,
         filesEditorAutoSave: filesEditorAutoSave === true,
@@ -1214,10 +1218,10 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const requestEditFromViewer = React.useCallback(() => patchFileView({ startEditing: true }), [patchFileView]);
     const editRequested = fileView.startEditing === true;
     React.useEffect(() => {
-        if (!editRequested || !fileContent || fileContent.isBinary) return;
+        if (!editRequested || (fileContent?.isBinary !== false && !canLoadEditableText)) return;
         patchFileView({ startEditing: undefined });
         handleStartEditingFile();
-    }, [editRequested, fileContent, handleStartEditingFile, patchFileView]);
+    }, [editRequested, fileContent, canLoadEditableText, handleStartEditingFile, patchFileView]);
     // Changes is offered from the moment the tree / SCM knows the file changed (its diff may still be on the way,
     // so the segment never appears late), and for changed images whose Changes is the visual compare (P5 U8).
     const changesOffered = initialChanges !== undefined || hasRenderableDiff || (fileEntry !== null
@@ -1240,9 +1244,10 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
             hasText: headerModelHasText,
             writeSupported: headerModelWriteSupported,
             editorAvailable: editorSurfaceEnabled,
+            canLoadEditableText,
         });
         return evidenceOnly ? { ...model, modes: model.modes.filter(mode => mode.id === 'changes') } : model;
-    }, [evidenceOnly, headerModelKind, changesOffered, headerModelDeleted, headerModelPartial, headerModelHasText, headerModelWriteSupported, editorSurfaceEnabled]);
+    }, [evidenceOnly, headerModelKind, changesOffered, headerModelDeleted, headerModelPartial, headerModelHasText, headerModelWriteSupported, editorSurfaceEnabled, canLoadEditableText]);
     const fileViewActionOwner = React.useRef<FileViewActionOwner | null>(null);
     const presentedDetailsFilePath = paneFacts?.presentedFilePath ?? null;
     const isDetailsFileSurface = props.openableContentViewer !== undefined || presentation === 'panel';
@@ -1281,7 +1286,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     });
     const requestStartEditingFile = React.useCallback(() => requestFileView({ mode: 'edit' }), [requestFileView]);
     const editorHeader = useWorkspaceFileEditorCommands({
-        editor: editorState, tabKey, onStart: requestStartEditingFile,
+        editor: editorState, tabKey, onStart: requestStartEditingFile, unreachable: checkoutReachability.unreachable,
         file: scope ? { scope, path: filePath } : undefined,
         serverId: scope?.serverId ?? null, accountId: editorAccountScope?.accountId ?? null,
         focused: isActive && isEditorSelected && (presentation === 'screen' || paneFacts?.focusedGroupActiveTabKey === tabKey),
@@ -1584,8 +1589,9 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     };
     const menuActions = useRetainedMenuActions(buildFilePageMenuActions(menuContext, phonePage ? 'phone' : 'page',
         { details: fileDetails, wrapChecked: effectiveWrapLines, downloadBusy: share.busy }));
+    const loadingEditorText = readForEdit && isLoading && (!fileContent || Boolean(fileContent.partial));
     const pageEditControl = resolveFilePageEditControl({
-        fileEditorEnabled: editorSurfaceEnabled && !isBinaryContent && fileEntry?.kind !== 'deleted' && headerModel.editUnavailableReason === null,
+        fileEditorEnabled: editorSurfaceEnabled && !loadingEditorText && !isBinaryContent && headerModel.editUnavailableReason === null,
         isEditingFile: isEditorSelected,
         editor: editorHeader,
         onStart: requestStartEditingFile,
@@ -1636,7 +1642,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const previewTooLarge = error === t('files.fileTooLargeToPreview');
     // Captured Changes owns its loading/error states; current working-tree reads serve other views.
     const showingCapturedChanges = displayMode === 'diff' && !changesReview.live;
-    const fatalError = !showingCapturedChanges && Boolean(error) && !previewTooLarge && !diffContent && !fileContent;
+    const fatalError = !showingCapturedChanges && Boolean(error) && !previewTooLarge && !diffContent && !fileContent && !tooLarge;
 
     // One preview identity for the body and the Media stage it opens (P2 §3.3): the stage reuses these bytes.
     // SVG is held text on this page. Its stage consumes those same bytes through the preview owner,
@@ -1778,10 +1784,10 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     ), [freshnessShown, errorShown, staleSince, checkoutReachability, unavailableReason, error, retryFreshness,
         codeIntelligence.notice, editorHeader, editingNoticeShown, editorAttribution.agentName, openEditorApproval]);
     const textKind = fileViewer.kind === 'markdown' || fileViewer.kind === 'code' || fileViewer.kind === 'html';
-    const bodyLoading = !showingCapturedChanges && !isEditingFile && !tooLarge && (
+    const bodyLoading = loadingEditorText || (!showingCapturedChanges && !isEditingFile && !tooLarge && (
         (displayMode === 'diff' && !diffContent && (isDiffLoading || isLoading))
         || (displayMode !== 'diff' && !fileContent && !error && !previewTooLarge)
-    );
+    ));
 
     // The launch's selected surface owns Find, including while Edit prepares or its engine warms.
     // The painted reading view must not consume a seed destined for the native editor.
@@ -1972,7 +1978,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
             >
                 {fatalError && !isEditingFile ? (
                     <FileErrorState filePath={filePath} error={error} onRetry={onRefresh} />
-                ) : tooLarge && !fileContent && !isEditingFile && displayMode !== 'diff' ? (
+                ) : tooLarge && !fileContent && !isEditingFile && !bodyLoading && displayMode !== 'diff' ? (
                     <FileTooLargeState
                         sizeBytes={tooLarge.sizeBytes}
                         sliceBytes={tooLarge.maxPreviewBytes}

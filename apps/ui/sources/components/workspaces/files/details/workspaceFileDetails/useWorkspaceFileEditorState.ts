@@ -10,13 +10,14 @@ import { buildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/
 import { readWorkspaceFileEditorDraft, type WorkspaceFileEditorDraft } from './workspaceFileEditorDraft';
 import type { FileDisplayMode } from '@/components/workspaces/files/file/filePageModel';
 import { deriveWorkspaceFileEditorConflict, type WorkspaceFileEditorConflict } from './workspaceFileEditorConflict';
-import { publishPresentationNotice, readPresentationNotice, retirePresentationNotice, subscribePresentationNotices } from '@/components/sessions/presentation/presentationNotices';
+import { publishPresentationNotice, readPresentationNotices, retirePresentationNotice, subscribePresentationNotices } from '@/components/sessions/presentation/presentationNotices';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { hapticsError, hapticsSuccess } from '@/components/ui/theme/haptics';
 import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
 import { useWorkspaceFileEditorComparison, type EditorComparisonResolution, type WorkspaceFileEditorComparisonController } from './useWorkspaceFileEditorComparison';
+import type { SavedWorkspaceFileDetails } from './reconcileWorkspaceFileDetails';
 import type { WorkspaceFileDetailsFileContent } from './refreshWorkspaceFileDetails';
 import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
@@ -36,7 +37,7 @@ type Input = Readonly<{
     fileEditorFeatureEnabled: boolean; filesEditorWebMonacoEnabled: boolean; filesEditorNativeCodeMirrorEnabled: boolean;
     filesEditorAutoSave: boolean; filesEditorFormatOnSave?: boolean; filesEditorChangeDebounceMs: number; mountedRef: Readonly<{ current: boolean }>;
     refreshAll(options?: Readonly<{ background?: boolean; allowFileReuse?: boolean }>): Promise<void>; readFileForSave?(): Promise<WorkspaceFileDetailsFileContent | null>;
-    publishSavedFile?(value: { text: string; hash: string }): void;
+    publishSavedFile?(value: SavedWorkspaceFileDetails): void;
     persistedDraft?: WorkspaceFileEditorDraft | null;
     persistDraft?(draft: WorkspaceFileEditorDraft | null, options?: Readonly<{ persist?: boolean }>): void;
     active?: boolean;
@@ -135,7 +136,7 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
             return true;
         } catch { setDraftPersistenceFailed(true); return false; }
     }, [isCurrentOwner]);
-    const flushEditor = React.useCallback(async () => {
+    const flushEditor = React.useCallback(async (requirePersistedDraft = false) => {
         if (!isCurrentOwner()) return false;
         const handle = editorHandleRef.current;
         try {
@@ -144,8 +145,8 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
             text.current = handle?.getValue() ?? text.current;
             liveValue.publish(text.current);
             setEditorDirty(editing.current && text.current !== baseRef.current.text);
-            persist();
-            return true;
+            const persisted = persist();
+            return persisted || !requirePersistedDraft;
         } catch {
             if (isCurrentOwner() && editorHandleRef.current === handle) {
                 updateRefusal({ kind: 'failed', message: t('errors.operationFailed') });
@@ -153,7 +154,7 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
             return false;
         }
     }, [isCurrentOwner, liveValue, persist, updateRefusal]);
-    const prepareEditorTransition = React.useCallback(async () => await flushEditor() && persist(), [flushEditor, persist]);
+    const prepareEditorTransition = React.useCallback(() => flushEditor(true), [flushEditor]);
     const publishDebounce = React.useMemo(() => createAdvancedDebounce<string>(value => {
         if (!isCurrentOwner()) return;
         liveValue.publish(value);
@@ -224,7 +225,7 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
         checkpoint(); setAside.current = null; retirePresentationNotice(noticeKey);
     }, [autoSave, noticeKey, checkpoint, publishDebounce]);
     React.useEffect(() => subscribePresentationNotices(() => {
-        if (readPresentationNotice()?.key !== noticeKey) setAside.current = null;
+        if (!readPresentationNotices().some(notice => notice.key === noticeKey && notice.undo)) setAside.current = null;
     }), [noticeKey]);
     React.useEffect(() => {
         if (savedAtMs === null) return;
@@ -346,7 +347,7 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
 
     // Mounted result custody is shared by Save and its guarded inverse. The
     // filesystem Action remains the sole admission and write owner.
-    const writeWithApproval = React.useCallback(async (target: Input, content: string, expectedHash: string | null, signal: AbortSignal) => {
+    const writeWithApproval = React.useCallback(async (target: Input, content: Uint8Array, expectedHash: string | null, signal: AbortSignal) => {
         return await workspaceWriteFile({ scope: target.scope, accountId: target.accountId, path: target.filePath, content, expectedHash, signal,
             ...(target.requestApproval ? { onApprovalPending: registration => {
                 updateRefusal({ kind: 'awaitingApproval' });
@@ -411,7 +412,7 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
             const encoding = shown ? shown.encoding : baseRef.current.encoding
                 ?? (latest.current.fileHash === baseRef.current.hash ? latest.current.encoding : undefined);
             const normalized = encoding ? sent.replace(/\r\n|\r|\n/g, encoding.eol === 'crlf' ? '\r\n' : '\n') : sent;
-            const content = restoreWorkspaceFileTextBom(normalized, encoding);
+            const content = new TextEncoder().encode(restoreWorkspaceFileTextBom(normalized, encoding));
             const expectedHash = shown?.hash ?? baseRef.current.hash;
             const target = latest.current;
             const response = await writeWithApproval(target, content, expectedHash, identity.signal);
@@ -423,10 +424,11 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
                 updateRefusal({ kind: response.kind === 'approval_required' ? 'awaitingApproval' : response.kind, message: presentWriteFailure(response) }); return false;
             }
             supersededDisk.current = { text: latest.current.fileText, hash: latest.current.fileHash };
-            updateBase({ text: sent, hash: response.hash, encoding });
+            const savedEncoding = encoding?.mixedEol ? { ...encoding, mixedEol: false } : encoding;
+            updateBase({ text: sent, hash: response.hash, encoding: savedEncoding });
             const live = editorHandleRef.current?.getValue() ?? text.current;
             text.current = live; setEditorDirty(live !== sent); liveValue.publish(live);
-            updateRefusal(null); setSavedAtMs(Date.now()); target.publishSavedFile?.({ text: normalized, hash: response.hash });
+            updateRefusal(null); setSavedAtMs(Date.now()); target.publishSavedFile?.({ text: normalized, hash: response.hash, sizeBytes: content.byteLength, encoding: savedEncoding });
             if (Platform.OS !== 'web') void hapticsSuccess();
             // The receipt settles the write slot in finally. Display reads have
             // their own abort/request-identity owner and must not delay another Save.
@@ -450,9 +452,11 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
     saveRef.current = saveEdits;
     const saveFileEdits = React.useCallback(async () => Boolean(await saveEdits(false)), [saveEdits]);
     const undoSetAside = React.useCallback(async () => {
-        if (!isCurrentOwner() || !latest.current.mountedRef.current || saving.current || readPresentationNotice()?.key !== noticeKey) return;
-        const snapshot = setAside.current; if (!snapshot) return;
-        const offered = readPresentationNotice(); retireUndo();
+        if (!isCurrentOwner() || !latest.current.mountedRef.current || saving.current) return;
+        const offered = readPresentationNotices().find(notice => notice.key === noticeKey && notice.undo);
+        const snapshot = setAside.current;
+        if (!offered || !snapshot) return;
+        retireUndo();
         if (snapshot.kind === 'draft') { updateBase(snapshot.base); reseed(snapshot.text); persist(); return; }
         const target = latest.current;
         const identity = new AbortController(); saving.current = identity; setIsSavingEdits(true);
@@ -467,11 +471,14 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
                 ...(retry ? { undo: retry } : {}) });
         };
         try {
-            const response = await writeWithApproval(target, restoreWorkspaceFileTextBom(snapshot.text, snapshot.encoding), snapshot.hash, identity.signal);
+            const content = new TextEncoder().encode(restoreWorkspaceFileTextBom(snapshot.text, snapshot.encoding));
+            const response = await writeWithApproval(target, content, snapshot.hash, identity.signal);
             if (!isCurrentWrite()) return;
             if (!response.success) {
                 if (response.kind === 'failed' || response.kind === 'unreachable') offerAgain(response);
-                else if (response.kind !== 'conflict') updateRefusal({ kind: response.kind === 'approval_required' ? 'awaitingApproval' : response.kind, message: response.error });
+                else if (response.kind === 'conflict') {
+                    publishPresentationNotice({ key: noticeKey, severity: 'error', sticky: true, message: t('hunkReview.noticeUndoConflict') });
+                } else updateRefusal({ kind: response.kind === 'approval_required' ? 'awaitingApproval' : response.kind, message: response.error });
                 if (response.kind === 'unsupported') target.setFileWriteSupported(false);
                 if (Platform.OS !== 'web') void hapticsError();
                 void target.refreshAll().catch(() => undefined); return;
@@ -486,7 +493,7 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
                 publishPresentationNotice({ key: noticeKey, severity: 'info', sticky: true,
                     message: t('files.editing.editsSetAside'), undo: offered.undo });
             }
-            target.publishSavedFile?.({ text: snapshot.text, hash: response.hash }); persist();
+            target.publishSavedFile?.({ text: snapshot.text, hash: response.hash, sizeBytes: content.byteLength, encoding: snapshot.encoding }); persist();
             void target.refreshAll(target.publishSavedFile ? { allowFileReuse: true } : undefined).catch(() => undefined);
         } catch (error) {
             if (isCurrentWrite()) {

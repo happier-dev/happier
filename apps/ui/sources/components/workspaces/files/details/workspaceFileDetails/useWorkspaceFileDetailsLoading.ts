@@ -3,20 +3,20 @@ import { t } from '@/text';
 import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { subscribeAcknowledgedWorkspaceFileWrites } from '@/sync/domains/workspaces/files/workspaceFileAcknowledgements';
 import { tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
-import { refreshWorkspaceFileDetails, type WorkspaceFileDetailsFileContent } from './refreshWorkspaceFileDetails';
-import { publishSavedWorkspaceFileDetails, reconcileWorkspaceFileDetails } from './reconcileWorkspaceFileDetails';
+import { describeOversizeTextPreview, refreshWorkspaceFileDetails, type WorkspaceFileDetailsFileContent } from './refreshWorkspaceFileDetails';
+import { publishSavedWorkspaceFileDetails, reconcileWorkspaceFileDetails, type SavedWorkspaceFileDetails } from './reconcileWorkspaceFileDetails';
 
 type Input = Omit<Parameters<typeof refreshWorkspaceFileDetails>[0], 'scope' | 'signal'> & { scope: Parameters<typeof refreshWorkspaceFileDetails>[0]['scope'] | null } & Readonly<{ accountId?: string | null; isActive: boolean; refreshFingerprint: string }>;
 
 /** Owns retained details state and publication for the currently active request. */
 export function useWorkspaceFileDetailsLoading(input: Input) {
     const { scope, filePath, diffMode, fileEntryKind, filePreviousPath, fileHasIncludedDelta, isBinaryContent,
-        maxImagePreviewBytes, previewSlice, readAsText, includeDiff, includeFile, snapshotSignature, isActive, refreshFingerprint } = input;
+        maxImagePreviewBytes, previewSlice, readAsText, readForEdit, includeDiff, includeFile, snapshotSignature, isActive, refreshFingerprint } = input;
     // Explicit callers own their captured Account; only legacy unscoped callers may capture the matching active Home.
     const accountId = input.accountId === undefined
         ? selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), scope?.serverId ?? null)?.accountId ?? null
         : input.accountId;
-    const wantsDiff = includeDiff !== false && !previewSlice && !readAsText;
+    const wantsDiff = includeDiff !== false && (!previewSlice || readForEdit === true) && !readAsText;
     const [fileContent, setFileContent] = React.useState<WorkspaceFileDetailsFileContent | null>(null);
     const [diffContent, setDiffContent] = React.useState<string | null>(null);
     const [isDiffLoading, setIsDiffLoading] = React.useState(wantsDiff);
@@ -63,7 +63,7 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
         publication.current = { ...publication.current, diffContent: null };
         request.current = null;
     }
-    const fileKey = JSON.stringify([resourceKey, snapshotSignature, refreshFingerprint, maxImagePreviewBytes, isBinaryContent, previewSlice]);
+    const fileKey = JSON.stringify([resourceKey, snapshotSignature, refreshFingerprint, maxImagePreviewBytes, isBinaryContent, previewSlice, readForEdit === true]);
     const refreshAll = React.useCallback(async (options?: Readonly<{ background?: boolean; allowFileReuse?: boolean }>) => {
         if (!isActive || !scope) return;
         if (options?.allowFileReuse && includeFile === true && reusableFile.current?.key === fileKey
@@ -76,12 +76,14 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
         const current = {};
         request.current = current;
         setIsDiffLoading(wantsDiff);
-        if (!hydrated.current || (!publication.current.fileContent && !publication.current.diffContent)) setIsLoading(true);
+        const heldFile = publication.current.fileContent;
+        const loadingEditorText = readForEdit && (!heldFile || heldFile.partial);
+        if (loadingEditorText || !hydrated.current || (!heldFile && !publication.current.diffContent)) setIsLoading(true);
         setFailure(null);
         try {
             const result = await refreshWorkspaceFileDetails({
                 scope, filePath, diffMode, fileEntryKind, filePreviousPath, fileHasIncludedDelta, isBinaryContent,
-                maxImagePreviewBytes, previewSlice, readAsText, includeDiff: wantsDiff, includeFile, snapshotSignature,
+                maxImagePreviewBytes, previewSlice, readAsText, readForEdit, includeDiff: wantsDiff, includeFile, snapshotSignature,
                 signal: abort.signal,
                 forceRefresh: options?.allowFileReuse !== true,
                 reuseFile: options?.allowFileReuse && reusableFile.current?.key === fileKey
@@ -91,12 +93,12 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
                     setDiffContent(diff);
                     setIsDiffLoading(false);
                     hydrated.current = true;
-                    setIsLoading(false);
+                    if (!loadingEditorText) setIsLoading(false);
                 },
             });
             if (request.current !== current) return;
             if (!result.error && result.fileContent) {
-                reusableFile.current = { key: fileKey, diffMode, includeDiff, diffFresh: true, value: { fileContent: result.fileContent, fileWriteSupported: result.fileWriteSupported } };
+                reusableFile.current = { key: fileKey, diffMode, includeDiff, diffFresh: true, value: { fileContent: result.fileContent, fileWriteSupported: result.fileWriteSupported, tooLarge: result.tooLarge } };
             }
             if (result.error) reusableFile.current = null;
             const nextContent = result.fileContent ?? (includeFile === false && reusableFile.current?.key === fileKey
@@ -107,7 +109,7 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
             setDiffContent(next.diffContent);
             setFileWriteSupported(next.fileWriteSupported);
             setStaleSince(next.staleSince);
-            setTooLarge(result.tooLarge ?? null);
+            if (!result.error) setTooLarge(result.tooLarge ?? null);
             setFailure(result.error === null ? null : { message: result.error, code: result.errorCode });
             setIsDiffLoading(false);
             hydrated.current = true;
@@ -124,7 +126,7 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
             setStaleSince(next.staleSince);
             setIsLoading(false);
         }
-    }, [scope, filePath, diffMode, fileEntryKind, filePreviousPath, fileHasIncludedDelta, isBinaryContent, maxImagePreviewBytes, previewSlice, readAsText, includeDiff, wantsDiff, includeFile, snapshotSignature, isActive, fileKey]);
+    }, [scope, filePath, diffMode, fileEntryKind, filePreviousPath, fileHasIncludedDelta, isBinaryContent, maxImagePreviewBytes, previewSlice, readAsText, readForEdit, includeDiff, wantsDiff, includeFile, snapshotSignature, isActive, fileKey]);
     const readFileForSave = React.useCallback(async () => {
         if (activeResource.current !== resourceKey) return null;
         // Restored drafts have a byte hash, not serialization metadata. Reuse this
@@ -166,7 +168,7 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
             unsubscribe();
         };
     }, [scope, accountId, filePath, resourceKey, refreshAll]);
-    const publishSavedFile = React.useCallback((value: Readonly<{ text: string; hash: string }>) => {
+    const publishSavedFile = React.useCallback((value: SavedWorkspaceFileDetails) => {
         if (activeResource.current !== resourceKey) return;
         // A read started before this acknowledged write no longer owns publication.
         request.current = null;
@@ -174,16 +176,18 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
         const next = publishSavedWorkspaceFileDetails(publication.current, value);
         publication.current = next;
         publishedAckTokenRef.current = ackCounterRef.current;
+        const savedTooLarge = describeOversizeTextPreview(value.sizeBytes);
         reusableFile.current = next.fileContent?.encoding
-            ? { key: fileKey, diffMode, includeDiff, diffFresh: false, value: { fileContent: next.fileContent, fileWriteSupported: true } }
+            ? { key: fileKey, diffMode, includeDiff, diffFresh: false, value: { fileContent: next.fileContent, fileWriteSupported: true, tooLarge: savedTooLarge } }
             : null;
         hydrated.current = true;
         setFileContent(next.fileContent); setFileWriteSupported(true); setStaleSince(null); setFailure(null);
         setLastOwnWriteHash(next.lastOwnWriteHash);
-        setTooLarge(null);
+        setTooLarge(savedTooLarge ?? null);
         setIsLoading(false); setIsDiffLoading(false);
     }, [diffMode, fileKey, includeDiff, resourceKey]);
-    return { fileContent, diffContent, setDiffContent, isLoading, isDiffLoading, error: failure?.message ?? null,
+    const previewContent = !readForEdit && tooLarge && !fileContent?.partial ? null : fileContent;
+    return { fileContent: previewContent, diffContent, setDiffContent, isLoading, isDiffLoading, error: failure?.message ?? null,
         errorCode: failure?.code ?? null, fileWriteSupported, setFileWriteSupported, staleSince, lastOwnWriteHash, tooLarge,
         refreshAll, readFileForSave, publishSavedFile };
 }

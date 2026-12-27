@@ -273,7 +273,8 @@ export async function downloadDaemonWorkspaceFileToBase64(params: Readonly<{
     rootPath: string;
     agentRootPath?: string | null;
     path: string;
-    maxBytes: number;
+    maxBytes?: number;
+    workspace?: WorkspaceStatFileRequestV2['workspace'];
     signal?: AbortSignal | null;
     callAdmittedAction?: Parameters<typeof downloadBulkPayloadViaDirectExportToDestination>[0]['callAdmittedAction'];
 }>): Promise<Readonly<{ ok: true; contentBase64: string }> | Readonly<{ ok: false; error: string; errorCode?: string }>> {
@@ -289,7 +290,8 @@ export async function downloadDaemonWorkspaceFileToBase64(params: Readonly<{
     });
     const absolutePath = resolveAbsoluteWorkspacePath({ rootPath: params.rootPath, agentRootPath: params.agentRootPath, requestPath: params.path });
     const stat = await statClient.call<WorkspaceStatFileResponse, WorkspaceStatFileRequest>({
-        request: { rootPath: params.rootPath, path: absolutePath },
+        request: params.workspace ? { workspace: params.workspace, file: { path: absolutePath } }
+            : { rootPath: params.rootPath, path: absolutePath },
         machineMethod: RPC_METHODS.STAT_FILE,
         signal: account.signal,
     });
@@ -308,7 +310,7 @@ export async function downloadDaemonWorkspaceFileToBase64(params: Readonly<{
     }
 
     const fileSizeBytes = Math.floor(stat.sizeBytes);
-    if (fileSizeBytes > params.maxBytes) {
+    if (params.maxBytes !== undefined && fileSizeBytes > params.maxBytes) {
         return {
             ok: false,
             error: 'File exceeds the inline file read size limit',
@@ -316,9 +318,7 @@ export async function downloadDaemonWorkspaceFileToBase64(params: Readonly<{
         };
     }
 
-    const createInlineBufferedDestination = () => createBufferedTransferDestination(params.maxBytes);
-
-    const directBufferedDestination = createInlineBufferedDestination();
+    const directBufferedDestination = createBufferedTransferDestination(params.maxBytes ?? Infinity);
     const directExportResult = await downloadWorkspaceFileToDestination({
         machineId: params.machineId,
         serverId: account.serverId,
@@ -328,7 +328,7 @@ export async function downloadDaemonWorkspaceFileToBase64(params: Readonly<{
         destination: directBufferedDestination.destination,
         callAdmittedAction: params.callAdmittedAction,
         onInit: async (init) => {
-            if (init.sizeBytes > params.maxBytes) {
+            if (params.maxBytes !== undefined && init.sizeBytes > params.maxBytes) {
                 return {
                     success: false as const,
                     error: 'File exceeds the inline file read size limit',

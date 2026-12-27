@@ -65,6 +65,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     servedDownloadBytes?: Uint8Array;
     advertisedDownloadSizeBytes?: number;
     downloadChunkSizeBytes?: number;
+    uploadMaxBytes?: number;
     downloadEndpointPorts?: readonly number[];
     preparedHttpResponse?: (request: Readonly<{ path: string; signal?: AbortSignal | null }>, response: Response) => Response | Promise<Response>;
     composerInspection?: Readonly<{ id: string; sizeBytes?: number }>;
@@ -321,6 +322,10 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
                 const envelope = TargetedActionRpcRequestV1Schema.parse(payload);
                 if (envelope.target.kind !== 'machine' || envelope.target.machineId !== machineId) throw new Error('Wrong upload Machine target');
                 const input = FilesystemUploadInputSchema.parse(envelope.input);
+                if (options.uploadMaxBytes !== undefined && input.source.sizeBytes > options.uploadMaxBytes) {
+                    return FilesystemUploadOutputSchema.parse({ success: false, status: 'failed', error: 'Upload exceeds the configured size limit',
+                        errorCode: 'request_too_large', details: { reason: 'upload_size_limit', maxBytes: options.uploadMaxBytes } });
+                }
                 const deferred = deferredUploadPreparation;
                 deferredUploadPreparation = null;
                 if (deferred) { deferred.enter(); await deferred.wait; }

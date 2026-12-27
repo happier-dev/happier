@@ -625,8 +625,8 @@ describe('WorkspaceFileDetailsView (workspace SCM snapshot)', () => {
         expect(screen.findByType(FilePageHeader).props?.onApplySelectedLines).toBe(firstCallback);
     });
 
-    it('renders a workspace-scoped download action when preview is too large (no sessionId required)', async () => {
-        const { t } = await import('@/text');
+    it('offers Edit and a workspace Download when a text preview is too large', async () => {
+        enableFileFeature('files.editor');
         fileDiff = null;
         fileSize = (config.filesPreviewMaxBytes ?? 0) + 1;
 
@@ -649,7 +649,15 @@ describe('WorkspaceFileDetailsView (workspace SCM snapshot)', () => {
         expect(screen.findAllByType(FilePageHeader)).toHaveLength(1);
         // One cause, one place: no second banner; Download stays reachable without a Session.
         expect(screen.findAllHostsByTestId('file-preview-unavailable-banner')).toHaveLength(0);
-        expect(screen.findAllByType(FilePageHeader)[0]?.props.menuActions.map((action: { id: string }) => action.id)).toContain('download');
+        const header = screen.findByType(FilePageHeader).props;
+        expect(header.menuActions.map((action: { id: string }) => action.id)).toContain('download');
+        expect(header.edit?.kind).toBe('edit');
+        await act(async () => { header.edit?.onPress(); });
+        await flushHookEffects({ cycles: 20 });
+        expect(screen.findAllHostsByTestId('file-preview-unavailable-banner')).toHaveLength(1);
+        expect(screen.findAllByType(FileEditorPanel)).toHaveLength(0);
+        const { FileTooLargeState } = await import('@/components/workspaces/files/file/FilePageStates');
+        expect(screen.findByType(FileTooLargeState).props.sizeBytes).toBe(fileSize);
     });
 
     it('discards the whole file through the comparison arm in View, with one Discard item and no HEAD arm', async () => {

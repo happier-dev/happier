@@ -43,6 +43,7 @@ export function resolveFilePageHeaderModel(input: Readonly<{
     writeSupported: boolean;
     partial?: boolean;
     editorAvailable?: boolean;
+    canLoadEditableText?: boolean;
 }>) {
     const preview = hasRenderedTextPreview(input.kind);
     const modes: FilePageModeOption[] = input.pluginViewerSelected ? []
@@ -52,9 +53,10 @@ export function resolveFilePageHeaderModel(input: Readonly<{
     if (!input.pluginViewerSelected && !input.deleted && input.hasRenderableDiff && !input.partial) {
         modes.push({ id: 'changes', displayMode: 'diff' });
     }
-    const editUnavailableReason: 'partial' | 'binary' | 'unsupported' | 'unavailable' | null = input.partial ? 'partial'
-        : !input.hasText ? 'binary'
-        : !input.writeSupported || input.deleted ? 'unsupported'
+    const editUnavailableReason: 'partial' | 'binary' | 'unsupported' | 'unavailable' | null =
+        input.partial && !input.canLoadEditableText ? 'partial'
+        : !input.hasText && !input.canLoadEditableText ? 'binary'
+        : input.deleted || (!input.writeSupported && !input.canLoadEditableText) ? 'unsupported'
         : input.editorAvailable === false ? 'unavailable' : null;
     // A PDF's viewer searches its own text layer (FV5f); other binary kinds have nothing to find.
     const findAvailable = (input.hasText || input.kind === 'pdf') && !input.pluginViewerSelected;

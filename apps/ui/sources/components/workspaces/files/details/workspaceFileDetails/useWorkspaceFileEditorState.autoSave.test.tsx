@@ -14,6 +14,7 @@ import {
 import type { WorkspaceFileEditorDraft } from './workspaceFileEditorDraft';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { Modal } from '@/modal';
+import { t } from '@/text';
 import { buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { projectApprovalReviewInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
@@ -312,6 +313,9 @@ describe('useWorkspaceFileEditorState autosave', () => {
         expect(hook.getCurrent().getEditorText()).toBe(sent);
         expect(hook.getCurrent().editorResetKey).toBe(resetKey);
         expect(hook.getCurrent().readSnapshot().dirty).toBe(false);
+        await act(async () => hook.getCurrent().onEditorChange('another edit'));
+        expect(hook.getCurrent().editorDirty).toBe(true);
+        expect(hook.getCurrent().lineEndingNormalization).toBeNull();
     });
 
     it('clears a persisted dirty draft when the refreshed disk adopts that exact text', async () => {
@@ -469,7 +473,9 @@ describe('useWorkspaceFileEditorState autosave', () => {
         await act(async () => hook.getCurrent().onEditorChange('offline draft'));
         await act(async () => { await vi.advanceTimersByTimeAsync(500); });
         expect(hook.getCurrent()).toMatchObject({ isEditingFile: true, editorDirty: true, refusal: { kind: 'unreachable' } });
-        await act(async () => { await hook.getCurrent().prepareEditorTransition(); });
+        hook.persistDraft.mockClear();
+        await act(async () => { expect(await hook.getCurrent().prepareEditorTransition()).toBe(true); });
+        expect(hook.persistDraft).toHaveBeenCalledTimes(1);
         expect(hook.persistDraft).toHaveBeenLastCalledWith(expect.objectContaining({ editorText: 'offline draft', editorOriginalHash: 'h1' }), { persist: true });
         expect(writtenRequests()).toHaveLength(0);
         hook.disk.unreachable = false;
@@ -602,7 +608,7 @@ describe('useWorkspaceFileEditorState autosave', () => {
         expect(readPresentationNotice()?.undo).toBeUndefined();
     });
 
-    it('uses the shown disk hash for Use mine and restores that disk version with a guarded Undo', async () => {
+    it('restores Use mine with a guarded Undo beside a passing message', async () => {
         const refreshed = createDeferred<void>();
         let refreshCount = 0;
         const hook = await createHarness({ autoSave: false, refreshAll: async () => {
@@ -617,6 +623,7 @@ describe('useWorkspaceFileEditorState autosave', () => {
         writeRpcSpy.mockResolvedValueOnce({ success: true, hash: 'restored-hash' });
         const undo = readPresentationNotice()?.undo;
         expect(undo).toBeDefined();
+        await act(async () => { publishPresentationNotice({ key: 'copied', message: 'Copied', severity: 'info' }); });
         await act(async () => {
             undo?.run();
             await vi.waitFor(() => expect(hook.getCurrent().readSnapshot().hash).toBe('restored-hash'));
@@ -666,6 +673,9 @@ describe('useWorkspaceFileEditorState autosave', () => {
         expect(remote).toEqual({ text: 'later external version', hash: 'later-hash' });
         expect(writtenRequests()[1]).toMatchObject({ content: 'theirs', expectedHash: 'mine-hash' });
         expect(hook.getCurrent().getEditorText()).toBe('later external version');
+        const notice = readPresentationNotice();
+        expect(notice).toMatchObject({ message: t('hunkReview.noticeUndoConflict') });
+        expect(notice?.undo).toBeUndefined();
     });
 
     it.each(['unmount', 'mounted-ref', 'edit', 'notice'] as const)('does not revive Use mine Undo after %s retires it before the write receipt', async retirement => {

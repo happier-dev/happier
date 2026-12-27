@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { ManagedWorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createWorkspaceFileDownloadHarness } from '@/dev/testkit/harness/workspaceFileDownloadHarness';
 import { Modal } from '@/modal';
 import type { IModal } from '@/modal';
 import { TransferFinalizeRecoveryModal } from '@/components/transfers/recovery/TransferFinalizeRecoveryModal';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
-import { workspaceWriteFile } from './fileReadWrite';
+import { workspaceReadFile, workspaceWriteFile } from './fileReadWrite';
 
 type ModalShowInput = Parameters<IModal['show']>[0];
 let harness: Awaited<ReturnType<typeof createWorkspaceFileDownloadHarness>> | undefined;
@@ -23,6 +24,38 @@ afterEach(async () => {
     vi.unstubAllEnvs();
 });
 
+it('transfers all editor bytes above both the preview and inline limits', async () => {
+    vi.stubEnv('EXPO_PUBLIC_HAPPIER_SESSION_FILE_INLINE_MAX_BYTES', '4');
+    const bytes = new TextEncoder().encode('abcdefghijklm\n');
+    harness = await createWorkspaceFileDownloadHarness({ bytes, downloadChunkSizeBytes: 3 });
+
+    await expect(workspaceReadFile(harness.scope, 'large.txt', { maxBytes: 10 })).resolves.toMatchObject({
+        success: false, errorCode: 'file_too_large',
+    });
+    await expect(workspaceReadFile(harness.scope, 'large.txt', { wholeFile: true })).resolves.toMatchObject({
+        success: true, content: Buffer.from(bytes).toString('base64'), sizeBytes: bytes.length,
+    });
+});
+
+it('carries the managed checkout into both the full download and the guarded upload', async () => {
+    vi.stubEnv('EXPO_PUBLIC_HAPPIER_SESSION_FILE_INLINE_MAX_BYTES', '4');
+    const bytes = new TextEncoder().encode('abcdefghijklm\n');
+    harness = await createWorkspaceFileDownloadHarness({ bytes });
+    const workspace: ManagedWorkspaceAddressV2 = { v: 2, kind: 'managed', serverId: harness.scope.serverId,
+        workspaceId: 'managed-project', managedId: 'guest', rootPath: '/guest',
+        controller: { machineId: harness.scope.machineId, installationId: 'controller-installation' } };
+    const target = { kind: 'managed', workspace } as const;
+
+    await expect(workspaceReadFile(target, 'large.txt', { wholeFile: true })).resolves.toMatchObject({
+        success: true, content: Buffer.from(bytes).toString('base64'),
+    });
+    expect(harness.rpcRequests).toContainEqual(expect.objectContaining({ method: 'daemon.filesystem.download',
+        payload: expect.objectContaining({ input: expect.objectContaining({ workspace, path: '/guest/large.txt' }) }) }));
+    const expectedHash = 'a'.repeat(64);
+    await expect(workspaceWriteFile(target, 'large.txt', 'edited in guest', expectedHash)).resolves.toMatchObject({ success: true });
+    expect(harness.uploads[0]?.input).toMatchObject({ workspace, path: '/guest/large.txt', expectedHash });
+});
+
 describe('workspaceWriteFile finalize recovery composition', () => {
     it.each(['a'.repeat(64), null])('uploads a large guarded save with expectation %s intact', async expectedHash => {
         vi.stubEnv('EXPO_PUBLIC_HAPPIER_SESSION_FILE_INLINE_MAX_BYTES', '4');
@@ -30,6 +63,16 @@ describe('workspaceWriteFile finalize recovery composition', () => {
         expect(await workspaceWriteFile(harness.scope, 'large.txt', 'hello', expectedHash)).toMatchObject({ success: true });
         expect(harness.uploads[0]?.input).toMatchObject({ expectedHash, overwrite: expectedHash !== null });
         expect(harness.uploads[0]?.bytes).toEqual(new TextEncoder().encode('hello'));
+    });
+
+    it('shows the Machine limit for an over-limit guarded save', async () => {
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_SESSION_FILE_INLINE_MAX_BYTES', '4');
+        harness = await createWorkspaceFileDownloadHarness({ uploadMaxBytes: 16 });
+        const response = await workspaceWriteFile(harness.scope, 'large.txt', 'x'.repeat(17), 'a'.repeat(64));
+        const message = t('files.transfers.failureReasons.tooLargeWithLimit', { limit: '16\u00a0B' });
+        expect(response).toMatchObject({ success: false, errorCode: 'request_too_large' });
+        expect(resolveActionExecutionFailureMessage({ ...response, ok: false }, '')).toBe(message);
+        expect(harness.uploads).toEqual([]);
     });
 
     it('calls a large save the person discarded failed, not a Machine that is away', async () => {

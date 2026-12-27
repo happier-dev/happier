@@ -449,21 +449,24 @@ text, even if its Machine becomes unreachable. A restored draft can also reopen
 without a fresh disk read. If neither the text nor a draft is on this device,
 connect to the Machine first to load it.
 
-While offline, your edits stay on this device and Save can try the Machine
-again. The status line offers the existing reachability retry. When the Machine
-returns, choose **Save**; reconnecting alone does not save your draft. If the
-disk file changed meanwhile, the same conflict choices appear. Creating,
-renaming or deleting a file still needs the Machine.
+While offline, your edits stay on this device. Choose **Save** to wait for the
+Machine and save your latest edits when it returns. The Saving status and offline
+notice show that your save is waiting, and the notice offers a reachability retry.
+If you chose Save while closing, the tab stays open. Close it again and choose
+**Discard** to cancel the waiting save and discard your changes. If the disk file
+changed meanwhile, the same conflict choices appear. Creating, renaming or deleting
+a file still needs the Machine.
 
 #### Large files, encodings and line endings
 
-There is no separate editing-size cap in the 0.3 editor. The entire valid UTF-8
-file must be loaded before it can become an editable buffer. A partial preview,
-binary file or text that cannot be decoded losslessly stays unsaveable through
-the text editor. Existing read and transfer limits still apply; use download
-when the file cannot be loaded completely.
+Choose **Edit** on web or phone to load the full text of a file whose preview
+shows only the first or last part. The 0.3 editor opens after the entire valid
+UTF-8 file loads. If the read fails, the preview stays available and shows the
+reason. Binary files and text that cannot be decoded losslessly stay read-only.
 
 Large saves use file transfer with the same version check as smaller saves.
+The Machine's transfer limits still apply. If a save exceeds its upload
+limit, the error shows that limit.
 UTF-8 byte-order marks are preserved. Files using LF or CRLF keep that style;
 mixed line endings are saved using the file’s dominant style, with a note before
 you save.

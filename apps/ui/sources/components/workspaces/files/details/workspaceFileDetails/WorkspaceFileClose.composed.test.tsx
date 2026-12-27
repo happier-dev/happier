@@ -56,7 +56,7 @@ let details!: PaneDetailsState;
 let browser: Awaited<ReturnType<typeof installBrowserRuntimeForTests>>;
 let loading: ReturnType<typeof useWorkspaceFileDetailsLoading>;
 
-function EditorBody({ persistDraft, loadDetails }: Readonly<{ persistDraft: (draft: WorkspaceFileEditorDraft | null) => void; loadDetails: boolean }>) {
+function EditorBody({ persistDraft, loadDetails, unreachable }: Readonly<{ persistDraft: (draft: WorkspaceFileEditorDraft | null) => void; loadDetails: boolean; unreachable: boolean }>) {
     const mountedRef = React.useRef(true);
     React.useEffect(() => () => { mountedRef.current = false; }, []);
     const [fileWriteSupported, setFileWriteSupported] = React.useState(true);
@@ -69,12 +69,12 @@ function EditorBody({ persistDraft, loadDetails }: Readonly<{ persistDraft: (dra
         fileHash: loadDetails ? loading.fileContent?.contentHash ?? null : 'saved-hash',
         encoding: loadDetails ? loading.fileContent?.encoding : undefined, fileWriteSupported, setFileWriteSupported,
         fileEditorFeatureEnabled: true, filesEditorWebMonacoEnabled: true, filesEditorNativeCodeMirrorEnabled: true,
-        filesEditorAutoSave: false, filesEditorChangeDebounceMs: 100, mountedRef,
+        filesEditorAutoSave: false, filesEditorChangeDebounceMs: 100, mountedRef, unreachable,
         refreshAll: loadDetails ? loading.refreshAll : refreshAll,
         publishSavedFile: loadDetails ? loading.publishSavedFile : undefined, persistDraft,
     });
     useWorkspaceFileEditorCommands({ editor, tabKey: tab.key, serverId: scope.serverId,
-        accountId: 'account-a', focused: true, onStart: editor.startEditingFile });
+        accountId: 'account-a', focused: true, unreachable, onStart: editor.startEditingFile });
     return null;
 }
 
@@ -83,7 +83,7 @@ function PaneEscape({ onClose }: Readonly<{ onClose(): void }>) {
     return null;
 }
 
-function FileWorkspace({ escape = false, loadDetails = false }: Readonly<{ escape?: boolean; loadDetails?: boolean }>) {
+function FileWorkspace({ escape = false, loadDetails = false, unreachable = false }: Readonly<{ escape?: boolean; loadDetails?: boolean; unreachable?: boolean }>) {
     const [state, setDetails] = React.useState(() => applyOpenDetailsTab(createEmptyPaneDetailsState(), { tab, openAs: 'pinned' }));
     details = state;
     const pane = React.useMemo(() => ({
@@ -99,7 +99,7 @@ function FileWorkspace({ escape = false, loadDetails = false }: Readonly<{ escap
     return <ModalProvider><KeyboardShortcutProvider handlers={{}}>
         {escape ? <PaneEscape onClose={() => pane.closeDetailsTab(tab.key)} /> : null}
         {group ? <DetailsTabStrip pane={pane} group={group} testIds={{ tabClose: () => 'close-file' }} /> : null}
-        {state.tabsByKey[tab.key] ? <EditorBody persistDraft={persistDraft} loadDetails={loadDetails} /> : null}
+        {state.tabsByKey[tab.key] ? <EditorBody persistDraft={persistDraft} loadDetails={loadDetails} unreachable={unreachable} /> : null}
     </KeyboardShortcutProvider></ModalProvider>;
 }
 
@@ -158,6 +158,41 @@ describe('dirty File Close through the real strip, editor guard and modal host',
         await standardCleanup();
         await cleanupWorkspaceFileDetailsActionBoundary();
         browser.restore();
+    });
+
+    it.each(['discard', 'reconnect'] as const)('leaves Close available after offline Save (%s)', async outcome => {
+        actionBoundary.read.mockResolvedValue({ success: true, hash: 'reconnected' });
+        const screen = await renderScreen(<FileWorkspace unreachable />);
+        await act(async () => { editor.startEditingFile(); });
+        await act(async () => { editor.onEditorChange('offline draft'); });
+        const close = () => screen.pressByTestIdAsync('close-file');
+        await close();
+        await screen.pressByTestIdAsync('web-modal-button-1');
+        expect(details.tabsByKey[tab.key]).toBeDefined();
+        expect(editor.editorStatus).toBe('saving');
+        expect(actionBoundary.calls).toHaveLength(0);
+
+        await close();
+        expect(screen.findByTestId('web-modal-button-0')).not.toBeNull();
+        if (outcome === 'discard') {
+            await screen.pressByTestIdAsync('web-modal-button-0');
+            expect(details.tabsByKey[tab.key]).toBeUndefined();
+        } else {
+            await screen.pressByTestIdAsync('web-modal-button-1');
+            expect(details.tabsByKey[tab.key]).toBeDefined();
+            expect(actionBoundary.calls).toHaveLength(0);
+        }
+
+        await screen.update(<FileWorkspace />);
+        if (outcome === 'reconnect') {
+            await waitForHomeGovernance(() => {
+                expect(editor.readSnapshot()).toMatchObject({ hash: 'reconnected', dirty: false });
+                expect(actionBoundary.calls).toHaveLength(1);
+            });
+            await close();
+            expect(details.tabsByKey[tab.key]).toBeUndefined();
+        }
+        expect(actionBoundary.calls).toHaveLength(outcome === 'reconnect' ? 1 : 0);
     });
 
     it.each((['strip', 'escape'] as const).flatMap(entry => (['keepEditing', 'discard', 'save', 'failedSave'] as const)

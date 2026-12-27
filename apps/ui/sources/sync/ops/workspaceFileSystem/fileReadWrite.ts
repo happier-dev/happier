@@ -16,6 +16,7 @@ import {
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
 
 import { projectWorkspaceFileSystemRoute, type WorkspaceFileSystemTarget } from './workspaceTarget';
+import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
 import { runTransferFinalizeRecovery } from '@/components/transfers/recovery/runTransferFinalizeRecovery';
 import { t } from '@/text';
 import { isTransferFinalizeRecoveryFailure } from '@/sync/domains/transfers/runtime/transferRuntime';
@@ -28,7 +29,7 @@ import {
 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { MACHINE_CARRIER_TRANSPORT_FAILED_ERROR_CODE, MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE } from '@/sync/domains/transfers/runtime/transferRuntime';
 import { invokeWorkspaceFileSystemAction, projectWorkspaceFileSystemActionFailure, type WorkspaceFileSystemFailure } from './actionInvocation';
-import { callAdmittedFilesystemActionRpc } from '@/sync/ops/actions/filesystemActionDeps';
+import { callAdmittedFilesystemActionRpc, type UiFilesystemActionDelivery } from '@/sync/ops/actions/filesystemActionDeps';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -51,6 +52,18 @@ function resolveWorkspaceFileInlineMaxBytes(): number {
     }
 
     return Math.min(parsed, HARD_OPENABLE_CONTENT_MAX_BYTES_V1);
+}
+
+function bindAdmittedWorkspaceTransfer(
+    target: WorkspaceFileSystemTarget,
+    context: Parameters<UiFilesystemActionDelivery['execute']>[0]['context'],
+): typeof callAdmittedFilesystemTransferActionRpc {
+    return params => callAdmittedFilesystemTransferActionRpc({
+        ...params, context, requestId: context.actionRequestId ?? undefined,
+        input: target.kind === 'managed' && params.input && typeof params.input === 'object'
+            ? { ...params.input, workspace: target.workspace }
+            : params.input,
+    });
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -90,6 +103,7 @@ export async function workspaceReadFile(
     path: string,
     options?: Readonly<{
         maxBytes?: number | null;
+        wholeFile?: boolean;
         signal?: AbortSignal | null;
         range?: Readonly<{ offset: number; length: number }>;
         /** Size from the caller's preceding stat; delivery hint only, never a byte-bound authority. */
@@ -98,6 +112,7 @@ export async function workspaceReadFile(
 ): Promise<WorkspaceReadFileResponse> {
     const route = projectWorkspaceFileSystemRoute(target);
     const inlineMaxBytes = resolveWorkspaceFileInlineMaxBytes();
+    const wholeFile = options?.wholeFile === true && !options.range;
     const maxBytes =
         typeof options?.maxBytes === 'number' && Number.isFinite(options.maxBytes)
             ? Math.min(Math.max(0, Math.floor(options.maxBytes)), HARD_OPENABLE_CONTENT_MAX_BYTES_V1)
@@ -111,25 +126,26 @@ export async function workspaceReadFile(
         }),
         ...(options?.range ? { offset: options.range.offset, length: options.range.length } : {}),
     }, { signal: options?.signal,
-        ...(target.kind !== 'managed' && !options?.range && maxBytes > inlineMaxBytes ? { delivery: async ({ actionId, input, context }) => {
+        ...(!options?.range && (wholeFile || (target.kind !== 'managed' && maxBytes > inlineMaxBytes)) ? { delivery: async ({ actionId, input, context }) => {
             // A preview ceiling is an admission bound, not the file's size.
             // Keep small files on the ordinary reader even when the viewer
             // permits larger previews. Reuse its admitted RPC and Account custody.
             let sizeBytes = options?.knownSizeBytes;
             if (typeof sizeBytes !== 'number' || !Number.isFinite(sizeBytes) || sizeBytes < 0) {
-                const stat = await workspaceStatFile({ ...target, serverId: context.serverId }, path, { signal: context.signal });
+                const stat = await workspaceStatFile(target.kind === 'managed' ? target : { ...target, serverId: context.serverId },
+                    path, { signal: context.signal });
                 sizeBytes = stat.success && stat.exists && (!stat.kind || stat.kind === 'file') ? stat.sizeBytes : null;
             }
             context.signal?.throwIfAborted();
             if (typeof sizeBytes === 'number' && Number.isFinite(sizeBytes)
                 && sizeBytes >= 0 && sizeBytes <= inlineMaxBytes) {
-                return await callAdmittedFilesystemActionRpc({ actionId, input, context, machineId: target.machineId,
+                return await callAdmittedFilesystemActionRpc({ actionId, input, context, machineId: route.machineId,
                     serverId: context.serverId, accountId: context.runtimeAccountId, requestId: context.actionRequestId ?? undefined });
             }
-            const read = await downloadDaemonWorkspaceFileToBase64({ machineId: target.machineId,
-                serverId: context.serverId, rootPath: target.rootPath, agentRootPath: target.agentRootPath,
-                path, maxBytes, signal: context.signal,
-                callAdmittedAction: params => callAdmittedFilesystemTransferActionRpc({ ...params, context, requestId: context.actionRequestId ?? undefined }),
+            const read = await downloadDaemonWorkspaceFileToBase64({ ...route, serverId: context.serverId,
+                ...(target.kind === 'managed' ? { workspace: target.workspace } : {}),
+                path, maxBytes: wholeFile ? undefined : maxBytes, signal: context.signal,
+                callAdmittedAction: bindAdmittedWorkspaceTransfer(target, context),
             });
             return read.ok ? { success: true, content: read.contentBase64 }
                 : { success: false, error: read.error, ...(read.errorCode ? { errorCode: read.errorCode } : {}) };
@@ -147,7 +163,7 @@ export async function workspaceReadFile(
     if (decodedLength === null) {
         return { success: false, error: 'The filesystem Action returned invalid file content.' };
     }
-    if (decodedLength > maxBytes) {
+    if (!wholeFile && decodedLength > maxBytes) {
         return { success: false, error: 'File exceeds the inline file read size limit' };
     }
     if (options?.range) {
@@ -160,7 +176,7 @@ export async function workspaceReadFile(
         }
     }
 
-    return response.data;
+    return wholeFile ? { ...response.data, sizeBytes: decodedLength } : response.data;
 }
 
 export type WorkspaceWriteFileResponse =
@@ -210,21 +226,18 @@ export async function workspaceWriteFile(
     const accountId = options?.accountId ?? account?.accountId;
     const operation = invokeWorkspaceFileSystemAction(account && target.kind !== 'managed' ? { ...target, serverId: account.serverId } : target,
         'daemon.filesystem.writeFile', input, { ...(accountId ? { accountId } : {}),
-        ...(target.kind !== 'managed' && contentBytes.byteLength > inlineMaxBytes ? { delivery: async ({ context }) => {
+        ...(contentBytes.byteLength > inlineMaxBytes ? { delivery: async ({ context }) => {
         const recoveryObservation = mergeAbortSignals([options?.signal ?? undefined, context.signal]);
         try {
             const sha256 = bytesToHex(await digest('SHA-256', contentBytes));
             let upload = await uploadDaemonWorkspaceFileFromReader({
-                machineId: target.machineId,
-                serverId: target.serverId,
-                rootPath: target.rootPath,
-                agentRootPath: target.agentRootPath,
+                ...route,
                 fileReader: {
                     sizeBytes: contentBytes.byteLength,
                     readBytes: async (offset, length) => contentBytes.slice(offset, offset + length),
                     close: async () => {},
                 },
-                callAdmittedAction: params => callAdmittedFilesystemTransferActionRpc({ ...params, context, requestId: context.actionRequestId ?? undefined }),
+                callAdmittedAction: bindAdmittedWorkspaceTransfer(target, context),
                 request: {
                     path,
                     sizeBytes: contentBytes.byteLength,
@@ -259,8 +272,9 @@ export async function workspaceWriteFile(
             if (upload.success !== true) {
                 return {
                     success: false,
-                    error: upload.error,
+                    error: upload.details?.reason === 'upload_size_limit' ? describeUploadFailure('tooLarge', '', upload.details) : upload.error,
                     ...(upload.errorCode ? { errorCode: upload.errorCode } : {}),
+                    ...(upload.details ? { details: upload.details } : {}),
                 };
             }
 

@@ -22,6 +22,7 @@ export function useWorkspaceFileEditorCommands(input: Readonly<{
     accountId: string | null;
     file?: Readonly<{ scope: WorkspaceScopeBase; path: string }>;
     focused: boolean;
+    unreachable?: boolean;
     onStart(at?: WorkspaceFileEditStart): void;
 }>): WorkspaceFileEditorHeaderModel {
     const navigationKey = useDetailsTabNavigationKey(input.tabKey);
@@ -91,7 +92,16 @@ export function useWorkspaceFileEditorCommands(input: Readonly<{
             title: t('common.discardChanges'), message: t('common.unsavedChangesWarning'), discardText: t('common.discardChanges'),
             saveText: t('common.save'), keepEditingText: t('common.keepEditing'),
         }),
-        onSave: () => latest.current.editor.saveFileEdits(),
+        onSave: () => {
+            const { editor, unreachable } = latest.current;
+            const save = editor.saveFileEdits();
+            // The editor owns the pending write. Release the departure guard so Close can still discard it.
+            if (unreachable) {
+                void save;
+                return false;
+            }
+            return save;
+        },
         onDiscard: () => latest.current.editor.cancelEditingFile(),
         continueOnSave: false,
     }), [dirty, latest, tabId]);

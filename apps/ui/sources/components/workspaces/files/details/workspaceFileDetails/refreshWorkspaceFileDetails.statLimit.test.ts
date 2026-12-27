@@ -49,6 +49,19 @@ describe('refreshWorkspaceFileDetails (preview budget)', () => {
         expect(rpc.read).not.toHaveBeenCalled();
     });
 
+    it('loads and hashes the entire text when editing from a bounded preview', async () => {
+        const content = 'abcdefghijklm\n';
+        rpc.read.mockResolvedValue({ success: true, content: Buffer.from(content).toString('base64') });
+        const result = await refreshWorkspaceFileDetails({ ...input(), readForEdit: true, previewSlice: 'head' });
+        expect(result).toMatchObject({
+            error: null,
+            fileWriteSupported: true,
+            fileContent: { content, contentHash: '0'.repeat(64), encoding: { editable: true } },
+        });
+        expect(result.fileContent?.partial).toBeUndefined();
+        expect(rpc.calls).toContainEqual(expect.objectContaining({ payload: { rootPath: '/repo', path: '/repo/src/big.txt' } }));
+    });
+
     it.each([
         { slice: 'head' as const, text: 'abcdefghi€jk', offset: 0, content: 'abcdefghi' },
         { slice: 'tail' as const, text: 'abc€defghijkl', offset: 5, content: 'defghijkl' },

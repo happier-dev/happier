@@ -11,8 +11,13 @@ import { describeDiffHunkRange } from '@/components/ui/code/diff/hunks/DiffHunkR
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { t } from '@/text';
 import type { HunkReviewActionTarget } from './useHunkReviewController';
-import { readPresentationNotice, subscribePresentationNotices } from '@/components/sessions/presentation/presentationNotices';
+import { readPresentationNotices, subscribePresentationNotices } from '@/components/sessions/presentation/presentationNotices';
 import { fileBaseOfReviewSource } from '../reviewSource';
+
+function hasDiscardUndo(result: DiscardChangeResult | null): boolean {
+  const undo = result?.ok ? result.undo : undefined;
+  return undo !== undefined && readPresentationNotices().some(notice => notice.undo?.run === undo);
+}
 
 /** The changed lines a review unit lands on (new side; old side for a pure deletion), for its label and Ask. */
 export function rangeOfReviewUnit(
@@ -95,8 +100,8 @@ export function useHunkDiscard(
   // File/lifetime cleanup stays stable when a new inverse is remembered.
   const latestResultRef = React.useRef(latestResult);
   latestResultRef.current = latestResult;
-  const currentNotice = React.useSyncExternalStore(subscribePresentationNotices, readPresentationNotice, readPresentationNotice);
-  const undoAvailable = Boolean(latestResult?.ok && latestResult.undo && currentNotice?.undo?.run === latestResult.undo);
+  const readUndoAvailable = () => hasDiscardUndo(latestResult);
+  const undoAvailable = React.useSyncExternalStore(subscribePresentationNotices, readUndoAvailable, readUndoAvailable);
   React.useEffect(() => {
     if (!latestResult?.ok || !latestResult.undo || undoAvailable) return;
     latestResult.retire();
@@ -115,7 +120,7 @@ export function useHunkDiscard(
   }, []);
   const undo = React.useCallback(() => {
     const result = latestResultRef.current;
-    if (!result?.ok || !result.undo || readPresentationNotice()?.undo?.run !== result.undo) return;
+    if (!result?.ok || !result.undo || !hasDiscardUndo(result)) return;
     latestResultRef.current = null;
     setLatestResult(null);
     void result.undo();
