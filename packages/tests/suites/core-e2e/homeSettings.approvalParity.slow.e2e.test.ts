@@ -18,6 +18,7 @@ import {
 import { connect, HappierActionError } from '../../../sdk/src/index';
 
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { withEncryptedMint } from '../../src/testkit/databaseWorkbenchCallers';
 import { connectExternalMcp, parseMcpActionExecuteResult } from '../../src/testkit/externalMcp';
 import { FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
@@ -73,11 +74,6 @@ it.each([
   await owner.withPersonActionClient(async executeAsPerson => {
     const carriers: ApprovalCarrier[] = [];
     if (kind === 'actions') {
-      const issued = AccountApiTokensCreateActionOutputV1Schema.parse(unwrap(await executeAsPerson(
-        'account.apiTokens.create', { tokenId: randomUUID(), label: 'Home settings SDK parity' },
-      ), 'Create SDK API token'));
-      const sdk = connect({ endpoint: home.actionServerApiUrl, token: issued.token });
-      onTestFinished(() => sdk.close());
       carriers.push({
         label: 'CLI Action invoke',
         async invoke(input, requestId) {
@@ -94,20 +90,28 @@ it.each([
             || typeof cli.error.code !== 'string') throw new Error('CLI refused without a typed Action error');
           return { ok: false, errorCode: cli.error.code, error: cli.error.code };
         },
-      }, {
-        label: 'SDK',
-        async invoke(input, requestId) {
-          try {
-            const result = await sdk.actions.execute(actionId, input, {
-              requestId, target: { kind: 'machine', machineId: machine.target.machineId },
-            });
-            return { ok: true, result };
-          } catch (error) {
-            if (!(error instanceof HappierActionError)) throw error;
-            expect(error.requestId).toBe(requestId);
-            return { ok: false, errorCode: error.code, error: error.message };
-          }
-        },
+      });
+      await withEncryptedMint(home, owner, async ({ tokenId, label, access, formatCredential }) => {
+        const issued = AccountApiTokensCreateActionOutputV1Schema.parse(unwrap(await executeAsPerson(
+          'account.apiTokens.create', { tokenId, label, encryption: { access } },
+        ), 'Create SDK API token'));
+        const sdk = connect({ endpoint: home.actionServerApiUrl, token: formatCredential(issued.token) });
+        onTestFinished(() => sdk.close());
+        carriers.push({
+          label: 'SDK',
+          async invoke(input, requestId) {
+            try {
+              const result = await sdk.actions.execute(actionId, input, {
+                requestId, target: { kind: 'machine', machineId: machine.target.machineId },
+              });
+              return { ok: true, result };
+            } catch (error) {
+              if (!(error instanceof HappierActionError)) throw error;
+              expect(error.requestId).toBe(requestId);
+              return { ok: false, errorCode: error.code, error: error.message };
+            }
+          },
+        });
       });
     } else {
       const agent = await startSessionMcpAgent({

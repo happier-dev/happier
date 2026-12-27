@@ -75,11 +75,11 @@ it.each(['long_lived', 'bounded'] as const)('answers only the named native reque
         nativeChoice: { requirementId: offer.requirementId, choiceId: choice.id } };
     }
 
-    async function waitForInput(localInputId: string): Promise<void> {
+    async function waitForInput(localInputId: string, state: 'completed' | 'cancelled' = 'completed'): Promise<void> {
       const observed = await execute('execution.run.get', { ...runAddress, waitForInputId: localInputId }, target);
       if (!observed.ok) throw new Error(`Standalone Run Get refused (${observed.errorCode})`);
       expect(ExecutionRunGetResponseSchema.parse(observed.result).run.inputTurns?.last)
-        .toMatchObject({ state: 'completed', inputIds: [localInputId] });
+        .toMatchObject({ state, inputIds: [localInputId] });
     }
 
     const firstAnswer = await waitForApproval(firstInputId, 'denied');
@@ -88,7 +88,8 @@ it.each(['long_lived', 'bounded'] as const)('answers only the named native reque
     const firstResponse = await respond(firstAnswer);
     if (!firstResponse.ok) throw new Error(`Opening permission response refused (${firstResponse.errorCode})`);
     expect(firstResponse.result).toEqual({ ok: true });
-    await waitForInput(firstInputId);
+    // An open Run's turn that ends without an answer after the person said no counts as stopped by them.
+    await waitForInput(firstInputId, runClass === 'long_lived' ? 'cancelled' : 'completed');
 
     if (runClass === 'bounded') {
       const completed = await execute('execution.run.wait', { ...runAddress, timeoutSeconds: 30 }, target);

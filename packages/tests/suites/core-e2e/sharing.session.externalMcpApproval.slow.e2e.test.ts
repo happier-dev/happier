@@ -125,6 +125,10 @@ it('holds external MCP Session grants and revocations until the signed CLI owner
       actions: { families: [], ids: [grant.id, revoke.id] },
       targets: { sessions: [sessionId], machines: [] },
       approve: false,
+      actionPolicy: {
+        [grant.id]: { approvalRequiredSurfaces: ['mcp'] },
+        [revoke.id]: { approvalRequiredSurfaces: ['mcp'] },
+      },
     },
   });
   expect(issued.status).toBe(200);
