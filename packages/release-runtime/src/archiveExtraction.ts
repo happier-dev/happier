@@ -51,15 +51,17 @@ export const DEFAULT_ARCHIVE_EXTRACTION_LIMITS: ArchiveExtractionLimits = Object
   timeoutMs: 120_000,
 });
 
-// Checksum-verified Happier payloads include their bundled runtime dependency trees.
-// Preserve the predecessor's first-party budget; generic/provider archives retain
-// the stricter defaults above.
+const FIRST_PARTY_RELEASE_MAX_EXPANDED_BYTES = 4 * 1024 * 1024 * 1024;
+
+// Checksum-verified Happier payloads include native executables larger than the
+// generic per-file limit. Bound them by the existing first-party expansion budget.
 export const FIRST_PARTY_RELEASE_ARCHIVE_EXTRACTION_LIMITS: ArchiveExtractionLimits = Object.freeze({
   ...DEFAULT_ARCHIVE_EXTRACTION_LIMITS,
   maxArchiveBytes: 1024 * 1024 * 1024,
   maxEntries: 250_000,
   maxFiles: 100_000,
-  maxExpandedBytes: 4 * 1024 * 1024 * 1024,
+  maxFileBytes: FIRST_PARTY_RELEASE_MAX_EXPANDED_BYTES,
+  maxExpandedBytes: FIRST_PARTY_RELEASE_MAX_EXPANDED_BYTES,
   timeoutMs: 10 * 60_000,
 });
 

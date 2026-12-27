@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fsPromises from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, stat, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { deflateRawSync, gzipSync } from 'node:zlib';
@@ -12,6 +12,7 @@ import * as tar from 'tar';
 import {
   ArchiveExtractionTimeoutError,
   extractArchivePayloadToDirectory,
+  extractFirstPartyReleaseArchiveToDirectory,
   inspectTarArchiveEntries,
 } from '../dist/archiveExtraction.js';
 
@@ -961,6 +962,26 @@ test('extractArchivePayloadToDirectory keeps the default per-file ceiling at 256
       /file exceeds its byte limit/iu,
     );
     await assert.rejects(stat(extractDir), { code: 'ENOENT' });
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('extractFirstPartyReleaseArchiveToDirectory admits a bundled Server executable above 256 MiB', async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), 'release-runtime-extract-first-party-file-budget-'));
+  try {
+    const archiveName = 'happier-server-linux-x64.tar.gz';
+    const archivePath = join(rootDir, archiveName);
+    const extractDir = join(rootDir, 'extract');
+    const executable = 'happier-server';
+    const byteLength = 256 * 1024 * 1024 + 1;
+    await writeFile(join(rootDir, executable), '', { mode: 0o755 });
+    await truncate(join(rootDir, executable), byteLength);
+    await tar.c({ cwd: rootDir, file: archivePath, gzip: { level: 0 } }, [executable]);
+
+    await extractFirstPartyReleaseArchiveToDirectory({ archiveName, archivePath, extractDir });
+
+    assert.equal((await stat(join(extractDir, executable))).size, byteLength);
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }
