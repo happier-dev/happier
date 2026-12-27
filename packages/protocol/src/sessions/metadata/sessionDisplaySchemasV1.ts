@@ -43,7 +43,7 @@ const agentSaidAt = () => z.number().check(z.int(), z.positive());
  * The status an Agent writes into its Session's Agent state, where its computer has no key to the
  * person's private part. A null value says the Agent cleared it.
  */
-const SessionAgentStatusV1Schema = lazyZodSchema(() => z.object({
+export const SessionAgentStatusV1Schema = lazyZodSchema(() => z.object({
   statusReason: z.catch(z.optional(z.object({ value: z.nullable(z.string()), setAt: agentSaidAt() })), undefined),
   statusProgress: z.catch(z.optional(z.object({ value: z.nullable(SessionStatusProgressV1Schema), setAt: agentSaidAt() })), undefined),
 }));

@@ -59,11 +59,10 @@ function encodeOpenCodeTodoIdPart(value: string): string {
 
 function buildOpenCodeTodoItemId(params: Readonly<{
   vendorRef?: string;
-  content: string;
   index: number;
 }>): string {
   if (params.vendorRef) return `todo:opencode:${encodeOpenCodeTodoIdPart(params.vendorRef)}`;
-  return `todo:opencode:derived:${encodeOpenCodeTodoIdPart(`${params.content}|${params.index}`)}`;
+  return `todo:opencode:derived:${params.index}`;
 }
 
 function normalizeOpenCodeSessionTodosToWorkStateItems(params: Readonly<{
@@ -80,7 +79,6 @@ function normalizeOpenCodeSessionTodosToWorkStateItems(params: Readonly<{
     return [{
       id: buildOpenCodeTodoItemId({
         ...(parsed.id ? { vendorRef: parsed.id } : {}),
-        content: parsed.content,
         index,
       }),
       kind: 'todo',

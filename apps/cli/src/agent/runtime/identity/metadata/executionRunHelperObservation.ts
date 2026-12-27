@@ -1,5 +1,6 @@
 import type { AgentSessionSubagentObservationPublisher } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildAgentActivityEntryId } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityEntryId';
+import { projectAgentActivityEntry } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityEntryV1';
 import type { AgentActivityStatusV1 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityStatusV1';
 
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
@@ -36,7 +37,7 @@ export function createExecutionRunHelperObserver(params: Readonly<{
             void params.publish({
                 kind: 'observe',
                 backendId: params.backendId,
-                entry: {
+                entry: projectAgentActivityEntry({
                     entryId: buildAgentActivityEntryId({ kind: 'subagent', runId: params.runId, agentId: childId }),
                     kind: 'subagent',
                     runId: params.runId,
@@ -45,7 +46,7 @@ export function createExecutionRunHelperObserver(params: Readonly<{
                     updatedAt: receipt.updatedAtMs,
                     ...(receipt.status === 'starting' || receipt.status === 'running'
                         ? { startedAt: receipt.updatedAtMs } : {}),
-                },
+                }),
             }, params.isCurrent).catch(() =>
                 logger.warnLocalFile('[ExecutionRun] Could not publish helper activity', { runId: params.runId }));
 

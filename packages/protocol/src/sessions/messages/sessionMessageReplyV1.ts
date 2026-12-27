@@ -51,7 +51,7 @@ export const SessionPendingSendToolOutcomeV1Schema = lazyZodSchema(() => z.discr
     kind: z.literal('action_refused'), actionId: z.literal(SESSION_PENDING_SEND_NOW_ACTION_ID_V1),
     code: z.union([
       SessionAutoResumeRefusalV1Schema,
-      z.enum(['permission_exceeds_ceiling', 'client_not_connected', 'target_unavailable', 'pending_message_not_loaded', 'forbidden']),
+      z.enum(['permission_exceeds_ceiling', 'client_not_connected', 'client_ambiguous', 'target_unavailable', 'pending_message_not_loaded', 'forbidden']),
     ]),
   }),
   z.strictObject({

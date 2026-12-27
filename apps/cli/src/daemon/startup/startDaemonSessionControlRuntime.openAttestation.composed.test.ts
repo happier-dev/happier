@@ -1,3 +1,8 @@
+import { createExecutionRunHelperObserver } from '@/agent/runtime/identity/metadata/executionRunHelperObservation';
+import { createHostSubagentStore } from '@/session/subagents/hostSubagentStore';
+import { createPluginSubagentsService } from '@/session/subagents/pluginSubagentsService';
+import { writeSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { SESSION_AGENT_ACTIVITY_ENTRY_TITLE_MAX } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityEntryV1';
 import { buildAgentResumeStateMissingDiagnostic } from '@happier-dev/plugin-sdk/agents/runtime';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { deriveLinkFromHostedMetadata, readProviderSessionIdSessionState } from '@happier-dev/agents';
@@ -699,6 +704,54 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
   expect(JSON.stringify(openShared(row.metadata))).not.toContain('startSeqInclusive');
   // The daemon labels the work state with the Session's own Agent, never the process's claim.
   expect(JSON.stringify(sealed)).not.toContain('not-the-runner-agent');
+
+  let helperPublication: Promise<unknown> | undefined;
+  const helperObserver = createExecutionRunHelperObserver({
+    runId: 'protected-run', backendId: 'codex', isCurrent: () => true,
+    observer: createPluginSubagentsService({
+      store: createHostSubagentStore(),
+      identity: {
+        pluginId: 'happier.agent.codex', contributionId: 'codex', parentSessionId: sessionId,
+        sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-gen', installSource: 'npm' },
+      },
+      isCurrent: () => true,
+      durableCustody: {
+        availability: () => ({ status: 'available' }),
+        normalizeGroupId: groupId => groupId,
+        list: async () => [],
+        async mutate(input) {
+          return { id: input.subagentId, parentSessionId: sessionId, revision: '1',
+            status: input.status, nativeChild: input.nativeChild, updatedAtMs: 21 };
+        },
+        async retire() {},
+      },
+    }),
+    publish: async fact => {
+      helperPublication = writeSessionOwnerRuntimeFacts({
+        session: publishCatalog.session, facts: { runHelperActivity: fact },
+        writeLocally: async () => { throw new Error('The protected runner cannot write the owner headline'); },
+        publishToDaemon: async ownerRuntimeFacts => {
+          expect(await fixture.dispatch({ ...opening, requestId: 'helper-' + fact.kind + '-' + helperIndex, ownerRuntimeFacts }))
+            .toMatchObject({ ok: true, result: { status: 'recorded' } });
+        },
+      });
+      await helperPublication;
+    },
+  });
+  let helperIndex = 0;
+  for (const title of ['Short helper', 'X'.repeat(SESSION_AGENT_ACTIVITY_ENTRY_TITLE_MAX + 1)]) {
+    const childId = 'native-child-' + ++helperIndex;
+    helperPublication = undefined;
+    await helperObserver.observe({ observationId: childId, status: 'running', nativeChild: { vendorSessionId: childId, label: title } });
+    if (!helperPublication) throw new Error('Native helper did not reach the daemon owner publication');
+    await helperPublication;
+    expect(tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row }))
+      .toMatchObject({ ownerMetadata: { work: { sessionAgentActivityHeadlineV1: {
+        activeEntries: expect.arrayContaining([expect.objectContaining({
+          kind: 'subagent', runId: 'protected-run', status: 'running', title: title.slice(0, SESSION_AGENT_ACTIVITY_ENTRY_TITLE_MAX),
+        })]),
+      } } } });
+  }
 
   // Capability selection: the runner reads only that key set through its daemon, and the marker compare runs there.
   const appliedMcp = readSessionCapabilitySelectionFromMetadataV1({}).mcp;

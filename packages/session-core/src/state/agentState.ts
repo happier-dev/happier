@@ -8,6 +8,7 @@ import { CURRENT_SESSION_PRESENTATION_AGENT_STATE_KEY, CurrentSessionPresentatio
 import { SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1, SessionFollowRuleSourceEvidenceV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
 import { SessionNativeCatalogChangesV1Schema } from '@happier-dev/protocol/runtime/catalog/skills';
 import { SessionRuntimeWorkStatusV1Schema } from '@happier-dev/protocol/sessions/awareness/projectionV1';
+import { SessionAgentStatusV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 
 /** A tool may have no input; its missing key must not make the whole Session unreadable. */
 const storedToolInput = z.catch(z.any(), undefined);
@@ -15,6 +16,7 @@ const storedToolInput = z.catch(z.any(), undefined);
 const AgentStateObjectSchema = z.looseObject({
     nativeCatalogChangesV1: z.optional(SessionNativeCatalogChangesV1Schema),
     workStatus: z.catch(z.nullish(SessionRuntimeWorkStatusV1Schema), null),
+    sessionAgentStatusV1: z.catch(z.optional(SessionAgentStatusV1Schema), undefined),
     // Protocol-owned schemas use Zod Mini, whose composition helpers live on the namespace.
     [CURRENT_SESSION_PRESENTATION_AGENT_STATE_KEY]: zMini.optional(CurrentSessionPresentationStateV1Schema),
     controlledByUser: z.nullish(z.boolean()),

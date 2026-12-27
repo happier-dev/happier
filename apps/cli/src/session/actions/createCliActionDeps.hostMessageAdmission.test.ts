@@ -2,6 +2,7 @@ import fastify from 'fastify';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalRequestV2Schema, ExternalActionExecutionAuthorizationV1Schema, SessionInputRequestV1Schema, type ApprovalRequest } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { clientActionAmbiguous } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -677,7 +678,7 @@ describe('CLI host Message admission', () => {
     expect(content).toMatchObject({ t: 'plain', v: { meta: { happierInputRequestV1: { replyIntent: { mode: 'wait' } } } } });
   });
 
-  it.each(['refusal', 'stalled-release', 'approval', 'allow-no-client', 'allow-held', 'allow-offline', 'other-turn'] as const)('settles a Pending Send tool %s from the accepted turn without consuming an answer', async scenario => {
+  it.each(['refusal', 'stalled-release', 'approval', 'allow-no-client', 'ambiguous-client', 'allow-held', 'allow-offline', 'other-turn'] as const)('settles a Pending Send tool %s from the accepted turn without consuming an answer', async scenario => {
     const sessionId = 'cmv3hostadmissionaaaaaaaaa';
     const localId = 'original-pending-wait';
     const createdAt = Date.now();
@@ -688,9 +689,11 @@ describe('CLI host Message admission', () => {
     const observations: unknown[] = [];
     const approval = { kind: 'approval_request_created', actionId: 'session.pending.sendNow', artifactId: 'guest-approval' } as const;
     const refusalCode = scenario === 'allow-no-client' ? 'client_not_connected'
+      : scenario === 'ambiguous-client' ? 'client_ambiguous'
       : scenario === 'allow-held' ? 'held_by_person'
       : scenario === 'allow-offline' ? 'machine_unavailable' : 'permission_exceeds_ceiling';
-    const result = scenario === 'approval' ? approval : { errorCode: refusalCode, error: refusalCode };
+    const result = scenario === 'approval' ? approval
+      : scenario === 'ambiguous-client' ? clientActionAmbiguous() : { errorCode: refusalCode, error: refusalCode };
     const toolCaches = {
       toolCallCanonicalNameByProviderAndId: new Map<string, { rawToolName: string; canonicalToolName: string }>(),
       permissionToolCallRawInputByProviderAndId: new Map<string, unknown>(),
