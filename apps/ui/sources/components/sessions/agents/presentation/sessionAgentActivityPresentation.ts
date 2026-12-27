@@ -150,7 +150,13 @@ export function resolveAgentActivityEntryStatus(entry: AgentActivityEntry): Retu
  * The words and colour of one canonical status, for surfaces that show a status without a roster
  * entry around it (the running Agent conversation's header). Same vocabulary as every roster row.
  */
-export function resolveAgentActivityStatusPresentation(status: AgentActivityStatusV1, isActive?: boolean, machineReachable?: boolean, setupWait?: RunSetupWait | null): Readonly<{
+export function resolveAgentActivityStatusPresentation(
+    status: AgentActivityStatusV1,
+    isActive?: boolean,
+    machineReachable?: boolean,
+    setupWait?: RunSetupWait | null,
+    attention?: SessionAgentActivityAttentionPresentation | null,
+): Readonly<{
     label: string;
     variant: StatusPillVariant;
     workStatus: ReturnType<typeof resolveWorkStatusTone>;
@@ -160,7 +166,9 @@ export function resolveAgentActivityStatusPresentation(status: AgentActivityStat
     const label = workStatus.state === 'disconnected' ? t('sessionWork.workerFollow.offline')
         : setupWait ? t(SETUP_WAIT_LABEL_KEYS[setupWait])
         : status === 'running' && isActive === false ? t('diagnosis.machineRuns.idle') : t(STATUS_LABEL_KEYS[status]);
-    return { label, variant: WORK_STATUS_PILL_VARIANT[workStatus.tone], workStatus: { ...workStatus, word: label } };
+    const visibleAttention = workStatus.bucket === 'offline' ? null : attention;
+    const word = visibleAttention?.label ?? label;
+    return { label: word, variant: visibleAttention?.variant ?? WORK_STATUS_PILL_VARIANT[workStatus.tone], workStatus: { ...workStatus, word } };
 }
 
 /** What a waiting agent or Run asks of the person, in the words every surface shares. */

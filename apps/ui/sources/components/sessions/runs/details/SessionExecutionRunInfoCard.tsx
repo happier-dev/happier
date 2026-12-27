@@ -156,8 +156,7 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
     const status = readExecutionRunAgentActivityStatus(props.run.status);
     const attention = props.attention ?? null;
     const running = isExecutionRunActive(props.run);
-    const activityPresentation = resolveAgentActivityStatusPresentation(status, running, props.machineReachable, props.setupWait);
-    const statusPresentation = activityPresentation.workStatus.bucket === 'offline' ? activityPresentation : attention ?? activityPresentation;
+    const statusPresentation = resolveAgentActivityStatusPresentation(status, running, props.machineReachable, props.setupWait, attention);
     const agentId = resolveAgentId(props.run);
     const originLabel = resolveLaunchOriginLabel(props.run, props.hostSessionId ?? null, props.originTitle ?? null);
     const modelId = readExecutionRunModelId(props.run);
@@ -227,7 +226,7 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
             metaLeading={<View style={styles.live}>
                 <ExecutionRunAgentMark testID="session-run-header-mark" agentId={agentId} size={20} />
                 <StatusPill variant={statusPresentation.variant} label={statusPresentation.label} labelVariant={attention || props.setupWait ? 'phrase' : 'micro'} hideDot />
-                {activityPresentation.workStatus.bucket === 'working' && !attention && startedAtMs !== null ? <RunElapsed startedAtMs={startedAtMs} /> : null}
+                {statusPresentation.workStatus.bucket === 'working' && !attention && startedAtMs !== null ? <RunElapsed startedAtMs={startedAtMs} /> : null}
                 {tookSeconds !== null ? <Text testID="session-run-header-elapsed" style={styles.elapsed}>{formatElapsed(tookSeconds)}</Text> : null}
             </View>}
             menu={<ExecutionRunActionsMenu

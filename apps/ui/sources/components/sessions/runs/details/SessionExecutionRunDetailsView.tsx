@@ -745,11 +745,13 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     );
     const setupServerId = explicitServerId ?? session?.serverId ?? pendingScopeServerId;
     const setupWait = useRunSetupWait(state.status === 'loaded' ? state.run : null, setupServerId);
+    // The setup notice names the question; the Run status names who it waits for.
+    const attention = setupWait === 'you' ? resolveSessionAgentActivityAttention(['user_action']) : runAttention;
     const machine = useExecutionRunMachineName(session, pendingScopeServerId, props.workspace?.machineId);
     const presence = useMachinePresenceSummary(pendingScopeServerId, machine.machineId);
     const machineReachable = presence.reachability === 'unknown' ? undefined : presence.reachability === 'reachable';
     const runStatus = state.status === 'loaded' ? resolveAgentActivityStatusPresentation(
-        readExecutionRunAgentActivityStatus(state.run.status), isExecutionRunActive(state.run), machineReachable, setupWait).label : null;
+        readExecutionRunAgentActivityStatus(state.run.status), isExecutionRunActive(state.run), machineReachable, setupWait, attention).label : null;
     const runAnnouncement = stopFailure?.message ?? interactionError ?? (runStatus === null
         ? ''
         : t('executionRuns.details.labels.statusValue', { value: runStatus }));
@@ -1032,8 +1034,11 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const conversationStatesFailure = failedTurn !== null && lastMessage?.kind === 'agent-text'
         && resolveTranscriptMessageDisplayText(lastMessage).text === turnFailure?.message;
     // The failure text a Run also returned as its latest result is that failure, already said above.
-    const latestResultIsFailure = unfinishedAnswer === null && (turnIssue !== undefined || runError?.refusedTool !== undefined) && state.status === 'loaded' && typeof state.latestToolResult === 'string'
-        && (state.latestToolResult === turnIssue?.sanitizedPreview || state.latestToolResult === state.run.error?.message);
+    const latestResultIsFailure = unfinishedAnswer === null && state.status === 'loaded' && (
+        runError?.code === 'execution_run_host_lost' && state.run.status === 'failed' && state.run.error?.code === runError.code
+        || (turnIssue !== undefined || runError?.refusedTool !== undefined) && typeof state.latestToolResult === 'string'
+            && (state.latestToolResult === turnIssue?.sanitizedPreview || state.latestToolResult === state.run.error?.message)
+    );
     const showsConversation = props.sessionId !== null && Boolean(session) && transcriptToolId !== null && !structuredCard
         && transcriptMessage?.kind !== 'tool-call';
     // An answer the conversation below already shows is said there, and an empty one (a stopped turn) says nothing.
@@ -1095,8 +1100,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         originTitle={discussionOriginTitle}
                         machineName={machine.name}
                         machineReachable={machineReachable}
-                        // The notice below names the question; the header only says that it needs this person.
-                        attention={setupWait === 'you' ? resolveSessionAgentActivityAttention(['user_action']) : runAttention}
+                        attention={attention}
                         setupWait={setupWait}
                         stopAction={canMutateRunViaSessionRpc && state.run.status === 'running'
                             ? { stopping: isStopping, onStop: stopRun }

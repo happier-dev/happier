@@ -1185,11 +1185,14 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await act(async () => expect(await loadOlder()).toMatchObject({ status: 'not_ready', hasMore: true }));
         expect(httpReads.filter(request => request.path.includes('/messages'))).toEqual([]);
     });
-    it('reads the Run waiting on a person from the real roster, rather than Run status alone', async () => {
+    it.each([
+        ['user_action', 'AskUserQuestion', 'userAction'],
+        ['permission', 'Bash', 'permission'],
+    ] as const)('announces the Run header’s attention for a pending %s', async (kind, name, attention) => {
         const question = createToolCallMessageFixture({ id: 'question', tool: {
-            id: 'question-tool', name: 'AskUserQuestion', state: 'running', input: {}, createdAt: 1,
+            id: 'question-tool', name, state: 'running', input: {}, createdAt: 1,
             startedAt: 1, completedAt: null, description: null,
-            permission: { id: 'question-permission', status: 'pending', kind: 'user_action' },
+            permission: { id: 'question-permission', status: 'pending', kind },
         } });
         const marker = createToolCallMessageFixture({ id: 'tool-msg-1', tool: {
             id: 'toolu_1', name: 'SubAgentRun', state: 'running', input: { ...runState, label: 'Reviewer A' },
@@ -1198,7 +1201,10 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         getStorage().setState({ sessionMessages: { s1: createSessionMessagesFixture({ isLoaded: true,
             messageIdsOldestFirst: [marker.id], messagesById: { [marker.id]: marker } }) } });
         await mount(); await loaded();
-        expect(info().attention).toMatchObject({ label: 'sessionAgentActivity.attention.userAction' });
+        const label = `sessionAgentActivity.attention.${attention}`;
+        expect(info().attention).toMatchObject({ label });
+        expect(screen.findByType(SessionExecutionRunInfoCard).findAll(node => node.props.label === label).length).toBeGreaterThan(0);
+        expect(screen.findByTestId('session-run-details-accessibility-status')?.props.children.props.children).toContain(label);
     });
     it('renders the actual info and tool transcript under the app Session source, carrying mounted browser context', async () => {
         publishMarker();
@@ -2429,6 +2435,17 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await vi.waitFor(() => expect(screen.findByTestId('session-run-details-resume')?.props.accessibilityState).toMatchObject({ disabled: true, busy: true }));
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE)[0]![1]).toEqual({ runId: 'run_1', resume: true });
         await act(async () => settle({ ok: true }));
+    });
+    it('says the retained host loss once, with the localized reason above the Run result', async () => {
+        const code = 'execution_run_host_lost';
+        const summary = 'Execution host lost; output may be partial. Resume this run if recovery is available.';
+        runState = liveRun({ status: 'failed', interaction: undefined, lifecycle: { v: 1, state: 'recoverable' },
+            error: { code, message: summary } });
+        latestToolResult = { status: 'failed', runId: runState.runId, callId: runState.callId,
+            sidechainId: runState.sidechainId, errorCode: code, summary };
+        await mount(); await loaded();
+        expect(screen.findByTestId('session-run-details-turn-failure')?.props.children).toBe('runs.runDetails.hostLost');
+        expect(screen.findAllHostsByTestId('session-run-details-latest-tool-result')).toHaveLength(0);
     });
     // Home can still list a Session as running for a while after its host was lost.
     it.each([['stopped', false], ['still listed as running', true]] as const)(
