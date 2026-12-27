@@ -182,6 +182,29 @@ describe("inTx", () => {
         );
     });
 
+    it("reports a rejected after-commit callback once, without an unhandled rejection", async () => {
+        const failure = new Error("publication read failed");
+        const unhandled = vi.fn();
+        process.on("unhandledRejection", unhandled);
+        const order: string[] = [];
+        try {
+            await expect(inTx(async (tx) => {
+                afterTx(tx, async () => { order.push("first"); throw failure; });
+                afterTx(tx, () => { order.push("later"); });
+                return "committed";
+            })).resolves.toBe("committed");
+            // Node raises an unhandled rejection once the current microtasks are done.
+            await new Promise((resolve) => setImmediate(resolve));
+        } finally {
+            process.off("unhandledRejection", unhandled);
+        }
+
+        expect(order).toEqual(["first", "later"]);
+        expect(unhandled).not.toHaveBeenCalled();
+        const reported = logMock.mock.calls.filter((call) => call[1] === "after-commit callback failed");
+        expect(reported).toEqual([[expect.objectContaining({ module: "storage-tx" }), "after-commit callback failed", failure]]);
+    });
+
     it.each(["23b2ed82-2ef7-4e4e-af0f-f64d599a08c6", "req-142h"])("attributes transaction timings to their owner without losing request correlation (%s)", async (requestId) => {
         applyEnvValues({ HAPPIER_WEB_LATENCY_TRACE: "1", HAPPIER_DB_PROVIDER: "postgres" });
         await expect(withWebLatencyTrace(requestId, () => inTx(async (tx) => {

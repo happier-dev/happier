@@ -154,7 +154,7 @@ let activeProbeFrame: ActiveTransactionFrame | undefined;
 let activeProbeToken: symbol | undefined;
 
 interface TransactionContext extends TransactionContextView {
-    callbacks: (() => void)[];
+    callbacks: (() => unknown)[];
 }
 
 export interface TransactionContextView {
@@ -312,7 +312,7 @@ export function isTransactionAcquisitionTimeout(error: unknown): boolean {
 }
 
 
-export function afterTx(tx: Tx, callback: () => void) {
+export function afterTx(tx: Tx, callback: () => unknown) {
     // Golden rule:
     // - Do NOT emit socket updates inside a DB transaction.
     // - Instead, schedule them with afterTx so they only fire after commit.
@@ -665,20 +665,23 @@ async function runTransaction<T>(
                 ? await admission.inLock(attempt, { deadlineAtMs: acquisitionDeadlineAtMs })
                 : await attempt();
             if (attemptTrace) settleWebLatencyTransactionAttempt(attemptTrace, 'committed');
+            // The committed result stands, so a failed after-commit
+            // callback never fails the transaction. It is still the
+            // only signal that a post-commit consequence — a socket
+            // eviction, an alert, a projection refresh — did not run,
+            // so it is reported rather than discarded.
+            const reportFailure = (callbackError: unknown) => log(
+                { module: "storage-tx", level: "error" },
+                "after-commit callback failed",
+                callbackError,
+            );
             for (let callback of result.callbacks) {
                 try {
-                    callback();
+                    // Nobody waits for asynchronous work, but an unobserved
+                    // rejection would shut the whole Home down.
+                    void Promise.resolve(callback()).catch(reportFailure);
                 } catch (callbackError) {
-                    // The committed result stands, so a failed after-commit
-                    // callback never fails the transaction. It is still the
-                    // only signal that a post-commit consequence — a socket
-                    // eviction, an alert, a projection refresh — did not run,
-                    // so it is reported rather than discarded.
-                    log(
-                        { module: "storage-tx", level: "error" },
-                        "after-commit callback failed",
-                        callbackError,
-                    );
+                    reportFailure(callbackError);
                 }
             }
             return result.result;

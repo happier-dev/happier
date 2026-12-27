@@ -5,6 +5,7 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '
 
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests, selectsField } from '@/testkit/observeSqliteRequests';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { sessionRoutes } from '@/app/api/routes/session/sessionRoutes';
@@ -301,7 +302,24 @@ describe('W26-T External Sessions Server loop SQL & relay cost contracts (SQLite
                 const recipientBefore = await read(recipient.id);
                 expect(before).not.toHaveProperty('pendingVersion');
                 expect(before).not.toHaveProperty('pendingCount');
-                expect(await execute(bind)).toMatchObject({ kind: 'takeover_bound', claim: bind.claim });
+                // The read behind the publication fails after the bind is committed. The Home has to outlive that.
+                const publicationRead = Promise.withResolvers<void>();
+                const stopFailing = observeSqliteRequests({ before: (request) => {
+                    if (request.model !== 'Session' || !selectsField(request, 'pendingActivationRequestId')) return;
+                    publicationRead.resolve();
+                    throw new Error('publication read failed');
+                } });
+                const unhandled = vi.fn();
+                process.on('unhandledRejection', unhandled);
+                try {
+                    expect(await execute(bind)).toMatchObject({ kind: 'takeover_bound', claim: bind.claim });
+                    await publicationRead.promise;
+                    await new Promise((resolve) => setImmediate(resolve));
+                    expect(unhandled).not.toHaveBeenCalled();
+                } finally {
+                    process.off('unhandledRejection', unhandled);
+                    stopFailing();
+                }
                 const after = await read();
                 expect(after).toMatchObject({ currentStorageState: 'snapshot_complete', seq: before.seq,
                     publishedThroughServerSeq: before.publishedThroughServerSeq, pendingCount: 0, pendingVersion: 0 });
