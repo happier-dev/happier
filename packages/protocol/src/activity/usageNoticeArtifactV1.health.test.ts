@@ -31,6 +31,17 @@ it('keeps plugin identity on Inbox projections without inventing it for host not
     expect(projectAccountNoticeInboxItemV1({ ...input, header: hostHeader })?.source).not.toHaveProperty('pluginId');
 });
 
+it('binds a Home check notice to its source, check and phase', () => {
+    const content = { v: 1, source: { kind: 'host', topic: 'home_check' }, type: 'blocked',
+        resolved: false, healthPhase: 'open', homeCheck: { automationId: 'workflow', triggerId: 'check' } };
+    expect(AccountNoticeArtifactBodyV1Schema.parse(content)).toHaveProperty('homeCheck', content.homeCheck);
+    expect(AccountNoticeArtifactBodyV1Schema.safeParse({ ...content, type: 'update', healthPhase: 'recovered' }).success).toBe(true);
+    for (const mismatch of [{ type: 'update' }, { healthPhase: 'recovered' }, { homeCheck: undefined },
+        { source: { kind: 'host', topic: 'backup_vault' }, type: 'update', healthPhase: undefined }]) {
+        expect(AccountNoticeArtifactBodyV1Schema.safeParse({ ...content, ...mismatch }).success).toBe(false);
+    }
+});
+
 describe('C1 typed Environment health evidence', () => {
     it('keeps service restart recovery bound to the notice Home and service', () => {
         const service = { kind: 'deployment', machineId: 'machine', environmentId: 'environment',

@@ -85,19 +85,17 @@ and add it again. On an encrypted Account, your Home can read the check's name
 and how often it expects a ping. A heartbeat you added this way stays on your
 Home; to run one from a computer, add it there.
 
-For the other kinds, your Home looks twice before it calls a failure one, and
-then starts one Run for it, unless **Notify me** goes only to your phone. When
-the address answers again, the check shows it and nothing else starts. You
-aren't sent a separate message about the recovery.
+For the other kinds, your Home looks twice before it calls a failure. If the
+check starts a Run, that Run handles the failure. If no Run starts, the check
+appears once under **Needs you** in your Inbox and opens the check's page.
+When the check passes again, that entry clears and **Updates** shows the recovery.
 
-When no Run starts, because the check only notifies you or because the Run could
-not start, your Home sends one notification to your phone. It says that a check
-is failing, not which one, and opens the check's page. You get no more
-notifications while the check keeps failing. The notification is silent unless
-your Home knows your alert choices from
-[closed-app alerts](/extras/notifications-setup#closed-app-session-alerts). To
-stop these notifications, turn off **Machines** under **Settings →
-Notifications**.
+Your Home can also send one phone notification when the check fails. The
+notification opens the check's page and uses your phone alert choices. These
+choices don't affect the Inbox. See
+[closed-app alerts](/extras/notifications-setup#closed-app-session-alerts) for
+setup. To stop phone notifications for checks, turn off **Machines** under
+**Settings → Notifications**.
 
 After you turn a paused heartbeat back on, the job has one interval to ping
 before a missing ping counts. The same holds after your Home itself was off.

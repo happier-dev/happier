@@ -5,6 +5,8 @@ import {
     resolveWorkflowRunAdmissionRecipientAccountIdsBatchInTx,
     resolveWorkflowRunVisibilityScopesInTx,
 } from '@/app/workflows/workflowRunAccess';
+import { removeHomeMonitorNotice } from '@/app/workers/homeMonitorNotices';
+import { isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
 import { afterTx, inReadSnapshot, type Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { markAccountProjectionChanges, markAccountsChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
@@ -494,6 +496,27 @@ type PublishedAutomationDefinition = AutomationActionIndexDefinition & Pick<Auto
         'scheduleKind' | 'remainingOccurrences' | 'observationTransport' | 'watcherMachineId' | 'watcherMachineInstallationId'>)[];
 }>;
 
+function retireRemovedHomeMonitorNoticesAfterCommit(tx: Tx, { previous, current }: AutomationMutationPublication) {
+    if (!previous || previous.deletedAt) return;
+    const isActiveHomeCheck = (trigger: PublishedAutomationDefinition['triggers'][number]) =>
+        trigger.enabled && !trigger.deletedAt && trigger.watcherMachineId === null && isHomeMonitorTrigger(trigger);
+    const wasOnHome = previous.triggers.filter(isActiveHomeCheck);
+    if (wasOnHome.length === 0) return;
+    const stillOnHome = new Map((current?.deletedAt ? [] : current?.triggers ?? [])
+        .filter(isActiveHomeCheck)
+        .map(trigger => [trigger.id, trigger.definitionEnvelope]));
+    for (const trigger of wasOnHome) {
+        const next = stillOnHome.get(trigger.id);
+        if (next === trigger.definitionEnvelope) continue;
+        const noticeId = readStoredHomeMonitor(trigger.definitionEnvelope)?.openNoticeId;
+        if (noticeId && readStoredHomeMonitor(next)?.openNoticeId !== noticeId) {
+            afterTx(tx, () => {
+                void removeHomeMonitorNotice(previous.accountId, noticeId);
+            });
+        }
+    }
+}
+
 function readScheduleResidencyMachines(definition: PublishedAutomationDefinition | null): ReadonlySet<string> {
     if (!definition?.enabled || definition.deletedAt || !definition.triggers.some(isRunnableAutomationSchedule)) return new Set();
     return new Set(definition.assignments.flatMap(assignment => assignment.enabled ? [assignment.machineId] : []));
@@ -537,6 +560,7 @@ export async function publishAutomationMutationsBatchInTx(
     const residencyChanges: AutomationAssignmentResidencyTarget[] = [];
 
     for (const { input, definition } of active) {
+        retireRemovedHomeMonitorNoticesAfterCommit(tx, input);
         const previousSources = readAssignedAutomationSourceTargets(input.previous);
         const currentSources = readAssignedAutomationSourceTargets(input.current);
         for (const [target, machineId] of previousSources) {

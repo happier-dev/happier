@@ -16,14 +16,18 @@ import type { ReadMachineDaemonPresence } from '@/app/machines/machineDaemonPres
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { admitServerMonitorProbeInTx } from '@/app/plans/accountPlanEntitlement';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
+import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from '@/utils/logging/log';
 
+import { publishHomeMonitorNotice, removeHomeMonitorNotice } from './homeMonitorNotices';
 import type { probeHomeMonitor } from './homeMonitorProbe';
 import { configuredHomeMonitorWhere, homeMonitorPresenceMachineWhere, readStoredHomeMonitor, type StoredHomeMonitor } from './homeMonitorStorage';
 import { subscribeHomeMonitorWake } from './homeMonitorWake';
+
+class SupersededMonitorClaim extends Error {}
 
 const activeHomeMonitorWhere = { ...configuredHomeMonitorWhere, scheduledAt: { not: null },
     automation: { enabled: true, deletedAt: null } };
@@ -166,11 +170,18 @@ export function startHomeMonitorWorker(options: Readonly<{
             });
             if (!probeAdmission.ok) return { parked: probeAdmission.park === true };
         }
+        const notice = { accountId, automationId: trigger.automationId, triggerId: trigger.id,
+            name: state.definition.name?.trim() || undefined };
+        const noticeFailed = (error: unknown) => {
+            if (!(error instanceof SupersededMonitorClaim)) warn({ module: 'home-monitor', triggerId: trigger.id,
+                errorName: error instanceof Error ? error.name : undefined }, 'Failed to write Home check Inbox notice');
+        };
         // A page that shows this check re-reads it when what it says changes.
         const saveChanged = async (tx: Tx, next: StoredHomeMonitor) => {
             const saved = await tx.automationTrigger.updateMany({ where: claimed, data: { definitionEnvelope: JSON.stringify(next) } });
             if (saved.count > 0) await markAutomationChangedTx(tx, { accountId, automationId: trigger.automationId,
                 savedCheckEnvironmentId: next.subject?.environmentId ?? null });
+            return saved.count > 0;
         };
         const alert = async (status: NonNullable<StoredHomeMonitor['pending']>['status'], failures: number, cause: StoredHomeMonitor['cause']) => {
             // A failure still waiting for its Run keeps the time it was first seen, so it starts one Run.
@@ -185,8 +196,8 @@ export function startHomeMonitorWorker(options: Readonly<{
                 const retained = { ...state, cause, pending, consecutiveFailures: failures };
                 const updated = await tx.automationTrigger.updateMany({ where: claimed,
                     data: { definitionEnvelope: JSON.stringify(retained) } });
-                if (updated.count === 0) return false;
-                if (fence.status !== 'ready') return !state.pending;
+                if (updated.count === 0) return null;
+                if (fence.status !== 'ready') return state.pending ? null : retained;
                 const result = await admitHomeMonitorFailureInTx({ tx, accountId, trigger, presetPoolSelections, scopeSessionId: trigger.automation.scopeSessionId, definition: state.definition,
                     due: new Date(pending.dueMs), now: new Date(checkedAt) });
                 // A check that starts nothing keeps its result and has nothing to wait for.
@@ -195,15 +206,29 @@ export function startHomeMonitorWorker(options: Readonly<{
                     if (!state.pending) warn({ module: 'home-monitor', triggerId: trigger.id,
                         reason: result?.reason }, 'Home monitor transition awaiting Automation admission');
                     const reason = result?.reason ?? pending.reason;
+                    const next = { ...retained, pending: { ...pending, reason } };
                     if (reason !== state.pending?.reason || status !== state.pending?.status || !isDeepStrictEqual(cause, state.cause)) {
-                        await saveChanged(tx, { ...retained, pending: { ...pending, reason } });
+                        await saveChanged(tx, next);
                     }
-                    return !state.pending;
+                    return state.pending ? null : next;
                 }
-                await saveChanged(tx, { ...retained, previousStatus: pending.status, pending: undefined });
-                return observed && !state.pending;
+                const next = { ...retained, previousStatus: pending.status, pending: undefined };
+                await saveChanged(tx, next);
+                return observed && !state.pending ? next : null;
             });
-            if (tellsPerson) await submitHomeCheckAlert({ accountId, automationId: trigger.automationId, triggerId: trigger.id });
+            if (tellsPerson) {
+                // Commit the notice and its link together. Failure here cannot undo the recorded check result.
+                await inTx(async tx => {
+                    // Placement and deletion read the current trigger after taking the Account fence.
+                    await acquireAccountChangePublicationLocksInTx(tx, [accountId], { intent: 'exclusive', includeSingleAccount: true });
+                    const openNoticeId = await publishHomeMonitorNotice(notice, 'open', tx);
+                    if (!openNoticeId) return;
+                    const saved = await tx.automationTrigger.updateMany({ where: claimed,
+                        data: { definitionEnvelope: JSON.stringify({ ...tellsPerson, openNoticeId }) } });
+                    if (saved.count === 0) throw new SupersededMonitorClaim();
+                }, { transactionClass: 'artifact-create' }).catch(noticeFailed);
+                await submitHomeCheckAlert({ accountId, automationId: trigger.automationId, triggerId: trigger.id });
+            }
         };
         const { definition } = state;
         let lastAcceptedAt: Date | null | undefined;
@@ -242,7 +267,12 @@ export function startHomeMonitorWorker(options: Readonly<{
         }
         // A recovery starts nothing: it is the check's new result, and ends an alert that could not start.
         if (previousStatus !== state.previousStatus || (change.settled && state.pending) || !isDeepStrictEqual(cause, state.cause)) {
-            await inTx(tx => saveChanged(tx, { ...state, previousStatus, cause, consecutiveFailures: failures, pending: undefined }));
+            const recoveredNoticeId = status === 'up' ? state.openNoticeId : undefined;
+            const saved = await inTx(tx => saveChanged(tx, { ...state, previousStatus, cause, consecutiveFailures: failures,
+                pending: undefined, openNoticeId: recoveredNoticeId ? undefined : state.openNoticeId }));
+            if (saved && recoveredNoticeId && await removeHomeMonitorNotice(accountId, recoveredNoticeId)) {
+                await publishHomeMonitorNotice(notice, 'recovered').catch(noticeFailed);
+            }
             return { parked: false };
         }
         if (failures === state.consecutiveFailures) return { parked: false };

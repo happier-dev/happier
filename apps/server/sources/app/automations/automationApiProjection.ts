@@ -134,6 +134,15 @@ function triggerProjection(
                 endpointMaterializationRef: status?.durablePushEndpointMaterializationRef ?? null,
                 observationStartsAt: required(trigger.observationStartsAt, "observationStartsAt").getTime(),
             };
+    const exposesDefinition = includeDefinition || includeObservationDisplayCarrier;
+    let definitionEnvelope = exposesDefinition ? required(trigger.definitionEnvelope, "definitionEnvelope") : undefined;
+    if (definitionEnvelope && isHomeMonitorTrigger(trigger)) {
+        const stored = readStoredHomeMonitor(definitionEnvelope);
+        if (stored?.openNoticeId) {
+            const { openNoticeId: _openNoticeId, ...definition } = stored;
+            definitionEnvelope = JSON.stringify(definition);
+        }
+    }
     return {
         ...common, kind: "pluginEvent" as const,
         eventRef: { pluginId: required(trigger.eventPluginId, "eventPluginId"), localId: required(trigger.eventLocalId, "eventLocalId") },
@@ -146,9 +155,7 @@ function triggerProjection(
         ...(status?.webhookDeliveryAttention ? { webhookDeliveryAttention: status.webhookDeliveryAttention } : {}),
         ...(status?.webhookSubscriptionExpiresAt !== undefined ? { webhookSubscriptionExpiresAt: status.webhookSubscriptionExpiresAt } : {}),
         ...(includeDefinition ? { payloadSchema: status?.payloadSchema ?? null } : {}),
-        ...(includeDefinition || includeObservationDisplayCarrier
-            ? { triggerDefinitionEnvelope: required(trigger.definitionEnvelope, "definitionEnvelope") }
-            : {}),
+        ...(definitionEnvelope !== undefined ? { triggerDefinitionEnvelope: definitionEnvelope } : {}),
     };
 }
 

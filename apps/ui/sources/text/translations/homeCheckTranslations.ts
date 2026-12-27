@@ -6,6 +6,8 @@ type Name = { name: string };
 
 /** Add a check the Home runs by itself: the sheet, what its failure starts, and where that runs. */
 const en = {
+  inboxFailing: ({ name }: { name?: string }) => `${name ?? 'Check'} is failing`,
+  inboxRecovered: ({ name }: { name?: string }) => `${name ?? 'Check'} is passing again`,
   subtitle: 'It keeps checking while your computers are off.',
   useHome: ({ home }: Home) => `Check from ${home} instead`,
   addressHint: 'Your Home connects from the internet, so use an address it can reach there.',
@@ -50,6 +52,8 @@ type HomeCheckTranslations = typeof en;
 export const homeCheckTranslations = {
   en,
   ca: {
+    inboxFailing: ({ name }: { name?: string }) => `${name ?? 'La comprovació'} està fallant`,
+    inboxRecovered: ({ name }: { name?: string }) => `${name ?? 'La comprovació'} torna a funcionar`,
     subtitle: 'Continua comprovant encara que els teus ordinadors estiguin apagats.',
     useHome: ({ home }: Home) => `Comprova des de ${home}`,
     addressHint: 'El teu Home es connecta des d’internet: fes servir una adreça que hi sigui accessible.',
@@ -89,6 +93,8 @@ export const homeCheckTranslations = {
     deleteKeepsWorkflow: 'El flux de treball que inicia es conserva a Fluxos de treball.',
   },
   de: {
+    inboxFailing: ({ name }: { name?: string }) => `${name ?? 'Die Prüfung'} schlägt fehl`,
+    inboxRecovered: ({ name }: { name?: string }) => `${name ?? 'Die Prüfung'} ist wieder erfolgreich`,
     subtitle: 'Sie prüft weiter, auch wenn deine Computer aus sind.',
     useHome: ({ home }: Home) => `Stattdessen von ${home} prüfen`,
     addressHint: 'Dein Home verbindet sich aus dem Internet. Nimm eine Adresse, die dort erreichbar ist.',
@@ -128,6 +134,8 @@ export const homeCheckTranslations = {
     deleteKeepsWorkflow: 'Der Workflow, den er startet, bleibt unter Workflows.',
   },
   es: {
+    inboxFailing: ({ name }: { name?: string }) => `${name ?? 'La comprobación'} está fallando`,
+    inboxRecovered: ({ name }: { name?: string }) => `${name ?? 'La comprobación'} vuelve a funcionar`,
     subtitle: 'Sigue comprobando aunque tus ordenadores estén apagados.',
     useHome: ({ home }: Home) => `Comprobar desde ${home}`,
     addressHint: 'Tu Home se conecta desde internet: usa una dirección accesible desde ahí.',
@@ -167,6 +175,8 @@ export const homeCheckTranslations = {
     deleteKeepsWorkflow: 'El flujo de trabajo que inicia se queda en Flujos de trabajo.',
   },
   fr: {
+    inboxFailing: ({ name }: { name?: string }) => `${name ?? 'La vérification'} échoue`,
+    inboxRecovered: ({ name }: { name?: string }) => `${name ?? 'La vérification'} réussit de nouveau`,
     subtitle: 'Elle continue même quand vos ordinateurs sont éteints.',
     useHome: ({ home }: Home) => `Vérifier depuis ${home}`,
     addressHint: 'Votre Home se connecte depuis Internet : utilisez une adresse accessible de là.',
@@ -206,6 +216,8 @@ export const homeCheckTranslations = {
     deleteKeepsWorkflow: 'Le workflow qu’elle lance reste dans Workflows.',
   },
   it: {
+    inboxFailing: ({ name }: { name?: string }) => `${name ?? 'Il controllo'} non riesce`,
+    inboxRecovered: ({ name }: { name?: string }) => `${name ?? 'Il controllo'} riesce di nuovo`,
     subtitle: 'Continua a controllare anche quando i tuoi computer sono spenti.',
     useHome: ({ home }: Home) => `Controlla da ${home}`,
     addressHint: 'La tua Home si collega da internet: usa un indirizzo raggiungibile da lì.',
@@ -245,6 +257,8 @@ export const homeCheckTranslations = {
     deleteKeepsWorkflow: 'Il workflow che avvia resta in Workflow.',
   },
   ja: {
+    inboxFailing: ({ name }: { name?: string }) => `${name ?? 'チェック'}が失敗しています`,
+    inboxRecovered: ({ name }: { name?: string }) => `${name ?? 'チェック'}が再び成功しています`,
     subtitle: 'コンピューターの電源が切れていてもチェックを続けます。',
     useHome: ({ home }: Home) => `代わりに ${home} からチェック`,
     addressHint: 'Home はインターネットから接続します。そこから届くアドレスを使ってください。',
@@ -284,6 +298,8 @@ export const homeCheckTranslations = {
     deleteKeepsWorkflow: '開始するワークフローは「ワークフロー」に残ります。',
   },
   pl: {
+    inboxFailing: ({ name }: { name?: string }) => `${name ?? 'Kontrola'} kończy się niepowodzeniem`,
+    inboxRecovered: ({ name }: { name?: string }) => `${name ?? 'Kontrola'} znów działa`,
     subtitle: 'Sprawdza dalej, nawet gdy twoje komputery są wyłączone.',
     useHome: ({ home }: Home) => `Sprawdzaj z ${home}`,
     addressHint: 'Twój Home łączy się z internetu, więc użyj adresu, który jest stamtąd dostępny.',
@@ -323,6 +339,8 @@ export const homeCheckTranslations = {
     deleteKeepsWorkflow: 'Uruchamiany przez nie workflow pozostanie w sekcji Workflow.',
   },
   pt: {
+    inboxFailing: ({ name }: { name?: string }) => `${name ?? 'A verificação'} está a falhar`,
+    inboxRecovered: ({ name }: { name?: string }) => `${name ?? 'A verificação'} voltou a funcionar`,
     subtitle: 'Continua a verificar mesmo com os seus computadores desligados.',
     useHome: ({ home }: Home) => `Verificar a partir de ${home}`,
     addressHint: 'O seu Home liga-se a partir da internet: use um endereço acessível a partir daí.',
@@ -362,6 +380,8 @@ export const homeCheckTranslations = {
     deleteKeepsWorkflow: 'O fluxo de trabalho que ela inicia fica em Fluxos de trabalho.',
   },
   ru: {
+    inboxFailing: ({ name }: { name?: string }) => `${name ?? 'Проверка'} завершается ошибкой`,
+    inboxRecovered: ({ name }: { name?: string }) => `${name ?? 'Проверка'} снова проходит`,
     subtitle: 'Проверяет, даже когда ваши компьютеры выключены.',
     useHome: ({ home }: Home) => `Проверять с ${home}`,
     addressHint: 'Ваш Home подключается из интернета, поэтому укажите доступный оттуда адрес.',
@@ -401,6 +421,8 @@ export const homeCheckTranslations = {
     deleteKeepsWorkflow: 'Рабочий процесс, который она запускает, останется в разделе рабочих процессов.',
   },
   'zh-Hans': {
+    inboxFailing: ({ name }: { name?: string }) => `${name ?? '检查'}失败`,
+    inboxRecovered: ({ name }: { name?: string }) => `${name ?? '检查'}已恢复正常`,
     subtitle: '即使你的电脑都关机，也会继续检查。',
     useHome: ({ home }: Home) => `改为从 ${home} 检查`,
     addressHint: '你的 Home 从互联网连接，请使用可从互联网访问的地址。',
@@ -440,6 +462,8 @@ export const homeCheckTranslations = {
     deleteKeepsWorkflow: '它启动的工作流会保留在“工作流”中。',
   },
   'zh-Hant': {
+    inboxFailing: ({ name }: { name?: string }) => `${name ?? '檢查'}失敗`,
+    inboxRecovered: ({ name }: { name?: string }) => `${name ?? '檢查'}已恢復正常`,
     subtitle: '即使你的電腦都關機，也會繼續檢查。',
     useHome: ({ home }: Home) => `改為從 ${home} 檢查`,
     addressHint: '你的 Home 從網際網路連線，請使用可從網際網路存取的位址。',

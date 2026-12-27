@@ -18,7 +18,7 @@ const FEATURES = { HAPPIER_FEATURE_PLUGINS__ENABLED: '1', HAPPIER_FEATURE_PLUGIN
 const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
 let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 beforeAll(async () => {
-    harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'home-heartbeat-', initAuth: false });
+    harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'home-heartbeat-', initAuth: false, initEncrypt: true });
     app.setValidatorCompiler(validatorCompiler);
     app.setSerializerCompiler(serializerCompiler);
     registerPluginWebhookIngressRoute(app as never, { env: FEATURES, distributedAdmission: null });

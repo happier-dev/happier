@@ -85,6 +85,7 @@ export const AccountNoticeSourceV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('host'), topic: z.literal('backup_vault') }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('community_index_report') }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('team_usage_budget') }),
+  z.strictObject({ kind: z.literal('host'), topic: z.literal('home_check') }),
   ServiceHealthNoticeSourceV1Schema,
 ]));
 // The containing stored document may drop retired presentation fields, while
@@ -128,6 +129,11 @@ export const TeamUsageBudgetNoticeV1Schema = lazyZodSchema(() => z.strictObject(
   monthlyUsd: z.optional(z.number()),
 }));
 export type TeamUsageBudgetNoticeV1 = z.infer<typeof TeamUsageBudgetNoticeV1Schema>;
+const HomeCheckNoticeV1Schema = lazyZodSchema(() => z.strictObject({
+  automationId: z.string().check(z.minLength(1)),
+  triggerId: z.string().check(z.minLength(1)),
+  name: z.optional(z.string().check(z.minLength(1))),
+}));
 const accountNoticeContent = {
   v: z.literal(1), source: AccountNoticeSourceV1Schema, type: AccountNoticeItemTypeV1Schema,
   resolved: z.boolean(), page: z.optional(AccountNoticePageV1Schema), body: z.optional(z.string()),
@@ -142,12 +148,14 @@ const accountNoticeContent = {
   signInId: z.optional(z.string().check(z.minLength(1))),
   communityIndexReportId: z.optional(z.string().check(z.minLength(1))),
   teamUsageBudget: z.optional(TeamUsageBudgetNoticeV1Schema),
+  homeCheck: z.optional(HomeCheckNoticeV1Schema),
 };
 function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema>>) {
   if (value.noticeActivity && value.source.kind !== 'plugin') return false;
   if ((value.source.kind === 'host' && value.source.topic === 'account_sign_in') !== (value.signInId !== undefined)) return false;
   if ((value.source.kind === 'host' && value.source.topic === 'community_index_report') !== (value.communityIndexReportId !== undefined)) return false;
   if ((value.source.kind === 'host' && value.source.topic === 'team_usage_budget') !== (value.teamUsageBudget !== undefined)) return false;
+  if ((value.source.kind === 'host' && value.source.topic === 'home_check') !== (value.homeCheck !== undefined)) return false;
   if (value.platformTransition && (value.source.kind !== 'host' || value.source.topic !== 'service_health'
     || value.source.subject.kind !== 'platformTarget')) return false;
   if (value.environmentHealth) {
@@ -167,6 +175,10 @@ function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema
   if (value.source.topic === 'account_sign_in' || value.source.topic === 'backup_vault' || value.source.topic === 'community_index_report'
     || value.source.topic === 'team_usage_budget') return value.type === 'update' && !value.page && !value.notice
     && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;
+  if (value.source.topic === 'home_check') return !value.page && !value.notice && !value.investigation
+    && !value.recoveryChoices && !value.reviewAttention
+    && (value.healthPhase === 'open' && value.type === 'blocked' && !value.resolved
+      || value.healthPhase === 'recovered' && value.type === 'update');
   if (value.source.topic !== 'service_health') return value.notice?.topic === value.source.topic
     && value.page === undefined && value.healthPhase === undefined && value.investigation === undefined && value.recoveryChoices === undefined;
   return value.notice === undefined && value.healthPhase !== undefined && value.investigation === undefined

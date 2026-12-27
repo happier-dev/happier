@@ -1,3 +1,9 @@
+import tweetnacl from 'tweetnacl';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openSessionDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { deriveAccountRemoteAlertPolicyV1, type DeviceRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
@@ -7,7 +13,8 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 
-import { createAutomation } from '@/app/automations/automationCrudService';
+import { toAutomationDefinitionDetailApiDto } from '@/app/automations/automationApiProjection';
+import { createAutomation, deleteAutomationTrigger, listAutomationDefinitionsPage } from '@/app/automations/automationCrudService';
 import { setHomeMonitor } from '@/app/workers/homeMonitorPlacement';
 import { startHomeMonitorWorker } from '@/app/workers/homeMonitorWorker';
 import { db } from '@/storage/db';
@@ -34,7 +41,7 @@ describe('a failing check of the Home (real SQLite)', () => {
     beforeAll(async () => {
         vi.stubEnv('HAPPIER_SERVER_IDENTITY_ID', 'srv_check_home');
         vi.stubEnv('HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED', 'true');
-        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'home-check-alert-', initAuth: false });
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'home-check-alert-', initAuth: false, initEncrypt: true });
     }, 120_000);
     afterAll(async () => { await harness?.close(); vi.unstubAllEnvs(); });
     afterEach(async () => {
@@ -80,14 +87,15 @@ describe('a failing check of the Home (real SQLite)', () => {
     }
 
     /** Runs one check on a freshly started Home: what each look finds, in order. */
-    async function look(saved: Readonly<{ accountId: string; automationId: string }>, found: readonly number[], added: Readonly<{ startsNothing?: true }> = {}) {
+    async function look(saved: Readonly<{ accountId: string; automationId: string }>, found: readonly number[], { unnamed, ...added }: Readonly<{ startsNothing?: true; unnamed?: true }> = {},
+        afterLook?: (reading: number, triggerId: string) => Promise<void>) {
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         let clock = Date.now();
         const timers = new Map<number, () => void>();
         let next = 0;
         expect(await setHomeMonitor({ accountId: saved.accountId, now: new Date(clock), input: { placement: 'server',
             automationId: saved.automationId, triggerId, expectedRevision: null, ...added, definition: { kind: 'http',
-                target: { endpoint: 'https://private-shop.example.com/health', expectStatus: 200 }, name: 'Private checkout',
+                target: { endpoint: 'https://private-shop.example.com/health', expectStatus: 200 }, ...(unnamed ? {} : { name: 'Private checkout' }),
                 intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 2 } } })).toMatchObject({ ok: true });
         const worker = startHomeMonitorWorker({ now: () => clock, http: async () => found[next++]!, arm: (at, wake) => {
             timers.set(at, wake);
@@ -95,15 +103,89 @@ describe('a failing check of the Home (real SQLite)', () => {
         } });
         try {
             await worker.settled();
+            await afterLook?.(next, triggerId);
             while (next < found.length) {
                 const [at, wake] = [...timers].at(-1)!;
                 clock = Math.max(clock, at);
                 wake();
                 await worker.settled();
+                await afterLook?.(next, triggerId);
             }
         } finally { await worker.stop(); }
         return triggerId;
     }
+    const activeArtifacts = (accountId: string) => db.artifact.findMany({ where: { accountId, deletedAt: null } });
+
+    it.each(['plain', 'e2ee'] as const)('opens, recovers and reopens the Inbox notice without a phone (%s Account)', async mode => {
+        const recipient = tweetnacl.box.keyPair();
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: mode,
+            ...(mode === 'e2ee' ? createSignedAccountContentBinding(recipient.publicKey) : { publicKey: randomUUID() }) } });
+        const automationId = randomUUID();
+        const saved = { accountId, automationId };
+        const noticeIds: string[] = [];
+        vi.stubEnv('HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED', 'false');
+        try {
+            await look(saved, [200, 503, 503, 503, 200, 200, 503, 503], { startsNothing: true }, async (reading, triggerId) => {
+                const rows = await activeArtifacts(accountId);
+                if (reading < 3) {
+                    expect(rows).toHaveLength(0);
+                    return;
+                }
+                const recovered = reading >= 5;
+                const reopened = reading === 8;
+                expect(rows).toHaveLength(reopened ? 2 : 1);
+                const headers = await Promise.all(rows.map(async row => {
+                    const bytes = openArtifactStoredContentBytes({ accountId, artifactId: row.id, field: 'header',
+                        mode, content: row.header, dataEncryptionKey: row.dataEncryptionKey })!;
+                    if (mode === 'plain') return AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(bytes));
+                    const key = openEncryptedDataKeyEnvelopeV1({ envelope: row.dataEncryptionKey,
+                        recipientSecretKeyOrSeed: recipient.secretKey });
+                    expect(key).toBeTruthy();
+                    const opened = await openSessionDataKeyBundle(bytes, key!);
+                    if (opened.status !== 'authenticated') throw new Error(`Could not open Inbox notice: ${opened.status}`);
+                    return AccountNoticeArtifactHeaderV1Schema.parse(opened.value);
+                }));
+                const open = headers.findIndex(header => header.healthPhase === 'open');
+                const update = headers.findIndex(header => header.healthPhase === 'recovered');
+                if (!recovered || reopened) {
+                    expect(headers[open]).toMatchObject({ type: 'blocked', source: { kind: 'host', topic: 'home_check' },
+                        homeCheck: { automationId, triggerId, name: 'Private checkout' }, title: 'Private checkout is failing' });
+                    if (reading === 3) {
+                        noticeIds.push(rows[open]!.id);
+                        const { automations } = await listAutomationDefinitionsPage({ accountId, limit: 10, details: true });
+                        const detail = toAutomationDefinitionDetailApiDto(automations[0]!, { mode, version: 0, contentKeyFingerprint: null }, null);
+                        const trigger = detail.triggers[0];
+                        expect(trigger).toMatchObject({ id: triggerId, kind: 'pluginEvent' });
+                        if (trigger?.kind !== 'pluginEvent' || !trigger.triggerDefinitionEnvelope) throw new Error('Missing Home check definition');
+                        expect(JSON.parse(trigger.triggerDefinitionEnvelope)).toMatchObject({ previousStatus: 'down' });
+                        expect(JSON.parse(trigger.triggerDefinitionEnvelope)).not.toHaveProperty('openNoticeId');
+                    }
+                    if (reading === 4) expect(rows[open]!.id).toBe(noticeIds[0]);
+                    if (reopened) expect(rows[open]!.id).not.toBe(noticeIds[0]);
+                } else expect(open).toBe(-1);
+                if (recovered) {
+                    expect(headers[update]).toMatchObject({ type: 'update', title: 'Private checkout is passing again' });
+                    if (reading === 5) noticeIds.push(rows[update]!.id);
+                    expect(rows[update]!.id).toBe(noticeIds[1]);
+                }
+            });
+        } finally { vi.stubEnv('HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED', 'true'); }
+        expect(sent()).toEqual([]);
+    });
+
+    it.each(['delete', 'move'] as const)('clears the open notice when the person chooses to %s the check', async action => {
+        const saved = await save({});
+        const triggerId = await look(saved, FAILS);
+        expect(await activeArtifacts(saved.accountId)).toHaveLength(1);
+        if (action === 'delete') {
+            expect(await deleteAutomationTrigger({ ...saved, triggerId, expectedRevision: 0 })).toBeTruthy();
+        } else {
+            expect(await setHomeMonitor({ accountId: saved.accountId, input: { placement: 'disabled',
+                automationId: saved.automationId, triggerId, expectedRevision: 0 } })).toMatchObject({ ok: true });
+        }
+        await vi.waitFor(async () => expect(await activeArtifacts(saved.accountId)).toHaveLength(0));
+    });
+
     const FAILS = [200, 503, 503, 503];
 
     it.each(['plain', 'e2ee'] as const)('tells every device of its own %s Account once, with ids only and without sound, when no alert choice is known', async mode => {
@@ -121,11 +203,12 @@ describe('a failing check of the Home (real SQLite)', () => {
         ['service alerts are off', { attentionDeliveryPolicyV1: { events: { service_health: { enabled: false } } } }],
         ['push notifications are off', { attentionDeliveryPolicyV1: { channels: { expo_push: { enabled: false } } } }],
         ['it is quiet time', { sessionRemoteAlertsEnabled: true, attentionDeliveryPolicyV1: ALL_DAY }],
-    ])('says nothing when %s, for a Home that only knows the last choice it was told', async (_name, settings) => {
+    ])('writes Inbox notices and sends no push when %s, for a Home that only knows the last choice it was told', async (_name, settings) => {
         const saved = await save({ mode: 'e2ee', settings });
         await look(saved, FAILS);
         await look(saved, FAILS);
         expect(sent()).toEqual([]);
+        expect(await activeArtifacts(saved.accountId)).toHaveLength(2);
     });
 
     it('sounds as the person chose when the alert choice is known, and leaves out a device that is off', async () => {
@@ -167,10 +250,25 @@ describe('a failing check of the Home (real SQLite)', () => {
 
     it('leaves the news to the Workflow a failure starts, and tells when that Workflow could not start', async () => {
         const starts = await save({ starts: 'workflow' });
-        await look(starts, FAILS);
+        const startedTriggerId = await look(starts, FAILS);
         expect(await db.automationRun.count({ where: { automationId: starts.automationId } })).toBe(1);
         expect(sent()).toEqual([]);
-        await look(await save({ starts: 'workflowWithoutComputer' }), FAILS);
+        expect(await activeArtifacts(starts.accountId)).toHaveLength(0);
+        await deleteAutomationTrigger({ ...starts, triggerId: startedTriggerId, expectedRevision: 0 });
+        const waiting = await save({ starts: 'workflowWithoutComputer' });
+        await look(waiting, [200, 503, 503, 503, 200], { unnamed: true }, async (reading, triggerId) => {
+            if (reading < 3) return;
+            const rows = await activeArtifacts(waiting.accountId);
+            expect(rows).toHaveLength(1);
+            const row = rows[0]!;
+            const bytes = openArtifactStoredContentBytes({ accountId: waiting.accountId, artifactId: row.id, field: 'header',
+                mode: 'plain', content: row.header, dataEncryptionKey: row.dataEncryptionKey })!;
+            expect(AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(bytes))).toMatchObject({
+                homeCheck: { automationId: waiting.automationId, triggerId },
+                healthPhase: reading < 5 ? 'open' : 'recovered',
+                title: reading < 5 ? 'Check is failing' : 'Check is passing again',
+            });
+        });
         expect(sent()).toHaveLength(1);
     });
 
@@ -180,8 +278,10 @@ describe('a failing check of the Home (real SQLite)', () => {
         ['another channel', { channels: [{ channelId: 'team-webhook' }], phases: ['open'] }, 0],
         ['the phone', { channels: [{ channelId: BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID }], phases: ['open'] }, 1],
     ])('follows an Environment that tells %s', async (_name, environmentAlerts, notices) => {
-        await look(await save({ environmentAlerts }), FAILS);
+        const saved = await save({ environmentAlerts });
+        await look(saved, FAILS);
         expect(sent()).toHaveLength(notices);
+        expect(await activeArtifacts(saved.accountId)).toHaveLength(1);
     });
 
     it('tells the person when the Environment\'s own choice is sealed', async () => {

@@ -7,6 +7,7 @@ import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/he
 const storedMonitorSchema = z.object({
     ...HomeMonitorStoredAutomationDefinitionV1Schema.shape,
     consecutiveFailures: z.int().check(z.nonnegative()),
+    openNoticeId: z.optional(z.uuid()),
 });
 export type StoredHomeMonitor = z.infer<typeof storedMonitorSchema>;
 

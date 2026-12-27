@@ -1,0 +1,36 @@
+import { writeAccountNotice, writeAccountNoticeInTx } from '@/app/activity/writeAccountNotice';
+import { deleteArtifact } from '@/app/artifacts/artifactWriteService';
+import type { Tx } from '@/storage/inTx';
+import { warn } from '@/utils/logging/log';
+
+type HomeMonitorNotice = Readonly<{
+    accountId: string;
+    automationId: string;
+    triggerId: string;
+    name: string | undefined;
+}>;
+
+export async function publishHomeMonitorNotice(
+    { accountId, automationId, triggerId, name }: HomeMonitorNotice,
+    healthPhase: 'open' | 'recovered',
+    tx?: Tx,
+): Promise<string | null> {
+    const title = `${name ?? 'Check'} ${healthPhase === 'open' ? 'is failing' : 'is passing again'}`;
+    const input: Parameters<typeof writeAccountNotice>[0] = { accountId, title, logModule: 'home-monitor', body: {
+        v: 1, source: { kind: 'host', topic: 'home_check' }, type: healthPhase === 'open' ? 'blocked' : 'update',
+        resolved: false, healthPhase, homeCheck: { automationId, triggerId, ...(name ? { name } : {}) },
+    } };
+    return tx ? await writeAccountNoticeInTx(tx, input) : await writeAccountNotice(input);
+}
+
+export async function removeHomeMonitorNotice(accountId: string, noticeId: string): Promise<boolean> {
+    try {
+        const result = await deleteArtifact({ actorUserId: accountId, artifactId: noticeId });
+        if (result.ok || result.error === 'not-found') return true;
+        warn({ module: 'home-monitor', noticeId, reason: result.error }, 'Failed to remove Home check Inbox notice');
+    } catch (error) {
+        warn({ module: 'home-monitor', noticeId, errorName: error instanceof Error ? error.name : undefined },
+            'Failed to remove Home check Inbox notice');
+    }
+    return false;
+}

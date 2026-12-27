@@ -1,5 +1,5 @@
 import type { InboxWorkItem } from '@/activity/presentation/buildInboxWorkGroups';
-import { buildDeploymentEnvironmentHref } from '@/components/projects/deployments/deploymentNavigation';
+import { buildDeploymentEnvironmentHref, buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
@@ -49,7 +49,7 @@ export type InboxItemDetailContext = Readonly<{
     /** A Discussion's anchor: a Task's comments open on that Task, where they live. */
     discussionAnchor?: DiscussionAnchorV1 | null;
 }>;
-type InboxNoticePageSource = Pick<AccountNoticeArtifactHeaderV1, 'kind' | 'source' | 'page' | 'notice' | 'communityIndexReportId' | 'teamUsageBudget'>
+type InboxNoticePageSource = Pick<AccountNoticeArtifactHeaderV1, 'kind' | 'source' | 'page' | 'notice' | 'communityIndexReportId' | 'teamUsageBudget' | 'homeCheck'>
     | Pick<UsageNoticeArtifactHeaderV1, 'kind' | 'notice'>;
 
 /** Source kinds choose one detail adapter and their real page here; plugins use the existing page host. */
@@ -115,6 +115,7 @@ export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | 
         && notice.source.topic === 'community_index_report' && notice.communityIndexReportId && serverId) {
         return homeAdministrationCommunityReportPath(serverId, notice.communityIndexReportId);
     }
+    if (notice?.kind === 'account_notice.v1' && notice.homeCheck) return buildServiceCheckHref(notice.homeCheck);
     const budget = notice?.kind === 'account_notice.v1' ? notice.teamUsageBudget : undefined;
     if (budget && serverId) return (budget.about === 'self' ? teamUsageSharingPath : teamUsagePath)({ serverId, teamId: budget.teamId });
     const deploymentId = readInboxNoticeDeploymentId(notice);

@@ -603,6 +603,23 @@ describe('one Inbox row projection', () => {
         expect(buildInboxItems(unavailable)[0]).toMatchObject({ type: 'decision' });
     });
 
+    it('places a failing Home check under Needs you and opens its check page', () => {
+        const header = AccountNoticeArtifactHeaderV1Schema.parse({
+            v: 1, kind: 'account_notice.v1', status: 'open', title: 'Stored title',
+            source: { kind: 'host', topic: 'home_check' }, type: 'blocked', healthPhase: 'open', resolved: false,
+            homeCheck: { automationId: 'site/workflow', triggerId: 'check-2', name: 'Private checkout' },
+        });
+        const artifact = createAccountNoticeArtifactFixture();
+        const project = (noticeHeader: typeof header) => buildInboxItems({ ...emptyInput, notices: [{ artifact, header: noticeHeader }] });
+        const pageRoute = '/projects/deployments/check?automation=site%2Fworkflow&trigger=check-2';
+        expect(project(header)).toEqual([
+            expect.objectContaining({ view: 'needs_you', title: 'Private checkout is failing', pageRoute }),
+        ]);
+        expect(project(AccountNoticeArtifactHeaderV1Schema.parse({ ...header, type: 'update', healthPhase: 'recovered' }))).toEqual([
+            expect.objectContaining({ view: 'updates', title: 'Private checkout is passing again', pageRoute }),
+        ]);
+    });
+
     it('says a budget notice in the words of the App, with its month and amount', async () => {
         const current = await input();
         const rowOf = (about: 'team' | 'member' | 'self', memberName?: string) => {

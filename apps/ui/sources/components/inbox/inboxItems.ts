@@ -425,7 +425,12 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
                 title: t('settingsAccount.deviceSignIns.newSignIn'), context: signInDescription, excerpt: signInDescription,
             } : {};
             const budget = entry.header.teamUsageBudget ? teamUsageBudgetNoticeText(entry.header.teamUsageBudget) : null;
+            const homeCheck = entry.header.homeCheck;
+            const checkTitle = homeCheck ? t(entry.header.healthPhase === 'recovered'
+                ? 'projects.deployments.monitoring.homeCheck.inboxRecovered'
+                : 'projects.deployments.monitoring.homeCheck.inboxFailing', { name: homeCheck.name }) : null;
             rows.push({ ...row, ...failing, ...reviewByline, ...signInPresentation,
+                ...(checkTitle ? { title: checkTitle } : {}),
                 ...(budget ? { title: budget.title, context: budget.body, excerpt: budget.body } : {}),
                 ...(entry.expectedDuring ? { expectedDuring: entry.expectedDuring } : {}) });
         }
