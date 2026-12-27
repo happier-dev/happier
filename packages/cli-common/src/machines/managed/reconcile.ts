@@ -389,6 +389,11 @@ export async function reconcileManagedBoundNativeIntent(input: Readonly<{
         observation: retainPendingEnrollmentPolicy(machine, observation) }, null);
 }
 
+export function canInspectManagedMachineWithoutProvider(machine: Pick<ManagedMachineFullV1, 'allocation' | 'resource' | 'nativeOperationRef'>): boolean {
+    return machine.allocation === 'confirmed-absent'
+        || !machine.resource && !machine.nativeOperationRef && machine.allocation !== 'may-exist';
+}
+
 /** Read retained native custody without allocating, waking or enrolling a guest. */
 export async function inspectManagedMachine(input: Pick<ManagedMachineReconciliation,
     'machine' | 'requestId' | 'provisioner' | 'signal' | 'observationOnly'> & Readonly<{
@@ -398,8 +403,7 @@ export async function inspectManagedMachine(input: Pick<ManagedMachineReconcilia
         resolveProvisioner?: () => Promise<ManagedMachineReconciliation['provisioner']>;
     }>): Promise<ManagedMachineFullV1> {
     const machine = input.machine;
-    if (machine.allocation === 'confirmed-absent'
-        || !machine.resource && !machine.nativeOperationRef && machine.allocation !== 'may-exist') return machine;
+    if (canInspectManagedMachineWithoutProvider(machine)) return machine;
     const provisioner = input.provisioner ?? await input.resolveProvisioner?.();
     if (!machine.resource && !machine.nativeOperationRef && !provisioner?.reconciliation) return machine;
     if (!machine.resource && machine.allocation === 'may-exist') {

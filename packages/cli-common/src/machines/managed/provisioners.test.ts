@@ -28,6 +28,8 @@ describe('retained provisioner resolution', () => {
 
 describe('Account managed power role preparation', () => {
     const selected = [{ contribution: launch.provider, occurrenceId: 'selected', descriptor: provisioner, acquireExecutionTarget: 'account' as const }];
+    const boundMachine = { ...machine, allocation: 'bound' as const,
+        resource: { contributionRef: launch.provider, schemaVersion: launch.schemaVersion, value: {} } };
     it('reviews resize from the current declaration even when creation facts predate resize', async () => {
         const descriptor = { ...provisioner, actions: { ...provisioner.actions, resize: 'resize' } };
         expect(await prepareManagedPowerProvisionerAdmissionV1(machine,
@@ -48,7 +50,7 @@ describe('Account managed power role preparation', () => {
     });
     it('reviews native diagnostics roles only for an explicit inspection read', async () => {
         const nativeProvisioner = { ...provisioner, bootstrapTransport: { kind: 'native' as const, exec: 'exec', putFile: 'put-file' } };
-        const nativeMachine = { ...machine, reviewedFacts: { ...machine.reviewedFacts!, provisioner: nativeProvisioner } };
+        const nativeMachine = { ...boundMachine, reviewedFacts: { ...boundMachine.reviewedFacts!, provisioner: nativeProvisioner } };
         const readSelected = async () => [{ ...selected[0]!, descriptor: nativeProvisioner }];
         expect(await prepareManagedPowerProvisionerAdmissionV1(nativeMachine, readSelected, 'machines.managed.inspect'))
             .toEqual({ children: [{ action: { pluginId: 'acme.compute', localId: 'observe' }, role: 'inspect' }] });
@@ -96,7 +98,7 @@ describe('Account managed power role preparation', () => {
             .toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
     });
     it('reviews inspection without mutation roles and installation retry without power or destroy roles', async () => {
-        expect(await prepareManagedPowerProvisionerAdmissionV1(machine, async () => selected, 'machines.managed.inspect'))
+        expect(await prepareManagedPowerProvisionerAdmissionV1(boundMachine, async () => selected, 'machines.managed.inspect'))
             .toEqual({ children: [{ action: { pluginId: 'acme.compute', localId: 'observe' }, role: 'inspect' }] });
         expect(await prepareManagedPowerProvisionerAdmissionV1({ ...machine,
             enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' } }, async () => selected, 'machines.managed.bootstrap.retry'))

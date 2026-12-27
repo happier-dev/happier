@@ -6,7 +6,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps, HostReviewedChildrenPlanV1 } from '@happier-dev/protocol/actions/executor/types';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { isManagedResizeActionIdV1, MANAGED_CANCEL_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedResizeActionIdV1, MANAGED_CANCEL_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import type { ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
@@ -144,6 +144,10 @@ export async function prepareManagedPowerProvisionerAdmissionV1(machine: Managed
     if (machine.controller) return null;
     const { isManagedOpaquePresetMachineV1 } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
     if (isManagedOpaquePresetMachineV1(machine)) return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
+    if (actionId === MANAGED_INSPECT_ACTION_ID_V1 && !options?.includeGuestDiagnostics) {
+        const { canInspectManagedMachineWithoutProvider } = await import('./reconcile.js');
+        if (canInspectManagedMachineWithoutProvider(machine)) return { children: [] };
+    }
     const resize = isManagedResizeActionIdV1(actionId);
     const entries = resize || machine.reviewedFacts?.provisioner ? await readSelected(machine.launch.provider.pluginId) : null;
     if (entries && 'ok' in entries) return entries;
