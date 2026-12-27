@@ -20,7 +20,6 @@ export { readAcpSessionModeIntentFromMetadata };
 import type { SessionStateBinding } from './_types.js';
 import {
   LEGACY_ACP_CONFIG_OPTION_OVERRIDES_KEY,
-  LEGACY_ACP_SESSION_MODE_OVERRIDE_KEY,
   MODEL_OVERRIDE_KEY,
   MODEL_SELECTION_INTENT_KEY,
   PERMISSION_MODE_KEY,
@@ -31,7 +30,6 @@ import {
 } from './metadataKeys.js';
 
 type MetadataRecord = Record<string, unknown>;
-type StringOverrideValueKey = 'modelId' | 'modeId';
 
 function asRecord(value: unknown): MetadataRecord | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -62,70 +60,6 @@ export function readStringOverrideIntentFromMetadata(params: Readonly<{
     value: typeof value === 'string' && value.trim() ? value.trim() : null,
     updatedAt: asFiniteNumber(parsed.data.updatedAt),
   };
-}
-
-function readLatestStringOverrideIntentFromMetadata(params: Readonly<{
-  metadata: MetadataRecord;
-  overrideKeys: readonly string[];
-  valueKey: string;
-}>): { value: string | null; updatedAt: number } | null {
-  let latest: { value: string | null; updatedAt: number } | null = null;
-  for (const overrideKey of params.overrideKeys) {
-    const candidate = readStringOverrideIntentFromMetadata({
-      metadata: params.metadata,
-      overrideKey,
-      valueKey: params.valueKey,
-    });
-    if (!candidate) continue;
-    if (!latest || candidate.updatedAt > latest.updatedAt) {
-      latest = candidate;
-    }
-  }
-  return latest;
-}
-
-export function writeStringOverrideIntentToMetadata(params: Readonly<{
-  metadata: MetadataRecord;
-  overrideKey: string;
-  valueKey: StringOverrideValueKey;
-  value: string | null;
-  updatedAt: number;
-  staleBehavior?: TimestampedFieldStaleBehavior;
-}>): MetadataRecord {
-  const overrideKey = asTrimmedString(params.overrideKey);
-  if (!overrideKey) return params.metadata;
-
-  const rawValue = typeof params.value === 'string' ? params.value.trim() : '';
-  const isClear = !rawValue;
-  const overrideKeys = getIntentMetadataKeysForAlias(overrideKey);
-  const current = readLatestStringOverrideIntentFromMetadata({
-    metadata: params.metadata,
-    overrideKeys,
-    valueKey: params.valueKey,
-  });
-  const result = resolveTimestampedFieldUpdate({
-    current: current
-      ? { value: current.value ?? '__cleared__', updatedAt: current.updatedAt }
-      : null,
-    candidate: {
-      value: isClear ? '__cleared__' : rawValue,
-      updatedAt: asFiniteNumber(params.updatedAt),
-    },
-    staleBehavior: params.staleBehavior ?? 'bump-if-value-changed',
-  });
-  if (!result.accepted) return params.metadata;
-
-  const nextOverride = {
-    v: 1,
-    updatedAt: result.updatedAt,
-    [params.valueKey]: isClear ? null : rawValue,
-  };
-
-  const nextMetadata: MetadataRecord = { ...params.metadata };
-  for (const key of overrideKeys) {
-    nextMetadata[key] = nextOverride;
-  }
-  return nextMetadata;
 }
 
 /**
@@ -247,14 +181,21 @@ export function writeAcpSessionModeIntentToMetadata<TMetadata extends SessionMet
   update: Readonly<{ modeId: string | null; updatedAt: number }>,
   staleBehavior?: TimestampedFieldStaleBehavior,
 ): TMetadata {
-  return writeStringOverrideIntentToMetadata({
-    metadata: metadata as MetadataRecord,
-    overrideKey: SESSION_MODE_OVERRIDE_KEY,
-    valueKey: 'modeId',
-    value: update.modeId,
-    updatedAt: update.updatedAt,
-    staleBehavior,
-  }) as TMetadata;
+  const current = readAcpSessionModeIntentFromMetadata(metadata);
+  const modeId = asTrimmedString(update.modeId) || null;
+  const result = resolveTimestampedFieldUpdate({
+    current: current ? { value: current.modeId ?? '__cleared__', updatedAt: current.updatedAt } : null,
+    candidate: { value: modeId ?? '__cleared__', updatedAt: asFiniteNumber(update.updatedAt) },
+    staleBehavior: staleBehavior ?? 'bump-if-value-changed',
+  });
+  if (!result.accepted) return metadata;
+
+  const nextOverride = { v: 1, modeId, updatedAt: result.updatedAt };
+  const nextMetadata: MetadataRecord = { ...metadata };
+  for (const key of getIntentMetadataKeysForAlias(SESSION_MODE_OVERRIDE_KEY)) {
+    nextMetadata[key] = nextOverride;
+  }
+  return nextMetadata as TMetadata;
 }
 
 export function readAcpConfigOptionOverridesFromMetadata(metadata: SessionMetadata): AcpConfigOptionOverridesV1 | null {

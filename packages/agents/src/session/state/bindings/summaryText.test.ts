@@ -2,10 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SessionMetadata } from '@happier-dev/protocol';
 import { HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 
-import {
-  createSummaryTextMetadataUpdater,
-  summaryTextBinding,
-} from './summaryText.js';
+import { summaryTextBinding } from './summaryText.js';
+import { applyDisplayTitleSessionMetadata } from '../metadataWriters.js';
 import { createSessionStateFieldMetadataUpdater } from './publishField.js';
 
 describe('summaryTextBinding', () => {
@@ -67,14 +65,10 @@ describe('summaryTextBinding', () => {
     expect(nativeTitle(metadata)).toEqual({ summary: { text: 'Fresh Agent title', updatedAt: 20 } });
   });
 
-  describe.each(['binding', 'metadata updater'] as const)('zero-time title arbitration through %s', (entryPoint) => {
-    const writeTitle = (metadata: SessionMetadata) => entryPoint === 'binding'
-      ? summaryTextBinding.write(metadata, {
-        value: { title: 'Older zero-time title', updatedAt: 0, staleBehavior: 'drop' },
-      })
-      : createSummaryTextMetadataUpdater({
-        title: 'Older zero-time title', updatedAt: 0, staleBehavior: 'drop',
-      })(metadata);
+  describe('zero-time title arbitration', () => {
+    const writeTitle = (metadata: SessionMetadata) => applyDisplayTitleSessionMetadata(metadata, {
+      title: 'Older zero-time title', updatedAt: 0, staleBehavior: 'drop',
+    });
 
     it.each([
       { name: 'missing timestamp', summary: { text: 'Retained title' } },
@@ -130,23 +124,12 @@ describe('summaryTextBinding', () => {
     expect(metadata).not.toHaveProperty('title');
   });
 
-  it('drops stale provider title candidates by default', () => {
-    const updater = createSummaryTextMetadataUpdater({
-      title: 'Provider stale',
-      updatedAt: 4,
-    });
+  it('drops stale provider title candidates', () => {
+    const metadata = { summary: { text: 'Current', updatedAt: 5 } };
 
-    expect(updater({
-      summary: {
-        text: 'Current',
-        updatedAt: 5,
-      },
-    })).toEqual({
-      summary: {
-        text: 'Current',
-        updatedAt: 5,
-      },
-    });
+    expect(applyDisplayTitleSessionMetadata(metadata, {
+      title: 'Provider stale', updatedAt: 4, staleBehavior: 'drop',
+    })).toBe(metadata);
   });
 
   it.each(['plain', 'timestamped'] as const)('bumps a stale manual title through the %s field binding', shape => {
@@ -159,32 +142,6 @@ describe('summaryTextBinding', () => {
       const renamed = updater(current);
       expect(renamed).toEqual({ summary: { text: 'Manual rename', updatedAt: 21 } });
       expect(updater(renamed)).toBe(renamed);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('bumps explicit local title writes when the candidate timestamp is stale', () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(10));
-
-    try {
-      const updater = createSummaryTextMetadataUpdater({
-        title: 'Local rename',
-        staleBehavior: 'bump-if-value-changed',
-      });
-
-      expect(updater({
-        summary: {
-          text: 'Current',
-          updatedAt: 20,
-        },
-      })).toEqual({
-        summary: {
-          text: 'Local rename',
-          updatedAt: 21,
-        },
-      });
     } finally {
       vi.useRealTimers();
     }
