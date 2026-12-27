@@ -11,6 +11,7 @@ import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessi
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
@@ -311,7 +312,7 @@ describe('W34-B UI Pass 9 — High-Multiplier Algorithms & Guarded Intl Cost Con
             locales?: Intl.LocalesArgument,
             options?: Intl.DateTimeFormatOptions,
         ) {
-            if (options?.dateStyle === 'medium' && locales === undefined) {
+            if (options?.dateStyle === 'medium' && locales === getAppFormattingLocale()) {
                 mediumDateConstructions += 1;
             }
             return new RealDateTimeFormat(locales, options);
@@ -378,7 +379,7 @@ describe('W34-B UI Pass 9 — High-Multiplier Algorithms & Guarded Intl Cost Con
             locales?: Intl.LocalesArgument,
             options?: Intl.DateTimeFormatOptions,
         ) {
-            if (options?.hour === '2-digit' && options?.minute === '2-digit' && locales === undefined) {
+            if (options?.hour === '2-digit' && options?.minute === '2-digit' && locales === getAppFormattingLocale()) {
                 timeConstructions += 1;
             }
             return new RealDateTimeFormat(locales, options);
@@ -611,7 +612,7 @@ describe('W34-B UI Pass 9 — High-Multiplier Algorithms & Guarded Intl Cost Con
             locales?: Intl.LocalesArgument,
             options?: Intl.DateTimeFormatOptions,
         ) {
-            if (options?.weekday === 'short' && options?.month === 'short' && locales === undefined) {
+            if (options?.weekday === 'short' && options?.month === 'short' && locales === getAppFormattingLocale()) {
                 constructions += 1;
             }
             return new RealDateTimeFormat(locales, options);
@@ -641,7 +642,7 @@ describe('W34-B UI Pass 9 — High-Multiplier Algorithms & Guarded Intl Cost Con
                 locales?: Intl.LocalesArgument,
                 options?: Intl.DateTimeFormatOptions,
             ) {
-                if (options?.weekday === 'short' && options?.month === 'short' && locales === undefined) {
+                if (options?.weekday === 'short' && options?.month === 'short' && locales === getAppFormattingLocale()) {
                     constructions += 1;
                 }
                 return new RealDateTimeFormat(locales, options);
