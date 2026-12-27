@@ -40,6 +40,7 @@ describe('agyDaemonSpawnHooks', () => {
 
   it.each([
     { scenario: 'successful top-level help', usage: 'Usage: agy.exe [flags]', exitCode: 0 },
+    { scenario: 'successful antigravity top-level help', usage: 'Usage: antigravity [flags]', exitCode: 0 },
     { scenario: 'ACP help with a failed exit', usage: 'Usage: agy.exe acp [flags]', exitCode: 1 },
   ])('rejects $scenario from an installed CLI', async ({ usage, exitCode }) => {
     await withTempDir('happier-agy-native-', async (home) => {
@@ -86,6 +87,22 @@ describe('agyDaemonSpawnHooks', () => {
         contents: process.platform === 'win32'
           ? '@echo off\r\nif "%1 %2"=="acp --help" echo Usage: agy.exe acp [flags] 1>&2\r\n'
           : '#!/bin/sh\nif [ "$*" = "acp --help" ]; then printf "%s\\n" "Usage: agy.exe acp [flags]" >&2; fi\n',
+      });
+      tempDirs.add(dirname(agyPath));
+      await expect(validateSpawn({
+        PATH: dirname(agyPath), HOME: home, USERPROFILE: home, HAPPIER_HOME_DIR: home,
+      })).resolves.toEqual({ ok: true });
+    });
+  });
+
+  it('admits antigravity usage output printed on stderr (e.g. Homebrew cask wrapper)', async () => {
+    await withTempDir('happier-agy-antigravity-usage-', async (home) => {
+      const agyPath = await createExecutableShim({
+        dirPrefix: 'happier-agy-antigravity-usage-cli-',
+        fileName: process.platform === 'win32' ? 'agy.cmd' : 'agy',
+        contents: process.platform === 'win32'
+          ? '@echo off\r\nif "%1 %2"=="acp --help" echo Usage: antigravity acp [flags] 1>&2\r\n'
+          : '#!/bin/sh\nif [ "$*" = "acp --help" ]; then printf "%s\\n" "Usage: antigravity acp [flags]" >&2; fi\n',
       });
       tempDirs.add(dirname(agyPath));
       await expect(validateSpawn({
