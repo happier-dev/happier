@@ -901,6 +901,14 @@ test('historical artifact retention preserves current, last-green and delayed se
     assert.ok(await stat(legacyKept), 'inventory references protect legacy preparation subtrees');
     assert.ok(await stat(lastGreen), 'a separately retained per-plugin last-green graph outlives reclamation');
     assert.ok(await stat(current));
+    // An App that is still open uses the files of the version it loaded, however long ago they were made.
+    const servedPath = join(fixture.repoRoot, 'consumer/served.js');
+    await retainBundledPluginUiArtifactsInventory({ inventoryPath: retainedPath, outputPath: servedPath });
+    await retainBundledPluginUiArtifactsInventory({ inventoryPath: outputPath, outputPath: servedPath });
+    const replaced = extra => reap({ inventoryPaths: [servedPath, legacyInventoryPath], retainCandidate: () => false, ...extra });
+    assert.equal((await replaced()).reclaimedRoots, 0, 'a file starts to age when its last version is replaced');
+    await ageTree(lastGreen);
+    assert.equal((await replaced({ dryRun: true })).reclaimableRoots, 1);
     // A failed new compilation still consumes the inventory's last-green graph.
     const { prepareSourcePluginUiArtifacts } = await import('./prepareSourcePluginUiArtifacts.mjs');
     const failed = await prepareSourcePluginUiArtifacts({ repoRoot: fixture.repoRoot,

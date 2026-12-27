@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -247,6 +247,12 @@ export async function retainBundledPluginUiArtifactsInventory({ inventoryPath, o
       return `${prefix}require(${JSON.stringify(path)});`;
     });
   await mkdir(dirname(outputPath), { recursive: true });
+  // An App that is still open uses the files of the inventory it loaded. They start to age now, not when they were made.
+  const now = new Date();
+  const roots = inventory => new Set((inventory?.paths ?? []).map(path => /^.*[\\/][a-f0-9]{64}(?=[\\/])/u.exec(path)?.[0]).filter(Boolean));
+  const kept = roots(retained);
+  await Promise.all([...roots(readBundledPluginUiArtifactsInventory(outputPath))].filter(root => !kept.has(root))
+    .map(root => utimes(root, now, now).catch(error => { if (error.code !== 'ENOENT') throw error; })));
   const temporaryPath = `${outputPath}.tmp.${process.pid}`;
   await writeFile(temporaryPath, output, 'utf8');
   await rename(temporaryPath, outputPath);
