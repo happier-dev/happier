@@ -480,12 +480,13 @@ export const DeploymentReceiptDetail = React.memo(
       if (hosted && hostedSource) {
         const reviewed = readHostedDeploymentTarget(environmentValue, againTarget, { operation: 'vercel.deploy', ...hostedSource });
         void againPress.press(() => deploy({ environmentId, ...(reviewed ?? hosted), ...hostedSource }));
-      } else if (againSha) {
-        void againPress.press(() => deploy({ environmentId, targetLinkId: againTarget, sha: againSha,
-          ...(content.sourceMethod ? { sourceMethod: content.sourceMethod } : {}) }));
-      } else if (againSourceIntent) {
-        void againPress.press(() => deploy({ environmentId, targetLinkId: againTarget, sourceIntent: againSourceIntent,
-          ...(content.sourceMethod ? { sourceMethod: content.sourceMethod } : {}) }));
+      } else if (!hosted) {
+        const retry = { environmentId, targetLinkId: againTarget, retryDeploymentId: deployment.id,
+          ...(content.sourceMethod ? { sourceMethod: content.sourceMethod } : {}),
+          ...('onFailure' in content ? { onFailure: content.onFailure } : {}),
+          ...('services' in content && content.services ? { services: content.services } : {}) };
+        if (againSha) void againPress.press(() => deploy({ ...retry, sha: againSha }));
+        else if (againSourceIntent) void againPress.press(() => deploy({ ...retry, sourceIntent: againSourceIntent }));
       }
     };
     const machineName = (machineId: string) =>

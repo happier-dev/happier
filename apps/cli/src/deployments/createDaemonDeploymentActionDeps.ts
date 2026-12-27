@@ -3810,7 +3810,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const retainedRollbackReceipt = request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1
                     && retainedSource && retainedSource.content.platform === undefined
                     ? { ...retainedSource, content: retainedSource.content } : undefined;
+                const retryDeploymentId = request.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && 'retryDeploymentId' in originalInput
+                    ? originalInput.retryDeploymentId : undefined;
                 const reviewed = await target.review({ ...request, input: effectInput, content, environment,
+                    ...(retryDeploymentId === undefined ? {} : { retryDeploymentId }),
                     ...(retainedRollbackReceipt ? { retainedRollbackReceipt } : {}),
                     ...(candidateEnvironmentContent ? { candidateEnvironmentContent } : {}) });
                 const reviewPolicy = {

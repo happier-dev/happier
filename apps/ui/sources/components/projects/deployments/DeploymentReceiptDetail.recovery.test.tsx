@@ -647,6 +647,7 @@ describe('failed deployment migration recovery', () => {
         environmentId: environment.environment.id,
         targetLinkId: environment.targetLinks[0]!.targetLink.id,
         sourceIntent: storedDefinition,
+        retryDeploymentId: receipt.deployment.id,
       }));
       await screen.unmount();
     } finally {

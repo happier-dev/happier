@@ -37,6 +37,8 @@ export type OwnServerDeploymentReviewRequest = Omit<OwnServerDeploymentRequest, 
     candidateEnvironmentContent?: DeploymentEnvironmentContentV1;
     /** The selected release this review already opened on this Machine. */
     retainedRollbackReceipt?: OwnServerDeploymentReceipt;
+    /** This local review can compare a retry with the receipt it repeats. */
+    retryDeploymentId?: string;
 }>;
 export type OwnServerDeploymentMaterialization = Readonly<
     { kind: 'review'; contentArtifactId: string } | { kind: 'deployment'; deploymentId: string }

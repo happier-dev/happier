@@ -30,8 +30,11 @@ export const DeploymentDeployIntentInputV1Schema = lazyZodSchema(() => z.strictO
   ...DeploymentDeploySemanticInputV1Schema.shape,
   sha: z.optional(ScmCommitOidSchema),
   requestKey: z.optional(DeploymentIdentifierV1Schema),
+  retryDeploymentId: z.optional(DeploymentIdentifierV1Schema),
 }).check(z.refine(input => input.sha === undefined || input.sourceIntent === undefined,
   { message: 'Select one exact source representation.' }),
+  z.refine(input => input.retryDeploymentId === undefined || input.sha !== undefined || input.sourceIntent !== undefined,
+  { message: 'Retrying a receipt requires an exact source.' }),
   z.refine(input => input.sha === undefined && input.sourceIntent === undefined
     ? input.targetLinkId !== undefined : input.requestKey !== undefined,
   { message: 'Exact source requests require their originating request key.' })));

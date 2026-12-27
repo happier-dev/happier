@@ -11,10 +11,14 @@ import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment
 describe('own-server deployment review reference changes', () => {
     it.each([
         { name: 'first clean Deploy', first: true, direct: true },
+        { name: 'same deployment operands', direct: true },
+        { name: 'retries a failed receipt with unchanged operands', retry: true, direct: true },
+        { name: 'changed manifest', changed: true, direct: false },
+        { name: 'changed failure policy', changedFailurePolicy: true, direct: false },
         { name: 'privileged service', privileged: true, direct: false },
         { name: 'missing restart policy', missingRestart: true, direct: false },
         { name: 'another build Machine', remote: true, direct: false },
-    ])('decides whether $name needs a question after native inspection', ({ first, privileged, remote, missingRestart, direct }) => {
+    ])('decides whether $name needs a question after native inspection', async ({ first, changed, changedFailurePolicy, retry, privileged, remote, missingRestart, direct }) => {
         const environment = createDeploymentEnvironmentDetailV1();
         const receipt = createDeploymentReceiptDetailV1();
         const link = environment.targetLinks[0]!.targetLink;
@@ -25,17 +29,21 @@ describe('own-server deployment review reference changes', () => {
             sourceIntent: receipt.content.sourceIntent, members: [{ machineId, installationId: 'installation-a' }],
             bindings: [], images: [], manifestFingerprint: 'review-fixture', configInputDigests: [],
             physicalProjectName: 'review-fixture', toolVersion: '2.39.4', services: ['app'], profiles: [] });
-        const inputBasis = approved;
-        const servingReceipt = first ? null : { ...receipt,
-            content: { ...receipt.content, ownServer: { approvedInputBasis: approved } } };
+        const inputBasis = { ...approved, environmentRevision: 3, targetLinkRevision: 2,
+            ...(changed ? { manifestFingerprint: 'edited-compose' } : {}) };
+        const previous = { ...receipt, content: { ...receipt.content, ownServer: { approvedInputBasis: approved } } };
+        const servingReceipt = first || retry ? null : previous;
+        const content = { ...receipt.content, onFailure: changedFailurePolicy
+            ? receipt.content.onFailure === 'rollbackAll' ? 'keepPartial' as const : 'rollbackAll' as const
+            : receipt.content.onFailure };
+        const baseline = first ? undefined : previous.content;
         if (servingReceipt) link.activeDeploymentId = servingReceipt.deployment.id;
         const review = projectOwnServerDeploymentReview({ machineId, environment, inputBasis, servingReceipt,
             nativeReview: projectNativeComposeReview({ services: { app: { privileged: privileged ?? false, ...(missingRestart ? {} : { restart: 'unless-stopped' }) } } }, '/release', value => value),
             target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } });
-        expect(ownServerDeployRequiresConfirmation({
-            review, inputBasis,
-            hasPriorDeployment: !first, controllerMachineId: machineId, buildMachineId: remote ? 'another-machine' : machineId,
-        })).toBe(!direct);
+        const inspected = { review, inputBasis, content, readBaselineContent: async () => baseline,
+            hasPriorDeployment: !first, controllerMachineId: machineId, buildMachineId: remote ? 'another-machine' : machineId };
+        expect(await ownServerDeployRequiresConfirmation(inspected)).toBe(!direct);
     });
 
     it('says nothing about variable use for a Railpack app, which receives every variable it is given', () => {

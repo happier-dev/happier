@@ -1274,10 +1274,19 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 ...(receivingImageStagingDisk ? { receivingImageStagingDisk } : {}),
                 target: { engine: native.engine.kind, ...presentMachineAuthorityV1({ engine: native.engine.kind }).deployment },
             });
+            const { retryDeploymentId } = request;
             const directDeploy = request.actionId === 'deployments.deploy'
-                && !ownServerDeployRequiresConfirmation({ review: reviewedEffect, inputBasis,
-                    hasPriorDeployment: activeDeploymentId !== undefined,
-                    controllerMachineId: current.environment.environment.controllerMachineId, buildMachineId: content.buildMachineId });
+                && !await ownServerDeployRequiresConfirmation({ review: reviewedEffect, inputBasis, content,
+                    hasPriorDeployment: activeDeploymentId !== undefined || retryDeploymentId !== undefined,
+                    controllerMachineId: current.environment.environment.controllerMachineId, buildMachineId: content.buildMachineId,
+                    async readBaselineContent() {
+                        if (retryDeploymentId === undefined || retryDeploymentId === servingReceipt?.deployment.id) {
+                            return servingReceipt?.content;
+                        }
+                        const prior = await host.readReceipt({ environmentId: current.environment.environment.id,
+                            deploymentId: retryDeploymentId, context: request.context });
+                        return isDeploymentSettledV1(prior.deployment.state) ? prior.content : undefined;
+                    } });
             return { inputBasis, runtimePlatform: native.platform, reviewedEffect: projectNativeJsonValueForTransport(reviewedEffect),
                 ...(directDeploy ? { defaultUiConfirmation: false } : {}) };
         } finally {

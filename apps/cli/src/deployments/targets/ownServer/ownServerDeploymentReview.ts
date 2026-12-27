@@ -1,4 +1,5 @@
-import type { DeploymentEnvironmentDetailV1, OwnServerDeploymentInputBasisV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentEnvironmentDetailV1, DeploymentOwnServerContentV1, OwnServerDeploymentInputBasisV1 } from '@happier-dev/deployments/contracts/v1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { DeploymentMachineReviewV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import type { NativeComposeRuntimeReview } from '@/workspaces/projectSetup/nativeComposeReview';
 import { projectDeploymentDowntimeClassV1, projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
@@ -9,14 +10,16 @@ import { resolveOwnServerPreMigrationBackupReview } from './backupDestination';
 import { compareDeploymentReferenceAddressesForHost } from './deploymentReferenceComparison';
 
 /** The inspection owner can waive the default question for a clean, local Deploy. */
-export function ownServerDeployRequiresConfirmation(input: Readonly<{
+export async function ownServerDeployRequiresConfirmation(input: Readonly<{
     review: DeploymentMachineReviewV1;
     inputBasis: OwnServerDeploymentInputBasisV1;
+    content: DeploymentOwnServerContentV1;
+    readBaselineContent: () => Promise<DeploymentOwnServerContentV1 | undefined>;
     hasPriorDeployment: boolean;
     controllerMachineId: string | null;
     buildMachineId: string;
-}>): boolean {
-    const { review, inputBasis } = input;
+}>): Promise<boolean> {
+    const { review, inputBasis, content } = input;
     if (review.inspection !== 'complete' || review.target.engine === 'unknown'
         || review.target.requiresAwakeComputerAndDockerDesktop
         || inputBasis.members.length !== 1 || inputBasis.members[0]?.machineId !== review.machineId
@@ -24,7 +27,20 @@ export function ownServerDeployRequiresConfirmation(input: Readonly<{
         || review.risks.length || review.storage?.warnings.length || review.variableUseWarnings?.length
         || review.referenceChanges?.length || review.stoppedServices?.length || review.deferredTelemetryCollectorMachineId
         || review.buildStrategy?.unavailable || review.ownServer?.migration) return true;
-    return input.hasPriorDeployment;
+    if (!input.hasPriorDeployment) return false;
+    const baselineContent = await input.readBaselineContent();
+    const baseline = baselineContent?.ownServer?.approvedInputBasis;
+    if (!baselineContent || !baseline) return true;
+    if (content.onFailure !== baselineContent.onFailure || content.sourceMethod !== baselineContent.sourceMethod
+        || !sameStrictJsonValue(content.services, baselineContent.services)
+        || !sameStrictJsonValue(content.ingress, baselineContent.ingress, { omitUndefinedObjectMembers: true })
+        || !sameStrictJsonValue(content.sourceRepository, baselineContent.sourceRepository, { omitUndefinedObjectMembers: true })) return true;
+    // The CAS revisions, current container IDs and aggregate runtime projection describe admission,
+    // not the operands the person would be asked to review again.
+    const { environmentRevision, targetLinkRevision, nativeGeneration, runtimeProjections } = baseline;
+    return !sameStrictJsonValue({
+        ...inputBasis, environmentRevision, targetLinkRevision, nativeGeneration, runtimeProjections,
+    }, baseline, { omitUndefinedObjectMembers: true });
 }
 
 /** Project admitted facts only. Never forward a stored document, binding source or secret value. */

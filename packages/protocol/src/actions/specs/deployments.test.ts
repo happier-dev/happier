@@ -923,14 +923,17 @@ describe('Deployment Action front door', () => {
     else expect(persisted).toBeUndefined();
   });
   it.each([
-    { name: 'changed input', direct: false, ask: false, questions: 1 },
-    { name: 'clean inspection', direct: true, ask: false, questions: 0 },
-    { name: 'explicit Ask after a clean inspection', direct: true, ask: true, questions: 1 },
-  ])('counts Deploy questions for $name and dispatches the prepared Artifact', async ({ direct, ask, questions }) => {
-    const input = { serverId: 'home', environmentId: 'staging', expectedRevision: 1, requestKey: 'deploy-a',
-      targetLinkId: 'runtime', expectedTargetLinkRevision: 1, contentArtifactId: 'candidate',
-      contentHeaderVersion: 1, contentBodyVersion: 1 };
-    const reviewed = { ...input, contentArtifactId: 'reviewed-candidate' };
+    { name: 'clean inspection', exact: false, retry: false, direct: true, ask: false, questions: 0 },
+    { name: 'unchanged Redeploy', exact: true, retry: false, direct: true, ask: false, questions: 0 },
+    { name: 'unchanged Deploy again', exact: true, retry: true, direct: true, ask: false, questions: 0 },
+    { name: 'changed Deploy again', exact: true, retry: true, direct: false, ask: false, questions: 1 },
+    { name: 'explicit Ask after a clean inspection', exact: false, retry: false, direct: true, ask: true, questions: 1 },
+  ])('counts Deploy questions for $name and dispatches the prepared Artifact', async ({ exact, retry, direct, ask, questions }) => {
+    const input = { serverId: 'home', environmentId: 'staging', requestKey: 'deploy-a', targetLinkId: 'runtime',
+      ...(exact ? { sha: 'a'.repeat(40) } : {}), ...(retry ? { retryDeploymentId: 'retained' } : {}) };
+    const reviewed = { serverId: input.serverId, environmentId: input.environmentId, expectedRevision: 1,
+      requestKey: input.requestKey, targetLinkId: input.targetLinkId, expectedTargetLinkRevision: 1,
+      contentArtifactId: 'reviewed-candidate', contentHeaderVersion: 1, contentBodyVersion: 1 };
     let dispatched: unknown;
     const reviews: unknown[] = [];
     // The installed host port crosses the native Docker/SCM and authenticated Artifact boundaries.
