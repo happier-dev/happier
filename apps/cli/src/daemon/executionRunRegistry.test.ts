@@ -530,6 +530,25 @@ describe('executionRunRegistry', () => {
     expect(await executionRunRegistry.readRetainedExecutionRunRecord(state.runId)).toBeNull();
   });
 
+  it('retains the completed answer with a connected service warning', async () => {
+    const state = {
+      runId: 'completed-with-warning', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
+      intent: 'delegate', backendId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      instructions: 'Summarize the result', permissionMode: 'read_only', retentionPolicy: 'resumable',
+      runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
+      summary: 'The result', latestToolResult: { answer: 'Completed' },
+    } as const;
+    const warning = {
+      v: 1, source: 'account_default', reason: 'connected_account_purpose_catalog_unavailable', phase: 'purpose_binding',
+    } as const;
+
+    await executionRunRegistry.retainExecutionRunState(state);
+    expect((await executionRunRegistry.readRetainedExecutionRunRecord(state.runId))?.state).toEqual(state);
+    await executionRunRegistry.retainExecutionRunState({ ...state, connectedServicesDefaultWarning: warning });
+    expect((await executionRunRegistry.readRetainedExecutionRunRecord(state.runId))?.state)
+      .toEqual({ ...state, connectedServicesDefaultWarning: warning });
+  });
+
   it('notifies Follow from the retained terminal original and from recovered host loss', async () => {
     const registry = executionRunRegistry;
     const { SessionFollowOccurrenceNotificationSchema } = await import('./sessions/sessionActivityChangedContract');

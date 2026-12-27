@@ -85,6 +85,7 @@ const RetainedRunStateSchema = z.strictObject({
   attention: z.optional(ExecutionRunPermissionAttentionSchema),
   turnInFlight: ExecutionRunPublicStateSchema.shape.turnInFlight,
   startContentOmissions: ExecutionRunPublicStateSchema.shape.startContentOmissions,
+  connectedServicesDefaultWarning: ExecutionRunPublicStateSchema.shape.connectedServicesDefaultWarning,
   error: z.optional(z.strictObject(ExecutionRunErrorSchema.shape)),
   summary: z.optional(z.string()), structuredMeta: z.optional(z.pipe(z.strictObject({ kind: z.string(), payload: z.unknown() }), z.transform((value) => ({ kind: value.kind, payload: value.payload })))),
   latestToolResult: z.optional(z.unknown()),
