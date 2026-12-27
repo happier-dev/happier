@@ -13,6 +13,7 @@ export const SessionListHeaderFrame = React.memo(function SessionListHeaderFrame
     onRegisterTreeRowBounds: RegisterSessionListTreeRowBounds;
     onUnregisterTreeRowBounds: UnregisterSessionListTreeRowBounds;
     onLayout?: (event: LayoutChangeEvent) => void;
+    minHeight?: number;
 }>) {
     const { setWrapperRef, handleLayout } = useSessionListTreeRowRegistration(
         props.treeRowId, props.onRegisterTreeRowBounds, props.onUnregisterTreeRowBounds,
@@ -21,7 +22,7 @@ export const SessionListHeaderFrame = React.memo(function SessionListHeaderFrame
         <View
             ref={setWrapperRef}
             collapsable={false}
-            style={{ position: 'relative' }}
+            style={{ position: 'relative', minHeight: props.minHeight }}
             onLayout={(event) => {
                 handleLayout();
                 props.onLayout?.(event);

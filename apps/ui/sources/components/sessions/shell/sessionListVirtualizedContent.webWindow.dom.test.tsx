@@ -86,7 +86,7 @@ function heightOf(element: HTMLElement): number {
   for (const child of Array.from(element.children) as HTMLElement[]) {
     if (!isAbsolute(child)) sum += heightOf(child);
   }
-  return sum;
+  return Math.max(sum, pixels(window.getComputedStyle(element).minHeight) ?? 0);
 }
 
 function topOf(element: HTMLElement): number {
@@ -857,6 +857,73 @@ describe('session list web window while row and header heights change', () => {
     expect(topOf(container.querySelector<HTMLElement>('[data-session-row]')!)).toBe(96);
     await renderList({ phase: 'placeholders', leadingHeight: 0, count: 2 });
     expect(topOf(container.querySelector<HTMLElement>('[data-session-row]')!)).toBe(0);
+  });
+
+  it('draws a saved draft in the only cell before the first Session arrives', async () => {
+    vi.useRealTimers();
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+    const { writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    const { SessionListVirtualizedContent, SESSION_LIST_SUPPORTING_SECTIONS_NODE } =
+      await import('./sessionListVirtualizedContent');
+    const { profileScope, isSessionDraftsReady } = storage.getState();
+    const scope = { serverId: 'draft-only-home', accountId: 'draft-only-account' };
+    const draftId = '8d62a621-0218-4ed1-9ae8-6f113bbe4f37';
+    await prepareSessionDraftPersistenceStorage();
+    storage.setState({ profileScope: scope, isSessionDraftsReady: false });
+    vi.useFakeTimers();
+    const renderSessionItem = vi.fn(() => <div data-session-row="" data-row-height={PLACEHOLDER_ROW_HEIGHT} />);
+    const renderDraftList = async (phase: 'sources-pending' | 'empty-sessions' | 'with-session') => {
+      await act(async () => root.render(
+        <div id="host">
+          <SessionListVirtualizedContent
+            nodes={[SESSION_LIST_SUPPORTING_SECTIONS_NODE, ...(phase === 'with-session' ? buildNodes(1) : [])]}
+            rowHeight={PLACEHOLDER_ROW_HEIGHT}
+            safeAreaBottom={0}
+            renderItem={renderSessionItem}
+            rowExtraData={null}
+            onStopScrollEventPropagationOnWeb={() => {}}
+            showDrafts
+            showReminders={false}
+            emptyBody={phase === 'empty-sessions' ? <div data-row-height="80" data-first-session-guidance="">First Session guidance</div> : undefined}
+          />
+        </div>,
+      ));
+      await settle();
+    };
+    try {
+      await renderDraftList('sources-pending');
+      await renderDraftList('empty-sessions');
+      expect(container.querySelector('[data-testid="session-list-skeleton"]')).not.toBeNull();
+      expect(container.textContent).not.toContain('First Session guidance');
+
+      await act(async () => storage.setState({ isSessionDraftsReady: true }));
+      await settle();
+      const guidance = container.querySelector<HTMLElement>('[data-first-session-guidance]');
+      expect(guidance).not.toBeNull();
+      for (let ancestor = guidance; ancestor; ancestor = ancestor.parentElement) {
+        expect(window.getComputedStyle(ancestor).opacity).not.toBe('0');
+      }
+
+      await act(async () => root.render(null));
+      await act(async () => {
+        writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: { text: 'Saved before the first Session' } });
+      });
+      await renderDraftList('empty-sessions');
+      expect(container.textContent).toContain('Saved before the first Session');
+      expect(container.textContent).not.toContain('First Session guidance');
+      const draftRow = container.querySelector(`[data-testid="session-draft-row:new-session:${draftId}"]`);
+      expect(draftRow).not.toBeNull();
+      await scrollTo(0);
+
+      await renderDraftList('with-session');
+      expect(container.querySelector('[data-session-row]')).not.toBeNull();
+      expect(renderSessionItem).toHaveBeenCalledTimes(1);
+      expect(container.querySelector(`[data-testid="session-draft-row:new-session:${draftId}"]`)).toBe(draftRow);
+      expect(Array.from(container.querySelectorAll('div')).find(isScroller)?.scrollTop).toBe(0);
+    } finally {
+      storage.setState({ profileScope, isSessionDraftsReady });
+    }
   });
 
   it('keeps a row under every part of the viewport after the header grows and rows hydrate', async () => {

@@ -47,10 +47,14 @@ const SESSION_LIST_KEYBOARD_DISMISS_MODE = Platform.OS === 'ios' ? 'interactive'
 
 const sessionListNodeKeyExtractor = (item: SessionListVirtualizedNode): string => item.id;
 const ignoreTreeRowBounds = () => {};
+// Legend needs a nonempty window to mount and reveal a list's only item, even before its content arrives.
+const SOLE_SUPPORTING_SECTION_MIN_HEIGHT_PX = 1;
 
 type SessionListSupportingSectionsProps = Readonly<{
     rowDensity: SessionListRowDensity;
     showDrafts?: boolean;
+    draftsEmptyBody?: React.ReactNode;
+    onlyItem?: boolean;
     first: boolean;
     viewContext?: SessionListViewContext;
 }>;
@@ -71,22 +75,30 @@ function SessionListLeadingGroupScope(props: Readonly<{ children: React.ReactNod
     return <SessionListFirstGroupContext.Provider value={!leadingSectionsShown}>{props.children}</SessionListFirstGroupContext.Provider>;
 }
 
-const SessionListSupportingSections = React.memo(function SessionListSupportingSections() {
+const SessionListSupportingSections = React.memo(function SessionListSupportingSections(frame: Readonly<{
+    onRegisterTreeRowBounds: RegisterSessionListTreeRowBounds;
+    onUnregisterTreeRowBounds: UnregisterSessionListTreeRowBounds;
+    onLayout: (event: LayoutChangeEvent) => void;
+}>) {
     // Legend retains this fixed-key cell when only parent render props change.
     // Transport current slot props here without invalidating any entity cell.
     const props = React.useContext(SessionListSupportingSectionsContext);
     // The column's first group sits just under its header; Drafts owns that place when visible.
     return (
-        <>
+        <SessionListHeaderFrame
+            {...frame}
+            treeRowId={SESSION_LIST_SUPPORTING_SECTIONS_NODE.id}
+            minHeight={props.onlyItem ? SOLE_SUPPORTING_SECTION_MIN_HEIGHT_PX : undefined}>
             {props.showDrafts !== false ? (
                 <SessionListFirstGroupContext.Provider value={props.first}>
                     <NewSessionDraftsSection
                         density={props.rowDensity}
                         viewContext={props.viewContext}
+                        emptyBody={props.draftsEmptyBody}
                     />
                 </SessionListFirstGroupContext.Provider>
             ) : null}
-        </>
+        </SessionListHeaderFrame>
     );
 });
 
@@ -142,8 +154,8 @@ function getSessionListNodeType(node: SessionListVirtualizedNode, rowDensity: Se
  */
 const SESSION_LIST_GROUP_LABEL_ESTIMATE_PX = HAPPIER_COLLECTION_LIST_METRICS.groupLabelPaddingTop
     + HAPPIER_COLLECTION_LIST_METRICS.groupLabelHeight;
-function estimateSessionListNodeSize(node: SessionListVirtualizedNode, rowHeight: number): number {
-    if (node.kind === 'supporting_sections') return 0;
+function estimateSessionListNodeSize(node: SessionListVirtualizedNode, rowHeight: number, onlyItem: boolean): number {
+    if (node.kind === 'supporting_sections') return onlyItem ? SOLE_SUPPORTING_SECTION_MIN_HEIGHT_PX : 0;
     if (node.kind === 'header') return SESSION_LIST_GROUP_LABEL_ESTIMATE_PX;
     return rowHeight;
 }
@@ -224,14 +236,16 @@ export const SessionListVirtualizedContent = React.memo(function SessionListVirt
     const viewabilityConfigRef = React.useRef(props.viewabilityConfig);
     const viewabilityConfig = viewabilityConfigRef.current;
     const rowDensity: SessionListRowDensity = props.rowDensity ?? 'default';
+    const draftsEmptyBody = props.showDrafts === true ? props.emptyBody : undefined;
     // Archived is reached from the list title's scope menu, not from a card after the rows.
-    const footerComponent = React.useMemo(() => (
-        props.emptyBody ?? (props.queryPresentationState ? (
+    const footerComponent = React.useMemo(() => {
+        if (draftsEmptyBody != null) return null;
+        return props.emptyBody ?? (props.queryPresentationState ? (
             <SessionListViewEmptyState {...props.queryPresentationState} rowHeight={props.rowHeight} />
         ) : props.filteredNoResultsMessage ? (
             <SessionListFilteredNoResultsMessage message={props.filteredNoResultsMessage} />
-        ) : null)
-    ), [props.emptyBody, props.filteredNoResultsMessage, props.queryPresentationState]);
+        ) : null);
+    }, [draftsEmptyBody, props.emptyBody, props.filteredNoResultsMessage, props.queryPresentationState]);
     // Drafts precede ordinary groups and stay measured. The recovery-key reminder belongs to the
     // list header, so the group after it still opens the column.
     const [draftsShown, setDraftsShown] = React.useState(false);
@@ -268,7 +282,7 @@ export const SessionListVirtualizedContent = React.memo(function SessionListVirt
         ) : null
     ), [hasLeading, headerViewport, props.leading, props.showReminders]);
     const handleSupportingLayout = React.useCallback((event: LayoutChangeEvent) => {
-        const sections = event.nativeEvent.layout.height > 0;
+        const sections = event.nativeEvent.layout.height > SOLE_SUPPORTING_SECTION_MIN_HEIGHT_PX;
         setDraftsShown(previous => previous === sections ? previous : sections);
     }, []);
     // One element per registration pair: the cell reads its facts from the context below, so a parent
@@ -276,13 +290,11 @@ export const SessionListVirtualizedContent = React.memo(function SessionListVirt
     const onRegisterTreeRowBounds = props.onRegisterTreeRowBounds ?? ignoreTreeRowBounds;
     const onUnregisterTreeRowBounds = props.onUnregisterTreeRowBounds ?? ignoreTreeRowBounds;
     const supportingCell = React.useMemo(() => (
-        <SessionListHeaderFrame
-            treeRowId={SESSION_LIST_SUPPORTING_SECTIONS_NODE.id}
+        <SessionListSupportingSections
             onRegisterTreeRowBounds={onRegisterTreeRowBounds}
             onUnregisterTreeRowBounds={onUnregisterTreeRowBounds}
-            onLayout={handleSupportingLayout}>
-            <SessionListSupportingSections />
-        </SessionListHeaderFrame>
+            onLayout={handleSupportingLayout}
+        />
     ), [handleSupportingLayout, onRegisterTreeRowBounds, onUnregisterTreeRowBounds]);
     const renderItem = (params: { item: SessionListVirtualizedNode; index: number }) => {
         if (params.item.kind === 'supporting_sections') return supportingCell;
@@ -309,15 +321,16 @@ export const SessionListVirtualizedContent = React.memo(function SessionListVirt
         [rowDensity],
     );
     const rowHeight = props.rowHeight;
+    const onlyItem = props.nodes.length === 1;
     const getEstimatedNodeSize = React.useCallback(
-        (node: SessionListVirtualizedNode) => estimateSessionListNodeSize(node, rowHeight),
-        [rowHeight],
+        (node: SessionListVirtualizedNode) => estimateSessionListNodeSize(node, rowHeight, onlyItem),
+        [rowHeight, onlyItem],
     );
     const firstSupportingGroup = props.nodes[0]?.kind === 'supporting_sections';
     const supportingSectionsValue = React.useMemo<SessionListSupportingSectionsProps>(() => ({
-        rowDensity, showDrafts: props.showDrafts,
+        rowDensity, showDrafts: props.showDrafts, draftsEmptyBody, onlyItem,
         viewContext: props.viewContext, first: firstSupportingGroup,
-    }), [firstSupportingGroup, props.showDrafts, props.viewContext, rowDensity]);
+    }), [draftsEmptyBody, firstSupportingGroup, onlyItem, props.showDrafts, props.viewContext, rowDensity]);
     const isWeb = Platform.OS === 'web';
     // Plays the captured glide once the nodes of the chosen layout are committed and laid out.
     React.useLayoutEffect(() => {

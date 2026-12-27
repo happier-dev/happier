@@ -16,6 +16,8 @@ import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedbac
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
+import { HomeReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
+import { SessionListSidebarSkeletonRows } from './SessionListSkeletonRows';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { isNewSessionDraftDeletionBlocked, resolveRunnerDraftActivation } from '@/components/sessions/drafts/newSessionDraftDeletion';
 import {
@@ -29,6 +31,7 @@ import { subscribeSpawnAttemptCustody } from '@/sync/domains/session/spawn/custo
 import { readAllActionOperations, useAllActionOperations } from '@/sync/domains/actionOperations/useActionOperations';
 import {
     useActiveServerAccountScope,
+    useIsSessionDraftsReady,
     useMachineListStatusByServerId,
 } from '@/sync/domains/state/storage';
 import {
@@ -445,12 +448,21 @@ export const NewSessionDraftsSectionView = React.memo(function NewSessionDraftsS
     );
 });
 
+function DraftsEmptyBody(props: Readonly<{ children: React.ReactNode }>) {
+    const ready = useIsSessionDraftsReady();
+    return ready ? props.children : (
+        <HomeReachabilityGate variant="line"><SessionListSidebarSkeletonRows /></HomeReachabilityGate>
+    );
+}
+
 const ServerScopedNewSessionDraftsSection = React.memo(function ServerScopedNewSessionDraftsSection(props: Readonly<{
     scope: ServerAccountScope;
     density?: SessionRowDensity;
     viewContext?: SessionListViewContext;
     temporaryComputerOnly?: boolean;
     inactiveScopeBinding?: ServerCredentialAccountScopeBinding;
+    emptyBody?: React.ReactNode;
+    renderFollowingSections: (emptyBody: React.ReactNode) => React.ReactNode;
 }>) {
     const action = useMountedActionExecution(props.scope);
     const machineMembership = useMachinePresenceMembership(props.scope.serverId);
@@ -628,22 +640,25 @@ const ServerScopedNewSessionDraftsSection = React.memo(function ServerScopedNewS
     }, [action.execute, props.scope]);
 
     return (
-        <NewSessionDraftsSectionView
-            drafts={drafts}
-            availabilityByDraftId={availabilityByDraftId}
-            onContinue={handleContinue}
-            onDelete={handleDelete}
-            deleteDisabledDraftIds={deleteDisabledDraftIds}
-            launchStateByDraftId={launchStateByDraftId}
-            density={props.density}
-            serverId={props.scope.serverId}
-            sectionTitle={displayedSectionTitle}
-            sectionTestID={props.temporaryComputerOnly
-                ? `session-drafts-waiting-section:${props.scope.serverId}:${props.scope.accountId}`
-                : undefined}
-            runnerActivationClient={runnerActivationClient}
-            rowScope={props.scope}
-        />
+        <>
+            <NewSessionDraftsSectionView
+                drafts={drafts}
+                availabilityByDraftId={availabilityByDraftId}
+                onContinue={handleContinue}
+                onDelete={handleDelete}
+                deleteDisabledDraftIds={deleteDisabledDraftIds}
+                launchStateByDraftId={launchStateByDraftId}
+                density={props.density}
+                serverId={props.scope.serverId}
+                sectionTitle={displayedSectionTitle}
+                sectionTestID={props.temporaryComputerOnly
+                    ? `session-drafts-waiting-section:${props.scope.serverId}:${props.scope.accountId}`
+                    : undefined}
+                runnerActivationClient={runnerActivationClient}
+                rowScope={props.scope}
+            />
+            {props.renderFollowingSections(drafts.length === 0 ? props.emptyBody : null)}
+        </>
     );
 });
 
@@ -655,6 +670,7 @@ const ServerScopedNewSessionDraftsSection = React.memo(function ServerScopedNewS
 export const NewSessionDraftsSection = React.memo(function NewSessionDraftsSection(props: Readonly<{
     density?: SessionRowDensity;
     viewContext?: SessionListViewContext;
+    emptyBody?: React.ReactNode;
 }>) {
     const activeScope = useActiveServerAccountScope();
     const serverProfilesGeneration = useServerProfilesGeneration();
@@ -672,25 +688,31 @@ export const NewSessionDraftsSection = React.memo(function NewSessionDraftsSecti
                 : []
         ));
     }, [activeScope, credentialBindings]);
-    if (!activeScope) return null;
+    // Let each visible scope suppress the guidance using the very same rows it presents.
+    const renderInactiveSections = React.useMemo(() => inactiveBindings.reduceRight<
+        (emptyBody: React.ReactNode) => React.ReactNode
+    >((renderFollowingSections, binding) => (emptyBody) => (
+        <ServerScopedNewSessionDraftsSection
+            key={serverAccountScopeKeySuffix(binding.scope)}
+            scope={binding.scope}
+            density={props.density}
+            viewContext={props.viewContext}
+            temporaryComputerOnly
+            inactiveScopeBinding={binding}
+            emptyBody={emptyBody}
+            renderFollowingSections={renderFollowingSections}
+        />
+    ), (emptyBody) => emptyBody), [inactiveBindings, props.density, props.viewContext]);
+    const emptyBody = props.emptyBody == null ? null : <DraftsEmptyBody>{props.emptyBody}</DraftsEmptyBody>;
+    if (!activeScope) return emptyBody;
     return (
-        <>
-            <ServerScopedNewSessionDraftsSection
-                key={serverAccountScopeKeySuffix(activeScope)}
-                scope={activeScope}
-                density={props.density}
-                viewContext={props.viewContext}
-            />
-            {inactiveBindings.map((binding) => (
-                <ServerScopedNewSessionDraftsSection
-                    key={serverAccountScopeKeySuffix(binding.scope)}
-                    scope={binding.scope}
-                    density={props.density}
-                    viewContext={props.viewContext}
-                    temporaryComputerOnly
-                    inactiveScopeBinding={binding}
-                />
-            ))}
-        </>
+        <ServerScopedNewSessionDraftsSection
+            key={serverAccountScopeKeySuffix(activeScope)}
+            scope={activeScope}
+            density={props.density}
+            viewContext={props.viewContext}
+            emptyBody={emptyBody}
+            renderFollowingSections={renderInactiveSections}
+        />
     );
 });

@@ -136,18 +136,18 @@ function PhoneTabNavRowWithoutList() {
  * The phone's Sessions tab before a first Session: the list (and so its Drafts) is not drawn, but a person's saved
  * or failed launch still belongs here. The Drafts section and its observer are the Sessions list's own owners.
  */
-function PhoneEmptyDrafts(props: Readonly<{ dataActive: boolean }>) {
+function PhoneEmptyDrafts(props: Readonly<{ dataActive: boolean; emptyBody?: React.ReactNode }>) {
     useSessionDraftCollectionObservation(props.dataActive);
     return (
         <SessionListFirstGroupContext.Provider value>
-            <NewSessionDraftsSection density={SESSION_LIST_ROW_DENSITY} />
+            <NewSessionDraftsSection density={SESSION_LIST_ROW_DENSITY} emptyBody={props.emptyBody} />
         </SessionListFirstGroupContext.Provider>
     );
 }
 
 type SessionsListPaneEmptyStateProps = Pick<SessionsListPaneContentViewProps, 'fallbackGuidanceVariant' | 'storageKind' | 'filterController'> & Readonly<{
-    /** Drawn under the phone tab shell's line, above the guidance. */
-    drafts?: React.ReactNode;
+    /** The phone's standalone Drafts section observes while this surface is active. */
+    draftsDataActive?: boolean;
     inList?: boolean;
 }>;
 
@@ -185,16 +185,22 @@ function SessionsListPaneEmptyState(props: SessionsListPaneEmptyStateProps & Rea
                 ? <SessionListSidebarSkeletonRows />
                 : <SessionGettingStartedGuidance variant={props.fallbackGuidanceVariant} />;
 
+    const body = (
+        <View style={inList ? styles.emptyStateInList : styles.emptyStateContainer}>
+            <View style={inList ? styles.emptyStateInList : styles.emptyStateContentContainer}>
+                {/* A Home that does not answer cannot say it has no Sessions, nor start one. */}
+                <HomeReachabilityGate variant="line">{content}</HomeReachabilityGate>
+            </View>
+        </View>
+    );
+    const draftsOwnEmptyBody = props.draftsDataActive !== undefined && props.storageKind !== 'direct';
     return (
         <>
             {inList ? null : <PhoneTabNavRowWithoutList />}
-            {props.drafts}
-            <View style={inList ? styles.emptyStateInList : styles.emptyStateContainer}>
-                <View style={inList ? styles.emptyStateInList : styles.emptyStateContentContainer}>
-                    {/* A Home that does not answer cannot say it has no Sessions, nor start one. */}
-                    <HomeReachabilityGate variant="line">{content}</HomeReachabilityGate>
-                </View>
-            </View>
+            {props.draftsDataActive !== undefined && (
+                <PhoneEmptyDrafts dataActive={props.draftsDataActive} emptyBody={draftsOwnEmptyBody ? body : undefined} />
+            )}
+            {draftsOwnEmptyBody ? null : body}
         </>
     );
 }
@@ -299,7 +305,7 @@ function SessionsListPaneBody(props: SessionsListPaneContentViewProps & Readonly
                     fallbackGuidanceVariant: props.fallbackGuidanceVariant,
                     filterController: props.filterController,
                     storageKind: props.storageKind,
-                    drafts: <PhoneEmptyDrafts dataActive={props.surfaceOwnership.dataActive} />,
+                    draftsDataActive: props.surfaceOwnership.dataActive,
                 })}
             </>
         );
