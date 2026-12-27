@@ -148,7 +148,7 @@ type SavedSource = Pick<HealthCheckSourceConfigV1, 'subject' | 'checks'> & Parti
 /** An encrypted Account seals the Machine source; a check with a Workflow starts it, others only keep what they observe. */
 type SavedAs = Readonly<{
   source?: SavedSource; sourceEnabled?: boolean; home?: typeof HOME_DEFINITION & Readonly<{ name?: string }>; homeSelectorId?: string;
-  secret?: Uint8Array; startsWorkflow?: true; enabled?: boolean; homeEnabled?: boolean; lastResults?: ManagedConfiguredCheckRow['lastResults'];
+  openMachine?: true; secret?: Uint8Array; startsWorkflow?: true; enabled?: boolean; homeEnabled?: boolean; lastResults?: ManagedConfiguredCheckRow['lastResults'];
 }>;
 
 const seal = (secret: Uint8Array, revision: number, sourceConfig: SavedSource & { v: number }) => sealAutomationTriggerDefinitionStoredEnvelopeV1({
@@ -252,7 +252,7 @@ async function mount(state: HomeState, savedAs: SavedAs = oneCheck, placementAns
   } });
   const scope = captureActiveServerAccountScopeLifetime()!.scope;
   const saved = () => automations.rows.get(id)!;
-  const opened = savedAs.home ? homeTriggerId : triggerId;
+  const opened = savedAs.home && !savedAs.openMachine ? homeTriggerId : triggerId;
   const row = (selected = opened): ManagedConfiguredCheckRow => {
     const { executionRecipe: _recipe, scheduleOccurrences: _occurrences, triggers, ...summary } = saved();
     const native = createAutomationDefinitionSummary(AutomationDefinitionListItemSchema.parse({ ...summary,
@@ -266,7 +266,7 @@ async function mount(state: HomeState, savedAs: SavedAs = oneCheck, placementAns
           name: 'HTTP', targetLabel: ENDPOINT, titleTarget: null, periodMs: 60_000, domainId: null, keyFlow: null }] },
       lastResults: savedAs.lastResults ?? { kind: 'available', checks: [] } };
   };
-  const page = () => <ModalProvider><ServiceCheckDetail row={row()} checkId={savedAs.home ? homeTriggerId : check.checkId} nowMs={NOW}
+  const page = () => <ModalProvider><ServiceCheckDetail row={row()} checkId={opened === homeTriggerId ? homeTriggerId : check.checkId} nowMs={NOW}
     renderHeader={actions => actions} /></ModalProvider>;
   const screen = await renderScreen(page());
   const choice = () => screen.root.findAll(node => node.props.testIDPrefix === 'services.check.settings.placement'
@@ -412,6 +412,20 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       await vi.waitFor(() => expect(view.source(), view.notice()).toMatchObject({ enabled: true, checks: [otherCheck] }));
       expect(view.homeChecks()).toEqual([expect.objectContaining({ definition: HOME_DEFINITION })]);
       expect(view.placements[0]).not.toHaveProperty('sourceSelectorId');
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it('leaves a running check on the Home when an equal one there is paused', async () => {
+    const view = await mount('pro', { ...oneCheck, home: HOME_DEFINITION, homeEnabled: false, openMachine: true });
+    try {
+      await view.choose('alwaysOn');
+      await view.save();
+      await vi.waitFor(() => expect(view.source()?.enabled, view.notice()).toBe(false));
+      expect(view.homeChecks()).toHaveLength(2);
+      expect(view.automations.rows.get(id)!.triggers.filter(trigger => trigger.enabled)).toEqual([
+        expect.objectContaining({ eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor })]);
     } finally {
       await view.screen.unmount();
     }

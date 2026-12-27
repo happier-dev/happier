@@ -268,7 +268,7 @@ export function readHealthCheckMonitorPlacementEditSeed(
         const source = readHealthCheckMachineSource(definition, trigger, access);
         return source && { ...identity, placement: 'machine', source, ...(access.mode === 'e2ee' && { sealed: true as const }),
             homeChecks: siblings.flatMap(sibling => {
-                const saved = isHomeMonitorEventSourceV1(sibling) ? readHomeMonitorStoredAutomationDefinitionV1(sibling.triggerDefinitionEnvelope) : null;
+                const saved = sibling.enabled && isHomeMonitorEventSourceV1(sibling) ? readHomeMonitorStoredAutomationDefinitionV1(sibling.triggerDefinitionEnvelope) : null;
                 return saved ? [{ triggerId: sibling.id, definition: saved.definition }] : [];
             }) };
     }
