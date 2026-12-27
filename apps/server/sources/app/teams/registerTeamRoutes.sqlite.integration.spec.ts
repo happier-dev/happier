@@ -222,6 +222,28 @@ describe("Team routes (SQLite integration)", () => {
             expect(second.statusCode).toBe(409);
             expect(second.json()).toMatchObject({ error: "team_conflict" });
             expect(await db.team.count({ where: { memberships: { some: { accountId: owner.id, role: "owner" } }, archivedAt: null } })).toBe(1);
+
+            const change = async (action: "archive" | "restore", teamId: string, app = cloudApp) => {
+                const response = await app.inject({ method: "POST", url: `/v1/teams/${action}`,
+                    headers: { "x-test-user-id": owner.id }, payload: { v: 1, teamId } });
+                return { status: response.statusCode, ...response.json() };
+            };
+            const firstId: string = first.json().id;
+            expect(await change("archive", firstId)).toMatchObject({ status: 200 });
+            const replacement = await create("Replacement workspace");
+            expect(replacement.statusCode, replacement.body).toBe(200);
+            const replacementId: string = replacement.json().id;
+            expect(await change("restore", firstId)).toMatchObject({ status: 409, error: "team_conflict" });
+            expect(await db.team.findUniqueOrThrow({ where: { id: firstId } })).toMatchObject({ archivedAt: expect.any(Date) });
+            expect(await change("restore", replacementId)).toMatchObject({ status: 200 });
+            expect(await change("archive", replacementId)).toMatchObject({ status: 200 });
+            expect(await change("restore", firstId)).toMatchObject({ status: 200 });
+            expect(await change("restore", firstId)).toMatchObject({ status: 200 });
+            // A paid Team and a self-hosted Home don't count against the free Team.
+            await db.team.update({ where: { id: replacementId }, data: { paidSeats: 1 } });
+            expect(await change("restore", replacementId)).toMatchObject({ status: 200 });
+            await db.team.update({ where: { id: replacementId }, data: { paidSeats: 0, archivedAt: new Date() } });
+            expect(await change("restore", replacementId, app)).toMatchObject({ status: 200 });
         } finally { await cloudApp.close(); }
     });
 

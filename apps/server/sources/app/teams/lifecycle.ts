@@ -139,6 +139,17 @@ function createPayloadDigest(input: Readonly<{
         .digest("base64url");
 }
 
+/** An active Team without paid seats takes one of its owner's free Teams on Happier Cloud. */
+async function ownsMaximumFreeCloudTeamsInTx(tx: Tx, ownerAccountId: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+    if (!isCloudPlansCatalog(env)) return false;
+    const ownedFreeTeams = await tx.team.count({ where: {
+        archivedAt: null,
+        paidSeats: 0,
+        memberships: { some: { accountId: ownerAccountId, role: "owner", status: "active" } },
+    } });
+    return ownedFreeTeams >= HAPPIER_CLOUD_PLANS_CATALOG_V1.team.freeMaxWorkspacesPerOwner;
+}
+
 export async function createTeamInTx(
     tx: Tx,
     input: CreateTeamInput,
@@ -222,16 +233,7 @@ export async function createTeamInTx(
         return replayed;
     }
 
-    if (isCloudPlansCatalog(input.env ?? process.env)) {
-        const ownedFreeTeams = await tx.team.count({ where: {
-            archivedAt: null,
-            paidSeats: 0,
-            memberships: { some: { accountId: initialOwnerAccountId, role: "owner", status: "active" } },
-        } });
-        if (ownedFreeTeams >= HAPPIER_CLOUD_PLANS_CATALOG_V1.team.freeMaxWorkspacesPerOwner) {
-            return denied("team_conflict");
-        }
-    }
+    if (await ownsMaximumFreeCloudTeamsInTx(tx, initialOwnerAccountId, input.env)) return denied("team_conflict");
 
     const created = await tx.team.create({
         data: {
@@ -457,6 +459,15 @@ export async function restoreTeamInTx(tx: Tx, input: RestoreTeamInput): Promise<
             ...input.authentication,
         });
         if (!qualification.ok) return denied(qualification.error);
+    }
+
+    if (viewer.team.paidSeats === 0) {
+        const owners = await tx.teamMembership.findMany({
+            where: { teamId: input.teamId, role: "owner", status: "active" }, select: { accountId: true },
+        });
+        for (const { accountId } of owners) {
+            if (await ownsMaximumFreeCloudTeamsInTx(tx, accountId, input.env)) return denied("team_conflict");
+        }
     }
 
     // Restoration re-enables exactly the retained memberships, Groups and grants.
