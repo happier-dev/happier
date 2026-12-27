@@ -837,7 +837,7 @@ export function classifyPrimarySessionRuntimeIssue(
       ...(nativeFailureMessage === undefined ? {} : { providerErrorMessage: nativeFailureMessage }),
     } } : reLinkRequired ? { failureCause: { phase: input.startupPhase ?? 'turn' as const,
       code: PAIRING_CONTENT_RELINK_REQUIRED, failureReason: 'unknown' as const } }
-    : providerStateMissing ? { failureCause: { phase: 'client_start', failureReason: 'unknown' } }
+    : providerStateMissing && !failureCause.success ? { failureCause: { phase: 'client_start', failureReason: 'unknown' } }
     : nativeConstructionFailure ? { failureCause: { phase: 'client_start' as const,
       ...(nativeConstructionFailure.failureCauseCode ? { code: nativeConstructionFailure.failureCauseCode } : {}),
       ...(requestErrorCode === null ? {} : { providerErrorCode: requestErrorCode }),
