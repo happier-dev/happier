@@ -2,6 +2,7 @@ import { DEPLOYMENT_RESTORE_AMCHECK_CREATE_DENIED_V1 } from '@happier-dev/deploy
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDeploymentConnectionPermissionRemedy, readDeploymentRefusalRecovery } from '@/components/projects/deployments/deploymentPresentation';
+import { readDeploymentFailureRecoveryText } from '@/components/projects/deployments/deploymentRecoveryText';
 import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -14,8 +15,8 @@ import { DeploymentDomainFailureDetailsV1Schema } from '@happier-dev/protocol/de
 import { DeploymentTeardownEnvironmentPartialDetailsV1Schema, DeploymentBackupFailureDetailsV1Schema,
     readDeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentTemplateInstantiationPartialV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
-import { DeploymentFailureRecoveryV1Schema,
-    projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { DeploymentFailureRecoveryV1Schema, projectDeploymentFailureRecoveryV1,
+    readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentMissingRequiredSecretsV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { FiniteCommandFailureDetailsV1Schema, MachineSetupFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
@@ -197,8 +198,12 @@ function buildActionFailureTechnicalDetails(
     // the recovery owner reads it, so the stored remedy line and the reason are one decision.
     const unnamedDeploymentFacts = scope === 'deployment' ? asDetailsRecord(failure.details) ?? {} : {};
     const cause = failure.failureCause ?? receiptFailure?.failureCause;
+    const recoveryFacts = (authoredRecovery as Record<string, unknown> | null) ?? unnamedDeploymentFacts;
     const recovery = scope === 'deployment' || authoredRecovery
-        ? projectDeploymentFailureRecoveryV1((authoredRecovery as Record<string, unknown> | null) ?? unnamedDeploymentFacts, failure.errorCode, cause) : null;
+        ? projectDeploymentFailureRecoveryV1(recoveryFacts, failure.errorCode, cause) : null;
+    // The owner's own sentence is said in the App's language; a stored remedy code stays the code it is.
+    const recoveryRemedy = recovery && recovery.remedy === readDeploymentFailureRecoveryV1(failure.errorCode, recoveryFacts, undefined, cause).remedy
+        ? readDeploymentFailureRecoveryText(failure.errorCode, recoveryFacts, undefined, cause).remedy : recovery?.remedy;
     add('failure-phase', t('approvals.failureTechnicalLabels.phase'), finiteCommand?.success ? finiteCommand.data.phase
         : setupFailure && 'phase' in setupFailure ? setupFailure.phase : receiptFailure?.phase ?? (domain?.success && 'step' in domain.data ? domain.data.step
         : environmentRemoval?.success ? environmentRemoval.data.step : sourceAdmission?.phase ?? (backup?.success ? backup.data.step : undefined)));
@@ -229,7 +234,7 @@ function buildActionFailureTechnicalDetails(
     add('failure-domain', t('projects.deployments.domainFieldHost'),
         domain?.success && 'step' in domain.data && domain.data.step === 'removeDomain' ? domain.data.domainHostname ?? domain.data.domainId : undefined);
     add('failure-current-revision', t('approvals.failureTechnicalLabels.currentEnvironmentRevision'), conflict?.success ? conflict.data.currentEnvironmentRevision : undefined);
-    add('failure-remedy', t('approvals.failureTechnicalLabels.remedy'), setupFailure && 'remedy' in setupFailure ? setupFailure.remedy : projectOpen?.success ? projectOpen.data.remediation?.label : recovery?.remedy);
+    add('failure-remedy', t('approvals.failureTechnicalLabels.remedy'), setupFailure && 'remedy' in setupFailure ? setupFailure.remedy : projectOpen?.success ? projectOpen.data.remediation?.label : recoveryRemedy);
     return lines;
 }
 

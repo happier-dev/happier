@@ -4,6 +4,7 @@ import { SUPPORTED_LANGUAGES, type SupportedLanguage } from '@/text/_all';
 import * as i18n from '@/text/i18n';
 import { readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { readDeploymentFailureRecoveryText } from './deploymentRecoveryText';
+import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 
 const languages = Object.keys(SUPPORTED_LANGUAGES) as SupportedLanguage[];
 const ids = Object.keys(DEPLOYMENT_RECOVERY_SENTENCES_V1) as (keyof typeof DEPLOYMENT_RECOVERY_SENTENCES_V1)[];
@@ -22,6 +23,14 @@ describe('deployment refusals in the App language', () => {
             remedy: 'Happier kann diese Compose-Datei nicht lesen. Prüfe das YAML und versuche es dann erneut.',
             nextAction: { destination: 'review', label: 'Compose-Datei korrigieren' },
         });
+    });
+
+    it('says an unnamed failure of the computer in German, in the reason and in its details', async () => {
+        const details = projectDeploymentFailureRecoveryV1({}, 'action_failed');
+        await speak('de');
+        const outcome = presentActionFailureOutcome({ errorCode: 'action_failed', error: 'action_failed', details }, 'deployment');
+        expect(outcome.reason).toMatch(/^Happier konnte diese Änderung nicht abschließen/);
+        expect(outcome.technicalDetails.map(line => line.value)).not.toContain(details.remedy);
     });
 
     it('translates a sentence a receipt stored, and leaves words written elsewhere as they are', async () => {
