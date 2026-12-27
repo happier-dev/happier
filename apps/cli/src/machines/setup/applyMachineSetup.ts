@@ -343,10 +343,10 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
     const plans = input.plans.map(plan => ({ plan }));
     let daemonRestartRequired = false;
     const requiresAdministrator = machineSetupPlansRequireAdministratorV1(input.plans);
-    const daemonUpdates = requiresAdministrator && input.plans.every(plan => plan.basis.kind === 'updates')
+    const daemonArchivePlans = requiresAdministrator && !input.boundTarget
       ? plans.filter(({ plan }) => plan.steps.every(isDaemonManagedArchive))
       : [];
-    const elevatedPlans = plans.filter(entry => !daemonUpdates.includes(entry));
+    const elevatedPlans = plans.filter(entry => !daemonArchivePlans.includes(entry));
     if ((requiresAdministrator || input.boundTarget)
       && elevatedPlans.some(({ plan }) => plan.steps.some(isDaemonManagedArchive))) {
       return fail('cloudflared_daemon_setup_required');
@@ -373,12 +373,12 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
         return given;
       });
       // Both parts report their steps at the place the reviewed list gives them.
-      const elevationFor = (part: typeof elevatedPlans): typeof elevation => part.length === elevatedPlans.length ? elevation : { ...elevation,
-        prompt: part === firewallPlans ? promptAgain : prompt,
+      const elevationFor = (part: typeof elevatedPlans): typeof elevation => part.length === plans.length ? elevation : { ...elevation,
+        prompt: firewallPlans.length && ordinaryPlans.length ? part === firewallPlans ? promptAgain : prompt : elevation.prompt,
         emit(event) {
           const data = event.data as { planIndex?: unknown } | undefined;
           elevation.emit?.(typeof data?.planIndex === 'number' && part[data.planIndex]
-            ? { ...event, data: { ...data, planIndex: elevatedPlans.indexOf(part[data.planIndex]!) } } : event);
+            ? { ...event, data: { ...data, planIndex: plans.indexOf(part[data.planIndex]!) } } : event);
         } };
       const applied: MachineSetupApplyResultV1[] = [];
       const elevated = ordinaryPlans.length ? await runElevatedEffect({ machineId: input.machineId, operationId, signal,
@@ -415,12 +415,10 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
           'failure' in elevated ? elevated.failure : undefined);
       }
     }
-    const localPlans = requiresAdministrator && !input.boundTarget ? daemonUpdates : plans;
+    const localPlans = requiresAdministrator && !input.boundTarget ? daemonArchivePlans : plans;
     if (localPlans.length) {
-      // Elevated plans lead the update program, matching the operation's review.
-      const offset = localPlans === daemonUpdates ? elevatedPlans.length : 0;
       const onProgress: NonNullable<Parameters<typeof applyMachineSetupEffectPlans>[0]['onProgress']> = event => input.emit?.({ type: 'machine.setup.progress', stepId: event.stepId,
-        data: { phase: event.phase, status: event.status, planIndex: event.planIndex + offset,
+        data: { phase: event.phase, status: event.status, planIndex: plans.indexOf(localPlans[event.planIndex]!),
           ...(event.reason ? { reason: event.reason } : {}) } });
       if (input.boundTarget && !input.boundTarget.applyPlans) return fail('machine_setup_operation_unavailable');
       const result = input.boundTarget

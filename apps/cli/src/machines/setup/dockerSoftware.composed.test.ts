@@ -4,6 +4,8 @@ import { chmod, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createActionExecutor, getMachineSetupDesiredV1 } from '@happier-dev/protocol';
 import { MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { CLOUDFLARED_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
+import { resolveCloudflaredExecutable } from '@/packagedRuntime/installables/sourceAdapters/cloudflared';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { prepareHostReviewedChildrenV1 } from '../../../../../packages/protocol/src/actions/executor/deploymentRoleApproval';
 import { prepareApprovalRequest } from '../../../../../packages/protocol/src/actions/executor/approvalPreparation';
@@ -27,7 +29,11 @@ import { readRefreshedUserServiceGroups } from '@/daemon/service/userManagerGrou
 import { readNativeComposeEngine } from '@/daemon/local/services/launch/nativeComposeEngine';
 import { prepareDedicatedDaemonBootstrap, MachineEffectInternalRequestSchema } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 
-const dockerFiles = vi.hoisted(() => ({ directory: '' }));
+const dockerFiles = vi.hoisted(() => ({ directory: '', download: vi.fn() }));
+vi.mock('@happier-dev/cli-common/agents', async importOriginal => ({
+  ...await importOriginal<typeof import('@happier-dev/cli-common/agents')>(),
+  downloadGitHubReleaseAsset: dockerFiles.download,
+}));
 // Keep the real file interpreter and isolate its native Docker filesystem boundary.
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -341,6 +347,18 @@ it.each([{ configured: false, installed: false, refreshFails: false, engine: 'ab
   'Apply keeps the receipt running through the user-manager restart (%j)', async ({ configured, installed, refreshFails, engine }) => {
   const f = await fixture('ubuntu', engine, refreshFails);
   const uid = vi.spyOn(process as NodeJS.Process & { getuid: () => number }, 'getuid').mockReturnValue(0);
+  const archive = engine === 'absent' && process.platform === 'linux' && process.arch === 'x64';
+  const archiveVersion = '2089.2.0';
+  if (archive) {
+    vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', join(f.runtime.happyHomeDir, 'tools'));
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      tag_name: archiveVersion, draft: false, prerelease: false,
+      assets: [{ name: 'cloudflared-linux-amd64', digest: `sha256:${'a'.repeat(64)}`,
+        browser_download_url: `https://github.com/cloudflare/cloudflared/releases/download/${archiveVersion}/cloudflared-linux-amd64` }],
+    })));
+    dockerFiles.download.mockImplementation(({ destinationPath }: { destinationPath: string }) =>
+      writeFile(destinationPath, '#!/bin/sh\n'));
+  }
   try {
     if (installed) for (const name of ['docker.io', 'docker-buildx', 'docker-compose-v2']) f.installed.add(name);
     if (configured) f.grant();
@@ -349,14 +367,18 @@ it.each([{ configured: false, installed: false, refreshFails: false, engine: 'ab
       compareAndSwap: async () => { throw new Error('Plan cannot mutate'); } });
     const groupRefreshNative = { platform: 'linux' as const, user: { username: 'happier', uid: 1000 }, groups: f.groups,
       readCgroup: async () => '0::/user.slice/user-1000.slice/user@1000.service/app.slice/happier-daemon.service\n' };
+    const selections = [...archive ? [{ ref: CLOUDFLARED_RECIPE_REF_V1, inputs: {} }] : [],
+      { ref, inputs: { daemonConfig: {} } }];
     const reviewed = await prepareMachineSetupPlanV1({ current,
       input: { homeId: 'home', machineId: 'machine', mode: 'effects', sources: [{ kind: 'direct', setup: {
-        items: [{ kind: 'softwareRecipe', selection: { ref, inputs: { daemonConfig: {} } } }] } }] },
-      readRecipes: async () => [{ id: `${ref.pluginId}/${ref.recipeId}`, pluginId: ref.pluginId, pluginVersion: PLUGIN_MANIFEST.version,
-        definition: PLUGIN_MANIFEST.contributes.machineRecipes!.find(recipe => recipe.id === ref.recipeId)! }],
+        items: selections.map(selection => ({ kind: 'softwareRecipe', selection })) } }] },
+      readRecipes: async () => selections.map(({ ref }) => ({
+        id: `${ref.pluginId}/${ref.recipeId}`, pluginId: ref.pluginId, pluginVersion: PLUGIN_MANIFEST.version,
+        definition: PLUGIN_MANIFEST.contributes.machineRecipes!.find(recipe => recipe.id === ref.recipeId)!,
+      })),
       readAdminAccessObservation: async () => f.observation, runNative: f.run, groupRefreshNative });
     if ('errorCode' in reviewed) throw new Error(reviewed.errorCode);
-    expect(reviewed).toMatchObject({ support: [{ status: configured && engine === 'ready' ? 'satisfied' : 'drifted' }], review: { administratorRequired: true,
+    expect(reviewed).toMatchObject({ support: [...archive ? [{ status: 'drifted' }] : [], { status: configured && engine === 'ready' ? 'satisfied' : 'drifted' }] , review: { administratorRequired: true,
       requiresSessionRefresh: { scope: 'userServices' } } });
     if (!configured) expect(groupMachineSetupChanges([{ homeId: 'home', machineId: 'machine',
       desiredRevision: reviewed.desiredRevision, sources: reviewed.sources, recipePlans: reviewed.recipePlans ?? [] }])
@@ -370,7 +392,7 @@ it.each([{ configured: false, installed: false, refreshFails: false, engine: 'ab
     };
     const elevation: MachineElevationDependencies = { installationId: 'installation', installedCli: '/managed/happier', spawn,
       readPolicy: async () => ({ version: 1, mode: 'preauthorized' }), verifyCurrent: async () => true, observe: async () => f.observation };
-    const staged = Promise.withResolvers<void>();
+    const staged = Promise.withResolvers<Awaited<ReturnType<typeof applyMachineSetup>>>();
     let refreshFinished!: () => void;
     const refreshed = new Promise<void>(resolve => { refreshFinished = resolve; });
     const operationId = `docker-access-${configured}-${installed}`;
@@ -398,12 +420,21 @@ it.each([{ configured: false, installed: false, refreshFails: false, engine: 'ab
         return { exitCode: 1, stdout: '', stderr: 'permission denied while trying to connect to the Docker socket' };
       } },
       operation });
-      staged.resolve();
+      staged.resolve(result);
       return result;
     } });
     expect(await execution).toMatchObject({ ok: true, result: { status: 'accepted', operationId } });
-    await staged.promise;
-    expect(await operations.handlers.getV2({ operationId })).toMatchObject({ kind: 'found', operation: { state: 'running' } });
+    const applied = await staged.promise;
+    if (archive) {
+      expect(applied).toMatchObject({ ok: true });
+      expect(await resolveCloudflaredExecutable()).toMatchObject({ ok: true, version: archiveVersion });
+    }
+    const running = await operations.handlers.getV2({ operationId });
+    expect(running).toMatchObject({ kind: 'found', operation: { state: 'running' } });
+    if (archive) expect(running).toMatchObject({ operation: { domainRef: { steps: expect.arrayContaining([
+      expect.objectContaining({ state: 'succeeded', planIndex: 0 }),
+      expect.objectContaining({ state: 'succeeded', planIndex: 1 }),
+    ]) } } });
     // Dispatch the restart before any observer parks on the departing daemon.
     await refreshed;
     const departingConnection = new AbortController();
@@ -434,8 +465,12 @@ it.each([{ configured: false, installed: false, refreshFails: false, engine: 'ab
         return { exitCode: result.code, stdout: result.stdout, stderr: result.stderr };
       } } })).rejects.toMatchObject({ code: 'native_tool_unavailable', details: { prerequisite: { cause: 'permission_denied' } } });
     expect(await f.plan()).toMatchObject({ ok: true, result: { support: [{ status: 'satisfied' }] } });
-    expect(reviewed.recipePlans?.[0]?.plan.steps.find(step => step.kind === 'group')).toMatchObject({
+    expect(reviewed.recipePlans?.at(-1)?.plan.steps.find(step => step.kind === 'group')).toMatchObject({
       name: 'docker', members: ['happier'], review: { description: { fallback: expect.stringMatching(/root.equivalent.*administrator/i) } } });
     expect(f.effects.filter(args => args[0] === 'restart')).toEqual([['restart', '--', 'user@1000.service']]);
-  } finally { uid.mockRestore(); await f.runtime.dispose(); }
+  } finally {
+    uid.mockRestore();
+    if (archive) { vi.unstubAllEnvs(); vi.unstubAllGlobals(); dockerFiles.download.mockReset(); }
+    await f.runtime.dispose();
+  }
 });
