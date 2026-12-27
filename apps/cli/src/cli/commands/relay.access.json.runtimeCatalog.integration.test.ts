@@ -138,6 +138,7 @@ process.exit(Number(next.status ?? 0));
 function createFakeTailscale(scenario: Readonly<{
     statusJson?: unknown;
     serveStatusText?: string;
+    serveFailure?: Readonly<{ stdout?: string; stderr?: string }>;
 }>): Readonly<{
     binDir: string;
     cleanup: () => void;
@@ -171,7 +172,10 @@ if (argv[0] === 'serve' && argv[1] === 'status') {
 if (argv.at(-1) === 'off') process.exit(0);
 
 if (argv[0] === 'serve' && argv.includes('--bg')) {
-  process.exit(0);
+  const failure = ${JSON.stringify(scenario.serveFailure ?? null)};
+  if (failure?.stdout) process.stdout.write(failure.stdout);
+  if (failure?.stderr) process.stderr.write(failure.stderr);
+  process.exit(failure ? 1 : 0);
 }
 
 process.stderr.write('unsupported tailscale invocation: ' + argv.join(' ') + '\\n');
@@ -839,6 +843,48 @@ describe('happier relay access --json', () => {
             process.exitCode = prevExitCode;
         }
     });
+
+    it.skipIf(process.platform === 'win32').each(['json', 'text', 'failure'] as const)(
+        'reports the remote Tailscale Serve outcome in %s', async (format) => {
+            const remoteHome = await createTempDir('happier-relay-access-approval-');
+            const approvalUrl = 'https://login.tailscale.com/f/serve?node=example';
+            const fakeSsh = createFakeSsh({ remoteHome });
+            const tailscale = createFakeTailscale({
+                statusJson: { BackendState: 'Running', Self: { DNSName: 'machine.tailnet.ts.net.' } },
+                serveFailure: format === 'failure' ? { stderr: 'Serve command failed' } : { stdout: `${approvalUrl}\n` },
+            });
+            const output = captureConsoleLogAndMuteStdout();
+            const previousExitCode = process.exitCode;
+            try {
+                const args = ['relay', 'access', 'configure', '--ssh', 'dev@example.test',
+                    '--provider', 'tailscaleServe', '--upstream-url', 'http://127.0.0.1:3005',
+                    ...(format === 'text' ? [] : ['--json'])];
+                await withPatchedPath(`${fakeSsh.binDir}:${tailscale.binDir}`, async () => {
+                    await commandRegistry.relay({ args, rawArgv: ['node', 'happier', ...args], terminalRuntime: null });
+                });
+                const printed = output.logs.join('\n').trim();
+                expect(tailscale.readInvocations().some(argv => argv.includes('--bg'))).toBe(true);
+                if (format === 'text') {
+                    expect(printed).toContain(approvalUrl);
+                } else if (format === 'json') {
+                    expect(JSON.parse(printed)).toMatchObject({ ok: true, data: {
+                        state: 'needs_auth', details: { approvalUrl },
+                    } });
+                } else {
+                    expect(JSON.parse(printed)).toMatchObject({ ok: true, data: {
+                        state: 'error', details: { code: 'provider_command_failed' },
+                    } });
+                    expect(printed).not.toContain(approvalUrl);
+                }
+            } finally {
+                output.restore();
+                process.exitCode = previousExitCode;
+                tailscale.cleanup();
+                fakeSsh.cleanup();
+                await removeTempDir(remoteHome);
+            }
+        },
+    );
 
     it.skipIf(process.platform === 'win32').each(['local', 'ssh'] as const)('refuses private access on a public address and keeps the saved setting (%s)', async (transport) => {
         const remoteHome = await createTempDir('happier-relay-access-public-');

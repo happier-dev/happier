@@ -542,17 +542,18 @@ function createRelayAccessExecutionContext(params: Readonly<{ target: systemTask
                 throw new Error('Missing SSH runner for relay access remote execution');
             }
             const result = await runSshCapture(params.runner, shellCommand);
-            const exitCode = result.status;
-            if (exitCode !== 0) {
-                throw new Error(result.stderr.trim() || `Remote command failed: ${command}`);
-            }
-            return {
+            const commandResult = {
                 command,
                 args,
-                exitCode,
+                exitCode: result.status,
                 stdout: result.stdout,
                 stderr: result.stderr,
             };
+            if (commandResult.exitCode !== 0) {
+                const { TailscaleCommandError } = await import('@happier-dev/cli-common/tailscale');
+                throw new TailscaleCommandError(result.stderr.trim() || `Remote command failed: ${command}`, commandResult);
+            }
+            return commandResult;
         },
         resolveCommandOnPath: async (command) => {
             const { sshTransport } = await loadRelayAccessSshRuntime();
@@ -719,8 +720,11 @@ async function cmdConfigure(args: string[]): Promise<void> {
     }
 
     console.log(output.ok(`Saved relay access method: ${providerId}`));
-    if (snapshot.status.shareUrl) {
-        console.log(`  ${snapshot.status.shareUrl}`);
+    const { state, shareUrl, details } = snapshot.status;
+    if (state === 'needs_auth' && isRecord(details) && typeof details.approvalUrl === 'string') {
+        console.log(`  Approve access: ${details.approvalUrl}`);
+    } else if (shareUrl) {
+        console.log(`  ${shareUrl}`);
     } else {
         console.log(output.warn("Share URL not available yet. Complete the required setup and retry `happier relay access status`."));
     }
