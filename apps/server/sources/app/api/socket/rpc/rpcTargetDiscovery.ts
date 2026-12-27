@@ -129,6 +129,7 @@ export async function discoverRpcTargets(params: Readonly<{
     });
     const startedAt = Date.now();
     const requiresGlobalUniqueness = Boolean(params.answeringClient?.requireSingle && !params.answeringClient.clientId);
+    const requiresCompleteCensus = requiresGlobalUniqueness || params.answeringClient?.includeCandidates === true;
     let observedTargets: RpcAckResponseEmitter[] = [];
 
     const admitTargets = async (targets: RpcAckResponseEmitter[]) =>
@@ -136,8 +137,8 @@ export async function discoverRpcTargets(params: Readonly<{
 
     try {
         // A local room member is positive routing evidence and does not depend on
-        // every Redis peer answering. Single-client discovery still needs a global census.
-        if (!requiresGlobalUniqueness) {
+        // every Redis peer answering. Candidate lists and unpinned uniqueness need a complete census.
+        if (!requiresCompleteCensus) {
             const localTargets = readLocalSocketRoom(params.io, room);
             if (localTargets.length > 0) {
                 const admitted = await admitTargets(localTargets);
@@ -145,7 +146,7 @@ export async function discoverRpcTargets(params: Readonly<{
                     answeringClient: params.answeringClient }).type === 'target') return { targets: admitted, methodRoomEmpty: false };
             }
         }
-        const canUsePartial = !requiresGlobalUniqueness;
+        const canUsePartial = !requiresCompleteCensus;
         let acceptedPartialSockets: readonly SocketRoomCarrier[] | null = null;
         let acceptedPartialAdmitted: RpcAckResponseEmitter[] | null = null;
         const snapshot = await readSocketRoomSnapshot({ io: params.io, room, timeoutMs: params.fetchTimeoutMs,

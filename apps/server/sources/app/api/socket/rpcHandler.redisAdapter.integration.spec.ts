@@ -279,6 +279,55 @@ describe("rpcHandler redis adapter integration", () => {
         }
     });
 
+    it.each(['complete', 'incomplete'] as const)('lists Appearance devices only after a %s replica census', async census => {
+        const cluster = await startRedisAdapterRecoveryCluster();
+        const [local, remote] = cluster.nodes;
+        registerTestRpcHandlers(local.io);
+        registerTestRpcHandlers(remote.io);
+        const method = `device:${RPC_METHODS.UI_ACTION_EXECUTE}`;
+        const connectApp = async (port: number) => {
+            const app = await connectClient(port);
+            startedClients.push(app);
+            const receive = vi.fn((_request: unknown, reply: (result: { available: boolean }) => void) => reply({ available: true }));
+            app.on(SOCKET_RPC_EVENTS.REQUEST, receive);
+            const registered = waitForEvent(app, SOCKET_RPC_EVENTS.REGISTERED);
+            app.emit(SOCKET_RPC_EVENTS.REGISTER, { method });
+            await registered;
+            if (!app.id) throw new Error('Expected a connected app');
+            return { id: app.id, receive };
+        };
+        try {
+            const current = await connectApp(local.port);
+            const other = await connectApp(remote.port);
+            const held = census === 'incomplete' ? holdRedisAdapterDiscoveryRequests(remote.io) : undefined;
+            try {
+                const call = (includeCandidates: boolean) => forwardRpcCall({
+                    io: local.io, targetUserId: USER_ID, method, callParams: {}, allowCallerTarget: true,
+                    callerSocketId: current.id, answeringClient: { clientId: current.id, requireSingle: true, includeCandidates },
+                });
+                if (held) {
+                    await expect(call(false)).resolves.toMatchObject({ ok: true, answeringClientId: current.id });
+                    expect(held.count).toBe(0);
+                    await expect(call(true)).resolves.toMatchObject({
+                        ok: false, errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,
+                    });
+                } else {
+                    await expect(call(true)).resolves.toMatchObject({
+                        ok: true, result: { available: true }, answeringClientId: current.id,
+                        answeringClients: [current.id, other.id].sort((a, b) => a.localeCompare(b))
+                            .map(id => ({ id, deviceLabel: null })),
+                    });
+                }
+                expect(current.receive).toHaveBeenCalledOnce();
+                expect(other.receive).not.toHaveBeenCalled();
+            } finally {
+                held?.release();
+            }
+        } finally {
+            await cluster.close();
+        }
+    });
+
     it('returns a typed uniqueness timeout without dispatch when an unrelated Redis peer is silent', async () => {
         const cluster = await startRedisAdapterRecoveryCluster({ nodeCount: 3 });
         const [source, target, unrelated] = cluster.nodes;
