@@ -176,7 +176,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
 }>) {
   const normalizeForSave = async (input: Readonly<{ definitionId: string; definition: unknown;
     intendedTriggers?: CreateInput['intendedTriggers'] }>, context?: WorkflowIngressContextV1) => {
-    const { definition, editability } = prepareEditableWorkflowDefinitionV1(normalize(input.definition, context), 'save');
+    const { definition, editability } = prepareEditableWorkflowDefinitionV1(normalize(input.definition, context));
     if (editability) throw Object.assign(new Error('workflow_definition_invalid'), {
       code: 'invalid_input', details: { issues: [editability.issue] },
     });

@@ -152,7 +152,7 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
           ...readWorkflowDocumentAuthoredDetailsV1({ ...readWorkflowDocumentAuthoredDetailsV1(currentDetails),
             ...readWorkflowDocumentAuthoredDetailsV1(input) }), definition: input.definition }, params.ingress);
       if (!parsed.ok) return refuse('invalid_input', workflowDocumentRefusalDetails(parsed));
-      const { definition, editability } = prepareEditableWorkflowDefinitionV1(parsed.document.definition, 'save');
+      const { definition, editability } = prepareEditableWorkflowDefinitionV1(parsed.document.definition);
       if (editability) return refuse('invalid_input', { issues: [editability.issue] });
       const bytes = Buffer.from('yaml' in input && definition === parsed.document.definition
         ? input.yaml : await serializeWorkflowDocumentYamlV1({ ...parsed.document, definition }), 'utf8');

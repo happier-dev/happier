@@ -630,7 +630,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const editability = useWorkflowEditorSelector(draftStore, (draft) => draft?.editability);
     const canWriteDefinition = accessResolved && definitionAccess !== 'view';
     const canEditDefinition = canWriteDefinition && editability === undefined;
-    const canUpgradeDefinition = canWriteDefinition && editability?.issue.code === 'legacy_run_when_requires_save';
     // Definition grants do not confer ownership of anyone else's trigger set.
     // Every admitted reader manages only the active Account's personal set.
     const canManagePersonalTriggers = accessResolved;
@@ -1624,16 +1623,15 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (snapshot === null) return { status: 'unavailable' };
         if (savePending) return { status: 'refused', reason: 'save_pending' };
         history.commit();
-        const { draft: openedDraft, description, projectTarget: project } = snapshot;
-        const upgrading = canUpgradeDefinition;
-        let draft = upgrading && !openedDraft.name.trim() ? { ...openedDraft, name: t('workflows.page.untitled') } : openedDraft;
+        const { description, projectTarget: project } = snapshot;
+        let { draft } = snapshot;
         const { pending, edits } = snapshot.incompleteTriggers;
         const observationRows = pending.filter(row => row.nativeEvent !== undefined || row.deploymentEvent !== undefined);
         if (!copying && (triggers.hasExpiredOnceTime()
             || !triggers.complete && (Object.keys(edits).length > 0 || observationRows.length !== pending.length))) {
             return { status: 'refused', reason: 'workflow_trigger_setup_required' };
         }
-        const definitionChanged = upgrading || canEditDefinition && (copying || saved === null
+        const definitionChanged = canEditDefinition && (copying || saved === null
             || definitionHasChanges(draft) || description !== savedDescriptionRef.current);
         let draftRevision = history.getRevision();
         const lifetime = accountLifetime;
@@ -1730,7 +1728,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                         saved: persisted, baseline: { draft: savedDraftRef.current ?? initialDraftBaselineRef.current, description: savedDescriptionRef.current },
                         pendingCreate: pendingDefinitionCreatesRef.current[createIntent],
                         retainCreate: (pending) => { pendingDefinitionCreatesRef.current[createIntent] = pending; },
-                        owner: createOwner, copying, upgradeLegacy: upgrading, accountLifetime: lifetime, ...(caller === undefined ? {} : { caller }),
+                        owner: createOwner, copying, accountLifetime: lifetime, ...(caller === undefined ? {} : { caller }),
                         ...(operation === undefined ? {} : { operation }), isCurrent,
                         trackUpdate: (update) => {
                             const pending = { update, isCurrent };
@@ -1740,16 +1738,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                             };
                         },
                         acknowledge: (result, acceptedDraft, acceptedDescription, kind) => {
-                            const adopted = upgrading ? buildWorkflowEditorDraftFromDefinition({
-                                draftId: acceptedDraft.draftId, name: result.metadata.title,
-                                definition: result.definition, editability: result.editability,
-                                captureProvenance: result.metadata.captureProvenance,
-                            }) : acceptedDraft;
-                            if (upgrading) {
-                                setDraft(adopted);
-                                history.reset();
-                            }
-                            savedDraftRef.current = adopted;
+                            savedDraftRef.current = acceptedDraft;
                             savedDescriptionRef.current = acceptedDescription;
                             const next = { definitionId: result.definitionId, revision: result.revision,
                                 metadata: result.metadata, definition: result.definition, savedBy: result.savedBy, savedAt: result.savedAt };
@@ -1911,7 +1900,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 }
             }
         })();
-    }, [accountLifetime, canEditDefinition, canUpgradeDefinition, canManagePersonalTriggers, captureSourceGeneration, clearDeviceDraft, createOwner, deviceDraftKey, moveDeviceDraft, unsavedSourceKey, definitionDraftDirty, descriptionDraftDirty, description, saved, saveConflict, savePending, sourceKind, persistSnapshot, triggerRecoveryIssue, triggers, history, machines, recentMachinePaths, rememberAuthoringMemory, rememberedDefinitionId, rememberedProject, retargetFailed]);
+    }, [accountLifetime, canEditDefinition, canManagePersonalTriggers, captureSourceGeneration, clearDeviceDraft, createOwner, deviceDraftKey, moveDeviceDraft, unsavedSourceKey, definitionDraftDirty, descriptionDraftDirty, description, saved, saveConflict, savePending, sourceKind, persistSnapshot, triggerRecoveryIssue, triggers, history, machines, recentMachinePaths, rememberAuthoringMemory, rememberedDefinitionId, rememberedProject, retargetFailed]);
 
     const presentSaveResult = React.useCallback((asCopy: boolean) => {
         const draftId = snapshotRef.current?.draft.draftId;
@@ -3328,8 +3317,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 size="line"
                 title={t(`workflows.issue.${editability.issue.code}`)}
                 accessibilitySemantics="status"
-                {...(canUpgradeDefinition ? { action: { label: t('common.save'),
-                    onPress: saveFromUi, disabled: savePending, testID: 'workflow-editor-upgrade-cleanup' } } : {})}
             />}
             {saved !== null && (currentStoreCopyUpdate?.state === 'update_available' || currentStoreCopyUpdate?.state === 'needs_choice') ? <SurfaceStateCard
                 testID="workflow-editor-store-update-notice" size="line" kind="empty" iconName="info"

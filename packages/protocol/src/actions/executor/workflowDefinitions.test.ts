@@ -35,6 +35,72 @@ const definition = WorkflowDefinitionV1Schema.parse({ version: 1,
   blocks: [{ kind: 'step', id: 'review', document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
 });
 
+describe('positional Workflow cleanup authoring', () => {
+  const producer = { kind: 'wait', id: 'check', document: { text: 'Check', references: [], attachments: [] },
+    result: { kind: 'text' } } as const;
+  const cleanup = { kind: 'wait', id: 'cleanup', document: { text: 'Clean up', references: [], attachments: [] } } as const;
+  const fingerprint = { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: [] } as const;
+  const positional = { version: 1, defaults: {}, blocks: [producer, { ...cleanup, runWhen: 'always' }],
+    observationFingerprint: fingerprint };
+  const grouped = { ...positional, blocks: [{ kind: 'group', id: 'checks', body: [producer], always: [cleanup] }],
+    observationFingerprint: { ...fingerprint, producer: { ...fingerprint.producer, blockId: 'checks' }, path: ['check'] } };
+  const metadata = { title: 'Checks' };
+  const refusal = { ok: false, errorCode: 'invalid_input', details: { issues: [{
+    code: 'legacy_run_when_requires_manual_migration', path: '/blocks/1/runWhen', blockId: 'cleanup',
+  }] } };
+
+  function harness() {
+    let row: Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>> = null;
+    const unused = (): never => { throw new Error('unexpected_effect'); };
+    const definitions = createWorkflowDefinitionActions({
+      encodeListCursor: unused,
+      artifactStore: {
+        read: async () => row,
+        list: unused,
+        create: async ({ artifactId, header, body }) => {
+          row = { artifactId, header, body, ownerAccountId: 'account', access: 'owner',
+            revision: { headerVersion: 1, bodyVersion: 1 } };
+        },
+        update: async ({ header, body }) => {
+          const revision = { headerVersion: 2, bodyVersion: 2 };
+          row = { ...row!, header, body, revision };
+          return { ok: true, revision };
+        },
+        delete: unused,
+      },
+    });
+    const execute = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions, runs: { execute: unused } });
+    return { execute, stored: () => row };
+  }
+
+  it('refuses create before writing an Artifact and saves explicit Group cleanup', async () => {
+    const { execute, stored } = harness();
+    const context = { surface: 'ui' } as const;
+    const create = (candidate: unknown) => execute({
+      actionId: 'workflow.definition.create', input: { definitionId, metadata, definition: candidate }, context,
+    });
+    expect(await create(positional)).toMatchObject(refusal);
+    expect(stored()).toBeNull();
+
+    expect(await create(grouped)).toMatchObject({ definitionId });
+    expect(await execute({ actionId: 'workflow.definition.get', input: { definitionId }, context }))
+      .toMatchObject({ definition: { blocks: grouped.blocks, observationFingerprint: grouped.observationFingerprint } });
+  });
+
+  it('refuses update without overwriting the openable revision', async () => {
+    const { execute, stored } = harness();
+    const context = { surface: 'ui' } as const;
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    expect(await execute({ actionId: 'workflow.definition.create',
+      input: { definitionId, metadata, definition: grouped }, context })).toMatchObject({ definitionId, revision });
+    expect(await execute({ actionId: 'workflow.definition.update',
+      input: { definitionId, metadata, definition: positional, expectedRevision: revision }, context })).toMatchObject(refusal);
+    expect(stored()?.revision).toEqual(revision);
+    expect(await execute({ actionId: 'workflow.definition.get', input: { definitionId }, context }))
+      .toMatchObject({ revision, definition: { blocks: grouped.blocks, observationFingerprint: grouped.observationFingerprint } });
+  });
+});
+
 it('preserves Store copy lineage and inert Automation recipes across ordinary Workflow edits', async () => {
   const storeCopy = {
     lineage: {

@@ -126,9 +126,7 @@ function writeRetryConsent(
 
 /**
  * When-and-failure rows for one block (Plan D r12 FD2, audit D3): the block's own typed failure handling and retries.
- * The retired positional `runWhen` is never offered; a block that still carries one (an older definition) reads it and
- * updates the whole definition through the canonical ordered-sequence migration
- * (`prepareEditableWorkflowDefinitionV1`), which refuses with a manual-update reason rather than rewiring it here.
+ * Older failure branches can be converted through the shared authoring helper. Positional cleanup needs an explicit Group.
  */
 export function WorkflowStepFailureOptions(
   props: Readonly<{
@@ -183,7 +181,7 @@ export function WorkflowStepFailureOptions(
             trackKey="run-when"
             labelAlign="control"
             note={
-              manual ? (
+              legacy === 'always' || manual ? (
                 <Text style={workflowEditorStyles.actionFieldNote}>
                   {t('workflows.stepFailure.legacyManual')}
                 </Text>
@@ -199,19 +197,18 @@ export function WorkflowStepFailureOptions(
                       : t('workflows.runWhen.regardless'),
                 })}
               </Text>
-              <TextLinkButton
-                label={t('workflows.stepFailure.legacyUpdate')}
-                tone="quiet"
-                onPress={() => {
-                  const prepared = prepareEditableWorkflowDefinitionV1(
-                    draft,
-                    'save',
-                  );
-                  if (prepared.editability !== undefined) setManual(true);
-                  else onChange(prepared.definition);
-                }}
-                testID={`${testIDPrefix}-legacy-run-when-update`}
-              />
+              {legacy === 'failure' ? (
+                <TextLinkButton
+                  label={t('workflows.stepFailure.legacyUpdate')}
+                  tone="quiet"
+                  onPress={() => {
+                    const prepared = prepareEditableWorkflowDefinitionV1(draft);
+                    if (prepared.editability !== undefined) setManual(true);
+                    else onChange(prepared.definition);
+                  }}
+                  testID={`${testIDPrefix}-legacy-run-when-update`}
+                />
+              ) : null}
             </View>
           </WorkflowFieldPair>
         </View>

@@ -138,13 +138,11 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
         });
         return () => { controller.abort(); retirement.dispose(); };
     }, [attempt, lifetime, seed]);
-    const save = async ({ definition, upgradeLegacy = false, compareConflict }: Readonly<{
+    const save = async ({ definition, compareConflict }: Readonly<{
         definition?: WorkflowDefinitionV1;
-        upgradeLegacy?: boolean;
         compareConflict?: () => void;
     }> = {}) => {
         if (!baseline || saving.current || !isCurrent()) return false;
-        if (upgradeLegacy && baseline.editability?.issue.code !== 'legacy_run_when_requires_save') return false;
         if (definition && baseline.editability !== undefined) return false;
         saving.current = true;
         setPending(true);
@@ -160,22 +158,16 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
             const result = await saveRepositoryWorkflowEditorDefinition({ ...seed, accountLifetime: lifetime,
                 expectedHash: baseline.digest,
                 content: definition && authoredDocument ? { ...readWorkflowDocumentAuthoredDetailsV1(authoredDocument), definition } : { yaml: value },
-                changed: upgradeLegacy || (definition ? visualDirty : value !== baseline.yaml) });
+                changed: definition ? visualDirty : value !== baseline.yaml });
             if (!result || !isCurrent()) return false;
-            if (upgradeLegacy) {
-                // The Machine normalized the authored bytes. Only it can return the migrated file.
-                setBaseline({ ...baseline, ...result });
-                retry();
-            } else {
-                // The Machine accepted the write; reuse the document owner to advance the local saved projection.
-                const parsed = definition === undefined ? await parseWorkflowDocumentYamlIngressV1(value) : undefined;
-                if (!isCurrent()) return false;
-                const savedDocument = parsed?.ok ? parsed.document : authoredDocument;
-                const savedYaml = authoredYaml ?? value;
-                setBaseline({ ...baseline, ...result, yaml: savedYaml,
-                    ...(savedDocument ? { document: savedDocument } : {}) });
-                setYaml(savedYaml);
-            }
+            // The Machine accepted the write; reuse the document owner to advance the local saved projection.
+            const parsed = definition === undefined ? await parseWorkflowDocumentYamlIngressV1(value) : undefined;
+            if (!isCurrent()) return false;
+            const savedDocument = parsed?.ok ? parsed.document : authoredDocument;
+            const savedYaml = authoredYaml ?? value;
+            setBaseline({ ...baseline, ...result, yaml: savedYaml,
+                ...(savedDocument ? { document: savedDocument } : {}) });
+            setYaml(savedYaml);
             setVisualSeed(undefined);
             setVisualDirty(false);
             setFailure(null);
@@ -186,7 +178,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
             if (isCurrent()) {
                 const problem = resolveRepositoryWorkflowProblem(error);
                 setFailure(problem);
-                if (problem.code === 'currentness_conflict' && !upgradeLegacy) {
+                if (problem.code === 'currentness_conflict') {
                     if (compareConflict) compareConflict();
                     else void compareYamlWithFile(value, { afterSaveConflict: true });
                 }
@@ -313,9 +305,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
             {notice}
             <SurfaceStateCard size="line" kind="warning" testID="workflow-repository-legacy-read-only"
                 title={t(`workflows.issue.${baseline.editability.issue.code}`)}
-                action={baseline.editability.issue.code === 'legacy_run_when_requires_save'
-                    ? { label: t('common.save'), disabled, onPress: () => { void save({ upgradeLegacy: true }); } }
-                    : { label: t('workflows.destination.repository.yaml'), disabled, onPress: () => { void showYaml(); } }} />
+                action={{ label: t('workflows.destination.repository.yaml'), disabled, onPress: () => { void showYaml(); } }} />
         </>} machineName={machineName}
         pending={pending} authorized={authorized} dirty={dirty} setDirty={setVisualDirty} readFile={readFile}
         onSave={(definition, compareConflict) => save(visualDirty ? { definition, compareConflict } : { compareConflict })}

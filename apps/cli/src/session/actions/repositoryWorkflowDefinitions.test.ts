@@ -143,27 +143,24 @@ describe('repository Workflow save', () => {
     expect(opened.document).toMatchObject({ title: 'Third title', description: 'Third description' });
   });
 
-  it('opens a legacy cleanup read-only and upgrades its position only on explicit save', async () => {
+  it('opens positional cleanup read-only and preserves the file when save is refused', async () => {
     const { open, rootPath } = await fixture();
     const legacy = `${initial}    - kind: wait\n      id: cleanup\n      runWhen: always\n      document: {text: Clean, references: [], attachments: []}\n    - kind: wait\n      id: next\n      document: {text: Continue, references: [], attachments: []}\n`;
     const absolutePath = join(rootPath, path);
     await writeFile(absolutePath, legacy);
     const owner = open('author', person);
     await expect(owner.getEditable(workflow)).resolves.toMatchObject({
-      digest: digest(legacy), yaml: legacy, editability: { kind: 'read_only', issue: { code: 'legacy_run_when_requires_save' } },
+      digest: digest(legacy), yaml: legacy, editability: { kind: 'read_only', issue: { code: 'legacy_run_when_requires_manual_migration' } },
     });
     expect(await readFile(absolutePath, 'utf8')).toBe(legacy);
     await expect(owner.get(workflow)).resolves.toMatchObject({ document: { definition: { blocks: [
       { id: 'review' }, { id: 'cleanup', runWhen: 'always' }, { id: 'next' },
     ] } } });
 
-    await owner.update({ workflow, expectedHash: digest(legacy), yaml: legacy });
-    const upgraded = await owner.getEditable(workflow);
-    expect(upgraded.editability).toBeUndefined();
-    expect(upgraded.document.definition.blocks).toMatchObject([
-      { kind: 'group', body: [{ id: 'review' }], always: [{ id: 'cleanup' }] }, { id: 'next' },
-    ]);
-    expect(await readFile(absolutePath, 'utf8')).not.toContain('runWhen');
+    await expect(owner.update({ workflow, expectedHash: digest(legacy), yaml: legacy })).rejects.toMatchObject({
+      code: 'invalid_input', details: { issues: [{ code: 'legacy_run_when_requires_manual_migration', blockId: 'cleanup' }] },
+    });
+    expect(await readFile(absolutePath, 'utf8')).toBe(legacy);
   });
 
   it.each(['agent', 'mcp'] as const)('leaves %s-written bytes for review even with existing person approval', async surface => {
