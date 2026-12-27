@@ -666,6 +666,98 @@ describe('Environment draft Machine Home', () => {
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
+  it('joins a pending copy restore after reopening before clearing its snapshot', async () => {
+    const { DeploymentCopyRestoreContinuation } = await import('./DeploymentCopyRestoreContinuation');
+    const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
+    const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
+    const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions');
+    const { readDeploymentActionOperationRequestIdV1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+    const rpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+    const homeId = `srv_${'6'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Copy recovery', serverUrl: 'https://copy-recovery.test',
+      accountId: 'alice', serverIdentityId: homeId, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const detail = createDeploymentEnvironmentDetailV1();
+    const environment = { ...detail.environment, id: 'copy', serverId: homeId, revision: 3, projectSourceId: 'source-app',
+      runtimeTargetLinkId: 'copy-target', controllerMachineId: 'runtime' };
+    const link = createDeploymentTargetLinkHeaderV1({ id: 'copy-target', environmentId: environment.id,
+      state: 'deployed', activeDeploymentId: 'copy-deploy', machines: ['runtime'],
+      members: [{ machineId: 'runtime', installationId: 'runtime-installation', state: 'active' }] });
+    const picks = ['db', 'reporting'].map((service, index) => ({ service, deploymentId: 'original-deploy',
+      source: { kind: 'repository' as const, snapshotId: String(index + 1).repeat(64), backupOperationId: `${service}-backup`,
+        origin: { environmentId: detail.environment.id, targetLinkId: 'original-target' } } }));
+    const first = picks[0]!;
+    const prepareInput = { serverId, mode: 'prepare', environmentId: environment.id, targetLinkId: link.id, expectedRevision: 2,
+      machineId: 'runtime', installationId: 'runtime-installation', deploymentId: first.deploymentId,
+      source: first.source, destination: { kind: 'database', service: first.service, database: 'app' } };
+    const restoreAction = 'deployments.backups.restore';
+    const requestId = readDeploymentActionOperationRequestIdV1(restoreAction, { ...prepareInput, mode: 'confirm', prepareOperationId: 'prep-db' });
+    const domainRef = { kind: 'deploymentEnvironment', serverId: homeId, environmentId: environment.id };
+    const operation = { version: 1, revision: 1, actionId: restoreAction, scope: { accountId: 'alice', machineId: 'runtime' },
+      title: 'Restore backup', createdAt: 1, startedAt: 2, cancellation: 'supported', domainRef };
+    const prepare = { ...operation, state: 'succeeded', operationId: 'prep-db', settledAt: 3 };
+    const confirm = { ...operation, state: 'running', operationId: 'confirm-db', requestId };
+    const joined = createDeferred<void>();
+    const finished = createDeferred<void>();
+    const writes: unknown[] = [];
+    const read = vi.spyOn(rpc, 'machineRpcWithServerScope')
+      .mockImplementation(async <R, A>(params: Parameters<typeof rpc.machineRpcWithServerScope<R, A>>[0]): Promise<R> => {
+        const input = readRecord(params.payload);
+        const answer = (value: unknown) => value as R;
+        if (params.method === ACTION_OPERATION_RPC_METHODS_V2.list) {
+          expect(params.machineId).toBe('runtime');
+          if (input?.requestIdentity) {
+            expect(input.requestIdentity).toEqual({ actionId: restoreAction, requestId });
+            return answer({ items: [confirm], nextCursor: null });
+          }
+          return answer({ items: [prepare], nextCursor: null });
+        }
+        if (params.method !== ACTION_OPERATION_RPC_METHODS_V2.get) throw new Error(`Unexpected RPC ${params.method}`);
+        if (input?.operationId === 'prep-db') return answer({ kind: 'found', operation: { ...prepare,
+          result: { kind: 'prepared', operationId: 'prep-db', evidence: { input: prepareInput } } } });
+        expect(input).toEqual({ operationId: 'confirm-db', waitForTerminal: true });
+        joined.resolve(undefined);
+        await finished.promise;
+        return answer({ kind: 'found', operation: { ...confirm, state: 'succeeded', settledAt: 4,
+          result: { kind: 'restored', verified: true, nextAction: 'none', evidence: {} } } });
+      });
+    try {
+      await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({
+        id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now(),
+      })]);
+      const artifact = await account.createArtifactDocument({ artifactId: 'copy-content',
+        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Copy' },
+        body: JSON.stringify({ ...detail.content, name: 'Copy', pendingCopyRestores: picks }) });
+      homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: {
+        id: 'source-app', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
+        createdByAccountId: 'alice', repository, defaultRef: 'main' } } });
+      homes.answer(serverId, 'GET /v1/deployments/environments/copy', { body: {
+        ok: true, environment: { ...environment, contentArtifactId: artifact.artifactId,
+          contentHeaderVersion: artifact.revision.headerVersion, contentBodyVersion: artifact.revision.bodyVersion },
+        targetLinks: [link], secretScope: detail.secretScope,
+      } });
+      await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
+        actionId: 'deployments.environments.update', tokenEpoch: 0, execute: input => {
+          writes.push(input);
+          return { ok: true, environmentId: environment.id, revision: 4 };
+        } });
+      const screen = await renderScreen(<DeploymentCopyRestoreContinuation lifetime={account.accountLifetime} source={detail}
+        name="Copy" environmentId={environment.id} projectSourceId="source-app" onApprovalRequested={() => {}} onOpen={() => {}} />);
+      try {
+        await waitForHomeGovernance(() => expect(read).toHaveBeenCalledWith(expect.objectContaining({
+          payload: { operationId: 'confirm-db', waitForTerminal: true },
+        })));
+        await joined.promise;
+        expect(writes).toEqual([]);
+        finished.resolve(undefined);
+        await waitForHomeGovernance(() => expect(writes).toHaveLength(1));
+        expect(writes[0]).toMatchObject({ environmentId: 'copy', expectedRevision: 3,
+          patch: { completedCopyRestore: { service: 'db', snapshotId: first.source.snapshotId } } });
+      } finally { finished.resolve(undefined); await screen.unmount(); }
+    } finally { read.mockRestore(); account.dispose(); storage.setState(previous); }
+  });
+
   it.each(['the person picks', 'the newest is already chosen', 'the chosen backup has disappeared', 'listing the chosen backup fails once', 'two pickers share a pending list'] as const)('handles a verified PostgreSQL backup when %s', async choice => {
     const manual = choice === 'the person picks';
     const shared = choice === 'two pickers share a pending list';
@@ -713,7 +805,6 @@ describe('Environment draft Machine Home', () => {
     let copies = 0;
     let deploys = 0;
     const onSaved = vi.fn();
-    const onCopyRestoreStatus = vi.fn();
     try {
       homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: {
         id: 'source-app', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
@@ -721,16 +812,22 @@ describe('Environment draft Machine Home', () => {
       await publishMachineInventoryForTest(account.accountLifetime.scope,
         [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
       const { template: _template, backup: _backup, ...copiedContent } = detail.content;
+      const pendingCopyRestores = [{ service: 'db', deploymentId: 'source-deploy', source: { kind: 'repository' as const, snapshotId,
+        backupOperationId: 'source-capture', origin: { environmentId, targetLinkId: link.id } } }];
       const artifact = await account.createArtifactDocument({ artifactId: 'copied-content',
-        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Copy' }, body: JSON.stringify({ ...copiedContent, name: 'Copy' }) });
-      const copiedEnvironment = { ...detail.environment, id: 'copied-environment', revision: 1, runtimeTargetLinkId: 'copied-link',
+        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Copy' },
+        body: JSON.stringify({ ...copiedContent, name: 'Copy', pendingCopyRestores }) });
+      let copiedEnvironment = { ...detail.environment, id: 'copied-environment', revision: 1, runtimeTargetLinkId: 'copied-link',
         contentArtifactId: artifact.artifactId, contentHeaderVersion: artifact.revision.headerVersion, contentBodyVersion: artifact.revision.bodyVersion };
       const copiedLink = createDeploymentTargetLinkHeaderV1({ id: copiedEnvironment.runtimeTargetLinkId, environmentId: copiedEnvironment.id,
         state: 'configured', activeDeploymentId: undefined,
         machines: ['runtime'], members: [{ machineId: 'runtime', installationId: 'runtime-installation', state: 'joining' }] });
-      homes.answer(serverId, `GET /v1/deployments/environments/${copiedEnvironment.id}`, { body: {
+      const presentCopy = () => homes.answer(serverId, `GET /v1/deployments/environments/${copiedEnvironment.id}`, { body: {
         ok: true, environment: copiedEnvironment, targetLinks: [copiedLink], secretScope: detail.secretScope,
       } });
+      presentCopy();
+      homes.answer(serverId, `GET /v1/deployments/environments/${copiedEnvironment.id}/deployments`,
+        { body: { ok: true, items: [], nextCursor: null } });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
         actionId: 'deployments.backups.inventory', tokenEpoch: 0, execute: async raw => {
           expect(raw).toMatchObject({ environmentId, targetLinkId: link.id, deploymentId: 'source-deploy', configRevision: 1 });
@@ -775,15 +872,20 @@ describe('Environment draft Machine Home', () => {
           copies++;
           return { ok: true, environmentId: copiedEnvironment.id, revision: copiedEnvironment.revision,
             projectSourceId: copiedEnvironment.projectSourceId, runtimeTargetLinkId: copiedLink.id,
-            copyRestores: [{ service: 'db', deploymentId: 'source-deploy', source: { kind: 'repository', snapshotId,
-              backupOperationId: 'source-capture', origin: { environmentId, targetLinkId: link.id } } }] };
+            copyRestores: pendingCopyRestores };
         } });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
-        actionId: 'deployments.templates.instantiate', tokenEpoch: 0, execute: input => {
+        actionId: 'deployments.templates.instantiate', tokenEpoch: 0, execute: async input => {
           expect(input).toMatchObject({ environment: { environmentId: copiedEnvironment.id, expectedRevision: copiedEnvironment.revision },
             destination: { kind: 'copiedDefinition', services: ['db'], source: { environmentId, expectedRevision: detail.environment.revision } } });
-          return latest ? { kind: 'reattached', environmentId: copiedEnvironment.id, revision: copiedEnvironment.revision, targetLinkId: copiedLink.id }
-            : { errorCode: 'source_changed' };
+          if (!latest) return { errorCode: 'source_changed' };
+          const attached = await account.createArtifactDocument({ artifactId: 'attached-copy-content',
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Copy' },
+            body: JSON.stringify({ ...copiedContent, name: 'Copy', pendingCopyRestores, template: detail.content.template }) });
+          copiedEnvironment = { ...copiedEnvironment, revision: 2, contentArtifactId: attached.artifactId,
+            contentHeaderVersion: attached.revision.headerVersion, contentBodyVersion: attached.revision.bodyVersion };
+          presentCopy();
+          return { kind: 'reattached', environmentId: copiedEnvironment.id, revision: copiedEnvironment.revision, targetLinkId: copiedLink.id };
         }, failure: () => latest ? null : ({ error: 'source_changed', errorCode: 'source_changed' }) });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
         actionId: 'deployments.deploy', tokenEpoch: 0, deploymentSource: { id: 'source-app', revision: 1 }, execute: (input, transport) => {
@@ -797,7 +899,7 @@ describe('Environment draft Machine Home', () => {
           : { error: 'deployment_conflict', errorCode: 'deployment_conflict' } });
       const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app"
         phone={false} actions={createDeploymentActions(account.accountLifetime, 'source-app')} copyFrom={detail} copyLatestBackup={latest ? 'latest' : exact ? { service: 'reporting', snapshotId: requestedSnapshot } : undefined}
-        onApprovalRequested={() => {}} onSaved={onSaved} onCopyRestoreStatus={onCopyRestoreStatus} onDiscard={() => {}} />);
+        onApprovalRequested={() => {}} onSaved={onSaved} onDiscard={() => {}} />);
       try {
         const id = `project-deployments.draft.copy.native:${exact ? 'reporting' : 'db'}`;
         const create = () => screen.findAllByType(PageHeader)[0]!.props.primaryAction;
@@ -872,7 +974,6 @@ describe('Environment draft Machine Home', () => {
         await act(async () => screen.findAllByType(PageHeader)[0]!.props.primaryAction.onPress());
         const restore = 'project-deployments.draft.copy.restore';
         if (latest) {
-          expect(onCopyRestoreStatus).toHaveBeenCalledExactlyOnceWith('copied-environment', 'pending');
           // Create copy already said yes: its database starts by itself, and only a failure waits for the person.
           await waitForHomeGovernance(() => expect(screen.findByTestId(`${restore}.retry`), screen.getTextContent()).not.toBeNull());
           await screen.pressByTestIdAsync(`${restore}.failed-details-toggle`);

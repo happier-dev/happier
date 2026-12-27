@@ -452,7 +452,6 @@ export const DeploymentEnvironmentDraft = React.memo(
       /** Optional pre-started platform target declarations shared by the caller (e.g. overlapped with catalog resolution). */
       platforms?: ReturnType<typeof useDeploymentPlatformTargets>;
       onDiscard: () => void;
-      onCopyRestoreStatus?: (environmentId: string, status: 'pending' | 'restoring' | undefined) => void;
       /** The Machine the door already chose (Deploy an app here); the person's own choice still wins. */
       initialMachineId?: string | null;
       /** Pre-selected folder checkout when Publish opens from a Project without a saved Source. */
@@ -616,7 +615,6 @@ export const DeploymentEnvironmentDraft = React.memo(
     const [choosingNative, setChoosingNative] = React.useState<string | null>(null);
     const [copyRestore, setCopyRestore] = React.useState<Readonly<{
       environmentId: string; projectSourceId: string;
-      restores: React.ComponentProps<typeof DeploymentCopyRestoreContinuation>['restores'];
     }> | null>(null);
     const nativeCopySource = React.useMemo(() => {
       const source = props.copyFrom;
@@ -1238,7 +1236,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           if (place.kind === 'machine') setMachineId(place.machine.id);
           if (targetKey !== null) setTargetKey(targetKey);
         };
-        let copyRestores: React.ComponentProps<typeof DeploymentCopyRestoreContinuation>['restores'] | undefined;
+        let continuesCopyRestore = false;
         if (!createdEnvironment) {
           if (!run) return;
           const created = await run();
@@ -1251,7 +1249,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           createdEnvironment = { environmentId: created.environmentId, revision: created.revision,
             projectSourceId: created.projectSourceId ?? attachProject?.id ?? resolvedPastedSource?.id ?? sourceId ?? undefined };
           keepSavedDraft(createdEnvironment, created.runtimeTargetLinkId ? { id: created.runtimeTargetLinkId, provider: null } : null);
-          copyRestores = created.copyRestores;
+          continuesCopyRestore = Boolean(created.copyRestores?.length);
           runtimeTargetLinkId = created.runtimeTargetLinkId ?? null;
         }
         const attachProject = pendingAttachProjectRef.current;
@@ -1272,11 +1270,9 @@ export const DeploymentEnvironmentDraft = React.memo(
           setSavedPastedSource(persisted.source);
           pendingAttachProjectRef.current = null;
         }
-        if (copyRestores?.length) {
+        if (continuesCopyRestore) {
           if (createdEnvironment.projectSourceId) {
-            setCopyRestore({ environmentId: createdEnvironment.environmentId, projectSourceId: createdEnvironment.projectSourceId,
-              restores: copyRestores });
-            props.onCopyRestoreStatus?.(createdEnvironment.environmentId, 'pending');
+            setCopyRestore({ environmentId: createdEnvironment.environmentId, projectSourceId: createdEnvironment.projectSourceId });
           } else {
             openSavedEnvironment(createdEnvironment.environmentId, createdEnvironment.projectSourceId);
           }
@@ -1939,7 +1935,6 @@ export const DeploymentEnvironmentDraft = React.memo(
       const source = props.copyFrom;
       return <DeploymentCopyRestoreContinuation {...copyRestore} name={name.trim() || t('projects.deployments.newEnvironment')} lifetime={props.lifetime} source={source}
         onApprovalRequested={props.onApprovalRequested}
-        onRestoreStatus={status => props.onCopyRestoreStatus?.(copyRestore.environmentId, status)}
         onOpenSource={() => openSavedEnvironment(source.environment.id, source.environment.projectSourceId)}
         onOpen={() => openSavedEnvironment(copyRestore.environmentId, copyRestore.projectSourceId)} />;
     }

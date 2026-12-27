@@ -161,6 +161,18 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 currentContent = previous.content;
                 previousDefinition = previous.content.definition;
                 let desiredTemplate = previous.content.template;
+                let pendingCopyRestores = previous.content.pendingCopyRestores;
+                const completed = request.input.patch?.completedCopyRestore;
+                if (completed && pendingCopyRestores) {
+                    if (!currentReference) return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
+                    const remaining = pendingCopyRestores.filter(pick =>
+                        pick.service !== completed.service || pick.source.snapshotId !== completed.snapshotId);
+                    if (remaining.length !== pendingCopyRestores.length) {
+                        pendingCopyRestores = remaining.length ? remaining : undefined;
+                        candidate = { ...candidate, content: { ...candidate.content, pendingCopyRestores } };
+                        preparedContent = { input: request.input, environment: loaded.environment };
+                    }
+                }
                 let desiredOwnServer = previous.content.ownServer;
                 let desiredPreviewTemplate = previous.content.previewTemplate;
                 let desiredTelemetryFunnel = previous.content.telemetryFunnel;
@@ -286,7 +298,8 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 }
                 // This check owns opened content in both Account modes. An E2EE
                 // server cannot inspect this private leaf on the client's behalf.
-                if (!isDeepStrictEqual(desiredTemplate, candidate.content.template)
+                if (!isDeepStrictEqual(pendingCopyRestores, candidate.content.pendingCopyRestores)
+                    || !isDeepStrictEqual(desiredTemplate, candidate.content.template)
                     || !isDeepStrictEqual(desiredOwnServer, candidate.content.ownServer)
                     || !isDeepStrictEqual(desiredPreviewTemplate, candidate.content.previewTemplate)
                     || !isDeepStrictEqual(desiredTelemetryFunnel, candidate.content.telemetryFunnel)

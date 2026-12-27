@@ -47,8 +47,17 @@ function stateWord(screen: { findAllByType: (type: unknown) => Array<{ props: Re
 }
 
 describe('Environment detail in a split pane', () => {
-    it.each(['pending', 'restoring', undefined] as const)('opens the copied Environment after reload with restore status %s', async (status) => {
-        const detail = createDeploymentEnvironmentDetailV1();
+    it.each([{ services: ['ledger', 'audit'] }, { services: ['audit'] }, { services: [] }])('shows saved database restores from an Environment route ($services)', async ({ services }) => {
+        const original = createDeploymentEnvironmentDetailV1();
+        const detail = { ...original, content: {
+            ...original.content!,
+            pendingCopyRestores: services.map(service => ({
+                service,
+                deploymentId: 'original-release',
+                source: { kind: 'repository' as const, snapshotId: `snapshot-${service}`,
+                    backupOperationId: `backup-${service}`, origin: { environmentId: 'original', targetLinkId: 'original-link' } },
+            })),
+        } };
         const scope = { serverId: 'home', accountId: 'account-owner', projectSourceId: 'source-app' };
         const controller = createDeploymentReadControllerV1({ scope, transport: {
             listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
@@ -59,17 +68,21 @@ describe('Environment detail in a split pane', () => {
         const navigation = { push: () => {}, replace: () => {}, back: () => {} };
         const screen = await renderScreen(<AccountNoticeInvestigationBoundary>
             <DestinationInstanceContext.Provider value={{ tabId: 'pane-a',
-                ref: { kind: 'route', params: { deploymentEnvironment: detail.environment.id, newDefinition: 'local',
-                    deploymentCopyRestore: status } } as never,
+                ref: { kind: 'route', params: { deploymentEnvironment: detail.environment.id } } as never,
                 pathname: '/deployments/source-app', focused: true, visible: true, isFocused: () => true, navigation }}>
                 <Page controller={controller} />
             </DestinationInstanceContext.Provider>
         </AccountNoticeInvestigationBoundary>);
         try {
             await vi.waitFor(() => expect(screen.findByTestId('project-deployments.environment.header')).not.toBeNull());
-            if (status === 'pending') expect(screen.getTextContent()).toContain('The copy’s data wasn’t restored.');
-            else if (status === 'restoring') expect(screen.getTextContent()).toContain('The data restore was interrupted.');
-            else expect(screen.findByTestId('project-deployments.environment.copyRestore')).toBeNull();
+            const banner = screen.findByTestId('project-deployments.environment.copyRestore');
+            if (services.length) {
+                expect(banner).not.toBeNull();
+                for (const service of services) expect(screen.getTextContent()).toContain(service);
+                expect(screen.findByTestId('project-deployments.environment.copyRestore.continue')).not.toBeNull();
+            } else {
+                expect(banner).toBeNull();
+            }
             expect(screen.findByTestId('project-deployments.draft.copy.restore')).toBeNull();
         } finally {
             await screen.unmount();

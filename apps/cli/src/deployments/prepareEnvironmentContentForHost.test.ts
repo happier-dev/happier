@@ -79,6 +79,8 @@ describe('opened Environment content preparation', () => {
         ['plain', 'release settings with a carried fork policy'],
         ['e2ee', 'release settings'],
         ['e2ee', 'a saved watcher pin'],
+        ['plain', 'completed copy restores'],
+        ['e2ee', 'completed copy restores'],
     ] as const)('saves %s Environment content for %s', async (mode, change) => {
         const detail = createDeploymentEnvironmentDetailV1();
         if (change === 'release settings with a carried fork policy') {
@@ -142,6 +144,31 @@ describe('opened Environment content preparation', () => {
         const input = { serverId: 'home', environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
             contentArtifactId: detail.environment.contentArtifactId, contentHeaderVersion: detail.environment.contentHeaderVersion,
             contentBodyVersion: detail.environment.contentBodyVersion, patch };
+        if (change === 'completed copy restores') {
+            const picks = ['db', 'reporting'].map((service, index) => ({
+                service, deploymentId: 'original-deploy', source: { kind: 'repository' as const,
+                    snapshotId: String(index + 1).repeat(64), backupOperationId: `${service}-backup`,
+                    origin: { environmentId: 'original', targetLinkId: 'original-link' } },
+            }));
+            detail.content.pendingCopyRestores = picks;
+            let reference = input;
+            for (const [index, pick] of picks.entries()) {
+                const result = await deps.deploymentAction!('deployments.environments.update', { ...reference,
+                    patch: { completedCopyRestore: { service: pick.service, snapshotId: pick.source.snapshotId } } }, {});
+                expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+                expect(updates.at(-1)).toMatchObject({ patch: {} });
+                const artifactId = [...created.keys()].at(-1)!;
+                const opened = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read(artifactId, {
+                    prepareRecipients: false, includeSharedAudience: false,
+                }));
+                const content = DeploymentEnvironmentContentV1Schema.parse(parseInlineBody(opened));
+                expect(content.pendingCopyRestores).toEqual(index === 0 ? picks.slice(1) : undefined);
+                detail.environment.contentArtifactId = artifactId;
+                detail.environment.revision++;
+                reference = { ...reference, contentArtifactId: artifactId, expectedRevision: detail.environment.revision };
+            }
+            return;
+        }
         if (change === 'a saved watcher pin') {
             const collector = { machineId: 'collector', installationKeyFingerprint: 'c'.repeat(43) };
             const existing = { machineId: 'existing', installationId: 'existing-installation',

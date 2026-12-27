@@ -505,6 +505,7 @@ describe('authored Environment creation through protected preparation and the ex
         expect(artifact?.provenance?.savedBy).toEqual({ kind: 'person', accountId: 'owner' });
         expect(opened.content).not.toHaveProperty('previewProvenance');
         expect(opened.content).not.toHaveProperty('backup');
+        expect(opened.content).not.toHaveProperty('pendingCopyRestores');
         expect(opened.content.secretAnchor).toEqual(mode === 'plain' ? undefined
             : { value: expect.not.stringMatching(new RegExp(source.content.secretAnchor!.value, 'u')) });
         for (const key of ['activeDeploymentId', 'runtimeTargetLinkId', 'preview', 'grants']) expect(prepared).not.toHaveProperty(key);
@@ -642,6 +643,13 @@ describe('authored Environment creation through protected preparation and the ex
             source: { kind: 'repository', snapshotId: capture.snapshotId, backupOperationId: capture.backupOperationId,
                 origin: { environmentId: source.environment.id, targetLinkId: runtimeLink.id } } }] },
             review: { included: expect.arrayContaining(['data:db:restoreBackup']) } });
+        if ('errorCode' in restoreCopy) throw new Error(restoreCopy.errorCode);
+        const preparedRestore = await materializeCopy(restoreCopy);
+        const restoreArtifact = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => store.read(preparedRestore.contentArtifactId,
+            { prepareRecipients: false, includeSharedAudience: false }));
+        expect(readDeploymentEnvironmentArtifactV1(preparedRestore, restoreArtifact)).toMatchObject({
+            ok: true, content: { pendingCopyRestores: restoreCopy.copyPlan.restores },
+        });
         await expect(resolveEnvironmentCreateCopyForHost({ input: restoreInput({ ...restoreChoice, service: 'unattached' }),
             context: requesterContext }, host)).resolves.toMatchObject({ ok: false, errorCode: 'target_mismatch' });
         const platformRestore = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ ...restoreInput(),

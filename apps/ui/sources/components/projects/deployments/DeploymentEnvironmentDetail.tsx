@@ -40,6 +40,7 @@ import { resolvePluginPageForRoute } from '@/components/plugins/pages/pluginPage
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { DeploymentCopyRestoreContinuation } from './DeploymentCopyRestoreContinuation';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import {
   PageHeader,
@@ -266,7 +267,6 @@ export const DeploymentEnvironmentDetail = React.memo(
     props: Readonly<{
       controller: DeploymentReadControllerV1;
       environmentId: string;
-      copyRestoreStatus?: 'pending' | 'restoring';
       demand: DeploymentReadDemandV1;
       accountId: string;
       serverId: string;
@@ -336,6 +336,8 @@ export const DeploymentEnvironmentDetail = React.memo(
       props.demand,
     );
     const detail = environment.snapshot.value;
+    const pendingCopyRestores = detail?.content?.pendingCopyRestores;
+    const [continuingCopyRestore, setContinuingCopyRestore] = React.useState(false);
     const detailStoredDefinition = detail?.content?.definition.kind === 'stored';
     const reviewWithDefinition = React.useMemo(() => {
       if (!detailStoredDefinition || !props.review.openRecovery) return props.review;
@@ -1656,6 +1658,13 @@ export const DeploymentEnvironmentDetail = React.memo(
       }
     })();
 
+    if (continuingCopyRestore && props.lifetime) {
+      return <DeploymentCopyRestoreContinuation controller={props.controller} lifetime={props.lifetime}
+        name={detail.content?.name ?? t('projects.deployments.newEnvironment')}
+        environmentId={props.environmentId} projectSourceId={detail.environment.projectSourceId}
+        onApprovalRequested={props.review.request} onOpen={() => setContinuingCopyRestore(false)} />;
+    }
+
     const detachReview = props.detachReview;
     return (
       <View style={styles.page}>
@@ -1701,10 +1710,12 @@ export const DeploymentEnvironmentDetail = React.memo(
           <ItemGroup surface="none" header="none">
             <EnvironmentPageNavigation navigation={navigation} phone={props.phone} onSelect={selectPage} />
           </ItemGroup>
-          {props.copyRestoreStatus ? (
+          {pendingCopyRestores?.length ? (
             <AttentionBanner testID="project-deployments.environment.copyRestore" tone="warning"
-              title={t(props.copyRestoreStatus === 'pending'
-                ? 'projects.deployments.copy.restoreNotStarted' : 'projects.deployments.copy.restoreInterrupted')} />
+              title={t('projects.deployments.copy.restorePending')}
+              description={pendingCopyRestores.map(pick => pick.service).join(', ')}
+              action={props.lifetime ? { label: t('common.continue'), onPress: () => setContinuingCopyRestore(true),
+                testID: 'project-deployments.environment.copyRestore.continue' } : null} />
           ) : null}
           {/* One attention slot under the tabs (R3): only the highest-precedence notice; lower ones stay in their rows. */}
           {attentionNotice}

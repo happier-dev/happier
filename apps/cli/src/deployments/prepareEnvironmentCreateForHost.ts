@@ -233,6 +233,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                     serviceExports: preview.nativeTemplate.serviceExports }
                     : copy?.content?.ownServer ?? createOwnServerEnvironmentConfigurationV1(),
                 ...(preview.nativeTemplate ? { template: preview.nativeTemplate.template } : {}),
+                ...(copy?.copyPlan?.restores?.length ? { pendingCopyRestores: copy.copyPlan.restores } : {}),
                 ...(preview.provenance === undefined ? {} : { previewProvenance: preview.provenance,
                     ...(preview.confirmedSecretRecipients ? { confirmedSecretRecipients: preview.confirmedSecretRecipients } : {}),
                     ...(preview.sourceEnrollment ? { previewSourceEnrollment: preview.sourceEnrollment } : {}),

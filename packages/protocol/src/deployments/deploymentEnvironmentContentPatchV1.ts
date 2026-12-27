@@ -2,6 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { DeploymentRetainPreviousDeploymentsV1Schema } from '../projects/deploymentCreationDefaultsV1.js';
+import { DeploymentEnvironmentCopyRestoreV1Schema } from './deploymentEnvironmentCopyV1.js';
 import { DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
 import { DeploymentFolderDefinitionInputV1Schema, DeploymentIngressV1Schema, DeploymentRepositoryDefinitionInputV1Schema, DeploymentStoredDefinitionInputV1Schema,
     DeploymentPrivateServiceExportsV1Schema, DeploymentRailpackOverridesV1Schema, DeploymentTextV1Schema,
@@ -464,6 +465,8 @@ export const DeploymentEnvironmentContentPatchV1Schema = lazyZodSchema(() => z.s
     retainPreviousDeployments: z.optional(DeploymentRetainPreviousDeploymentsV1Schema),
     telemetryFunnel: z.optional(DeploymentTelemetryFunnelPatchV1Schema),
     savedHealthWatcherPin: z.optional(DeploymentSavedHealthWatcherPinV1Schema),
+    completedCopyRestore: z.optional(z.strictObject({ service: DeploymentEnvironmentCopyRestoreV1Schema.shape.service,
+        snapshotId: DeploymentEnvironmentCopyRestoreV1Schema.shape.source.shape.snapshotId })),
     previewTemplate: z.optional(z.nullable(DeploymentPreviewTemplateV1Schema)),
 }).check(z.refine(patch => patch.definition === undefined || patch.serviceEdit === undefined, {
     message: 'Choose either a full Compose definition or a single-service edit.',
@@ -471,7 +474,7 @@ export const DeploymentEnvironmentContentPatchV1Schema = lazyZodSchema(() => z.s
 
 /** These authored leaves travel only in the private invocation and prepared Artifact. */
 export const deploymentEnvironmentPrivateContentPatchFieldsV1 = { previewTemplate: true, definition: true, serviceEdit: true, railpack: true,
-    bindings: true, telemetryFunnel: true, savedHealthWatcherPin: true } as const;
+    bindings: true, telemetryFunnel: true, savedHealthWatcherPin: true, completedCopyRestore: true } as const;
 
 type MetadataPatch<T extends object> = Omit<T, keyof typeof deploymentEnvironmentPrivateContentPatchFieldsV1 | 'ownServer'> & {
     ownServer?: T extends { ownServer?: infer Policy } ? Omit<NonNullable<Policy>, 'serviceExports' | 'migration'> : never;

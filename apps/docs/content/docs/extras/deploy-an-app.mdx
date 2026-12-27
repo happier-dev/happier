@@ -845,9 +845,11 @@ stops when it can't first save the data it is about to replace.
 To rehearse a restore, open **Restore drill** in the Environment's backup
 settings or in the menu beside **Backups** on the database's page. It opens a
 copy of the Environment with its latest backup already chosen. Create the copy,
-follow its steps to restore the backup, then check the data there. If you reload
-before it finishes, the copy warns that its data wasn’t restored or that the
-restore was interrupted. The copy stays until you delete it. This works for a PostgreSQL database from the Store
+follow its steps to restore the backup, then check the data there. In 0.3
+development builds, you can reopen the copy from the sidebar or from another
+device. The Environment names the databases that still need their backups.
+Choose **Continue** to pick up the restore. The copy stays until you delete it.
+This works for a PostgreSQL database from the Store
 on your own Machine. It isn't offered for other databases, or for data that is
 backed up as a volume.
 
@@ -933,12 +935,12 @@ service, then select **Link this database** to attach it to the copy.
 ### Restore PostgreSQL when duplicating an Environment
 
 In 0.3 development builds, use **Duplicate** within the same Project and select
-a verified restore point for a native PostgreSQL service. After Create saves
-the new Environment, choose **Database template** and then **Deploy** to start
-the selected database. Open **Restore a backup** and complete **Check backup**
-and **Replace data**. Wait for verification before deploying the app that uses
-the database. The copy starts with empty MySQL and MongoDB databases even
-when the source has logical backups for them.
+a verified restore point for each native PostgreSQL service you want to copy.
+After **Create**, Happier starts the selected databases and restores their
+backups. If you leave, reopen the Environment and choose **Continue** beside
+the databases that still need their backups. Wait for the restore to finish
+before deploying the app that uses the database. The copy starts with empty
+MySQL and MongoDB databases even when the source has logical backups for them.
 
 Duplicate refuses a stored Compose app with a named or external volume because
 both Environments would use the same data. To create a separate Environment,

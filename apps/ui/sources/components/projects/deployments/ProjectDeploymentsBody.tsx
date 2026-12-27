@@ -254,7 +254,6 @@ const ProjectDeploymentsPage = React.memo(
     const params = useLocalSearchParams<Record<string, string | string[] | undefined>>();
     const routeEnvironmentId = readProjectRouteStringParam(params.deploymentEnvironment);
     const routeDeploymentId = readProjectRouteStringParam(params.deployment);
-    const copyRestoreStatus = readProjectRouteStringParam(params.deploymentCopyRestore);
     const routeDatabase = readProjectRouteStringParam(params.deploymentService);
     const routeDetachTarget = readProjectRouteStringParam(params.deploymentDetachTarget);
     const routeDefaults = readProjectRouteStringParam(params.deploymentSettings) === 'defaults';
@@ -330,7 +329,6 @@ const ProjectDeploymentsPage = React.memo(
         deployMachine: undefined,
         deploymentSettings: next.defaults ? 'defaults' : undefined,
         deploymentEnvironment: next.environmentId ?? undefined,
-        ...(next.environmentId !== routeEnvironmentId ? { deploymentCopyRestore: undefined } : {}),
         deployment: next.deploymentId ?? undefined,
         deploymentService: next.database ?? undefined,
         deploymentDetachTarget: undefined,
@@ -565,11 +563,6 @@ const ProjectDeploymentsPage = React.memo(
           else ownDraft?.promoteAfterCreate?.(id);
           void refresh();
         }}
-        onCopyRestoreStatus={(id, status) => router.setParams(status === 'pending' ? {
-          deploymentEnvironment: id, deploymentCopyRestore: status, deployment: undefined,
-          deploymentTab: undefined, deploymentSection: undefined, deploymentService: undefined,
-          deploymentSettings: undefined, deploymentDetachTarget: undefined, deploymentServiceEditDraftId: undefined,
-        } : { deploymentCopyRestore: status })}
         onDiscard={() => router.setParams({ newDefinition: undefined, deployMachine: undefined })}
       />
     ) : null;
@@ -689,7 +682,6 @@ const ProjectDeploymentsPage = React.memo(
           preparationInList={!besideList && newWorkEnabled && sourceAvailable && Boolean(props.lifetime)}
           controller={props.controller}
           environmentId={environmentId}
-          copyRestoreStatus={copyRestoreStatus === 'pending' || copyRestoreStatus === 'restoring' ? copyRestoreStatus : undefined}
           demand={props.demand}
           accountId={props.accountId}
           serverId={props.serverId}
