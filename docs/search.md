@@ -554,8 +554,10 @@ Machine and source pages publish after Account authorization as they complete, w
 waiting for slower sources. Loading remains active for unfinished work; a
 response timeout reports incomplete work, not machine unreachability.
 
-Mixed indexed queries issue conversation and document requests independently;
-fresh document admission does not delay available conversation hits. The palette
+Mixed queries issue conversation and document requests independently. With Memory
+enabled, document admission is independent of transcript index readiness on
+daemons that support document search. Fresh document admission does not delay
+available conversation hits. The palette
 publishes these authorized snapshots through SelectionList's existing query and
 abort fences while the remaining work stays loading. Only a settled result is
 cached across mounts, and document failure retains the conversation hits with
@@ -916,7 +918,9 @@ differs from an Agent that could not search. Raw daemon error messages stay out 
 the result. Browse and the palette reuse the external-session error presentation
 owner and offer Retry only for retryable failures; a daemon that omits retryability
 retains explicit Retry. Retry reuses the existing page operation for the failed
-source and its cursor, keeping other sources' hits and coverage. Action callers
+source and its cursor, keeping other sources' hits and coverage. A transient
+settings read failure leaves the selected source retryable and the machine's
+search preference unknown. Action callers
 can target that source with `machineIds` and `query.externalSource`, carrying its
 qualified continuation in `query.cursor` when present.
 

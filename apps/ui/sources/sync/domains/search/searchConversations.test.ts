@@ -331,7 +331,18 @@ describe('conversation search fan-out', () => {
         expect(result).toMatchObject({ hits: [{ sourceKey: 'healthy' }], failures: [{ machineId: 'one', agentId: 'claude',
             sourceKey: 'failed', errorCode: 'agent_error', retryable: true }], machines: [{ status: 'partial' }] });
         list.mockClear().mockResolvedValue({ ok: true, candidates: [], contentCoverage: 'complete' });
-        const retried = await searchConversations({ ...request, retrySource: result.failures![0] });
+        const healthyRpc = rpc.getMockImplementation()!;
+        rpc.mockImplementationOnce(async call => {
+            expect(call.method).toBe(RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET);
+            throw new Error('Memory settings transport unavailable');
+        });
+        const failedRetry = await searchConversations({ ...request, retrySource: result.failures![0] });
+        expect(failedRetry.machines).toEqual([{ machineId: 'one', status: 'partial' }]);
+        expect(failedRetry.failures).toMatchObject([{ machineId: 'one', agentId: 'claude', sourceKey: 'failed',
+            errorCode: 'internal_error', retryable: true }]);
+        expect(list).not.toHaveBeenCalled();
+        rpc.mockImplementation(healthyRpc);
+        const retried = await searchConversations({ ...request, retrySource: failedRetry.failures![0] });
         expect(retried.failures).toBeUndefined();
         expect(retried.completedStandardSources).toEqual([{ machineId: 'one', agentId: 'claude', sourceKey: 'failed' }]);
         expect(list.mock.calls.map(([call]) => call.source.configDir)).toEqual(['/native/failed']);
@@ -361,6 +372,33 @@ describe('conversation search fan-out', () => {
         const result = await pending;
         expect(result.hits).toMatchObject([{ hit: { sessionId: 'known-session' } }]);
         expect(result.machines).toMatchObject([{ documents: 'unavailable', status: 'partial' }]);
+    });
+    it('finds saved facts before the transcript index is searchable while Memory is enabled', async () => {
+        const fact = {
+            type: 'artifact', ref: { kind: 'doc', artifactId: 'memory-facts', serverId: input.serverId },
+            revision: { headerVersion: 1, bodyVersion: 1 }, location: 'facts', factId: 'quartz',
+            summary: 'A saved fact about quartz', score: 0.9,
+        };
+        let enabled = true;
+        rpc.mockImplementation(async call => {
+            if (call.method === RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET) return { ...DEFAULT_MEMORY_SETTINGS, enabled };
+            if (call.method === RPC_METHODS.DAEMON_MEMORY_STATUS) return { ...status, hintsIndexReady: false, deepIndexReady: false,
+                activeIndexReady: false, activeIndexSearchable: false, documentSearchSupported: true };
+            expect(MemorySearchQueryV1Schema.parse(call.payload).corpora).toEqual(['documents']);
+            return { v: 1, ok: true, hits: [fact], documents: { state: 'ready' } };
+        });
+        const request = { ...input, machines: [input.machines[0]],
+            query: { ...input.query, corpora: ['sessions' as const, 'documents' as const] } };
+        const result = await searchConversations(request);
+        expect(result.hits).toEqual([{ machineId: 'one', mode: 'indexed', hit: fact }]);
+        expect(result.machines).toMatchObject([{ documents: 'ready', status: 'partial' }]);
+
+        enabled = false;
+        rpc.mockClear();
+        const disabled = await searchConversations(request);
+        expect(disabled.hits).toEqual([]);
+        expect(disabled.machines).toMatchObject([{ status: 'disabled-by-settings' }]);
+        expect(rpc.mock.calls.map(([call]) => call.method)).toEqual([RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET]);
     });
     it('keeps an explicit native scan reachable when the ready memory index fails', async () => {
         rpc.mockImplementation(async call => {

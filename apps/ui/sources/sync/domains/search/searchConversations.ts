@@ -180,6 +180,8 @@ export async function searchConversations(input: Readonly<{
             nonRetryableFailureKeys.add(conversationSourceKey(failure.machineId, failure.agentId, failure.sourceKey));
         }
     };
+    const recordRetryableSourceFailure = (source: Pick<ConversationSearchSourceFailureV1, 'machineId' | 'agentId' | 'sourceKey'>) =>
+        recordFailure({ ...source, errorCode: 'internal_error', retryable: true });
     const completedStandardSources: NonNullable<ConversationSearchResult['completedStandardSources']>[number][] = [];
     const completedStandardSourceKeys = new Set<string>();
     const admittedBySession = new Map<string, MemorySearchHitV1[]>();
@@ -317,17 +319,18 @@ export async function searchConversations(input: Readonly<{
                 const queuePending = status?.queue ? status.queue.queuedSessionCount + status.queue.indexingSessionCount + status.queue.failedSessionCount + status.queue.waitingSessionCount : 0;
                 indexed = isDaemonMemorySearchUsable(status) || nativeReady;
                 machineStatus = status === null ? statusFailure ?? 'outdated' : indexed ? 'ok' : 'partial';
-                if (indexed && query.query.trim()) {
+                if (query.query.trim()) {
                     const corpora = (query.corpora ?? ['sessions', 'external_transcripts']).filter(corpus =>
                         (corpus !== 'sessions' || !input.homeSessions) && (corpus !== 'external_transcripts' || settings.conversationSearch.indexExternal.enabled));
                     // Document admission reads current attachments before disclosure. It
                     // must not hold already indexed conversations behind that separate IO.
-                    const separateDocuments = corpora.includes('documents') && corpora.some(corpus => corpus !== 'documents');
+                    const includesDocuments = corpora.includes('documents');
+                    const separateDocuments = includesDocuments && corpora.some(corpus => corpus !== 'documents');
                     const documentSearch = separateDocuments && !continuation && !cursor
                         ? searchDaemonMemory({ ...query, ...target, status, corpora: ['documents'], cursor: undefined }).catch(() => null)
                         : null;
                     if (documentSearch) documents = 'pending';
-                    if (corpora.length > 0) {
+                    if (corpora.length > 0 && (indexed || (includesDocuments && !separateDocuments))) {
                         const result = await searchDaemonMemory({ ...query, ...target, status,
                             corpora: separateDocuments ? corpora.filter(corpus => corpus !== 'documents') : corpora,
                             cursor: continuation?.cursor ?? cursor }).catch(() => {
@@ -428,8 +431,7 @@ export async function searchConversations(input: Readonly<{
                         machineStatus = isRpcMethodNotAvailableError(error) || isRpcMethodNotFoundError(error) ? 'outdated' : 'partial';
                         // No native failure envelope arrived. Preserve a retryable
                         // operation failure without inventing an Agent diagnosis.
-                        if (machineStatus !== 'outdated') recordFailure({ machineId: machine.id, agentId: source.agentId, sourceKey: source.sourceKey,
-                            errorCode: 'internal_error', retryable: true });
+                        if (machineStatus !== 'outdated') recordRetryableSourceFailure({ machineId: machine.id, agentId: source.agentId, sourceKey: source.sourceKey });
                         await publish();
                         continue;
                     }
@@ -460,8 +462,12 @@ export async function searchConversations(input: Readonly<{
                 : indexReadFailed ? 'partial' : machineStatus, standardSearchEnabled, ...(documents ? { documents } : {}) };
         } catch (error) {
             input.signal?.throwIfAborted();
-            return { machineId: machine.id,
-                status: isRpcMethodNotAvailableError(error) || isRpcMethodNotFoundError(error) ? 'outdated' : 'partial',
+            const status = isRpcMethodNotAvailableError(error) || isRpcMethodNotFoundError(error) ? 'outdated' : 'partial';
+            if (status === 'partial' && standardSearchEnabled === undefined && input.retrySource) {
+                const { machineId, agentId, sourceKey } = input.retrySource;
+                recordRetryableSourceFailure({ machineId, agentId, sourceKey });
+            }
+            return { machineId: machine.id, status,
                 ...(standardSearchEnabled === undefined ? {} : { standardSearchEnabled }) };
         }
     };
