@@ -110,7 +110,9 @@ describe('SessionListRow real web gesture', () => {
                 moveTreeRowToWorkspaceRoot: () => {},
                 readSectionMoveMenuItems: () => null,
                 moveTreeRowToSection: () => {},
-            readSpaceMembershipMenu: () => null,
+                readSpaceMembershipMenu: () => null,
+                isProjectListedForTreeRow: () => false,
+                goToProjectOfTreeRow: () => {},
                 moveTreeRowByKeyboard: (rowId, _label, direction) => { writes.push({ direction, key: rowId }); },
             });
             return (
