@@ -177,7 +177,7 @@ async function prepareEncryption(
     { default: tweetnacl },
     { computeAccountEncryptionMigrateKeyFingerprintV1 },
     { resolveAccountContentSecretKey },
-    { openApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV1 },
+    { issuesApiTokenContentRoot, openApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV1 },
     { deriveAccountContentRootV2 },
     { decodeBase64, encodeBase64 },
     { fetchServerFeaturesSnapshot },
@@ -199,7 +199,7 @@ async function prepareEncryption(
   const features = await fetchServerFeaturesSnapshot({ serverUrl, signal });
   const serverIdentityId = features.status === 'ready' ? features.features.capabilities.serverIdentity.serverIdentityId : null;
   if (!serverIdentityId) throw new ApiTokenCommandError('unsupported');
-  const writeV2 = currentness.accountScopedWriteV2At != null;
+  const writeV2 = issuesApiTokenContentRoot({ currentness });
   const locator = material.type === 'dataKey' ? undefined : material.recoveryLocator;
   const contentRoot = writeV2
     ? material.type === 'legacy' ? deriveAccountContentRootV2(material.secret) : material.contentRoot?.slice()

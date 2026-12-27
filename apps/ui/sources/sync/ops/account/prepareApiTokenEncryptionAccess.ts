@@ -1,7 +1,6 @@
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { clearRecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1, openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2, wrapApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1, issuesApiTokenContentRoot, openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2, wrapApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { deriveApiTokenPermissionPublicKeyV1, signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrantSchemaV1';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
@@ -14,16 +13,6 @@ import { encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 import { readOwnApiTokenComputers } from './readOwnApiTokenComputers';
-
-/** Whether a full-access token issued now also receives the Account's current content root (v2), not only its original content key (v1). */
-export function issuesApiTokenContentRoot(params: Readonly<{
-    currentness: AccountEncryptionCurrentnessResponse;
-}>): boolean {
-    return params.currentness.signedXWingRecipient !== undefined || admitAccountWritePolicy({
-        mode: 'e2ee',
-        accountScopedWriteV2At: params.currentness.accountScopedWriteV2At ?? null,
-    }).writeRule === 'current';
-}
 
 export async function prepareApiTokenEncryptionAccess(params: Readonly<{
     credentials: AuthCredentials;

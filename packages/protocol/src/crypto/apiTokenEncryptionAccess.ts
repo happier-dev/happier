@@ -1,5 +1,6 @@
 import tweetnacl from 'tweetnacl';
 
+import type { AccountEncryptionCurrentnessResponse } from '../account/encryptionMode.js';
 import {
   AccountApiTokenCredentialV1Schema,
   AccountApiTokenEncryptionAccessV1Schema,
@@ -8,11 +9,21 @@ import {
   type AccountApiTokenEncryptionAccessV1,
   type AccountApiTokenEncryptionAccessV2,
 } from '../auth/accountApiTokens.js';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from './accountScopedCipher.js';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from './accountScopedCipher.js';
 import { decodeBase64, encodeBase64 } from './base64.js';
 import { deriveEd25519KeyPair } from './ed25519.js';
 import { deriveAccountXWingSeedV1, deriveKey } from './keyDerivation.js';
 import { createXWingDraft11Recipient } from './xWingDraft11.js';
+
+/** A full-access token can carry the content root once the Account has a recipient for current Session keys. */
+export function issuesApiTokenContentRoot(params: Readonly<{
+  currentness: AccountEncryptionCurrentnessResponse;
+}>): boolean {
+  return params.currentness.signedXWingRecipient !== undefined || admitAccountWritePolicy({
+    mode: 'e2ee',
+    accountScopedWriteV2At: params.currentness.accountScopedWriteV2At ?? null,
+  }).writeRule === 'current';
+}
 
 export type ApiTokenEncryptionAccessContextV1 = Readonly<{
   serverIdentityId: string;

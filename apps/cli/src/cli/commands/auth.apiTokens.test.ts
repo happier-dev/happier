@@ -470,13 +470,14 @@ describe('trusted auth api-tokens commands', () => {
     } finally { output.restore(); restore(); await app.close(); }
   });
 
-  it.each(['legacy', 'dataKey', 'reissue', 'reissueWrongHome', 'reissueRequiresPresentAccount', 'reissueAfterRotation', 'reissueStaleRotation', 'rootOnlyAfterRotation', 'plain', 'censusModeMismatch', 'stale', 'wrongPair', 'conflict', 'evidenceLimit', 'evidenceUnavailable', 'mismatch', 'malformed', 'noEffect503', 'lostAfterCommit', 'cancelled'] as const)('enforces content-key issuance and recovery with %s credentials', async (kind) => {
+  it.each(['legacy', 'dataKey', 'reissueBeforeWriteUpgrade', 'reissue', 'reissueWrongHome', 'reissueRequiresPresentAccount', 'reissueAfterRotation', 'reissueStaleRotation', 'rootOnlyAfterRotation', 'plain', 'censusModeMismatch', 'stale', 'wrongPair', 'conflict', 'evidenceLimit', 'evidenceUnavailable', 'mismatch', 'malformed', 'noEffect503', 'lostAfterCommit', 'cancelled'] as const)('enforces content-key issuance and recovery with %s credentials', async (kind) => {
     const app = fastify();
     const secret = new Uint8Array(32).fill(7);
     const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
     const rotated = kind === 'reissueAfterRotation' || kind === 'reissueStaleRotation' || kind === 'rootOnlyAfterRotation';
-    const reissuing = kind === 'reissue' || kind === 'reissueWrongHome' || kind === 'reissueRequiresPresentAccount' || rotated;
+    const beforeWriteUpgrade = kind === 'reissueBeforeWriteUpgrade';
+    const reissuing = beforeWriteUpgrade || kind === 'reissue' || kind === 'reissueWrongHome' || kind === 'reissueRequiresPresentAccount' || rotated;
     const incumbent = tweetnacl.sign.keyPair.fromSeed(secret);
     const contentRoot = deriveAccountContentRootV2(secret);
     const serverIdentityId = 'srv_cli_token_home';
@@ -520,6 +521,7 @@ describe('trusted auth api-tokens commands', () => {
     const signEnrollment = (homeId: string) => createFirstAccountPqEnrollmentFromRecoverySecretV1({
       homeId, accountId: 'account-one', recoverySecret: secret, randomBytes,
     });
+    const enrolledRecipient = beforeWriteUpgrade ? await signEnrollment(serverIdentityId) : undefined;
     let enrollmentReads = 0;
     app.patch('/v1/account/encryption', async (request, reply) => {
       enrollmentReads++;
@@ -540,7 +542,8 @@ describe('trusted auth api-tokens commands', () => {
       mode: kind === 'plain' ? 'plain' : 'e2ee',
       version: 1,
       updatedAt: 1,
-      ...(reissuing ? { accountScopedWriteV2At: 12 } : {}),
+      ...(enrolledRecipient ? { accountScopedWriteV2At: null, pqEnrollmentAvailable: true, signedXWingRecipient: enrolledRecipient }
+        : reissuing ? { accountScopedWriteV2At: 12 } : {}),
       ...(rotatedContentKeyFingerprint ? { rotatedContentKeyFingerprint } : {}),
       signingKeyFingerprint: kind === 'plain' ? null : reissuing
         ? computeAccountEncryptionMigrateKeyFingerprintV1(incumbent.publicKey) : 'signing',
