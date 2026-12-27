@@ -17,7 +17,7 @@ import { createCliBoundSessionMetadataReader } from '../actions/resolveCliAction
 import type { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
 import { type SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { enqueueSessionOpenRequest, waitForRequestedSessionStart } from '@/session/services/enqueueSessionOpenRequest';
+import { enqueueSessionOpenRequest, readSessionStartSignInHold, waitForRequestedSessionStart } from '@/session/services/enqueueSessionOpenRequest';
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readSessionStopHoldCauseV1, resolveSessionResumeControlIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -316,7 +316,12 @@ export function createCliSessionActionTransport(
     const request = { token: params.credentials.token, sessionId, localId: requestId, ...signal };
     await enqueueSessionOpenRequest({ crypto: input.transport, ...request,
       executionAuthority: intent === 'person' ? 'present_user' : 'account_automation' });
-    return input.waitForReady ? await waitForRequestedSessionStart({ ...request, machineId, describeOffline }) : { ok: true };
+    if (input.waitForReady) return await waitForRequestedSessionStart({ ...request, machineId, describeOffline });
+    if (input.transport.mode === 'e2ee' && input.context?.surface === 'cli' && intent === 'person') {
+      const hold = await readSessionStartSignInHold(request);
+      if (hold) return hold;
+    }
+    return { ok: true };
   };
 
   const callSessionRpcForTransport = async (

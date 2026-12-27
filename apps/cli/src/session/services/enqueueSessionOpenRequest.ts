@@ -6,7 +6,7 @@ import {
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 
 import { isRetryableHomeOperationError } from '@/api/client/retryHomeOperation';
-import { enqueuePendingQueueV2MessageViaHttp, readPendingQueueV2DeliveryEntryByLocalIdFromServer } from '@/api/session/pendingQueueV2Transport';
+import { enqueuePendingQueueV2MessageViaHttp, readPendingQueueV2DeliveryEntryByLocalIdFromServer, type PendingQueueV2DeliveryStatusEntry } from '@/api/session/pendingQueueV2Transport';
 import type { InactiveSessionResumeResult } from '@/session/services/requestInactiveSessionResume';
 import { sealSessionStoredContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
@@ -26,6 +26,20 @@ export async function enqueueSessionOpenRequest(params: Readonly<{
   await enqueuePendingQueueV2MessageViaHttp({ token, sessionId, executionAuthority, ...(signal ? { signal } : {}),
     body: { localId, ...(content.t === 'encrypted' ? { ciphertext: content.c } : { content }), messageRole: 'user',
       requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true } });
+}
+
+function projectSessionStartSignInHold(request: PendingQueueV2DeliveryStatusEntry | null) {
+  if (request?.status !== 'queued' || request.activationHoldReason !== SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1) return null;
+  const refusal = refuseActionOnSessionWithoutRequesterSignInV1();
+  return { ok: false as const, code: refusal.errorCode, message: SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1,
+    failureCause: refusal.failureCause };
+}
+
+/** A non-waiting caller can explain a hold already reported by Home while keeping the accepted request queued. */
+export async function readSessionStartSignInHold(params: Parameters<typeof readPendingQueueV2DeliveryEntryByLocalIdFromServer>[0]) {
+  const request = await readPendingQueueV2DeliveryEntryByLocalIdFromServer(params).catch(() => null);
+  const hold = projectSessionStartSignInHold(request);
+  return hold ? { ...hold, message: 'Your sign-in for this Session has to be renewed. Open the Happier app once, then the Session starts.' } : null;
 }
 
 /**
@@ -69,11 +83,8 @@ export async function waitForRequestedSessionStart(params: Readonly<{
           return session.active === true ? { ok: true }
             : { ok: false, code: 'cancelled', message: 'The start of this Session was cancelled' };
         }
-        if (request.status === 'queued' && request.activationHoldReason === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1) {
-          const refusal = refuseActionOnSessionWithoutRequesterSignInV1();
-          return { ok: false, code: refusal.errorCode, message: SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1,
-            failureCause: refusal.failureCause };
-        }
+        const hold = projectSessionStartSignInHold(request);
+        if (hold) return hold;
         const offline = await params.describeOffline();
         params.signal?.throwIfAborted();
         if (offline) return { ok: false, code: 'machine_offline', message: offline };

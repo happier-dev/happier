@@ -30,8 +30,12 @@ vi.mock('socket.io-client', async importOriginal => {
 
 afterEach(() => { network.connect = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-it.each(['plain', 'e2ee'] as const)(
-  'lets a paired computer send to its person’s own Session on someone else’s Machine and read the answer (%s Account)', async mode => {
+it.each([
+  { mode: 'plain', held: false, scenario: 'reads the reply for a plain Account' },
+  { mode: 'e2ee', held: false, scenario: 'reads the reply for an encrypted Account' },
+  { mode: 'e2ee', held: true, scenario: 'explains the held Session to Send and Open' },
+] as const)(
+  'a paired computer on someone else’s Machine $scenario', async ({ mode, held }) => {
     await withConfiguredDaemonTestHome({ prefix: 'happier-cli-guest-send-' }, async () => {
       const home = 'https://home.test', serverIdentityId = 'srv_home', machineId = 'owner-machine';
       const ownSessionId = 'cmwiqxdcs00r2mcnz01awx7f6';
@@ -132,7 +136,8 @@ it.each(['plain', 'e2ee'] as const)(
           const requestId = String(Reflect.get(Object(body), 'localId'));
           if (Reflect.get(Object(body), 'resumeWhenAvailable')) {
             queued = [requestId];
-            if (ownerComputer !== 'away') setTimeout(answerStart, 20, requestId);
+            if (ownerComputer === 'waitingForSignIn') answerStart(requestId);
+            else if (ownerComputer !== 'away') setTimeout(answerStart, 20, requestId);
           }
           return { status: 200, data: { didWrite: true, terminal: false } };
         }
@@ -162,6 +167,31 @@ it.each(['plain', 'e2ee'] as const)(
         serverId: configuration.activeServerId, serverIdentityId, serverApiUrl: home,
         actionsSettingsProvider: { getActionsSettings: () => actionsSettings,
           getAccountSettings: () => accountSettingsParse({ actionsSettingsV1: actionsSettings }) } });
+      if (held) {
+        // Home holds an inactive Full Session after its Account sign-in has been withdrawn.
+        const person = { surface: 'cli', authority: 'present_user' } as const;
+        const openInApp = expect.stringContaining('Open the Happier app once');
+        session.active = false;
+        ownerComputer = 'waitingForSignIn';
+        const openHeld = await executor.execute('session.open', { sessionId, serverId: configuration.activeServerId, intent: 'resume' },
+          { ...person, actionRequestId: 'open-held' });
+        expect.soft(openHeld).toMatchObject({ ok: false, error: openInApp,
+          failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
+        expect.soft(queued).toEqual(['open-held']);
+
+        const stop = buildSessionStopHoldV1({ rawSession: { id: sessionId }, stopIntent: 'explicit_stop',
+          executionAuthority: 'present_user', requestId: 'person-stop', requestedAtMs: 1 });
+        if (stop.kind !== 'hold') throw new Error('Expected the person’s own Stop');
+        const stoppedFields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+          credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee', encryptionVariant: 'legacy', encryptionKey: secret,
+          metadata: { machineId, path: '/repo', lifecycleState: 'running', sessionExplicitStopV1: stop.stop }, agentState: null });
+        Object.assign(session, { metadata: stoppedFields.sharedMetadata.ciphertext, ownerMetadata: stoppedFields.ownerMetadata });
+        const sendHeld = await executor.execute('session.message.send', { sessionId, message: 'Go on', reply: 'none', localId: 'send-held' }, person);
+        expect.soft(sendHeld).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'send-held',
+          startFailure: { code: 'requester_account_material_unavailable', message: openInApp } } });
+        expect.soft(queued).toEqual(['send-held']);
+        return;
+      }
       const sent = await executor.execute('session.message.send',
         { sessionId, message: 'Question', reply: 'wait', localId, timeoutSeconds: 10 }, { surface: 'cli' });
       const read = await executor.execute('session.input.result.get', { sessionId, localId }, { surface: 'cli' });

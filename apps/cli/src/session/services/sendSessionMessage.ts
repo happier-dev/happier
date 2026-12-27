@@ -81,6 +81,7 @@ import {
   type PendingQueueDeliveryBlockedReason,
   type PendingQueueWriteBody,
 } from '@/api/session/pendingQueueV2Transport';
+import { readSessionStartSignInHold } from '@/session/services/enqueueSessionOpenRequest';
 import {
   findTranscriptEncryptedMessageByLocalId,
   findTranscriptEncryptedMessageByLocalIdV2,
@@ -2667,6 +2668,13 @@ export async function sendSessionMessage(
   if (startsWithoutRequesterSignIn) {
     const offline = await describeOfflineMachine();
     if (offline) return waitsForOfflineMachine(offline);
+    if (sessionTarget.mode === 'e2ee' && params.executionAuthority === 'present_user'
+      && (queuedMessageStartsSession || crossesStopHold)) {
+      const hold = await readSessionStartSignInHold({ token: params.credentials.token, sessionId, localId,
+        ...(params.signal ? { signal: params.signal } : {}),
+        ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) });
+      if (hold) return { ...hold, admissionResult, startFailure: { kind: 'launch_error', code: hold.code, message: hold.message } };
+    }
   }
 
   // Pending retains parked guests and Home-owned wakes. A person-Stop hold needs explicit Resume authority.
