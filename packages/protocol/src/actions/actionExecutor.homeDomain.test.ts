@@ -1324,6 +1324,11 @@ describe('createActionExecutor (Home governance and Teams)', () => {
       { v: 1, teamId: 'team-1', connectionId: 'connection-1', intent: 'sso' },
       { url: 'https://setup.workos.com/portal' },
     ],
+    [
+      'home.billing.reset.token.issue',
+      { accountId: 'account-2', meter: 'growth_crawl_pages', amount: 5 },
+      { token: 'reset-bearer', grantId: 'grant-1', claimExpiresAt: 1_800_000_000_000 },
+    ],
   ] as const)('returns %s through its declared approval custody', async (actionId, input, output) => {
     let storedRequest: ApprovalRequest | null = null;
     const homeDomainAction = vi.fn(async () => output);
@@ -1367,6 +1372,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
     expect(storedRequest).toMatchObject({ execution: { ok: true,
       result: getActionSpec(actionId).approvalResultCustody === 'live_only'
         ? getActionSpec(actionId).projectObservationOutput!(output) : output } });
+    expect(JSON.stringify(storedRequest)).not.toContain('reset-bearer');
     expect(homeDomainAction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ actionId, input }));
   });
 

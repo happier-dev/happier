@@ -522,6 +522,8 @@ function createHomeGovernanceActionSpecs() {
     safety: 'danger', sideEffectClass: 'write', changesAccount: true,
     cliPath: ['home', 'billing', 'reset', 'token', 'issue'], path: '/v1/home/billing/reset/token/issue',
     inputSchema: HomeBillingResetTokenIssueInputV1Schema, outputSchema: HomeBillingResetTokenIssueResultV1Schema,
+    // Whoever holds the token can redeem it, so only the person who approved receives it.
+    approvalResultCustody: 'live_only', projectObservationOutput: redactObservationInputPaths('token'),
   }),
   homeDomainActionRow({
     id: 'home.billing.bulk.preview', approval: {result: 'required'},

@@ -77,7 +77,6 @@ function resolveBadgesFromIdentities(
     const seen = new Set<string>();
 
     for (const identity of identities) {
-        if (!identity.showOnProfile) continue;
         const provider = presentation.get(identity.provider.toString().trim().toLowerCase());
         if (!provider?.extractProfileBadge) continue;
         const badge = provider.extractProfileBadge({ profile: identity.profile, providerLogin: identity.providerLogin });
@@ -109,8 +108,9 @@ export function buildUserProfile(
 ): UserProfile {
     const avatar = projectPublicImageRef(account.avatar);
 
-    const social = resolveSocialProfileFromIdentities(identities, presentation);
-    const badges = resolveBadgesFromIdentities(identities, presentation);
+    const shownIdentities = identities.filter((identity) => identity.showOnProfile);
+    const social = resolveSocialProfileFromIdentities(shownIdentities, presentation);
+    const badges = resolveBadgesFromIdentities(shownIdentities, presentation);
     const name = account.name;
     const legacyName = projectAccountNameToLegacyFieldsV1(name);
 
