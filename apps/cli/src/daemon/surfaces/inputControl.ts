@@ -14,6 +14,7 @@ export type SurfaceInputControl = Readonly<{
   observe(controlEpoch: number): boolean;
   invalidateObservation(): void;
   isObservationHeld(): boolean;
+  hasPendingObservations(): boolean;
   hasConfidentialityHold(): boolean;
   beginConfidentialityHold(): Promise<void>;
   /** Only the source owner may clear this after proving the confidential target is safe. */
@@ -47,7 +48,7 @@ type ActiveInput = Readonly<{
 export function createSurfaceInputControl({ previousControl, ...options }: Readonly<{
   requireObservation?: boolean;
   onStatusChange?: () => void;
-  /** Accepted observations are activity even when the controller status is unchanged. */
+  /** Observation activity includes accepted observations and settlement of drained reads. */
   onObservation?: () => void;
   /** Replacing a drained source is not Hand back. Only its human hold survives. */
   previousControl?: SurfaceInputControl;
@@ -85,7 +86,10 @@ export function createSurfaceInputControl({ previousControl, ...options }: Reado
     const pending = effect();
     observations.add(pending);
     try { return await pending; }
-    finally { observations.delete(pending); }
+    finally {
+      observations.delete(pending);
+      options.onObservation?.();
+    }
   }
 
   return {
@@ -128,6 +132,7 @@ export function createSurfaceInputControl({ previousControl, ...options }: Reado
       return true;
     },
     drainWhile,
+    hasPendingObservations: () => observations.size !== 0,
     async readUntilClosed<T>(read: (signal: AbortSignal) => Promise<T>, callerSignal?: AbortSignal): Promise<T | undefined> {
       if (closed.aborted) return undefined;
       const retirement = Promise.withResolvers<undefined>();

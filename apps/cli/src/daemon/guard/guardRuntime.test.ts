@@ -21,6 +21,7 @@ import type { TrackedSession } from '../types';
 import type { SessionGuardNoticeStateV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { evaluateSessionEligibility } from './sessionEligibility';
 import { createBrowserAutomationOwnerRegistry } from '../browser/automation/owners';
+import { createBrowserAutomationDaemonService } from '../browser/automation/service';
 import { waitForChangeOrDeadline } from '../lifecycle/waitForChangeOrDeadline';
 import type { SessionDraftPresence } from '@/session/drafts/readSessionDraftPresence';
 import { createGuardSessionRestoration } from './sessionRestoration';
@@ -225,6 +226,7 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       duringActivityRead: (value: typeof duringActivityRead) => { duringActivityRead = value; },
       duringNativeRead: (value: typeof duringNativeRead) => { duringNativeRead = value; },
       abort: () => signal.abort(), finished: () => finished,
+      browserOwners, browserView,
       takeOverBrowser: () => { browserOwners.takeOver(browserView); },
       setPolicy: (patch: Partial<typeof policy.memoryGuard>) => { policy = { ...policy, memoryGuard: { ...policy.memoryGuard, ...patch } }; changed(); },
       setIdlePolicy: (patch: Partial<typeof policy.idleSessions>) => { policy = { ...policy, idleSessions: { ...policy.idleSessions, ...patch } }; changed(); },
@@ -470,6 +472,39 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       expect(fixture.notices.some(state => state.kind === 'stopping' && state.rule === 'idle_sessions')).toBe(false);
     } finally { await fixture.close(); }
   });
+  it('keeps the Browser during a pending agent read and considers it after settlement', async () => {
+    const fixture = await setup();
+    const entered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const service = createBrowserAutomationDaemonService({ owners: fixture.browserOwners, adapter: {
+      adapterKind: 'chromiumSidecar',
+      async execute() {
+        entered.resolve();
+        await finish.promise;
+        return { status: 'failed', fidelity: 'cdp', trustedInput: true, errorCode: 'runtime_unavailable' };
+      },
+    } });
+    const reading = service.execute({
+      v: 1, automationRequestId: 'snapshot', ...fixture.browserView, navigationGeneration: 0,
+      requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'agent' },
+      actionKind: 'snapshot', payload: {}, timeoutMs: 120_000,
+    });
+    try {
+      expect(await Promise.race([entered.promise.then(() => true), reading.then(() => false)])).toBe(true);
+      await vi.advanceTimersByTimeAsync(60_000); await fixture.drain();
+      expect(fixture.stops).toBe(0);
+      expect(fixture.runtime.readPreview()?.excluded).toEqual(expect.arrayContaining([expect.objectContaining({ reason: 'browser_in_use' })]));
+      finish.resolve();
+      expect(await reading).toMatchObject({ status: 'failed', errorCode: 'runtime_unavailable' });
+      expect(fixture.browserOwners.readSessionIdle(fixture.browserView.browserSessionId)).toEqual({ idle: true, settledAt: Date.now() });
+      fixture.setLevel('calm'); fixture.setAvailable(900);
+      await vi.advanceTimersByTimeAsync(60_000); await fixture.drain();
+      fixture.setLevel('critical'); fixture.setAvailable(100);
+      await vi.advanceTimersByTimeAsync(120_000); await fixture.drain();
+      expect(fixture.stops).toBe(1);
+    } finally { finish.resolve(); await reading; service.dispose(); await fixture.close(); }
+  });
+
   it('observes an unannounced stop on the next live sample and verifies after its existing cooldown', async () => {
     const fixture = await setup('browser', true, undefined, 1, undefined, 2_000);
     let release: (() => void) | undefined;
