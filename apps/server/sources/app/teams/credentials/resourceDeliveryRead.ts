@@ -61,7 +61,7 @@ export type TeamCredentialAudience = Pick<TeamCredentialResourceReplacementV1,
 
 function isDeliveryNarrowing(
     current: TeamCredentialAllowedRoutesV1 | null,
-    next: TeamCredentialAllowedRoutesV1 | null,
+    next: Readonly<TeamCredentialAllowedRoutesV1> | null,
 ): boolean {
     return (next ?? []).every(route => current?.includes(route));
 }

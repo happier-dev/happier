@@ -32,7 +32,7 @@ export type TeamCredentialAudienceInput = Readonly<{
 export type TeamCredentialAudienceResult =
     | Readonly<{ ok: false; error: 'access_only_expiry_unavailable'; message?: string }>
     | Readonly<{ ok: true; resourceId: string; revision: number }>
-    | Readonly<{ ok: false; error: "resource_not_found" | "resource_forbidden" | "resource_changed" | "invalid_audience" | "disclosure_not_allowed" | "broker_unavailable" | "update_required" | "resource_corrupt" | "team_authentication_required" | "team_authentication_policy_unavailable" }>;
+    | Readonly<{ ok: false; error: "resource_not_found" | "resource_forbidden" | "resource_changed" | "invalid_audience" | "disclosure_not_allowed" | "token_limit_unavailable" | "cost_limit_unavailable" | "broker_unavailable" | "update_required" | "resource_corrupt" | "team_authentication_required" | "team_authentication_policy_unavailable" }>;
 
 export async function validateTeamCredentialAudienceDraftInTx(
     tx: Tx,
