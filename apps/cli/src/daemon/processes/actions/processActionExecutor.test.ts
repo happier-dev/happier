@@ -7,6 +7,9 @@ import { processRef } from '../view/processRef';
 import { createProcessActionExecutor, type ProcessActionExecutorInput } from './processActionExecutor';
 import { createProcessActionOwnerAdapters } from './processActionOwnerAdapters';
 import { createLocalServicesDaemonRuntime } from '../../local/services/runtime';
+import { createLocalServiceInventoryRegistry } from '../../local/services/inventory/registry';
+import type { NormalizedLocalServiceInventoryEntry } from '../../local/services/inventory/scanner';
+import { createTerminateDetectedService } from '../../local/services/actions/terminate';
 import type { HappierProcessRoot, ProcessOwnerRef } from '../ownership/types';
 import type { ProcessCensusDependencies, ProcessCensusRow } from '@/processes/census/processCensus';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -366,6 +369,39 @@ describe('process Actions through the canonical ownership and tree owners', () =
                 await services.stop();
             }
         });
+
+    it('kills the exact process after its listener closes, while preferring a still-listening port', async () => {
+        const registry = createLocalServiceInventoryRegistry();
+        const probed: number[] = [];
+        const terminateDetectedService = createTerminateDetectedService({
+            async probeListener({ port }) {
+                probed.push(port);
+                return port === 5173 ? { status: 'free' } : { status: 'held', identity: { pid: 99 } };
+            },
+            async terminateTree() { throw new Error('Neither fixture port may signal a process'); },
+        });
+        const f = fixture(createProcessActionOwnerAdapters({ readInventory: registry.getSnapshot,
+            refreshInventory: async () => registry.getSnapshot(), terminateDetectedService }));
+        const stale: NormalizedLocalServiceInventoryEntry = { id: 'closed', machineId: 'machine', port: 5173,
+            address: { kind: 'loopback', host: '127.0.0.1', family: 'ipv4' }, protocol: 'tcp',
+            detectedAt: 0, lastSeenAt: 0, state: 'stale', source: 'detected', labels: [], diagnostics: [],
+            confidence: 'high', processOwnershipConfidence: 'high', workspaceAssociationConfidence: 'high',
+            provenance: { process: { pid: 20, processStartTimeMs: f.rows.get(20)!.start.startTimeMs,
+                lineagePids: [20], command: '', redacted: true } } };
+        const active = { ...stale, id: 'active', port: 5174, state: 'listening' as const };
+        const setEntries = (entries: NormalizedLocalServiceInventoryEntry[]) => registry.replaceSnapshot({ v: 1,
+            machineId: 'machine', generatedAt: 0, refreshState: 'idle', entries, diagnostics: [] });
+        const request = { machineId: 'machine', targets: [f.target(20)], tree: false };
+        setEntries([active]);
+        expect(await f.executor.executeKill(request, guest)).toMatchObject({ outcomes: [{ reasonCode: 'identity_changed' }] });
+        setEntries([stale, active]);
+        expect.soft(await f.executor.executeKill(request, guest)).toMatchObject({ outcomes: [{ reasonCode: 'identity_changed' }] });
+        expect.soft(f.signals).toEqual([]);
+        setEntries([stale]);
+        expect.soft(await f.executor.executeKill(request, guest)).toMatchObject({ status: 'ended', outcomes: [{ outcome: 'ended' }] });
+        expect.soft(f.signals).toEqual([20]);
+        expect(probed).toEqual([5174, 5174]);
+    });
 
     it('reports unreadable facts and local cancellation as refusal rather than success or signals', async () => {
         const f = fixture();

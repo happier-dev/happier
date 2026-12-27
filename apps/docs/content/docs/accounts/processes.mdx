@@ -172,8 +172,9 @@ changed owner, unreadable identity or protected process is refused. If Happier
 cannot confirm that a process ended, it reports that uncertainty instead of
 showing success.
 
-When a listener already appears in Ports, Kill also verifies its port before
-signaling and checks that the port was released afterward.
+When a matching listener is still active, Kill also verifies its port before
+signaling and checks that the port was released afterward. If the listener has
+closed but the same process remains, Kill ends that process directly.
 
 The custodian can stop or kill another Account's work on the machine. By default,
 the confirmation names whose work ends. That permission does not grant access
