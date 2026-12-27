@@ -11,6 +11,7 @@ import { WORK_A_LABELLED_QUEUE_EXAMPLE_V1, LABELLED_TASK_EVENT_SEED_V1 } from '@
 import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { createCommittedContributedActionSchemaReader } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { resolveWorkflowRunStartInputsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliSettingsDeclarationAction } from '@/session/actions/settingsDeclarationAction';
@@ -704,6 +705,50 @@ describe('workflow coordinator', () => {
     await expect(coordinator.run({ runId: 'input-failure-cause', definition: workflow, inputs: {}, executionTarget, authorization }))
       .resolves.toEqual({ state: 'succeeded', completedWithFailures: true });
     expect(executed).toEqual(['explain']);
+  });
+
+  it.each([
+    { mode: 'continue', outcome: { state: 'succeeded', completedWithFailures: true }, executed: ['explain', 'publish', 'cleanup'] },
+    { mode: 'stop', outcome: { state: 'failed', reason: 'invalid_condition' }, executed: ['explain', 'cleanup'] },
+    { mode: 'no handler', outcome: { state: 'failed', reason: 'invalid_condition' }, executed: ['cleanup'] },
+    { mode: 'exists', outcome: { state: 'succeeded' }, executed: ['publish', 'cleanup'] },
+  ] as const)('settles an omitted optional input in Only run when ($mode)', async ({ mode, outcome, executed }) => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const ran: string[] = [];
+    const reference = { kind: 'input', name: 'details' } as const;
+    const workflow: WorkflowDefinitionV1 = {
+      ...definition([{
+        ...step('update'),
+        onlyWhen: mode === 'exists'
+          ? { kind: 'exists', value: reference }
+          : { kind: 'compare', operator: 'eq', left: reference, right: { kind: 'literal', value: 'ready' } },
+        ...(mode === 'no handler' || mode === 'exists' ? {} : {
+          onFailure: { then: mode, steps: [{
+            ...step('explain'),
+            input: [{ kind: 'step_failure', field: 'errorCode' }],
+          }] },
+        }),
+      }, step('publish')]),
+      inputs: [{ name: 'details', valueType: 'string', required: false }],
+      alwaysAtEnd: [step('cleanup')],
+    };
+    expect(validateWorkflowDefinition(workflow).issues).toEqual([]);
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, executeStep: async ({ step: current, input }) => {
+      ran.push(current.id);
+      if (current.id === 'explain') expect(input.values).toEqual(['invalid_condition']);
+      return { kind: 'completed', result: current.id };
+    } });
+    const run = { runId: 'optional-input-condition', definition: workflow,
+      inputs: resolveWorkflowRunStartInputsV1(workflow, {}), executionTarget, authorization };
+
+    await expect(coordinator.run(run)).resolves.toEqual(outcome);
+    expect(store.list().find(row => row.blockId === 'update')).toMatchObject(mode === 'exists'
+      ? { lifecycle: 'skipped', reason: 'condition_false' }
+      : { lifecycle: 'failed', reason: 'invalid_condition' });
+    expect(ran).toEqual(executed);
+
+    await expect(coordinator.run(run)).resolves.toEqual(outcome);
+    expect(ran).toEqual(executed);
   });
 
   it('settles a failed group after Always, keeps the primary cause, and runs both end handlers', async () => {

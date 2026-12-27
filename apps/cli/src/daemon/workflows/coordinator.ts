@@ -2099,6 +2099,9 @@ async function executeLeafWithFailureHandler(
       if (error instanceof WorkflowInputResolutionError && error.code === 'referenced_step_did_not_run') {
         throw await recordUnrunWorkflowReference(block, scope, context, parentKey, memberOrdinal, error);
       }
+      if (error instanceof WorkflowInputResolutionError && error.code === 'invalid_condition') {
+        throw await recordFailedLeaf(block, scope, context, parentKey, memberOrdinal, { reason: error.code });
+      }
       if (!context.deps.cannotBeContinued || context.signal?.aborted) throw error;
       if (error instanceof WorkflowLeafFailure) {
         if (error.state !== 'interrupted') throw error;
