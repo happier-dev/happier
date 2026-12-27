@@ -190,7 +190,7 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
             if (controller.signal.aborted) return;
             if (selectedInput) refreshRequested.current = false;
             setSnapshot(previous => {
-                const retained = retainDeep(previous, next);
+                const retained = previous ? retainDeep(previous, next) : next;
                 // The list's coverage compares this catalog by identity, so an equal earlier one must not stand in for it.
                 return automationId !== undefined || retained.automations === next.automations ? retained
                     : { ...retained, automations: next.automations };
