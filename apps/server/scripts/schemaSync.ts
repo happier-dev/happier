@@ -116,6 +116,9 @@ function generateProviderSchemaFromPostgres(
         // Projection payloads retain full native identities and exact accounting operands.
         body = body.replace(/^model\s+UsageAccountingProjection\s+\{[\s\S]*?^\}/gm,
             model => model.replace(/@db\.Text\b/g, "@db.LongText"));
+        // Match the MySQL migration for member-owned usage names.
+        body = body.replace(/^model\s+TeamMembership\s+\{[\s\S]*?^\}/gm,
+            model => model.replace(/^([ \t]*(?:usageProjectNames|usageSessionTitles)\s+String\?[ \t]+)@db\.Text\b/gm, "$1@db.LongText"));
         // Preserve the String API and full Account/key identity index. Column
         // collation is enforced by the MySQL migration, not expressible in Prisma.
         body = body.replace(/^model\s+UserKVStore\s+\{[\s\S]*?^\}/gm,

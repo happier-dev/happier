@@ -6,6 +6,14 @@ import { generateMySqlSchemaFromPostgres, generateSqliteSchemaFromPostgres } fro
 const serverRoot = join(import.meta.dirname, "..");
 
 describe("schemaSync", () => {
+    it('matches the migrated MySQL column types for shared usage names', () => {
+        const postgres = readFileSync(join(serverRoot, 'prisma/schema.prisma'), 'utf8');
+        const membership = generateMySqlSchemaFromPostgres(postgres).match(/model TeamMembership\s*\{([\s\S]*?)^\}/mu)?.[1] ?? '';
+        for (const field of ['usageProjectNames', 'usageSessionTitles']) {
+            expect(membership).toMatch(new RegExp(`^\\s*${field}\\s+String\\?\\s+@db\\.LongText\\s*$`, 'mu'));
+        }
+    });
+
     it('keeps Collection grant and key-envelope foreign keys compatible with the MySQL row identity', () => {
         const postgres = readFileSync(join(serverRoot, 'prisma/schema.prisma'), 'utf8');
         const mysql = generateMySqlSchemaFromPostgres(postgres);
