@@ -1648,7 +1648,9 @@ async function emitSwitchEvents(input: Readonly<{
   emitSessionEvent: (sessionId: string, event: unknown) => void | Promise<void>;
   sessionId: string;
   reason: ConnectedServiceSessionAuthSwitchReason;
+  runtimeAuthApplyReason?: ConnectedServiceRuntimeAuthApplyReason;
   mode: ConnectedServiceAccountSwitchMode;
+  groupMetadataByServiceId: ReadonlyMap<ConnectedServiceId, ConnectedServiceGroupRuntimeMetadata>;
   previousByServiceId: ReadonlyMap<ConnectedServiceId, EffectiveBinding>;
   nextByServiceId: ReadonlyMap<ConnectedServiceId, EffectiveBinding>;
 }>): Promise<void> {
@@ -1657,13 +1659,17 @@ async function emitSwitchEvents(input: Readonly<{
     const previous = input.previousByServiceId.get(serviceId) ?? null;
     if (!effectiveBindingChanged(previous, next)) continue;
     const groupId = next.groupId ?? previous?.groupId ?? null;
+    const generation = previous?.groupId === next.groupId
+      ? input.groupMetadataByServiceId.get(serviceId)?.generation
+      : undefined;
     const event = {
       type: 'connected_service_account_switch',
       serviceId,
       groupId,
       fromProfileId: previous?.profileId ?? null,
       toProfileId: next.profileId,
-      reason: input.reason,
+      reason: input.runtimeAuthApplyReason ?? input.reason,
+      ...(generation === undefined ? {} : { generation }),
       mode: input.mode,
     };
     if (!shouldCommitAutomaticGroupApplySessionEvent(event, { commitAccountSwitchEvents })) continue;
@@ -1899,7 +1905,9 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
       emitSessionEvent: input.emitSessionEvent,
       sessionId: input.request.sessionId,
       reason: switchReason,
+      runtimeAuthApplyReason: input.runtimeAuthApplyReason,
       mode: 'spawn_next_turn',
+      groupMetadataByServiceId: normalized.groupMetadataByServiceId,
       previousByServiceId,
       nextByServiceId,
     }));
@@ -2310,7 +2318,9 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     emitSessionEvent: input.emitSessionEvent,
     sessionId: input.request.sessionId,
     reason: switchReason,
+    runtimeAuthApplyReason: input.runtimeAuthApplyReason,
     mode: action === 'hot_applied' ? 'hot_apply' : 'restart_resume',
+    groupMetadataByServiceId: normalized.groupMetadataByServiceId,
     previousByServiceId,
     nextByServiceId,
   }));

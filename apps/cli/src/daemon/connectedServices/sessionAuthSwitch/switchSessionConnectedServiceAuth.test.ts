@@ -18,6 +18,7 @@ import {
   type ConnectedServiceMaterializationIdentityV1,
   type SessionUsageLimitRecoveryV1,
 } from '@happier-dev/protocol';
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { CODEX_PLUGIN } from '@happier-dev/plugins-codex/manifest';
 import { SessionConnectedServiceAuthSwitchReceiptSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import type { AgentConnectedAccountLaunchContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -65,6 +66,8 @@ import { createRecoveryIntentFileStore } from '../recoveryScheduler/recoveryInte
 import { createConnectedServiceContinuationHandler } from '../continuation/switchRecovery';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { resolveSharedStateRequiredSwitchContinuity } from './sharedStateContinuity';
+import { commitConnectedServiceAccountSwitchSessionEvent } from '../runtimeAuth/commitConnectedServiceAccountSwitchSessionEvent';
+import type { DaemonSessionMutationCustody } from '../usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
 import { resolveTrackedSessionRunnerActivity } from '@/daemon/sessionRunnerRuntime/resolveRuntimeState';
 
 let catalogRuntime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
@@ -4561,6 +4564,155 @@ describe('switchSessionConnectedServiceAuth', () => {
     }));
     expect(calls).toEqual([
       'verify:hot_applied',
+    ]);
+  });
+
+  it.each([
+    { agentId: 'claude', legacyServiceId: 'anthropic', mode: 'restart_resume' },
+    { agentId: 'codex', legacyServiceId: 'openai-codex', mode: 'hot_apply' },
+  ] as const)('records both account moves in the $agentId Session transcript', async ({ agentId, legacyServiceId, mode }) => {
+    const serviceId = `happier.agent.${agentId}/${legacyServiceId}`;
+    const groupId = 'work';
+    const profiles = ['primary', 'backup', 'reserve'];
+    let activeProfileId = 'primary';
+    let generation = 1;
+    const poolBinding: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
+      [serviceId]: { source: 'connected', selection: 'group', groupId, profileId: activeProfileId },
+    } };
+    const tracked = trackedSession({
+      spawnOptions: {
+        directory: '/tmp/project',
+        backendTarget: { kind: 'backend', backendId: agentId, sourceKind: 'built_in' },
+        connectedServices: poolBinding,
+        environmentVariables: {
+          [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([
+            { kind: 'group', serviceId, groupId, activeProfileId, fallbackProfileId: 'backup', generation },
+          ]),
+        },
+      },
+    });
+    const api = {
+      listConnectedServiceProfiles: async () => ({ serviceId, profiles: profiles.map(profileId => ({
+        profileId, status: 'connected' as const,
+      })) }),
+      getConnectedServiceAuthGroup: async () => group({
+        serviceId: legacyServiceId, groupId, activeProfileId, generation,
+        members: profiles.map((profileId, priority) => ({
+          ...group().members[0]!, serviceId: legacyServiceId, profileId, priority,
+        })),
+      }),
+    };
+    let adoptedProfileId = 'primary';
+    let nativeAuthFiles: Readonly<Record<string, Uint8Array>> = {};
+    const codexAdapter = agentId === 'codex' ? await readCodexRuntimeAuthAdapterRegistration() : undefined;
+    const hotApply = createSessionConnectedServiceAuthHotApply({
+      runtimeRegistry: new ConnectedServiceRuntimeRegistry(),
+      resolveRuntimeAuthAdapter: async () => codexAdapter ?? null,
+      validateGroupMutationCurrentness: async () => ({ current: true }),
+    });
+    const staged = new Map<string, Record<string, unknown>>();
+    const mutationCustody: Pick<DaemonSessionMutationCustody, 'stageTranscriptEvent'> = {
+      async stageTranscriptEvent({ eventId, data }) {
+        if (data && !staged.has(eventId)) staged.set(eventId, data);
+        return { persisted: true, delivered: false };
+      },
+    };
+    const readSwitches = () => [...staged].flatMap(([eventId, data]) => {
+      const row = normalizeRawMessage(eventId, null, 0, {
+        role: 'agent', content: { type: 'event', id: eventId, data },
+      });
+      return row?.role === 'event' && row.content.type === 'connected-service-account-switch' ? [row.content] : [];
+    });
+    const core = createCore();
+    const applyMove = async (
+      profileId: string,
+      nextGeneration: number,
+      reason: 'manual' | 'usage_limit',
+      preflightGeneration?: number,
+    ) => {
+      activeProfileId = profileId;
+      generation = nextGeneration;
+      const input: Parameters<typeof applyConnectedServiceAuthGenerationToTrackedSession>[0] = {
+        getChildren: () => [tracked],
+        api,
+        qualifiedConnectedAccountApi: qualifiedAuthGroupApiFromLegacyTestApi(api),
+        reason: reason === 'manual' ? 'manual' : 'automatic_runtime_failure',
+        runtimeAuthApplyReason: reason,
+        resolveContinuity: context => resolveSessionConnectedServiceSwitchContinuity({
+          sessionId: context.sessionId, agentId: context.agentId, serviceId: context.serviceId,
+          previousBinding: context.previous, nextBinding: context.next, tracked,
+          fromBindingsRaw: context.previousBindings, toBindings: context.normalizedBindings, accountSettings: null,
+          runtimeAuthSelection: context.runtimeAuthSelection,
+        }),
+        materializeRuntimeAuthSelection: agentId === 'codex' ? async () => ({
+          serviceId, profileId, groupId, activeProfileId: profileId, fallbackProfileId: 'primary', generation,
+          credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+          credential: buildConnectedServiceCredentialRecord({
+            now: 1_000, serviceId: legacyServiceId, profileId, kind: 'oauth', expiresAt: null,
+            oauth: { accessToken: 'stand-in-token', refreshToken: 'stand-in-refresh', idToken: 'stand-in-id',
+              scope: 'model.read', tokenType: 'Bearer', providerAccountId: profileId, providerEmail: null },
+          }),
+          nativeHome: {
+            readFiles: async () => nativeAuthFiles,
+            replaceFiles: async (files: Readonly<Record<string, Uint8Array>>) => { nativeAuthFiles = files; },
+          },
+          client: { request: async () => ({ ok: true }) },
+          applyConnectedServiceAuthGeneration: async () => { adoptedProfileId = profileId; return { ok: true }; },
+          invalidateTransports: async () => undefined,
+        }) : undefined,
+        restartSession: async child => {
+          if (agentId === 'codex') throw new Error('Expected native Codex hot apply');
+          const selection = readConnectedServiceChildSelectionsFromEnv(child.spawnOptions?.environmentVariables ?? {})
+            ?.get(serviceId);
+          adoptedProfileId = selection?.kind === 'group' ? selection.activeProfileId : '';
+        },
+        persistSessionBindings: async () => undefined,
+        hotApply,
+        registerHotApplyTargets: () => {},
+        verifyProviderAccountAdoption: async ({ target }) => adoptedProfileId === target.profileId
+          ? { status: 'verified', providerAccountId: adoptedProfileId }
+          : { status: 'mismatch', expectedProviderAccountId: target.profileId, actualProviderAccountId: adoptedProfileId, retryable: false },
+        emitSessionEvent: (sessionId, event) => commitConnectedServiceAccountSwitchSessionEvent({ mutationCustody, sessionId, event }),
+        dryRun: preflightGeneration !== undefined,
+        request: {
+          sessionId: 'sess_1', agentId, bindings: poolBinding,
+          expectedGroupGenerationByServiceId: { [serviceId]: preflightGeneration ?? nextGeneration },
+        },
+      };
+      return reason === 'manual'
+        ? await switchSessionConnectedServiceAuthImpl({ ...input, core })
+        : await core.run({
+          sessionId: input.request.sessionId,
+          reason: 'automatic_runtime_failure',
+          execute: () => applyConnectedServiceAuthGenerationToTrackedSession(input),
+        });
+    };
+
+    const action = mode === 'hot_apply' ? 'hot_applied' : 'restart_requested';
+    await expect(applyMove('backup', 2, 'manual')).resolves.toMatchObject({ ok: true, action });
+    expect(adoptedProfileId).toBe('backup');
+    expect(readSwitches()).toEqual([expect.objectContaining({
+      serviceId, groupId, mode, fromProfileId: 'primary', toProfileId: 'backup', reason: 'manual',
+    })]);
+
+    await expect(applyMove('reserve', 3, 'usage_limit')).resolves.toMatchObject({ ok: true, action });
+    expect(adoptedProfileId).toBe('reserve');
+    expect(readSwitches()).toEqual([
+      expect.objectContaining({ serviceId, groupId, mode, fromProfileId: 'primary', toProfileId: 'backup', reason: 'manual' }),
+      expect.objectContaining({ serviceId, groupId, mode, fromProfileId: 'backup', toProfileId: 'reserve', reason: 'usage_limit' }),
+    ]);
+
+    await expect(applyMove('reserve', 3, 'usage_limit')).resolves.toMatchObject({ ok: true });
+    await expect(applyMove('primary', 4, 'usage_limit', 3)).resolves.toMatchObject({
+      ok: false, errorCode: 'group_generation_conflict',
+    });
+    expect(adoptedProfileId).toBe('reserve');
+    expect(readSwitches()).toHaveLength(2);
+
+    await expect(applyMove('backup', 4, 'manual')).resolves.toMatchObject({ ok: true, action });
+    await expect(applyMove('reserve', 5, 'usage_limit')).resolves.toMatchObject({ ok: true, action });
+    expect(readSwitches().map(({ fromProfileId, toProfileId }) => [fromProfileId, toProfileId])).toEqual([
+      ['primary', 'backup'], ['backup', 'reserve'], ['reserve', 'backup'], ['backup', 'reserve'],
     ]);
   });
 
