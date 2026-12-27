@@ -416,16 +416,17 @@ describe('Social native surfaces', () => {
   it('shows an unconfirmed claim without offering a second send', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const calls: Called = [];
-    let outcome: Record<string, unknown> = { status: 'outcome_unknown', code: 'publish_in_progress' };
+    const confirmed = [{ id: 'release-root', url: 'https://x.com/alice/status/release-root' }];
+    let outcome: Record<string, unknown> = { status: 'outcome_unknown', code: 'publish_in_progress', posts: confirmed, failedIndex: 1 };
     const page = await mountNative(surface, {
       executeAction: ({ action, input }) => {
         if (typeof action !== 'string' && action.localId === 'scheduled-reconcile') {
           calls.push([action.localId, input]);
-          outcome = { status: 'failed', code: 'verified_unsent' };
+          outcome = { status: 'failed', code: 'verified_unsent', posts: confirmed, failedIndex: 1 };
           return outcome;
         }
         return action === 'connectedServices.accounts.list' ? nativeAccounts : {
-        items: [{ id: 'claimed', account: nativeAccount, scheduledAt: NOW, parts: [{ text: 'Claimed release' }],
+        items: [{ id: 'claimed', account: nativeAccount, scheduledAt: NOW, parts: [{ text: 'Claimed release' }, { text: 'Unconfirmed continuation' }],
           automation: null, outcome }],
         nextCursor: null,
         };
@@ -440,7 +441,10 @@ describe('Social native surfaces', () => {
     await page.press(await page.getByRole('button', { name: 'Record outcome' }));
     await page.press(await page.getByRole('button', { name: 'Mark as failed' }));
     expect(calls).toEqual([['scheduled-reconcile', { scheduledPostId: 'claimed', account: nativeAccount, resolution: { status: 'failed' } }]]);
-    expect(byTestId('social.post.detail.claimed')).toBeNull();
+    expect(byTestId('social.published.detail.release-root')?.textContent).toContain('Claimed release');
+    expect(document.body.textContent).toContain('One post.');
+    expect(document.body.textContent).not.toContain('A thread of 2 posts.');
+
   });
 
   it('uses the account profile and lets a person load and answer a published comment', async () => {
@@ -626,6 +630,54 @@ describe('Social native surfaces', () => {
     expect(calls).toEqual([{ scheduledPostId: 'draft', account: nativeAccount, expectedRevision: 1,
       parts: [{ text: 'Keep my unsaved draft' }, { text: 'Remainder' }] }]);
     expect(field?.value).toBe('Keep my unsaved draft');
+  });
+
+  it.each(['copy', 'time'] as const)('restores saved %s on Decline and applies the next approved edit once', async mode => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const original = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
+    const suggested = original + 86_400_000;
+    let row = { id: 'release-schedule', account: nativeAccount, scheduledAt: original, revision: 1,
+      parts: [{ text: 'Release schedule' }], automation: { automationId: 'schedule', enabled: true }, outcome: null };
+    let approved = false;
+    const save = vi.fn((input: JsonValue | undefined) => {
+      if (!approved) throw new PluginError({ code: 'approval_rejected' });
+      row = { ...row, ...(mode === 'copy' ? { parts: [{ text: 'Updated release' }] } : { scheduledAt: suggested }), revision: 2 };
+      return { scheduledPostId: row.id, scheduledAt: row.scheduledAt };
+    });
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === SOCIAL_ACTIONS.scheduledList) return { items: [row], nextCursor: null };
+        if (id === SOCIAL_ACTIONS.nextSlot) return { scheduledAt: suggested };
+        if (id === SOCIAL_ACTIONS.scheduledUpdate) return save(input);
+        return null;
+      },
+    }, { view: mode === 'time' ? 'calendar' : 'queue' });
+    await page.press(await buttonNamed(page, 'Release schedule'));
+    await page.press(await page.getByRole('button', { name: mode === 'copy' ? 'Edit post…' : 'Reschedule…' }));
+    const field = () => document.querySelector<HTMLInputElement>(mode === 'copy'
+      ? '[aria-label="Text for part 1"]' : '[data-testid="social.edit.scheduledAt-date-input"]')?.value;
+    const savedValue = field();
+    expect(savedValue).toBeTruthy();
+    const propose = async () => {
+      if (mode === 'copy') await enterText('Text for part 1', 'Updated release');
+      else await page.press(await page.getByRole('button', { name: 'Next available slot' }));
+    };
+    await propose();
+    expect(field()).not.toBe(savedValue);
+    await page.press(await page.getByRole('button', { name: 'Save changes' }));
+    expect.soft(field()).toBe(savedValue);
+    expect.soft(document.body.textContent).toContain('Not changed');
+
+    approved = true;
+    await propose();
+    await page.press(await page.getByRole('button', { name: 'Save changes' }));
+    expect(await page.queryByRole('button', { name: 'Save changes' })).toBeUndefined();
+    const command = { account: nativeAccount, scheduledPostId: row.id, expectedRevision: 1,
+      ...(mode === 'copy' ? { parts: [{ text: 'Updated release' }] } : { scheduledAt: suggested }) };
+    expect(save.mock.calls).toEqual([[command], [command]]);
+    expect(row.revision).toBe(2);
   });
 
   it.each(['copy', 'time'] as const)('submits the revision displayed when the scheduled %s editor opened, even after a refresh', async mode => {
@@ -2854,12 +2906,12 @@ describe('Growth: Social live published posts', () => {
       } : undefined);
     });
 
-  it('adds up the site visits of one campaign when it is opened, with one read for its posts', async () => {
+  it.each([true, false])('adds up campaign visits with a conversion goal set: %s', async hasGoal => {
     const post = (id: string) => ({ ...sent, id, campaign: 'spring', publicToken: `post.${id}`,
       outcome: { ...sent.outcome, posts: [{ id: `network-${id}`, url: `https://x.com/alice/status/${id}` }] } });
     const visits = vi.fn((_input: unknown) => ({ items: [
-      { scheduledPostId: 'one', siteVisits: { status: 'available', count: 5, asOf: NOW, observedEntries: 40, goals: [{ event: 'signup', count: 2 }] } },
-      { scheduledPostId: 'two', siteVisits: { status: 'available', count: 9, asOf: NOW, observedEntries: 40, goals: [{ event: 'signup', count: 1 }] } },
+      { scheduledPostId: 'one', siteVisits: { status: 'available', count: 5, asOf: NOW, observedEntries: 40, goals: hasGoal ? [{ event: 'signup', count: 2 }] : [] } },
+      { scheduledPostId: 'two', siteVisits: { status: 'available', count: 9, asOf: NOW, observedEntries: 40, goals: hasGoal ? [{ event: 'signup', count: 1 }] : [] } },
       { scheduledPostId: 'three', siteVisits: { status: 'unavailable' } },
     ] }));
     const page = await livePublished({
@@ -2869,7 +2921,8 @@ describe('Growth: Social live published posts', () => {
     await page.press(await vi.waitFor(() => buttonNamed(page, 'spring')));
     await vi.waitFor(() => expect(byTestId('social.campaign.siteClicks')?.textContent).toContain('14'));
     expect(byTestId('social.campaign.siteClicks')?.textContent).toContain('2 of 3 posts measured');
-    expect(byTestId('social.campaign.conversions')?.textContent).toContain('3');
+    expect(byTestId('social.campaign.siteClicks')?.textContent).not.toContain('Choose a goal');
+    expect(byTestId('social.campaign.conversions')?.textContent).toContain(hasGoal ? '3' : 'Choose a goal');
     expect(byTestId('social.campaign.published.two')?.textContent).toContain('9 site clicks');
     expect(byTestId('social.campaign.published.three')?.textContent).toContain('Not measured');
     expect(visits).toHaveBeenCalledOnce();
@@ -3108,14 +3161,14 @@ describe('Growth: Social live published posts', () => {
     expect(byTestId('social.metric.siteClicks')?.textContent).toContain('42');
   });
 
-  it('keeps network metrics available when a publication still needs a conversion goal', async () => {
+  it('shows post visits while asking for a goal only on conversions', async () => {
     const sites = vi.fn(() => ({ items: [], nextCursor: null }));
     const reads: unknown[] = [];
     const page = await livePublished({
       'happier.seo/sites/list': sites,
       'published-metrics': (input) => {
         reads.push(input);
-        return { status: 'available', asOf: NOW, counts: { likes: 7 }, siteVisits: { status: 'goal_required' } };
+        return { status: 'available', asOf: NOW, counts: { likes: 7 }, siteVisits: { status: 'available', count: 42, asOf: NOW, observedEntries: 45, goals: [] } };
       },
     }, true);
     expect(sites).toHaveBeenCalledTimes(0);
@@ -3123,8 +3176,10 @@ describe('Growth: Social live published posts', () => {
     await page.press(await buttonNamed(page, 'Shipped release'));
     expect(reads).toEqual([{ account: nativeAccount, postId: 'tweet', scheduledPostId: 'sent' }]);
     const performance = byTestId('social.performance')?.textContent;
-    expect(performance).toContain('Choose a goal');
-    expect(byTestId('social.metric.siteClicks')?.textContent ?? '').not.toMatch(/\b0\b/);
+    const visits = byTestId('social.metric.siteClicks')?.textContent;
+    expect(visits).toContain('42');
+    expect(visits).not.toContain('Choose a goal');
+    expect(byTestId('social.metric.signUps')?.textContent).toContain('Choose a goal');
     expect(performance).toMatch(/Likes\s*7/);
     expect(sites).toHaveBeenCalledTimes(0);
   });

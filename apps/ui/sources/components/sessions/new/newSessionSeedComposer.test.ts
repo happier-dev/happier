@@ -310,7 +310,7 @@ describe('seedAndOpenNewSession', () => {
         expect(readPluginNewSessionSeedV1({ promptStack: [{ ...promptStack[0], instructions: 'inline fallback' }] })).toBeNull();
     });
 
-    it('persists the complete fresh seed before navigating by draft identity', () => {
+    it('persists the complete fresh seed before navigating with its exact Machine', () => {
         const { outcome, navigate } = harness({
             seed: {
                 prompt: 'Repair the failing check',
@@ -337,6 +337,8 @@ describe('seedAndOpenNewSession', () => {
         expect(navigate).toHaveBeenCalledWith({
             dataId: null,
             draftId: '00000000-0000-4000-8000-000000000042',
+            spawnServerId: 'server-a',
+            machineId: 'machine-a',
         });
         expect(navigate.mock.results[0]?.value).toMatchObject({
             input: 'Repair the failing check',

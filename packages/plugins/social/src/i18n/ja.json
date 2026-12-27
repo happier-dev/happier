@@ -36,6 +36,7 @@
   "plugins.social.edit.add": "添付ファイルを追加",
   "plugins.social.edit.mediaReview": "このプロジェクトのエージェントが、承認用に添付ファイルを準備できます。",
   "plugins.social.edit.reviewWithAgent": "エージェントとレビュー",
+  "plugins.social.edit.notChanged": "変更されませんでした",
   "plugins.social.edit.save": "変更を保存",
   "plugins.social.detail.sender": "{machine} が送信します。電源が切れている場合、投稿はあなたの操作を待ちます。",
   "plugins.social.action.reschedule": "再スケジュール…",

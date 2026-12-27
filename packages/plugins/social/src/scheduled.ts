@@ -953,6 +953,11 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
     };
 }
 
+function cancellationDuringSend(code: 'scheduled_post_active' | 'publish_in_progress', cause?: PluginError) {
+    return new PluginError({ ...cause?.data, code, message: 'Sending has already started. This post can’t be cancelled.' },
+        cause ? { cause } : undefined);
+}
+
 export async function cancelScheduled({ scheduledPostId }: { scheduledPostId: string }, context: PluginInvocationContext) {
     const saved = await savedPost(scheduledPostId, context);
     const row = saved.value;
@@ -966,9 +971,9 @@ export async function cancelScheduled({ scheduledPostId }: { scheduledPostId: st
             projection: 'membership', limit: 1,
         }, { signal: context.signal });
         if (isPluginActionApprovalRequestCreated(active)) throw refusal('approval_required');
-        if (active.runs.length > 0) throw refusal('scheduled_post_active');
+        if (active.runs.length > 0) throw cancellationDuringSend('scheduled_post_active');
     }
-    if (outcome.code === scheduledPublicationClaim.code) throw refusal('publish_in_progress');
+    if (outcome.code === scheduledPublicationClaim.code) throw cancellationDuringSend('publish_in_progress');
     if (row.outcome !== null && outcome.status !== 'cancelled') throw refusal('already_settled');
     const receipt = { scheduledPostId, cancelled: true };
     const store = postStore(context, row);
@@ -984,7 +989,7 @@ export async function cancelScheduled({ scheduledPostId }: { scheduledPostId: st
                     await store.put({ ...row, outcome: { status: 'cancelled' } }, saved.revision);
                 } catch (error) {
                     if (isPluginError(error) && error.code === 'scheduled_post_active') {
-                        throw new PluginError({ ...error.data, message: 'Sending has already started. This post can’t be cancelled.' }, { cause: error });
+                        throw cancellationDuringSend(error.code, error);
                     }
                     throw error;
                 }

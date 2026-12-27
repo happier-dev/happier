@@ -36,6 +36,7 @@
   "plugins.social.edit.add": "Afegeix un adjunt",
   "plugins.social.edit.mediaReview": "Un agent d’aquest projecte pot preparar l’adjunt perquè l’aprovis.",
   "plugins.social.edit.reviewWithAgent": "Revisa amb un agent",
+  "plugins.social.edit.notChanged": "Sense canvis",
   "plugins.social.edit.save": "Desa els canvis",
   "plugins.social.detail.sender": "{machine} l’envia; si està apagada, la publicació t’espera.",
   "plugins.social.action.reschedule": "Reprograma…",

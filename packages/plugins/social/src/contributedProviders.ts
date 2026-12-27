@@ -40,12 +40,24 @@ function toProviderPart({ text, article, media }: Part) {
     } : {}) };
 }
 
-export async function openContributedProvider(context: PluginInvocationContext, account: QualifiedConnectedAccountRef): Promise<Adapter> {
-    const { services, signal } = context;
+async function admittedProvider(context: PluginInvocationContext, account: QualifiedConnectedAccountRef) {
     const matches = (await admittedProviders(context)).filter(entry =>
         entry.contributor.pluginId === account.service.pluginId && entry.descriptor.id === account.service.localId);
     if (matches.length !== 1) throw refusal('unsupported_by_provider');
-    const { descriptor, operations } = matches[0]!;
+    return matches[0]!;
+}
+
+export async function readContributedPostMetrics(context: PluginInvocationContext, account: QualifiedConnectedAccountRef, postId: string) {
+    const { operations: { readPostMetrics } } = await admittedProvider(context, account);
+    if (!readPostMetrics) return { status: 'unsupported' } as const;
+    const { asOf, counts } = await context.services.actions.executeAdmittedTargetedOperation(readPostMetrics,
+        { account, postId }, { signal: context.signal });
+    return { status: 'available', asOf, counts: Object.fromEntries(counts.map(({ name, value }) => [name, value])) } as const;
+}
+
+export async function openContributedProvider(context: PluginInvocationContext, account: QualifiedConnectedAccountRef): Promise<Adapter> {
+    const { services, signal } = context;
+    const { descriptor, operations } = await admittedProvider(context, account);
     const execute = services.actions.executeAdmittedTargetedOperation;
     const details = await execute(operations.accountInfo, { account }, { signal });
     const inspect = operations.inspectPublication;
@@ -53,7 +65,6 @@ export async function openContributedProvider(context: PluginInvocationContext, 
     const lookup = operations.lookupOutcome;
     const replies = operations.listReplies;
     const reply = operations.reply;
-    const metrics = operations.readPostMetrics;
     const inspectPublication = inspect ? (container: Parameters<NonNullable<Adapter['inspectPublication']>>[0]) =>
         execute(inspect, { account, container }, { signal }) : undefined;
     const finalizePublication = finalize ? (container: Parameters<NonNullable<Adapter['finalizePublication']>>[0]) =>
@@ -81,9 +92,5 @@ export async function openContributedProvider(context: PluginInvocationContext, 
             execute(replies, { account, postId, ...(cursor ? { cursor } : {}) }, { signal }) } : {}),
         ...(reply ? { reply: (postId, part, rootPostId, key) =>
             execute(reply, { account, postId, part: toProviderPart(part), ...(rootPostId ? { rootPostId } : {}), ...(key ? { key } : {}) }, { signal }) } : {}),
-        ...(metrics ? { async readPostMetrics(postId) {
-            const result = await execute(metrics, { account, postId }, { signal });
-            return { asOf: result.asOf, counts: Object.fromEntries(result.counts.map(({ name, value }) => [name, value])) };
-        } } : {}),
     };
 }

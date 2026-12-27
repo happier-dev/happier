@@ -36,6 +36,7 @@
   "plugins.social.edit.add": "Anhang hinzufügen",
   "plugins.social.edit.mediaReview": "Ein Agent in diesem Projekt kann den Anhang zur Freigabe vorbereiten.",
   "plugins.social.edit.reviewWithAgent": "Mit Agent prüfen",
+  "plugins.social.edit.notChanged": "Nicht geändert",
   "plugins.social.edit.save": "Änderungen speichern",
   "plugins.social.detail.sender": "{machine} sendet ihn; ist sie ausgeschaltet, wartet der Post auf dich.",
   "plugins.social.action.reschedule": "Neu planen…",

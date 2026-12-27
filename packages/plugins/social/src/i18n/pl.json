@@ -36,6 +36,7 @@
   "plugins.social.edit.add": "Dodaj załącznik",
   "plugins.social.edit.mediaReview": "Agent w tym projekcie może przygotować załącznik do zatwierdzenia.",
   "plugins.social.edit.reviewWithAgent": "Sprawdź z agentem",
+  "plugins.social.edit.notChanged": "Bez zmian",
   "plugins.social.edit.save": "Zapisz zmiany",
   "plugins.social.detail.sender": "Wysyła go {machine}; jeśli jest wyłączona, post czeka na Ciebie.",
   "plugins.social.action.reschedule": "Zmień termin…",

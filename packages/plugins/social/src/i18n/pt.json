@@ -36,6 +36,7 @@
   "plugins.social.edit.add": "Adicionar anexo",
   "plugins.social.edit.mediaReview": "Um agente deste projeto pode preparar o anexo para aprovação.",
   "plugins.social.edit.reviewWithAgent": "Revisar com agente",
+  "plugins.social.edit.notChanged": "Sem alterações",
   "plugins.social.edit.save": "Salvar alterações",
   "plugins.social.detail.sender": "{machine} envia a publicação; se estiver desligada, a publicação espera por você.",
   "plugins.social.action.reschedule": "Reagendar…",

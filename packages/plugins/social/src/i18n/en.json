@@ -36,6 +36,7 @@
   "plugins.social.edit.add": "Add attachment",
   "plugins.social.edit.mediaReview": "An agent in this project can prepare the attachment for approval.",
   "plugins.social.edit.reviewWithAgent": "Review with agent",
+  "plugins.social.edit.notChanged": "Not changed",
   "plugins.social.edit.save": "Save changes",
   "plugins.social.detail.sender": "{machine} sends it; if it is off, the post waits for you.",
   "plugins.social.action.reschedule": "Reschedule…",

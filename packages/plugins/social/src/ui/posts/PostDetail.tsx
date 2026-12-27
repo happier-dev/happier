@@ -19,6 +19,7 @@ import {
 } from '@happier-dev/plugin-ui';
 import {
   HappierSocialThreadPreview,
+  toHappierLocalDateTimeDraft,
   type HappierSocialPostPart,
 } from '@happier-dev/plugin-ui/components';
 import { findUnboundMedia } from '../../postDraft.js';
@@ -47,6 +48,7 @@ import {
 } from './postWords.js';
 
 type ScheduledEdit = { expectedRevision?: number; parts?: readonly SocialPartFacts[]; scheduledAt?: number };
+type ScheduledEditResult = boolean | 'approval_declined';
 
 /** What the person can ask for from a post; the page's owner routes each through its Action or host intent. */
 export type SocialPostIntents = Readonly<{
@@ -62,7 +64,7 @@ export type SocialPostIntents = Readonly<{
   replyWithAgent: (reply: SocialReply, post: SocialPublishedPost) => void;
   renderPublishedReplies?: (post: SocialPublishedPost, postId: string) => ReactNode;
   rescheduleAccounts?: (post: SocialQueuedPost) => readonly string[];
-  saveScheduled?: (post: SocialQueuedPost, patch: ScheduledEdit) => Promise<boolean>;
+  saveScheduled?: (post: SocialQueuedPost, patch: ScheduledEdit) => Promise<ScheduledEditResult>;
   nextSlot?: (post: SocialQueuedPost, localTime: string) => Promise<number | null>;
   reconcile?: (post: SocialQueuedPost, resolution: { status: 'failed' } | { status: 'published'; posts: readonly SocialPublishedPostRef[] }) => Promise<boolean>;
   openSettings: () => void;
@@ -127,7 +129,7 @@ function relinked(media: SocialMediaFacts, path: string): SocialMediaFacts {
 function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, proposedLocalDay }: {
   post: SocialQueuedPost; mode: 'parts' | 'time';
   rescheduleAccounts?: readonly string[];
-  onSave: (patch: ScheduledEdit) => Promise<boolean>;
+  onSave: (patch: ScheduledEdit) => Promise<ScheduledEditResult>;
   nextSlot?: (localTime: string) => Promise<number | null>;
   proposedLocalDay?: string;
 }) {
@@ -135,7 +137,7 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
   const [parts, setParts] = useState(post.parts);
   const [expectedRevision] = useState(post.revision);
   const when = useSocialScheduleTime(post.scheduledAt, proposedLocalDay);
-  const [saving, setSaving] = useState(false);
+  const [settlement, setSettlement] = useState<'idle' | 'saving' | 'approval_declined'>('idle');
   const date = mode === 'time' ? when.instant : null;
   const needsMediaReview = mode === 'parts' && findUnboundMedia(parts) !== undefined;
   return <ItemGroup title={mode === 'time' ? t('plugins.social.edit.time', 'Schedule') : t('plugins.social.edit.parts', 'Edit post')}>
@@ -163,16 +165,23 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
         </Stack>;
       })}
     {needsMediaReview ? <Text tone="secondary" value={t('plugins.social.edit.mediaReview', 'An agent in this project can prepare the attachment for approval.')} /> : null}
+    {settlement === 'approval_declined'
+      ? <Text tone="warning" value={t('plugins.social.edit.notChanged', 'Not changed')} /> : null}
     <Row gap="small" justify="flex-end"><Button title={needsMediaReview ? t('plugins.social.edit.reviewWithAgent', 'Review with agent') : t('plugins.social.edit.save', 'Save changes')}
-      disabled={saving || (mode === 'time' ? date === null : parts.some(part => part.media?.some(media => !media.path.trim())))}
+      disabled={settlement === 'saving' || (mode === 'time' ? date === null : parts.some(part => part.media?.some(media => !media.path.trim())))}
       onPress={async () => {
-        setSaving(true);
+        setSettlement('saving');
+        let result: ScheduledEditResult | undefined;
         try {
-          await onSave({
+          result = await onSave({
             ...(expectedRevision === undefined ? {} : { expectedRevision }),
             ...(date === null ? { parts } : { scheduledAt: date }),
           });
-        } finally { setSaving(false); }
+          if (result === 'approval_declined') {
+            if (mode === 'time') when.edit(toHappierLocalDateTimeDraft(new Date(post.scheduledAt)));
+            else setParts(post.parts);
+          }
+        } finally { setSettlement(result === 'approval_declined' ? result : 'idle'); }
       }} /></Row>
     </Stack>
   </ItemGroup>;
@@ -372,7 +381,7 @@ export function QueuedPostDetail(
         proposedLocalDay={props.proposedLocalDay}
         {...(editor === 'time' && intents.rescheduleAccounts ? { rescheduleAccounts: intents.rescheduleAccounts(post) } : {})}
         {...(nextSlot ? { nextSlot: localTime => nextSlot(post, localTime) } : {})}
-        onSave={async patch => { const saved = await intents.saveScheduled!(post, patch); if (saved) setEditor(null); return saved; }} /> : null}
+        onSave={async patch => { const saved = await intents.saveScheduled!(post, patch); if (saved === true) setEditor(null); return saved; }} /> : null}
       {props.agentEdit}
       {!published && unconfirmed && (unconfirmed.profileUrl || intents.reconcile) ? (
         <DetailsPaneFooter testID="social.detail.footer">
@@ -575,7 +584,6 @@ export function PerformanceFacts(
     ...COUNT_ORDER.filter((name) => counts[name] !== undefined),
     ...Object.keys(counts).filter((name) => !(COUNT_ORDER as readonly string[]).includes(name)),
   ];
-  const goalRequired = site.status === 'notMeasured' && site.reason === 'goalRequired';
   const siteDetail = site.status === 'measured'
     ? t('plugins.social.metric.site.source', 'Happier Analytics')
     : site.reason === 'analyticsMissing'
@@ -583,6 +591,7 @@ export function PerformanceFacts(
       : site.reason === 'noAttribution' ? t('plugins.social.metric.site.none', 'No tagged visits yet') : undefined;
   const goal = site.status === 'measured' ? site.goal : undefined;
   const goalCount = site.status === 'measured' ? goal?.count ?? site.signUps : undefined;
+  const goalRequired = site.status === 'measured' ? goalCount === undefined : site.reason === 'goalRequired';
   const facts = [
     ...names.map((name) => ({
       key: name,
@@ -593,14 +602,14 @@ export function PerformanceFacts(
       key: 'siteClicks',
       label: t('plugins.social.metric.siteClicks', 'Site clicks'),
       value: site.status === 'measured' ? compactNumber(site.siteClicks, clock.locale) : notMeasured,
-      detail: goalRequired ? t('plugins.social.metric.site.chooseGoal', 'Choose a goal') : siteDetail,
+      detail: siteDetail,
       testID: 'social.metric.siteClicks',
     },
     {
       key: 'signUps',
       label: goal ? t('plugins.social.metric.conversions', 'Conversions') : t('plugins.social.metric.signUps', 'Sign-ups'),
       value: goalCount === undefined ? notMeasured : compactNumber(goalCount, clock.locale),
-      ...(goalRequired ? {} : { detail: goal?.event ?? siteDetail }),
+      detail: goalRequired ? t('plugins.social.metric.site.chooseGoal', 'Choose a goal') : goal?.event ?? siteDetail,
       testID: 'social.metric.signUps',
     },
   ];

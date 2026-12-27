@@ -231,11 +231,16 @@ export function seedAndOpenNewSession(params: Readonly<{
     if (media) {
         writeNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(draftId), media.drafts, params.scope);
     }
+    const placement = seed.placement;
     try {
         params.navigateToNewSession({
             dataId: null,
             draftId,
             ...(checkoutSettlement.worktree === undefined ? {} : { worktree: checkoutSettlement.worktree }),
+            // Embedded entry points apply fallback placement only when the navigation entry has none.
+            ...(placement?.kind !== 'exactTarget' ? {} : {
+                spawnServerId: placement.serverId, machineId: placement.machineId,
+            }),
         });
     } catch {
         // The durable draft remains owned by its identity. A later retry or a

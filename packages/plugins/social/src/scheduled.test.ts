@@ -465,7 +465,7 @@ it.each(['queued', 'claimed', 'running'] as const)(
             fixture.markMachineRunAdmitted({ automationId: automation!.automationId, state });
             clock.mockReturnValue(2000);
             await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledCancel, { scheduledPostId: second!.scheduledPostId },
-                fixture.context(2000))).rejects.toMatchObject({ code: 'scheduled_post_active' });
+                fixture.context(2000))).rejects.toMatchObject({ code: 'scheduled_post_active', message: 'Sending has already started. This post can’t be cancelled.' });
             expect((await fixture.store.get(second!.scheduledPostId))?.value.outcome).toBeNull();
             await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledPublish, automation!.inputs, fixture.context(2000, true)))
                 .resolves.toMatchObject({ targets: [
@@ -698,7 +698,7 @@ describe('Social scheduled publication', () => {
         }, fixture.context(1000));
         fixture.markCloudRunActive();
         await expect(social.actions[SOCIAL_ACTIONS.scheduledCancel].run({ scheduledPostId }, fixture.context(1000)))
-            .rejects.toMatchObject({ code: 'scheduled_post_active' });
+            .rejects.toMatchObject({ code: 'scheduled_post_active', message: 'Sending has already started. This post can’t be cancelled.' });
         expect(fixture.automations.get(automationId)?.enabled).toBe(true);
         expect(fixture.cloudPosts.get(scheduledPostId)?.value.outcome).toBeNull();
     });
@@ -1253,7 +1253,11 @@ describe('Social scheduled publication', () => {
             since: publishedAt, until: 3001, observedEntries: 3,
             posts: [{ postKey, siteClicks: 0, cohortLandings: 0, goals: [{ event: 'signup', count: 0 }] }],
         };
-        const grouped = vi.fn(async (_input: unknown) => ({ ok: true, result: { rows: [], attribution: measurements } }));
+        const withoutGoal = { ...measurements, since: 2000, posts: [{ postKey, siteClicks: 7, cohortLandings: 7, goals: [] }] };
+        const grouped = vi.fn(async (raw: unknown) => ({
+            ok: true, result: { rows: [], attribution: (raw as { input: { environmentId: string } }).input.environmentId === unset.environmentId
+                ? withoutGoal : measurements },
+        }));
         const collector = vi.fn(async (_input: unknown, _options: unknown) => ({ rows: [], attribution: {
             ...measurements, posts: [{ postKey, siteClicks: 7, cohortLandings: 7, goals: [{ event: 'signup', count: 2 }] }],
         } }));
@@ -1315,23 +1319,30 @@ describe('Social scheduled publication', () => {
             await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, input, fixture.context(3000)))
                 .resolves.toMatchObject({ siteVisits: { status: 'unavailable' } });
 
-            // The network's own numbers fail: the visits this Site counted stay readable, and a post without any still fails.
-            fixture.materialize.mockRejectedValueOnce(new PluginError({ code: 'reconnect_required' }));
-            await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, input, fixture.context(3000))).resolves.toEqual({
-                status: 'failed', code: 'reconnect_required',
-                siteVisits: { status: 'available', count: 0, asOf: 3000, observedEntries: 3, goals: [{ event: 'signup', count: 0 }] },
-            });
-            fixture.materialize.mockRejectedValueOnce(new PluginError({ code: 'reconnect_required' }));
+            fixture.materialize.mockClear();
             await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, { account, postId: 'public-1' }, fixture.context(3000)))
-                .rejects.toMatchObject({ code: 'reconnect_required' });
+                .resolves.toMatchObject({ status: 'unsupported', siteVisits: { status: 'unavailable' } });
+            expect(fixture.materialize).not.toHaveBeenCalled();
             grouped.mockClear();
 
             await fixture.store.put({ id: 'without-goal', account, scheduledAt: 2000, parts, automationId: null,
                 publicToken: postKey, attributionSiteId: unset.id,
                 outcome: { status: 'published', publishedAt: 2000, posts: [{ id: 'public-1', url: 'https://social.example/1' }] },
             }, { expectedRevision: 'absent' });
-            await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, { ...input, scheduledPostId: 'without-goal' }, fixture.context(3000)))
-                .resolves.toMatchObject({ siteVisits: { status: 'goal_required' } });
+            const goalFreeInput = { ...input, scheduledPostId: 'without-goal' };
+            const goalFreeQuery = { operation: 'referralChannels', input: {
+                serverId: unset.serverId, environmentId: unset.environmentId, since: 2000, until: 3001,
+                attribution: { postKeys: [postKey], goalEvents: [] },
+            } };
+            const goalFreeVisits = { status: 'available', count: 7, asOf: 3000, observedEntries: 3, goals: [] };
+            await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, goalFreeInput, fixture.context(3000)))
+                .resolves.toMatchObject({ status: 'unsupported', siteVisits: goalFreeVisits });
+            expect(fixture.materialize).not.toHaveBeenCalled();
+            expect(grouped).toHaveBeenCalledExactlyOnceWith(goalFreeQuery);
+            grouped.mockResolvedValueOnce({ ok: true, result: { rows: [], attribution: { ...withoutGoal, observedEntries: 0 } } });
+            await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, goalFreeInput, fixture.context(3000)))
+                .resolves.toMatchObject({ siteVisits: { status: 'unavailable' } });
+            grouped.mockClear();
 
             const secondKey = 'post.7b561f32.1dd8.4e43.a1e8.6cc17303340d';
             await fixture.store.put({ id: 'second', account, scheduledAt: 2500, parts, automationId: null,
@@ -1349,10 +1360,12 @@ describe('Social scheduled publication', () => {
                         observedEntries: 3, goals: [{ event: 'signup', count: 0 }] } },
                     { scheduledPostId: 'second', siteVisits: { status: 'available', count: 12, asOf: 3000,
                         observedEntries: 3, goals: [{ event: 'signup', count: 4 }] } },
-                    { scheduledPostId: 'without-goal', siteVisits: { status: 'goal_required' } },
+                    { scheduledPostId: 'without-goal', siteVisits: goalFreeVisits },
                     { scheduledPostId: 'gone', siteVisits: { status: 'unavailable', code: 'scheduled_post_not_found' } },
                 ] });
-            expect(grouped).toHaveBeenCalledExactlyOnceWith({ operation: 'referralChannels', input: {
+            expect(grouped).toHaveBeenCalledTimes(2);
+            expect(grouped).toHaveBeenCalledWith(goalFreeQuery);
+            expect(grouped).toHaveBeenCalledWith({ operation: 'referralChannels', input: {
                 serverId: chosen.serverId, environmentId: chosen.environmentId, since: publishedAt, until: 3001,
                 attribution: { postKeys: [postKey, secondKey], goalEvents: ['signup'] },
             } });
@@ -1370,7 +1383,7 @@ describe('Social scheduled publication', () => {
             await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, input, fixture.context(3000))).resolves.toMatchObject({
                 siteVisits: { status: 'unavailable', code: 'machine_unavailable' },
             });
-            expect(grouped).toHaveBeenCalledTimes(1);
+            expect(grouped).toHaveBeenCalledTimes(2);
         } finally { clock.mockRestore(); await host.dispose(); }
     });
 
@@ -1403,7 +1416,7 @@ describe('Social scheduled publication', () => {
         await started.promise;
         try {
             await expect(social.actions['scheduled-cancel'].run(input, fixture.context(2001)))
-                .rejects.toMatchObject({ code: 'publish_in_progress' });
+                .rejects.toMatchObject({ code: 'publish_in_progress', message: 'Sending has already started. This post can’t be cancelled.' });
             await expect(social.actions['scheduled-reconcile'].run({ ...input, resolution: { status: 'failed' } }, fixture.context(2001)))
                 .rejects.toMatchObject({ code: 'publish_in_progress' });
         } finally { response.resolve({ data: { id: '1' } }); await fire; }
@@ -2301,9 +2314,9 @@ describe('Social v2 Actions', () => {
                 if (id === 'deployments.environments.get' as string) return { ok: true, environment: { telemetryPlacement: 'hosted' } };
                 if (id === 'deployments.environments.analytics.query' as string) return { ok: true, result: { rows: [], attribution: {
                     since: now - 6 * day, until: now + 1, observedEntries: 40,
-                    posts: [{ postKey: 'post.tracked', siteClicks: 6, cohortLandings: 6, goals: [{ event: 'signup', count: 2 }] }] } } };
+                    posts: [{ postKey: 'post.tracked', siteClicks: 6, cohortLandings: 6, goals: [] }] } } };
                 if (typeof id !== 'string' && id.localId === 'sites/list') return { items: [{ id: 'site-1', baseUrl: 'https://site.example',
-                    serverId: 'home', environmentId: 'production', conversionGoalEvent: 'signup' }] };
+                    serverId: 'home', environmentId: 'production' }] };
                 return execute(id, raw, options);
             });
             await expect(host.invokeAction(SOCIAL_ACTIONS.weeklyLearning, {}, fixture.context(now)))
@@ -2314,7 +2327,7 @@ describe('Social v2 Actions', () => {
             expect('body' in artifact && artifact.body).toContain('https://social.example/eligible');
             expect('body' in artifact && artifact.body).toContain('https://social.example/cloud-post');
             expect('body' in artifact && artifact.body).toContain('likes 0');
-            expect('body' in artifact && artifact.body).toContain('https://social.example/tracked · Provider metrics unavailable for the feedback window · 6 site clicks, signup 2');
+            expect('body' in artifact && artifact.body).toContain('https://social.example/tracked · Provider metrics unavailable for the feedback window · 6 site clicks');
             expect('body' in artifact && artifact.body).toContain('Site visits were measured for 1 of 4 eligible publications.');
             expect('body' in artifact && artifact.body).not.toMatch(/social\.example\/(old|recent)/u);
             expect(fixture.trigger.mock.calls.filter(([id]) => typeof id === 'object' && id.localId === SOCIAL_ACTIONS.metrics).map(([id, input]) => [id, input])).toEqual([

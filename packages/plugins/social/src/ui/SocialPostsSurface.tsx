@@ -545,6 +545,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
           ...(patch.parts === undefined ? {} : { parts: draftInput(patch.parts) }),
           ...(patch.scheduledAt === undefined ? {} : { scheduledAt: patch.scheduledAt }),
         });
+        if (isPluginActionConfirmationDeclined(result)) return 'approval_declined';
         if (result.status === 'error' && result.code === 'scheduled_post_revision_conflict') reloadHistory();
         if (result.status !== 'success') return false;
         if (!isPluginActionApprovalRequestCreated(result.result)) reloadHistory();

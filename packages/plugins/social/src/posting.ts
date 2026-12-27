@@ -13,9 +13,9 @@ import { hashParts, localParts, requireMediaDigest } from './media.js';
 import { hashContent } from './postHash.js';
 import { collection, readScheduledPostHistoryPage, recordedPosts, recordPublication, savedPost, type SavedPostValue, type StoredPart } from './postRecords.js';
 import { openNativeProvider, publishThread, validateParts } from './providers.js';
-import { nativeProviders } from './providerRegistry.js';
+import { nativeProvider, nativeProviders } from './providerRegistry.js';
 import { postingAccountProfile, replyPage } from './providerProtocol.js';
-import { contributedDescriptors, openContributedProvider } from './contributedProviders.js';
+import { contributedDescriptors, openContributedProvider, readContributedPostMetrics } from './contributedProviders.js';
 import { asObject, refusal, type Adapter, type Replies, type Transport } from './providers/contract.js';
 import { composeAccount, exactComposeAccount, type previewPublicationInput, type PublishComposeInput } from './composePublication.js';
 import { readAuthorizedSite } from './siteSelection.js';
@@ -292,20 +292,21 @@ async function readSiteVisits(siteId: string, posts: readonly AttributedPost[], 
     const every = (visits: SiteVisits) => () => visits;
     try {
         const site = await readAuthorizedSite(siteId, context);
-        if (!site.conversionGoalEvent) return every({ status: 'goal_required' });
         if (!site.environmentId) return every(unavailableVisits);
         const address = { serverId: site.serverId, environmentId: site.environmentId };
         const read = deploymentProductAnalyticsReader(services.actions, address, signal);
         const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.result.safeParse(await read({
             operation: 'referralChannels', input: { ...address,
                 since: Math.min(...posts.map(post => post.publishedAt)), until: invokedAtMs + 1,
-                attribution: { postKeys: posts.map(post => post.publicToken), goalEvents: [site.conversionGoalEvent] } },
+                attribution: { postKeys: posts.map(post => post.publicToken), goalEvents: site.conversionGoalEvent ? [site.conversionGoalEvent] : [] } },
         }));
         if (!parsed.success) return every({ ...unavailableVisits, code: 'analytics_result_unavailable' });
         const attribution = parsed.data.attribution;
+        if (!attribution?.observedEntries) return every(unavailableVisits);
+        const byToken = new Map(attribution.posts.map(post => [post.postKey, post]));
         return (publicToken: string): SiteVisits => {
-            const measured = attribution?.posts.find(post => post.postKey === publicToken);
-            if (!attribution?.observedEntries || !measured) return unavailableVisits;
+            const measured = byToken.get(publicToken);
+            if (!measured) return unavailableVisits;
             return { status: 'available', count: measured.siteClicks, asOf: invokedAtMs,
                 observedEntries: attribution.observedEntries, goals: measured.goals };
         };
@@ -338,7 +339,12 @@ async function siteVisits(
 export async function readPostSiteVisits(rows: readonly SavedPostValue[], context: PluginInvocationContext) {
     const posts = rows.map(row => ({ id: row.id, post: attributedPost(row, context.invokedAtMs) }));
     const bySite = new Map<string, NonNullable<(typeof posts)[number]['post']>[]>();
-    for (const { post } of posts) if (post) bySite.set(post.siteId, [...bySite.get(post.siteId) ?? [], post]);
+    for (const { post } of posts) {
+        if (!post) continue;
+        const group = bySite.get(post.siteId);
+        if (group) group.push(post);
+        else bySite.set(post.siteId, [post]);
+    }
     const visits = new Map(await Promise.all([...bySite].map(async ([siteId, group]) =>
         [siteId, await readSiteVisits(siteId, group, context)] as const)));
     return new Map<string, SiteVisits>(posts.map(({ id, post }) =>
@@ -373,6 +379,8 @@ export async function publishedMetrics(
 ): Promise<PublishedMetrics> {
     const account = await selectedAccount(context, input);
     const readProviderMetrics = async () => {
+        if (account.service.pluginId !== SOCIAL_PLUGIN_ID) return readContributedPostMetrics(context, account, input.postId);
+        if (!nativeProvider(account.service.localId)?.supportsMetrics) return { status: 'unsupported' } as const;
         const result = await readAdmittedPublicPostMetrics(account, input.postId, { http: context.services.http, signal: context.signal });
         if (result.status === 'available') return result;
         const adapter = await provider(context, account);

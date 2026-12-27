@@ -36,6 +36,7 @@
   "plugins.social.edit.add": "添加附件",
   "plugins.social.edit.mediaReview": "此项目中的代理可以准备附件以供批准。",
   "plugins.social.edit.reviewWithAgent": "让代理审核",
+  "plugins.social.edit.notChanged": "未更改",
   "plugins.social.edit.save": "保存更改",
   "plugins.social.detail.sender": "由 {machine} 发送；如果它已关机，帖子会等你处理。",
   "plugins.social.action.reschedule": "重新安排时间…",

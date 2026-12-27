@@ -36,6 +36,7 @@
   "plugins.social.edit.add": "Добавить вложение",
   "plugins.social.edit.mediaReview": "Агент в этом проекте может подготовить вложение для подтверждения.",
   "plugins.social.edit.reviewWithAgent": "Проверить с агентом",
+  "plugins.social.edit.notChanged": "Без изменений",
   "plugins.social.edit.save": "Сохранить изменения",
   "plugins.social.detail.sender": "Отправляет {machine}; если она выключена, публикация ждёт вас.",
   "plugins.social.action.reschedule": "Перенести…",

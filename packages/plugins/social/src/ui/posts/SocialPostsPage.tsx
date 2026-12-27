@@ -526,16 +526,17 @@ function QueueTab(props: TabProps): ReactElement {
       }}
       detailHeader={() => {
         const post = detailPost;
+        const partCount = (published ?? post)?.parts.length ?? 0;
         return {
           title: post ? accountTitle(post.account) : '',
           subtitle:
             !post
               ? undefined
-              : post.parts.length > 1
+              : partCount > 1
                 ? t(
                     'plugins.social.detail.thread.subtitle',
                     'A thread of {count} posts.',
-                    { count: post.parts.length },
+                    { count: partCount },
                   )
                 : t('plugins.social.detail.post.subtitle', 'One post.'),
         };

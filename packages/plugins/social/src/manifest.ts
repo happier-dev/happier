@@ -241,7 +241,7 @@ export const plugin = definePlugin({
         { id: storage, capability: 'storage.account', reason: 'Store scheduled posts and publication outcomes with their Account.', scope: { enabled: true } },
         { id: network, capability: 'network', reason: 'Connect to social platforms and send posts and media.', scope: {
             targets: [
-                ...[X_API, 'https://x.com', LINKEDIN_API, 'https://www.linkedin.com', BSKY_DEFAULT_SERVICE, BSKY_VIDEO_SERVICE, DEVTO_ORIGIN, INSTAGRAM_GRAPH, FACEBOOK_GRAPH, FACEBOOK_VIDEO, THREADS_GRAPH, 'https://api.instagram.com']
+                ...[X_API, 'https://x.com', LINKEDIN_API, 'https://www.linkedin.com', BSKY_DEFAULT_SERVICE, BSKY_VIDEO_SERVICE, 'https://public.api.bsky.app', DEVTO_ORIGIN, INSTAGRAM_GRAPH, FACEBOOK_GRAPH, FACEBOOK_VIDEO, THREADS_GRAPH, 'https://api.instagram.com']
                     .map(origin => ({ kind: 'fixedOrigin' as const, origin })),
                 { kind: 'connectedAccountOrigin', service: 'bluesky' },
                 { kind: 'connectedAccountOrigin', service: 'mastodon' },

@@ -110,10 +110,9 @@ function CampaignDetail(
   const { campaign, clock } = props;
   const site = siteTotal(campaign);
   const notMeasured = props.reading ? '\u2026' : t('plugins.social.metric.notMeasured', 'Not measured');
-  const goalRequired = campaign.published.some(
-    (post) =>
-      post.site.status === 'notMeasured' && post.site.reason === 'goalRequired',
-  );
+  const goalRequired = site.conversions === null && (site.measured > 0 || campaign.published.some(
+    (post) => post.site.status === 'notMeasured' && post.site.reason === 'goalRequired',
+  ));
   const goalMeasured = campaign.published.some(
     (post) => post.site.status === 'measured' && post.site.goal,
   );
@@ -125,9 +124,7 @@ function CampaignDetail(
   const siteDetail = props.reading
     ? undefined
     : site.measured === 0
-      ? goalRequired
-        ? t('plugins.social.metric.site.chooseGoal', 'Choose a goal')
-        : unavailable ? undefined : anyAnalytics
+      ? unavailable || goalRequired ? undefined : anyAnalytics
           ? t('plugins.social.metric.site.none', 'No tagged visits yet')
           : t('plugins.social.metric.site.missing', 'Analytics not connected')
       : site.measured < campaign.published.length
@@ -177,7 +174,7 @@ function CampaignDetail(
               site.conversions === null
                 ? notMeasured
                 : compactNumber(site.conversions, clock.locale),
-            ...(siteDetail ? { detail: siteDetail } : {}),
+            detail: !props.reading && goalRequired ? t('plugins.social.metric.site.chooseGoal', 'Choose a goal') : siteDetail,
             testID: 'social.campaign.conversions',
           },
         ]}

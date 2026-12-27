@@ -36,6 +36,7 @@
   "plugins.social.edit.add": "Ajouter une pièce jointe",
   "plugins.social.edit.mediaReview": "Un agent de ce projet peut préparer la pièce jointe pour approbation.",
   "plugins.social.edit.reviewWithAgent": "Relire avec un agent",
+  "plugins.social.edit.notChanged": "Aucune modification",
   "plugins.social.edit.save": "Enregistrer les modifications",
   "plugins.social.detail.sender": "{machine} l’envoie ; si elle est éteinte, la publication t’attend.",
   "plugins.social.action.reschedule": "Reprogrammer…",

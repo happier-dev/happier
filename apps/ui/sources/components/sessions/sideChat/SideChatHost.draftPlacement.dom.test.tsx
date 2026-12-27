@@ -4,6 +4,8 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { SIDE_CHAT_ACTION_IDS } from '@happier-dev/protocol/actions/sideChatActionIds';
 
 const scope = vi.hoisted(() => ({ serverId: 'home', accountId: 'acct-1' }));
@@ -195,6 +197,99 @@ describe('a new Side Chat draft (owner ruling 2026-12-15)', () => {
     expect(params.machineId).toBeUndefined();
     expect(params.directoryKind).toBeUndefined();
   });
+});
+
+it('opens and reopens the saved Campaign Project in Side Chat while another Project is selected', async () => {
+  const { default: socialPosts } = await import('@happier-dev/plugins-social/happier-plugin-ui/social-posts-native');
+  const restoreBrowserLocks = installBrowserStorageLockBoundary();
+  const account = await activateStorageAccountScope(scope);
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  const campaignProject = { machineId: 'campaign-machine', directory: '/work/release' };
+  const linkedAccount = { accountId: 'alice', service: { pluginId: 'happier.social', localId: 'x' } };
+  const rows = ['first', 'second'].map(id => ({
+    id, account: linkedAccount, campaign: 'spring-release', parts: [{ text: id }],
+    scheduledAt: Date.now() + 86_400_000, outcome: null,
+    automation: { automationId: id, enabled: true, missedSchedules: [], project: campaignProject },
+  }));
+  let sideChat: React.ContextType<typeof SideChatContext> = null;
+  let page: PluginUiTestkit | undefined;
+  function Capture() { sideChat = React.useContext(SideChatContext); return null; }
+  try {
+    await prepareLocalSessionDraftScope(scope);
+    await act(async () => root.render(
+      <CurrentRouteLocationProvider value={{ pathname: '/projects/other', params: { id: 'other' } }}>
+        <MainAppTabStateProvider><AppPaneProvider><PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+          <CurrentUiContextProvider><SideChatHost enabled><Capture /></SideChatHost></CurrentUiContextProvider>
+        </PluginSurfaceFocusEligibilityProvider></AppPaneProvider></MainAppTabStateProvider>
+      </CurrentRouteLocationProvider>,
+    ));
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    expect(lifetime?.scope).toEqual(scope);
+    const pluginId = 'happier.social';
+    const contributionLocalId = 'social-posts-native';
+    const open = createPluginOpenSideChatHostApiHandler({ pluginId, contributionLocalId,
+      accountLifetime: lifetime!, isCurrent: () => true, sideChat: sideChat!,
+      readRecordRef: () => undefined,
+    });
+    const opens = vi.fn(open);
+    await act(async () => {
+      page = await createPluginUiTestkit({
+        identity: { instanceId: 'social-campaigns', mountNonce: 'mount-1' },
+        authorPlugin: { id: pluginId, version: '0.0.0' },
+        surface: context => socialPosts({ ...context, activity: { active: true } }),
+        surfaceContext: createSurfaceContextFixture({ accountScope: lifetime!.scope, locale: 'en-US', platform: 'web' }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        launchInput: { view: 'campaigns' },
+        handlers: {
+          executeAction: ({ action }) => {
+            const id = typeof action === 'string' ? action : action.localId;
+            if (id === 'connectedServices.accounts.list') return {
+              accounts: [{ account: { ref: linkedAccount, displayName: 'Alice', status: 'connected' } }],
+            };
+            if (id === 'scheduled-list') return { items: rows, nextCursor: null };
+            return null;
+          },
+          openSideChat: async ({ request }) => {
+            const refusal = await opens({
+              version: 1, method: 'openSideChat', payload: request, requestId: 'draft-from-campaign',
+              surface: { pluginId, contributionId: contributionLocalId, surfaceId: 'social-posts',
+                placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] },
+            });
+            expect(refusal).toBeNull();
+          },
+        },
+      });
+    });
+    await page!.press(await vi.waitFor(async () => {
+      const button = (await page!.getAllByRole('button')).find(({ name }) => name?.includes('spring-release'));
+      expect(button).toBeDefined();
+      return button!;
+    }));
+    const draftIds = new Set<string>();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const buttons = await page!.getAllByRole('button', { name: 'Draft with agent' });
+      await page!.press(buttons.at(-1)!);
+      await act(async () => { await vi.dynamicImportSettled(); });
+      expect(opens).toHaveBeenLastCalledWith(expect.objectContaining({ payload: { kind: 'seed', seed: expect.objectContaining({
+        placement: { kind: 'exactTarget', serverId: scope.serverId, ...campaignProject },
+      }) } }));
+      const element = container.querySelector<HTMLElement>('[data-testid="mock-side-chat-draft"]');
+      const params = JSON.parse(element?.dataset.params ?? '{}');
+      const draft = readNewSessionDraftProjectionFromRepository({ scope, draftId: params.draftId })?.draft;
+      expect(draft).toMatchObject({ selectedMachineId: campaignProject.machineId, selectedPath: campaignProject.directory });
+      expect(params).toMatchObject({ machineId: campaignProject.machineId, spawnServerId: scope.serverId });
+      draftIds.add(params.draftId);
+      expect(params.directoryKind).toBeUndefined();
+    }
+    expect(draftIds.size).toBe(2);
+  } finally {
+    await page?.dispose();
+    await act(async () => root.unmount());
+    container.remove();
+    account.dispose();
+    restoreBrowserLocks();
+  }
 });
 
 it.each(['person', 'Action'] as const)('keeps a pinned record title when the editor leaves and the %s docks the chat', async caller => {

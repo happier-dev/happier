@@ -36,6 +36,7 @@
   "plugins.social.edit.add": "Aggiungi allegato",
   "plugins.social.edit.mediaReview": "Un agente di questo progetto può preparare l’allegato per l’approvazione.",
   "plugins.social.edit.reviewWithAgent": "Rivedi con un agente",
+  "plugins.social.edit.notChanged": "Nessuna modifica",
   "plugins.social.edit.save": "Salva le modifiche",
   "plugins.social.detail.sender": "{machine} lo invia; se è spenta, il post resta in attesa di te.",
   "plugins.social.action.reschedule": "Ripianifica…",
