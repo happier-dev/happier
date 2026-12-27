@@ -1088,13 +1088,14 @@ export async function composeInstalledBindTargetTransport(
   ]);
   const { API_TOKEN_FULL_GRANT_V1 } = await import('@happier-dev/protocol/auth/apiTokenGrant');
   const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
-  if (!fixture.targetChild || !fixture.targetParent && fixture.targetRef.machineId !== fixture.targetChildRef.machineId) {
-    throw new Error('Installed target transport requires each actual target runtime');
+  if (!fixture.targetParent && (!fixture.targetChild || fixture.targetRef.machineId !== fixture.targetChildRef.machineId)) {
+    throw new Error('Installed target transport requires the physical target runtime');
   }
   const sourceCustodian = readAccountIdFromToken(fixture.credentials.token);
   const targetCustodian = readAccountIdFromToken(fixture.targetCredentials.token);
   if (!sourceCustodian || !targetCustodian) throw new Error('Installed transport requires both custodian credentials');
-  const ids = [...new Set([fixture.sourceRef.machineId, fixture.targetChildRef.machineId, fixture.targetRef.machineId])];
+  const ids = [...new Set([fixture.sourceRef.machineId, fixture.targetRef.machineId,
+    ...(fixture.targetChild ? [fixture.targetChildRef.machineId] : [])])];
   const nativeTargetController = fixture.managedTargetChild.controller;
   if (!nativeTargetController) throw new Error('The native fixture requires its installed controller.');
   const installed = new Map(ids.map(machineId => {
@@ -1171,8 +1172,9 @@ export async function composeInstalledBindTargetTransport(
     if (b) {
       expect(b.sourceWriter).toEqual(fixture.controller);
       expect(b.source).toEqual(sourceRouting);
+      const targetRef = seed ? fixture.targetRef : fixture.targetChildRef;
       expect(b.target).toMatchObject({ operationId: options.operationId, accountServerId: fixture.serverId,
-        targetMachineId: fixture.targetChildRef.machineId, targetRootPath: fixture.targetChildRef.rootPath });
+        targetMachineId: targetRef.machineId, targetRootPath: targetRef.rootPath });
     } else expect(source).toEqual(sourceRouting);
     const admission = socketSchemas.SocketRpcMachineAdmissionContextV1Schema.parse(raw.context);
     const sourceExecution = 'workspaceSyncSourceExecution' in raw

@@ -27,7 +27,7 @@ import { socketRpcCodec } from '@happier-dev/sync-client';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { composeBindChildSourcePhaseTestRuntime } from '@/daemon/startup/createProductionDaemonWorkspaceSyncRuntime.testkit';
+import { composeBindChildSourcePhaseTestRuntime, composeInstalledBindTargetTransport } from '@/daemon/startup/createProductionDaemonWorkspaceSyncRuntime.testkit';
 import * as productionWorkspaceSync from '@/daemon/startup/createProductionDaemonWorkspaceSyncRuntime';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
@@ -218,9 +218,18 @@ describe('bind-child replacement approval at the physical target owner', () => {
       method: string }> | undefined;
     let current = true;
     let prepareAdmissionReads = 0;
+    let seedTransport: Awaited<ReturnType<typeof composeInstalledBindTargetTransport>> | undefined;
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, separateTargetParent: true, targetCredentials,
+      remoteSeed: true, withScmRuntime: true,
+      callWorkspaceSeedExport: (request, context) => {
+        if (!seedTransport) throw new Error('The seed transport is unavailable');
+        return seedTransport.callSeed(request, context);
+      },
       readAdditionalHttpPostResponse: async (url, raw) => {
         if (!url.endsWith('/admission/verify')) return undefined;
+        if (raw && typeof raw === 'object' && 'workspaceSyncSeedRouting' in raw) {
+          return await seedTransport?.homeResponse(url, raw);
+        }
         if (!binding || !raw || typeof raw !== 'object' || !('proof' in raw)) throw new Error('Missing installed admission proof');
         const isWriter = url === `https://bind-child-home.invalid/v1/machines/${binding.routing.sourceWriter.machineId}/admission/verify`;
         const proofMachineId = isWriter ? binding.routing.sourceWriter.machineId : binding.machineId;
@@ -379,19 +388,28 @@ describe('bind-child replacement approval at the physical target owner', () => {
     // Home admitted that call before the binding refused it; the honest prepare is counted alone.
     prepareAdmissionReads = 0;
     current = true;
-    const prepared = await rpc.handleRequest({ ...request, method: prepareMethod,
-      workspaceSyncSourceWriterTargetRouting: prepareRouting,
-      params: { v: 1, bootstrapOperationId: operationId,
-        owner: { kind: 'copy_once', operation: { v: 1, operationId,
-          controllerMachineId: fixture.sourceRef.machineId, alphaWorkspaceRefId: fixture.sourceRef.id,
-          betaWorkspaceRefId: fixture.targetRef.id, contentPolicy: fixture.prepareInput.action.contentPolicy } },
-        targetWorkspaceRefId: fixture.targetRef.id, endpointRole: 'beta',
-        policyDigest: fixture.prepareInput.action.contentPolicy.policyDigest, createIfMissing: true,
-        targetBootstrap: 'materialize_from_source_workspace' } });
+    const transport = seedTransport = await composeInstalledBindTargetTransport(fixture, { operationId, originalRoot: root,
+      sourceRouting: source, sourceExecution: packet, installedIdentities: new Map([
+        [fixture.sourceRef.machineId, identity(true)], [machineId, identity(false)],
+      ]) });
+    const copy = { v: 1 as const, operationId,
+      controllerMachineId: fixture.sourceRef.machineId, alphaWorkspaceRefId: fixture.sourceRef.id,
+      betaWorkspaceRefId: fixture.targetRef.id, contentPolicy: fixture.prepareInput.action.contentPolicy };
+    const sourceLoan = await fixture.probeSource();
+    if ('kind' in sourceLoan) throw new Error('The source folder must be available for the test copy');
+    const prepared = await fixture.parentManagedWorkspaceSync.withSourceSeedAuthorization(copy, [sourceLoan], async () =>
+      await transport.withInstalledMachine(machineId, () => rpc.handleRequest({ ...request, method: prepareMethod,
+        workspaceSyncSourceWriterTargetRouting: prepareRouting,
+        params: { v: 1, bootstrapOperationId: operationId, owner: { kind: 'copy_once', operation: copy },
+          targetWorkspaceRefId: fixture.targetRef.id, endpointRole: 'beta',
+          policyDigest: fixture.prepareInput.action.contentPolicy.policyDigest, createIfMissing: true,
+          targetBootstrap: 'materialize_from_source_workspace' } })),
+      { acceptedSource: fixture.sourceRef, acceptedTarget: fixture.targetRef }).finally(() => sourceLoan.release());
     expect(prepared).toMatchObject({ state: 'ready', targetWorkspaceRefId: fixture.targetRef.id,
       targetWorkspace: fixture.targetRef });
     expect(prepareAdmissionReads).toBe(1);
     expect(await fixture.probeTarget()).toMatchObject({ kind: 'overlap' });
+    expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
   });
 
   it.each([
