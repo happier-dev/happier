@@ -553,7 +553,7 @@ function ConnectedServiceAccountSwitchEventRow(props: TranscriptEventRowProps & 
         const targets: QualifiedConnectedAccountPresentationTarget[] = [props.event.fromProfileId, props.event.toProfileId].flatMap(accountId => accountId
             ? [{ key: accountId, target: { kind: 'account' as const, account: { service, accountId } } }] : []);
         if (props.event.fromGroupId) targets.push({
-            key: `group:${props.event.fromGroupId}`, target: { kind: 'group', group: { service, groupId: props.event.fromGroupId } },
+            key: `group:${props.event.fromGroupId}`, target: { kind: 'group', service, groupId: props.event.fromGroupId },
         });
         return targets;
     }, [props.event]);

@@ -595,6 +595,13 @@ describe('TranscriptEventRow', () => {
             }
             expect(row.getTextContent()).toContain('pool Night shift from Same name · work@example.com to Happier');
             expect(row.getTextContent()).not.toContain('routing-id');
+            const left = await renderScreen(<TranscriptEventRow serverId={target.id} event={{
+                type: 'connected-service-account-switch', serviceId: 'happier.agent.codex/openai-codex', groupId: null,
+                fromGroupId: 'pool-routing-id', fromProfileId: null, toProfileId: 'personal-routing-id', reason: 'manual', mode: 'hot_apply',
+            }} />);
+            expect(left.getTextContent()).toContain('from Night shift to Same name');
+            expect(left.getTextContent()).not.toContain('routing-id');
+            await left.unmount();
             await act(async () => storage.getState().applyLocalSettings({ hideConnectedAccountIdentities: true }));
             expect(row.getTextContent()).toContain('from wo•••@e•••.com to ba•••@e•••.com');
             expect(row.getTextContent()).not.toMatch(/Same name|Happier/);
