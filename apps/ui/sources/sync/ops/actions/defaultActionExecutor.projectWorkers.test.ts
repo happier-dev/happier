@@ -5,7 +5,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ProjectWorkerActionInputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -14,8 +14,10 @@ import { computeWorkspaceSyncPolicyDigest, WorkspaceSyncRelationshipV1Schema,
   WorkspaceSyncRelationshipsListRpcResultV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
-import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture,
   createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -83,8 +85,18 @@ describe('worker Actions through the captured UI Home', () => {
     } });
     homes.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
       const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-      expect(executionAuthorization?.binding.admittedMachineRole).toBe('manage');
-      return { body: { v: 1, actionId, requestId: envelope.requestId, execution } };
+      if (envelope.v !== 2 || !executionAuthorization) throw new Error('Expected the sealed retained copy read');
+      expect(executionAuthorization.binding.admittedMachineRole).toBe('manage');
+      const binding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
+      const material = openManagedControllerActionCodecV1({ authorization: executionAuthorization,
+        serverIdentityId: homeId, machineId: machine.id, installationId: machine.installationId!,
+        installationXWing: installationXWingFixture(keys.secretKey) });
+      if (!material) throw new Error('Expected the controller to open the Action codec');
+      const opened = openExternalActionRequestV2({ envelope, binding, material,
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+      expect(opened?.input).toEqual(input);
+      return { body: prepareExternalActionResponseV2({ request: envelope, binding, material, randomBytes: getRandomBytes,
+        executedMachineId: machine.id, execution }).response };
     } });
     rpc.machine.mockRejectedValue(Object.assign(new Error('custodian_only'), { rpcErrorCode: 'RPC_FORBIDDEN' }));
     const inspect = () => executeProjectWorkerActionV1(actionId, input, { expectedAccountId: 'owner' });
