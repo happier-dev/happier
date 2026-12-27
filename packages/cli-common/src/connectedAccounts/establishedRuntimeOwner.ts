@@ -1334,8 +1334,7 @@ export function createConnectedAccountEstablishedRuntimeOwner<
   ) {
     const materialSnapshot = await readMaterialSnapshot({ account: input.account, signal: input.signal }, false);
     if (materialSnapshot.credentialRevision !== input.credentialRevision
-      || materialSnapshot.configurationRevision !== input.configurationRevision
-      || await params.getAccountEncryptionMode(input.signal, { usage: 'fresh-authority' }) !== input.accountMode) return null;
+      || materialSnapshot.configurationRevision !== input.configurationRevision) return null;
     const lease = await params.reloadController.acquireRuntimeRegistry();
     try {
       const runtimeLease = await lease.registry.resolveConnectedAccountRuntime?.(input.account.service);

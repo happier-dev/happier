@@ -39,8 +39,9 @@ async function authorityFixture(initialMode: 'plain' | 'e2ee' = 'plain') {
   const account = { service: HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1, accountId: 'connected-1' };
   const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
     createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material, dataKeyPublicKey: publicKey }).contentPublicKeyFingerprint);
-  let currentness: AccountEncryptionCurrentnessResponse = { mode: initialMode, version: 1, updatedAt: 1,
+  const initialCurrentness: AccountEncryptionCurrentnessResponse = { mode: initialMode, version: 1, updatedAt: 1,
     signingKeyFingerprint: initialMode === 'plain' ? null : 'current-signing', contentKeyFingerprint: initialMode === 'plain' ? null : contentKeyFingerprint };
+  let currentness = initialCurrentness;
   let currentnessReads = 0;
   const mutations: string[] = [];
   const credential = { ref: account, authenticationModeId: 'token', revisionSemantics: 'revisioned',
@@ -151,6 +152,9 @@ async function authorityFixture(initialMode: 'plain' | 'e2ee' = 'plain') {
       currentness = { mode: 'e2ee', version: 2, updatedAt: 2, signingKeyFingerprint: 'new-signing', contentKeyFingerprint: 'new-content' };
       expect(channel.clients.every(client => client.connected)).toBe(true);
     },
+    recoverMode() {
+      currentness = { ...initialCurrentness, version: 3, updatedAt: 3 };
+    },
     async close() {
       contributions.dispose();
       await holder.dispose(); await channel.close(); server.closeAllConnections();
@@ -245,14 +249,22 @@ it.each(['capture', 'current'] as const)('retains the fresh final quota authorit
   const f = await authorityFixture();
   try {
     await f.warm();
-    if (phase === 'capture') f.flip();
-    const snapshot = await f.run(() => f.owner.readQuotaSourceSnapshot({ account: f.account,
+    const capture = () => f.run(() => f.owner.readQuotaSourceSnapshot({ account: f.account,
       credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null, accountMode: 'plain' }));
+    if (phase === 'capture') f.flip();
+    const beforeCapture = f.reads();
+    const snapshot = await capture();
+    expect(f.reads() - beforeCapture).toBe(1);
     if (phase === 'capture') expect(snapshot).toBeNull();
     else {
-      expect(snapshot).not.toBeNull(); f.flip();
+      expect(snapshot).not.toBeNull();
+      f.flip();
+      const beforePublication = f.reads();
       await expect(f.run(() => snapshot!.isCurrent())).resolves.toBe(false);
+      expect(f.reads() - beforePublication).toBe(1);
     }
-    expect(f.reads()).toBeGreaterThan(1);
+    expect(f.mutations).toEqual([]);
+    f.recoverMode();
+    await expect(capture()).resolves.not.toBeNull();
   } finally { await f.close(); }
 });
