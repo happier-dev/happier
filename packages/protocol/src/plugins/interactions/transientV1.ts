@@ -286,6 +286,7 @@ export function toStructuredQuestionPermissionInput(request: Readonly<{
     questions: request.questions.map((question) => Object.freeze({
       id: question.id,
       question: question.prompt,
+      ...(question.description === undefined ? {} : { description: question.description }),
       required: question.required,
       ...(question.allowNote === undefined ? {} : { allowNote: question.allowNote }),
       ...(question.type === 'text'

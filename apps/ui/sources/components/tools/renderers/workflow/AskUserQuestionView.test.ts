@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { act } from 'react-test-renderer';
 import type { ToolCall } from "@happier-dev/session-core/messages";
 import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import { toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugins/interactions/transientV1';
 import { listPendingRequestListsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { createSessionFixture, makeToolCall, makeToolViewProps } from '@/dev/testkit';
 import {
@@ -821,6 +822,32 @@ describe('AskUserQuestionView', () => {
         await pressPressableByLabel(screen, 'tools.askUserQuestion.submit');
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: { components: ['api', 'ui'] },
             answerDetails: { components: { freeText: 'Custom, other' } } });
+    });
+
+    it('shows the title and context of transient choice and text questions', async () => {
+        const input = toStructuredQuestionPermissionInput({
+            questions: [{
+                id: 'confirm',
+                prompt: 'Publish the report?',
+                description: 'Everyone in the workspace can read it.',
+                type: 'singleChoice',
+                required: true,
+                allowCustom: false,
+                choices: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }],
+            }, {
+                id: 'name',
+                prompt: 'Name the report',
+                description: 'Use the name shown on the cover.',
+                type: 'text',
+                required: true,
+            }],
+        });
+        const screen = await renderView(makeTool({ input }));
+
+        expect(findTestInstanceByTypeContainingText(screen, 'Text', 'Publish the report?')).toBeTruthy();
+        expect(findTestInstanceByTypeContainingText(screen, 'Text', 'Name the report')).toBeTruthy();
+        expect.soft(findTestInstanceByTypeContainingText(screen, 'Text', 'Everyone in the workspace can read it.')).toBeTruthy();
+        expect(findTestInstanceByTypeContainingText(screen, 'Text', 'Use the name shown on the cover.')).toBeTruthy();
     });
 
     it('honors canonical text presentation and preserves whitespace and commas', async () => {

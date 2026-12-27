@@ -85,6 +85,7 @@ interface Question {
     answerKey: string;
     question: string;
     header?: string;
+    description?: string;
     options: QuestionOption[];
     multiSelect: boolean;
     required: boolean;
@@ -290,12 +291,16 @@ function normalizeCanonicalQuestion(value: Record<string, unknown>): Question | 
         return null;
     }
 
+    const common = {
+        canonical: true,
+        answerKey: value.id,
+        question: value.question,
+        description: readOptionalString(value.description),
+    };
     if (value.selection === 'text') {
         const presentation = isRecord(value.presentation) ? value.presentation : {};
         return {
-            canonical: true,
-            answerKey: value.id,
-            question: value.question,
+            ...common,
             ...(value.allowNote === true ? { allowNote: true } : {}),
             options: [],
             multiSelect: false,
@@ -320,9 +325,7 @@ function normalizeCanonicalQuestion(value: Record<string, unknown>): Question | 
     }).questions[0];
     if (!summary || (summary.minSelections !== undefined && summary.minSelections > options.length)) return null;
     return {
-        canonical: true,
-        answerKey: value.id,
-        question: value.question,
+        ...common,
         options: options as QuestionOption[],
         multiSelect: value.selection === 'multiple',
         required: value.required === true,
@@ -495,6 +498,7 @@ export const projectAskUserQuestionDisplayText: ToolDisplayTextProjector = (tool
         ...input.questions.flatMap((question, index) => [
             ...toolTextBlock(`tool-question-${index}-header`, question.header),
             ...toolTextBlock(`tool-question-${index}-prompt`, question.question),
+            ...toolTextBlock(`tool-question-${index}-description`, question.description),
             ...toolTextBlock(`tool-question-${index}-freeform-description`, question.freeform?.description),
             ...question.options.flatMap((option, optionIndex) => [
                 ...toolTextBlock(`tool-question-${index}-option-${optionIndex}-label`, option.label),
@@ -1469,6 +1473,9 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                                 </View>
                             ) : null}
                             <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-prompt`} text={question.question} style={styles.questionText} />
+                            {question.description ? (
+                                <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-description`} text={question.description} style={styles.optionDescription} />
+                            ) : null}
                             <View style={styles.optionsContainer}>
                                 {options.length > 0 ? (
                                     <AskUserQuestionChoices
@@ -1512,7 +1519,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                                             onSubmitEditing={question.freeform?.inputMode === 'multiLine' ? undefined : () => { submitFromKeyboard(); }}
                                             editable={canInteract}
                                             accessibilityLabel={questionLabel}
-                                            accessibilityHint={question.freeform?.description}
+                                            accessibilityHint={question.freeform?.description ?? question.description}
                                             accessibilityState={{ disabled: !canInteract }}
                                             autoCapitalize="none"
                                             autoCorrect={false}

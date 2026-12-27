@@ -3259,9 +3259,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         const request = store.readOutstandingRequest?.(requestId);
         if (!request) return [];
         const questions = readStructuredQuestionPermissionQuestions(request).map(question => {
-          const prompt = redactTranscriptSecrets(question.prompt);
-          if (question.type === 'text') return { ...question, prompt };
-          return { ...question, prompt, choices: question.choices.map(choice => ({
+          const presentation = {
+            prompt: redactTranscriptSecrets(question.prompt),
+            ...(question.description === undefined ? {} : { description: redactTranscriptSecrets(question.description) }),
+          };
+          if (question.type === 'text') return { ...question, ...presentation };
+          return { ...question, ...presentation, choices: question.choices.map(choice => ({
             ...choice, label: redactTranscriptSecrets(choice.label),
             ...(choice.description === undefined ? {} : { description: redactTranscriptSecrets(choice.description) }),
           })) };

@@ -131,6 +131,7 @@ export function readStructuredQuestionPermissionQuestions(input: Readonly<{
     const semantic = buildAgentRequestSemanticSummary({ kind: 'user_action', ...input });
     return semantic.questions.map((question) => {
         const common = { id: question.answerKey, prompt: question.question, required: question.required,
+            ...(question.description === undefined ? {} : { description: question.description }),
             ...(question.allowNote === undefined ? {} : { allowNote: question.allowNote }) };
         return question.selection === 'text' || (question.selection === 'single' && question.choices.length === 0)
             ? { ...common, type: 'text' }

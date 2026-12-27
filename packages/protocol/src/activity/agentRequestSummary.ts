@@ -58,6 +58,7 @@ export type AgentRequestQuestionSummary = Readonly<{
   /** Optional short author-provided heading for the question. */
   header?: string | null;
   question: string;
+  description?: string;
   selection: AgentRequestQuestionSelection;
   required: boolean;
   allowCustom: boolean;
@@ -221,6 +222,7 @@ function extractQuestionSummaries(
     const record = asRecord(question);
     const text = firstString(record?.question) ?? firstString(record?.header);
     if (!text) continue;
+    const description = firstString(record?.description);
     const optionValues = Array.isArray(record?.options)
       ? record.options
       : Array.isArray(record?.choices)
@@ -263,6 +265,7 @@ function extractQuestionSummaries(
       answerKey: firstString(record?.id) ?? text,
       header: firstString(record?.header),
       question: text,
+      ...(description === null ? {} : { description }),
       selection,
       required: record?.required !== false,
       allowCustom: selection === 'text' || choices.length === 0 || hasExplicitFreeform,
