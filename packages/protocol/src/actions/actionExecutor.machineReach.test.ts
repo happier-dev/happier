@@ -810,6 +810,29 @@ describe('Machine reach through existing Session Action targets', () => {
     ]);
   });
 
+  it('refuses a Workflow Session step that names a Crew row it does not open', async () => {
+    const births: unknown[] = [];
+    const executor = createActionExecutor({
+      readSessionStartAgentRouting: key => key === targetKey ? { key, target: startHere.agentTarget } : undefined,
+      sessionSpawnNew: async ({ admittedInput }) => {
+        births.push(admittedInput);
+        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+      },
+    });
+    const step: ActionExecutorContext = { ...agentContext('execution.run.start'), serverId: 'home', runtimeAccountId: 'account',
+      defaultSessionId: undefined, bypassApprovals: true, machineDriveReach: { kind: 'any' },
+      executionRunWorkflowRunId: 'workflow', agentStartWorkDepth: 1,
+      actionCaller: { kind: 'workflowRun', runId: 'workflow', authorization: {
+        principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } };
+    const input = { ...startHere, creationKey: 'workflow-member' };
+    const plain = await executor.execute('session.spawn_new', input, step);
+    expect(plain, JSON.stringify(plain)).toMatchObject({ ok: true });
+    expect(births).toHaveLength(1);
+    expect(await executor.execute('session.spawn_new', { ...input, crewRowId: 'review' }, step))
+      .toMatchObject({ ok: false, errorCode: 'crew_row_unavailable', details: { crewRowId: 'review' }, effectAttempted: false });
+    expect(births).toHaveLength(1);
+  });
+
   it('names the omitted Role when an Agent starts its Crew member as a Session', async () => {
     const { agentStartContext } = agent;
     if (!agentStartContext) throw new Error('Expected the Agent caller fixture');

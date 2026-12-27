@@ -3626,6 +3626,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const admittedAgentStart = readAdmittedAgentStartV1(actionId, ctx, readRecord(input));
     const carriesWorkflowSessionStart = ctx.actionCaller?.kind === 'workflowRun' && admittedAgentStart
       && parsedStart.agentTarget && parsedStart.executionTarget;
+    // An admitted Workflow step never opens a Crew row, so it says so instead of starting without the row's setup.
+    if (directSessionStart && parsedStart.crewRowId && ctx.actionCaller?.kind === 'workflowRun' && admittedAgentStart) {
+      return { ok: false, error: 'crew_row_unavailable', errorCode: 'crew_row_unavailable',
+        details: { crewRowId: parsedStart.crewRowId }, effectAttempted: false };
+    }
     const scopedStart = directSessionStart && ctx.externalActionExecutionAuthorization?.binding.actionId === actionId
       && ctx.externalActionExecutionAuthorization.binding.restrictedTarget === true;
     const carriesReviewedPresetStart = profileId !== undefined && ctx.approvedLaunchProfile?.profileId === profileId
