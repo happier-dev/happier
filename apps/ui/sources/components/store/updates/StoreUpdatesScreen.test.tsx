@@ -114,6 +114,39 @@ it('windows theme updates in the existing page while retaining version and revie
     await screen.unmount();
 });
 
+it('shows a copied item’s typed source refusal on the Updates warning', async () => {
+    const home = await account.restore({ currentAccount: true, serverIdentityId: 'srv_store_copy_failure',
+        machines: [createMachineFixture({ id: 'updates-machine', activeAt: Date.now() })] });
+    const scope = storage.getState().settingsScope!;
+    const source = { sourceId: 'copy-catalog', itemId: 'sample', version: '1' };
+    const title = 'Copied prompt';
+    const row = createPlainArtifactHttpFixture({
+        id: 'copied-prompt', isDecrypted: true, title, sourceServerId: scope.serverId,
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        rawHeader: { v: 1, kind: 'prompt_doc.v2', title,
+            storeCopy: { lineage: { source, baseContentHash: 'a'.repeat(64) } } },
+        body: JSON.stringify({ v: 1, markdown: 'Review the release.', createdAtMs: 1, updatedAtMs: 1 }),
+    }, scope.accountId);
+    account.home.artifacts(home.serverId).replaceStoredRow(row);
+    account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => ({ body:
+        await createArtifactListHttpResponse(new URL(request.url), [row]).json(),
+    }) });
+    // A Home that cannot read its source catalog yields an Action-level typed refusal.
+    account.home.answer(home.serverId, 'GET /v1/account/entity-rows/prompt-library/registry-sources',
+        { body: { status: 'unavailable' } });
+    const screen = await renderScreen(<ModalProvider><PluginSurfaceFocusEligibilityProvider active>
+        <StoreMachineScopeContext.Provider value={null}><StoreUpdatesScreen /></StoreMachineScopeContext.Provider>
+    </PluginSurfaceFocusEligibilityProvider></ModalProvider>);
+    await vi.waitFor(() => {
+        expect(storage.getState().artifacts[row.id]).toBeDefined();
+        expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false);
+    });
+    await screen.pressByTestIdAsync('store.updates.checkNow');
+    await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkFailed')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(`${source.sourceId} · ${t('promptLibrary.registriesStatus.invalidSource')}`);
+    await screen.unmount();
+});
+
 async function renderExtensionUpdate(partial = false, selectedMachine = false) {
     const machineId = 'extensions-machine';
     const extensionId = 'a'.repeat(32);

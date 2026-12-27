@@ -5,6 +5,7 @@ import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, isWave2CommunityArtifactKindV1, type
 
 import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
+import { readRegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { isArtifactInventoryReady } from '@/sync/domains/artifacts/artifactInventory';
 import { useStorage } from '@/sync/domains/state/storageStore';
@@ -44,6 +45,10 @@ export function useStoreCopyUpdates(execution: ReturnType<typeof useMountedActio
         const unique = new Map(copies.map(copy => [pointerKey(copy), copy]));
         const answers = await Promise.all([...unique].map(async ([key, { kind, source }]): Promise<[string, Results | null]> => {
             const result = await execute('registries.updates.check', { kind, source }).catch(() => null);
+            if (result && !result.ok) {
+                const reason = readRegistryFailureStatus(result.details, result.errorCode);
+                if (reason) return [key, [{ kind, key: source.itemId, sourceId: source.sourceId, upstream: { state: 'unchecked', reason } }]];
+            }
             const parsed = result?.ok ? REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].safeParse(result.result) : null;
             return [key, parsed?.data?.results ?? null];
         }));
