@@ -86,6 +86,78 @@ describe('pendingQueueV2 updatePendingMessageV2', () => {
         expect(sealed()).toBeUndefined();
     });
 
+    it.each(['plain', 'e2ee'] as const)('restores a queued upload after reading it back (%s)', async encryptionMode => {
+        const sessionId = `queued-upload-${encryptionMode}`;
+        const localId = 'queued-upload';
+        const encryption = encryptionMode === 'e2ee' ? await createPendingQueueEncryption({ sessionId }) : null;
+        const attachmentHandle = { v: 1 as const, sessionId, id: 'issued-upload' };
+        const file = {
+            name: 'outline.pdf', path: '.happier/uploads/outline.pdf', mimeType: 'application/pdf',
+            sizeBytes: 64, attachmentHandle,
+        };
+        storage.getState().applySessions([buildSession({ sessionId, overrides: { encryptionMode } })]);
+        storage.getState().upsertPendingMessage(sessionId, {
+            id: localId, localId, createdAt: 1, updatedAt: 1, text: 'Previous draft',
+            source: 'server_pending', pendingOutboxScope: outboxScope, deliveryStatus: 'accepted',
+            rawRecord: {
+                role: 'user', content: { type: 'text', text: 'Previous draft' },
+                meta: { happier: { kind: 'other.v1', payload: {} } },
+            },
+        });
+
+        const stored: { content?: unknown } = {};
+        await updatePendingMessageV2({
+            sessionId, pendingId: localId, text: '', structuredInput: { v: 1 }, encryption,
+            preparedComposerAdmission: {
+                stagedMediaHandles: [],
+                sessionAttachmentMetadata: {
+                    key: 'happier', envelope: { kind: 'attachments.v1', payload: { attachments: [file] } },
+                },
+            },
+            request: async (_path, init) => {
+                const body = JSON.parse(String(init?.body)) as { ciphertext?: string; content?: unknown };
+                stored.content = body.ciphertext ? { t: 'encrypted', c: body.ciphertext } : body.content;
+                return new Response(null, { status: 204 });
+            },
+        });
+        expect(stored.content).toMatchObject({ t: encryption ? 'encrypted' : 'plain' });
+
+        const blank = { role: 'user', content: { type: 'text', text: '' } } as const;
+        const draft = { ...blank, meta: { happierStructuredInputV1: { v: 1, sessionAttachments: [attachmentHandle] } } };
+        const undecoratedFile = { name: file.name, path: file.path, sizeBytes: file.sizeBytes };
+        const descriptorWithoutHandle = { ...blank, meta: {
+            happier: { kind: 'attachments.v1', payload: { attachments: [undecoratedFile] } },
+        } };
+        const pack = async (rawRecord: typeof blank) => encryption
+            ? { t: 'encrypted', c: await getSessionEncryptionOrThrow({ encryption, sessionId }).encryptRawRecord(rawRecord) }
+            : { t: 'plain', v: rawRecord };
+        const snapshot = [
+            { localId, content: stored.content },
+            { localId: 'blank', content: await pack(blank) },
+            { localId: 'draft', content: await pack(draft) },
+            { localId: 'descriptor-without-handle', content: await pack(descriptorWithoutHandle) },
+        ];
+        await fetchAndApplyPendingMessagesV2({
+            sessionId, encryption, outboxScope,
+            request: async () => Response.json({
+                pending: snapshot.map((row, position) => ({
+                    ...row, position, status: 'queued', messageRole: 'user', createdAt: 1, updatedAt: 2,
+                })),
+            }),
+        });
+
+        const messages = storage.getState().sessionPending[sessionId]?.messages ?? [];
+        expect(messages.find(message => message.localId === localId)).toMatchObject({
+            source: 'server_pending', text: '',
+            rawRecord: { meta: { happierAttachments: { payload: { attachments: [file] } } } },
+        });
+        expect(messages.filter(message => message.localId !== localId)).toMatchObject(
+            snapshot.slice(1).map(row => ({
+                localId: row.localId, pendingDecryptFailure: { kind: 'decrypt_failed' },
+            })),
+        );
+    });
+
     it('preserves outgoing meta fields when existing.rawRecord is missing', async () => {
         const sessionId = 's_test';
         const encryption = await createPendingQueueEncryption({ sessionId });

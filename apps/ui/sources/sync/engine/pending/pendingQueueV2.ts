@@ -1,3 +1,4 @@
+import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { isApprovalResultLocalIdV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -1212,7 +1213,7 @@ function projectPendingNativeAnswer(row: PendingRow, scope: ServerAccountScope, 
     });
 }
 
-function coercePendingUserTextRecord(decrypted: unknown): { rawRecord: RawRecord; text: string; displayText?: string } | null {
+function coercePendingUserTextRecord(decrypted: unknown, storedSessionId?: string): { rawRecord: RawRecord; text: string; displayText?: string } | null {
     // Admit the cached stored reader on demand: the outgoing writer imports
     // Storage, whose initialization can itself reach this Pending module.
     const parsed = createStoredReadSchema(OutgoingUserTextRecordSchema).safeParse(decrypted);
@@ -1222,11 +1223,13 @@ function coercePendingUserTextRecord(decrypted: unknown): { rawRecord: RawRecord
 
     const text = record.content.text;
     if (typeof text !== 'string') return null;
-    // Pending writes persist the finalized admission result. Read that durable
-    // selection, not the draft staged-media shape, for an attachment-only turn.
     if (text.trim().length === 0) {
         const admittedInput = readAdmittedHappierStructuredInputV1FromMeta(record.meta);
-        if (admittedInput.status !== 'admitted' || (admittedInput.structuredInput.composerAttachments?.length ?? 0) === 0) {
+        const hasComposerAttachments = admittedInput.status === 'admitted'
+            && (admittedInput.structuredInput.composerAttachments?.length ?? 0) > 0;
+        // The prepared upload is recorded in presentation metadata on stored rows.
+        if (!hasComposerAttachments && !(storedSessionId !== undefined
+            && readSessionAttachmentDescriptorsV1(record.meta).some(({ attachmentHandle }) => attachmentHandle?.sessionId === storedSessionId))) {
             return null;
         }
     }
@@ -2457,7 +2460,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
             }));
             continue;
         }
-        const coerced = coercePendingUserTextRecord(decrypted.value);
+        const coerced = coercePendingUserTextRecord(decrypted.value, sessionId);
         if (!coerced) {
             pendingMessages.push(withPendingDeliveryState(r, {
                 ...buildPendingUndecryptedMessage({ row: r, kind: 'decrypt_failed' }),
@@ -2507,7 +2510,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
         }
 
         if (isSessionOpenRequestV1(decrypted.value)) continue;
-        const coerced = coercePendingUserTextRecord(decrypted.value);
+        const coerced = coercePendingUserTextRecord(decrypted.value, sessionId);
         if (!coerced) {
             discardedMessages.push({
                 ...buildPendingUndecryptedMessage({ row: r, kind: 'decrypt_failed' }),
