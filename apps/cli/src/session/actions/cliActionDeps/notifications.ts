@@ -192,6 +192,8 @@ function createCliNotificationActionDepsForHost(
             receipt = await store.writeRecord({ expectedRevision: catalog.revision, record: edit.record, preferences: edit.preferences });
           }
           if (receipt.status === 'updated') return { channelId: edit.channelId };
+          if (receipt.status === 'settings_upgrade_pending') return { ok: false, errorCode: receipt.status,
+            error: 'Open Happier once so it can take over your earlier notification settings, then try again.' };
           const failureCause = 'authorizationFailure' in receipt ? receipt.authorizationFailure : undefined;
           const errorCode = failureCause?.errorCode ?? receipt.status;
           return { ok: false, errorCode, error: errorCode, ...(failureCause ? { failureCause } : {}) };

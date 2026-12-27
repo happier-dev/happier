@@ -9,7 +9,7 @@ import { prepareLegacyNotificationChannelCatalogV1, loadNotificationChannelCatal
 import { formatSharedSavedSecretRefV1 } from './savedSecretReferenceV1.js';
 
 describe('notification channel catalog', () => {
-  it('admits paired finite Settings only for a captured destination revision and acknowledges its version', () => {
+  it('admits paired finite Settings for a captured or first destination revision and acknowledges its version', () => {
     const settingsMutation = { expectedSettingsVersion: 7, content: { t: 'plain', v: {
       notificationChannelsV1: [{ kind: 'future-channel', signingSecret: { value: 'retained source bytes' } }],
     } } };
@@ -19,7 +19,8 @@ describe('notification channel catalog', () => {
     if (!parsed.success) return;
     expect(parsed.data).toEqual({ ...mutation, savedSecretRevisions: [] });
     expect(NotificationChannelCatalogMutationV1Schema.safeParse({ ...mutation,
-      expectedRevision: 'absent', sourceSettingsVersion: 7 }).success).toBe(false);
+      expectedRevision: 'absent', sourceSettingsVersion: 7 }).success).toBe(true);
+    expect(NotificationChannelCatalogMutationV1Schema.safeParse({ ...mutation, expectedRevision: 'absent' }).success).toBe(false);
     expect(NotificationChannelCatalogMutationResponseV1Schema.safeParse({ status: 'updated', revision: 4,
       cursor: 9, settingsVersion: 8 }).success).toBe(true);
   });

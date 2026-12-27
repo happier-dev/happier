@@ -255,6 +255,31 @@ describe('notification channel row authority (SQLite)', () => {
       expect((await db.account.findUniqueOrThrow({ where: { id: owner.id } })).settingsVersion).toBe(3);
     } finally { await app.close(); }
   });
+  it('creates the first channel row of a new Account together with its changed preferences, or neither', async () => {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 3 } });
+    const settings = { t: 'plain' as const, v: { preferredLanguage: 'de',
+      attentionDeliveryPolicyV1: AttentionDeliveryPolicyV1Schema.parse({ channels: { expo_push: { enabled: false } } }) } };
+    const content = { t: 'plain', v: NotificationChannelCatalogRecordV1Schema.parse({ v: 1, channels: [{ v: 1, topics: {},
+      id: BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID, kind: 'expo_push', enabled: false }] }) };
+    const app = createAuthenticatedTestApp() as Fastify;
+    accountRoutes(app);
+    const url = '/v1/account/entity-rows/notification-channels';
+    const headers = { 'x-test-user-id': owner.id,
+      ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
+    const write = async (sourceSettingsVersion: number, expectedSettingsVersion: number) => (await app.inject({ method: 'POST', url, headers,
+      payload: { expectedRevision: 'absent', sourceSettingsVersion, content, settingsMutation: { expectedSettingsVersion, content: settings } } })).json();
+    try {
+      for (const [source, expected] of [[2, 2], [3, 2], [2, 3]] as const) {
+        expect(await write(source, expected)).toEqual({ status: 'settings-conflict', revision: 3 });
+      }
+      expect((await app.inject({ method: 'GET', url, headers })).json()).toEqual({ status: 'absent' });
+      expect(await write(3, 3)).toMatchObject({ status: 'updated', revision: 0, settingsVersion: 4 });
+      expect((await app.inject({ method: 'GET', url, headers })).json()).toEqual({ status: 'present', revision: 0, content });
+      expect((await app.inject({ method: 'GET', url: '/v2/account/settings', headers })).json()).toEqual({ content: settings, version: 4 });
+      expect(await write(4, 4)).toMatchObject({ status: 'conflict' });
+      expect((await app.inject({ method: 'GET', url: '/v2/account/settings', headers })).json()).toEqual({ content: settings, version: 4 });
+    } finally { await app.close(); }
+  });
   it('pairs present built-in channel edits with finite Settings CAS without reseeding empty or deleted catalogs', async () => {
     const owner = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 3 } });
     const finiteSettings = (enabled: boolean) => ({ t: 'plain' as const, v: { preferredLanguage: 'de',
@@ -275,9 +300,6 @@ describe('notification channel row authority (SQLite)', () => {
       ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
     const request = { method: 'POST' as const, url, headers };
     try {
-      expect((await app.inject({ ...request, payload: { expectedRevision: 'absent', sourceSettingsVersion: 3, content: disabled,
-        settingsMutation: { expectedSettingsVersion: 3, content: enabledSettings } } })).statusCode).toBe(400);
-      expect((await app.inject({ method: 'GET', url, headers })).json()).toEqual({ status: 'absent' });
       expect((await app.inject({ ...request, payload: { expectedRevision: 'absent', sourceSettingsVersion: 3, content: disabled } })).json())
         .toMatchObject({ status: 'updated', revision: 0 });
       expect((await app.inject({ ...request, payload: { expectedRevision: 0, content: enabled,

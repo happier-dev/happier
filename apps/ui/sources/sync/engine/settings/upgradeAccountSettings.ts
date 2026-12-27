@@ -11,10 +11,11 @@ import { AccountSettingsSavedSecretMutationError, deriveSavedSecretImportResourc
     readSavedSecretTransferSourceV1, type SavedSecretImportSourceV1, type SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { prepareLegacyNotificationChannelCatalogV1 } from '@happier-dev/protocol/account/settings/notificationChannelCatalogV1';
+import { hasUnconvertedNotificationChannelSourceV1, LEGACY_NOTIFICATION_REPLY_TEXT_CHOICE_V1,
+    prepareLegacyNotificationChannelCatalogV1 } from '@happier-dev/protocol/account/settings/notificationChannelCatalogV1';
 import { openNotificationChannelCatalogContentV1, listNotificationChannelSavedSecretRefsV1,
     sealNotificationChannelCatalogContentV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
-import { DEFAULT_NOTIFICATIONS_SETTINGS_V1, NotificationsSettingsV1Schema, readAccountAttentionDeliveryPolicy, type SessionRowLayout } from '@happier-dev/protocol/account/settings/accountSettings';
+import { NotificationsSettingsV1Schema, readAccountAttentionDeliveryPolicy, type SessionRowLayout } from '@happier-dev/protocol/account/settings/accountSettings';
 import { readSessionRowLayout, resolveSessionRowLayout } from '@happier-dev/protocol/actions/settings/collectionDisplaySettingBinding';
 import { SessionAgentSpawnPolicyV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -80,9 +81,6 @@ type UpgradeSource = Readonly<{
     signal?: AbortSignal;
     seal: (raw: Record<string, unknown>) => Promise<Readonly<{ content: AccountSettingsStoredContentEnvelope; sealedRaw: Record<string, unknown> }>>;
 }>;
-
-/** What stays of the 0.2 notification settings: computers still read there whether a notice may hold an answer's text. */
-const REPLY_TEXT_CHOICE = { v: 1, readyIncludeMessageText: true };
 
 /** The Home, or a proxy before it, is busy or starting: it decided nothing. */
 const NO_ANSWER_STATUSES: ReadonlySet<number> = new Set([408, 429, 502, 503, 504]);
@@ -258,10 +256,7 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
     const purposes = preparedPurposes?.status === 'ready'
         && (preparedPurposes.purposeBindings.bindings.length || preparedPurposes.purposeBindings.teamResourceSelections?.length)
         ? preparedPurposes.purposeBindings : null;
-    const hasChannels = Object.hasOwn(raw, 'notificationChannelsV1') ? containsSource(raw.notificationChannelsV1)
-        : Object.hasOwn(raw, 'notificationsSettingsV1')
-            && !sameStrictJsonValue(raw.notificationsSettingsV1, REPLY_TEXT_CHOICE)
-            && !sameStrictJsonValue(NotificationsSettingsV1Schema.parse(raw.notificationsSettingsV1), DEFAULT_NOTIFICATIONS_SETTINGS_V1);
+    const hasChannels = hasUnconvertedNotificationChannelSourceV1(raw);
     const voiceRequiresProvider = resolveLegacyVoiceOpenAiChatImportState(raw, raw)?.reason === 'provider_catalog_import_required';
     const parsedSecrets = new Set<unknown>(source.secrets);
     const unreadable: SavedSecretUnreadableImportV1[] = (Array.isArray(raw.secrets) ? raw.secrets : []).flatMap(value => {
@@ -786,7 +781,7 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
             const retiredIds = new Set([...acceptedChannels, ...current].map(channel => channel.id));
             if (channelSource?.status === 'ready' && channelSource.record.channels.every(channel => retiredIds.has(channel.id))) {
                 delete next.notificationChannelsV1;
-                if (oldNotifications?.readyIncludeMessageText) next.notificationsSettingsV1 = REPLY_TEXT_CHOICE;
+                if (oldNotifications?.readyIncludeMessageText) next.notificationsSettingsV1 = LEGACY_NOTIFICATION_REPLY_TEXT_CHOICE_V1;
                 else if (oldNotifications) delete next.notificationsSettingsV1;
             } else if (Array.isArray(raw.notificationChannelsV1)) next = removeNotificationSourceChannels(next, retiredIds);
         }

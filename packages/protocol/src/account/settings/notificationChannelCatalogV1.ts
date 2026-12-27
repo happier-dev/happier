@@ -3,7 +3,8 @@ import { openAccountScopedStoredContentWithHistory, type AccountScopedContentCry
 import { deriveSavedSecretImportResourceIdV1 } from './savedSecretMutationOwner.js';
 import { formatSharedSavedSecretRefV1 } from './savedSecretReferenceV1.js';
 import { SavedSecretResourceContentV1Schema } from './savedSecretResourceContentSchemaV1.js';
-import { DEFAULT_NOTIFICATIONS_SETTINGS_V1 } from './accountSettings.js';
+import { DEFAULT_NOTIFICATIONS_SETTINGS_V1, NotificationsSettingsV1Schema } from './accountSettings.js';
+import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { deriveExpoPushNotificationChannelFromLegacySettings, hasConfiguredSecretStringValue } from './notificationChannels.js';
 import { readLegacyNotificationChannelInventoryV1, openNotificationChannelCatalogContentV1, NOTIFICATION_CHANNELS_CIPHER_KIND_V1,
   type NotificationChannelRecordV1, type NotificationChannelCatalogRecordV1,
@@ -19,6 +20,22 @@ export type NotificationChannelSourcePreparationV1 = Readonly<{ status: 'ready';
   | Readonly<{ status: 'partial'; record: NotificationChannelCatalogRecordV1; diagnostics: readonly NotificationChannelCatalogDiagnosticV1[];
     signingSecrets: readonly NotificationChannelSigningSecretPreparationV1[] }>
   | Readonly<{ status: 'unavailable'; reason: 'invalid-stored-content' }>;
+
+/** What stays of the 0.2 notification settings: computers still read there whether a notice may hold an answer's text. */
+export const LEGACY_NOTIFICATION_REPLY_TEXT_CHOICE_V1 = { v: 1, readyIncludeMessageText: true };
+
+/** Settings still hold 0.2 notification choices that the App turns into the channel row when it opens. */
+export function hasUnconvertedNotificationChannelSourceV1(raw: Readonly<Record<string, unknown>>): boolean {
+  if (Object.hasOwn(raw, 'notificationChannelsV1')) {
+    const source = raw.notificationChannelsV1;
+    if (source === undefined) return false;
+    if (Array.isArray(source)) return source.length > 0;
+    return source === null || typeof source !== 'object' || Object.keys(source).length > 0;
+  }
+  return Object.hasOwn(raw, 'notificationsSettingsV1')
+    && !sameStrictJsonValue(raw.notificationsSettingsV1, LEGACY_NOTIFICATION_REPLY_TEXT_CHOICE_V1)
+    && !sameStrictJsonValue(NotificationsSettingsV1Schema.parse(raw.notificationsSettingsV1), DEFAULT_NOTIFICATIONS_SETTINGS_V1);
+}
 
 /** Exact predecessor bytes move once; neither plaintext nor ciphertext becomes a row credential. */
 export function prepareLegacyNotificationChannelCatalogV1(input: Readonly<{

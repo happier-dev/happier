@@ -373,7 +373,24 @@ describe('builtin push configuration Action authority', () => {
     });
   });
 
-  it.each(['empty', 'deleted', 'absent'] as const)('does not recreate %s builtin membership or admit its finite preference', async membership => {
+  it.each([
+    { patch: { topics: { machines: false } }, channel: { enabled: true, topics: { machines: false } } },
+    { patch: { enabled: false }, channel: { enabled: false } },
+  ])('saves the first notification choice of an Account that never had a channel row ($patch)', async ({ patch, channel }) => {
+    await withBuiltinCatalog('absent', async fixture => {
+      const result = await fixture.execute({ actionId: 'notifications.expoPush.update', input: { patch },
+        context: { serverId: fixture.context.serverId, surface: 'ui' } });
+      expect(result).toEqual({ channelId: BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID });
+      expect(fixture.readRecord().channels).toMatchObject([{ id: BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID, ...channel }]);
+      const push = accountSettingsParse(fixture.readRaw()).attentionDeliveryPolicyV1.channels.expo_push;
+      if (patch.topics) expect(push.events.service_health.enabled).toBe(false);
+      else expect(push.enabled).toBe(false);
+      expect(fixture.pairedRequests).toHaveLength(1);
+      expect(fixture.settingsWrites).toEqual([]);
+    });
+  });
+
+  it.each(['empty', 'deleted'] as const)('does not recreate %s builtin membership or admit its finite preference', async membership => {
     await withBuiltinCatalog(membership, async fixture => {
       const before = fixture.readRaw();
       let result: unknown;

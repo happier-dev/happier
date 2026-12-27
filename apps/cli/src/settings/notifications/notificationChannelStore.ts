@@ -6,7 +6,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { deriveAccountRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import type { NotificationChannelConfigurationPatch } from '@happier-dev/protocol/actions/notificationConfigurationActionFamily';
 import { applyNotificationChannelPreferencePatchToRawSettings } from '@happier-dev/protocol/actions/settings/notificationPreferenceMutations';
-import { loadNotificationChannelCatalogV1 } from '@happier-dev/protocol/account/settings/notificationChannelCatalogV1';
+import { hasUnconvertedNotificationChannelSourceV1, loadNotificationChannelCatalogV1 } from '@happier-dev/protocol/account/settings/notificationChannelCatalogV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogReadResponseV1Schema,
   NotificationChannelCatalogMutationV1Schema, NotificationChannelCatalogMutationResponseV1Schema,
   listNotificationChannelSavedSecretRefsV1, sealNotificationChannelCatalogContentV1,
@@ -98,6 +98,10 @@ export function createCliNotificationChannelStore(input: Readonly<{
       resolveAccountEncryptionMode: async () => storage.mode,
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
     } }) : undefined;
+    // A first row written now would replace the 0.2 choices the App still has to convert.
+    if (value.expectedRevision === 'absent' && source && hasUnconvertedNotificationChannelSourceV1(source.raw)) {
+      return { status: 'settings_upgrade_pending' as const };
+    }
     const raw = source && value.preferences ? applyNotificationChannelPreferencePatchToRawSettings(source.raw, value.preferences) : undefined;
     const signingSecret = value.signingSecret;
     const newRef = signingSecret ? formatSharedSavedSecretRefV1(signingSecret.resourceId) : undefined;

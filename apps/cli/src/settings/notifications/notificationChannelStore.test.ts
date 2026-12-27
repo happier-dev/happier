@@ -159,6 +159,37 @@ it.each([1, 'absent'] as const)('preserves demanded partial Notification destina
 });
 
 describe('notification catalog first row custody', () => {
+  it.each([
+    ['push switched off in 0.2', { notificationsSettingsV1: { pushEnabled: false } }, false],
+    ['a 0.2 channel list', { notificationChannelsV1: [{ v: 1, id: 'builtin:expo_push', kind: 'expo_push', enabled: false }] }, false],
+    ['a new Account', {}, true],
+    ['only the kept reply text choice', { notificationsSettingsV1: { v: 1, readyIncludeMessageText: true } }, true],
+  ] as const)('leaves unconverted 0.2 choices to the App and saves the first change otherwise (%s)', async (_name, raw, saved) => {
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'first-notification-choice' })).toString('base64url')}.signature`, encryption: null };
+    const get = vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+        settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if (path === '/v1/account/entity-rows/notification-channels') return { status: 200, data: { status: 'absent' } };
+      if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: raw } } };
+      return { status: 404, data: {} };
+    });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+      const mutation = NotificationChannelCatalogMutationV1Schema.parse(body);
+      expect(mutation).toMatchObject({ expectedRevision: 'absent', sourceSettingsVersion: 7, settingsMutation: { expectedSettingsVersion: 7 } });
+      return { status: 200, data: { status: 'updated', revision: 0, cursor: 1, settingsVersion: 8 } };
+    });
+    try {
+      setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(raw), rawSettings: raw, settingsVersion: 7,
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+      const store = createCliNotificationChannelStore({ credentials });
+      const catalog = await store.readNotificationChannelCatalog();
+      if (catalog.status !== 'ready') throw new Error('Expected a readable catalog');
+      expect(await store.writeRecord({ expectedRevision: catalog.revision, record: { v: 1, channels: [...catalog.channels] },
+        preferences: { topics: { machines: false } } })).toEqual({ status: saved ? 'updated' : 'settings_upgrade_pending' });
+      expect(post).toHaveBeenCalledTimes(saved ? 1 : 0);
+    } finally { post.mockRestore(); get.mockRestore(); resetActiveAccountSettingsSnapshotForTests(); }
+  });
   it.each(['plain', 'e2ee', 'plain-reused', 'plain-reused-unrelated'] as const)('keeps released signed webhooks for the App opening in %s mode', async state => {
     const mode = state === 'e2ee' ? 'e2ee' : 'plain';
     const reusesExisting = state === 'plain-reused' || state === 'plain-reused-unrelated';

@@ -83,8 +83,6 @@ export const NotificationChannelCatalogMutationV1Schema = lazyZodSchema(() => z.
     context.addIssue({ code: 'custom', path: ['sourceSettingsVersion'], message: 'Initialization requires captured source currentness' });
   if (input.sourceSettingsVersion !== undefined && input.expectedRevision !== 'absent')
     context.addIssue({ code: 'custom', path: ['sourceSettingsVersion'], message: 'Source admission only initializes destination authority' });
-  if (input.expectedRevision === 'absent' && input.settingsMutation)
-    context.addIssue({ code: 'custom', path: ['settingsMutation'], message: 'Paired finite Settings require an existing destination' });
 })));
 
 export type NotificationChannelCatalogMutationV1 = z.infer<typeof NotificationChannelCatalogMutationV1Schema>;

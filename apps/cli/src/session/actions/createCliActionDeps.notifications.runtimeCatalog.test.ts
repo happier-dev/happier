@@ -506,7 +506,7 @@ describe('CLI Notify me host composition', () => {
     expect(boundary.send).toHaveBeenCalledTimes(1);
   });
 
-  it('lets a headless requester Session change the Machines notification topic on its own Home only', async () => {
+  it.each(['present', 'absent'] as const)('lets a headless requester Session change the Machines notification topic on its own Home only (channel row %s)', async initialRow => {
     const channel = await createRequesterCurrentnessSocketHarness();
     const accountId = 'notification-requester';
     const makeCredentials = (id: string) => ({
@@ -526,7 +526,7 @@ describe('CLI Notify me host composition', () => {
       { v: 1, kind: 'expo_push', id: 'builtin:expo_push', enabled: true, topics: { machines: true } },
     ] });
     let record = initial;
-    let revision = 1;
+    let revision: number | 'absent' = initialRow === 'absent' ? 'absent' : 1;
     boundary.get.mockImplementation(async (url: string, options?: { headers?: { Authorization?: string } }) => {
       expect(new URL(url).origin).toBe(home);
       const path = new URL(url).pathname;
@@ -534,7 +534,8 @@ describe('CLI Notify me host composition', () => {
       if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: settings } } };
-      if (path === NOTIFICATION_CHANNELS_ROUTE_V1) return { status: 200, data: { status: 'present', revision, content: { t: 'plain', v: record } } };
+      if (path === NOTIFICATION_CHANNELS_ROUTE_V1) return { status: 200, data: revision === 'absent' ? { status: 'absent' }
+        : { status: 'present', revision, content: { t: 'plain', v: record } } };
       if (path.startsWith('/v1/artifacts/')) return { status: 404, data: { error: 'Artifact not found' } };
       if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: {
         ...createSessionNotificationContextFixture(sessionId), encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata()),
@@ -561,8 +562,8 @@ describe('CLI Notify me host composition', () => {
         attentionDeliveryPolicyV1: { channels: { expo_push: { events: { service_health: { enabled: false } } } } } } } });
       if (mutation.content?.t !== 'plain') throw new Error('Expected the requester’s plain catalog');
       record = mutation.content.v;
-      revision += 1;
-      return { status: 200, data: { status: 'updated', revision, cursor: revision, settingsVersion: 2 } };
+      revision = revision === 'absent' ? 0 : revision + 1;
+      return { status: 200, data: { status: 'updated', revision, cursor: 2, settingsVersion: 2 } };
     });
     const automationIndex = vi.spyOn(axios, 'request')
       .mockRejectedValue(new AxiosError('Connection refused', 'ECONNREFUSED'));
@@ -604,7 +605,7 @@ describe('CLI Notify me host composition', () => {
       const authority = { sessionId, isCurrent: async () => true };
       await expect(makeExecutor(installed.credentials)(call, authority)).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
       expect(record).toEqual(initial);
-      await expect(dispatchVitals('machine-before-toggle')).resolves.toMatchObject({ deliveredChannels: 1 });
+      await expect(dispatchVitals(`machine-before-toggle-${initialRow}`)).resolves.toMatchObject({ deliveredChannels: 1 });
       await expect(makeExecutor(credentials)(call, authority)).resolves.toEqual({
         ok: true,
         result: { channelId: 'builtin:expo_push' },
@@ -614,10 +615,11 @@ describe('CLI Notify me host composition', () => {
         method: 'GET', url: `${home}${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`,
         headers: { Authorization: `Bearer ${token}` },
       }));
-      await expect(dispatchVitals('machine-after-toggle')).resolves.toMatchObject({ attemptedChannels: 0, deliveredChannels: 0 });
+      await expect(dispatchVitals(`machine-after-toggle-${initialRow}`)).resolves.toMatchObject({ attemptedChannels: 0, deliveredChannels: 0 });
       expect(sendToAllDevicesAsync).toHaveBeenCalledTimes(1);
       const readback = await boundary.get(`${home}${NOTIFICATION_CHANNELS_ROUTE_V1}`, { headers: { Authorization: `Bearer ${token}` } });
-      expect(readback.data).toMatchObject({ revision: 2, content: { v: { channels: [{ topics: { machines: false } }] } } });
+      expect(readback.data).toMatchObject({ revision: initialRow === 'absent' ? 0 : 2,
+        content: { v: { channels: [{ topics: { machines: false } }] } } });
       expect(getActiveAccountSettingsSnapshot()?.notificationChannelCatalog).toEqual(notificationCatalogFixture(installed.actionsSettingsProvider.getAccountSettings()).notificationChannelCatalog);
     } finally {
       automationIndex.mockRestore();
