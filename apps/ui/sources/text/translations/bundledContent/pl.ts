@@ -60,7 +60,7 @@ export const bundledContentPl = {
                 features: "Funkcje",
                 checkReadAccessForTheFeaturesYou: "Sprawdź dostęp do odczytu dla funkcji, których planujesz używać. Cloudflare sprawdza uprawnienia do zapisu przy użyciu każdej funkcji.",
                 tokenOwner: "Właściciel tokenu",
-                accountTokensSupportPagesTunnelAndDns: "Tokeny konta obsługują Pages, Tunnel i DNS. Workers Builds wymaga tokenu użytkownika.",
+                accountTokensSupportPagesTunnelAndDns: "Tokeny konta obsługują przesyłanie do Workers, Pages, Tunnel i DNS. Workers Builds wymaga tokenu użytkownika.",
                 userToken: "Token użytkownika",
                 accountToken: "Token konta",
                 dnsZoneId: "Identyfikator strefy DNS",

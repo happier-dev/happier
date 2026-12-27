@@ -178,12 +178,12 @@ describe('Cloudflare Connected Account through plugin activation', () => {
     expect(h.staged.values.get('expiresAtMs')).toBe(String(Date.parse(expires)));
   });
 
-  it('refuses Workers Builds for an account-owned token before staging', async () => {
+  it('connects an account-owned token for Workers uploads', async () => {
     const h = await harness('pages');
     await expect(h.mode.complete({ fields: { token: 'account-test-token' } }, { ...h.context,
       configuration: { ...h.context.configuration, values: { accountId, tokenOwner: 'account', features: ['Workers'] } },
-    })).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'cloudflare_builds_user_token_required' } });
-    expect(h.staged.values.size).toBe(0);
+    })).resolves.toMatchObject({ status: 'connected', scopes: ['Workers'] });
+    expect(h.staged.values.get('token')).toBe('account-test-token');
   });
 
   it.each([{ id: zoneId, account: { id: 'f'.repeat(32) } },

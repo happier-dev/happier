@@ -60,7 +60,7 @@ export const bundledContentJa = {
                 features: "機能",
                 checkReadAccessForTheFeaturesYou: "使う予定の機能に対する読み取りアクセスを確認します。書き込み権限は、各機能を使うときにCloudflareが確認します。",
                 tokenOwner: "トークンの所有者",
-                accountTokensSupportPagesTunnelAndDns: "アカウントトークンはPages、トンネル、DNSに対応しています。Workers Buildsにはユーザートークンが必要です。",
+                accountTokensSupportPagesTunnelAndDns: "アカウントトークンはWorkersへのアップロード、Pages、トンネル、DNSに対応しています。Workers Buildsにはユーザートークンが必要です。",
                 userToken: "ユーザートークン",
                 accountToken: "アカウントトークン",
                 dnsZoneId: "DNSゾーンID",

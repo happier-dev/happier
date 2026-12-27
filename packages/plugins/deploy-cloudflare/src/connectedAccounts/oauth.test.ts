@@ -332,10 +332,18 @@ describe('Cloudflare OAuth through real plugin activation', () => {
     await expect(h.mode.complete(completion, h.context)).resolves.toMatchObject({ status: 'connected', scopes: ['Workers'] });
   });
 
-  it.each(['identity-only', 'partial', 'malformed', 'wrong-account', 'missing-identity'] as const)('refuses %s before staging, without treating the catalog as token grants', async failure => {
+  it('connects for Workers uploads without the Workers Builds permission', async () => {
     const h = await harness();
     h.token({ token_type: 'Bearer', access_token: 'access-private', refresh_token: 'refresh-private', expires_in: 3600,
-      scope: failure === 'identity-only' ? 'openid offline_access' : failure === 'partial' ? 'openid offline_access account-settings.read workers-scripts.write' : failure === 'malformed' ? [h.scopes] : h.scopes });
+      scope: 'openid offline_access account-settings.read workers-scripts.write' });
+    await expect(h.mode.complete(completion, h.context)).resolves.toMatchObject({ status: 'connected', scopes: ['Workers'] });
+    expect(h.staged.values.get('token')).toBe('access-private');
+  });
+
+  it.each(['identity-only', 'no-feature', 'malformed', 'wrong-account', 'missing-identity'] as const)('refuses %s before staging, without treating the catalog as token grants', async failure => {
+    const h = await harness();
+    h.token({ token_type: 'Bearer', access_token: 'access-private', refresh_token: 'refresh-private', expires_in: 3600,
+      scope: failure === 'identity-only' ? 'openid offline_access' : failure === 'no-feature' ? 'openid offline_access account-settings.read workers-ci.write' : failure === 'malformed' ? [h.scopes] : h.scopes });
     if (failure === 'wrong-account') h.account({ success: true, result: { id: 'b'.repeat(32), name: 'Wrong account' } });
     if (failure === 'missing-identity') h.identity({ email: 'not-a-subject' });
     const result = await h.mode.complete(completion, h.context);

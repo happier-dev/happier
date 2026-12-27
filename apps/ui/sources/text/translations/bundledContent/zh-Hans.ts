@@ -60,7 +60,7 @@ export const bundledContentZhHans = {
                 features: "功能",
                 checkReadAccessForTheFeaturesYou: "请勾选你打算使用的功能的读取权限。写入权限由 Cloudflare 在你使用各项功能时检查。",
                 tokenOwner: "令牌所有者",
-                accountTokensSupportPagesTunnelAndDns: "账户令牌支持 Pages、隧道和 DNS。Workers Builds 需要用户令牌。",
+                accountTokensSupportPagesTunnelAndDns: "账户令牌支持 Workers 上传、Pages、隧道和 DNS。Workers Builds 需要用户令牌。",
                 userToken: "用户令牌",
                 accountToken: "账户令牌",
                 dnsZoneId: "DNS 区域 ID",

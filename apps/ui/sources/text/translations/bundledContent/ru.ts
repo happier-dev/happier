@@ -60,7 +60,7 @@ export const bundledContentRu = {
                 features: "Функции",
                 checkReadAccessForTheFeaturesYou: "Проверьте доступ на чтение для функций, которые планируете использовать. Права на запись Cloudflare проверяет при использовании каждой функции.",
                 tokenOwner: "Владелец токена",
-                accountTokensSupportPagesTunnelAndDns: "Токены аккаунта поддерживают Pages, Tunnel и DNS. Для Workers Builds нужен токен пользователя.",
+                accountTokensSupportPagesTunnelAndDns: "Токены аккаунта поддерживают загрузку в Workers, Pages, Tunnel и DNS. Для Workers Builds нужен токен пользователя.",
                 userToken: "Токен пользователя",
                 accountToken: "Токен аккаунта",
                 dnsZoneId: "Идентификатор зоны DNS",

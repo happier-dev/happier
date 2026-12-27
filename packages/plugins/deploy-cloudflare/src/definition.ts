@@ -45,7 +45,7 @@ const tokenConfiguration = { ...accountConfiguration, fields: [...accountConfigu
   { id: 'features', title: { key: 'bundledPlugins.deployCloudflare.text.features', fallback: 'Features' }, description: { key: 'bundledPlugins.deployCloudflare.text.checkReadAccessForTheFeaturesYou', fallback: 'Check read access for the features you plan to use. Cloudflare checks write permissions when you use each feature.' },
     schema: { type: 'array', items: { type: 'string', enum: cloudflareFeatureNames } },
     default: [], required: false, secret: false },
-  { id: 'tokenOwner', title: { key: 'bundledPlugins.deployCloudflare.text.tokenOwner', fallback: 'Token owner' }, description: { key: 'bundledPlugins.deployCloudflare.text.accountTokensSupportPagesTunnelAndDns', fallback: 'Account tokens support Pages, Tunnel and DNS. Workers Builds requires a user token.' },
+  { id: 'tokenOwner', title: { key: 'bundledPlugins.deployCloudflare.text.tokenOwner', fallback: 'Token owner' }, description: { key: 'bundledPlugins.deployCloudflare.text.accountTokensSupportPagesTunnelAndDns', fallback: 'Account tokens support Workers uploads, Pages, Tunnel and DNS. Workers Builds requires a user token.' },
     presentation: { options: [
       { value: 'user', title: { key: 'bundledPlugins.deployCloudflare.text.userToken', fallback: 'User token' } },
       { value: 'account', title: { key: 'bundledPlugins.deployCloudflare.text.accountToken', fallback: 'Account token' } },

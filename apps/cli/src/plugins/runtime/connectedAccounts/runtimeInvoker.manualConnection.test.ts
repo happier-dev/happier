@@ -119,9 +119,9 @@ describe('manual Connected Account production invocation', () => {
                 '/client/v4/accounts': { success: true, result: [{ id: cloudflareAccountId, name: 'Fixture account' }],
                     result_info: { page: 1, per_page: 20, total_count: 1 } },
             },
-            rejectionProbes: [{ label: 'actual grant omits CI despite the full catalog', code: 'cloudflare_missing_permissions', responsesByPath: {
+            rejectionProbes: [{ label: 'actual grant omits uploads despite the full catalog', code: 'cloudflare_missing_permissions', responsesByPath: {
                 '/oauth2/token': { token_type: 'Bearer', access_token: 'fixture-credential', refresh_token: 'fixture-refresh', expires_in: 3600,
-                    scope: 'openid offline_access account-settings.read workers-scripts.write' },
+                    scope: 'openid offline_access account-settings.read workers-ci.write' },
             } }],
             expectedCredentialValues: { token: 'fixture-credential', refreshToken: 'fixture-refresh', accountId: cloudflareAccountId,
                 subject: 'fixture-subject', scopes: JSON.stringify(['openid', 'offline_access', 'account-settings.read', 'workers-scripts.write', 'workers-ci.write']) },

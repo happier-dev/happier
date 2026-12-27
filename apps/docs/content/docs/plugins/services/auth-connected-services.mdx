@@ -195,17 +195,20 @@ End-to-end Sandbox creation with this sign-in flow still needs live validation.
 
 In 0.3 development source, Cloudflare manual-token connections verify the
 token's actual policies and the selected account before staging credentials.
-Workers uses a [user-owned token](https://dash.cloudflare.com/profile/api-tokens):
-the [Workers Builds API](https://developers.cloudflare.com/workers/ci-cd/builds/api-reference/)
-requires that token type. Pages, Tunnel and DNS also support
+Workers uploads, Pages, Tunnel and DNS support
+[user-owned tokens](https://dash.cloudflare.com/profile/api-tokens) and
 [account-owned tokens](https://dash.cloudflare.com/?to=/:account/api-tokens).
+Building a Worker from a repository on Cloudflare needs a user-owned token: the
+[Workers Builds API](https://developers.cloudflare.com/workers/ci-cd/builds/api-reference/)
+requires that token type.
 One API token method shows a permission checklist for each feature. Choose the
 token owner because Cloudflare uses different verification endpoints, and
 restrict its permissions to the account ID configured for that connection.
 
 Verification reads token activity, its matching policy record and the provider's
-permission catalog. Workers requires script write access and **Workers Builds
-Configuration (Edit)** on a user-owned API token for Builds writes.
+permission catalog. Workers requires script write access. Only builds that
+Cloudflare runs from a repository also need **Workers Builds Configuration
+(Edit)** on a user-owned API token; the connection saves without it.
 Pages requires its project/deployment authority. Tunnel and DNS need their own
 write permissions; DNS also checks the configured zone and its owning account.
 The token needs read access to its policies, and Workers and Pages need account
@@ -230,8 +233,8 @@ and required when it has none. Cloudflare consent chooses authorized accounts;
 Happier selects the sole account automatically or offers their names afterward.
 Register Account Settings Read and the feature permissions your client offers:
 Workers Scripts Write and Workers CI Write, Pages Write, Cloudflare Tunnel Write,
-or DNS Write. The
-runtime also requests `openid offline_access` for subject identity and refresh.
+or DNS Write. Workers CI Write is needed only for builds that Cloudflare runs
+from a repository. The runtime also requests `openid offline_access` for subject identity and refresh.
 The [scope catalog](https://developers.cloudflare.com/api/resources/iam/subresources/oauth_scopes/methods/list/)
 maps registered IDs to those permission names; it is not a token-grant endpoint.
 Only the token response supplies the granted scopes. Identity and grants validate
