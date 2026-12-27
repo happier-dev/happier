@@ -46,6 +46,7 @@ import { runUiManagedMachineEnrollment, readUiManagedMachineEnrollmentCapabiliti
     type UiManagedMachineEnrollmentDependencies } from './managedMachineEnrollment';
 import { createMachinePresetActionClient } from './managedMachinePresets';
 import { createUiManagedHostedSsh } from './managedMachineHostedSsh';
+import { appManagedCreationSetupRefusal, readAppManagedPresetSetupRefusal } from '@/sync/domains/machines/appManagedCreationSetupRefusal';
 
 type UiManagedAccountRecipeParams = Readonly<{
     account: LazyActionAccountContext;
@@ -333,7 +334,10 @@ export async function executeUiManagedAccountAcquire(params: Omit<UiManagedAccou
     if (!delivery.available) throw new ManagedMachineControllerError(delivery.code ?? 'provider_unavailable');
     if (!isManagedPresetAcquireInputV1(params.input)) {
         const admitted = readUiManagedAccountAdmission(params.context);
-        if (params.input.reviewedFacts?.setup !== undefined) throw new ManagedMachineControllerError('admission_unavailable');
+        if (params.input.reviewedFacts?.setup !== undefined) {
+            const { errorCode, failureCause } = appManagedCreationSetupRefusal;
+            throw new ManagedMachineControllerError(errorCode, undefined, undefined, failureCause);
+        }
         const client = createUiManagedAccountHome({ ...params, provisioner: admitted.provisioner });
         const acquired = await executeManagedMachineAcquire({
             host, provisioner: admitted.provisioner,
@@ -350,36 +354,37 @@ export async function executeUiManagedAccountAcquire(params: Omit<UiManagedAccou
         let qualification: Parameters<typeof admitUiManagedAccountHome>[3];
         const delegated = params.context.externalActionExecutionAuthorization?.binding.managedAcquireDelegation === true;
         const qualifyPolicy = delegated || params.input.retention === undefined || params.input.wakeOnAcceptedMessage === undefined;
+        // Home binds the native policy to the original public input, including encrypted roots.
+        if (qualifyPolicy && params.context.externalActionExecutionAuthorization && !params.context.originalActionEnvelope) {
+            throw new ManagedMachineControllerError('admission_unavailable');
+        }
+        let preset = params.presetSnapshot;
+        if (!preset) {
+            const read = await createMachinePresetActionClient({ request: params.account.request }).execute('machines.presets.get', {
+                homeId: params.input.selection.homeId, id: params.input.selection.id,
+            }, { signal: params.signal });
+            if (read.kind !== 'found') throw new ManagedMachineControllerError(read.code);
+            preset = read.preset;
+        }
+        if (preset.revision !== params.input.selection.revision) throw new ManagedMachineControllerError('request_conflict');
+        preparation = await prepareUiManagedOpaquePreset({ account: params.account, preset, signal: params.signal });
         if (host === 'browser' || qualifyPolicy) {
-            // Keep the original envelope intact: Home binds this native policy to
-            // the same admitted public compute input, including encrypted roots.
-            if (qualifyPolicy && params.context.externalActionExecutionAuthorization && !params.context.originalActionEnvelope) {
-                throw new ManagedMachineControllerError('admission_unavailable');
-            }
-            let preset = params.presetSnapshot;
-            if (!preset) {
-                const read = await createMachinePresetActionClient({ request: params.account.request }).execute('machines.presets.get', {
-                    homeId: params.input.selection.homeId, id: params.input.selection.id,
-                }, { signal: params.signal });
-                if (read.kind !== 'found') throw new ManagedMachineControllerError(read.code);
-                preset = read.preset;
-            }
-            if (preset.revision !== params.input.selection.revision) throw new ManagedMachineControllerError('request_conflict');
-            preparation = await prepareUiManagedOpaquePreset({ account: params.account, preset, signal: params.signal });
             const availability = readMachineProvisionerHostAvailability({ host, provisioner: preparation.provisioner });
             if (!availability.available) throw new ManagedMachineControllerError(availability.code ?? 'provider_unavailable');
-            if (host === 'browser') requireUiManagedBootstrapSupport(preparation.provisioner, false);
-            if (qualifyPolicy) {
-                await preparation.prepare(preset, params.input.presetContentOverride);
-                const policy = resolveMachineRetentionPolicyV1({ billing: preparation.provisioner.billing,
-                    nativeCapabilities: preparation.provisioner.retention, presetOverride: preset,
-                    ...(delegated ? {} : { machineOverride: { retention: params.input.retention,
-                        wakeOnAcceptedMessage: params.input.wakeOnAcceptedMessage } }) });
-                qualification = { presetPolicy: { retention: policy.retention, wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage },
-                    originalActionEnvelope: params.context.originalActionEnvelope ?? ExternalActionRequestEnvelopeV1Schema.parse({
-                        v: 1, requestId: params.requestId, input: params.input,
-                    }) };
-            }
+        }
+        const prepared = await preparation.prepare(preset, params.input.presetContentOverride);
+        const setupRefusal = readAppManagedPresetSetupRefusal(prepared.opened.setup);
+        if (setupRefusal) throw new ManagedMachineControllerError(setupRefusal.errorCode, undefined, undefined, setupRefusal.failureCause);
+        if (host === 'browser') requireUiManagedBootstrapSupport(preparation.provisioner, false);
+        if (qualifyPolicy) {
+            const policy = resolveMachineRetentionPolicyV1({ billing: preparation.provisioner.billing,
+                nativeCapabilities: preparation.provisioner.retention, presetOverride: preset,
+                ...(delegated ? {} : { machineOverride: { retention: params.input.retention,
+                    wakeOnAcceptedMessage: params.input.wakeOnAcceptedMessage } }) });
+            qualification = { presetPolicy: { retention: policy.retention, wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage },
+                originalActionEnvelope: params.context.originalActionEnvelope ?? ExternalActionRequestEnvelopeV1Schema.parse({
+                    v: 1, requestId: params.requestId, input: params.input,
+                }) };
         }
         const output = await admitUiManagedAccountHome(params, params.input,
             readUiManagedAccountRequestEnvelopeDigest(params, params.input), qualification);

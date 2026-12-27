@@ -105,6 +105,7 @@ const cases: ReadonlyArray<[string, boolean, 'machines.managed.delete' | 'machin
     ['native refused roles seed', false, null, false, false, false, false],
     ['native E2EE one-off', false, null, false, false, false, false],
     ['native opaque E2EE preset', false, null, false, false, true, false],
+    ['native opaque E2EE preset with authored setup', true, null, false, false, true, false],
     ['native Home payload one-off', false, null, false, false, false, false],
     ['native Home payload unknown source', false, null, false, false, false, false],
     ['native Home payload opaque preset', false, null, false, false, true, false],
@@ -118,6 +119,7 @@ const cases: ReadonlyArray<[string, boolean, 'machines.managed.delete' | 'machin
 ] : [
     ['browser', true, null, false, false, false, false],
     ['browser opaque Plain preset', true, null, false, false, true, false],
+    ['browser opaque Plain preset with authored setup', true, null, false, false, true, false],
     ['browser Home payload export', true, null, false, false, false, false],
     ['browser Home payload export opaque Plain preset', true, null, false, false, true, false],
     ['browser bootstrap failure recovery', true, null, false, false, false, false],
@@ -147,6 +149,7 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
     const delegatedPolicy = label.includes('delegated policy');
     const refusedRoles = label.includes('refused roles seed');
     const plainPreset = label.includes('Plain preset');
+    const authoredSetup = label.endsWith('with authored setup');
     const reconnectedDelete = label.includes('reconnected delete');
     const brokerPreset = label === 'native opaque E2EE preset';
     const presetMode = plainPreset ? 'plain' as const : 'e2ee' as const;
@@ -259,6 +262,7 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
         const privateLaunch = { ...launch, name: privateLaunchName };
         const sealContent = { presetId: 'opaque-preset',
             content: { v: 1 as const, name: privatePresetName, launch: privateLaunch,
+                ...(authoredSetup ? { setup: { scripts: [{ body: 'true' }] } } : {}),
                 ...(brokerPreset ? { credentialBroker: true } : {}),
                 ...(startAgent ? { projectFiles: { kind: 'none' as const } } : {}) },
             randomBytes: (length: number) => new Uint8Array(length).fill(7) };
@@ -633,7 +637,7 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
             const refused = await executeManagedMachineNativeAction({ account, actionId: 'machines.managed.acquire', input, context,
                 signal: new AbortController().signal });
             expect(refused).toMatchObject({ ok: false, errorCode: 'content_unavailable' });
-            expect({ admissions, allocations, machineRpcs }).toEqual({ admissions: 1, allocations: 0, machineRpcs: 0 });
+            expect({ admissions, allocations, machineRpcs }).toEqual({ admissions: 0, allocations: 0, machineRpcs: 0 });
             expect(homePaths.filter(path => path.includes('/machines/presets/') || path.includes('/machines/pools/')))
                 .toEqual(['/v1/machines/presets/get']);
             const wire = homeBodies.join('\n');
@@ -1066,6 +1070,18 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                 isCurrent: () => lifetime.isCurrent(), onAcquisitionChange: value => { acquisition = value; }, onProgress: value => { progress.push(value); },
                 onApprovalPending: () => { throw new Error('The designed review must answer default confirmation'); },
             });
+            if (authoredSetup) {
+                expect({ admissions, allocations, guestDispatches }, JSON.stringify(created)).toEqual({ admissions: 0, allocations: 0, guestDispatches: 0 });
+                expect(managed).toBeUndefined();
+                expect(created).toMatchObject({ kind: 'failed', code: 'admission_unavailable',
+                    failureCause: { nativeErrorReason: 'app_cannot_run_creation_setup' } });
+                const { describeManagedCreationProgress } = await import('@/components/settings/machines/managed/managedCreationProgressPresentation');
+                const refusal = progress.at(-1);
+                expect(refusal?.kind).toBe('failed');
+                expect(describeManagedCreationProgress('Computer', refusal!).failureMessage).toBe(
+                    'errors.presetSetupNeedsCreatingComputer');
+                return;
+            }
             if (label.startsWith('browser bootstrap failure recovery')) {
                 expect(created).toMatchObject({ kind: 'failed' });
                 expect(progress.at(-1), JSON.stringify(progress)).toMatchObject({ kind: 'failed', managedId: 'managed-1', retryInstallationAvailable: true });

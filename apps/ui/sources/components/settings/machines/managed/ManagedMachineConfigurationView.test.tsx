@@ -4155,6 +4155,28 @@ describe('mounted managed configurator', () => {
         harness.requestsFor('/v1/actions/machines.managed.acquire')[0]?.input,
       ).envelope,
     ).input;
+  it('shows the preset setup refusal on the Machines Add page', async () => {
+    const screen = await mountAddRoute('preset-setup-refusal', 'server', 'linux', undefined, true, false, [{
+      id: 'authored-setup', homeId: 'srv_add_server', revision: 1, name: 'With setup',
+      owner: { kind: 'account', accountId: 'owner' }, controller: defaultController,
+      launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'With setup', choices: { cpu: 2 } },
+      setup: { scripts: [{ body: 'echo ready', affects: 'none' }] },
+    }]);
+    const { appManagedCreationSetupRefusal } = await import('@/sync/domains/machines/appManagedCreationSetupRefusal');
+    harness.answer(route.params.serverId!, 'POST /v1/actions/machines.managed.acquire', { select: value => {
+      const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(value);
+      return { body: { v: 1, actionId: 'machines.managed.acquire', requestId: envelope.requestId,
+        execution: appManagedCreationSetupRefusal } };
+    } });
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.start-from:authored-setup')).not.toBeNull());
+      await screen.pressByTestIdAsync('managed-config.start-from:authored-setup');
+      await waitForHomeGovernance(() => expect(createDisabled(screen)).toBe(false));
+      await screen.pressByTestIdAsync('managed-config.create');
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(
+        'This preset has setup steps, and the app can’t run them by itself. Choose one of your computers to create it with.'));
+    } finally { await screen.unmount(); }
+  });
   it.each(['owner', 'authored'] as const)('presents an acquire Action failure through its %s cause', async (cause) => {
     const screen = await mountAddRoute('typed-acquire-failure');
     const serverId = route.params.serverId!;

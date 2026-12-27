@@ -18,6 +18,7 @@ import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { APPROVAL_NOT_SUPPORTED_REASONS_V1, REQUESTER_READMISSION_REQUIRED_REASON_V1, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1, TEAM_PRESET_WITHOUT_OWN_COMPUTER_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { CLOUD_ACCOUNT_NOT_CONNECTED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
+import { APP_CANNOT_RUN_CREATION_SETUP } from '@/sync/domains/machines/appManagedCreationSetupRefusal';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { RESTRICTED_MACHINE_REASON } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { ACCOUNT_KEY_PROOF_REQUIRED, ACCOUNT_UPGRADE_REQUIRED_REASON, OWN_MACHINE_ACCOUNT_KEYS_PHASE, PQ_ACCOUNT_FOREIGN_MACHINE, PRESET_NEEDS_MANAGING_COMPUTER_REASON, TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
@@ -1114,6 +1115,7 @@ export function resolveRequesterAccountMaterialCauseCopy(
     if (!cause || 'kind' in cause) return null;
     if (cause.nativeErrorReason === RESTRICTED_MACHINE_REASON) return t('errors.restrictedMachineOperationUnsupported');
     if (cause.nativeErrorReason === CLOUD_ACCOUNT_NOT_CONNECTED) return t('errors.presetCloudAccountMissing');
+    if (code === 'admission_unavailable' && cause.nativeErrorReason === APP_CANNOT_RUN_CREATION_SETUP) return t('errors.presetSetupNeedsCreatingComputer');
     if (cause.nativeErrorReason === PRESET_NEEDS_MANAGING_COMPUTER_REASON) return t('errors.presetNeedsManagingComputer');
     if (cause.nativeErrorReason === 'preset_not_found' || cause.nativeErrorReason === 'preset_archived') return t('session.startFailure.cause.preset_unavailable');
     if (cause.nativeErrorReason === 'team_authentication_required') return t('session.access.authenticationRequired');

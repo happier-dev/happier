@@ -8592,6 +8592,7 @@ export const zhHans: TranslationStructure = {
     presetNeedsManagingComputer: "没有电脑管理此预设，因此无法从这里启动。请选择一台你自己的电脑来管理它。",
     teamPresetWithoutOwnComputer: "此预设在一台未与你共享的电脑上运行。请选择自带云端电脑的预设，或申请访问那台电脑。",
     presetCloudAccountMissing: "此预设未连接云账户，因此无法创建电脑。请在预设中连接一个账户，或联系管理该预设的人。",
+    presetSetupNeedsCreatingComputer: "此预设包含设置步骤，应用无法自行运行这些步骤。请从你的电脑中选择一台来创建新电脑。",
     ownMachineKeysOutdated: "这台机器没有你账户当前的加密密钥。请重新配对这台机器以继续。",
     accountKeyProofRequired: "Happier 无法确认此请求来自你的设备，因此没有执行任何操作。请更新你使用的应用或 CLI，然后重试。",
     pqAccountForeignMachine: "这台机器属于其他人，无法读取此账户的加密数据。请在你自己的机器上启动。",

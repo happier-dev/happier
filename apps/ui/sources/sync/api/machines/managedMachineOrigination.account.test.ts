@@ -355,6 +355,7 @@ describe('Account managed creation through the app Action executor', () => {
         } else {
             expect(result, JSON.stringify(result)).toMatchObject({ ok: false,
                 errorCode: creation === 'setup' ? 'admission_unavailable' : 'provider_unavailable' });
+            if (creation === 'setup') expect(result).toMatchObject({ failureCause: { nativeErrorReason: 'app_cannot_run_creation_setup' } });
             expect(admissions).toEqual([]);
         }
         expect(paths.filter(path => path.includes('/sandboxes'))).toEqual([]);

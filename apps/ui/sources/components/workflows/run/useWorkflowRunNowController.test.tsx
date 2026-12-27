@@ -395,6 +395,27 @@ describe('useWorkflowRunNowController', () => {
     expect(executeMock.mock.calls[0]?.[0].target).not.toHaveProperty('project.workspaceRefId');
   });
 
+  it('explains why a Run cannot make a preset with setup from the App alone', async () => {
+    const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+    const homeId = 'srv_workflow_a';
+    const preset = createPlainManagedMachinePresetFixture({ id: 'app-setup', homeId, revision: 3, name: 'App setup',
+      owner: { kind: 'account', accountId: 'account-a' },
+      launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'App setup', choices: {} },
+      setup: { scripts: [{ body: 'echo ready', affects: 'none' }] } });
+    homes.answer(homeA, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController());
+    await act(async () => {
+      await hook.getCurrent().runNow({ runId: RUN_ID, source, refusal: 'inline',
+        project: { directory: '~', sessionPlacement: { kind: 'preset', homeId, presetId: preset.id } } });
+    });
+    expect(hook.getCurrent().refusal).toMatchObject({
+      message: 'errors.presetSetupNeedsCreatingComputer',
+    });
+    expect(executeMock).not.toHaveBeenCalled();
+    expect(homes.requestsFor('/v1/machines/managed/controller/admit')).toEqual([]);
+  });
+
   it('starts a Run by hand on the asleep computer of its preset, whichever own computer is named beside it', async () => {
     const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
     const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');

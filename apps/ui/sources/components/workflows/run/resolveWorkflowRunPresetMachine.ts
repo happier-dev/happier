@@ -1,6 +1,7 @@
 import { bindManagedRunStartV1, type ManagedAcquireRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { ManagedMachineActionOutputSchemasV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkflowRunStartRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { placeWorkflowPoolRunV1, type WorkflowPoolPlacementV1, type WorkflowProjectTargetV1, type WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -11,6 +12,7 @@ import { listMachinePoolComputerIds } from '@/components/machines/pools/machineP
 import { isManagedMachineAsleep, ManagedMachineReadError, readManagedMachineCreation, runManagedMachineCreation, settleEarlierManagedCreation, takesPoolWorkAfterFullAccess } from '@/components/settings/machines/managed/managedMachineCreation';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { readAppManagedPresetSetupRefusal } from '@/sync/domains/machines/appManagedCreationSetupRefusal';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storage';
 import { createManagedMachineSelectionDraft, managedMachinePresetOrigin, type ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
@@ -42,8 +44,8 @@ export type WorkflowRunPendingComputer = Readonly<{ requestId: string; keepOpenF
 /** Where the Run goes. `input` is the start its computer was given: this page sends the same one, so both start one Run. */
 export type WorkflowRunComputerPlacement = Readonly<{ project: WorkflowProjectTargetV1; input?: WorkflowRunStartRequestV1 }>;
 
-function refuse(code: string, rawDetails?: unknown): never {
-    throw new WorkflowActionError({ message: code, rawCode: code, rawDetails });
+function refuse(code: string, rawDetails?: unknown, actionFailure?: ActionExecuteFailure): never {
+    throw new WorkflowActionError({ message: code, rawCode: code, rawDetails, actionFailure });
 }
 
 async function withRunSignal<T>(lifetime: ActiveServerAccountScopeLifetime, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -175,7 +177,9 @@ async function makeRunComputer(preset: RunPreset, pool: Readonly<{ poolId: strin
     if (made.kind !== 'enrolled') {
         const code = made.kind === 'failed' ? made.code : 'computer_still_being_made';
         if (code === 'preset_limit_reached') await refuseFullPreset(place, preset.id);
-        refuse(code, made.kind === 'failed' && made.startsWithoutAccountKey ? { startsWithoutAccountKey: true } satisfies WorkflowComputerRefusalDetails : undefined);
+        const failure = made.kind === 'failed' ? made : undefined;
+        refuse(code, failure?.startsWithoutAccountKey ? { startsWithoutAccountKey: true } satisfies WorkflowComputerRefusalDetails : undefined,
+            failure?.failureCause ? { ok: false, errorCode: code, error: code, failureCause: failure.failureCause } : undefined);
     }
     // The Home kept nothing of the Run, so a computer that is still off is woken from this page.
     if (handed && !made.machine.homeCreation && isManagedMachineAsleep(made.machine)) run.onRequest({ requestId, keepOpenFor: preset.name });
@@ -195,7 +199,14 @@ export async function resolveWorkflowRunPresetMachine(project: WorkflowTriggerPr
     if (placement?.kind !== 'preset' || placement.homeId !== getServerProfileById(lifetime.scope.serverId)?.serverIdentityId) return asPlaced();
     const { homeId } = placement;
     const preset = await readRunPreset({ homeId, id: placement.presetId }, lifetime);
-    if (!managedMachinePresetOrigin(preset).homeCreates) return asPlaced();
+    const origin = managedMachinePresetOrigin(preset);
+    if (!origin.homeCreates) {
+        if (!project.machineId && !origin.controller && !origin.controllerPoolId) {
+            const refusal = readAppManagedPresetSetupRefusal(preset.setup);
+            if (refusal) refuse(refusal.errorCode, undefined, refusal);
+        }
+        return asPlaced();
+    }
     // A changed setup makes another computer than the one asked for before.
     const place = { key: JSON.stringify(['preset', homeId, preset.id, preset.revision]), homeId, run, lifetime };
     try {

@@ -9227,6 +9227,7 @@ const enErrors = {
   presetNeedsManagingComputer: "No computer manages this preset, so it can’t be started from here. Choose one of your own computers to manage it.",
   teamPresetWithoutOwnComputer: "This preset runs on a computer that isn’t shared with you. Choose a preset with its own cloud computer, or ask for access to that computer.",
   presetCloudAccountMissing: "This preset has no cloud account connected, so it can’t create a computer. Connect one in the preset, or ask whoever manages it.",
+  presetSetupNeedsCreatingComputer: "This preset has setup steps, and the app can’t run them by itself. Choose one of your computers to create it with.",
   ownMachineKeysOutdated: "This Machine doesn’t have your Account’s current encryption key. To continue, pair this Machine again.",
   accountKeyProofRequired: "Happier couldn’t confirm that this request came from one of your devices, so nothing ran. Update the App or CLI you used, then try again.",
   pqAccountForeignMachine: "This Machine belongs to another person and can’t read this Account’s encrypted data. Start on one of your own Machines.",
