@@ -750,7 +750,7 @@ happier home link-account [--home PROFILE] [--relink]
 happier home unlink-account [--home PROFILE]
 ```
 
-`pair-device` requires the Home's current `bound-qr-v2` capability and starts a new short-lived QR/link session; expired or cancelled sessions are not resumable. `link-account` publishes the Home to the sign-in service you are signed in to, so your other devices can discover it. Linking is optional and never puts the sign-in service in the Home traffic path.
+`pair-device` requires the Home's current `bound-qr-v2` capability and starts a new short-lived QR/link session; expired or cancelled sessions are not resumable. In 0.3 development builds, `--home PROFILE` uses that profile's client certificate when configured and keeps your current Home selected after pairing. `link-account` publishes the Home to the sign-in service you are signed in to, so your other devices can discover it. Linking is optional and never puts the sign-in service in the Home traffic path.
 
 `unlink-account` is the reverse: it stops the selected sign-in service from signing in to this Home. The Home refuses future delegated sign-ins from that service, but it does **not** revoke Home credentials the service already issued — devices that are signed in keep their access until you sign them out on the Home itself. The same action is available in the app under **Settings → Account → Homes** as **Stop delegated sign-in to this Home**.
 

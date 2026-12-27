@@ -1,8 +1,13 @@
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:https';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseHomeQrInviteV2Payload, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
 
-import { reloadConfiguration } from '@/configuration';
-import { updateSettings, writeCredentialsTokenOnlyForServerId } from '@/persistence';
+import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
+
+import { configuration, reloadConfiguration } from '@/configuration';
+import { readSettings, updateSettings, writeCredentialsTokenOnlyForServerId } from '@/persistence';
 import { adoptServerProfileHomeConnectionDescriptor, getServerProfile, setServerProfileEndpointsById } from '@/server/serverProfiles';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -12,7 +17,7 @@ import { runCliDirectHomeQr } from './runCliDirectHomeQr';
 describe('direct Home QR from authenticated URL-only profiles', () => {
   const envScope = createEnvKeyScope([
     'HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL',
-    'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_HOME_CARRIER_POLICY',
+    'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_HOME_CARRIER_POLICY', 'NO_PROXY',
   ]);
 
   afterEach(() => {
@@ -123,6 +128,87 @@ describe('direct Home QR from authenticated URL-only profiles', () => {
     expect(outcome.inviteHome).toEqual(outcome.descriptor);
     expect(outcome.profile).toMatchObject({ homeConnectionDescriptor: outcome.descriptor, homeConnectionDescriptorAuthority: 'exact' });
     expect(outcome.requests.every((request) => request.origin === outcome.descriptor.canonicalServerUrl)).toBe(true);
+  });
+
+  it('pairs with a non-active Home that requires its own client certificate', async () => {
+    await withTempDir('happier-cli-pair-selected-home-', async (homeDir) => {
+      const [serverIdentity, clientIdentity] = await Promise.all([
+        createEphemeralTlsServerFixture(), createEphemeralTlsServerFixture({ usage: 'client' }),
+      ]);
+      const originalCAs = getCACertificates('default');
+      const [key, cert, ca, serverCa] = await Promise.all([
+        readFile(serverIdentity.privateKeyPath), readFile(serverIdentity.leafCertificatePath),
+        readFile(clientIdentity.caCertificatePath), readFile(serverIdentity.caCertificatePath, 'utf8'),
+      ]);
+      let starts = 0;
+      const server = createServer({ key, cert, ca, requestCert: true, rejectUnauthorized: true }, (request, response) => {
+        response.setHeader('content-type', 'application/json');
+        if (request.url === '/v1/auth/pairing/start') {
+          starts++;
+          request.resume();
+          response.end(JSON.stringify({ pairId: 'fixture-pair', expiresAt: new Date(Date.now() + 60_000).toISOString() }));
+          return;
+        }
+        if (request.url === '/v1/auth/pairing/consume') {
+          request.resume();
+          response.writeHead(204).end();
+          return;
+        }
+        if (request.url?.startsWith('/v1/features')) {
+          response.end(JSON.stringify({
+            features: { auth: { pairing: { boundQrV2: { enabled: true } } } },
+            capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
+            homeConnectionDescriptor: descriptor,
+          }));
+          return;
+        }
+        response.writeHead(404).end();
+      });
+      const descriptor = { v: 1, homeServerIdentityId: 'srv_selected_home', canonicalServerUrl: '',
+        revision: 1, endpoints: [{ kind: 'https', url: '' }] };
+      try {
+        await new Promise<void>((resolve, reject) => {
+          server.once('error', reject);
+          server.listen(0, '127.0.0.1', resolve);
+        });
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Expected HTTPS fixture TCP address');
+        const origin = `https://127.0.0.1:${address.port}`;
+        descriptor.canonicalServerUrl = origin;
+        descriptor.endpoints[0].url = origin;
+        setDefaultCACertificates([...originalCAs, serverCa]);
+        envScope.patch({
+          HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined,
+          HAPPIER_WEBAPP_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined,
+          HAPPIER_HOME_CARRIER_POLICY: 'standard_only', NO_PROXY: '127.0.0.1',
+        });
+        reloadConfiguration();
+        await setServerProfileEndpointsById({
+          id: 'focused-home', serverUrl: 'https://focused.example.test', webappUrl: 'https://focused.example.test', use: true,
+        });
+        await setServerProfileEndpointsById({ id: 'selected-home', serverUrl: origin, webappUrl: origin });
+        await writeCredentialsTokenOnlyForServerId('selected-home', { token: 'fixture-selected-home' });
+        await updateSettings((current) => ({ ...current, servers: { ...current.servers, 'selected-home': {
+          ...current.servers!['selected-home'],
+          clientCertificate: { origin, certificatePath: clientIdentity.leafCertificatePath, keyPath: clientIdentity.privateKeyPath },
+        } } }));
+        reloadConfiguration();
+        expect(configuration.activeServerId).toBe('focused-home');
+        const controller = new AbortController();
+        const onInvite = vi.fn(() => controller.abort());
+        const result = await runCliDirectHomeQr({ profileRef: 'selected-home', copyLink: true, signal: controller.signal, onInvite });
+        expect(result).toEqual({ kind: 'cancelled' });
+        expect(onInvite).toHaveBeenCalledTimes(1);
+        expect(starts).toBe(1);
+        expect(configuration.activeServerId).toBe('focused-home');
+        expect((await readSettings()).activeServerId).toBe('focused-home');
+      } finally {
+        setDefaultCACertificates(originalCAs);
+        server.closeAllConnections();
+        await new Promise<void>(resolve => { server.close(() => resolve()); });
+        await Promise.all([serverIdentity.cleanup(), clientIdentity.cleanup()]);
+      }
+    });
   });
 
   it('does not exact-adopt the public fallback on a predecessor server', async () => {

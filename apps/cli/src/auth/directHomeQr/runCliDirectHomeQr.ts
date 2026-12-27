@@ -15,7 +15,7 @@ import {
 } from '@happier-dev/cli-common/homeEnrollment';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveHomeQrRendezvousVerifierV2, encodeHomeQrInviteV2Payload, type HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
-import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { CredentialRequestRedirectError, HomeTargetResolutionError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -37,6 +37,7 @@ import {
 import { resolveTerminalProvisioningMaterial } from '@/auth/terminalProvisioningMaterial';
 import { configuration } from '@/configuration';
 import { readSavedCliHomeProfile, resolveCurrentCliHomeTarget, resolveSavedCliHomeEnrollmentTarget } from '@/server/homeTarget';
+import { runWithServerProfileSelection } from '@/server/serverSelection';
 import { printTerminalQRCode, renderTerminalQRCode } from '@/ui/qrcode';
 
 export type CliDirectHomeQrResult =
@@ -463,12 +464,14 @@ export async function approveCliDirectHomeQr(input: Readonly<{
   }
 }
 
-export async function runCliDirectHomeQr(input: Readonly<{
+type RunCliDirectHomeQrInput = Readonly<{
   profileRef?: string;
   copyLink: boolean;
   signal?: AbortSignal;
   onInvite?: (input: Readonly<{ link: string }>) => void;
-}>): Promise<CliDirectHomeQrResult> {
+}>;
+
+export async function runCliDirectHomeQr(input: RunCliDirectHomeQrInput): Promise<CliDirectHomeQrResult> {
   if (input.signal?.aborted) return { kind: 'cancelled' };
   let profile: ServerProfile;
   try {
@@ -476,6 +479,21 @@ export async function runCliDirectHomeQr(input: Readonly<{
   } catch {
     return { kind: 'failed', status: 404 };
   }
+  if (input.profileRef && profile.id !== configuration.activeServerId) {
+    try {
+      return await runWithServerProfileSelection(profile.id, () => runCliDirectHomeQrForProfile(profile, input));
+    } catch (error) {
+      if (error instanceof HomeTargetResolutionError) return { kind: 'failed', status: 412 };
+      throw error;
+    }
+  }
+  return await runCliDirectHomeQrForProfile(profile, input);
+}
+
+async function runCliDirectHomeQrForProfile(
+  profile: ServerProfile,
+  input: RunCliDirectHomeQrInput,
+): Promise<CliDirectHomeQrResult> {
   const runtime = await acquireCliHomeQrTarget(profile, input.signal);
   if (runtime.kind === 'approval_refused') return { kind: 'failed', status: 403 };
   if (runtime.kind !== 'ready') return runtime;
