@@ -60,11 +60,18 @@ export function createSessionListStorageWhere(storage: "active" | "archived"): P
     return { archivedAt: storage === "archived" ? { not: null } : null };
 }
 
-export function createLegacyActiveSessionListWhere(now: number): Prisma.SessionWhereInput {
+function createSessionListLiveFactsWhere(linkedActiveIds?: ReadonlySet<string>): Prisma.SessionWhereInput {
+    const liveFacts = createSessionTranscriptPublicationLiveFactsWhere();
+    return linkedActiveIds?.size
+        ? { OR: [liveFacts, { id: { in: [...linkedActiveIds] } }] }
+        : liveFacts;
+}
+
+export function createLegacyActiveSessionListWhere(now: number, linkedActiveIds?: ReadonlySet<string>): Prisma.SessionWhereInput {
     return {
         AND: [
             createSessionListStorageWhere("active"),
-            createSessionTranscriptPublicationLiveFactsWhere(),
+            createSessionListLiveFactsWhere(linkedActiveIds),
             { active: true, lastActiveAt: { gt: new Date(now - ACTIVE_SESSION_WINDOW_MS) } },
         ],
     };
@@ -145,6 +152,7 @@ export function createFilteredSessionListWhere(params: Readonly<{
     audienceWhere: Prisma.SessionWhereInput;
     attentionWhere: Prisma.SessionWhereInput;
     folderWhere?: Prisma.SessionWhereInput;
+    linkedActiveIds?: ReadonlySet<string>;
 }>): Prisma.SessionWhereInput {
     const { query } = params;
     return conjoinSessionListWhereInputs(
@@ -159,17 +167,11 @@ export function createFilteredSessionListWhere(params: Readonly<{
             : undefined,
         params.folderWhere ?? createSessionListFolderWhereBranches(params.accountId, query)[0],
         query.attention === "needs_my_attention" ? params.attentionWhere : undefined,
-        // "Hide inactive" must select the same liveness the row projection
-        // publishes: a copy of an outside conversation publishes
-        // `active: false`, so it is only admitted through attention.
         query.includeInactive
             ? undefined
             : {
                 OR: [
-                    conjoinSessionListWhereInputs(
-                        createSessionTranscriptPublicationLiveFactsWhere(),
-                        { active: true },
-                    ),
+                    conjoinSessionListWhereInputs(createSessionListLiveFactsWhere(params.linkedActiveIds), { active: true }),
                     params.attentionWhere,
                 ],
             },

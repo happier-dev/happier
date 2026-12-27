@@ -1,4 +1,4 @@
-import { readExternalLinkedInputAuthority } from "@/app/session/externalLinkedTakeoverInputAuthority";
+import { readActiveExternalLinkedInputAuthority, readExternalLinkedInputAuthority } from "@/app/session/externalLinkedTakeoverInputAuthority";
 import {
     createTxAccountLeavingNoticeReader,
     projectAccountLeavingSessionDeadlinesInTx,
@@ -148,6 +148,7 @@ export async function listSessionsForAccount(params: Readonly<{
 type SharedListingSnapshot = Readonly<{
     tx: Tx;
     now: number;
+    linkedActiveIds?: ReadonlySet<string>;
     ruleRows: AccountFollowRuleProjectionRows;
     ruleReceiverCounts: ReturnType<typeof projectAccountFollowRuleReceiverCounts>;
     readLeavingNotice: AccountLeavingNoticeReader;
@@ -187,9 +188,12 @@ async function listLegacySessionsForAccount(params: Readonly<{
             discussionReader: tx,
             ruleRows,
         };
+        const linkedActiveIds = source.activeOnly || (source.includeActive && !source.cursor && !source.attentionCursor)
+            ? snapshot?.linkedActiveIds ?? await readActiveExternalLinkedInputAuthority(params.userId, tx)
+            : undefined;
         const where = conjoinSessionListWhereInputs(
             source.activeOnly
-                ? createLegacyActiveSessionListWhere(now)
+                ? createLegacyActiveSessionListWhere(now, linkedActiveIds)
                 : createSessionListStorageWhere(source.storage),
             params.rowRepresentabilityWhere,
             source.pendingActivation === "waiting"
@@ -211,6 +215,7 @@ async function listLegacySessionsForAccount(params: Readonly<{
             ...params,
             storage: source.storage,
             activeOnly: source.activeOnly,
+            linkedActiveIds,
             cursor: source.cursor,
             attentionCursor: source.attentionCursor,
             limit: source.limit,
@@ -329,6 +334,7 @@ async function listSessionRowsForAccount(params: Readonly<{
     authentication: SessionAccessAuthentication;
     storage: "active" | "archived";
     activeOnly?: boolean;
+    linkedActiveIds?: ReadonlySet<string>;
     cursor?: string;
     attentionCursor?: string;
     limit?: number;
@@ -371,7 +377,7 @@ async function listSessionRowsForAccount(params: Readonly<{
         const ruleReadStates = await loadSessionRuleReadStatesInTx(params.readSource?.discussionReader ?? db,
             { accountId: userId, authentication: params.authentication, rows, ruleRows: params.readSource?.ruleRows });
         const supporterEnabled = await readSessionResponsibilitySupporterDecision(rows, { tx: params.readSource?.discussionReader, env: params.retentionEnv });
-        const externalLinkedRuntimeBound = await readExternalLinkedInputAuthority(rows, userId, params.readSource?.discussionReader);
+        const externalLinkedRuntimeBound = await readExternalLinkedInputAuthority(rows, userId, params.readSource?.discussionReader, params.linkedActiveIds);
         return timing.measure("page", () => ({ ...mapV2SessionListRows({
             externalLinkedRuntimeBound,
             rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates,
@@ -420,7 +426,7 @@ async function listSessionRowsForAccount(params: Readonly<{
             { accountId: userId, authentication: params.authentication, rows: page.rows, ruleRows: params.readSource?.ruleRows });
         const supporterEnabled = await readSessionResponsibilitySupporterDecision(page.rows, { tx: params.readSource?.discussionReader, env: params.retentionEnv });
         const rows = await attachSessionPendingFromOthersInTx(params.readSource?.discussionReader ?? db, page.rows, [userId]);
-        const externalLinkedRuntimeBound = await readExternalLinkedInputAuthority(rows, userId, params.readSource?.discussionReader);
+        const externalLinkedRuntimeBound = await readExternalLinkedInputAuthority(rows, userId, params.readSource?.discussionReader, params.linkedActiveIds);
         return {
             ...mapV2SessionListRows({
                 externalLinkedRuntimeBound,
@@ -491,6 +497,7 @@ async function listSessionRowsForAccount(params: Readonly<{
             includeAttentionRows: includeAttention,
             includeActiveRows: includeActive,
             activeRowsLimit: V2_ACTIVE_SESSION_LIST_ROW_LIMIT,
+            linkedActiveIds: params.linkedActiveIds,
             source: params.readSource,
             attentionWhere: params.attentionWhere,
             rowAdmission: params.rowAdmission,
@@ -513,7 +520,7 @@ async function listSessionRowsForAccount(params: Readonly<{
         { accountId: userId, authentication: params.authentication, rows: page.rows, ruleRows: params.readSource?.ruleRows });
     const supporterEnabled = await readSessionResponsibilitySupporterDecision(page.rows, { tx: params.readSource?.discussionReader, env: params.retentionEnv });
     const rows = await attachSessionPendingFromOthersInTx(params.readSource?.discussionReader ?? db, page.rows, [userId]);
-    const externalLinkedRuntimeBound = await readExternalLinkedInputAuthority(rows, userId, params.readSource?.discussionReader);
+    const externalLinkedRuntimeBound = await readExternalLinkedInputAuthority(rows, userId, params.readSource?.discussionReader, params.linkedActiveIds);
     return timing.measure("page", () => ({
         ...mapV2SessionListRows({
             externalLinkedRuntimeBound,
@@ -601,6 +608,9 @@ async function listFilteredSessionsForAccount(params: Readonly<{
         const attentionWhere = needsAttentionWhere
             ? attentionQuery.candidateWhere
             : { id: { in: [] } };
+        const linkedActiveIds = !query.includeInactive
+            ? await readActiveExternalLinkedInputAuthority(params.userId, tx)
+            : undefined;
         const admitAttentionRows: SessionListRowAdmission = attentionQuery.admitRows;
         const attentionRowAdmission: SessionListRowAdmission | undefined = query.attention === "needs_my_attention"
             ? admitAttentionRows
@@ -610,7 +620,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
                     // a row that projects `active: false` must earn its place
                     // through attention like any other inactive row.
                     const isPublishedActive = (row: typeof rows[number]) => (
-                        row.active && hasSessionTranscriptPublicationLiveFacts(row)
+                        row.active && (hasSessionTranscriptPublicationLiveFacts(row) || linkedActiveIds?.has(row.id))
                     );
                     const inactiveRows = rows.filter((row) => !isPublishedActive(row));
                     if (inactiveRows.length === 0) return rows;
@@ -721,6 +731,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             audienceWhere,
             attentionWhere,
             folderWhere,
+            linkedActiveIds,
         });
         const subtreeWhere: Prisma.SessionWhereInput = query.underSessionId
             ? { id: { in: await readSessionManagedSubtreeSessionIdsInTx(tx, {
@@ -737,7 +748,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             baseWhereBranches: createSessionListScopeQueryBranches(scopeWhere)
                 .flatMap(scopeBranch => (folderBranches.length ? folderBranches : [undefined]).map(folderWhere => conjoinSessionListWhereInputs(
                     createFilteredSessionListWhere({ accountId: params.userId, query, accessWhere,
-                        scopeWhere: scopeBranch, audienceWhere, attentionWhere, folderWhere }),
+                        scopeWhere: scopeBranch, audienceWhere, attentionWhere, folderWhere, linkedActiveIds }),
                     membershipWhere, subtreeWhere, params.rowRepresentabilityWhere,
                 ))),
             accessMode: "effective_access_v1",
@@ -753,6 +764,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             cursor: query.cursor,
             attentionCursor: query.attentionCursor,
             limit: query.limit,
+            linkedActiveIds,
             includeAttention: query.includeAttention,
             where: {},
             readSource,
@@ -804,7 +816,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
         const ordinary = await listLegacySessionsForAccount({ ...params, source: {
             kind: "legacy", storage: "active", limit: ordinaryPage.limit, includeAttention: ordinaryPage.includeAttention,
             includeActive: ordinaryPage.includeActive,
-        } }, { tx, now, ruleRows, ruleReceiverCounts, readLeavingNotice });
+        } }, { tx, now, ruleRows, ruleReceiverCounts, readLeavingNotice, linkedActiveIds });
         return ordinary && { ...response, ordinary: projectOrdinarySessionListPage(ordinary, response.sessions) };
     }));
 }

@@ -357,6 +357,47 @@ describe('W26-T External Sessions Server loop SQL & relay cost contracts (SQLite
             binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
         if (rejoined.status !== 'registered') throw new Error('Expected the linked publisher to rejoin');
         const publisherAuthority = { ...binding, committedFence: rejoined.committedFence };
+        const ordinaryPageRow = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain', metadataLayoutVersion: 1,
+            metadata: JSON.stringify({ v: 1 }), ownerMetadata: JSON.stringify({ t: 'plain', v: { v: 1 } }),
+            meaningfulActivityAt: new Date(), active: false,
+        } });
+        await withAuthenticatedTestApp(
+            (app) => sessionRoutes(app as Parameters<typeof sessionRoutes>[0]),
+            async (app) => {
+                const headers = { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' };
+                const active = await captureSqlTelemetry(() => app.inject({ method: 'GET', headers, url: '/v2/sessions/active?limit=1' }));
+                const initial = await captureSqlTelemetry(() => app.inject({ method: 'GET', headers, url: '/v2/sessions?limit=1&includeActive=true' }));
+                const filtered = await captureSqlTelemetry(() => app.inject({
+                    method: 'POST', headers, url: '/v2/sessions/query',
+                    payload: { v: 1, storage: 'active', includeInactive: false, limit: 1, scope: 'all_accessible',
+                        attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } },
+                }));
+                expect([active, initial, filtered].map(read => countTableVerb(read.summary!, 'SELECT', 'SessionSystemRecord'))).toEqual([1, 1, 1]);
+                console.info('linked active listing statement counts', [active, initial, filtered].map(read => read.summary?.sqlCount));
+                const collaborator = await app.inject({
+                    method: 'GET', url: '/v2/sessions/active?limit=1',
+                    headers: { ...headers, 'x-test-user-id': recipient.id },
+                });
+                expect(collaborator.statusCode, collaborator.body).toBe(200);
+                expect(collaborator.json().sessions).toEqual([]);
+                for (const { result } of [active, initial, filtered]) expect(result.statusCode, result.body).toBe(200);
+                const rows = (response: typeof active.result) => response.json().sessions.map(
+                    ({ id, active, externalLinkedRuntimeBound }: { id: string; active: boolean; externalLinkedRuntimeBound?: boolean }) =>
+                        ({ id, active, ...(externalLinkedRuntimeBound ? { externalLinkedRuntimeBound } : {}) }),
+                );
+                const liveRow = { id: session.id, active: true, externalLinkedRuntimeBound: true };
+                expect({
+                    active: rows(active.result),
+                    initial: rows(initial.result),
+                    filtered: rows(filtered.result),
+                }).toEqual({
+                    active: [liveRow],
+                    initial: [liveRow, { id: ordinaryPageRow.id, active: false }],
+                    filtered: [liveRow],
+                });
+            },
+        );
         const authentication = createPresentUserSessionAccessAuthentication();
         const input = { actorUserId: owner.id, sessionId: session.id, localId: randomUUID() };
         const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'continue the linked conversation' } } } as const;
@@ -382,6 +423,24 @@ describe('W26-T External Sessions Server loop SQL & relay cost contracts (SQLite
         expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { seq: true, publishedThroughServerSeq: true } }))
             .toEqual({ seq: publication.publishedThroughServerSeq, publishedThroughServerSeq: publication.publishedThroughServerSeq });
         expect(await readRecipientViews()).toEqual(recipientBeforeNewTurn);
+        await db.session.update({ where: { id: session.id }, data: { lastActiveAt: new Date(Date.now() - 16 * 60_000) } });
+        await withAuthenticatedTestApp(
+            (app) => sessionRoutes(app as Parameters<typeof sessionRoutes>[0]),
+            async (app) => {
+                const headers = { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' };
+                for (const url of ['/v2/sessions/active?limit=1', '/v2/sessions?limit=1&includeActive=true']) {
+                    const response = await app.inject({ method: 'GET', headers, url });
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json().sessions).not.toContainEqual(expect.objectContaining({ id: session.id }));
+                }
+                await db.session.update({ where: { id: session.id }, data: { active: false } });
+                const response = await app.inject({ method: 'GET', headers, url: '/v2/sessions?limit=10' });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json().sessions).toContainEqual(expect.objectContaining({
+                    id: session.id, active: false, externalLinkedRuntimeBound: true,
+                }));
+            },
+        );
     });
 
     it('POST /v2/sessions/lookup-by-tags fast-paths empty browse matches in 1 SQL SELECT', async () => {
