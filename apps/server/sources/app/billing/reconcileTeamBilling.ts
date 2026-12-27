@@ -2,9 +2,9 @@ import { markAccountChangedForPlanInTx, writeTeamPlanStateInTx } from "@/app/pla
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { readPlansConfig } from '@/app/plans/plansConfig';
 import { selectTeamSeatPrice } from "@/app/plans/teamSeatPrice";
-import { readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
+import { hasActiveTeamPlan, readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
 import { isSeatedTeamRole } from "@/app/teams/memberships/effectiveMembership";
-import { assertTeamSeatRequestCanJoinInTx, finalizeConfirmedTeamSeatRequestInTx, TeamSeatAdmissionRefusedError } from "@/app/teams/memberships/membershipService";
+import { assertTeamSeatRequestCanJoinInTx, finalizeConfirmedTeamSeatRequestInTx, fitTeamMembershipsToPurchasedSeatsInTx, TeamSeatAdmissionRefusedError } from "@/app/teams/memberships/membershipService";
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { acquireTeamMutationLockInTx } from "@/app/teams/actorContext";
@@ -33,9 +33,12 @@ import {
     processTeamBillingCancellation, readPendingTeamBillingCancellation,
 } from "./teamBillingCancellation";
 
-function isMonthlyTeamPlanSubscription(subscription: PolarUnitSubscription, teamId: string, productId: string): boolean {
-    return subscription.product_id === productId && isLivePolarTeamSubscription(subscription, teamId)
-        && isMonthlySubscription(subscription);
+/** The live monthly Team offer used for seat quotes, invoices and plan reconciliation. */
+export function readMonthlyTeamPlanSubscriptions(
+    subscriptions: readonly PolarUnitSubscription[], teamId: string, productId: string,
+): PolarUnitSubscription[] {
+    return subscriptions.filter(subscription => subscription.product_id === productId
+        && isLivePolarTeamSubscription(subscription, teamId) && isMonthlySubscription(subscription));
 }
 
 const TEAM_BILLING_LIFECYCLE_SELECT = {
@@ -177,7 +180,7 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     } catch {
         return { ok: false, reason: "provider_unavailable" };
     }
-    const subscription = subscriptions.find(candidate => isMonthlyTeamPlanSubscription(candidate, input.teamId, offer.polarProductId));
+    const [subscription] = readMonthlyTeamPlanSubscriptions(subscriptions, input.teamId, offer.polarProductId);
     if (subscription && isPolarSubscriptionPastDue(subscription)) return await returnTeamSeatRequestToApproval(request, "payment_failed");
     if (!subscription || !["active", "trialing"].includes(subscription.status) || !subscription.units) {
         return { ok: false, reason: "billing_unavailable" };
@@ -314,8 +317,11 @@ async function reconcileTeamSubscription(
     }
     if (!offer || epoch === null) return;
 
-    const applyProjection = (apply: (tx: Tx) => Promise<void>) => inTx(async tx => {
-        const recheck = await acquireTeamMutationAccountAdmissionInTx(tx, { teamId, accountIds: [], intent: "exclusive" });
+    const applyProjection = (apply: (tx: Tx) => Promise<void>, changesRoles = false) => inTx(async tx => {
+        const recheck = await acquireTeamMutationAccountAdmissionInTx(tx, {
+            teamId, accountIds: [], intent: "exclusive",
+            ...(changesRoles && { membershipChange: { kind: "teamRole", teamId } }),
+        });
         await acquireTeamMutationLockInTx(tx, teamId);
         await recheck();
         const currentCancellation = await readLatestCancellation(tx, teamId);
@@ -338,7 +344,7 @@ async function reconcileTeamSubscription(
             }
         }
     }
-    const monthlySubscriptions = subscriptions.filter(candidate => isMonthlyTeamPlanSubscription(candidate, teamId, offer.polarProductId));
+    const monthlySubscriptions = readMonthlyTeamPlanSubscriptions(subscriptions, teamId, offer.polarProductId);
     const subscription = checkoutOrder
         ? monthlySubscriptions.find(candidate => candidate.id === checkoutOrder.subscription_id)
         : monthlySubscriptions[0];
@@ -352,12 +358,16 @@ async function reconcileTeamSubscription(
     }
 
     const periodEnd = subscription.current_period_end ? new Date(subscription.current_period_end) : null;
-    if (!subscription.units || (periodEnd && Number.isNaN(periodEnd.getTime()))) {
+    const purchasedUnits = subscription.units;
+    if (!purchasedUnits || (periodEnd && Number.isNaN(periodEnd.getTime()))) {
         throw new PolarRequestError("Invalid Polar Team subscription facts", null);
     }
-    const seated = resolveTeamSubscriptionUnits(await countActiveTeamSeats(db, teamId));
+    const converting = !hasActiveTeamPlan(team, new Date());
+    const activeSeats = resolveTeamSubscriptionUnits(await countActiveTeamSeats(db, teamId));
+    // The verified subscription carries the approved purchase. Free joins cannot increase it.
+    const seated = converting ? Math.min(activeSeats, purchasedUnits) : activeSeats;
     // Only an increase beyond the seats already paid for can be a pending seat whose answer was lost.
-    const pendingConfirmation = subscription.units === seated + 1 && subscription.units > team.paidSeats
+    const pendingConfirmation = !converting && purchasedUnits === seated + 1 && purchasedUnits > team.paidSeats
         ? await db.teamSeatRequest.findFirst({ where: { teamId, status: "pending_confirmation" }, select: { id: true } })
         : null;
     let quantityChanged = false;
@@ -368,19 +378,19 @@ async function reconcileTeamSubscription(
             return result;
         },
     };
-    let paidSeats: number | undefined = subscription.units;
+    let paidSeats: number | undefined = purchasedUnits;
     if (pendingConfirmation) {
         // A lost response can leave the pending seat at Polar before membership admission.
         // Keep the paid-seat projection at the last admitted quantity.
         paidSeats = undefined;
     } else if (!subscription.cancel_at_period_end) {
         const admittedUnits = Math.max(seated, team.paidSeats);
-        const hasUnpublishedIncrease = team.paidSeats > 0 && subscription.units === admittedUnits + 1;
+        const hasUnpublishedIncrease = !converting && team.paidSeats > 0 && purchasedUnits === admittedUnits + 1;
         const current = hasUnpublishedIncrease
             ? { ...subscription, units: await syncPolarSubscriptionUnits(
-                quantityClient, { ...subscription, units: subscription.units }, admittedUnits,
+                quantityClient, { ...subscription, units: purchasedUnits }, admittedUnits,
             ), pending_update: null }
-            : { ...subscription, units: subscription.units };
+            : { ...subscription, units: purchasedUnits };
         // Reductions for seats the Team already admitted still take effect at renewal.
         paidSeats = await syncPolarSubscriptionUnits(quantityClient, current, seated, true);
     }
@@ -398,11 +408,12 @@ async function reconcileTeamSubscription(
     const paid = { plan: paying ? { planId: TEAM_SUBSCRIBER_OFFER_ID,
         startedAt: subscription.started_at ? new Date(subscription.started_at) : null } : null, endedAt: null };
     const applied = await applyProjection(async tx => {
+        if (converting) await fitTeamMembershipsToPurchasedSeatsInTx(tx, { teamId, purchasedSeats: purchasedUnits });
         await writeSubscriberTermsInTx(tx, "team", teamId, subscriberTerms, paid, new Date());
         await writeTeamPlanStateInTx(tx, teamId, { ...(paidSeats !== undefined && { paidSeats }), planEndsAt,
             planVoiceBillingBlocked: pastDue, planCancellationScheduled: subscription.cancel_at_period_end === true });
         await scheduleNextTeamSeatConfirmationInTx(tx, teamId);
-    });
+    }, converting);
     // The epoch protects the Home's projection. A quantity write that reached Polar after a seat
     // confirmation also needs a fresh comparison so an older decrease cannot stay on the next bill.
     if (!applied && quantityChanged) return await reconcileTeamSubscription(teamId, input, listOrders);

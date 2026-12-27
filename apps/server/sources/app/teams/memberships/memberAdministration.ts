@@ -731,16 +731,7 @@ export async function setTeamMemberRoleForActorInTx(
             });
             if (!followed.ok) return followed;
         }
-        await withTeamSessionAccessEffectsInTx(tx, {
-            teamId: input.teamId, accountIds: [target.accountId],
-            change: { kind: "teamRole", teamId: input.teamId },
-        }, async () => {
-            if (target.status === TeamMembershipStatus.active && isSeatedTeamRole(target.role)
-                && input.role === TeamRole.guest) {
-                await endTeamPlanForMemberInTx(tx, target.accountId, input.teamId);
-            }
-            await tx.teamMembership.update({ where: { id: target.id }, data: { role: input.role }, select: { id: true } });
-        });
+        await writeTeamMembershipRolesInTx(tx, { teamId: input.teamId, members: [target], role: input.role });
         if (target.status === TeamMembershipStatus.active
             && isSeatedTeamRole(target.role) !== isSeatedTeamRole(input.role)) {
             scheduleTeamSeatSyncInTx(tx, input.teamId);

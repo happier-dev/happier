@@ -37,7 +37,7 @@ import { isWebPlanReturnUrl, parsePlanReturnUrl } from "@/app/plans/planReturnUr
 import { readAccountReferral } from "./accountReferralAttribution";
 import { preparePolarCustomerFirstMonthDiscount, type PolarCustomerFirstMonthClient } from './customerReferralEligibility';
 import { isPolarSubscriptionPastDue } from "./billingFacts";
-import { confirmPendingTeamSeatRequest, readNextTeamSeatQuote, readTeamSeatConfirmationRefusal } from "./reconcileTeamBilling";
+import { confirmPendingTeamSeatRequest, readMonthlyTeamPlanSubscriptions, readNextTeamSeatQuote, readTeamSeatConfirmationRefusal } from "./reconcileTeamBilling";
 import { enqueueTeamBillingCancellationInTx, processTeamBillingCancellation, readLivePolarTeamSubscriptions, readPendingTeamBillingCancellation } from "./teamBillingCancellation";
 import { readSubscriberIntakeInTx, TEAM_SUBSCRIBER_OFFER_ID } from "./subscriberIntake";
 import { countActiveTeamSeats, resolveTeamSubscriptionUnits, scheduleReleasedTeamSeatInTx } from "./teamSeats";
@@ -262,6 +262,7 @@ export function registerTeamBillingRoutes(
             return {
                 ok: true,
                 active: billing.active,
+                productId: billing.offer.polarProductId,
                 cancellationPending,
                 hadPaidSeats: hasPaidTeamSeats(qualified.team),
                 planEndsAt: hasPaidTeamSeats(qualified.team) ? qualified.team.planEndsAt : null,
@@ -291,7 +292,7 @@ export function registerTeamBillingRoutes(
             : subscriptions.every(subscription => subscription.cancel_at_period_end === true));
         const eligibleForCheckout = subscriptions !== null && result.checkoutConfigured && !hasObligation && !result.cancellationPending;
         const { activeMemberCount, activeGuestCount, monthlyPrice } = result.seats;
-        const [subscription] = subscriptions ?? [];
+        const [subscription] = readMonthlyTeamPlanSubscriptions(subscriptions ?? [], teamId, result.productId);
         const nextBillSeatCount = subscription?.pending_update?.units ?? subscription?.units ?? undefined;
         const nextSeatQuote = subscription && monthlyPrice ? readNextTeamSeatQuote(subscription, {
             seated: activeMemberCount - activeGuestCount, seatAmountMinor: monthlyPrice.amountMinor, now: new Date(),
