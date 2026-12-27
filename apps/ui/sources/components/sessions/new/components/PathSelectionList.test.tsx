@@ -405,6 +405,7 @@ describe('PathSelectionList', () => {
             checkout('used', 'm-1', '/Users/leeroy/used'), checkout('elsewhere', 'm-2', '/Users/leeroy/elsewhere'),
         ], relationships: [], organizations: [{
             key: { kind: 'project-organization', serverId: scope.serverId, projectKey: 'shop' },
+            revision: 1,
             value: { label: 'Maple Studio' },
         }], revisionsByPhysicalKey: {} } });
         const onChangeSelectedPath = vi.fn();
