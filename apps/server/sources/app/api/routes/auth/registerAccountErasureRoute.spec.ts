@@ -305,7 +305,7 @@ describe("registerAccountErasureRoute", () => {
             select: { activeAccountId: true, status: true } })).toEqual({ activeAccountId: "transition-owner", status: "preparing" });
     });
 
-    it("previews a pending private upload as unsafe for upstream revoke", async () => {
+    it("lets an unfinished private upload not hold the deletion back", async () => {
         await createAccount("upload-owner");
         await db.uploadedFile.create({ data: {
             accountId: "upload-owner", path: "pending-upload", reuseKey: "artifact-blob-writing-v1:pending-upload",
@@ -314,7 +314,7 @@ describe("registerAccountErasureRoute", () => {
             const preview = await app.inject({ method: "GET", url: ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1,
                 headers: { "x-test-user-id": "upload-owner" } });
             expect(preview.statusCode).toBe(200);
-            expect(AccountErasurePreviewResponseV1Schema.parse(preview.json()).erasureBlocked).toBe(true);
+            expect(AccountErasurePreviewResponseV1Schema.parse(preview.json()).erasureBlocked).toBe(false);
         });
         expect(await db.uploadedFile.count({ where: { accountId: "upload-owner" } })).toBe(1);
     });
