@@ -519,6 +519,18 @@ describe('exact Workflow recovery observation', () => {
     expect(stops).toBe(1);
   });
 
+  it.each([
+    ['review.settle_round', 'cancelled', { kind: 'cancelled', code: 'cancelled' }],
+    ['review.settle_round', 'failed', { kind: 'outcome_uncertain', code: 'outcome_uncertain' }],
+    ['review.apply', 'cancelled', { kind: 'outcome_uncertain', code: 'outcome_uncertain' }],
+  ] as const)('reads an unanswered %s of a %s Run', async (actionId, state, expected) => {
+    const observe = createWorkflowInvocationRecoveryObserver({ credentials: { token: 'token', encryption: null }, machineId: 'controller',
+      actionExecutor: { execute: async () => { throw new Error('No replay'); } } });
+    expect(await observe({ progress: { ...progress, blockKind: 'action', execution: { kind: 'action', actionId,
+      actionRequestId: 'request', localInputId: 'request', input: {} } }, run: { id: 'run-1', state },
+      terminalParent: true, cancellationRequested: false })).toEqual(expected);
+  });
+
   it('does not turn a recovered cold Session startup into a completed Workflow input', async () => {
     const operation = { version: 1, operationId: 'startup', revision: 3, actionId: 'session.spawn_new', requestId: 'original',
       scope: { accountId: 'account', machineId: 'worker' }, title: 'Create', state: 'succeeded',

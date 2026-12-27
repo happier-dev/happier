@@ -19,7 +19,7 @@ import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/ac
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { SessionContinuationInspectionV1Schema } from '@happier-dev/protocol/sessions/agentTransition';
 import type { WorkflowAccountRunActionDeps, WorkflowProgressEnvelopeV1, WorkflowMaterializedLeafV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol';
-import { ActionIdSchema, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { ActionOperationCompletionOutputV1Schema, resumeActionCompletionV1, readActionCompletionRunObservationV1, isActionCompletionRunObservationPendingV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
@@ -873,6 +873,9 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
             : { kind: completion.kind, code: completion.errorCode, ...usage };
         } catch (error) { input.signal?.throwIfAborted(); return { kind: 'unresolved', code: readActionErrorCodeV1(error) ?? 'action_failed' }; }
       }
+      // The stopped Run closes its own Review round, so nothing about this step stays unknown.
+      if (execution.actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1 && execution.output === undefined
+        && (input.cancellationRequested || input.run?.state === 'cancelled')) return { kind: 'cancelled', code: 'cancelled' };
       if (!id.success || !execution.awaitedRuns?.length || execution.output === undefined || !input.frozenActionContract?.completion) {
         return { kind: 'outcome_uncertain', code: 'outcome_uncertain' };
       }
