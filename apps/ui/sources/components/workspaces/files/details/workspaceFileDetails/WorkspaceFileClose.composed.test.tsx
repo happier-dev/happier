@@ -187,10 +187,12 @@ describe('dirty File Close through the real strip, editor guard and modal host',
         if (outcome === 'reconnect') {
             await waitForHomeGovernance(() => {
                 expect(editor.readSnapshot()).toMatchObject({ hash: 'reconnected', dirty: false });
+                expect(editor.editorDirty).toBe(false);
+                expect(editor.isSavingEdits).toBe(false);
                 expect(actionBoundary.calls).toHaveLength(1);
             });
             await close();
-            expect(details.tabsByKey[tab.key]).toBeUndefined();
+            await waitForHomeGovernance(() => expect(details.tabsByKey[tab.key]).toBeUndefined());
         }
         expect(actionBoundary.calls).toHaveLength(outcome === 'reconnect' ? 1 : 0);
     });
