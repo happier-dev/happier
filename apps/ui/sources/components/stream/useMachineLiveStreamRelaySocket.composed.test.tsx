@@ -82,7 +82,8 @@ const { useMachineLiveStreamRelaySocket } = await import('./useMachineLiveStream
 const { useMachineLiveStreamId } = await import('./useMachineLiveStreamId');
 const { useSimulatorRelayIngestion } = await import('@/components/devices/simulator/relay/useSimulatorRelayIngestion');
 const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
-const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+const { resetServerReachabilitySupervisors, setServerReachabilityNetworkAllowed } =
+    await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
 
 const http = createServer();
 const io = new Server(http, { path: '/v1/updates/' });
@@ -195,6 +196,29 @@ async function frame(streamId: string) {
 }
 
 describe('mounted shared live-stream socket (real reconnect)', () => {
+    it('admits one replacement and plays a frame after foreground networking resumes', async () => {
+        const hook = await renderHook(useViewer);
+        try {
+            await vi.waitFor(async () => { await flushHookEffects(); expect(admissions).toHaveLength(1); });
+            const previous = admissions[0]!;
+            await frame(previous.streamId);
+
+            await act(async () => { setServerReachabilityNetworkAllowed(false); });
+            await vi.waitFor(() => expect(io.sockets.sockets.has(previous.viewerSocketId)).toBe(false));
+            expect(admissions).toHaveLength(1);
+
+            await act(async () => { setServerReachabilityNetworkAllowed(true); });
+            await vi.waitFor(async () => { await flushHookEffects(); expect(admissions).toHaveLength(2); });
+            const replacement = admissions[1]!;
+            expect(replacement.viewerSocketId).not.toBe(previous.viewerSocketId);
+            await frame(replacement.streamId);
+            await vi.waitFor(() => expect(hook.getCurrent().player?.phase).toBe('playing'));
+            expect(admissions).toHaveLength(2);
+        } finally {
+            await hook.unmount();
+            setServerReachabilityNetworkAllowed(true);
+        }
+    });
     it('retires the old stream and admits the quiet mounted viewer after reconnect without rerender or remount', async () => {
         const hook = await renderHook(useViewer);
         try {

@@ -18,18 +18,8 @@ type ScopedTransportConfig<TPayload> = Readonly<{
     on: SubscribeEventFn<TPayload>;
     dispose?: () => void;
 }>;
-type SocketAwareScopedTransportFactory<TPayload> = (socket: {
-    emit: (event: string, payload: unknown) => void;
-    on: (event: string, listener: (payload: TPayload) => void) => void;
-    off: (event: string, listener: (payload: TPayload) => void) => void;
-    timeout: (ms: number) => {
-        emitWithAck: (event: string, payload: TPayload) => Promise<unknown>;
-    };
-}, context: ScopedServerRpcContext) => ScopedTransportConfig<TPayload> & {
-    send: SendEventFn<TPayload>;
-    on: SubscribeEventFn<TPayload>;
-    socketId?: string;
-};
+type SocketAwareScopedTransportFactory<TPayload> = (socket: ScopedSocketClientLike<TPayload>,
+    context: ScopedServerRpcContext) => ScopedTransportConfig<TPayload> & { socketId?: string };
 type ScopedSocketClientLike<TPayload> = {
     emit: (event: string, payload: unknown) => void;
     on: (event: string, listener: (payload: TPayload) => void) => void;
@@ -63,16 +53,7 @@ export function createServerScopedRelaySocket<TPayload>(params: Readonly<{
     onCertificateRetired?: () => void;
     missingScopeUserProfileErrorMessage?: string;
     createActiveTransport: ScopedTransportConfig<TPayload>;
-    createScopedTransport: (socket: {
-        emit: (event: string, payload: unknown) => void;
-        on: (event: string, listener: (payload: TPayload) => void) => void;
-        off: (event: string, listener: (payload: TPayload) => void) => void;
-        timeout: (ms: number) => {
-            emitWithAck: (event: string, payload: TPayload) => Promise<unknown>;
-        };
-    }, context: ScopedServerRpcContext) => ScopedTransportConfig<TPayload> & Readonly<{
-        socketId?: string;
-    }>;
+    createScopedTransport: SocketAwareScopedTransportFactory<TPayload>;
     getActiveSocketId?: () => string;
     onActiveSocketIdChange?: (listener: () => void) => () => void;
     getScopedSocketId?: (socket: {

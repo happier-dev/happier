@@ -96,7 +96,6 @@ type PoolEntry = {
     sessionId: string | null;
     sessionConsumption: { controller: AbortController; result: Promise<void>; admitted: boolean } | null;
     connectedListeners: Set<() => void>;
-    certificateRetirementListeners: Set<() => void>;
     cancelLiveRecovery: (() => void) | null;
     inUseCount: number;
     connectInFlight: { result: Promise<void>; controller: AbortController; waiters: number; progress: { phase: ScopedRpcSocketConnectionPhase } } | null;
@@ -202,6 +201,13 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
     };
 
     const entriesByKey = new Map<string, PoolEntry>();
+    // Mounted readers survive the loss of their physical entry until networking resumes.
+    const replacementListeners = new Map<PoolEntry, Set<() => void>>();
+    const notifyReplacement = (entry: PoolEntry) => {
+        const listeners = replacementListeners.get(entry);
+        replacementListeners.delete(entry);
+        listeners?.forEach(listener => listener());
+    };
     let detachNetworkAllowedListener: (() => void) | null = null;
 
     // The pool is private in-memory custody and already retains the token on each live entry.
@@ -361,7 +367,6 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             sessionId,
             sessionConsumption: null,
             connectedListeners: new Set(),
-            certificateRetirementListeners: new Set(),
             cancelLiveRecovery: null,
             inUseCount: 0,
             connectInFlight: null,
@@ -396,6 +401,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
                 fireAndForget(consumption.result, { onError: error => {
                     if (controller.signal.aborted) return;
                     console.warn('[session-consumption]', error instanceof Error ? error.message : 'session_consumption_unavailable');
+                    replacementListeners.delete(entry);
                     fireAndForget(stopEntrySocket(entry, true, error), { tag: 'scoped-rpc-session-consumption-disconnect' });
                 } });
             };
@@ -597,7 +603,11 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
         // ran in between would otherwise remove the entry this client is acquiring.
         retainEntryUse(entry);
         const onCertificateRetired = params.onCertificateRetired;
-        if (entry.carrier === 'https' && onCertificateRetired) entry.certificateRetirementListeners.add(onCertificateRetired);
+        if (!backgroundTask && onCertificateRetired) {
+            const listeners = replacementListeners.get(entry) ?? new Set();
+            listeners.add(onCertificateRetired);
+            replacementListeners.set(entry, listeners);
+        }
         syncPerformanceTelemetry.recordScopedRpcSetup('acquire', entry.socket, entry.serverUrl);
         if (redundantCarrierRelease) {
             // Settled before this call returns, so no carrier release outlives the
@@ -693,7 +703,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
         };
     };
 
-    const stopAll = async (): Promise<void> => {
+    const stopAllEntries = async (): Promise<void> => {
         const entries = Array.from(entriesByKey.values());
         await Promise.all([
             ...entries.map(async (entry) => {
@@ -702,6 +712,11 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             }),
             drainRetainedHomeCarrierReleases(),
         ]);
+    };
+
+    const stopAll = async (): Promise<void> => {
+        replacementListeners.clear();
+        await stopAllEntries();
     };
 
     const detachCertificateRecovery = subscribeHomeClientCertificateEndpointRecovery(change => {
@@ -719,8 +734,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
                 if (entry.connectInFlight && phase !== 'offline' && phase !== 'auth_failed') continue;
             }
             fireAndForget(stopEntrySocket(entry, true), { tag: 'scoped-rpc-certificate-retired' });
-            for (const listener of entry.certificateRetirementListeners) listener();
-            entry.certificateRetirementListeners.clear();
+            notifyReplacement(entry);
         }
     });
 
@@ -733,11 +747,17 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             if (entry.idleDisconnectTimer) clearTimeout(entry.idleDisconnectTimer);
         }
         entriesByKey.clear();
+        replacementListeners.clear();
     };
 
     detachNetworkAllowedListener = deps.reachability.subscribeNetworkAllowed((allowed) => {
-        if (allowed) return;
-        fireAndForget(stopAll(), { tag: 'scoped-rpc-network-disconnect' });
+        if (allowed) {
+            for (const entry of replacementListeners.keys()) {
+                if (entry.teardownRequested) notifyReplacement(entry);
+            }
+        } else {
+            fireAndForget(stopAllEntries(), { tag: 'scoped-rpc-network-disconnect' });
+        }
     });
 
     return { acquire, stopAll, resetForTests };
