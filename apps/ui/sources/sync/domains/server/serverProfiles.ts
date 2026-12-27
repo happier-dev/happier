@@ -2074,8 +2074,14 @@ function readWebServerEntryAddress(
     const entryAddress = supplied?.serverUrl
         ?? (admittedWebServerEntry?.profileId === profile.id ? admittedWebServerEntry.serverUrl : null);
     if (!entryAddress) return null;
-    const matchesProfile = serverProfileMatchesUrlKey(profile, comparableUrlKey(entryAddress), true);
-    if (supplied && !matchesProfile) return null;
+    const key = comparableUrlKey(entryAddress);
+    const matchesProfile = serverProfileMatchesUrlKey(profile, key, true);
+    if (supplied) {
+        if (!matchesProfile) return null;
+        // A canonical-only match cannot take the entry from a Home saved at the supplied address.
+        if (!serverProfileMatchesUrlKey(profile, key, false)
+            && resolveSavedServerProfileByUrl(entryAddress).kind !== 'missing') return null;
+    }
     // An admitted link follows the saved choice. Without one, the address must
     // still name this Home after its profile changes.
     const choice = readHomeAddressSelection(profile);
