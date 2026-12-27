@@ -7,8 +7,8 @@ import type { DiscussionAgentPublisherRequestV1 } from '@happier-dev/protocol/di
 import { DiscussionDetailsResponseV1Schema, buildDiscussionAttachmentBindingsV1 } from '@happier-dev/protocol/discussions/api';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionDetailsResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { readCommittedDiscussionMessage } from '@happier-dev/protocol/actions/executor/docCollaborationActions';
-import { DiscussionMessageContentV1Schema, DiscussionTitleV1Schema, isDiscussionDocEditProposalContentV1, readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
-import { withDiscussionCreationAnchorV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
+import { DiscussionMessageContentV1Schema, DiscussionTitleV1Schema, isDiscussionArtifactEditProposalContentV1, readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
+import { readCommentedArtifactIdV1, withDiscussionCreationAnchorV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import { serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
 import { bindDiscussionActionHttpRequestV1, matchesDiscussionTaskAnchorV1, projectDiscussionTaskFirstPostV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { SessionInputSourceSessionV1Schema, type SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -18,7 +18,7 @@ import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/art
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
-import { openResourceDataKey, type ResourceDataKey } from '@/api/encryption/resourceDataKey';
+import type { ResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { openCliDiscussionCreationKey, openCliDiscussionKey } from './taskDiscussionKeys';
 import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
@@ -294,16 +294,23 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
       const body = params.request.request;
       if ((input.data.creationLocalId ?? deriveApprovedDiscussionMutationLocalId({ requestId: origin.requestId, purpose: 'creation' })) !== body.creationLocalId
         || (input.data.firstMessage.localId ?? deriveApprovedDiscussionMutationLocalId({ requestId: origin.requestId, purpose: 'first_message' })) !== body.firstMessage.localId) return null;
-      const key = body.anchor?.kind === 'task' && isInternalTaskReferenceV1(body.anchor.entry)
-        ? await openCliDiscussionCreationKey({ ...params, request: body })
-        : await openResourceDataKey({ credentials: params.credentials, dataEncryptionKey: body.dataEncryptionKey ?? null,
-          purpose: 'discussion', mode: (await fetchAccountEncryptionCurrentness({ credentials: params.credentials, token: params.credentials.token,
-            serverBaseUrl: params.serverUrl, allowCredentialRecovery: false, signal: params.signal })).mode });
+      const approvedCreate = withDiscussionCreationAnchorV1(input.data);
+      const mode = body.titleContent.t === 'plain' ? 'plain' : 'e2ee';
+      const followsItemMode = readCommentedArtifactIdV1(approvedCreate) !== null
+        && !isDiscussionArtifactEditProposalContentV1(approvedCreate.firstMessage.content);
+      if (followsItemMode) {
+        if (input.data.expectedItemEncryptionMode !== undefined && input.data.expectedItemEncryptionMode !== mode) return null;
+      } else if (!(approvedCreate.anchor?.kind === 'task' && isInternalTaskReferenceV1(approvedCreate.anchor.entry))) {
+        const currentness = await fetchAccountEncryptionCurrentness({ credentials: params.credentials, token: params.credentials.token,
+          serverBaseUrl: params.serverUrl, allowCredentialRecovery: false, signal: params.signal });
+        if (currentness.mode !== mode) return null;
+      }
+      const key = await openCliDiscussionCreationKey({ ...params, request: body });
       const title = DiscussionTitleV1Schema.parse(openSessionStoredContent({ ...crypto(key), content: body.titleContent }));
       const content = DiscussionMessageContentV1Schema.parse(openSessionStoredContent({ ...crypto(key), content: body.firstMessage.content }));
-      if ((body.firstMessage.docEditProposal === true) !== isDiscussionDocEditProposalContentV1(content)) return null;
+      if ((body.firstMessage.docEditProposal === true) !== isDiscussionArtifactEditProposalContentV1(content)) return null;
       const expected = serializeDiscussionMutationEqualityIntentV1({ kind: 'create',
-        title: { v: 1, title: input.data.title }, anchor: withDiscussionCreationAnchorV1(input.data).anchor,
+        title: { v: 1, title: input.data.title }, anchor: approvedCreate.anchor,
         participants: input.data.participants === undefined ? undefined : DiscussionInitialParticipantsV1Schema.parse(input.data.participants),
         firstMessage: { ...messageIntent(input.data.firstMessage), localId: body.firstMessage.localId } });
       const actual = serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title,
@@ -326,7 +333,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
       const key = await openCliDiscussionKey(params.credentials, summary);
       const body = params.request.request;
       const content = DiscussionMessageContentV1Schema.parse(openSessionStoredContent({ ...crypto(key), content: body.content }));
-      if ((body.docEditProposal === true) !== isDiscussionDocEditProposalContentV1(content)) return null;
+      if ((body.docEditProposal === true) !== isDiscussionArtifactEditProposalContentV1(content)) return null;
       if (serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...messageIntent(input.data) })
         !== serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...body, content })) return null;
     }

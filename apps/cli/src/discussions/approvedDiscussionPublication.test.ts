@@ -10,11 +10,12 @@ import { artifactReadResponse, storedDocumentHeaderRow } from '@/testkit/http/ar
 import { createDiscussionActionDeps } from './discussionActionDeps';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { DiscussionAgentCreateRequestV1Schema, DiscussionAgentPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
+import { buildDiscussionMutationRequestBodyV1, DiscussionAgentCreateRequestV1Schema, DiscussionAgentPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionCreateInputV1Schema, DiscussionReplyInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { prepareAnchoredDiscussionCreateV1, prepareSecondOpinionQuestionV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
 import { DiscussionSecondOpinionPreviewV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
+import { prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { readApprovedDiscussionPublication } from './approvedDiscussionPublication';
 import { createDiscussionAgentPublisher } from './discussionAgentPublisher';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -102,12 +103,18 @@ it.each(['ordinary', 'pending', 'workflow'] as const)('publishes an approved Dis
 });
 
 it.each([
-  { of: 'Discussion', started: 'a message', input: { sourceInputId: 'original-input' }, about: {} },
-  { of: 'Discussion', started: 'no message', input: {}, about: {} },
+  { of: 'encrypted Discussion', mode: 'e2ee' as const, itemId: '', started: 'a message', input: { sourceInputId: 'original-input' }, about: {} },
+  { of: 'encrypted Discussion', mode: 'e2ee' as const, itemId: '', started: 'no message', input: {}, about: {} },
   // The request names the Design it belongs to; the approved input says so only in its reply target.
-  { of: 'Design comment', started: 'a message', input: { sourceInputId: 'original-input' }, about: { replyTarget: { kind: 'canvas_node' as const,
+  { of: 'encrypted Design comment', mode: 'e2ee' as const, itemId: 'design', started: 'a message', input: { sourceInputId: 'original-input' }, about: { replyTarget: { kind: 'canvas_node' as const,
     canvas: { ref: { artifactId: 'design', serverId: 'srv_synthetic_discussion' }, revision: { headerVersion: 1, bodyVersion: 1 } } } } },
-])('replays an approved $of creation from a turn that $started started, with the current Account recipient key', async ({ input, about }) => {
+  { of: 'plaintext Design comment', mode: 'plain' as const, itemId: 'design', started: 'a message', input: { sourceInputId: 'original-input' },
+    about: { replyTarget: { kind: 'canvas_node' as const, canvas: { ref: { artifactId: 'design', serverId: 'srv_synthetic_discussion' },
+      revision: { headerVersion: 1, bodyVersion: 1 } } } } },
+  { of: 'plaintext Document comment', mode: 'plain' as const, itemId: 'doc', started: 'a message', input: { sourceInputId: 'original-input' },
+    about: { replyTarget: { kind: 'doc_passage' as const, doc: { ref: { kind: 'doc' as const, artifactId: 'doc', serverId: 'srv_synthetic_discussion' },
+      revision: { headerVersion: 1, bodyVersion: 1 } } } } },
+])('replays an approved $of creation from a turn that $started started, with its content mode', async ({ input, about, mode, itemId }) => {
   const accountId = 'synthetic-owner';
   const serverId = 'synthetic-profile';
   const serverIdentityId = 'srv_synthetic_discussion';
@@ -126,7 +133,7 @@ it.each([
       machineId: 'synthetic-machine', actionId: 'discussion.create', requestId: 'approved-create', sessionInputSource,
     } });
   const artifacts = new Map<string, { id: string } & Record<string, unknown>>();
-  artifacts.set('design', (await storedDocumentHeaderRow({ id: 'design', ownerAccountId: accountId, mode: 'e2ee', credentials })).row);
+  if (itemId) artifacts.set(itemId, (await storedDocumentHeaderRow({ id: itemId, ownerAccountId: accountId, mode, credentials })).row);
   const home = createServer(async (req, res) => {
     const path = req.url?.split('?')[0] ?? '';
     res.setHeader('content-type', 'application/json');
@@ -178,8 +185,13 @@ it.each([
     authority: 'present_user', defaultSessionId: sessionId, actionCaller: caller, approvedActionReplay: { artifactId },
   } })).toMatchObject({ ok: false, errorCode: 'discussion_post_denied' });
   const publication = DiscussionAgentCreateRequestV1Schema.parse(captured);
-  const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(publication.request.dataEncryptionKey ?? '');
-  expect(envelope && readEncryptedDataKeyEnvelopeV1Tag(envelope)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+  expect(publication.request.titleContent.t).toBe(mode === 'plain' ? 'plain' : 'encrypted');
+  if (mode === 'plain') {
+    expect(publication.request.dataEncryptionKey === undefined).toBe(true);
+  } else {
+    const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(publication.request.dataEncryptionKey ?? '');
+    expect(envelope && readEncryptedDataKeyEnvelopeV1Tag(envelope)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+  }
 
   await expect(readApprovedDiscussionPublication({ artifactId, request: publication, credentials, sessionId, serverId, serverUrl,
     callerAuthority: 'present_user', isApprovalExecutionOriginCurrent: async ({ origin }) => origin.serverIdentityId === serverIdentityId,
@@ -268,5 +280,66 @@ it('posts an approved second opinion question only to the reviewer the person ap
       participants: [{ kind: 'account', accountId: 'other-reader' }] } })).toBeNull();
     expect(await verify(launch), name).toMatchObject({ serverIdentityId, sourceSession: sessionInputSource });
     expect(await verify({ ...launch, permissionMode: 'yolo' }), `${name}, stored with a wider permission`).toBeNull();
+  }
+});
+
+it.each(['create', 'reply'] as const)('verifies an approved Canvas proposal through %s and rejects a different target', async operation => {
+  const accountId = 'account', sessionId = 'session', serverId = 'srv_design_home', artifactId = 'approval';
+  const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`;
+  const target = { v: 1, ref: { serverId, artifactId: 'design' }, baseRevision: { headerVersion: 1, bodyVersion: 2 },
+    frameId: 'frame', frameRevision: 1, nodeId: 'caption' };
+  const mutation = prepareCanvasDiscussionMutationV1({ target, localId: 'proposal',
+    operations: [{ op: 'set_text', nodeId: 'caption', text: 'Updated caption' }],
+    ...(operation === 'reply' ? { parentMessageRef: { kind: 'discussion', discussion: { serverId, discussionId: 'thread' }, messageId: 'parent' } } : {}),
+  }, serverId);
+  const sourceSession = { sourceSessionId: sessionId, sourceTurnId: 'turn', sourceInputId: 'input', via: 'action' as const };
+  const approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'executing', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'agent', sessionId },
+    actionId: mutation.actionId, actionArgs: mutation.input, summary: 'Update the Canvas caption',
+    decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 },
+    executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId, serverIdentityId: serverId,
+      accountId, sessionId, machineId: 'machine', caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+      actionId: mutation.actionId, requestId: 'request', sessionInputSource: sourceSession } });
+  const titleContent = { t: 'plain' as const, v: { v: 1, title: 'Design proposal' } };
+  const home = createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    res.setHeader('connection', 'close');
+    const reply = (value: unknown) => res.end(JSON.stringify(value));
+    if (req.url === '/v1/account/encryption') return reply({ mode: 'plain', updatedAt: 1 });
+    if (req.url === '/v1/account/encryption/currentness') return reply({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+    if (req.url === `/v1/artifacts/${artifactId}`) return reply({ id: artifactId, ownerAccountId: accountId, access: 'owner',
+      encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2,
+      header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(approval)), body: encodePlainArtifactStoredContent({ body: JSON.stringify(approval) }) });
+    if (req.url === '/v1/discussions/thread') return reply({ discussion: { id: 'thread', ownerAccountId: accountId,
+      encryptionMode: 'plain', anchor: null, access: 'owner', keyReadiness: true, dataEncryptionKey: null, creationLocalId: 'create',
+      titleContent, latestMessage: { id: 'parent', localId: 'parent', seq: 1, authorAccountId: accountId,
+        accountActor: { v: 1, accountId, profile: null }, producerV1: null, createdAt: 1 }, messageSeq: 1, lastReadSeq: 0, unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [], archivedAt: null,
+      capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true, sendToSession: true, manageAccess: true, leave: false } } });
+    res.statusCode = 404;
+    return reply({ error: 'not_found' });
+  });
+  await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+  onTestFinished(() => new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve())));
+  const address = home.address();
+  if (!address || typeof address === 'string') throw new Error('Missing fixture Home address');
+  const authored = mutation.actionId === 'discussion.create' ? mutation.input.firstMessage : mutation.input;
+  const content = authored.content;
+  const post = { localId: 'proposal', content: { t: 'plain' as const, v: content }, authoredContent: content,
+    mentionedAccountIds: [], replyTarget: authored.replyTarget };
+  const publication = mutation.actionId === 'discussion.create'
+    ? DiscussionAgentCreateRequestV1Schema.parse({ v: 1, operation, sessionId,
+      request: buildDiscussionMutationRequestBodyV1({ kind: 'create', creationLocalId: mutation.input.creationLocalId!, titleContent,
+        anchor: mutation.input.anchor, firstMessage: post }) })
+    : DiscussionAgentPostRequestV1Schema.parse({ v: 1, sessionId, discussionId: mutation.input.discussionId,
+      request: buildDiscussionMutationRequestBodyV1({ kind: 'post', ...post }) });
+  const verify = (request: typeof publication) => readApprovedDiscussionPublication({ artifactId, request,
+    credentials: { token, encryption: null }, sessionId, serverId, serverUrl: `http://127.0.0.1:${address.port}`, callerAuthority: 'present_user',
+    isApprovalExecutionOriginCurrent: async () => true });
+  await expect(verify(publication)).resolves.toMatchObject({ serverIdentityId: serverId, sourceSession });
+  if ('operation' in publication) {
+    await expect(verify({ ...publication, request: { ...publication.request, firstMessage: { ...publication.request.firstMessage,
+      replyTarget: { kind: 'canvas_node', canvas: { ref: { serverId, artifactId: 'other-design' }, revision: target.baseRevision } } } } })).resolves.toBeNull();
+  } else {
+    await expect(verify({ ...publication, request: { ...publication.request,
+      replyTarget: { kind: 'message', messageId: 'other-parent' } } })).resolves.toBeNull();
   }
 });
