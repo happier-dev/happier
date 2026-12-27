@@ -42,8 +42,6 @@ import { capabilityDismissalState, usePersistentUiStateValue } from '@/sync/doma
 import { useStorage } from '@/sync/domains/state/storageStore';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { StorageState } from '@/sync/store/types';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
   SCOPE_ROW_LIMIT,
@@ -218,9 +216,7 @@ export function useCapabilityScope(place: ScopePlace, options?: Readonly<{ query
 
   const open = React.useCallback(
     (href: string) => {
-      const result = runGuardedNavigation(() => router.push(href as never));
-      if (result !== true)
-        fireAndForget(result, { tag: 'CapabilityScope.open' });
+      router.push(href as never);
     },
     [router],
   );

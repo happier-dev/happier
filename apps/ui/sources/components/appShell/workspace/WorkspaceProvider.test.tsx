@@ -3430,6 +3430,54 @@ describe('consumed workspace navigation owner', () => {
         expect(navigation().state.tabs[editorTabId!]).toBeUndefined();
         expect(navigation().state.recentlyClosed).toHaveLength(mode === 'bulk' ? 2 : 1);
     });
+    it('opens a Capability link beside a dirty tab without asking to leave the draft', async () => {
+        const { useCapabilityScope } = await import('@/components/capabilities/scope/useCapabilityScope');
+        const { skillHref } = await import('@/components/settings/skills/skillsCollectionModel');
+        const place = { t: 'machine', machineId: 'studio' } as const;
+        const href = skillHref('review');
+        const { useOpenPhoneHome } = await import('@/components/navigation/shell/PhoneHomeLogoButton');
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+        const guard: ActiveUnsavedChangesGuard = { isDirtyRef: { current: true }, requestDecision: vi.fn(async () => 'keepEditing' as const), tag: 'capability-link-draft' };
+        function CapabilityLink() {
+            const { open } = useCapabilityScope(place);
+            const openPhoneHome = useOpenPhoneHome();
+            return React.createElement('CapabilityLink', { open: () => open(href), openPhoneHome });
+        }
+        let editorTabId: string | null = null;
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => {
+            const group = navigation.state.groups[navigation.state.focusedGroupId];
+            editorTabId ??= group.activeTabId;
+            return <>
+                {React.createElement('WorkspaceOwner', { navigation })}
+                <CapabilityLink />
+                {navigation.state.tabs[editorTabId] ? <RetainedDirtyEditor tabId={editorTabId}
+                    guard={guard} focused={group.activeTabId === editorTabId} /> : null}
+            </>;
+        }}</WorkspaceProvider>);
+        try {
+            const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+            const target = navigation().state.tabs[editorTabId!].target;
+            await act(async () => { openInWorkspace(navigation(), href, 'newTab'); });
+            const group = () => navigation().state.groups[navigation().state.focusedGroupId];
+            const skillTabId = group().activeTabId;
+            expect(skillTabId).not.toBe(editorTabId);
+            await act(async () => { navigation().activateTab(group().id, editorTabId!); });
+            await act(async () => { screen.root.findByType('CapabilityLink').props.open(); });
+            expect(guard.requestDecision).not.toHaveBeenCalled();
+            const { groups, focusedGroupId, tabs } = navigation().state;
+            expect(groups[focusedGroupId].activeTabId).toBe(skillTabId);
+            expect(tabs[editorTabId!]).toMatchObject({ target, preview: false });
+            expect(guard.isDirtyRef.current).toBe(true);
+
+            await act(async () => { navigation().activateTab(group().id, editorTabId!); });
+            await act(async () => { screen.root.findByType('CapabilityLink').props.openPhoneHome(); });
+            expect(guard.requestDecision).toHaveBeenCalledOnce();
+            expect(boundary.mirrors).not.toContain('/home');
+            expect(group().activeTabId).toBe(editorTabId);
+        } finally {
+            await screen.unmount();
+        }
+    });
     it('asks about a draft only when its page would go away, never for a tab opened or selected beside it', async () => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
         let editorTabId: string | null = null;
