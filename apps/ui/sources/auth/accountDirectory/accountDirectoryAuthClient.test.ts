@@ -631,7 +631,7 @@ describe('accountDirectoryAuthClient', () => {
         network.routes.set('/v1/auth/account-directory', () => json({ token: 'restricted-directory-token' }));
         network.routes.set('/v1/account-directory/me', (_endpoint, _path, init) => {
             expect(new Headers(init?.headers).get('authorization')).toBe('Bearer restricted-directory-token');
-            return json({ v: 1, accountId: 'encrypted-directory-account', encryptionMode: 'e2ee', displayName: null, avatar: null, linkedAuthenticationMethods: [] });
+            return json({ v: 1, accountId: 'encrypted-directory-account', encryptionMode: 'e2ee', displayName: 'é'.repeat(65), avatar: null, linkedAuthenticationMethods: [] });
         });
     }
 

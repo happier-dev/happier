@@ -401,7 +401,8 @@ export const AccountDirectoryMeResponseV1Schema = lazyZodSchema(() => z.strictOb
   accountId: BoundedIdentifierSchema,
   /** Persisted Account mode is the authority for private-label sealing. */
   encryptionMode: z.enum(['plain', 'e2ee']),
-  displayName: z.nullable(LabelSchema),
+  /** The person's own name in full. Settings gives it no length limit, unlike a Home or device label. */
+  displayName: z.nullable(z.string().check(z.trim(), z.minLength(1))),
   avatar: z.nullable(z.string().check(z.trim(), z.maxLength(ACCOUNT_DIRECTORY_MAX_URL_UTF8_BYTES), z.url())),
   linkedAuthenticationMethods: z.array(AccountDirectoryLinkedAuthenticationMethodV1Schema).check(z.maxLength(32)),
   /**
