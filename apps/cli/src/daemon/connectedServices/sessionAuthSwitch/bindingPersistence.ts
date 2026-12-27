@@ -85,45 +85,6 @@ export async function persistSessionConnectedServiceBindings(
   return { endedUsageLimitWait };
 }
 
-export function selectConnectedServiceCredentialBindingIntentsForPersist(
-  input: Readonly<{
-    normalizedBindings: ConnectedServiceBindingsV2;
-    next?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1;
-    previous?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1;
-  }>,
-): Readonly<{
-  intents?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1;
-  isNext: boolean;
-}> {
-  const selectedResourceIds = new Set(
-    Object.values(input.normalizedBindings.bindingsByServiceId).flatMap(
-      (binding) =>
-        binding.source === 'team_resource' ? [binding.resourceId] : [],
-    ),
-  );
-  const containsSelectedResource = (
-    intents:
-      | import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1
-      | undefined,
-  ) =>
-    intents?.some(
-      (intent) =>
-        intent.resourceId !== null &&
-        selectedResourceIds.has(intent.resourceId),
-    ) === true;
-  if (containsSelectedResource(input.next))
-    return { intents: input.next, isNext: true };
-  if (containsSelectedResource(input.previous))
-    return { intents: input.previous, isNext: false };
-  if (
-    selectedResourceIds.size === 0 &&
-    input.next?.every((intent) => intent.resourceId === null)
-  ) {
-    return { intents: input.next, isNext: true };
-  }
-  return { isNext: false };
-}
-
 /**
  * A Session whose record names its accounts but not the folder they are opened in gets a new one here. Another person's
  * computer can't write that record for an encrypted Session, so one that comes from there arrives like this.

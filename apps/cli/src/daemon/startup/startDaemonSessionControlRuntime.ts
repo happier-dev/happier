@@ -52,7 +52,7 @@ export { isRetainedManagedProviderInvocationCurrent } from '@/providers/broker/i
 import { isSupersededRuntimeAuthFailure, settleSupersedingRuntimeAuthGenerationForSource } from '@/daemon/connectedServices/runtimeAuth/supersedingGeneration';
 import { buildRuntimeAuthRecoveryKey } from '../connectedServices/runtimeAuth/runtimeAuthRecoveryKey';
 export { isSupersededRuntimeAuthFailure, settleSupersedingRuntimeAuthGenerationForSource } from '@/daemon/connectedServices/runtimeAuth/supersedingGeneration';
-import { persistSessionConnectedServiceBindings, selectConnectedServiceCredentialBindingIntentsForPersist, repairMissingConnectedServiceMaterializationIdentityForSpawn } from '@/daemon/connectedServices/sessionAuthSwitch/bindingPersistence';
+import { persistSessionConnectedServiceBindings, repairMissingConnectedServiceMaterializationIdentityForSpawn } from '@/daemon/connectedServices/sessionAuthSwitch/bindingPersistence';
 import { buildManualSwitchRestartDiagnostic, toConnectedServiceAuthSwitchDiagnosticError, attachConnectedServiceAuthSwitchDiagnostics, logConnectedServiceAuthSwitchResult, connectedServiceAuthGroupGenerationApplyFailure } from '@/daemon/connectedServices/sessionAuthSwitch/diagnostics';
 import { rehydrateConnectedServiceRuntimeIdentityForSessionReport, recordRuntimeAccountIdentityFromVerification } from '@/daemon/connectedServices/runtimeAuth/rehydration';
 import { normalizeOptionalString, normalizeRuntimeAuthApplyReason, normalizeNullableGeneration, normalizeSwitchTarget } from '@/daemon/connectedServices/sessionAuthSwitch/targets';
@@ -17245,6 +17245,7 @@ export async function startDaemonSessionControlRuntime(
               persistSessionBindings: async ({
                 sessionId,
                 normalizedBindings,
+                rollback,
                 connectedServiceMaterializationIdentityV1,
                 restoredUsageLimitWait,
               }) => {
@@ -17253,22 +17254,17 @@ export async function startDaemonSessionControlRuntime(
                   params.trackedSessionsByKey.values(),
                   sessionId,
                 );
-                const bindingIntents =
-                  selectConnectedServiceCredentialBindingIntentsForPersist({
-                    normalizedBindings,
-                    next: input.teamCredentialBindings,
-                    previous: input.previousTeamCredentialBindings,
-                  });
+                const teamCredentialBindings = rollback
+                  ? input.previousTeamCredentialBindings
+                  : input.teamCredentialBindings;
                 const persisted = await persistSessionConnectedServiceBindings({
                   token: sessionCredentials.token,
                   credentials: sessionCredentials,
                   sessionId,
                   normalizedBindings,
                   ...(restoredUsageLimitWait ? { restoredUsageLimitWait } : {}),
-                  ...(bindingIntents.intents
-                    ? { teamCredentialBindings: bindingIntents.intents }
-                    : {}),
-                  ...(bindingIntents.isNext && input.teamVisibilityGrantConsent
+                  ...(teamCredentialBindings ? { teamCredentialBindings } : {}),
+                  ...(!rollback && input.teamVisibilityGrantConsent
                     ? {
                         teamVisibilityGrantConsent:
                           input.teamVisibilityGrantConsent,

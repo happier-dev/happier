@@ -691,6 +691,7 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
   persistSessionBindings?(input: Readonly<{
     sessionId: string;
     normalizedBindings: ConnectedServiceBindingsV2;
+    rollback?: true;
     connectedServiceMaterializationIdentityV1?: ConnectedServiceMaterializationIdentityV1 | null;
     /** Only when a failed switch is undone: the wait it had ended. */
     restoredUsageLimitWait?: SessionUsageLimitRecoveryV1;
@@ -748,6 +749,7 @@ async function rollbackPersistedSessionBindings(input: Readonly<{
     await input.persistSessionBindings({
       sessionId: input.sessionId,
       normalizedBindings: input.previousBindings,
+      rollback: true,
       ...(input.endedWait ? { restoredUsageLimitWait: input.endedWait } : {}),
       ...(input.connectedServiceMaterializationIdentityV1 !== undefined
         ? { connectedServiceMaterializationIdentityV1: input.connectedServiceMaterializationIdentityV1 }

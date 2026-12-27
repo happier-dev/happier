@@ -708,7 +708,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       },
     });
     queue.recordTurnLifecycleEvent({ sessionId: 'sess_1', event: 'prompt_or_steer' });
-    const persisted: ConnectedServiceBindingsV2[] = [];
+    const persisted: Array<{ bindings: ConnectedServiceBindingsV2; rollback?: true }> = [];
     // Process identity observations and signalling are the OS boundaries.
     const signals = vi.spyOn(process, 'kill').mockImplementation(() => true);
     const selectedGroup = group({ activeProfileId: profileId, members: ['old-profile', profileId].map(id => ({
@@ -737,9 +737,9 @@ describe('switchSessionConnectedServiceAuth', () => {
         requestSignal: request => requestConnectedServiceSessionRestartSignal({ pid: child.pid, delayMs: 0,
           shouldSignal: request.shouldSignal, onSignalFailure: request.onSignalFailure }),
       }),
-      persistSessionBindings: async ({ normalizedBindings }) => {
+      persistSessionBindings: async ({ normalizedBindings, rollback }) => {
         if (mode === 'rollback_failed' && persisted.length > 0) throw new Error('Metadata transport unavailable');
-        persisted.push(normalizedBindings);
+        persisted.push({ bindings: normalizedBindings, ...(rollback ? { rollback } : {}) });
       },
       hotApply: async () => { throw new Error('Unexpected hot apply'); },
       registerHotApplyTargets: () => {}, emitSessionEvent: () => {},
@@ -761,7 +761,12 @@ describe('switchSessionConnectedServiceAuth', () => {
       expect(signals).not.toHaveBeenCalled();
       expect(restartRequestedSessions.size).toBe(0);
       expect(tracked.spawnOptions).toBe(previousSpawnOptions);
-      if (mode !== 'rematerialize' && mode !== 'rollback_failed') expect(persisted.at(-1)).toEqual(previousBindings);
+      if (mode !== 'rematerialize' && mode !== 'rollback_failed') {
+        expect(persisted).toEqual([
+          { bindings: expect.any(Object) },
+          { bindings: previousBindings, rollback: true },
+        ]);
+      }
     } finally {
       await queue.cancelAll('daemon_shutdown');
       signals.mockRestore();

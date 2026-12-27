@@ -3,6 +3,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { SessionTeamCredentialBindingMetadataPatchV1Schema } from '@happier-dev/protocol/teams';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { openSessionOwnerMetadataEnvelopeV1, projectSessionOwnerCompatibilityViewV1,
   projectSessionAccessCapabilitiesV1, SessionEffectiveAccessV1Schema, type ConnectedServiceBindingsV2,
@@ -55,6 +56,21 @@ beforeEach(() => {
   http.patch.mockResolvedValue({ success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 1 } });
 });
 describe('applied account metadata persistence', () => {
+  it('clears the Team credential slot when restoring a personal account', async () => {
+    const initial = fixture();
+    http.read.mockResolvedValue(initial);
+    const slot = { kind: 'connected_service_purpose' as const, purpose: {
+      consumer: { pluginId: 'happier.agent.claude', localId: 'claude' }, purpose: 'inference',
+    } };
+    const previous = [{ v: 1 as const, slot, resourceId: null }];
+    await persistSessionConnectedServiceBindings({ token: credentials.token, credentials, sessionId: initial.id,
+      normalizedBindings: bindings, teamCredentialBindings: previous });
+
+    expect(SessionTeamCredentialBindingMetadataPatchV1Schema.parse(http.patch.mock.calls[0]?.[0]?.patch)).toMatchObject({
+      mode: 'owner_team_credential_binding', teamCredentialBindings: previous,
+    });
+  });
+
   it('publishes actual identity through the owner tuple once and clears it on an explicit selection write', async () => {
     const initial = fixture();
     http.read.mockResolvedValue(initial);
