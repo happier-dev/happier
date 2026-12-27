@@ -22,6 +22,7 @@ export function DeploymentNativeBackupCapturePicker(props: Readonly<{
   service: string;
   selected: string | null;
   onSelect(capture: Capture): void;
+  renderSelected?: (capture: Capture) => React.ReactNode;
   /** The requested restore point, or 'latest' to choose the newest backup. */
   preselect?: string;
   testID: string;
@@ -70,7 +71,9 @@ export function DeploymentNativeBackupCapturePicker(props: Readonly<{
   if (!state.choices.length) return <SurfaceStateCard testID={`${id}.captures.empty`} size="line" kind="empty"
     title={t('projects.deployments.settingsSections.previewEditor.nativeCaptureEmpty')}
     reason={t('projects.deployments.settingsSections.previewEditor.nativeCaptureEmptyBody')} />;
-  return <DropdownMenu testID={`${id}.capture`} open={open} onOpenChange={setOpen}
+  const selected = state.choices.find(entry => entry.snapshotId === props.selected);
+  return <>
+    <DropdownMenu testID={`${id}.capture`} open={open} onOpenChange={setOpen}
       items={state.choices.map(entry => ({ id: entry.snapshotId, title: formatAsOfTime(entry.takenAtMs),
         ...(entry.kind === 'beforeRestore' ? { subtitle: t('projects.deployments.restorePointBeforeRestore') } : {}) }))} selectedId={props.selected}
       onSelect={next => {
@@ -78,5 +81,6 @@ export function DeploymentNativeBackupCapturePicker(props: Readonly<{
         const choice = state.choices.find(entry => entry.snapshotId === next);
         if (choice) props.onSelect(choice);
       }} itemTrigger={{ title: t('projects.deployments.settingsSections.previewEditor.nativeCapture'), showSelectedSubtitle: false }} />
-
+    {selected ? props.renderSelected?.(selected) : null}
+  </>;
 }

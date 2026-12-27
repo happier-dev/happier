@@ -26,6 +26,7 @@ import { useDeploymentEnvironmentRecord } from './useDeploymentReads';
 import { useDeploymentAccountController } from './useDeploymentProject';
 import { deploymentActionRefusalRemedy } from './deploymentPresentation';
 import { DeploymentNativeBackupCapturePicker } from './DeploymentNativeBackupCapturePicker';
+import { createDeploymentActions } from './deploymentActions';
 import { DEPLOYMENT_DATABASE_CATALOG_FILTER } from './deploymentNavigation';
 import { deploymentSheetStyles } from './deploymentSheet';
 
@@ -132,7 +133,10 @@ function NativeCaptures(props: NativeCopyProps & Readonly<{
 }>) {
   const [selected, setSelected] = React.useState<string | null>(() => props.initialSelection?.copyFrom?.environmentId === props.sourceDetail.environment.id
     ? props.initialSelection.copyFrom.snapshotId ?? null : null);
-  return <DeploymentNativeBackupCapturePicker detail={props.sourceDetail} lifetime={props.lifetime} service={props.sourceService}
+  const { lifetime, sourceDetail } = props;
+  const { projectSourceId } = sourceDetail.environment;
+  const actions = React.useMemo(() => createDeploymentActions(lifetime, projectSourceId), [lifetime, projectSourceId]);
+  return <DeploymentNativeBackupCapturePicker detail={sourceDetail} lifetime={lifetime} actions={actions} service={props.sourceService}
     selected={selected} testID={props.testID} onSelect={choice => setSelected(choice.snapshotId)}
     renderSelected={choice => <NativeDestination {...props} copyFrom={choice.copyFrom} />} />;
 }

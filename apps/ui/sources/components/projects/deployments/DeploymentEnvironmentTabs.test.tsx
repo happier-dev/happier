@@ -2988,8 +2988,7 @@ describe('Environment → Settings: checks, backups, previews', () => {
       expect(screen.findAllByType(RoundButton).find(node => node.props.testID === `${id}.save`)?.props.disabled).toBe(false);
       await screen.pressByTestIdAsync(`${id}.save`);
       await vi.waitFor(() => expect(configureInputs).toHaveLength(1));
-      // Save looks at the place first, with everything that was chosen.
-      expect(configureInputs[0]).toMatchObject({ intent: 'test', environmentId: detail.environment.id,
+      expect(configureInputs[0]).toMatchObject({ intent: 'save', environmentId: detail.environment.id,
         expectedRevision: detail.environment.revision, configuration: {
           destinationRef: { pluginId: 'example.storage', localId: 'bucket-store' },
           config: { endpoint: 'http://minio.internal:9000', bucket: 'acme-backups', prefix: 'shop/', region: 'eu-central-1',
