@@ -280,6 +280,15 @@ describe('browser extension tab groups', () => {
       await ext.bridge.openPage({ url: 'https://example.test/next', focus: false, browserSessionId: 'surface-sess-auth',
         viewId: 'view-2', requester: ext.requester });
       expect((await ext.daemonGroups())!.map(group => group.title)).toEqual(named);
+
+      ext.mock.stopWorker();
+      const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+      const restarted = createExtensionController(ext.mock.chrome);
+      await restarted.init();
+      ext.mock.emitNativeMessage({ kind: 'bridge_ready' });
+      const { groups } = await ext.mock.sendPopupMessage({ kind: 'popup_status' }) as { groups: readonly Group[] };
+      expect(groups.map(group => group.title)).toEqual(named);
+      restarted.disconnect();
     } finally { ext.dispose(); }
   });
 

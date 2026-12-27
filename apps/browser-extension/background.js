@@ -124,7 +124,7 @@ export function createExtensionController(chromeApi) {
   const clearPointerOverlay = pointer.clear;
   const showPointerOverlay = pointer.show;
   // The persisted ownerSessionId is a Browser group key. sessionId belongs to CDP.
-  /** @type {Map<number, { tabId: number, targetId: string, sessionId: string, ownerSessionId: string, attachmentId?: string, viewId: string, captureSessionId?: string, sessionLabel: string, groupId: number, mine: boolean }>} */
+  /** @type {Map<number, { tabId: number, targetId: string, sessionId: string, ownerSessionId: string, attachmentId?: string, viewId: string, captureSessionId?: string, groupId: number, mine: boolean }>} */
   const attachedTabs = new Map();
   const pausedTabs = new Map();
   /**
@@ -197,7 +197,9 @@ export function createExtensionController(chromeApi) {
     const paused = [...pausedTabs.values()]
       .filter(({ tabId }) => !attachedTabs.has(tabId))
       .map(({ sessionId, targetId, ...groupMember }) => groupMember);
-    const entries = [...attachedTabs.values(), ...paused];
+    // The group's name, not the one a single tab was opened with: an unnamed tab must not rename it after a restart.
+    const entries = [...attachedTabs.values(), ...paused]
+      .map(entry => ({ ...entry, sessionLabel: sessionGroups.get(entry.ownerSessionId)?.sessionLabel }));
     await chromeApi.storage.session.set({ [STORAGE_SESSION_KEY]: entries });
   }
 
@@ -597,7 +599,7 @@ export function createExtensionController(chromeApi) {
     }
   }
 
-  async function attachDebuggerToTab({ tabId, ownerSessionId, viewId, captureSessionId, sessionLabel, groupId, mine }) {
+  async function attachDebuggerToTab({ tabId, ownerSessionId, viewId, captureSessionId, groupId, mine }) {
     await chromeApi.debugger.attach({ tabId }, '1.3');
     // Recorded before anything else is awaited: from here on Chrome can report Cancel or a move for this tab.
     const targetId = `tab-${tabId}`;
@@ -611,7 +613,6 @@ export function createExtensionController(chromeApi) {
       ownerSessionId,
       viewId: (typeof viewId === 'string' && viewId.trim()) || `ext-view-${attachmentId}`,
       ...(captureSessionId ? { captureSessionId } : {}),
-      sessionLabel: sessionLabel || 'session',
       groupId,
       mine: Boolean(mine),
     };
@@ -779,6 +780,7 @@ export function createExtensionController(chromeApi) {
     if (!message || typeof message !== 'object') return;
     if (message.kind === 'bridge_ready') {
       setConnectionStatus(true, undefined, typeof message.machineLabel === 'string' ? message.machineLabel : undefined);
+      void chromeApi.alarms?.clear(RECONNECT_ALARM_NAME);
       if (supportsCdpAutomation) rememberStayConnected(true);
       return;
     }
@@ -857,7 +859,6 @@ export function createExtensionController(chromeApi) {
             ownerSessionId,
             viewId: message.viewId,
             captureSessionId,
-            sessionLabel: message.sessionLabel || 'session',
             groupId,
             mine: true,
           });
@@ -903,7 +904,6 @@ export function createExtensionController(chromeApi) {
             ownerSessionId,
             viewId: message.viewId,
             captureSessionId,
-            sessionLabel: message.sessionLabel || 'session',
             groupId,
             mine: false,
           });
@@ -1336,7 +1336,6 @@ export function createExtensionController(chromeApi) {
                   tabId,
                   ownerSessionId,
                   captureSessionId: activeGroup.captureSessionId,
-                  sessionLabel: groupInfo.sessionLabel,
                   groupId: newGroupId,
                   mine: false,
                 });

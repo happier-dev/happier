@@ -116,6 +116,23 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(connections()).toBe(3);
   });
 
+  it('leaves no planned reconnect behind once the person has reconnected', async () => {
+    const mock = createMockChrome();
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    mock.openPopup(() => {})();
+    mock.emitNativeMessage({ kind: 'bridge_ready' });
+    expect(mock.alarms.size).toBe(0);
+    mock.emitNativeDisconnect();
+    expect(mock.alarms.size).toBe(1);
+    mock.openPopup(() => {})();
+    mock.emitNativeMessage({ kind: 'bridge_ready' });
+    expect(controller.isConnected()).toBe(true);
+    expect(mock.alarms.size).toBe(0);
+  });
+
   it('stays disconnected after the person presses Disconnect, also after a browser restart', async () => {
     const mock = createMockChrome();
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
