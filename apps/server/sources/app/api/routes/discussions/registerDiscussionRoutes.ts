@@ -1,4 +1,4 @@
-import { DISCUSSION_HTTP_PATHS_V1, DISCUSSION_NOT_TRACKED_CODE_V1, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListQueryV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesQueryV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema, DiscussionPostResponseV1Schema, DiscussionReadRequestV1Schema, DiscussionReadResponseV1Schema, DiscussionRenameRequestV1Schema, DiscussionRouteDiscussionParamsV1Schema, isDiscussionRequestWithinTransportBudgetV1 } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_HTTP_PATHS_V1, DISCUSSION_NOT_TRACKED_CODE_V1, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListQueryV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesQueryV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema, DiscussionPostResponseV1Schema, DiscussionReadRequestV1Schema, DiscussionReadResponseV1Schema, DiscussionRenameRequestV1Schema, DiscussionRouteDiscussionParamsV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionReactionErrorResponseV1Schema, DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionExactMessagesRequestV1Schema, DiscussionExactMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DISCUSSION_MESSAGE_REACTIONS_PATH, MessageReactionMutationResponseV1Schema, MessageReactionMutationV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
 
@@ -255,9 +255,6 @@ export function registerDiscussionRoutes(app: Fastify) {
             response: { 200: DiscussionCreateResponseV1Schema, ...PresentUserDiscussionErrorResponses },
         },
     }, async (request, reply) => {
-        if (!isDiscussionRequestWithinTransportBudgetV1(request.body)) {
-            return reply.code(400).send({ error: "discussion_invalid_content" });
-        }
         const result = await createDiscussion({
             actorAccountId: request.userId,
             request: request.body,
@@ -298,9 +295,6 @@ export function registerDiscussionRoutes(app: Fastify) {
             response: { 200: DiscussionDetailsResponseV1Schema, ...PresentUserDiscussionErrorResponses },
         },
     }, async (request, reply) => {
-        if (!isDiscussionRequestWithinTransportBudgetV1(request.body)) {
-            return reply.code(400).send({ error: "discussion_invalid_content" });
-        }
         const result = await renameDiscussion({
             actorAccountId: request.userId,
             discussionId: request.params.discussionId,
@@ -435,9 +429,6 @@ export function registerDiscussionRoutes(app: Fastify) {
         // no producer field and this public route never accepts descriptive
         // Agent provenance from its caller; the writer derives it from the
         // verified request authority it already receives.
-        if (!isDiscussionRequestWithinTransportBudgetV1(request.body)) {
-            return reply.code(400).send({ error: "discussion_invalid_content" });
-        }
         const result = await postDiscussionMessage({
             actorAccountId: request.userId,
             discussionId: request.params.discussionId,

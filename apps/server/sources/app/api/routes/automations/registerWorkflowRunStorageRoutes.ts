@@ -1,7 +1,7 @@
 import { WorkflowPaidWorkObservationV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WorkflowCanvasDiscussionSourceV1Schema } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
 import { DiscussionWorkflowProducerV1Schema } from '@happier-dev/protocol/discussions/content';
-import { DiscussionCreateRequestV1Schema, isDiscussionRequestWithinTransportBudgetV1 } from '@happier-dev/protocol/discussions/api';
+import { DiscussionCreateRequestV1Schema } from '@happier-dev/protocol/discussions/api';
 import { createDiscussionInTx, prepareDiscussionCreationMutationAccounts } from '@/app/discussions/mutations';
 import { statusForDiscussionFailure } from '../discussions/registerDiscussionRoutes';
 import { MachineAutomationRunClaimGrantV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
@@ -262,9 +262,6 @@ export function registerWorkflowRunStorageRoutes(
                 : undefined;
             switch (body.operation) {
                 case 'discussion.canvas.create': {
-                    if (!isDiscussionRequestWithinTransportBudgetV1(body.request)) {
-                        return reply.code(400).send({ error: 'discussion_invalid_content' });
-                    }
                     if (body.runId !== body.source.result.runId) {
                         return reply.code(403).send({ error: 'discussion_workflow_producer_mismatch' });
                     }

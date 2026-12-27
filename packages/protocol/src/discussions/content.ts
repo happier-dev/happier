@@ -226,13 +226,12 @@ export function readDiscussionAttachmentReferencesV1(content: DiscussionMessageC
   return readDiscussionAttachmentPayloadsV1(content).flatMap(attachment => readAttachmentPayloadFilesV1(attachment));
 }
 
-/** Strict content projection shared by composers, codecs and server routing admission. */
+/** Content projection shared by composers, codecs and server routing admission. */
 export function readDiscussionMentionedParticipantIdsV1(content: DiscussionMessageContentV1): {
   mentionedAccountIds: string[]; mentionedSessionIds: string[];
 } {
-  const parsed = DiscussionMessageContentV1Schema.parse(content);
   const accounts = new Set<string>(), sessions = new Set<string>();
-  for (const part of readDiscussionMessagePartsV1(parsed)) {
+  for (const part of readDiscussionMessagePartsV1(content)) {
     if (part.t !== 'mention') continue;
     if (part.participant.kind === 'account') accounts.add(part.participant.accountId);
     else sessions.add(part.participant.sessionId);

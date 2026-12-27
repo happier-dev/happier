@@ -307,11 +307,10 @@ export function createWorkBoardArtifactPortV1(transport: WorkBoardArtifactTransp
                 }
                 const basis = board ? { v: 1 as const, boards: [board] } : DEFAULT_WORK_BOARDS_V1;
                 const shared = access?.isShared ?? false;
-                if (fromHeld && !shared) {
-                    // A held basis can predate a share. An edit a shared Board would refuse is decided on a fresh read.
-                    try { applyWorkBoardIntentV1(basis, intent, { shared: true }); } catch { continue; }
-                }
-                const applied = applyWorkBoardIntentV1(basis, intent, { shared });
+                let applied;
+                // A held basis can predate a share. An edit a shared Board would refuse is decided on a fresh read.
+                try { applied = applyWorkBoardIntentV1(basis, intent, { shared: shared || fromHeld }); }
+                catch (error) { if (fromHeld && !shared) continue; throw error; }
                 if (applied.status !== 'applied') throw new WorkBoardMutationErrorV1('board_not_found');
                 const next = applied.boards.boards[0] ?? null;
                 check(signal);

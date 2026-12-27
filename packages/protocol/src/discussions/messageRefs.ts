@@ -2,7 +2,7 @@ import { DiscussionAddressV1Schema, DiscussionMessageRefV1Schema, CoordinationMe
   type DiscussionAddressV1, type DiscussionMessageRefV1, type CoordinationMessageRefV1 } from './references.js';
 export { DiscussionMessageRefV1Schema, CoordinationMessageRefV1Schema } from './references.js';
 export type { DiscussionMessageRefV1, CoordinationMessageRefV1 } from './references.js';
-import { DiscussionMessageV1Schema, type DiscussionMessageV1 } from './models.js';
+import type { DiscussionMessageV1 } from './models.js';
 
 /**
  * Called after a committed create/post acknowledgement or an authorized read.
@@ -14,11 +14,10 @@ export function createDiscussionMessageRefV1(
   committedMessage: DiscussionMessageV1,
 ): DiscussionMessageRefV1 {
   const discussion = DiscussionAddressV1Schema.parse(address);
-  const message = DiscussionMessageV1Schema.parse(committedMessage);
-  if (message.discussionId !== discussion.discussionId) {
+  if (committedMessage.discussionId !== discussion.discussionId) {
     throw new Error('Committed message does not belong to the captured Discussion');
   }
-  return DiscussionMessageRefV1Schema.parse({ kind: 'discussion', discussion, messageId: message.id });
+  return DiscussionMessageRefV1Schema.parse({ kind: 'discussion', discussion, messageId: committedMessage.id });
 }
 
 export function parseDiscussionMessageRefV1(value: unknown): DiscussionMessageRefV1 | null {
