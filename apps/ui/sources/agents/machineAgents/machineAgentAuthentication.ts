@@ -24,6 +24,7 @@ import { readConnectedMetadataCatalogSnapshot } from '@/sync/engine/settings/con
 import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 import { getConnectedAccountCatalogValue, type ConnectedAccountCatalogValue } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
 import { getTeamCredentialResourceCatalogSnapshot } from '@/sync/store/teams/teamsSnapshots';
+import { homeTeamCredentialCatalogSelection } from '@/hooks/teams/homeTeamCredentialModelCatalog';
 import type { MachineAgentInventoryObservation } from './machineAgentInventoryStore';
 import { projectMachineAgentConnectedServices } from './machineAgentConnectedServices';
 
@@ -136,9 +137,12 @@ export function readMachineAgentAuthentication(input: Readonly<{
     const profile = readAuthenticationProfile(input.scope);
     const purposeBindings = getConnectedAccountCatalogValue(input.scope, 'purposes').value;
     const features = getCachedServerFeaturesSnapshot({ serverId: input.scope.serverId }) ?? { status: 'loading' as const };
-    const teamCatalogs = (purposeBindings?.teamResourceSelections ?? []).map(selection => getTeamCredentialResourceCatalogSnapshot(
-        input.scope, { serverId: input.scope.serverId, teamId: selection.teamId }, undefined, input.machine.machineId,
-    ));
+    const teamCatalogs = (purposeBindings?.teamResourceSelections ?? []).map(selection => {
+        const { address, application, executionMachineId } = homeTeamCredentialCatalogSelection({
+            serverId: input.scope.serverId, teamId: selection.teamId,
+        });
+        return getTeamCredentialResourceCatalogSnapshot(input.scope, address, application, executionMachineId);
+    });
     const teamCredentialResources = teamCatalogs.length > 0 && teamCatalogs.every(catalog => catalog?.selectionCurrent === true && catalog.status === 'ready' && !catalog.stale)
         ? teamCatalogs.flatMap(catalog => catalog?.data ?? []) : undefined;
     const accountGroupsEnabled = resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'connectedServices.accountGroups',

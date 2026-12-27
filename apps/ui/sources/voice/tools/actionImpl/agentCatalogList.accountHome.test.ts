@@ -2,8 +2,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ProviderConnectionsCatalogV1Schema, DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { serializeModelVisibilityRefV1 } from '@happier-dev/protocol/providers/model-selection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
-import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
+import { teamCredentialCatalogEntryFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -116,6 +116,74 @@ describe('Voice Agent model catalog at its admitted Account Home', () => {
         expect(result).not.toHaveProperty('executionTarget');
         expect(daemon.state.requests.slice(before)).toEqual([]);
     });
+    it('suggests the Agent using an already loaded Home-wide Team default on the selected Machine', async () => {
+        const scope = await restoreVoiceModelHome(true);
+        const otherMachineId = 'other-voice-machine';
+        await account.publishMachines(scope.serverId, [
+            createMachineFixture({ id: machineId, activeAt: Date.now() }),
+            createMachineFixture({ id: otherMachineId, activeAt: Date.now() }),
+        ]);
+        const identity = { pluginId: 'acme.review', localId: 'review' };
+        const service = { pluginId: identity.pluginId, localId: 'account' };
+        const qualifiedAgentId = `${identity.pluginId}/${identity.localId}`;
+        const reviewTarget = { kind: 'agent' as const, identity };
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+            agentsById: { [qualifiedAgentId]: { id: 'review', identity, title: 'Review', connectedAccounts: [
+                { purpose: 'primary', service, credentialKinds: ['oauth'] },
+            ], capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } },
+            familiesById: { connectedAccounts: { family: 'connectedAccounts', entriesById: {
+                'acme.review/account': {
+                    id: 'account', serviceId: 'account', pluginId: service.pluginId, title: 'Review account',
+                    provenance: 'external', sourceKind: 'installed', capabilities: [], diagnostics: [],
+                    availability: { state: 'available', reason: 'resolved' },
+                    authentication: { defaultModeId: 'oauth', modes: [{
+                        id: 'oauth', kind: 'oauthAuthorizationCode', callbackUrl: 'http://127.0.0.1:4000/auth/callback',
+                        pkce: 'required', outcomeReconciliation: 'providerCheck',
+                    }] },
+                },
+            } } },
+        });
+        daemon.setResponse(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, { protocolVersion: 1, projection });
+        daemon.intercept('capabilities.detect', async ({ machineId: requestedMachine }) => ({
+            protocolVersion: 1,
+            results: { [`cli.${qualifiedAgentId}`]: { ok: true, checkedAt: 12, data: {
+                agentId: qualifiedAgentId, title: 'Review', installed: requestedMachine === machineId, version: '1', isLoggedIn: false,
+                latestVersion: '1', update: { supported: false, command: null }, authStatus: { state: 'logged_out', checkedAt: 12 },
+                signIn: { status: 'signedOut', loginSupport: 'login_terminal' }, platform: { supported: true },
+                install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [],
+            } } },
+        }));
+        account.home.answer(scope.serverId, ACP_CATALOG_ROWS_ROUTE_V1, { body: {
+            status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } },
+        } });
+        await refreshAcpCatalog(scope);
+        const { applyTeamCredentialResourceCatalog } = await import('@/sync/store/teams/teamsSnapshots');
+        const { applyConnectedAccountCatalogSnapshot } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
+        const { homeTeamCredentialCatalogSelection } = await import('@/hooks/teams/homeTeamCredentialModelCatalog');
+        const address = { serverId: scope.serverId, teamId: 'voice-team' };
+        const selection = { source: 'team_resource' as const, resourceId: 'review-resource', deliveryMode: 'brokered' as const };
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            ...teamCredentialCatalogEntryFixture({ id: selection.resourceId, teamId: address.teamId, displayName: 'Review Team credential' }),
+            sourcePresentation: { kind: 'connected_service', service },
+            connectedServiceSelections: [selection],
+        });
+        applyTeamCredentialResourceCatalog({ scope, ...homeTeamCredentialCatalogSelection(address), resources: [resource], observedAt: 1 });
+        applyConnectedAccountCatalogSnapshot(scope, 'purposes', { status: 'ready', revision: 1, record: {
+            key: 'purposes', value: { v: 1, bindings: [], teamResourceSelections: [
+                { purpose: { consumer: identity, purpose: 'primary' }, teamId: address.teamId, selection },
+            ] },
+        } }, true);
+        rememberLastUsedBackendSelection(scope, { lastUsedBackendTarget: reviewTarget, lastUsedAgent: qualifiedAgentId });
+        const before = account.home.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1).length;
+        const key = buildBackendTargetKeyV2(reviewTarget);
+        const inventory = await listAgentBackendsForVoiceTool({ serverId: scope.serverId, machineId });
+        expect(inventory.items.find(item => item.targetKey === key)?.readiness).toBe('ready');
+        expect(inventory.defaultTargetKey).toBe(key);
+        const other = await listAgentBackendsForVoiceTool({ serverId: scope.serverId, machineId: otherMachineId });
+        expect(other.items.find(item => item.targetKey === key)?.readiness).not.toBe('ready');
+        expect(account.home.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)).toHaveLength(before);
+    });
+
     it.each([true, false])('discovers and preserves the exact Team model selection with personal Providers enabled=%s', async providersEnabled => {
         const scope = await restoreVoiceModelHome(true, providersEnabled);
         const demand = resolveAccountAgentTeamCredentialDemand(targetKey, { kind: 'account' });
