@@ -700,7 +700,7 @@ describe('createDeviceSttController', () => {
     },
   );
 
-  it('presents the canonical recovery once when native speech recognition denies its secondary permission', async () => {
+  it('returns a native speech recognition permission refusal to the dictation field without an alert', async () => {
     requestRecordingPermissions.mockResolvedValueOnce({ granted: true, canAskAgain: true });
     requestPermissionsAsync.mockResolvedValueOnce({ granted: false, canAskAgain: false });
 
@@ -709,17 +709,7 @@ describe('createDeviceSttController', () => {
 
     await expect(controller.start({ micSession: createMicSession(), sink: createSink() }))
       .rejects.toThrow('mic_permission_denied');
-    expect(nativeAlert).toHaveBeenCalledTimes(1);
-    const { t } = await import('@/text');
-    expect(nativeAlert).toHaveBeenCalledWith(
-      t('modals.microphoneAccessRequiredTitle'),
-      t('modals.microphoneAccessRequiredEnableInSettings'),
-      expect.arrayContaining([expect.objectContaining({ onPress: expect.any(Function) })]),
-    );
-    const settingsButton = nativeAlert.mock.calls[0]?.[2]?.find((button) => button.text === t('modals.openSettings'));
-    expect(settingsButton?.onPress).toBeTypeOf('function');
-    settingsButton!.onPress!();
-    expect(openSettings).toHaveBeenCalledTimes(1);
+    expect(nativeAlert).not.toHaveBeenCalled();
   });
 
   it('surfaces device STT startup failures through a typed sink error and rethrows', async () => {

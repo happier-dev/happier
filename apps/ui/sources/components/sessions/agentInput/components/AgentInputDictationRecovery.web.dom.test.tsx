@@ -104,7 +104,7 @@ describe('AgentInputDictationRecovery', () => {
       expect(onDiscard).toHaveBeenCalledOnce();
       act(() => root!.render(<DictationRecoveryAccessory {...props} status="transcribing" />));
       expect(isDisabled(button(container!, 'plugin-field-retry'))).toBe(true);
-      expect(isDisabled(button(container!, 'plugin-field-discard'))).toBe(true);
+      expect(isDisabled(button(container!, 'plugin-field-discard'))).toBe(false);
       expect(button(container!, 'plugin-field-setup')).toBeDefined();
     },
   );

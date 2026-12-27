@@ -57,7 +57,6 @@ export function useTextInputDictation(input: Readonly<{
     presented: boolean;
     editable: boolean;
     transcriptionSessionId: string | null;
-    cleanupFinalizedDictation?: boolean;
     onTranscription(text: string): void;
 }>): TextInputDictation {
     const authorityRef = React.useRef(input);
@@ -69,7 +68,7 @@ export function useTextInputDictation(input: Readonly<{
     const dictation = useVoiceDictation(input.controlId || undefined, input.presented, input.enabled && input.editable, input.transcriptionSessionId);
     const available = useSettingsSelector(settings => resolveActionSurfaceAvailability({
         actionId: dictation.status === 'listening' ? 'ui.voice_global.dictation.finish'
-            : input.cleanupFinalizedDictation && dictation.status === 'transcribing' ? 'ui.voice_global.dictation.cancel' : 'ui.voice_global.dictation.start',
+            : dictation.status === 'transcribing' ? 'ui.voice_global.dictation.cancel' : 'ui.voice_global.dictation.start',
         surface: 'ui', settings: settings.actionsSettingsV1,
     }).available, ['actionsSettingsV1']);
     const dictationRef = React.useRef(dictation);
@@ -113,8 +112,7 @@ export function useTextInputDictation(input: Readonly<{
     }, [input.enabled, input.presented, input.editable, commands]);
 
     const toggleAndInsert = React.useCallback(async (isCurrent: () => boolean, retry: boolean, invocation: ActionExecutorContext) => {
-        const requester = authorityRef.current.cleanupFinalizedDictation ? invocation : undefined;
-        const result = await (retry ? dictation.retry(requester) : dictation.toggle(requester));
+        const result = await (retry ? dictation.retry(invocation) : dictation.toggle(invocation));
         const owner = authorityRef.current;
         const inserted = result.kind === 'completed' && Boolean(result.text)
             && owner.controlId === input.controlId && owner.enabled && owner.editable && isCurrent();

@@ -2315,7 +2315,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 disabled={!dictationEditable || !dictation.available}
                 status={dictationStatus}
                 onCancel={() => { void dictation.onDiscard(); }}
-                onPress={handleDictationPress}
+                onPress={() => { void handleDictationPress(); }}
                 onFocus={() => { void dictation.onFocus(); }}
             />
             : null);

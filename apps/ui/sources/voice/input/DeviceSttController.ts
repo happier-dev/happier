@@ -273,12 +273,6 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
       reservation.cancel();
     };
     signal?.addEventListener('abort', onSetupAbort, { once: true });
-    let permissionDeniedAlertPresented = false;
-    const presentPermissionDenied = (canAskAgain = false): void => {
-      if (capturePurpose !== 'dictation' || permissionDeniedAlertPresented) return;
-      permissionDeniedAlertPresented = true;
-      showMicrophonePermissionDeniedAlert(canAskAgain);
-    };
 
     const recordSetupCancellation = () => {
       if (!signal?.aborted) return;
@@ -353,7 +347,10 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
       recordSetupCancellation();
       return;
     }
-    rejectRefusedMicrophone(microphonePermissionStage.value, presentPermissionDenied);
+    rejectRefusedMicrophone(
+      microphonePermissionStage.value,
+      capturePurpose === 'dictation' ? showMicrophonePermissionDeniedAlert : undefined,
+    );
 
     // `expo-speech-recognition` logs noisy "not supported on web" warnings for this call.
     // Prefer DOM detection over Platform.OS so web builds remain resilient even if Platform.OS is surprising.
@@ -368,16 +365,13 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
         }
         const permissionsResponse = permissionsStage.value;
         if (permissionsResponse && permissionsResponse.granted === false) {
-          presentPermissionDenied(permissionsResponse.canAskAgain === true);
           throw new Error('mic_permission_denied');
         }
       } catch (error) {
         if (error instanceof Error && error.message === 'mic_permission_denied') {
-          presentPermissionDenied(false);
           throw error;
         }
         if (isPermissionDeniedMicrophoneError(error)) {
-          presentPermissionDenied(false);
           throw new Error('mic_permission_denied');
         }
         // Permission request best-effort otherwise.

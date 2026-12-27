@@ -27,26 +27,26 @@ function projectDictationRecovery(props: DictationRecoveryActions) {
     setup: voiceDictationFailureNeedsSetup(props.failure.reason)
       ? { label: t('voicePresence.recovery.setUp'), onPress: props.onOpenSetup, testID: `${props.testID}-setup` }
       : null,
-    retry: { label: t('common.retry'), testID: `${props.testID}-retry`,
+    retry: props.failure.reason === 'recorded_audio_limit_exceeded' ? undefined : { label: t('common.retry'), testID: `${props.testID}-retry`,
       disabled: props.failure.canRetry !== true || transcribing, busy: transcribing, onPress: props.onRetry },
-    discard: { label: t('common.discard'), testID: `${props.testID}-discard`,
-      disabled: transcribing, onPress: props.onDiscard },
+    discard: { label: t('common.discard'), testID: `${props.testID}-discard`, onPress: props.onDiscard },
   };
 }
 
 /** The same kept-recording recovery in a plugin field's accessory slot. */
 export function DictationRecoveryAccessory(props: DictationRecoveryActions): React.ReactElement {
   const recovery = projectDictationRecovery(props);
+  const { retry } = recovery;
   return <View style={accessoryStyles.recovery}>
     {recovery.setup ? <IconButton testID={recovery.setup.testID} iconName="gear" variant="plain"
       size={AGENT_INPUT_QUIET_ICON_SIZE_PX} iconSize={16} accessibilityLabel={recovery.setup.label}
       tooltip={recovery.setup.label} tooltipPlacement="bottom" onPress={recovery.setup.onPress} /> : null}
-    <IconButton testID={recovery.retry.testID} iconName="arrow-clockwise" variant="plain" tone="danger" size={AGENT_INPUT_QUIET_ICON_SIZE_PX} iconSize={16}
-      accessibilityLabel={`${recovery.retry.label}. ${recovery.reason}`} tooltip={recovery.reason} tooltipPlacement="bottom"
-      disabled={recovery.retry.disabled} onPress={() => { void recovery.retry.onPress(); }} />
+    {retry ? <IconButton testID={retry.testID} iconName="arrow-clockwise" variant="plain" tone="danger" size={AGENT_INPUT_QUIET_ICON_SIZE_PX} iconSize={16}
+      accessibilityLabel={`${retry.label}. ${recovery.reason}`} tooltip={recovery.reason} tooltipPlacement="bottom"
+      disabled={retry.disabled} onPress={() => { void retry.onPress(); }} /> : null}
     <IconButton testID={recovery.discard.testID} iconName="x" variant="plain" size={AGENT_INPUT_QUIET_ICON_SIZE_PX} iconSize={14}
       accessibilityLabel={recovery.discard.label} tooltip={recovery.discard.label} tooltipPlacement="bottom"
-      disabled={recovery.discard.disabled} onPress={() => { void recovery.discard.onPress(); }} />
+      onPress={() => { void recovery.discard.onPress(); }} />
   </View>;
 }
 
@@ -75,7 +75,7 @@ export function useDictationRecoveryFailure(
  * Dictation's one recovery look, a quiet line beside the field for every failure.
  * A missing daemon model adds the existing pack installer beside the kept recording's Retry.
  *
- * A failure whose recording was kept names the cause and offers Retry, with Discard after it; a cause
+ * A failure whose recording was kept names the cause and offers Discard and, when possible, Retry; a cause
  * fixed in Dictation's setup also offers Set up in its sentence. It stays while the recording is
  * retained, keeps its reason through a repeated failure, and leaves the field's text alone. Retry waits
  * while capture is still settling or a retry is already transcribing; both operations dispatch through

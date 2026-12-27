@@ -53,6 +53,7 @@ export type VoiceDictationFailureReason =
     | typeof SERVER_UNREACHABLE_ERROR_CODE
     | 'transcription_credentials_required'
     | 'transcription_machine_unavailable'
+    | 'speech_endpoint_unreachable'
     | 'transcription_model_not_installed'
     | 'transcription_transfer_failed'
     | 'transcription_failed'
@@ -98,6 +99,8 @@ function resolveDictationTranscriptionFailureReason(
         case 'stt_machine_unreachable':
         case 'stt_runtime_unavailable':
             return 'transcription_machine_unavailable';
+        case 'stt_speech_endpoint_unreachable':
+            return 'speech_endpoint_unreachable';
         case 'stt_model_not_installed':
             return 'transcription_model_not_installed';
         case 'stt_transfer_failed':
@@ -521,7 +524,7 @@ export function createVoiceDictationController(deps: Readonly<{
                 // Release microphone admission, retaining only this attempt's
                 // recording and cleanup owner for deliberate Retry or Discard.
                 await stopSessionAfterCapture(attempt);
-                if (active === attempt && attempt.failed && snapshot.failure) {
+                if (active === attempt && attempt.failed && snapshot.failure && snapshot.failure.reason !== 'recorded_audio_limit_exceeded') {
                     publish({ sessionId: null, status: 'idle', failure: { ...snapshot.failure, canRetry: true } });
                 }
             } else {

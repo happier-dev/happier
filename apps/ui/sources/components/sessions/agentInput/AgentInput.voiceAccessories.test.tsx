@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import React from 'react';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { act } from 'react-test-renderer';
 import type { ReactTestInstance } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,7 +13,7 @@ import { hitAreaOverlap, readHitArea } from '@/dev/testkit/harness/hitFrameReach
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { composerRefV1Key } from '@happier-dev/protocol/plugins/ui/composerRef';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { createBrowserAudioRecorderMediaDevices, installBrowserAudioRecorderBoundary } from '@/dev/testkit/harness/browserAudioRecorder';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -65,6 +66,8 @@ const recording = vi.hoisted(() => ({
     focus: vi.fn(),
 }));
 const machineRpc = vi.hoisted(() => vi.fn());
+const nativeAlert = vi.hoisted(() => vi.fn());
+const requestRecognitionPermissions = vi.hoisted(() => vi.fn(async () => ({ granted: true, canAskAgain: true })));
 // The real `voice` setting, so `useVoiceAttemptControl` walks the real provider
 // registry rather than being mocked out. `null` is "Voice not configured", which is
 // what every test outside the mount block expects.
@@ -73,6 +76,7 @@ const voiceSettingState = vi.hoisted(() => ({ current: null as unknown }));
 vi.mock('react-native', async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
+            Alert: { alert: nativeAlert },
             View: (props: Record<string, unknown> & { children?: React.ReactNode }) =>
                 React.createElement('View', props, props.children),
             Text: (props: Record<string, unknown> & { children?: React.ReactNode }) =>
@@ -125,10 +129,17 @@ vi.mock('expo-audio', async () => {
             AudioRecorderWeb: await loadExpoWebAudioRecorder(),
             setAudioModeAsync: async () => { recording.audioModes += 1; },
             requestRecordingPermissionsAsync: async () => ({ granted: true, canAskAgain: true }),
+            getRecordingPermissionsAsync: async () => ({ granted: true, canAskAgain: true }),
         },
         RecordingPresets: { HIGH_QUALITY: { web: { mimeType: 'audio/webm' } } },
     };
 });
+vi.mock('expo-speech-recognition', () => ({
+    ExpoSpeechRecognitionModule: {
+        isRecognitionAvailable: () => true,
+        requestPermissionsAsync: requestRecognitionPermissions,
+    },
+}));
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
@@ -391,7 +402,7 @@ afterEach(async () => {
     platformState.width = 900;
 });
 
-function seedComposerSettings(): void {
+function seedComposerSettings(useDeviceDictation = false): void {
     const machine = createAnsweredMachineFixture({ id: 'speech-machine', storageMode: 'plain', active: true, activeAt: Date.now() });
     const machineRow = createPlainMachineRowFixture({ id: machine.id, accountId: 'composer-account' });
     home.answer(composerServerId, '/v1/machines', { body: [machineRow] });
@@ -408,7 +419,9 @@ function seedComposerSettings(): void {
         ...state.settings,
         ...normalizeVoiceSettingsLocalDelta({ voice: voiceSettingsParse({ ...(voiceSettingState.current && typeof voiceSettingState.current === 'object' ? voiceSettingState.current : { providerId: 'off' }),
             executionMachine: { mode: 'fixed', machineId: 'speech-machine' },
-            dictation: { sttBinding: 'explicit', stt: { provider: 'local_neural', localNeural: { execution: 'daemon' } } },
+            dictation: { sttBinding: 'explicit', stt: useDeviceDictation
+                ? { provider: 'device' }
+                : { provider: 'local_neural', localNeural: { execution: 'daemon' } } },
         }) }, state.settings),
         experiments: true,
         featureToggles: { ...state.settings.featureToggles, voice: true, 'voice.daemonInference': true, 'voice.agent': true, 'execution.runs': true },
@@ -831,6 +844,38 @@ describe('AgentInput mounts the Voice composer', () => {
         await screen.unmount();
     });
 
+    it('shows one inline notice and no alert when native recognition refuses a granted microphone', async () => {
+        voiceSettingState.current = READY_VOICE_SETTING;
+        const onChangeText = vi.fn();
+        seedComposerSettings(true);
+        await registerLocalConversationAdapter();
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl('https://composer.test'))!;
+        platformState.os = 'ios';
+        const nativeCredentials = await TokenStorage.setCredentialsForServerUrlWithRollback('https://composer.test', { serverId: composerServerId }, credentials);
+        nativeAlert.mockClear();
+        requestRecognitionPermissions.mockReset().mockResolvedValue({ granted: false, canAskAgain: false });
+        const screen = await renderScreen(await sessionComposerScene({ onChangeText }));
+        const deviceModule = await loadVitestModuleForNodeRequire(
+            new URL('../../../voice/input/DeviceSttController.ts', import.meta.url),
+            () => import('@/voice/input/DeviceSttController'),
+        );
+        try {
+            vi.stubGlobal('document', undefined);
+            await screen.pressByTestIdAsync(DICTATION_TEST_ID);
+            await waitForHomeGovernance(() => expect(requestRecognitionPermissions).toHaveBeenCalled());
+            await waitForHomeGovernance(() => expect(screen.findAllHostsByTestId('agent-input-dictation-recovery-action')).toHaveLength(1));
+            expect(nativeAlert).not.toHaveBeenCalled();
+            expect(onChangeText).not.toHaveBeenCalled();
+        } finally {
+            requestRecognitionPermissions.mockReset();
+            deviceModule.dispose();
+            installBrowserDomBoundary();
+            await screen.unmount();
+            await nativeCredentials?.rollback();
+        }
+    });
+
     it('moves dictation to the field corner and leaves the submit button meaning Send', async () => {
         voiceSettingState.current = READY_VOICE_SETTING;
 
@@ -920,9 +965,8 @@ describe('AgentInput mounts the Voice composer', () => {
         const realRpcBoundary = machineRpc.getMockImplementation()!;
         machineRpc.mockImplementation((request: { method: string }) => request.method.endsWith('stt.transcribe')
             ? new Promise(resolve => { resolveTranscription = resolve; }) : realRpcBoundary(request));
-        let pendingPress: Promise<void>;
         await act(async () => {
-            pendingPress = screen.findByTestId(DICTATION_TEST_ID)!.props.onPress();
+            screen.pressByTestId(DICTATION_TEST_ID);
             // Await the actual upload and daemon transcription entry, not a fabricated toggle result.
             await vi.waitFor(() => expect(resolveTranscription).toBeDefined());
         });
@@ -932,8 +976,8 @@ describe('AgentInput mounts the Voice composer', () => {
         }));
         await act(async () => {
             resolveTranscription({ ok: true, requestId: 'stale-request', text: 'stale words', language: 'en', modelPackId: null });
-            await pendingPress!;
         });
+        await waitForHomeGovernance(() => expect(voiceDictationController.getSnapshot().status).toBe('idle'));
         expect(recording.setTextAndSelection).not.toHaveBeenCalled();
 
         await screen.update(await sessionComposerScene());
@@ -942,13 +986,15 @@ describe('AgentInput mounts the Voice composer', () => {
         await screen.unmount();
     });
 
-    it('stops writing a plugin field\'s dictation from the same button', async () => {
+    it.each(['composer', 'plugin field'] as const)('cancels a %s dictation from the same button while Finish is pending', async (surface) => {
         voiceSettingState.current = READY_VOICE_SETTING;
         seedComposerSettings();
         await registerLocalConversationAdapter();
         const { PluginDictationButton } = await import('@/components/plugins/surfaces/PluginDictationButton');
         const onTranscription = vi.fn();
-        const screen = await renderScreen(<PluginDictationButton testID={DICTATION_TEST_ID} onTranscription={onTranscription} />);
+        const screen = await renderScreen(surface === 'composer'
+            ? await sessionComposerScene({ onChangeText: onTranscription })
+            : <PluginDictationButton testID={DICTATION_TEST_ID} onTranscription={onTranscription} />);
         await act(async () => { screen.pressByTestId(DICTATION_TEST_ID); });
         await waitForHomeGovernance(() => expect(voiceDictationController.getSnapshot().status).toBe('listening'));
         let resolveTranscription: ((result: unknown) => void) | undefined;
@@ -965,6 +1011,38 @@ describe('AgentInput mounts the Voice composer', () => {
         await waitForHomeGovernance(() => expect(voiceDictationController.getSnapshot()).toEqual({ sessionId: null, status: 'idle' }));
         await act(async () => { resolveTranscription!({ ok: true, requestId: 'stopped', text: 'stopped words', language: 'en', modelPackId: null }); });
         expect(onTranscription).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
+    it('discards a plugin recording while Retry is transcribing and ignores its late result', async () => {
+        voiceSettingState.current = READY_VOICE_SETTING;
+        seedComposerSettings();
+        await registerLocalConversationAdapter();
+        const { PluginDictationButton } = await import('@/components/plugins/surfaces/PluginDictationButton');
+        const onTranscription = vi.fn();
+        const screen = await renderScreen(<PluginDictationButton testID={DICTATION_TEST_ID} onTranscription={onTranscription} />);
+        const respond = machineRpc.getMockImplementation()!;
+        let resolveRetry: ((result: unknown) => void) | undefined;
+        let transcriptions = 0;
+        machineRpc.mockImplementation((request: { method: string }) => {
+            if (!request.method.endsWith('stt.transcribe')) return respond(request);
+            if (++transcriptions === 1) throw new Error('test transcription failed');
+            return new Promise(resolve => { resolveRetry = resolve; });
+        });
+        await screen.pressByTestIdAsync(DICTATION_TEST_ID);
+        await waitForHomeGovernance(() => expect(voiceDictationController.getSnapshot().status).toBe('listening'));
+        await screen.pressByTestIdAsync(DICTATION_TEST_ID);
+        await waitForHomeGovernance(() => expect(voiceDictationController.getSnapshot().failure?.canRetry).toBe(true));
+        await act(async () => { screen.pressByTestId(`${DICTATION_TEST_ID}-retry`); });
+        await waitForHomeGovernance(() => expect(resolveRetry).toBeDefined());
+        try {
+            await act(async () => { screen.pressByTestId(`${DICTATION_TEST_ID}-discard`); });
+            await waitForHomeGovernance(() => expect(voiceDictationController.getSnapshot()).toEqual({ sessionId: null, status: 'idle' }));
+        } finally {
+            await act(async () => { resolveRetry!({ ok: true, requestId: 'late-retry', text: 'late words', language: 'en', modelPackId: null }); });
+        }
+        expect(onTranscription).not.toHaveBeenCalled();
+        expect(screen.findByTestId(`${DICTATION_TEST_ID}-discard`)).toBeNull();
         await screen.unmount();
     });
 
@@ -1055,6 +1133,75 @@ describe('AgentInput mounts the Voice composer', () => {
         await screen.unmount();
     });
 
+    it.each(['off', 'succeeded', 'failed'] as const)('finishes composer dictation with cleanup %s and leaves the words in the draft', async (cleanup) => {
+        voiceSettingState.current = READY_VOICE_SETTING;
+        const onChangeText = vi.fn();
+        const onSend = vi.fn();
+        getStorage().getState().applySettingsLocal({ voiceCleanupRunnerV1: cleanup === 'off' ? null : 'inherit' });
+        seedComposerSettings();
+        await registerLocalConversationAdapter();
+        installSessionActionFixture({ homes: home, storage: getStorage(), serverId: composerServerId, session: {
+            id: 'session-1', encryptionMode: 'plain', metadata: { path: '/repo', host: 'fixture', homeDir: '/home/fixture', machineId: 'speech-machine' },
+        } });
+        const respond = machineRpc.getMockImplementation()!;
+        const run = { runId: 'cleanup-run', callId: 'cleanup-call', sidechainId: 'cleanup-sidechain' };
+        machineRpc.mockImplementation((request: { method: string; params: unknown }) => {
+            if (request.method === 'capabilities.describe') return { protocolVersion: 1, checklists: {},
+                capabilities: [{ id: 'tool.executionRuns', kind: 'tool',
+                    protocol: { version: 2, available: true, features: { startAndWait: true } } }] };
+            if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1) return run;
+            if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT) return { ok: true, status: cleanup, result: {
+                run: { ...run, intent: 'task', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
+                    retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', status: cleanup, startedAtMs: 1, finishedAtMs: 2,
+                    ...(cleanup === 'failed' ? { error: { code: 'execution_run_failed' } } : {}) },
+                ...(cleanup === 'succeeded' ? { latestToolResult: { text: 'Fresh words.' } } : {}),
+            } };
+            return respond(request);
+        });
+        const screen = await renderScreen(await sessionComposerScene({ onChangeText, onSend }));
+        await screen.pressByTestIdAsync(DICTATION_TEST_ID);
+        await waitForHomeGovernance(() => expect(voiceDictationController.getSnapshot().status).toBe('listening'));
+        await screen.pressByTestIdAsync(DICTATION_TEST_ID);
+        await waitForHomeGovernance(() => expect(onChangeText).toHaveBeenCalledOnce());
+        const starts = machineRpc.mock.calls.filter(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1);
+        expect(starts).toHaveLength(cleanup === 'off' ? 0 : 1);
+        if (cleanup !== 'off') {
+            expect(starts[0]?.[0].params).toMatchObject({ start: { intentInput: { taskId: 'voice_cleanup', input: { transcript: 'fresh words' } } } });
+            expect(machineRpc.mock.calls.some(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT)).toBe(true);
+        }
+        expect(onChangeText).toHaveBeenCalledWith(cleanup === 'succeeded' ? 'Fresh words.' : 'fresh words');
+        expect(onSend).not.toHaveBeenCalled();
+        expect(Boolean(screen.findByTestId('agent-input-dictation-recovery'))).toBe(cleanup === 'failed');
+        await screen.unmount();
+    });
+
+    it('uses the Cancel policy while the composer is transcribing even when Start has the opposite policy', async () => {
+        voiceSettingState.current = READY_VOICE_SETTING;
+        const screen = await renderSessionComposer();
+        await screen.pressByTestIdAsync(DICTATION_TEST_ID);
+        let resolveTranscription: ((value: unknown) => void) | undefined;
+        const respond = machineRpc.getMockImplementation()!;
+        machineRpc.mockImplementation((request: { method: string }) => request.method.endsWith('stt.transcribe')
+            ? new Promise(resolve => { resolveTranscription = resolve; }) : respond(request));
+        await act(async () => { screen.pressByTestId(DICTATION_TEST_ID); });
+        await waitForHomeGovernance(() => expect(resolveTranscription).toBeDefined());
+        const disable = (actionId: 'ui.voice_global.dictation.start' | 'ui.voice_global.dictation.cancel') => act(async () => {
+            getStorage().getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+                actions: { [actionId]: { disabledSurfaces: ['ui'] } } }) });
+        });
+        try {
+            await disable('ui.voice_global.dictation.cancel');
+            expect(screen.findByTestId(DICTATION_TEST_ID)?.props.disabled).toBe(true);
+            await disable('ui.voice_global.dictation.start');
+            expect(screen.findByTestId(DICTATION_TEST_ID)?.props.disabled).not.toBe(true);
+            await act(async () => { screen.pressByTestId(DICTATION_TEST_ID); });
+            await waitForHomeGovernance(() => expect(voiceDictationController.getSnapshot().status).toBe('idle'));
+        } finally {
+            await act(async () => { resolveTranscription!({ ok: true, requestId: 'late', text: 'late words', language: 'en', modelPackId: null }); });
+            await screen.unmount();
+        }
+    });
+
     it('uses the specified mic-off glyph while field dictation is active', async () => {
         voiceSettingState.current = READY_VOICE_SETTING;
         const screen = await renderSessionComposer();
@@ -1068,6 +1215,36 @@ describe('AgentInput mounts the Voice composer', () => {
         expect(icons).toHaveLength(1);
         expect(icons[0]!.props.name).toBe('microphone-slash');
 
+        await screen.unmount();
+    });
+
+    it.each(['oversized', 'size unavailable'] as const)('offers recording recovery in the composer when the recording is %s', async (problem) => {
+        voiceSettingState.current = READY_VOICE_SETTING;
+        const { VOICE_DICTATION_LIMITS } = await import('@/voice/dictation/VoiceDictationController');
+        const onChangeText = vi.fn();
+        const screen = await renderSessionComposer({ onChangeText });
+        let sizeReads = 0;
+        setRuntimeFetch(async (url, init) => {
+            if (String(url) !== 'blob:agentinput-dictation') return home.request(url, init);
+            if (problem === 'oversized') return new Response(new Blob([new Uint8Array(VOICE_DICTATION_LIMITS.recordedAudioBytes + 1)]));
+            if (++sizeReads === 1) throw new Error('test recording size unavailable');
+            return new Response(new Blob(['spoken-words']));
+        });
+        await screen.pressByTestIdAsync(DICTATION_TEST_ID);
+        await waitForHomeGovernance(() => expect(voiceDictationController.getSnapshot().status).toBe('listening'));
+        await screen.pressByTestIdAsync(DICTATION_TEST_ID);
+        const recovery = 'agent-input-dictation-recovery';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${recovery}-discard`)).not.toBeNull());
+        if (problem === 'oversized') {
+            expect(screen.findByTestId(`${recovery}-retry`)).toBeNull();
+            await screen.pressByTestIdAsync(`${recovery}-discard`);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${recovery}-discard`)).toBeNull());
+            expect(onChangeText).not.toHaveBeenCalled();
+        } else {
+            await waitForHomeGovernance(() => expect(voiceDictationController.getSnapshot().failure?.canRetry).toBe(true));
+            await screen.pressByTestIdAsync(`${recovery}-retry`);
+            await waitForHomeGovernance(() => expect(onChangeText).toHaveBeenCalledWith('fresh words'));
+        }
         await screen.unmount();
     });
 

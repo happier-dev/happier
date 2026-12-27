@@ -1735,9 +1735,11 @@ describe('createVoiceDictationController', () => {
             failure: {
                 kind: 'provider_error',
                 reason: 'recorded_audio_limit_exceeded',
-                canRetry: true,
+                canRetry: false,
             },
         });
+        await expect(controller.retry('session-1')).resolves.toEqual({ kind: 'cancelled' });
+        expect(transcribeRecordedAudio).toHaveBeenCalledOnce();
         await controller.discard('session-1');
         expect(deleteRecordedAudio).toHaveBeenCalledTimes(2);
     });
