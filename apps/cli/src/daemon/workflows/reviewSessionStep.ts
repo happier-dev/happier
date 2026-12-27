@@ -4,11 +4,13 @@ import type { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/act
 import type { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import { ReviewPreparedRoundV1Schema, ReviewSessionInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { ScmComparisonCaptureOutputSchema, ScmDiffFileResponseSchema, type ScmComparisonCaptureActionInput, type ScmDiffFileActionRequest } from '@happier-dev/protocol/scm';
+import { projectReviewQuestionSummaryV1 } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import type { ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ReviewCommentWorkspaceV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 
+import { createSessionReviewAnswerRunRef } from '@/agent/reviews/normalize/sessionReviewAnswer';
 import { normalizeParsedReviewContent } from '@/agent/reviews/normalize/normalizeStrictJsonReviewOutput';
 import { parseTrailingJsonObject } from '@/agent/executionRuns/profiles/shared/parseTrailingJsonObject';
 import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
@@ -107,11 +109,20 @@ export async function materializeWorkflowSessionReview(input: WorkflowSessionRev
       sessions: [{ serverId: input.serverId, sessionId: input.sessionId }],
     },
   });
+  const questionSummary = projectReviewQuestionSummaryV1({
+    ...content,
+    runRef: createSessionReviewAnswerRunRef({
+      runId: input.params.runId,
+      localInputId: input.localInputId,
+      agentId: input.agentId,
+    }),
+  });
   const materialization = materialized.status === 'materialized' ? { kind: 'complete' as const }
     : { kind: materialized.status, errorCode: materialized.failures[0]?.errorCode ?? 'review_comment_request_failed' };
   return { kind: 'completed', resultEncoding: 'typed', result: projectNativeJsonValueForTransport({
     reviewRound, reviewedFingerprint: null, commentIds: [...materialized.commentIds],
     perEngineOutcome: [{ key: step.reviewerId, outcome: content.reviewOutcome === 'failed' ? 'failed' : 'completed',
-      reviewOutcome: content.reviewOutcome, quality: content.quality, materialization, finishedAt: Date.now() }],
+      reviewOutcome: content.reviewOutcome, quality: content.quality, materialization,
+      ...(questionSummary ? { questionSummary } : {}), finishedAt: Date.now() }],
   } satisfies z.infer<typeof ReviewStartTerminalValueV1Schema>) };
 }

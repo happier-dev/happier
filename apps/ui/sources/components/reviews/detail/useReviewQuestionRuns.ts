@@ -19,7 +19,7 @@ import type { ReviewFindingsMember } from '../finding/useReviewFindingsModel';
 import { reviewRoundReviewerName, reviewRoundRunReviewerId } from '../reviewRoundReviewers';
 
 type Reference = Extract<ReviewRunReferenceV1, { kind: 'execution' }>;
-type ReviewRunMember = ReviewFindingsMember & Readonly<{ overviewMarkdown: string }>;
+type ReviewRunMember = ReviewFindingsMember & Readonly<{ overviewMarkdown: string; reviewerContentKey: string }>;
 export type ReviewQuestionRunsUnavailableReason = 'temporarily_unavailable' | 'run_missing' | 'read_failed';
 export type ReviewQuestionRunsState =
     | Readonly<{ kind: 'loading' | 'no_questions' | 'ready' }>
@@ -83,10 +83,12 @@ export function useReviewQuestionRuns(params: Readonly<{
     const storedMembers = React.useMemo((): readonly ReviewRunMember[] => {
         if (!params.enabled || summaries === undefined) return EMPTY_MEMBERS;
         return summaries.map(summary => {
-            const reference = round?.runs.find(run => run.kind === 'execution' && run.runId === summary.runRef.runId);
+            const { runId, callId, backendId } = summary.runRef;
+            const reference = round?.runs.find(run => run.runId === runId);
+            const reviewerContentKey = reference?.kind === 'workflow' ? JSON.stringify([runId, callId]) : runId;
             const sessionId = reference?.kind === 'execution' ? reference.sessionId ?? null : null;
             const machineId = reference?.kind === 'execution' ? reference.machineId : null;
-            return { runId: summary.runRef.runId, backendId: summary.runRef.backendId,
+            return { runId, backendId, reviewerContentKey,
                 reviewerLabel: round ? reviewRoundReviewerName(round, summary.reviewerId, roster) : summary.runRef.backendId,
                 sessionId, machineId, followUp: resolveReviewFollowUpAvailability(summary.runRef, { machineId }),
                 overviewMarkdown: summary.overviewMarkdown ?? '', questions: summary.questions, assumptions: summary.assumptions,
@@ -146,7 +148,7 @@ export function useReviewQuestionRuns(params: Readonly<{
                         const payload = response.reviewFindings;
                         const normalized = payload ? normalizeReviewFindingsMessagePayload(payload) : null;
                         const member: ReviewRunMember | null = normalized ? {
-                            runId: reference.runId, backendId: normalized.runRef.backendId,
+                            runId: reference.runId, backendId: normalized.runRef.backendId, reviewerContentKey: reference.runId,
                             reviewerLabel: resolveExecutionRunBackendLabel(response.run.backendTarget) ?? normalized.runRef.backendId,
                             sessionId: reference.sessionId ?? null, machineId: reference.machineId,
                             followUp: resolveReviewFollowUpAvailability(normalized.runRef, {

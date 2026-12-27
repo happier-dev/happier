@@ -43,6 +43,8 @@ export { projectReviewFindingRoots } from './reviewFindingRoots';
 import type { ReviewFindingBulkDecisionResult } from '@/sync/domains/reviews/comments/reviewRunComments';
 
 export type ReviewFindingsMember = ReviewMember & Readonly<{
+    /** Review content can have multiple producers within one Workflow Run. */
+    reviewerContentKey?: string;
     /** The producing Session, when admitted for reviewer follow-up. */
     sessionId: string | null;
     /** Where the reviewer ran: a reviewer without a Session is reached there. */

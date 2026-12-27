@@ -16,7 +16,12 @@ import { Typography } from '@/constants/Typography';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
-type QuestionMember = Readonly<{ runId: string; reviewerLabel: string; followUp: ReviewFollowUpAvailability }>;
+type QuestionMember = Readonly<{
+    runId: string;
+    reviewerContentKey?: string;
+    reviewerLabel: string;
+    followUp: ReviewFollowUpAvailability;
+}>;
 export type ReviewQuestionTarget<Member extends QuestionMember> = Readonly<{ member: Member; question: ReviewQuestion }>;
 
 /** The same retained reviewer questions on the Run page and the native Review page. */
@@ -28,7 +33,7 @@ export function ReviewQuestions<Member extends QuestionMember>(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     return <>{props.questions.map(({ member, question }) => (
-        <View key={`${member.runId}:${question.id}`} testID={`review-question:${question.id}`} style={styles.question}>
+        <View key={`${member.reviewerContentKey ?? member.runId}:${question.id}`} testID={`review-question:${question.id}`} style={styles.question}>
             <Icon name="question" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
             <View style={styles.questionBody}>
                 <Text style={styles.questionEyebrow}>

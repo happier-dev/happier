@@ -1168,7 +1168,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           title={t('session.reviewFindings.assumptionsTitle')}
           description={t('reviewWalkthrough.detail.assumptionsDescription')}>
           <BareSectionContent><View style={styles.assumptions}>
-            {findings.assumptions.map(({ member, assumption }) => <Text key={`${member.runId}:${assumption.id}`} selectable variant="body"
+            {findings.assumptions.map(({ member, assumption }) => <Text key={`${member.reviewerContentKey ?? member.runId}:${assumption.id}`} selectable variant="body"
               testID={`review-detail:assumption:${assumption.id}`} style={styles.assumption}>
               {(round?.reviewerIds.length ?? 0) > 1 ? `${member.reviewerLabel} · ` : null}{withInlineCode(assumption.text, Typography.variant('body').fontSize)}
             </Text>)}
@@ -1177,14 +1177,14 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         {/* Each reviewer's overview, at the foot after the findings it explains (lab decision 5): it restates the verdict and
             names what it covered or withheld, so it never stands between the person and the findings (J5 D2). */}
         {reviewOverview && !overviewLeads ? <ItemGroup title={t('settings.overview')}>
-          {overviewMembers.map(member => <CountedDisclosureItem key={member.runId}
+          {overviewMembers.map(member => <CountedDisclosureItem key={member.reviewerContentKey}
             testID={`review-detail:overview:${member.runId}`} title={member.reviewerLabel}>
             <SectionContentRow showDivider={false}>
               <MarkdownView markdown={member.overviewMarkdown} agentTexMath textStyle={styles.prose} />
             </SectionContentRow>
           </CountedDisclosureItem>)}
         </ItemGroup> : null}
-        {reviewOverview && overviewLeads ? overviewMembers.map(member => <ItemGroup key={member.runId}
+        {reviewOverview && overviewLeads ? overviewMembers.map(member => <ItemGroup key={member.reviewerContentKey}
           testID={`review-detail:overview:${member.runId}`} title={member.reviewerLabel} surface="none">
           {/* Review prose, set like the finding page body: on the title's edge, at the review body size. */}
           <BareSectionContent><MarkdownView markdown={member.overviewMarkdown} agentTexMath textStyle={styles.prose} /></BareSectionContent>

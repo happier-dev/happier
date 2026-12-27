@@ -15,6 +15,15 @@ export function readSessionReviewInput(meta: unknown): SessionReviewInput | unde
   return parsed.success ? parsed.data[SESSION_REVIEW_INPUT_META_KEY] : undefined;
 }
 
+/** Bind a Session review to the Workflow input that actually produced it. */
+export function createSessionReviewAnswerRunRef(input: Readonly<{
+  runId: string;
+  localInputId: string;
+  agentId: string;
+}>): ReviewFindingsV2['runRef'] {
+  return { runId: input.runId, callId: input.localInputId, backendId: input.agentId };
+}
+
 /**
  * Says what a reviewer Session's message is: the findings card an Execution Run's result gets, or
  * null for anything that isn't its complete answer. The run reference is the one its comments carry.
@@ -30,7 +39,7 @@ export function createSessionReviewAnswerDescriber(input: Readonly<{
   return (text) => {
     const content = normalizeParsedReviewContent({ value: parseTrailingJsonObject(text), generatedAtMs: Date.now() });
     return content && { kind: 'review_findings.v2', payload: { ...content,
-      runRef: { runId: provenance.runId, callId: localInputId, backendId: agentId },
+      runRef: createSessionReviewAnswerRunRef({ runId: provenance.runId, localInputId, agentId }),
       sessionReview: review } satisfies ReviewFindingsV2 };
   };
 }

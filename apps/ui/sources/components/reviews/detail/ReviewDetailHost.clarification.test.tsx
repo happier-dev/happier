@@ -204,3 +204,45 @@ it('says the only reviewer\'s overview once when it is the summary under the ver
     expect(longer.getTextContent()).toContain('It does not cover shared documents.');
   } finally { await longer.unmount(); }
 });
+
+it('keeps the notes of two Session reviewers on the same Workflow Run distinct', async () => {
+  const reviewId = 'session-review';
+  const workflowRunId = 'review-workflow';
+  const reviewers = [
+    { id: 'permissions', name: 'Permissions reviewer' },
+    { id: 'navigation', name: 'Navigation reviewer' },
+  ];
+  const reviewerQuestionSummaries = reviewers.map(({ id }) => ({
+    reviewerId: id,
+    runRef: { runId: workflowRunId, callId: `${id}-input`, backendId: 'claude' },
+    overviewMarkdown: `Reviewed ${id}.`,
+    questions: [{ id: 'q1', text: `Who owns ${id}?`, status: 'open' }],
+    assumptions: [{ id: 'a1', text: `Existing ${id} will be preserved.` }],
+  }));
+  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://session-review.test', request: async url =>
+    new URL(String(url)).pathname === '/v1/reviews/comments' ? Response.json({ items: [], cursor: null }) : null });
+  const artifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Review', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Review' },
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
+      reviewerIds: reviewers.map(({ id }) => id), reviewerDisplayNames: { permissions: 'Permissions reviewer', navigation: 'Navigation reviewer' },
+      runs: [{ kind: 'workflow', runId: workflowRunId }], reviewerQuestionSummaries }] }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1,
+    seq: 1, createdAt: 1, updatedAt: 1 } satisfies DecryptedArtifact;
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const consoleErrors = vi.spyOn(console, 'error');
+  try {
+    const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
+    try {
+      await vi.waitFor(() => {
+        for (const { id, name } of reviewers) {
+          expect(screen.getTextContent()).toContain(name);
+          expect(screen.getTextContent()).toContain(`Who owns ${id}?`);
+          expect(screen.getTextContent()).toContain(`Existing ${id} will be preserved.`);
+          expect(screen.getTextContent()).toContain(`Reviewed ${id}.`);
+        }
+      });
+      expect(consoleErrors.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([]);
+    } finally { await screen.unmount(); }
+  } finally { consoleErrors.mockRestore(); }
+});
