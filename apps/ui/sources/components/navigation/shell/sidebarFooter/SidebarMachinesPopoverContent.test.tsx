@@ -1311,7 +1311,7 @@ describe('SidebarMachinesPopoverContent', () => {
         try {
             await act(async () => machineResourceStore.read({ ...SCOPE, expectedAccountId: SCOPE.accountId, machineId: 'mine', view: 'summary' }));
             const row = () => screen.findByTestId(`sidebar-machines-row.${HOME}.mine.summary`)!;
-            const meterValues = () => row().findAllByType(CapacityBar).map(meter => Math.round(meter.props.value * 100));
+            const meterValues = () => row().findAllByType(CapacityBar).map(meter => Math.round(meter.props.value! * 100));
             expect(meterValues()).toEqual([20, 20, 40]);
             expect(row().findAllByType(StackedSeriesChart)).toHaveLength(0);
             await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryStyle: 'sparklines' }));

@@ -179,7 +179,7 @@ describe('AppRailMachines', () => {
             expect.soft(label()).toContain(guard.id);
             expect.soft(machinesRailSeenState.read(railScopeKey())?.guardSeenAt).toBe(0);
             const button = screen.root.findByType(SidebarFooterPopoverButton);
-            await act(async () => button.props.onOpenIntent());
+            await act(async () => button.props.onOpenIntent!());
             expect(machinesRailSeenState.read(railScopeKey())!.guardSeenAt).toBeGreaterThan(at);
             expect(screen.findByTestId('app-rail-machines-badge')).toBeNull();
         } finally { storage.setState(previous); }

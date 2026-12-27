@@ -96,7 +96,7 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
                     ...(hasIncludedQuota ? [{
                         meterId: 'weekly',
                         label: 'Weekly',
-                        unit: 'unknown',
+                        unit: 'unknown' as const,
                         remainingPct: 80,
                         utilizationPct: 20,
                         used: null,
@@ -105,7 +105,7 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
                         resetsAt: null,
                         status: 'ok' as const,
                         confidence: 'exact' as const,
-                        details: { limitCategory: 'usage_limit' },
+                        details: { limitCategory: 'usage_limit' as const },
                     }] : []),
                     {
                         meterId: 'credits',

@@ -2977,9 +2977,9 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         ...base,
         recordKey, recordId: buildProviderAccountUsageRecordId(recordKey), providerId: recordKey.providerId,
         meters: [
-          ...base.meters.map(meter => rateLimited ? { ...meter, details: { limitCategory: 'rate_limit' } } : meter),
+          ...base.meters.map(meter => rateLimited ? { ...meter, details: { limitCategory: 'rate_limit' as const } } : meter),
           { meterId: 'credits', label: 'Credits', used: null, limit: null, remaining, unit: 'credits',
-            utilizationPct: null, resetsAt: null, status: 'ok' },
+            utilizationPct: null, resetsAt: null, status: 'ok', details: {} },
         ],
       }, { sources: [{ serviceId, profileId: observedProfile, bindingKind: 'profile' }], live: true });
     };
