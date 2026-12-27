@@ -1457,9 +1457,15 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         // headerless list instead moves its existing DOM focus with the roving row.
         if (!focusLeftWithStep && !listbox?.contains(document.activeElement)) return;
         const row = document.getElementById(activeDescendantId);
+        // A virtualized row far away is drawn only once the list stands on it. The list itself holds the keys until
+        // then; on the row left behind, Enter would choose that one.
+        if (!row) {
+            listbox?.focus({ preventScroll: true });
+            return;
+        }
         // Focus already stands in this row (its control took it): the row became active because of it.
-        if (row?.contains(document.activeElement)) return;
-        const target = row && (row.tabIndex >= 0 ? row : row.querySelector<HTMLElement>('[tabindex="0"]'));
+        if (row.contains(document.activeElement)) return;
+        const target = row.tabIndex >= 0 ? row : row.querySelector<HTMLElement>('[tabindex="0"]');
         target?.focus({ preventScroll: true });
     }, [activeDescendantId, listboxId, showSearchHeader]);
 
@@ -1717,6 +1723,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             focusedOptionIndex={virtualizedOptionSource === undefined ? undefined : focus.focusedIndex}
             scrollTargetOptionId={bodyScrollTargetOptionId}
             listboxId={listboxId}
+            rovingDescendantId={showSearchHeader ? undefined : activeDescendantId}
             accessibilityLabel={props.listAccessibilityLabel}
             onSelect={onSelect}
             onPushStep={handlePushStep}

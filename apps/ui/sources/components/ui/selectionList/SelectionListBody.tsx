@@ -104,6 +104,8 @@ export type SelectionListBodyProps = Readonly<{
     focusedOptionIndex?: number;
     scrollTargetOptionId?: string | null;
     listboxId: string;
+    /** See `buildSelectionListContainerA11yProps`. */
+    rovingDescendantId?: string;
     accessibilityLabel?: string;
     onSelect: (id: string, option: SelectionListOption) => void;
     onPushStep: (step: SelectionListStep) => void;
@@ -322,6 +324,7 @@ function SelectionListBodyPlannedContent(props: SelectionListBodyProps & Readonl
             columnCount,
             accessibilityLabel: props.accessibilityLabel,
             multiselectable: props.multiselectable,
+            rovingDescendantId: props.rovingDescendantId,
         });
     const bodyTestId = isMeasure
         ? undefined
@@ -545,6 +548,7 @@ function SelectionListBodyDirectVirtualizedSource(props: SelectionListBodyProps 
             columnCount: 1,
             accessibilityLabel: props.accessibilityLabel,
             multiselectable: props.multiselectable,
+            rovingDescendantId: props.rovingDescendantId,
         });
     const bodyTestId = isMeasure
         ? undefined
