@@ -1,12 +1,13 @@
 import { expect, it } from 'vitest';
 
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { saveAccountSettings, saveActiveAccountSettingsScope } from '@/sync/domains/state/accountSettingsPersistence';
 
 it('paints scoped settings before transport without acknowledging or activating the cached Account', async () => {
-    const scope = { serverId: 'startup-home', accountId: 'startup-account' };
+    const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'startup-account' };
     const saved = settingsParse({ homeAtmosphere: { ...settingsDefaults.homeAtmosphere, source: 'picture' },
         analyticsOptOut: true, showLineNumbers: false });
     expect(saved.homeAtmosphere.source).toBe('picture');

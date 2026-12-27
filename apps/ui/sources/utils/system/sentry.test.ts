@@ -311,7 +311,8 @@ describe('utils/system/sentry (crash reports opt-out)', () => {
         if (settings) {
             const { saveActiveAccountSettingsScope, saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
             const { settingsParse } = await import('@/sync/domains/settings/settings');
-            const scope = { serverId: 'srv_sentry', accountId: 'acct_sentry' };
+            const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverProfiles');
+            const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'acct_sentry' };
             saveActiveAccountSettingsScope(scope);
             saveAccountSettings(scope, settingsParse(settings), 2);
         }

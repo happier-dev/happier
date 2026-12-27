@@ -83,7 +83,8 @@ async function persistAcknowledgedAccountSettings(
   const { saveActiveAccountSettingsScope, saveAccountSettings } =
     await import('@/sync/domains/state/accountSettingsPersistence');
   const { settingsParse } = await import('@/sync/domains/settings/settings');
-  const scope = { serverId: 'srv_consent', accountId: 'acct_consent' };
+  const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverProfiles');
+  const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'acct_consent' };
   saveActiveAccountSettingsScope(scope);
   saveAccountSettings(scope, settingsParse(settings), 3);
 }
@@ -230,6 +231,47 @@ describe('tracking consent', () => {
     tracking.identify('anon-1', {});
 
     expect(sentEvents()).toEqual([]);
+  });
+
+  it('starts each browser tab with the choice of its own Home, not of the Home used last', async () => {
+    const tab = new Map<string, string>();
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('document', {});
+    vi.stubGlobal('sessionStorage', {
+      getItem: (key: string) => tab.get(key) ?? null,
+      setItem: (key: string, value: string) => void tab.set(key, value),
+      removeItem: (key: string) => void tab.delete(key),
+    });
+    try {
+      const { setActiveServerId, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+      const { saveAccountSettings, saveActiveAccountSettingsScope } = await import('@/sync/domains/state/accountSettingsPersistence');
+      const { settingsParse } = await import('@/sync/domains/settings/settings');
+      const homes = [
+        await upsertServerProfile({ serverUrl: 'https://private.example.test', name: 'private' }),
+        await upsertServerProfile({ serverUrl: 'https://open.example.test', name: 'open' }),
+      ];
+      const scopes = homes.map((home) => ({ serverId: home.id, accountId: `account-${home.id}` }));
+      saveAccountSettings(scopes[0]!, settingsParse({ analyticsOptOut: true, crashReportsOptOut: true, showLineNumbers: false }), 3);
+      saveAccountSettings(scopes[1]!, settingsParse({ showLineNumbers: true }), 3);
+      saveActiveAccountSettingsScope(scopes[1]!); // The other tab, with the open Home, was used last.
+      const { loadStartupAccountPrivacyChoices, loadStartupAccountSettings } = await import('@/sync/domains/state/startupAccountSettings');
+
+      await setActiveServerId(homes[0]!.id, { scope: 'tab' });
+      (await importTracking()).capture('private_tab');
+      expect(sentEvents()).toEqual([]);
+      expect(loadStartupAccountPrivacyChoices()).toBeNull();
+      expect(loadStartupAccountSettings().scope).toBeNull();
+
+      await setActiveServerId(homes[1]!.id, { scope: 'tab' });
+      expect(loadStartupAccountPrivacyChoices()).toEqual({ analyticsOptOut: false, crashReportsOptOut: false });
+      expect(loadStartupAccountSettings().scope).toEqual(scopes[1]);
+
+      // A link names its Home before the tab has changed to it.
+      vi.stubGlobal('window', { location: { href: `https://app.example.test/?serverId=${homes[0]!.id}`, origin: 'https://app.example.test' } });
+      expect(loadStartupAccountPrivacyChoices()).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('returns to holding after logout until the next Account settings are known', async () => {

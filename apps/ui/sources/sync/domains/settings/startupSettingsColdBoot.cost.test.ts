@@ -7,6 +7,7 @@ import { createPluginAccountCollectionContractBootstrap } from '@/sync/api/plugi
 import { createActivePluginAccountAvailabilityProjectionHydrator } from '@/sync/api/plugins/availability/pluginAvailabilityProjection';
 import { decodeBundledDeclarationJson, encodeBundledDeclarationJson } from '@/sync/domains/plugins/availability/bundledDeclarationJsonCodec.mjs';
 import { settingsDefaults, settingsParse } from './settings';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 import { loadStartupAccountPrivacyChoices } from '@/sync/domains/state/startupAccountSettings';
 import { saveAccountSettings, saveActiveAccountSettingsScope } from '@/sync/domains/state/accountSettingsPersistence';
 
@@ -29,7 +30,7 @@ describe('W19-A cold-boot settings, collection claim, and bundled declaration co
             const { __w19aParityProbe__: _probe, ...rest } = parsedWithUnknownKey;
             expect(rest).toEqual(settingsDefaults);
 
-            const scope = { serverId: 'srv-cold-boot', accountId: 'acc-cold-boot' };
+            const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'acc-cold-boot' };
             saveAccountSettings(scope, { ...settingsDefaults, analyticsOptOut: true, crashReportsOptOut: false }, 3);
             saveActiveAccountSettingsScope(scope);
             parseSpy.mockClear();

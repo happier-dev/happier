@@ -145,7 +145,8 @@ describe('tracking (feature gate)', () => {
         vi.resetModules();
         const { saveActiveAccountSettingsScope, saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
         const { settingsParse } = await import('@/sync/domains/settings/settings');
-        const scope = { serverId: 'srv_gate', accountId: 'acct_gate' };
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverProfiles');
+        const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'acct_gate' };
         saveActiveAccountSettingsScope(scope);
         saveAccountSettings(scope, settingsParse({ analyticsOptOut: true }), 7);
 
