@@ -293,13 +293,12 @@ describe('Internal Task Action revisions', () => {
       const finish = collectWorkflowLeavesV1(starter.definition).find(leaf => leaf.id === 'finish-task');
       if (finish?.kind !== 'action' || finish.input.claim?.kind !== 'text') throw new Error('Missing incident finish claim');
       const binding = finish.input.claim;
-      const configured = { sentryIssueId: 'incident-53', ...deployTo };
       const claim = renderWorkflowActionTextV1(binding.document, 'json', index => {
         const reference = binding.input[index];
-        if (reference?.kind === 'result') return handoff.prRef.url;
-        if (reference?.kind === 'input' && Object.hasOwn(configured, reference.name)) {
-          return configured[reference.name as keyof typeof configured];
-        }
+        if (reference?.kind === 'result' && reference.producer.blockId === 'work') return handoff.prRef.url;
+        if (reference?.kind === 'result' && reference.producer.blockId === 'read-task-origin') return 'incident-53';
+        if (reference?.kind === 'result' && reference.producer.blockId === 'read-environment') return deployTo.projectSourceId;
+        if (reference?.kind === 'input' && reference.name === 'environment') return deployTo.environmentId;
         throw new Error('Unexpected incident finish reference');
       });
       if (!claim.ok) throw new Error('Invalid incident finish claim');
