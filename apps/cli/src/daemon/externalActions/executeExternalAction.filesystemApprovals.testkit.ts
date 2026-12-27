@@ -225,6 +225,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     || actionId === 'projects.service.relocate';
   const ingressRefusals = vi.spyOn(logger, 'warnLocalFile');
   const deploymentAction = actionId.startsWith('deployments.') || actionId === 'projects.readiness.read';
+  const runLookup = actionId === 'execution.run.get';
   const workflowAction = actionId === 'workflow.trigger.run_now' || actionId === 'workflow.run.start';
   let deploymentChildDelivery: ((job: ReturnType<typeof DeploymentChildRpcV1Schema.parse>, result: unknown) => Promise<void>) | undefined;
   const accountSockets: ReturnType<typeof createApiSessionSocketStub>[] = [];
@@ -564,7 +565,8 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     const path = new URL(String(url)).pathname;
     networkPaths.push('FETCH ' + path);
     if (path !== '/v1/features' && path !== '/v1/features/authenticated') throw new Error('Unexpected Home fetch ' + path);
-    return Response.json({ features: workflowAction || cliPolicy?.stopPolicy === 'before' ? { workflows: { enabled: true }, automations: { enabled: true } }
+    return Response.json({ features: runLookup ? { execution: { runs: { enabled: true } } }
+      : workflowAction || cliPolicy?.stopPolicy === 'before' ? { workflows: { enabled: true }, automations: { enabled: true } }
       : deploymentAction ? { deployments: { enabled: true } }
       : serviceAction ? { localServices: { enabled: true,
       inventory: { enabled: true }, launcher: { enabled: true }, actions: { enabled: true }, managed: { enabled: true }, preview: { enabled: true } },
@@ -1249,7 +1251,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     runtime: { serverId: 'srv_n2', serverHttpBaseUrl: params.serverHttpBaseUrl, machineId: ref.machineId,
       accountId: 'account', readCredentials: async () => { throw new Error('Admitted Open must use its requester projection'); },
       setupPreparation: { nativeIo: nativeIo.commandIo, platform: { os: 'linux', arch: 'x64' } } } });
-  const features = serviceAction || deploymentAction || workflowAction || actionId === 'machines.terminal.open'
+  const features = runLookup || serviceAction || deploymentAction || workflowAction || actionId === 'machines.terminal.open'
     ? await api.getServerFeaturesSnapshot({ refresh: true }) : undefined;
   api.setServerFeaturesSnapshotProvider(() => features);
   if (actionId === 'machines.terminal.open') {
@@ -1515,7 +1517,8 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     serverId: 'srv_n2', serverBaseUrl: params.serverHttpBaseUrl, externalActionAccountId: cliPolicy?.machineCustodianAccountId ?? 'account',
     api, connectedServicesMaterializationBaseDir: join(directory, 'connected-services'),
     ...(connectedAccountPurposeBindingRuntime ? { sessionConnectedAccountProcessRuntime: connectedAccountPurposeBindingRuntime } : {}),
-    ...(serviceAction ? { runtimeActionExecute, resolveServerFeaturesSnapshot: () => features } : {}),
+    ...(serviceAction ? { runtimeActionExecute } : {}),
+    ...(serviceAction || runLookup ? { resolveServerFeaturesSnapshot: () => features } : {}),
     ...(actionId === 'projects.service.relocate' || returnFixture ? { resolveWorkspaceSyncHandoffAdapter: () => workerWorkspaceSync?.handoffAdapter ?? null } : {}),
     daemonSessionMutationCustody: { stageTranscriptEvent: async () => { throw new Error('Unexpected Session event'); },
       stageTranscriptMessage: async () => { throw new Error('Unexpected Session message'); } },
@@ -1555,7 +1558,8 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
   const prepareRequester = installed.prepareRequesterAccountContext;
   const registration = client.setRPCHandlers({ spawnSession: async () => { throw new Error('Open must never start an Agent'); },
     stopSession: async () => true, requestShutdown() {} }, { actionsSettingsProvider: settings,
-    externalActionIngressOwner: installed });
+    externalActionIngressOwner: installed, ...(runLookup
+      ? { resolveServerFeaturesSnapshot: () => features, getServerFeaturesSnapshot: () => features } : {}) });
   if (returnFixture) sessionsRole = await activateSessionsRoleForMachineClient(client, registration);
   if (actionId === 'deployments.templates.instantiate') client.registerDeploymentChildRoutes(new AbortController().signal);
   const connectInstalledMachine = async () => {
@@ -1737,15 +1741,27 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         }).execute(actionId, input, { surface: 'cli', authority: 'present_user', actionRequestId: 'standalone-script' });
       } finally { await app.close(); }
     },
+    async retainGuestRun(runId: string) {
+      const { retainExecutionRunState } = await import('@/daemon/executionRunRegistry');
+      await retainExecutionRunState({
+        runId, callId: 'call', sidechainId: 'sidechain', sessionId: null,
+        depth: 0, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
+        instructions: 'Fixture Run', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'bounded', ioMode: 'request_response', status: 'cancelled', startedAtMs: 1, finishedAtMs: 2,
+        requesterWorkAttributionV1: { serverId: homeId, accountId: 'account', machineId: target.machineId,
+          installationId: installation.installationId },
+      });
+    },
     async runPublicCli(input: unknown, requestedActionId: ActionId,
-      options?: Readonly<{ yes: true; beforeApproval?: () => void; machineId?: string; requestId?: string; fromAnotherComputer?: true;
-        readHomeSettings?: true; friendlyStop?: true }>) {
+      options?: Readonly<{ yes?: true; beforeApproval?: () => void; machineId?: string; requestId?: string; fromAnotherComputer?: true;
+        readHomeSettings?: true; friendlyStop?: true; compiledPath?: readonly string[]; captureExit?: (code: number) => void }>) {
       if (options?.readHomeSettings) resetInMemoryAccountSettingsContextForTests();
       writeDaemonState({ pid: process.pid, startedAt: Date.now(), startedWithCliVersion: 'test',
         httpPort: runtime.controlPort, controlToken: runtime.controlToken,
         machineId: options?.fromAnotherComputer ? 'callers-own-computer' : target.machineId, accountId: 'account' });
       const output = captureConsoleJsonOutput();
       const previousExitCode = process.exitCode;
+      process.exitCode = 0;
       try {
         const deps = {
           readCredentialsFn: async () => cliCredentials,
@@ -1764,19 +1780,26 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         if (options?.friendlyStop) {
           const { findCompiledActionCliCommandAsync } = await import('@/cli/actions/compiledCommands');
           const { runCompiledActionCliCommand } = await import('@/cli/actions/executeCommand');
-          const { LocalServiceActionRequestV1Schema } = await import('@happier-dev/protocol/local/services/actions/v1');
           const command = await findCompiledActionCliCommandAsync(['services', 'stop']);
           if (!command) throw new Error('Missing services stop');
-          const request = LocalServiceActionRequestV1Schema.parse(input);
+          const request = input as { requestId?: string; target: unknown };
           await runCompiledActionCliCommand({ command, argv: ['services', 'stop',
-            '--request-id', request.requestId, '--target-json', JSON.stringify(request.target),
-            '--json'], confirmedByPerson: options.yes, deps });
+            ...(request.requestId ? ['--request-id', request.requestId] : []), '--target-json', JSON.stringify(request.target),
+            '--json'], ...(options.yes ? { confirmedByPerson: true } : {}), deps });
+        } else if (options?.compiledPath && options.machineId) {
+          const { findCompiledActionCliCommandAsync } = await import('@/cli/actions/compiledCommands');
+          const { runCompiledActionCliCommand } = await import('@/cli/actions/executeCommand');
+          const command = await findCompiledActionCliCommandAsync(options.compiledPath);
+          if (!command) throw new Error('Missing compiled Action command');
+          await runCompiledActionCliCommand({ command, argv: [...options.compiledPath, '--input-json', JSON.stringify(input),
+            '--machine-id', options.machineId, '--json'], deps });
         } else {
           await handleActionsCommand(['invoke', requestedActionId, '--input-json', JSON.stringify(input),
             ...(options?.machineId ? ['--machine-id', options.machineId, '--server-id', homeId] : []),
             ...(options?.requestId ? ['--request-id', options.requestId] : []),
             ...(options?.yes ? ['--yes'] : []), '--json'], deps);
         }
+        options?.captureExit?.(Number(process.exitCode ?? 0));
         return output.json();
       } finally { output.restore(); process.exitCode = previousExitCode; }
     },

@@ -6492,10 +6492,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         : resolveActionExecutionPlacementForInput(spec, admittedInput, ctx.actionCaller, ctx.surface ?? 'ui');
       // The requester has settled saved choices and any Ask. Route its original
       // Action before a native port transforms the admitted input into an RPC payload.
-      if (executionPlacement === 'machine' && ctx.surface === 'cli' && ctx.actionCaller?.kind === 'host'
+      if (executionPlacement === 'machine' && ctx.surface === 'cli' && (!ctx.actionCaller || ctx.actionCaller.kind === 'host')
         && !ctx.externalActionExecutionAuthorization
         && spec.originalExecution?.requesterCredentials === 'none') {
-        const routed = await deps.routeHostChildAction?.({ actionId, input: semanticInput, context: ctx,
+        const routed = await deps.routeHostChildAction?.({ actionId, input: semanticInput,
+          context: ctx.actionCaller ? ctx : { ...ctx, actionCaller: { kind: 'host' } },
           admittedTerminalMachineEffect: true });
         if (routed) return routed;
       }

@@ -68,6 +68,27 @@ function nativeReviewDigest(result: unknown): string {
 }
 
 describe('Machine filesystem approval continuity from UI and paired terminal', () => {
+  it('keeps the normal CLI Run lookup reply on another person’s computer', async () => {
+    const actionId = 'execution.run.get';
+    const h = await createHarness(actionId, 'allowed', false, 'srv_n2', undefined, false, false,
+      { authentication: 'terminal', machineCustodianAccountId: 'host', machineRole: 'manage', encryptedGuest: true });
+    try {
+      const runId = 'guest-run';
+      await h.retainGuestRun(runId);
+      const exits: number[] = [];
+      const get = (id: string) => h.runPublicCli({ sessionId: null, runId: id }, actionId, {
+        fromAnotherComputer: true, machineId: h.ref.machineId, compiledPath: ['session', 'run', 'get'],
+        captureExit: code => { exits.push(code); },
+      });
+
+      expect(await get(runId)).toMatchObject({ v: 1, ok: true, kind: 'session_run_get',
+        data: { run: { runId, status: 'cancelled' } } });
+      expect(await get('unknown-run')).toMatchObject({ v: 1, ok: false, kind: 'session_run_get',
+        error: { code: 'execution_run_not_found', message: expect.any(String) } });
+      expect(exits).toEqual([0, 1]);
+    } finally { await h.close(); }
+  });
+
   it.each([
     { publication: 'hidden', code: 'access_denied' },
     { publication: 'revoked', code: 'machine_unavailable' },
@@ -2235,6 +2256,38 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
       expect(h.networkPaths.filter(path => path === 'POST /v1/artifacts')).toHaveLength(1);
     } finally { await h.close(); }
   });
+  it.each(['allowed', 'default', 'denied'] as const)('runs services stop for an encrypted Use guest with %s Terminal policy', async policy => {
+    const actionId = 'localServices.actions.stopManaged';
+    const h = await createHarness(actionId, policy, false, 'srv_n2', undefined, false, false,
+      { authentication: 'terminal', machineCustodianAccountId: 'host', machineRole: 'use', encryptedGuest: true });
+    try {
+      const service = await h.seedMoveService();
+      service.finishStop();
+      let asks = 0;
+      const result = await h.runPublicCli({ action: 'stop_managed', target: service.request.currentTarget, force: false }, actionId,
+        { readHomeSettings: true, friendlyStop: true, fromAnotherComputer: true, beforeApproval: () => { asks++; } });
+      const failure = result.error as { code?: string; failureCause?: { phase?: string; nativeErrorReason?: string } } | undefined;
+      expect(asks).toBe(0);
+      expect(h.networkPaths.filter(path => path === 'POST /v1/artifacts')).toHaveLength(0);
+      if (policy === 'denied') {
+        expect(failure?.code).toBe('action_disabled');
+        expect(service.snapshot().state).toBe('running');
+        expect(service.stopCalls()).toBe(0);
+      } else {
+        expect(result.ok, JSON.stringify({ code: failure?.code, phase: failure?.failureCause?.phase,
+          reason: failure?.failureCause?.nativeErrorReason, stopCalls: service.stopCalls() })).toBe(true);
+        expect(result.data).toMatchObject({ status: 'succeeded' });
+        expect(service.snapshot().state).toBe('stopped');
+        expect(service.stopCalls()).toBe(1);
+        expect(h.rpcOutcomes).toContainEqual(expect.objectContaining({ phase: 'original.guestAdmission', actionId,
+          accountId: 'account', custodianAccountId: 'host', admittedMachineRole: 'use', opensRequesterCredentials: false }));
+      }
+    } finally {
+      await Promise.all(h.serviceInstances().map(service => service.stop()));
+      await h.close();
+    }
+  });
+
   it('runs services stop for an encrypted Use guest after the guest answers Ask', async () => {
     const actionId = 'localServices.actions.stopManaged';
     const h = await createHarness(actionId, 'ask', false, 'srv_n2', undefined, false, false,
