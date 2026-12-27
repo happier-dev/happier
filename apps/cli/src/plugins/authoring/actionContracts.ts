@@ -129,6 +129,20 @@ function assertActionContractProjection(
   return Object.freeze(projected);
 }
 
+async function assertGeneratedActionOutputNotAuthored(projectRoot: string, generatedPath: string): Promise<void> {
+  try {
+    const existing = await readFile(generatedPath, 'utf8');
+    if (existing.startsWith(GENERATED_ACTION_CONTRACT_MARKER)) return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return;
+    throw error;
+  }
+  const displayPath = relative(projectRoot, generatedPath).split(sep).join('/');
+  throw new Error(
+    `The build generates '${displayPath}', but that file is your own. Move or rename it, then build again.`,
+  );
+}
+
 async function removeGeneratedActionContractBarrel(generatedPaths: readonly string[]): Promise<void> {
   await Promise.all(generatedPaths.map(async (generatedPath) => {
     try {
@@ -289,6 +303,8 @@ export async function generatePluginActionContracts(params: Readonly<{
     await cleanupPluginAuthorActionContracts(projectRoot);
     return;
   }
+  await Promise.all(generatedPaths.map(async (generatedPath) =>
+    await assertGeneratedActionOutputNotAuthored(projectRoot, generatedPath)));
   // The executable authoring pipeline owns marker-headed Action barrels, not
   // a fixed dist pathname. Once the replacement projection is valid, retire
   // every prior marker-owned location so an entrypoint move cannot retain a
