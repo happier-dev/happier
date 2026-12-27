@@ -16,6 +16,8 @@ import { DiscussionAccountEncryptionInventoryV1Schema } from '@happier-dev/proto
 import { SESSION_FOLLOW_RULES_ROUTE_V1, ListSessionFollowRulesResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { SessionDraftListResponseV2StoredContentSchema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { TeamLabelEnvelopeWorkV1Schema } from '@happier-dev/protocol/teams';
 import { createEmptyAccountBootstrapHttpResponse, createEmptyAccountMigrationCensusHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -344,6 +346,12 @@ async function mount(params: Readonly<{
                     targetType: 'newSession', existingSessionId: null, templateVersion: template.expectedTemplateVersion,
                     lastRunAt: null, createdAt: 1, updatedAt: 1, workflowDefinitionId: null, scopeSessionId: null,
                     assignments: [], triggers: [], templateCiphertext: update.templateCiphertext });
+            }
+            if (target.pathname === '/v2/account/session-drafts/list' && init?.method === 'POST') {
+                return json(SessionDraftListResponseV2StoredContentSchema.parse({ items: [] }));
+            }
+            if (target.pathname === '/v2/teams/label-envelopes' && (init?.method ?? 'GET') === 'GET') {
+                return json(TeamLabelEnvelopeWorkV1Schema.parse({ teams: [], usageNames: [] }));
             }
             if (target.pathname === '/v1/machines') return json([]);
             if (target.pathname === '/v1/account/profile') return json({ ...profileDefaults, id: 'account-a' });
