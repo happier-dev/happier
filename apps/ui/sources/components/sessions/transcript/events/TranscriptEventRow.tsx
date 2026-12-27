@@ -863,7 +863,8 @@ export function TranscriptFailureNotice(props: Readonly<{
     recovery?: React.ReactNode;
 }>) {
     // The issue itself carries only a general line; an Agent's own reason for not starting is in the row.
-    const agentText = props.agentText?.endsWith(props.issue?.sanitizedPreview ?? '') ? null : props.agentText;
+    const preview = props.issue?.sanitizedPreview;
+    const agentText = preview && props.agentText?.endsWith(preview) ? null : props.agentText;
     // A visitor reads only the sentence; the raw words behind it are the owner's.
     const technicalLines = props.issue && !isEmbedWindowContext() ? presentSessionRuntimeIssue(props.issue, { failureText: agentText }).technicalLines : [];
     const action = props.issue?.usageLimit?.action;

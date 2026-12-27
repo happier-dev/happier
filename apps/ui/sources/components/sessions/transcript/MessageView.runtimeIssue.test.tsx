@@ -462,6 +462,21 @@ describe('MessageView runtime failure rows', () => {
         expect(screen.getTextContent()).toContain('local_http_head');
     });
 
+    it.each([undefined, 'Provider session failed'])('keeps the rejected model output in Details with preview %s', async (sanitizedPreview) => {
+        const { MessageView } = await import('./MessageView');
+        const reason = 'The Provider has no model fixture/missing in its model list.';
+        const messages = projectPersistedRows([{ id: 'refused-model', data: { type: 'message', message: reason },
+            meta: { source: 'runtime', runtimeIssueHasNativeReason: true,
+                runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed',
+                    code: 'opencode_provider_session_error', source: 'agent_session_error', occurredAt: 1_000,
+                    sanitizedPreview, failureCause: { phase: 'turn', failureReason: 'model_selection_invalid', httpStatus: 400 } } } }]);
+        const screen = await renderScreen(<MessageView message={messages[0]!} metadata={null} sessionId="s1" />);
+        expect(screen.getTextContent()).toContain('session.startFailure.modelUnavailable');
+        expect(screen.getTextContent()).not.toContain(reason);
+        await screen.pressByTestIdAsync('transcript-event-runtime-issue-details-toggle');
+        expect(screen.getTextContent()).toContain(reason);
+    });
+
     it('keeps the Agent\'s own reason for not starting behind Details', async () => {
         const { MessageView } = await import('./MessageView');
         const reason = 'Cannot enable privileged approval modes in an untrusted folder.';
