@@ -3,7 +3,7 @@ import { equalFollowRuleReceiverV1 } from '@happier-dev/protocol/sessions/follow
 import { FollowReceiverRefV1Schema } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import type { FollowPreviewActionInputV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { projectSessionListFilterAfterHomeQueryV1, projectSessionListFilterHomeQueriesV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterQueryV1';
-import { canSessionListFilterIncludeRunsV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { canSessionListFilterIncludeRunsV1, sessionListFilterFieldNarrowsV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { SESSION_LIST_PAGE_MAX_LIMIT, supportsSessionListProjectSelectionV1 } from '@happier-dev/protocol/sessions/listing/query';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -41,6 +41,9 @@ export async function previewSessionFollowRule(input: Readonly<{
     const candidates: FollowRulePreviewCandidateV1[] = [];
     let coverage: 'complete' | 'partial' | 'unavailable' = readable ? 'complete' : 'unavailable';
     const filter = input.request.filter;
+    const otherRules = input.sourceSession || rules.status !== 'ready' ? [] : rules.rules
+        .filter(rule => rule.definition.enabled && rule.receiver.kind === 'session' && !equalFollowRuleReceiverV1(rule.receiver, receiver))
+        .map(rule => ({ ruleId: rule.ruleId, enabled: rule.definition.enabled, filter: rule.definition.filter }));
     const includesRuns = readable && !input.sourceSession && canSessionListFilterIncludeRunsV1(filter, 'daemonRule');
     if (readable && !input.sourceSession && ((includesRuns && filter.underSessionId === undefined)
         || filter.homeServerIds.some(serverId => !areServerProfileIdentifiersEquivalent(serverId, input.serverId)))) coverage = 'partial';
@@ -93,6 +96,9 @@ export async function previewSessionFollowRule(input: Readonly<{
         const nowMs = Date.now();
         const workspaceRefs = readProjectAccountWorkspaceRefs(state);
         const sessionProjectKeyResolver = createSessionProjectKeyResolverV1(workspaceRefs, workspaceRefResolutionContextV1());
+        const sessionFilters = [filter, ...otherRules.map(rule => rule.filter)].filter(ruleFilter => ruleFilter.show.includes('sessions'));
+        const includeStatus = sessionFilters.some(ruleFilter => sessionListFilterFieldNarrowsV1(ruleFilter, 'statuses', 'daemonRule'));
+        const includeSource = sessionFilters.some(ruleFilter => sessionListFilterFieldNarrowsV1(ruleFilter, 'source', 'daemonRule'));
         const seen = new Set<string>();
         const add = (row: Parameters<typeof buildSessionListRowFilterFacts>[0]) => {
             if (!row || row.archivedAt != null || !isUserFacingSession(row) || seen.has(row.id)) return;
@@ -102,7 +108,7 @@ export async function previewSessionFollowRule(input: Readonly<{
             candidates.push({ source: { kind: 'session', sessionId: row.id }, facts: buildSessionListRowFilterFacts(
                 readableRow, input.serverId, { nowMs, viewerAccountId: input.accountId, workspaceRefs, sessionProjectKeyResolver,
                     workspaceRefsServerId: state.profileScope?.serverId,
-                    includeStatus: Boolean(input.request.filter.statuses?.include.length || input.request.filter.statuses?.exclude.length), includeSource: input.request.filter.source !== 'all',
+                    includeStatus, includeSource,
                     tagIds: state.sessionOrganizationTagAssignmentsBySessionKey[buildSessionOrganizationSessionKey(input.serverId, row.id)]?.tagIds,
                 }),
             });
@@ -134,8 +140,6 @@ export async function previewSessionFollowRule(input: Readonly<{
     input.assertCurrent();
     return evaluateFollowRulePreviewV1({ filter: filter.show.length === 1 && filter.show.includes('sessions') && !input.sourceSession
         ? projectSessionListFilterAfterHomeQueryV1(filter, input.serverId) : filter, receiver, candidates,
-        coverage, otherRules: input.sourceSession || rules.status !== 'ready' ? [] : rules.rules
-            .filter(rule => rule.receiver.kind === 'session' && !equalFollowRuleReceiverV1(rule.receiver, receiver))
-            .map(rule => ({ ruleId: rule.ruleId, enabled: rule.definition.enabled, filter: rule.definition.filter })),
+        coverage, otherRules,
     });
 }

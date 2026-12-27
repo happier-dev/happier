@@ -20,6 +20,45 @@ const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/
 let restored: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 afterEach(async () => { await restored?.dispose(); restored = undefined; await homes.reset(); installDisconnectedServerSocketBoundary(); });
 
+it('uses comparison rules to read source facts for an unfiltered draft', async () => {
+    const accountId = 'overlap-preview-account';
+    const serverUrl = 'https://overlap-preview.test';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    const home = await homes.addHome({ name: 'Overlap preview', serverUrl, accountId, currentAccount: true, credentials });
+    const rows = ['first', 'sibling'].map(id => {
+        const session = createSessionFixture({ id, serverId: home, ownerAccountId: accountId });
+        return { ...createPlainSessionByIdResponseFixture(session).session, viewer: createSessionOwnerViewerFixture(session) };
+    });
+    homes.answer(home, '/v2/sessions', { body: { sessions: [], nextCursor: null, hasNext: false } });
+    homes.answer(home, '/v2/sessions/query', { body: createSessionListSourceFixture({ sessions: rows, nextCursor: null,
+        hasNext: false, attentionNextCursor: null, attentionHasNext: false }) });
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { following: { enabled: true }, filteredListing: { enabled: true } } } });
+    homes.answer(home, '/v1/features', { body: features });
+    homes.answer(home, '/v1/features/authenticated', { body: features });
+    restored = await restoreServerAccountForTest({ serverUrl, accountId, credentials, request: homes.request,
+        configureSocket: configureConnectedServerSocketBoundary });
+    const { sync } = await import('@/sync/sync');
+    await sync.awaitBootstrapForegroundAcquisition();
+    await vi.waitFor(() => expect(getStorage().getState().isDataReady).toBe(true));
+    const serverId = getStorage().getState().profileScope!.serverId;
+    const filter = normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', homeServerIds: [serverId],
+        startedBy: ['you', 'other_account', 'triggers', 'agents'] });
+    homes.answer(home, '/v2/account/session-follow-rules', { body: { rules: [
+        { ruleId: 'persisted', receiver: { kind: 'session', sessionId: 'persisted-receiver' }, version: 1,
+            content: { t: 'plain', v: { v: 1, enabled: true, filter: { ...filter, source: 'persisted' }, policy: { preset: 'quiet' } } } },
+        { ruleId: 'section', receiver: { kind: 'session', sessionId: 'section-receiver' }, version: 1,
+            content: { t: 'plain', v: { v: 1, enabled: true,
+                filter: { ...filter, sections: { include: [{ serverId, sectionId: 'unknown-section' }], exclude: [] } }, policy: { preset: 'quiet' } } } },
+    ] } });
+    const rules = await readSessionFollowRuleInputs(serverId);
+    expect(rules).toMatchObject({ status: 'ready' });
+    const matches = rows.map(({ id }) => ({ serverId, source: { kind: 'session', sessionId: id } }));
+    const result = await executeSessionFollowAction({ actionId: 'follow.preview',
+        input: { receiver: { kind: 'account' }, filter }, serverId, expectedAccountId: accountId, readInputs: { rules } });
+    expect(result).toMatchObject({ kind: 'ok', value: { coverage: 'partial', matchCount: 2, matches, unavailable: [],
+        overlaps: [{ ruleId: 'persisted', matches }] } });
+});
+
 it.each([true, false])('previews Project matches with bounded body reads and safe older-Home paging (selector: %s)', async supported => {
     await homes.reset();
     installHomeGovernanceBoundaries(homes);
