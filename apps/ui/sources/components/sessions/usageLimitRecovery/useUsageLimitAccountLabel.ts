@@ -1,5 +1,6 @@
 import * as React from 'react';
-import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import type { SessionRuntimeIssueV1, SessionRuntimeUsageLimitDetailsV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import {
@@ -12,9 +13,8 @@ const NO_TARGETS: readonly ProjectedQualifiedConnectedAccountTarget[] = [];
 
 /** The account the limit was recorded against and the pool it was used from; empty when the limit names none. */
 function readUsageLimitAccountTargets(
-    issue: Pick<SessionRuntimeIssueV1, 'usageLimit'> | null | undefined,
+    connected: SessionRuntimeUsageLimitDetailsV1['connectedService'],
 ): readonly ProjectedQualifiedConnectedAccountTarget[] {
-    const connected = issue?.usageLimit?.connectedService;
     const service = connected ? parseQualifiedPluginContributionKey(connected.serviceId) : null;
     if (!connected || !service) return NO_TARGETS;
     // When every account of the pool is used up, the pool itself reached its limit.
@@ -42,8 +42,14 @@ export function useUsageLimitAccountLabel(
     issue: SessionRuntimeIssueV1 | null | undefined,
     serverId: string | null | undefined,
     viewerOwnsSession: boolean,
+    runRecoveryTarget?: ExecutionRunGetResponse['usageLimitRecoveryTarget'],
 ): string | null {
-    const targets = React.useMemo(() => viewerOwnsSession ? readUsageLimitAccountTargets(issue) : NO_TARGETS, [issue, viewerOwnsSession]);
+    const connectedService = viewerOwnsSession ? issue?.usageLimit?.connectedService : undefined;
+    const targets = React.useMemo(() => {
+        if (runRecoveryTarget?.kind === 'profile') return readUsageLimitAccountTargets({ ...runRecoveryTarget, groupId: null });
+        if (runRecoveryTarget?.kind === 'group') return readUsageLimitAccountTargets({ ...runRecoveryTarget, groupExhausted: true });
+        return readUsageLimitAccountTargets(connectedService);
+    }, [connectedService, runRecoveryTarget]);
     const { presentationsByKey } = useProjectedQualifiedConnectedAccountTargetPresentations(serverId, targets);
     return [presentationsByKey.account, presentationsByKey.pool].map(formatUsageLimitAccountLabel).filter(Boolean).join(' · ') || null;
 }

@@ -531,21 +531,23 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
     return readRunInvocation(context)?.projectLaunchContext ?? params.context.projectLaunchContext;
   }
 
+  function readSessionObservationAccountId(sessionId: string, caller: RpcActionExecutorContext | undefined): string | undefined {
+    const receipt = caller?.rpcSessionAuthorization;
+    const sessionOwner = receipt?.kind === 'session.write' && receipt.authority === 'sessionOwner'
+      && receipt.sessionId === sessionId;
+    const { runtimeAccountId: _hostAccountId, ...callerIdentity } = caller ?? {};
+    return readAdmittedActionRequesterAccountId(callerIdentity)
+      ?? (sessionOwner ? params.context.runtimeAccountId : undefined);
+  }
+
   /** A protected Session scopes Run access to the admitted requester. */
   function readProtectedObservationAccountId(
     sessionId: string | null,
     caller: RpcActionExecutorContext | undefined,
   ): string | null | undefined {
-    let protectedObservationAccountId: string | null | undefined;
     if (sessionId !== null && hasProtectedObservationScope(params.context)) {
-      const receipt = caller?.rpcSessionAuthorization;
-      const sessionOwner = receipt?.kind === 'session.write' && receipt.authority === 'sessionOwner'
-        && receipt.sessionId === sessionId;
-      const { runtimeAccountId: _hostAccountId, ...callerIdentity } = caller ?? {};
-      protectedObservationAccountId = readAdmittedActionRequesterAccountId(callerIdentity)
-        ?? (sessionOwner ? params.context.runtimeAccountId : undefined) ?? null;
+      return readSessionObservationAccountId(sessionId, caller) ?? null;
     }
-    return protectedObservationAccountId;
   }
 
   function readObservedRun(
@@ -1097,9 +1099,17 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const projected = await projectExecutionRunGetResponse(run, parsed, params.manager);
       const offers = sessionId === null && parsed.includeStructured === true && projected.run.attention
         ? params.manager.projectDetachedRunOffers(run, projected.run.attention) : {};
+      const caller = opts?.runtimeAccountContext;
+      const requesterAccountId = sessionId === null ? opts?.requesterWorkAttributionV1?.accountId
+        // A bound Agent carries the turn's requester. The socket receipt names the Session's owner.
+        : isBoundAgentRunCaller(sessionId, caller) ? caller?.actionRequestAttributionV1?.requester?.accountId
+          : readSessionObservationAccountId(sessionId, caller);
+      const usageLimitRecoveryTarget = projected.run.usageLimitRecovery && requesterAccountId
+        ? params.manager.readUsageLimitRecoveryTarget(run.runId, requesterAccountId) : undefined;
       const response = {
         ...projected,
         ...offers,
+        ...(usageLimitRecoveryTarget ? { usageLimitRecoveryTarget } : {}),
         ...(run.launch?.startEnvironment?.receipt
           && (projected.run.lifecycle?.state === 'recoverable_with_input' || projected.run.lifecycle?.state === 'recoverable')
           ? { startEnvironmentReceipt: run.launch.startEnvironment.receipt } : {}),

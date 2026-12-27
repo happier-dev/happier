@@ -943,6 +943,52 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(submit?.props.accessibilityLabel ?? submit?.props['aria-label']).toBe('common.send');
     });
 
+    it.each([
+        { selected: 'account', target: { kind: 'profile', profileId: 'limit-account' }, name: 'Work account' },
+        { selected: 'pool', target: { kind: 'group', groupId: 'limit-pool', profileId: null }, name: 'Daily pool' },
+        { selected: 'public only', target: undefined, name: null },
+    ])('renders the waiting Run recovery card for $selected', async ({ selected, target, name }) => {
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        getStorage().setState(state => ({
+            profile: { ...state.profile,
+                connectedAccountsV4: [{ ref: { service, accountId: 'limit-account' }, displayName: 'Work account',
+                    status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+                    credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] }],
+                connectedAccountGroupsV4: [{ ref: { service, groupId: 'limit-pool' }, displayName: 'Daily pool',
+                    members: [], activeConnectedAccountId: 'limit-account' }],
+            },
+        }));
+        const attached = selected === 'pool';
+        const waitingRun = liveRun({ usageLimitRecovery: {
+            status: 'waiting', reason: 'usage_limit', resetAtMs: null, nextCheckAtMs: Date.now() + 60_000,
+        } });
+        runState = attached ? liveRun() : waitingRun;
+        getReply = async () => ({ ...wireResult(),
+            ...(runState.usageLimitRecovery && target
+                ? { usageLimitRecoveryTarget: { ...target, serviceId: 'happier.agent.codex/openai-codex' } } : {}),
+        });
+        await (attached ? mount() : mount({ sessionId: null, workspace: { machineId: 'm1' } }));
+        await loaded();
+        const pushState = () => act(async () => notifyExecutionRunActivityFromUpdate(serverId, {
+            type: 'execution-run-updated', sessionId: 's1', run: runState,
+        }));
+        if (attached) {
+            runState = waitingRun;
+            await pushState();
+        }
+        const text = () => screen.getTextContent();
+        if (name) await vi.waitFor(() => expect(text()).toContain(name));
+        else expect(text()).not.toContain('session.usageLimitRecovery.banner.accountReached');
+        expect(text()).toContain('session.usageLimitRecovery.banner.waitingTitle');
+        expect(text()).not.toContain('limit-account');
+        expect(text()).not.toContain('limit-pool');
+        if (attached) {
+            runState = liveRun();
+            await pushState();
+            expect(text()).not.toContain('Daily pool');
+        }
+    });
+
     it('shows the provider rate limit and scheduled retry in detached Run details', async () => {
         runState = liveRun({ usageLimitRecovery: {
             status: 'waiting', reason: 'rate_limit', resetAtMs: null, nextCheckAtMs: Date.now() + 60_000,

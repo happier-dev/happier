@@ -16,7 +16,10 @@ import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/pr
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveSocketRpcSameAccountSessionAuthorizationV1 } from '@happier-dev/protocol/socketRpc';
 import { readSessionAgentActivityHeadlineFromMetadata } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
-import { ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import * as z from 'zod/mini';
+import type { RpcHandlerMap, RpcHandlerContext } from '@/api/rpc/types';
+import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
+import { ExecutionRunPublicStateSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createDeferred } from '@/testkit/async/deferred';
 import { getAgentStaticModels } from '@happier-dev/agents';
 
@@ -455,6 +458,71 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             controller.buffer = 'The answer.';
             for (const finish of first === 'Session' ? [finishInSession, finishForSender] : [finishForSender, finishInSession]) await finish();
             expect(answers()).toHaveLength(1);
+        } finally { await attachment.release(); }
+    });
+
+    it.each([
+        { selectedAuth: { kind: 'profile', serviceId: 'happier.provider.codex/codex', profileId: 'private-profile' },
+            expected: { profileId: 'private-profile' } },
+        { selectedAuth: { kind: 'group', serviceId: 'happier.provider.codex/codex', groupId: 'private-pool', profileId: 'private-profile' },
+            expected: { groupId: 'private-pool', profileId: null } },
+    ])('discloses the waiting $selectedAuth.kind only on its owner’s exact Get', async ({ selectedAuth, expected }) => {
+        const broadcasts: ExecutionRunPublicState[] = [];
+        const { manager, internals, attachment, emitRuntimeEvent } = composeRetainedRun(undefined, run => broadcasts.push(run));
+        const sessionId = 'session-1';
+        const runId = 'run-1';
+        const accountId = 'run-owner';
+        internals.runs.get(runId)!.admittedAccountId = accountId;
+        const makeExecutor = (runtimeAccountId: string) => createExecutionRunRpcActionExecutor({
+            manager, context: { sessionId, cwd: '/repo', runtimeAccountId, serverId: 'test-home' },
+            isExecutionRunsEnabled: () => true, policy: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null,
+                maxTurns: null, allowIoModes: new Set(['streaming', 'request_response']) },
+        });
+        const handlers: RpcHandlerMap = new Map();
+        registerExecutionRunActionRpcHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } },
+            { executor: makeExecutor(accountId), defaultSessionId: sessionId, serverId: 'test-home', runtimeAccountId: accountId });
+        const owner: RpcHandlerContext = { authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } };
+        const guest: RpcHandlerContext = { authorization: { kind: 'session.write', sessionId } };
+        const get = (caller: RpcHandlerContext) => handlers.get(SESSION_RPC_METHODS.EXECUTION_RUN_GET)!({ runId }, caller);
+        const strictPublic = z.strictObject(ExecutionRunPublicStateSchema.shape);
+        try {
+            emitRuntimeEvent({ kind: 'recovery-waiting', turnId: 'blocked-turn', reason: 'usage_limit',
+                recovery: { status: 'waiting', resetAtMs: 200, nextCheckAtMs: 100, selectedAuth } });
+            const ownerGet = await get(owner);
+            expect(ownerGet).toMatchObject({
+                run: { runId, usageLimitRecovery: { status: 'waiting' } },
+                usageLimitRecoveryTarget: { kind: selectedAuth.kind, serviceId: selectedAuth.serviceId, ...expected },
+            });
+            const guestGet = await get(guest);
+            expect(guestGet).toEqual({ run: ownerGet.run });
+            const guestList = await handlers.get(SESSION_RPC_METHODS.EXECUTION_RUN_LIST)!({}, guest);
+            const strictList = z.strictObject({ runs: z.array(strictPublic) });
+            expect(strictList.parse(guestList).runs).toEqual([guestGet.run]);
+            expect(broadcasts.length).toBeGreaterThan(0);
+            for (const broadcast of broadcasts) strictPublic.parse(broadcast);
+            const publicPayloads = JSON.stringify([guestGet, guestList, broadcasts]);
+            for (const secret of ['usageLimitRecoveryTarget', selectedAuth.serviceId, 'private-pool', 'private-profile']) {
+                expect(publicPayloads).not.toContain(secret);
+            }
+
+            const boundAgent = (requesterAccountId: string) => ({
+                surface: 'agent', authority: 'account_automation', serverId: 'test-home',
+                actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+                rpcSessionAuthorization: owner.authorization,
+                actionRequestAttributionV1: { requestRef: 'turn-2',
+                    requester: { accountId: requesterAccountId, serverId: 'test-home' },
+                    persona: { serverId: 'test-home', sessionId }, origin: null },
+            } as const);
+            const agentExecutor = makeExecutor('installed-custodian');
+            await expect(agentExecutor.execute('execution.run.get', { sessionId, runId }, boundAgent(accountId)))
+                .resolves.toMatchObject({ ok: true, result: { usageLimitRecoveryTarget: { ...expected } } });
+            await expect(agentExecutor.execute('execution.run.get', { sessionId, runId }, boundAgent('other-account')))
+                .resolves.toEqual({ ok: true, result: guestGet });
+
+            emitRuntimeEvent({ kind: 'recovery-wait-ended', turnId: 'blocked-turn' });
+            const settled = await get(owner);
+            expect(settled.run).not.toHaveProperty('usageLimitRecovery');
+            expect(settled).not.toHaveProperty('usageLimitRecoveryTarget');
         } finally { await attachment.release(); }
     });
 

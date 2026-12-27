@@ -1070,8 +1070,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         } else if (event.kind === 'recovery-waiting' || event.kind === 'recovery-wait-ended') {
           if (!isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers })) return;
           if (event.kind === 'recovery-waiting') {
-            const { status, resetAtMs, nextCheckAtMs } = event.recovery;
-            controller.recoveryWait = { turnId: event.turnId, display: { status, resetAtMs, nextCheckAtMs, reason: event.reason } };
+            const { status, resetAtMs, nextCheckAtMs, selectedAuth } = event.recovery;
+            const target = selectedAuth.kind === 'group' ? { ...selectedAuth, profileId: null }
+              : selectedAuth.kind === 'profile' ? selectedAuth : undefined;
+            controller.recoveryWait = { turnId: event.turnId, display: { status, resetAtMs, nextCheckAtMs, reason: event.reason }, target };
           } else {
             if (controller.recoveryWait?.turnId !== event.turnId) return;
             delete controller.recoveryWait;
@@ -3100,6 +3102,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private waitsForProjectSetupAnswer(run: ExecutionRunState, controller: ExecutionRunController | null): boolean {
     return run.status === 'running' && ((controller?.kind === 'backend' && controller.projectSetupQuestionOpen === true)
       || (run.projectSetup !== undefined && readExecutionRunProjectSetupSnapshot(run.projectSetup)?.setupReview !== undefined));
+  }
+
+  readUsageLimitRecoveryTarget(runId: string, requesterAccountId: string): ExecutionRunGetResponse['usageLimitRecoveryTarget'] {
+    const run = this.runs.get(runId);
+    if (run?.status !== 'running' || !isInstalledAccountExecutionRun({ run, installedAccountId: requesterAccountId })) return;
+    const controller = this.controllers.get(runId);
+    if (controller?.kind === 'backend') return controller.recoveryWait?.target;
   }
 
   projectDetachedRunOffers(run: ExecutionRunState, attention: ExecutionRunPublicState['attention']): Pick<ExecutionRunGetResponse, 'permissionOffers' | 'questionOffers'> {

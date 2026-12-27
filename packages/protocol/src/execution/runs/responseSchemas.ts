@@ -1,7 +1,7 @@
 import { RunStartContentOmissionsV1Schema } from '../../sessions/messages/sessionCapabilityNoticeV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { SessionUsageLimitRecoveryV1Schema } from '../../sessions/state/valueSchemas/usageLimitRecovery.js';
+import { SessionUsageLimitRecoveryAuthSelectionV1Schema, SessionUsageLimitRecoveryV1Schema } from '../../sessions/state/valueSchemas/usageLimitRecovery.js';
 import { ExternalActionRequesterInvocationBaseV1Schema as ExternalActionRequesterInvocationV1Schema } from '../../sessions/creation/externalActionRequesterInvocationBaseV1.js';
 import { FOREIGN_PAGE_REFUSAL_CAUSE } from '../../actions/executor/foreignPageActionIds.js';
 import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
@@ -528,6 +528,7 @@ export const ExecutionRunPermissionOfferSchema = lazyZodSchema(() => z.strictObj
 
 export const ExecutionRunGetResponseSchema: z.ZodMiniObject<{
     run: typeof ExecutionRunPublicStateSchema;
+    usageLimitRecoveryTarget: z.ZodMiniOptional<typeof SessionUsageLimitRecoveryAuthSelectionV1Schema>;
     startEnvironmentReceipt: z.ZodMiniOptional<ReturnType<typeof z.base64>>;
     latestToolResult: z.ZodMiniOptional<z.ZodMiniUnknown>;
     structuredMeta: z.ZodMiniOptional<z.ZodMiniObject<{
@@ -540,6 +541,8 @@ export const ExecutionRunGetResponseSchema: z.ZodMiniObject<{
     usage: z.ZodMiniOptional<typeof ExecutionRunUsageV1Schema>;
 }, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   run: ExecutionRunPublicStateSchema,
+  /** The waiting Run's target, supplied only on exact Get to its admitted Account. */
+  usageLimitRecoveryTarget: z.optional(SessionUsageLimitRecoveryAuthSelectionV1Schema),
   startEnvironmentReceipt: z.optional(z.base64()),
   latestToolResult: z.optional(z.unknown()),
   structuredMeta: z.optional(z.looseObject({ kind: z.string(), payload: z.unknown() })),

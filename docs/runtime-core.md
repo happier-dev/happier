@@ -6138,8 +6138,13 @@ the current registered binding, never an invented account selection. A Run
 disposes its failed native runtime before rematerializing, resumes the same native
 conversation/checkpoint and sends only the configured continuation with a fresh
 input identity. Partial output is retained; the accepted input is not replayed.
-Stopping a Run's wait does not cancel or fence its parent Session. Refused
-recovery or native resume failure follows the ordinary terminal failure path.
+Stopping a Run's wait does not cancel or fence its parent Session. In current
+0.3 development source, exact Run Get can name the active recovery target to
+the Run's admitted Account through the existing custody authority. Public
+state, List and activity carry only the wait status, reason and times. The
+target is held by the live Run controller until the wait ends and is never
+persisted with the Run. Refused recovery or native resume failure follows the
+ordinary terminal failure path.
 Pre-admission rejection and unknown input custody remain authoritative and do
 not authorize automatic continuation, even when their diagnostics retain
 provider health evidence. Successful native completion records the same

@@ -131,7 +131,7 @@ import { useSessionRealtimeTranscriptConsumer } from '@/hooks/session/useSession
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { presentExecutionRunFailure, readExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
-import { SessionUsageLimitRecoveryBanner } from '@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner';
+import { SessionUsageLimitRecoveryCard } from '@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { confirmSessionDelete } from '@/components/sessions/actions/confirmSessionDelete';
 import { Modal } from '@/modal';
@@ -149,7 +149,7 @@ type LoadState =
         latestToolResult?: unknown;
         structuredMeta?: unknown;
         source: 'session_rpc' | 'transcript_fallback' | 'daemon_fallback';
-    } & Pick<ExecutionRunGetResponse, 'permissionOffers' | 'questionOffers'>;
+    } & Pick<ExecutionRunGetResponse, 'permissionOffers' | 'questionOffers' | 'usageLimitRecoveryTarget'>;
 
 const NO_PENDING_RUN_RESPONSES: ReadonlySet<string> = new Set();
 const NO_DISCUSSION_IDS: readonly string[] = Object.freeze([]);
@@ -478,6 +478,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             run,
             latestToolResult: result.latestToolResult,
             structuredMeta: result.structuredMeta,
+            usageLimitRecoveryTarget: result.usageLimitRecoveryTarget,
             ...(props.sessionId === null ? { permissionOffers: result.permissionOffers, questionOffers: result.questionOffers } : {}),
             source: 'session_rpc',
         });
@@ -528,10 +529,18 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const runActivityMachineId = props.workspace?.machineId;
     const onRunActivity = useEventCallback((notification: ExecutionRunActivityNotification) => {
         if (notification.runId !== null && notification.runId !== props.runId) return;
-        const next = props.sessionId !== null && state.status === 'loaded' && loadedRunAddressRef.current === runAddressKey
-            ? applyExecutionRunActivityState(state, notification) : null;
+        const attachedRun = props.sessionId !== null && state.status === 'loaded' && loadedRunAddressRef.current === runAddressKey
+            ? state : null;
+        const next = attachedRun && applyExecutionRunActivityState(attachedRun, notification);
         if (next) {
-            setState(next);
+            const waiting = Boolean(next.run.usageLimitRecovery);
+            const waitChanged = waiting !== Boolean(attachedRun?.run.usageLimitRecovery);
+            setState(waitChanged ? { ...next, usageLimitRecoveryTarget: undefined } : next);
+            // Public activity tells us the wait changed. The exact read supplies its private target.
+            if (waitChanged) {
+                if (presented) void load();
+                else lastAutomaticLoad.current = null;
+            }
             return;
         }
         if (!presented) {
@@ -1234,8 +1243,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     </Text>
                 ) : null}
                 {usageLimitRecovery ? (
-                    <SessionUsageLimitRecoveryBanner
+                    <SessionUsageLimitRecoveryCard
                         testID="session-run-details-usage-limit-recovery"
+                        serverId={runActivityServerId}
+                        runRecoveryTarget={state.status === 'loaded' ? state.usageLimitRecoveryTarget : undefined}
                         title={usageLimitRecovery.reason === 'capacity' ? t('session.usageLimitRecovery.overloadTitle')
                             : usageLimitRecovery.reason === 'temporary_throttle' ? t('session.usageLimitRecovery.status.temporaryThrottle')
                                 : t('session.usageLimitRecovery.banner.waitingTitle')}

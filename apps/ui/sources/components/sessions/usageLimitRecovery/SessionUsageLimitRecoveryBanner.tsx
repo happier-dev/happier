@@ -6,6 +6,7 @@ import { formatMoment } from '@/utils/datetime/formatMoment';
 
 const ALWAYS_FOCUSED = Object.freeze({ get: () => true, subscribe: () => () => {} });
 import { HappierDisclosureToggle } from '@happier-dev/plugin-ui/presentation';
+import type { ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { DisclosedCodeText, useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { hasSessionUsageLimitResetElapsed, presentSessionRuntimeIssue, presentSessionStartupFailureCause, type SessionActivationFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -138,10 +139,12 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
  * The card as the Session mounts it: the limited account is named by the shared target presenter here,
  * in the leaf that exists only while the card shows.
  */
-export function SessionUsageLimitRecoveryCard({ serverId, viewerOwnsSession, ...props }: Omit<Props, 'accountLabel'> & Readonly<{
+export function SessionUsageLimitRecoveryCard({ serverId, viewerOwnsSession = false, runRecoveryTarget, ...props }: Omit<Props, 'accountLabel'> & Readonly<{
     serverId: string | null | undefined;
-    viewerOwnsSession: boolean;
+    viewerOwnsSession?: boolean;
+    /** Already scoped to the requester by the exact Run Get. */
+    runRecoveryTarget?: ExecutionRunGetResponse['usageLimitRecoveryTarget'];
 }>) {
-    const accountLabel = useUsageLimitAccountLabel(props.runtimeIssue, serverId, viewerOwnsSession);
+    const accountLabel = useUsageLimitAccountLabel(props.runtimeIssue, serverId, viewerOwnsSession, runRecoveryTarget);
     return <SessionUsageLimitRecoveryBanner {...props} accountLabel={accountLabel} />;
 }
