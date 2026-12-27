@@ -87,7 +87,8 @@ import { useApprovalReview } from '@/components/approvals/useApprovalReview';
 import { ConfidentialEntryNotice, useConfidentialHomeSignIn } from '@/components/approvals/ConfidentialEntryNotice';
 import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar';
 import { useApprovalResultResend } from '@/components/approvals/useApprovalResultResend';
-import { canStartApprovedRequest, isLeftBehindWithoutCall, runsInApprovingApp, useApprovalExecutorComputer } from '@/components/approvals/approvalLeftBehind';
+import { readApprovedRequestContinuation } from '@/sync/domains/artifacts/approvalContinuation';
+import { isLeftBehindWithoutCall, runsInApprovingApp, useApprovalExecutorComputer } from '@/components/approvals/approvalLeftBehind';
 import { useApprovalsDecidingHere } from '@/sync/domains/artifacts/approvalsDecidingHere';
 
 
@@ -481,7 +482,8 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const requesterDecision = useRequesterDecisionPresentation(props.approval, approvalHome.serverId);
     const { canApprove, disabledReason: approvalDisabledReason } = resolveArtifactDecisionAccess(props, transcriptSource.actions !== null, sourceInteraction, requesterDecision);
     const decidingHere = useApprovalsDecidingHere().has(props.artifact.id);
-    const approvedNotStarted = !decidingHere && canStartApprovedRequest(props.approval, computerNotice);
+    const continuation = !computerNotice ? readApprovedRequestContinuation(props.approval) : null;
+    const approvedNotStarted = !decidingHere && continuation !== null;
     const approvalRouteUnavailable = (props.approval.status === 'open' || approvedNotStarted) && isApprovalReplayRouteUnavailable(props.approval);
     const accessDisabled = !canApprove || Boolean(approvalDisabledReason);
     const decisionDisabled = accessDisabled || approvalRouteUnavailable || requesterDecision.withheld;
@@ -495,12 +497,12 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     [props.approval.status, resultResend.computerGone, resultResend.delivery, resultResend.resent, resultResend.unrecorded]);
     // The saved approval starts its Action: the choices made with it are recorded, so nothing is asked again.
     const starting = React.useRef(false);
-    const startApproved = React.useCallback(async () => {
+    const answerApproved = React.useCallback(async (decision: 'approve' | 'cancel') => {
         if (!approvedNotStarted || starting.current) return;
         starting.current = true;
         setIsDeciding(true);
         try {
-            if (!await decide('approve')) Modal.alert(t('common.error'), t('approvals.decisionError'));
+            if (!await decide(decision)) Modal.alert(t('common.error'), t('approvals.decisionError'));
         } catch (error) {
             alertApprovalFailure(error);
         } finally {
@@ -703,8 +705,12 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                 <ApprovalDecisionBar layout="inline" size="small" quiet busy={isDeciding}
                     note={approvalRouteUnavailable ? t('actionConfirmations.homeUnavailable') : t('approvals.approvedNotStarted')}
                     noteTestID="approval-prompt-not-started"
-                    approve={decisionDisabled && !approvalRouteUnavailable ? undefined : { label: t('common.retry'), testID: 'approval-prompt-retry',
-                        disabled: isDeciding || decisionDisabled, onPress: () => { void startApproved(); } }} />
+                    approve={decisionDisabled && !approvalRouteUnavailable ? undefined : {
+                        label: continuation === 'app' ? undefined : t('common.retry'),
+                        testID: continuation === 'app' ? 'approval-prompt-approve' : 'approval-prompt-retry',
+                        disabled: isDeciding || decisionDisabled, onPress: () => { void answerApproved('approve'); } }}
+                    reject={continuation === 'app' && !decisionDisabled ? { testID: 'approval-prompt-reject',
+                        disabled: isDeciding, onPress: () => { void answerApproved('cancel'); } } : undefined} />
             ) : !decidingHere && runsInApprovingApp(props.approval) ? (
                 <Text testID="approval-prompt-running" style={styles.previewText}>{t('approvals.runsInApprovingApp')}</Text>
             ) : undefined) : decisionRecorded ? undefined : requesterDecision.withheld ? (

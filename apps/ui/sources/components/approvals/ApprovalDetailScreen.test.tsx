@@ -2452,6 +2452,38 @@ describe('ApprovalDetailScreen', () => {
     await screen.unmount();
   });
 
+  it('sends a saved Decline to the asking Session when its person reopens the request', async () => {
+    const { delivery: _delivery, execution: _execution, ...request } = await produceSettledAgentApproval('accepted');
+    const declined = ApprovalRequestV2Schema.parse({ ...request, status: 'rejected', decision: { kind: 'reject', decidedAtMs: 2 } });
+    currentArtifact = { id: 'artifact-1', header: buildApprovalRequestArtifactHeaderV1(declined), body: JSON.stringify(declined) };
+    resultReplayReply = { ok: true, result: { ok: true, status: 'rejected',
+      delivery: { status: 'accepted', localId: 'approval-result:artifact-1' } } };
+    const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId="artifact-1" />);
+    try {
+      await vi.waitFor(() => expect(approvalItem(screen, 'approvals.result-delivery')?.props.detail)
+        .toBe(t('session.askRecord.sent')));
+      expect(rpcRequests.filter(entry => entry.method.endsWith(`:${RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED}`))).toHaveLength(1);
+      expect(daemonDecisions()).toEqual([]);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it.each(['rejected', 'outcomeUnknown'] as const)('sends nothing on opening a Decline whose delivery is recorded as %s', async status => {
+    const { execution: _execution, ...request } = await produceSettledAgentApproval(status);
+    const declined = ApprovalRequestV2Schema.parse({ ...request, status: 'rejected', decision: { kind: 'reject', decidedAtMs: 2 } });
+    currentArtifact = { id: 'artifact-1', header: buildApprovalRequestArtifactHeaderV1(declined), body: JSON.stringify(declined) };
+    const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId="artifact-1" />);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('approvals.result-send-again')).not.toBeNull());
+      // Opening must have had the time an unasked send would need to reach the computer.
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 250)); });
+      expect(rpcRequests.filter(entry => entry.method.endsWith(`:${RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED}`))).toEqual([]);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('offers Retry for a built-in request that was approved and never started, and none while its App runs it', async () => {
     const { delivery: _delivery, execution: _execution, ...request } = await produceSettledAgentApproval('accepted');
     const show = async (fields: Record<string, unknown>) => {
@@ -2473,6 +2505,56 @@ describe('ApprovalDetailScreen', () => {
     expect(running.getTextContent()).toContain(t('approvals.runsInApprovingApp'));
     expect(running.findByTestId('approvals.retry')).toBeNull();
     await running.unmount();
+  });
+
+  it.each(['approve', 'cancel'] as const)('leaves an approved App request open for the person to %s', async decision => {
+    const { delivery: _delivery, execution: _execution, ...request } = await produceSettledAgentApproval('accepted');
+    const saved = ApprovalRequestV2Schema.parse({ ...request, status: 'approved', actionId: 'account.name.set',
+      actionArgs: { name: 'Captain' }, executionOriginV1: { ...request.executionOriginV1, actionId: 'account.name.set',
+        target: undefined, externalActionExecutionAuthorization: undefined } });
+    currentArtifact = { id: 'artifact-1', header: buildApprovalRequestArtifactHeaderV1(saved), body: JSON.stringify(saved) };
+    const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId="artifact-1" />);
+    try {
+      expect(screen.getTextContent()).toContain(t('approvals.approvedNotStarted'));
+      expect(screen.findByTestId('approvals.approve')).not.toBeNull();
+      expect(screen.findByTestId('approvals.reject')).not.toBeNull();
+      const { readInboxArtifactEntry } = await import('@/sync/domains/artifacts/inboxArtifacts');
+      const artifact = storage.getState().artifacts['artifact-1'];
+      if (!artifact?.isDecrypted) throw new Error('Expected the opened approval');
+      expect(readInboxArtifactEntry(artifact)?.openApproval?.artifact.id).toBe('artifact-1');
+      expect(readInboxArtifactEntry({ ...artifact, body: undefined })?.indexedOpenApproval).toBe(true);
+      const readSaved = () => JSON.parse(homes.artifacts(account.serverId).readPlainBody('artifact-1') ?? 'null');
+      if (decision === 'approve') {
+        const profile = Promise.withResolvers<void>();
+        homes.answer(account.serverId, 'POST /v1/account/profile', {
+          body: { name: 'Captain', firstName: 'Captain', lastName: null, timestamp: 10 },
+          respondAfter: profile.promise,
+        });
+        let pressed: Promise<void> | undefined;
+        try {
+          await act(async () => { pressed = screen.pressByTestIdAsync('approvals.approve'); });
+          await vi.waitFor(() => expect(readSaved()).toMatchObject({ status: 'executing' }));
+          await act(async () => {
+            const refreshed = await sync.fetchArtifactWithBody('artifact-1');
+            if (!refreshed) throw new Error('Expected the claimed request');
+            storage.getState().updateArtifact(refreshed);
+          });
+          await vi.waitFor(() => expect(approvalStatus(screen)).toBe(t('approvals.status.executing')));
+          expect(screen.findByTestId('approvals.approve')).toBeNull();
+        } finally {
+          profile.resolve();
+          await pressed;
+        }
+      } else {
+        await screen.pressByTestIdAsync('approvals.reject');
+      }
+      await vi.waitFor(() => expect(readSaved()).toMatchObject(decision === 'approve'
+        ? { status: 'executed', execution: { ok: true } }
+        : { status: 'failed', decision: { kind: 'approve' }, execution: { ok: false, errorCode: 'approval_canceled' } }));
+      expect(homes.requestsFor('/v1/account/profile').filter(request => request.input !== undefined)).toHaveLength(decision === 'approve' ? 1 : 0);
+    } finally {
+      await screen.unmount();
+    }
   });
 
   it('lets the person decline when the placed computer was deleted', async () => {

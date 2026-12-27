@@ -13,6 +13,7 @@ import { ApprovalRequestPublicReadSchema } from '@happier-dev/protocol/approvals
 import { TeamInvitationCreateResultV1Schema, TeamInvitationReissueResultV1Schema } from '@happier-dev/protocol/teams';
 import { MachinePairingCreateOutputSchema } from '@happier-dev/protocol/actions/specs/machineConnection';
 
+import { readApprovedRequestContinuation } from '@/sync/domains/artifacts/approvalContinuation';
 import { decideApprovalHere } from '@/sync/domains/artifacts/approvalsDecidingHere';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
@@ -306,7 +307,8 @@ export function useApprovalDecisionHandler(
                     const { status, execution } = receipt;
                     if ((status === 'executed' || status === 'failed' || status === 'outcome_unknown')
                         && execution?.ok === (status === 'executed')) outcome = { status, execution };
-                    else if (status === 'approved' || status === 'executing') outcome = await awaitObservedSettlement();
+                    else if (status === 'executing' || status === 'approved'
+                        && resolveApprovalExecutor(approval).kind !== 'app') outcome = await awaitObservedSettlement();
                 }
             }
             if (!result.ok && outcome === null) requireActionSuccess(result);
@@ -402,7 +404,8 @@ export function useApprovalDecisionHandler(
             if (!retainedForReveal) account?.dispose();
         }
     }, [approval, artifact.id, awaitObservedSettlement, executor, replayRoute, serverId]);
-    return React.useCallback((decision, options) => approval?.status === 'open'
+    const mayAnswer = approval !== null && (approval.status === 'open' || readApprovedRequestContinuation(approval) === 'app');
+    return React.useCallback((decision, options) => mayAnswer
         ? decideApprovalHere(artifact.id, options?.triggerConsent ? 'check_consent' : decision, () => decide(decision, options))
-        : decide(decision, options), [approval?.status, artifact.id, decide]);
+        : decide(decision, options), [mayAnswer, artifact.id, decide]);
 }

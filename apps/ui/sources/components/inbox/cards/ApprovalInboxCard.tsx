@@ -4,6 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { readApprovedRequestContinuation } from '@/sync/domains/artifacts/approvalContinuation';
 import { readOpenApprovalInboxEntry } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import { useOpenApprovalArtifactBodyDemand, useServerScopedMachineLabel, useSessionSelector } from '@/sync/domains/state/storage';
 import { t } from '@/text';
@@ -306,7 +307,9 @@ export const ApprovalInboxCard = React.memo(
           serverId={serverId}
         />
       ) : null;
-    const { statusLabel } = viewerDecision;
+    const waitingForApp = executorRequest && readApprovedRequestContinuation(executorRequest) === 'app';
+    const statusLabel = waitingForApp ? t('approvals.approvedNotStarted') : viewerDecision.statusLabel;
+    const facts = waitingForApp ? [statusLabel, ...distinguishingFacts] : distinguishingFacts;
     const accessibilityLabel = joinHappierFacts(
       ...[title, statusLabel, ...distinguishingFacts].filter(isFact),
     );
@@ -315,7 +318,7 @@ export const ApprovalInboxCard = React.memo(
       <InboxWorkRow
         testID={`inbox.approval.${props.artifact.id}`}
         title={title}
-        facts={distinguishingFacts.length > 0 ? distinguishingFacts : [statusLabel]}
+        facts={facts.length > 0 ? facts : [statusLabel]}
         time={
           props.artifact.createdAt > 0 ? (
             <InboxRelativeTime

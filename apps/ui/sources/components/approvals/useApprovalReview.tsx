@@ -16,8 +16,9 @@ import { WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncConflictRes
 
 import { ApprovalDecisionBar } from './ApprovalDecisionBar';
 import { useApprovalResultResend } from './useApprovalResultResend';
-import { canStartApprovedRequest, runsInApprovingApp, useApprovalExecutorComputer } from './approvalLeftBehind';
-import { useApprovalsDecidingHere } from '@/sync/domains/artifacts/approvalsDecidingHere';
+import { runsInApprovingApp, useApprovalExecutorComputer } from './approvalLeftBehind';
+import { readApprovedRequestContinuation } from '@/sync/domains/artifacts/approvalContinuation';
+import { useApprovalAnswerInFlight } from '@/sync/domains/artifacts/approvalsDecidingHere';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ApprovalAutomaticChecks, readApprovalAutomaticChecksCarryRefusal, readApprovalAutomaticChecksForRequest, readApprovalAutomaticChecksShown, useApprovalAutomaticChecksControls } from './ApprovalAutomaticChecks';
 import { readApprovalQuestionKey } from './approvalAutomaticChecksDecision';
@@ -396,11 +397,14 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
         parsed.request.executionOriginV1.serverId.trim(),
       )
     : approvalServerId;
-  const decidingHere = useApprovalsDecidingHere().has(artifact?.id ?? props.artifactId);
+  const answerInFlight = useApprovalAnswerInFlight(artifact?.id ?? props.artifactId);
+  const decidingHere = answerInFlight !== undefined;
   const executorRequest = parsed?.kind === 'built_in' || parsed?.kind === 'target' ? parsed.request : null;
   const computerNotice = useApprovalExecutorComputer(executorRequest, artifact?.id ?? props.artifactId);
   const computerDeleted = computerNotice?.kind === 'deleted';
-  const approvedRun = executorRequest !== null && canStartApprovedRequest(executorRequest, computerNotice);
+  const continuation = executorRequest && !computerNotice ? readApprovedRequestContinuation(executorRequest) : null;
+  const approvedRun = continuation !== null;
+  const continuingInApp = continuation === 'app';
   const approvalRouteUnavailable = Boolean(parsed && (approvedRun || parsed.request.status === 'open') && (homeUnavailable
     || ((parsed.kind === 'built_in' || parsed.kind === 'target') && isApprovalReplayRouteUnavailable(parsed.request))));
   const approvalHomeBlock = React.useMemo(() => ({ cause: `home_${homeUnavailableReason ?? 'unknown'}` as const }), [homeUnavailableReason]);
@@ -571,9 +575,10 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     async (decision, choice) => {
       const cancelingChecks = decision === 'cancel' && choice?.cancelingChecks === true;
       const runningApproved = approvedRun && decision === 'approve';
+      const withdrawingApproved = continuingInApp && decision === 'cancel';
       if (!parsed || (!cancelingChecks && decisionInFlightRef.current)
-        || (parsed.request.status !== 'open' && !runningApproved)) return;
-      if (runningApproved && (!viewerMayDecide || approvalRouteUnavailable)) return;
+        || (parsed.request.status !== 'open' && !runningApproved && !withdrawingApproved)) return;
+      if ((runningApproved || withdrawingApproved) && (!viewerMayDecide || approvalRouteUnavailable)) return;
       // Answering a shared check's consent is not approving the Action (D15), so the Action's withholding never gates it.
       const triggerConsent = decision === 'approve' ? choice?.triggerConsent : undefined;
       // Fails closed for a programmatic press too, not only for the dimmed control.
@@ -596,7 +601,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
         if (triggerConsent) {
           // The request stays open while its checks settle; the refreshed Artifact says what happens next.
           if (!await decideActionApproval('approve', { triggerConsent })) throw new Error('approval_decision_failed');
-        } else if (parsed.kind === 'target' || runningApproved) {
+        } else if (parsed.kind === 'target' || runningApproved || withdrawingApproved) {
           // The Action owner carries the deciding Account's signed authority to
           // the exact executor, including on another Account's Machine.
           if (!await decideActionApproval(decision, runningApproved ? undefined : { onExecution: recordAnswer })) return;
@@ -662,7 +667,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
         }
       }
     },
-    [approvalRouteUnavailable, approvalWithheld, approvedRun, bindingChoice, computerDeleted, secretPrompt, computerChoice, decideActionApproval, parsed, proposal, props.artifactId, question, refreshArtifact, replayRoute, requestedServerId, sessionConsentChoice, sessionId, setRecordedDecision, viewerMayDecide],
+    [approvalRouteUnavailable, approvalWithheld, approvedRun, bindingChoice, computerDeleted, continuingInApp, secretPrompt, computerChoice, decideActionApproval, parsed, proposal, props.artifactId, question, refreshArtifact, replayRoute, requestedServerId, sessionConsentChoice, sessionId, setRecordedDecision, viewerMayDecide],
   );
   answerWithComputerChoice.current = options => { void decide('approve', { computer: options }); };
 
@@ -889,14 +894,21 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
   const checking = checksDecision?.kind === 'checking';
   const cancellation = viewerDecision.decision === 'cancel' ? viewerDecision : null;
   const withdrawal = !consent && !checking && (override || !projectCommand) ? cancellation : null;
-  // The first attempt of an answer given here says nothing about a retry until it comes back.
-  const decisionBar = approvedRun && viewerMayDecide && (!(isDeciding || decidingHere) || isRetrying) ? (
+  const startingInApp = answerInFlight === 'approve' && continuingInApp;
+  // Keep the initiating control busy until the saved Yes is claimed. From then on the status says it's running.
+  const decisionBar = startingInApp && viewerMayDecide ? (
+    <ApprovalDecisionBar testID="approvals.actions" busy
+      approve={{ testID: 'approvals.approve', busy: true, onPress: () => decide('approve') }} />
+  ) : approvedRun && viewerMayDecide && (!(isDeciding || decidingHere) || isRetrying) ? (
     <ApprovalDecisionBar testID="approvals.actions" busy={isDeciding}
       destructive={targetPresentation.decision?.destructive === true}
       irreversible={targetPresentation.irreversible}
       note={approveWithheldReason ?? t('approvals.approvedNotStarted')} noteTestID="approvals.not-run"
-      approve={{ testID: 'approvals.retry', label: t('common.retry'), disabled: approveDisabled,
-        accessibilityHint: approveWithheldReason ?? undefined, onPress: () => decide('approve') }} />
+      approve={{ testID: continuingInApp ? 'approvals.approve' : 'approvals.retry',
+        label: continuingInApp ? undefined : t('common.retry'), disabled: approveDisabled,
+        accessibilityHint: approveWithheldReason ?? undefined, onPress: () => decide('approve') }}
+      reject={continuingInApp ? { testID: 'approvals.reject', disabled: isDeciding || approvalRouteUnavailable,
+        onPress: () => decide('cancel') } : undefined} />
   ) : parsed.request.status === 'open' && !answeredWhileOpen && !confidentialApproval && !confidentialInputs && !commandSecretRequest
     && viewerMayDecide ? (
     <ApprovalDecisionBar testID="approvals.actions" busy={(checking ? checks.isCancellingChecks : isDeciding) && !homeUnavailable}

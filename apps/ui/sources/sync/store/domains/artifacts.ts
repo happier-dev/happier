@@ -12,7 +12,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { StoreGet, StoreSet } from './_shared';
 import type { ServerAccountScope } from '../../domains/scope/serverAccountScope';
 import { reconcileFailedApprovalDismissals, retireFailedApprovalDismissals } from '../../domains/state/failedApprovalUiState';
-import { readApprovalArtifactHeaderSessionIds, readDiscussionRequesterApprovalFact, readOpenApprovalInboxAdmission,
+import { hasOpenApprovalInboxCandidate, readApprovalArtifactHeaderSessionIds, readDiscussionRequesterApprovalFact, readOpenApprovalInboxAdmission,
   readWorkflowPublicationApprovalRunId } from '../../domains/artifacts/approvalArtifactAdmission';
 import { projectArtifactInventoryIndex, selectArtifactInventoryRows, type ArtifactInventoryIndex } from './artifactInventoryIndex';
 import { projectWidgetAreaLayoutPublications, type WidgetAreaLayoutPublications } from './widgetAreaLayoutPublications';
@@ -568,7 +568,7 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
           if (!artifact) continue;
           // Dropping private bytes cannot change a rejected approval into a provisional open entry.
           let evictedOpenApprovalAdmission = artifact.evictedOpenApprovalAdmission;
-          if (artifact.body !== undefined && artifact.header?.approvalStatus === 'open' && approvalArtifactCandidate(artifact)) {
+          if (artifact.body !== undefined && hasOpenApprovalInboxCandidate(artifact)) {
             const approval = readOpenApprovalInboxAdmission(artifact);
             evictedOpenApprovalAdmission = approval.disposition === 'unreadable' ? 'unreadable'
               : approval.disposition === 'not_presented' ? approval.reason : undefined;

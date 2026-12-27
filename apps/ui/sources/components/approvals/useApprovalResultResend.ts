@@ -53,6 +53,7 @@ export function useApprovalResultResend(params: Readonly<{
   const [sending, setSending] = React.useState(false);
   const [receipt, setReceipt] = React.useState<Readonly<{ artifactId: string; delivery: SessionInputAdmissionResultV1 }> | null>(null);
   const inFlight = React.useRef(false);
+  const resumedDecline = React.useRef<string | null>(null);
   const resent = receipt?.artifactId === artifactId ? receipt.delivery : undefined;
   // A recorded arrival stands, whatever a later copy of the same answer was told.
   const arrived = params.delivery !== undefined && !canSendApprovalResultAgainV1(params.delivery);
@@ -80,6 +81,13 @@ export function useApprovalResultResend(params: Readonly<{
       setSending(false);
     }
   }, [artifactId, decide, request]);
+  const canSend = request !== null && params.allowed && undelivered && !computerGone;
+  // Only a Decline whose App closed before recording anything resumes by itself. A recorded failure waits for the person's press.
+  React.useEffect(() => {
+    if (!canSend || !unrecorded || request?.status !== 'rejected' || resumedDecline.current === artifactId) return;
+    resumedDecline.current = artifactId;
+    void send();
+  }, [artifactId, canSend, unrecorded, request?.status, send]);
   return { delivery, unrecorded, resent: resent !== undefined, sending, computerGone,
-    sendAgain: request && params.allowed && undelivered && !computerGone ? () => { void send(); } : null };
+    sendAgain: canSend ? () => { void send(); } : null };
 }

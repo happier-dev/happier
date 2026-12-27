@@ -128,7 +128,7 @@ export interface DecryptedArtifactBase {
     /** The one Account the Home saw write this content. Exact reads only. */
     bodyWrittenBy?: string;
     /** The exact open-approval revision failed body admission before the body was evicted. */
-    evictedOpenApprovalAdmission?: 'unreadable' | 'superseded_header_facts';
+    evictedOpenApprovalAdmission?: 'unreadable' | 'superseded_header_facts' | 'no_app_continuation';
     headerVersion: number;
     bodyVersion?: number;
     storedSizeBytes?: number;

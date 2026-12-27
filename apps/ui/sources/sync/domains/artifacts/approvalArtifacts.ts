@@ -6,7 +6,7 @@ import { isPluginDevLoopActionIdV1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 
 import type { DecryptedArtifact } from './artifactTypes';
-import { readAdmittedApprovalArtifactBody, readOpenApprovalInboxArtifact,
+import { hasOpenApprovalInboxCandidate, readAdmittedApprovalArtifactBody, readOpenApprovalInboxArtifact,
     readApprovalArtifactHeaderReferenceFacts, collectApprovalLinkedSessionReferences,
     type SessionReferenceFact, type OpenApprovalSessionReference, type OpenApprovalInboxEntry,
     readDiscussionRequesterApprovalFact, type ApprovalDiscussionAddress, type DiscussionRequesterApproval,
@@ -304,7 +304,7 @@ function listSessionApprovalArtifacts(
     return artifacts.flatMap((artifact) => {
         if (artifact.header?.kind !== APPROVAL_ARTIFACT_KINDS_V1.builtIn
             && artifact.header?.kind !== APPROVAL_ARTIFACT_KINDS_V1.targetAction) return [];
-        if (artifact.header.approvalStatus !== 'open' && !keepsSettled) return [];
+        if (!hasOpenApprovalInboxCandidate(artifact) && !keepsSettled) return [];
         // The strict reader requires the body's Session binding to match this
         // index. Unrelated headers cannot admit a body for this Session; avoid
         // reparsing every Account approval when its inventory changes.
@@ -315,8 +315,7 @@ function listSessionApprovalArtifacts(
         const admitted = readApprovalArtifactSnapshot(artifact);
         if (!admitted?.sessionEntry) return [];
         const entry = admitted.sessionEntry;
-        const { approval } = entry;
-        if (approval.status === 'open' ? open === null : !keepsSettled?.(approval, artifact.id)) return [];
+        if (!open && !keepsSettled?.(entry.approval, artifact.id)) return [];
         return [entry];
     });
 }

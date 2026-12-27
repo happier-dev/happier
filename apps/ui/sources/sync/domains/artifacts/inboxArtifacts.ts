@@ -6,7 +6,7 @@ import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, USAGE_NOTICE_ARTIFACT_KIND_V1,
 import { inboxItemViewV1, normalizeAccountNoticeArtifactV1, projectOpenUsageNoticeHeaderV1, readAccountNoticeReminderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import type { AccountNoticeArtifactHeaderV1, OwnedNoticeArtifactAdmissionV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 
-import { readOpenApprovalInboxAdmission, readOpenApprovalInboxEntry, listOpenApprovalInboxArtifactHydrationRequests,
+import { hasOpenApprovalInboxCandidate, readOpenApprovalInboxAdmission, readOpenApprovalInboxEntry, listOpenApprovalInboxArtifactHydrationRequests,
     readListedOpenApproval, type ListedOpenApproval, type OpenApprovalInboxEntry } from './approvalArtifactAdmission';
 import { readAccountNoticeArtifactAdmission, readAccountNoticeListHeader, isOpenAccountNotice, isUnreadAccountNotice,
     type AccountNoticeArtifact, type OpenUsageNoticeArtifact } from './usageNoticeArtifacts';
@@ -38,8 +38,7 @@ export type InboxArtifactEntry = Readonly<{
 /** The header index says open; the body (once read) must still agree before the row is presented. */
 function isIndexedOpenApproval(artifact: DecryptedArtifact): boolean {
     return artifact.isDecrypted && artifact.body === undefined && !artifact.evictedOpenApprovalAdmission
-        && artifact.header?.approvalStatus === 'open'
-        && approvalKinds.includes(artifact.header.kind ?? '');
+        && hasOpenApprovalInboxCandidate(artifact);
 }
 
 export function readInboxArtifactEntry(artifact: DecryptedArtifact): InboxArtifactEntry | null {
@@ -321,7 +320,7 @@ function isInboxArtifactAdmissionComplete(artifact: DecryptedArtifact, accountId
             const status = kind === APPROVAL_ARTIFACT_KINDS_V1.targetAction ? TargetActionApprovalRequestV1Schema.shape.status
                 : ApprovalRequestV2StatusSchema;
             if (!status.safeParse(artifact.header.approvalStatus).success
-                || (artifact.header.approvalStatus === 'open' && readOpenApprovalInboxAdmission(artifact).disposition === 'unreadable')) return false;
+                || (hasOpenApprovalInboxCandidate(artifact) && readOpenApprovalInboxAdmission(artifact).disposition === 'unreadable')) return false;
         } else {
             // A known foreign/shared/public notice is not this Account's Inbox. Missing authority is unknown.
             if ((artifact.ownerAccountId !== undefined && artifact.ownerAccountId !== accountId)

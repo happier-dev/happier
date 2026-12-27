@@ -5,6 +5,7 @@ import { ApprovalRequestV2Schema, type ApprovalRequest, type ApprovalRequesterCo
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 
+import { readApprovedRequestContinuation } from './approvalContinuation';
 import type { DecryptedArtifact } from './artifactTypes';
 import type { SessionAddress } from '../session/sessionAddress';
 
@@ -190,23 +191,33 @@ export function readAdmittedApprovalArtifactBody(artifact: DecryptedArtifact): A
 
 export type OpenApprovalInboxAdmission = Readonly<
     | { disposition: 'presented'; parsed: ParsedApprovalArtifactBodyV1 }
-    | { disposition: 'not_presented'; reason: 'superseded_header_facts' }
+    | { disposition: 'not_presented'; reason: 'superseded_header_facts' | 'no_app_continuation' }
     | { disposition: 'unreadable' }
 >;
 
+/** An approved built-in request needs its body to tell whether this App may still carry it out. */
+export function hasOpenApprovalInboxCandidate(artifact: DecryptedArtifact): boolean {
+    const header = artifact.header;
+    return artifact.draft !== true && (header?.approvalStatus === 'approved' && header.kind === APPROVAL_ARTIFACT_KINDS_V1.builtIn
+        || header?.approvalStatus === 'open' && typeof header.kind === 'string' && APPROVAL_ARTIFACT_KIND_SET.has(header.kind));
+}
+
 export function readOpenApprovalInboxAdmission(artifact: DecryptedArtifact): OpenApprovalInboxAdmission {
-    if (artifact.draft === true || artifact.header?.approvalStatus !== 'open'
-        || typeof artifact.header?.kind !== 'string' || !APPROVAL_ARTIFACT_KIND_SET.has(artifact.header.kind)) {
+    if (!hasOpenApprovalInboxCandidate(artifact)) {
         return { disposition: 'unreadable' };
     }
-    if (artifact.body === undefined && artifact.evictedOpenApprovalAdmission === 'superseded_header_facts') {
-        return { disposition: 'not_presented', reason: 'superseded_header_facts' };
+    const evicted = artifact.evictedOpenApprovalAdmission;
+    if (artifact.body === undefined && evicted && evicted !== 'unreadable') {
+        return { disposition: 'not_presented', reason: evicted };
     }
     const admitted = readAdmittedApprovalArtifactBody(artifact);
     if (admitted?.disposition === 'not_presented') return { disposition: 'not_presented', reason: 'superseded_header_facts' };
-    return admitted?.parsed?.request.status === 'open'
-        ? { disposition: 'presented', parsed: admitted.parsed }
-        : { disposition: 'unreadable' };
+    const parsed = admitted?.parsed;
+    if (!parsed) return { disposition: 'unreadable' };
+    if (parsed.request.status === 'open' || readApprovedRequestContinuation(parsed.request) === 'app') {
+        return { disposition: 'presented', parsed };
+    }
+    return { disposition: 'not_presented', reason: 'no_app_continuation' };
 }
 
 export function readOpenApprovalInboxArtifact(artifact: DecryptedArtifact): ParsedApprovalArtifactBodyV1 | null {
@@ -302,7 +313,7 @@ export function readListedOpenApproval(artifact: DecryptedArtifact, admitted: Op
     const header = artifact.header;
     if (!admitted && !(artifact.isDecrypted && artifact.draft !== true && artifact.body === undefined
         && !artifact.evictedOpenApprovalAdmission
-        && header?.approvalStatus === 'open' && typeof header.kind === 'string' && APPROVAL_ARTIFACT_KIND_SET.has(header.kind))) return null;
+        && hasOpenApprovalInboxCandidate(artifact))) return null;
     return { artifact, admitted,
         source: admitted?.source ?? { serverId: header!.serverId, serverIdentityId: header!.serverIdentityId, sessionId: readString(header!.sessionId) },
         discussionAttention: admitted?.discussionAttention ?? readOpenApprovalDiscussionAttention(artifact) };
@@ -315,10 +326,9 @@ export function listOpenApprovalInboxArtifactHydrationRequests(artifacts: Iterab
     const requests = new Map<string, Readonly<{ artifactId: string; serverId: string }>>();
     const readString = (value: unknown) => typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
     for (const artifact of artifacts) {
-        if (artifact.draft === true || artifact.isDecrypted !== true || (!includeHydrated && artifact.body !== undefined)
-            || typeof artifact.header?.kind !== 'string' || !APPROVAL_ARTIFACT_KIND_SET.has(artifact.header.kind)
-            || artifact.header?.approvalStatus !== 'open') continue;
-        const serverId = readString(fallbackServerId) ?? readString(artifact.header.serverIdentityId) ?? readString(artifact.header.serverId);
+        if (artifact.isDecrypted !== true || (!includeHydrated && artifact.body !== undefined)
+            || !hasOpenApprovalInboxCandidate(artifact)) continue;
+        const serverId = readString(fallbackServerId) ?? readString(artifact.header?.serverIdentityId) ?? readString(artifact.header?.serverId);
         if (!serverId || requests.has(artifact.id)) continue;
         requests.set(artifact.id, { artifactId: artifact.id, serverId });
     }
