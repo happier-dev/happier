@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { parseWindowsCommandLine } from '@/daemon/platform/windows/windowsCommandLine';
+import type { HappyProcessInfo } from '@/daemon/processInspection';
+
 const originalPlatformDescriptor: PropertyDescriptor = (() => {
   const descriptor = Object.getOwnPropertyDescriptor(process, 'platform');
   if (!descriptor) {
@@ -15,7 +18,7 @@ const {
   spawnSyncMock,
 } = vi.hoisted(() => ({
   existsSyncMock: vi.fn((value: unknown) => String(value).includes('hdev.exe')),
-  findAllHappyProcessesMock: vi.fn(),
+  findAllHappyProcessesMock: vi.fn<() => Promise<HappyProcessInfo[]>>(),
   resolveInstalledFirstPartyComponentPathsMock: vi.fn((_params?: unknown) => ({
     installRoot: 'C:\\Users\\tester\\.happier\\cli-dev',
     currentPath: 'C:\\Users\\tester\\.happier\\cli-dev\\current',
@@ -51,7 +54,10 @@ vi.mock('@happier-dev/cli-common/firstPartyRuntime', async (importOriginal) => {
 });
 
 vi.mock('@/daemon/doctor', () => ({
-  findAllHappyProcesses: () => findAllHappyProcessesMock(),
+  findAllHappyProcesses: async () => (await findAllHappyProcessesMock()).map((info) => ({
+    ...info,
+    argv: parseWindowsCommandLine(info.command),
+  })),
 }));
 
 async function withPlatform<T>(platform: NodeJS.Platform, run: () => Promise<T>): Promise<T> {
@@ -271,6 +277,32 @@ describe('quiesceInstalledCliWindowsPayloadOwners', () => {
 
     expect(spawnSyncMock).toHaveBeenCalledTimes(2);
     expect(spawnSyncMock.mock.calls.flat(2)).not.toContain('41');
+  });
+
+  it('stops the installed owner and leaves a quoted sibling checkout running', async () => {
+    const installed = {
+      pid: 51,
+      command: '"C:\\Users\\tester\\.happier\\cli-dev\\current\\happier.exe" daemon start-sync',
+      type: 'daemon',
+    };
+    const sibling = {
+      pid: 52,
+      command: 'node.exe "C:\\Users\\tester\\.happier\\cli-dev sandbox\\apps\\cli\\src\\index.ts" daemon start-sync',
+      type: 'daemon',
+    };
+    findAllHappyProcessesMock
+      .mockResolvedValueOnce([installed, sibling])
+      .mockResolvedValueOnce([sibling]);
+
+    await withPlatform('win32', async () => {
+      const { quiesceInstalledCliWindowsPayloadOwners } = await import('./quiesceInstalledCliWindowsPayloadOwners');
+      await quiesceInstalledCliWindowsPayloadOwners({
+        channel: 'publicdev',
+        processEnv: { HAPPIER_CLI_SKIP_PAYLOAD_OWNER_STOP_COMMANDS: '1' },
+      });
+    });
+
+    expect(spawnSyncMock.mock.calls.map(([, args]) => args)).toEqual([['/F', '/PID', '51']]);
   });
 
   it('throws when same-home daemon-owned processes remain after force-kill', async () => {
