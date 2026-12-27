@@ -12,8 +12,6 @@ import {
 } from '@/sync/domains/transfers/runtime/transferRouteCache';
 import {
     createSessionMachineRpcFallbackCaller,
-    isBulkTransferAbortMethod,
-    isBulkTransferInitMethod,
     type SessionMachineRpcRouteState,
     type SessionMachineRpcFailure,
     type SessionMachineRpcTarget as SessionFileTransferMachineTarget,
@@ -25,6 +23,8 @@ import {
     SERVER_TRANSFER_POLICY_UNAVAILABLE_ERROR,
     SERVER_ROUTED_FILE_TRANSFER_TOO_LARGE_ERROR,
 } from '@/sync/domains/transfers/runtime/resolveTransferAvailability';
+
+import { classifyBulkTransferRpcMethod } from './classifyBulkTransferRpcMethod';
 
 export {
     INACTIVE_SESSION_RPC_UNAVAILABLE_ERROR,
@@ -66,9 +66,10 @@ export function createSessionFileTransferRpcCaller(params: Readonly<{
                 ? pinned.kind === 'session_rpc' ? null : pinned.machineTarget
                 : readMachineControlTargetForSession(params.sessionId);
             const serverId = pinned ? pinned.serverId : resolvePreferredServerIdForSessionId(params.sessionId);
-            const isPinnedCleanup = pinned !== null && isBulkTransferAbortMethod(callParams.machineMethod);
+            const bulkTransferPhase = classifyBulkTransferRpcMethod(callParams.machineMethod);
+            const isPinnedCleanup = pinned !== null && bulkTransferPhase === 'abort';
             const serverFeatures = isPinnedCleanup ? null : await getReadyServerFeatures({ serverId });
-            if (!serverFeatures && isBulkTransferInitMethod(callParams.machineMethod)) {
+            if (!serverFeatures && bulkTransferPhase === 'init') {
                 return {
                     success: false,
                     error: SERVER_TRANSFER_POLICY_UNAVAILABLE_ERROR,
@@ -143,7 +144,7 @@ export function createSessionFileTransferRpcCaller(params: Readonly<{
                 },
             });
 
-            const response = await caller.call<TResponse, TRequest>(callParams);
+            const response = await caller.call<TResponse, TRequest>({ ...callParams, bulkTransferPhase });
 
             // If the session is inactive, callers cannot fall back to server-routed session RPC.
             // Ensure direct-route failures are recorded so feature availability can hide actions

@@ -533,6 +533,7 @@ describe('sessionMachineRpcFallback', () => {
         await expect(caller.call({
             request: { t: 'session_attachment_upload_v1', fileName: 'photo.png', uploadLocation: 'workspace' },
             machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
+            bulkTransferPhase: 'init',
             sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
             toMachineRequest: ({ request, machineTarget }) => ({
                 ...request,
@@ -560,6 +561,7 @@ describe('sessionMachineRpcFallback', () => {
         await expect(caller.call({
             request: { uploadId: 'upload-1', index: 0, payloadBase64: 'Zm9v' },
             machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
+            bulkTransferPhase: 'continue',
             sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
         })).resolves.toEqual({ success: true });
 
@@ -596,6 +598,7 @@ describe('sessionMachineRpcFallback', () => {
         await expect(caller.call({
             request: { t: 'session_attachment_upload_v1', fileName: 'photo.png' },
             machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
+            bulkTransferPhase: 'init',
             sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
         })).resolves.toEqual({
             success: false,
@@ -651,6 +654,7 @@ describe('sessionMachineRpcFallback', () => {
         await expect(caller.call({
             request: { t: 'session_file_upload_v1', path: 'hello.txt', sizeBytes: 3 },
             machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
+            bulkTransferPhase: 'init',
             sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
             toMachineRequest: ({ request, machineTarget }) => ({
                 ...request,
@@ -680,6 +684,7 @@ describe('sessionMachineRpcFallback', () => {
         await expect(caller.call({
             request: { uploadId: 'upload-2', index: 0, payloadBase64: 'Zm9v' },
             machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
+            bulkTransferPhase: 'continue',
             sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
         })).resolves.toEqual({ success: true });
 
@@ -719,6 +724,7 @@ describe('sessionMachineRpcFallback', () => {
         await expect(caller.call({
             request: { t: 'session_file_download_v1', path: 'photo.png', asZip: false, recipientPublicKeyBase64: 'pk' },
             machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT,
+            bulkTransferPhase: 'init',
             sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT,
             toMachineRequest: ({ request, machineTarget }) => ({
                 ...request,
@@ -775,6 +781,7 @@ describe('sessionMachineRpcFallback', () => {
         await expect(caller.call({
             request: { uploadId: 'upload-1', index: 0, payloadBase64: 'Zm9v' },
             machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
+            bulkTransferPhase: 'continue',
             sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
         })).resolves.toEqual({
             success: false,
@@ -807,6 +814,7 @@ describe('sessionMachineRpcFallback', () => {
         await expect(caller.call({
             request: { downloadId: 'download-1' },
             machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT,
+            bulkTransferPhase: 'abort',
             sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT,
         })).resolves.toEqual({
             success: false,
@@ -858,6 +866,7 @@ describe('sessionMachineRpcFallback', () => {
         await expect(caller.call({
             request: { t: 'session_file_upload_v1', path: 'secret-token-file.txt', sizeBytes: 3 },
             machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
+            bulkTransferPhase: 'init',
             sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
         })).resolves.toEqual({ success: true, uploadId: 'upload-logged' });
 

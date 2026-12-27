@@ -37,10 +37,6 @@ export type SessionMachineRpcFailure = Readonly<{
     errorCode?: string;
 }>;
 
-const GUARDED_MACHINE_RPC_METHOD_PREFIXES = [
-    'daemon.bulkTransfer.',
-] as const;
-
 const GUARDED_MACHINE_RPC_METHODS = new Set<string>([
     RPC_METHODS.CREATE_DIRECTORY,
     RPC_METHODS.LIST_DIRECTORY,
@@ -75,6 +71,7 @@ type SessionMachineRpcFallbackResolution<TFailure> =
 
 type SessionMachineRpcCallParams<TRequest> = Readonly<{
     request: TRequest;
+    bulkTransferPhase?: 'init' | 'continue' | 'abort';
     machineMethod: string;
     sessionMethod: string;
     toMachineRequest?: ((input: Readonly<{
@@ -83,25 +80,6 @@ type SessionMachineRpcCallParams<TRequest> = Readonly<{
     }>) => TRequest) | null;
     timeoutMs?: number;
 }>;
-
-function isBulkTransferMethod(method: string): boolean {
-    return GUARDED_MACHINE_RPC_METHOD_PREFIXES.some((prefix) => method.startsWith(prefix));
-}
-
-export function isBulkTransferInitMethod(method: string): boolean {
-    return method === RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT
-        || method === RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT;
-}
-
-export function isBulkTransferAbortMethod(method: string): boolean {
-    return method === RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_ABORT
-        || method === RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT;
-}
-
-function shouldGuardMachineRpcDirectWithTransferPolicy(machineMethod: string): boolean {
-    if (GUARDED_MACHINE_RPC_METHODS.has(machineMethod)) return true;
-    return isBulkTransferMethod(machineMethod);
-}
 
 async function resolveTransferPolicyAllowsMachineRpcDirect(
     sessionId: string,
@@ -147,11 +125,10 @@ function readSessionMachineRpcErrorMessage(error: unknown): string {
 
 function readInactiveSessionMachineFallbackRoute<TFailure extends SessionMachineRpcFailure>(input: Readonly<{
     sessionId: string;
-    machineTarget: SessionMachineRpcTarget;
     fallbackRoute: SessionMachineRpcFallbackResolution<TFailure>;
-    machineMethod: string;
+    guardDirect: boolean;
 }>): SessionMachineRpcSessionRoute | null {
-    if (!shouldGuardMachineRpcDirectWithTransferPolicy(input.machineMethod)) {
+    if (!input.guardDirect) {
         return null;
     }
     if (input.fallbackRoute.kind !== 'unavailable') {
@@ -273,9 +250,10 @@ export function createSessionMachineRpcFallbackCaller<TFailure extends SessionMa
             callParams: SessionMachineRpcCallParams<TRequest>,
         ): Promise<TResponse> => {
             const method = callParams.machineMethod;
-            const isBulk = isBulkTransferMethod(method);
-            const isInit = isBulkTransferInitMethod(method);
-            const guardDirect = shouldGuardMachineRpcDirectWithTransferPolicy(method);
+            const phase = callParams.bulkTransferPhase;
+            const isBulk = phase !== undefined;
+            const isInit = phase === 'init';
+            const guardDirect = isBulk || GUARDED_MACHINE_RPC_METHODS.has(method);
             const shouldPin = isInit
                 ? params.routeState !== undefined || params.reuseResolvedRoute === true
                 : !isBulk && !params.routeState && params.reuseResolvedRoute === true;
@@ -305,7 +283,7 @@ export function createSessionMachineRpcFallbackCaller<TFailure extends SessionMa
                 const pinned = routeState.endpoint;
                 if (pinned && (!params.routeState || isBulk)) {
                     // Discarding a transfer acknowledged by this endpoint does not admit any bytes.
-                    const isCleanup = isBulkTransferAbortMethod(method);
+                    const isCleanup = phase === 'abort';
                     if (pinned.kind !== 'machine_rpc_direct' || !guardDirect || isCleanup
                         || await resolveTransferPolicyAllowsMachineRpcDirect(params.sessionId, pinned.serverId)) {
                         try {
@@ -354,7 +332,7 @@ export function createSessionMachineRpcFallbackCaller<TFailure extends SessionMa
                 const route = fallback.kind === 'selected'
                     ? fallback.route
                     : machineTarget ? readInactiveSessionMachineFallbackRoute({
-                        sessionId: params.sessionId, machineTarget, fallbackRoute: fallback, machineMethod: method,
+                        sessionId: params.sessionId, fallbackRoute: fallback, guardDirect,
                     }) : null;
                 if (!route && fallback.kind === 'unavailable') return fallback.response as unknown as TResponse;
 
