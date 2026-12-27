@@ -919,9 +919,20 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 const readSession = () => db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { active: true, latestTurnStatus: true } });
                 const turnsBefore = (await readTurns()).length;
                 devinState = { status: 'running', status_detail: 'working' };
-                expect((await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'sixth prompt' },
-                    { authorization: `Bearer ${guestToken}` })).json()).toMatchObject({ execution: { ok: true } });
+                expect((await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'sixth prompt' }, { authorization: `Bearer ${guestToken}` })).json()).toMatchObject({ execution: { ok: true } });
+                await refresh();
+                // Devin declined Stop. The reopened publisher waits for the fifth turn before sending the guest's message.
+                expect(await readSession()).toEqual({ active: true, latestTurnStatus: 'in_progress' });
+                expect(await readWaiting()).toEqual([{ deliveryState: null, deliveryBlockedReason: null }]);
+                expect(texts().at(-1)).toBe('fifth prompt');
+                devinSays('answer to the fifth prompt');
+                devinState = { status: 'running', status_detail: 'waiting_for_user' };
+                devinPostState = { status: 'running', status_detail: 'working' };
+                await refresh();
                 await vi.waitFor(async () => expect(await readTurns()).toHaveLength(turnsBefore + 1), { timeout: 30_000 });
+                expect((await readTurns()).slice(-2)).toEqual(['completed', 'in_progress']);
+                expect(texts()).toHaveLength(turnsBefore + 1);
+                expect(texts().at(-1)).toBe('sixth prompt');
 
                 const readStart = () => db.sessionTurn.findFirstOrThrow({ where: { sessionId }, orderBy: { startedAt: 'desc' },
                     select: { turnId: true, agentTurnId: true, initiator: true, startedAt: true, usageActorAccountId: true } });
@@ -980,12 +991,17 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 for (const [prompt, confirmed] of [['ninth prompt', false], ['tenth prompt', true]] as const) {
                     if (confirmed) {
                         expect((await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, headers)).json()).toMatchObject({ execution: { ok: true } });
+                        devinSays('answer to the ninth prompt');
+                        devinState = { status: 'running', status_detail: 'waiting_for_user' };
+                        devinPostState = { status: 'running', status_detail: 'working' };
+                        await refresh();
                     }
                     devinStops = confirmed;
                     const turnsBeforeStop = (await readTurns()).length;
                     await send(prompt);
                     await vi.waitFor(() => expect(texts().at(-1)).toBe(prompt), { timeout: 30_000 });
                     await vi.waitFor(async () => expect((await readTurns()).slice(turnsBeforeStop)).toEqual(['in_progress']), { timeout: 30_000 });
+                    if (confirmed) expect((await readTurns()).at(-2)).toBe('completed');
                     const unconfirmedBefore = await unconfirmedStops();
                     const sleepsBefore = requests.filter(request => request === `POST ${vendorPath}/sleep`).length;
                     expect((await stop()).json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
