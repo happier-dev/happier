@@ -2,7 +2,7 @@ import { parseOauthAuthorizationResponse, type OauthAuthorizationDenial } from '
 import { ConnectedAccountAttemptResponseSchema, ConnectedAccountOAuthDenialDiagnosticSchema,
     type ConnectedAccountAttemptResponse } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import type { runConnectedAccountAuthenticationAction } from './connectedAccountDaemon';
-import { resolveConnectedAccountOAuthCallbackPageUrl } from './connectedAccountOAuthCallbackUrl';
+import { readConnectedAccountOAuthContinuation, resolveConnectedAccountOAuthCallbackPageUrl } from './connectedAccountOAuthCallbackUrl';
 
 export const CONNECTED_ACCOUNT_OAUTH_OPENER_MESSAGE_TYPE = 'happier.connected-account.oauth';
 
@@ -49,13 +49,23 @@ export type ConnectedAccountOAuthCallbackOutcome =
     /** `answer`: what the person carries to the sign-in that started this, shown and copied as is. */
     | Readonly<{ kind: 'paste'; answer: string }>
     | Readonly<{ kind: 'connected'; returnTo: string }>
+    | Readonly<{ kind: 'configurationRequired'; attemptId: string; target: OAuthConfiguration['target'] }>
     | Readonly<{ kind: 'unfinished'; answer: string; response: ConnectedAccountAttemptResponse }>;
 
 export type ConnectedAccountOAuthCallbackController = Readonly<{
     complete(account?: ConnectedAccountOAuthCallbackInput['account']): Promise<ConnectedAccountOAuthCallbackOutcome>;
 }>;
 
-type OAuthSettlement = Extract<ConnectedAccountAttemptResponse, { status: 'connected' | 'rejected' }>;
+type OAuthSettlement = Extract<ConnectedAccountAttemptResponse, { status: 'connected' | 'rejected' | 'configurationRequired' }>;
+type OAuthConfiguration = Extract<OAuthSettlement, { status: 'configurationRequired' }>;
+function readOAuthConfiguration(response: ConnectedAccountAttemptResponse, attemptId: string,
+    protocol: ConnectedAccountOAuthCallbackProtocol): (OAuthConfiguration & { attemptId: string }) | undefined {
+    if (response.status !== 'configurationRequired' || response.attemptId !== attemptId
+        || (response.target.kind === 'attempt' && response.target.attemptId !== attemptId)) return;
+    const service = response.target.kind === 'account' ? response.target.account.service : response.target.service;
+    if (protocol.service && (service.pluginId !== protocol.service.pluginId || service.localId !== protocol.service.localId)) return;
+    return { status: response.status, attemptId, target: response.target, missingFieldIds: response.missingFieldIds };
+}
 type AccountAddress = Pick<NonNullable<ConnectedAccountOAuthCallbackInput['account']>, 'serverId' | 'expectedAccountId'>;
 const settlementListeners = new Map<string, Set<(response: OAuthSettlement) => void>>();
 
@@ -80,7 +90,7 @@ export function subscribeToConnectedAccountOAuthSettlement(account: AccountAddre
     if (channel) {
         channel.onmessage = event => {
             const parsed = ConnectedAccountAttemptResponseSchema.safeParse(event.data);
-            if (parsed.success && (parsed.data.status === 'connected'
+            if (parsed.success && (parsed.data.status === 'connected' || parsed.data.status === 'configurationRequired'
                 || (parsed.data.status === 'rejected' && parsed.data.code === 'connected_account_oauth_denied'))) {
                 listener(parsed.data);
             }
@@ -146,6 +156,22 @@ export function createConnectedAccountOAuthCallbackController(
     input: Omit<ConnectedAccountOAuthCallbackInput, 'account'>,
     protocol = CONNECTED_ACCOUNT_OAUTH_CALLBACK_PROTOCOL,
 ): ConnectedAccountOAuthCallbackController {
+    const continuation = readConnectedAccountOAuthContinuation(input.callbackUrl, protocol.callbackUrl);
+    if (continuation) {
+        return {
+            async complete(account) {
+                if (!account) return { kind: 'invalid' };
+                const { runConnectedAccountAuthenticationAction } = await import('./connectedAccountDaemon');
+                const response = await runConnectedAccountAuthenticationAction({
+                    ...account, command: { operation: 'read', attemptId: continuation },
+                });
+                account.assertCurrent();
+                const configuration = readOAuthConfiguration(response, continuation, protocol);
+                return configuration ? { kind: 'configurationRequired', attemptId: configuration.attemptId,
+                    target: configuration.target } : { kind: 'invalid' };
+            },
+        };
+    }
     input.browser?.replaceUrl(new URL(protocol.callbackUrl).pathname);
     const response = parseOauthAuthorizationResponse({ input: input.callbackUrl, redirectUri: protocol.callbackUrl });
     return {
@@ -219,6 +245,11 @@ async function completeCapturedCallback(
                 ...(response.iss === undefined ? {} : { iss: response.iss }) } } })
         : restored;
     assertCurrent();
+    const configuration = readOAuthConfiguration(settled, attemptId, protocol);
+    if (configuration) {
+        publishOAuthSettlement(account, response.state, configuration);
+        return { kind: 'configurationRequired', attemptId: configuration.attemptId, target: configuration.target };
+    }
     if (settled.status !== 'connected' || settled.attemptId !== attemptId || (protocol.service
         && (settled.account.service.pluginId !== protocol.service.pluginId || settled.account.service.localId !== protocol.service.localId))) {
         return { kind: 'unfinished', answer, response: settled };

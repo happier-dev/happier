@@ -70,26 +70,30 @@ async function materialize(
   const scope = wantsTeamHeader || wantsTeamQuery ? scopeOf(context) : null;
   if ((wantsTeamHeader || wantsTeamQuery) && !scope) throw new PluginError({ code: 'credential_unavailable' });
   if (wantsTeamHeader && scope) headers[gatewayTeamHeader] = scope.teamId;
-  try {
-    // Only a sign-in grant expires; personal tokens carry no expiry here.
-    const [token, storedExpiry] = await Promise.all([
-      context.credentials.get('token', { signal }),
-      context.credentials.get('expiresAtMs', { signal }),
-    ]);
-    const expiresAt = storedExpiry === null ? undefined : Number(storedExpiry);
-    signal.throwIfAborted();
-    if (!validToken(token) || (expiresAt !== undefined && (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()))) {
-      throw new PluginError({ code: 'credential_unavailable' });
-    }
-    if (headerNames.includes('authorization')) headers.authorization = `Bearer ${token}`;
-    return { kind: 'httpHeaders', headers,
-      ...(wantsTeamQuery && scope ? { facts: { [gatewayTeamQueryParameter]: scope.teamId } } : {}),
-      ...(expiresAt === undefined ? {} : { expiresAt }),
-    };
-  } catch {
+  // Only a sign-in grant expires; personal tokens carry no expiry here.
+  const [token, storedExpiry] = await Promise.all([
+    context.credentials.get('token', { signal }),
+    context.credentials.get('expiresAtMs', { signal }),
+  ]).catch(() => {
     signal.throwIfAborted();
     throw new PluginError({ code: 'credential_unavailable' });
+  });
+  const expiresAt = storedExpiry === null ? undefined : Number(storedExpiry);
+  signal.throwIfAborted();
+  if (!validToken(token) || (expiresAt !== undefined && !Number.isSafeInteger(expiresAt))) {
+    throw new PluginError({ code: 'credential_unavailable' });
   }
+  if (expiresAt !== undefined && expiresAt <= Date.now()) {
+    throw new PluginError({
+      code: 'credential_unavailable',
+      failureCause: { phase: 'connected_accounts.materialize', errorClass: 'Error', errorCode: 'credential_expired', httpStatus: null },
+    });
+  }
+  if (headerNames.includes('authorization')) headers.authorization = `Bearer ${token}`;
+  return { kind: 'httpHeaders', headers,
+    ...(wantsTeamQuery && scope ? { facts: { [gatewayTeamQueryParameter]: scope.teamId } } : {}),
+    ...(expiresAt === undefined ? {} : { expiresAt }),
+  };
 }
 
 const prepareScopeChange: NonNullable<ConnectedAccountPortableRuntime['prepareScopeChange']> = async ({ values, selection }, context) => {

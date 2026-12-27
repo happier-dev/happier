@@ -5,6 +5,8 @@ import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugi
 import type { ConnectedAccountAuthenticationContext, ConnectedAccountCredentialStore, ConnectedAccountMutationContext, ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HttpRequest, HttpResponse } from '@happier-dev/plugin-sdk/http';
 import { PluginConnectedAccountConfigurationV2Schema } from '@happier-dev/protocol';
+import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { describeManagedProvisionerReadiness } from '../../../../apps/ui/sources/components/settings/machines/managed/managedProvisionerReadiness';
 import * as entry from './index.js';
 
 // The host admits discovered fields with the same declaration schema.
@@ -353,8 +355,27 @@ describe('activated Vercel vendor Connected Account', () => {
         headers: { authorization: 'Bearer ' + secret, 'x-vercel-ai-gateway-team': teamId },
         expiresAt,
       });
+      expect(h.requests).toHaveLength(0);
+    } finally { await h.kit.dispose(); }
+  });
+
+  it('offers reconnection in Managed Machines and Deploy for an expired Vercel sign-in', async () => {
+    const h = await host({ values: { teamId, projectId } });
+    try {
       h.retained.set('expiresAtMs', String(Date.now() - 1));
-      await expect(h.runtime.materialize(request, h.read)).rejects.toMatchObject({ code: 'credential_unavailable' });
+      const request = { kind: 'httpHeaders' as const, origin: 'https://api.vercel.com', headerNames: ['authorization'] };
+      const failure: unknown = await h.runtime.materialize(request, h.read).catch((error: unknown) => error);
+      if (!(failure instanceof PluginError)) throw new Error('Expected the expired credential to be refused');
+      expect({
+        failure,
+        managedMachines: describeManagedProvisionerReadiness({ failure: failure.code, accountConnection: 'missing' }),
+        deploy: readDeploymentRefusalRecoveryV1(failure.code, undefined, undefined, failure.data.failureCause),
+      }).toMatchObject({
+        failure: { code: 'credential_unavailable', data: { failureCause: { errorCode: 'credential_expired' } } },
+        managedMachines: { kind: 'needsAccount', canConfigure: true },
+        deploy: { nextAction: { destination: 'connectedAccounts', label: 'Reconnect service account' } },
+      });
+      expect(h.requests).toHaveLength(0);
     } finally { await h.kit.dispose(); }
   });
 

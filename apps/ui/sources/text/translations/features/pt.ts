@@ -2011,6 +2011,7 @@ const connectedAccountCallbackTranslations = {
         pasteBody: 'Cole este código no ecrã de ligação do Happier com a sessão iniciada na mesma conta.',
         invalidBody: 'Inicie a sessão novamente a partir do ecrã de ligação.',
         unfinishedBody: 'Volte ao ecrã de ligação para continuar a iniciar a sessão ou cole este código ali.',
+        finishInStartingTab: 'Conclua a ligação no separador onde começou.',
         openConnections: 'Abrir contas ligadas',
     }),
       deniedTitle: "Falha ao entrar",

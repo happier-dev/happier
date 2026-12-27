@@ -1,6 +1,8 @@
 import { DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { QualifiedConnectedAccountMaterialError } from '@happier-dev/cli-common/connectedAccounts/materialError';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
 import { ProviderUsageParseResultV1Schema } from '@happier-dev/protocol/providers/contributions/v1';
 import { parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import { collectProviderCatalogPages, mergeSupplementalProviderCatalog, parseProviderCatalogResponse,
@@ -83,6 +85,14 @@ export function createUiAccountProviderUsage(account: LazyActionAccountContext) 
                     });
                 } catch (error) {
                     throwIfAborted(signal);
+                    if (isPluginError(error) && error.code === 'credential_unavailable'
+                        && error.data.failureCause?.errorCode === 'credential_expired') {
+                        throw createProviderErrorV1(CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired, {
+                            connectionId: request.connectionId,
+                            connectedAccountTarget: { kind: 'account', account: ref },
+                            failureCause: error.data.failureCause,
+                        });
+                    }
                     if (error instanceof QualifiedConnectedAccountMaterialError && error.code === 'credential_snapshot_unavailable') {
                         throw createProviderErrorV1('provider_materialization_failed', {
                             connectionId: request.connectionId,

@@ -314,6 +314,7 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
     }, [onConnected, selectedKey]);
     const reconnectAccountId = target.kind === 'reconnect' ? target.accountId : null;
     const reconnectRepair = target.kind === 'reconnect' ? target.repair : undefined;
+    const resumeAttemptId = target.resumeAttemptId;
     const onPageChrome = props.chrome === 'page';
     const targetLocked = props.targetLocked === true;
     const controllerPanel = React.useMemo(() => ({
@@ -321,6 +322,7 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
             ...(reconnectRepair ? { repair: reconnectRepair } : {}) } : { kind: 'add' as const },
         onConnected: handleConnected,
         modeId: selectedModeId,
+        resumeAttemptId,
         ...(props.methodOrder ? { methodOrder: props.methodOrder } : {}),
         ...(props.credentialKinds ? { credentialKinds: props.credentialKinds } : {}),
         onModeChange: selectMode,
@@ -329,7 +331,7 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
         onCancel: back,
         // A sheet names the sign-in's Machine as a field under the steps; a page keeps it in its header.
         ...(onPageChrome ? {} : { machineField: { disabled: targetLocked } }),
-    }), [back, handleConnected, onPageChrome, props.credentialKinds, props.methodOrder, reconnectAccountId, reconnectRepair, reportMachineRequirement, selectMode, selectedModeId, targetLocked]);
+    }), [back, handleConnected, onPageChrome, props.credentialKinds, props.methodOrder, reconnectAccountId, reconnectRepair, reportMachineRequirement, resumeAttemptId, selectMode, selectedModeId, targetLocked]);
 
     const renderFlow = (entry: ConnectedServiceSetupCatalogEntry) => (
         <View style={styles.flow} testID="connected-service-setup:service-flow">

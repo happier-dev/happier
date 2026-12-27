@@ -302,6 +302,7 @@ export type ConnectedAccountSetupPanelIntent = Readonly<{
     intent: Readonly<{ kind: 'add' }> | Readonly<{ kind: 'reconnect'; accountId: string; repair?: 'configuration' }>;
     onConnected: (account: QualifiedConnectedAccountRef, facts?: ConnectedAccountSetupFacts) => void;
     modeId?: string | null;
+    resumeAttemptId?: string;
     /**
      * `declaredDefault`: a use no agent signs in for (a repository's previews) leads with the service's declared default
      * method instead of the agent sign-in ranking.
@@ -450,6 +451,7 @@ const ConnectedAccountServiceController = React.memo(
         scopeKind: 'spawn', serverId,
     });
     const panelIntent = controllerProps.panel?.intent ?? null;
+    const resumeAttemptId = controllerProps.panel?.resumeAttemptId;
     const configurationRepair = panelIntent?.kind === 'reconnect' && panelIntent.repair === 'configuration';
     const serviceDeclaration = React.useMemo(() => service ? getConnectedAccountAuthentication(service, connectedServicesRegistry) : null,
         [service, connectedServicesRegistry]);
@@ -1126,7 +1128,7 @@ const ConnectedAccountServiceController = React.memo(
 
     React.useEffect(() => {
         if (defersManualReconnect) return;
-        if (panelIntent?.kind === 'add' && !hasExplicitAuthenticationIntent && !preparesInitialClientConfiguration && !restoresInitialDeviceAttempt) return;
+        if (!resumeAttemptId && panelIntent?.kind === 'add' && !hasExplicitAuthenticationIntent && !preparesInitialClientConfiguration && !restoresInitialDeviceAttempt) return;
         if ((!description && !restoresInitialDeviceAttempt) || !service || !serverId || machineRequired && !machineId || attempt || busy) return;
         const scopeKey = JSON.stringify([serverId, machineRequired ? machineId : null, service.pluginId, service.localId]);
         if (discoveredScopeRef.current === scopeKey) return;
@@ -1155,9 +1157,11 @@ const ConnectedAccountServiceController = React.memo(
                 return;
             }
             // An explicit method choice wins over an older, still-cancelling attempt.
-            const pending = listed.attempts.find(candidate => restoresInitialDeviceAttempt
-                ? candidate.kind === 'device' && candidate.intent === 'connect'
-                : activeModeId === null || candidate.modeId === activeModeId);
+            const pending = resumeAttemptId
+                ? listed.attempts.find(candidate => candidate.attemptId === resumeAttemptId)
+                : listed.attempts.find(candidate => restoresInitialDeviceAttempt
+                    ? candidate.kind === 'device' && candidate.intent === 'connect'
+                    : activeModeId === null || candidate.modeId === activeModeId);
             if (!pending) {
                 completed = true;
                 setNoPendingAttempt(true);
@@ -1208,7 +1212,7 @@ const ConnectedAccountServiceController = React.memo(
                 discoveredScopeRef.current = null;
             }
         };
-    }, [acceptAttemptResponse, accountLifetime, activeModeId, assertCapturedAccountCurrent, attempt, busy, cancelDiscardedAttempt, defersManualReconnect, description, executeAction, expectedActiveServer, hasExplicitAuthenticationIntent, isControllerCurrent, getLifecycleSignal, machineId, machineRequired, panelIntent?.kind, preparesInitialClientConfiguration, restoresInitialDeviceAttempt, serverId, service]);
+    }, [acceptAttemptResponse, accountLifetime, activeModeId, assertCapturedAccountCurrent, attempt, busy, cancelDiscardedAttempt, defersManualReconnect, description, executeAction, expectedActiveServer, hasExplicitAuthenticationIntent, isControllerCurrent, getLifecycleSignal, machineId, machineRequired, panelIntent?.kind, preparesInitialClientConfiguration, restoresInitialDeviceAttempt, resumeAttemptId, serverId, service]);
 
     const runAuthentication = React.useCallback(async (
         command: Parameters<typeof runConnectedAccountAuthenticationAction>[0]['command'],
@@ -2604,6 +2608,7 @@ export function ConnectedAccountSetupController(props: Readonly<{
         props.service.pluginId,
         props.service.localId,
         intentKey,
+        props.panel.resumeAttemptId,
     ].join('\u0000');
     return (
         <ConnectedAccountServiceController

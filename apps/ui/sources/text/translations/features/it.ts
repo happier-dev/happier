@@ -2010,6 +2010,7 @@ const connectedAccountCallbackTranslations = {
         pasteBody: 'Incolla questo codice nella schermata di collegamento di Happier dopo aver effettuato l’accesso con lo stesso account.',
         invalidBody: 'Ricomincia l’accesso dalla schermata di collegamento.',
         unfinishedBody: 'Torna alla schermata di collegamento per continuare l’accesso o incolla lì questo codice.',
+        finishInStartingTab: 'Completa il collegamento nella scheda in cui hai iniziato.',
         openConnections: 'Apri gli account collegati',
     }),
       deniedTitle: "Accesso non riuscito",

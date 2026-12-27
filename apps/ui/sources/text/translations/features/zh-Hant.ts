@@ -1993,6 +1993,7 @@ const connectedAccountCallbackTranslations = {
         pasteBody: '登入同一個 Happier 帳號後，將此代碼貼到連線畫面。',
         invalidBody: '請從連接頁面重新開始登入。',
         unfinishedBody: '返回連接頁面繼續登入，或在那裡貼上此代碼。',
+        finishInStartingTab: '請在開始連接的分頁中完成連接。',
         openConnections: '開啟已連接的帳戶',
     }),
       deniedTitle: "登入失敗",

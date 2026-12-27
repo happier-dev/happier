@@ -1995,6 +1995,7 @@ const connectedAccountCallbackTranslations = {
         pasteBody: 'Zaloguj się w Happier na to samo konto i wklej ten kod na ekranie połączenia.',
         invalidBody: 'Rozpocznij logowanie ponownie na ekranie połączenia.',
         unfinishedBody: 'Wróć do ekranu połączenia, aby kontynuować logowanie, lub wklej tam ten kod.',
+        finishInStartingTab: 'Dokończ łączenie konta na karcie, na której je rozpoczęto.',
         openConnections: 'Otwórz połączone konta',
     }),
       deniedTitle: "Logowanie nie powiodło się",

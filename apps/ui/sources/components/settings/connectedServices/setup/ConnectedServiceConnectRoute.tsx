@@ -18,16 +18,17 @@ import { presentConnectSheet } from './ConnectedServiceSetupModal';
 export function ConnectedServiceConnectRoute() {
     const router = useRouter();
     const viewer = useActiveServerAccountScope();
-    const params = useLocalSearchParams<{ service?: string; accountId?: string; purpose?: string;
+    const params = useLocalSearchParams<{ service?: string; accountId?: string; purpose?: string; resumeAttemptId?: string;
         machineId?: string; serverIdentityId?: string; expectedAccountId?: string;
         purposeConsumerPlugin?: string; purposeConsumerId?: string; purposeServerId?: string; purposeAccountId?: string; purposeMachineId?: string }>();
     const routeKey = JSON.stringify([params.service, params.accountId, params.purpose, params.machineId, params.serverIdentityId,
-        params.expectedAccountId, params.purposeConsumerPlugin, params.purposeConsumerId, params.purposeServerId,
+        params.expectedAccountId, params.resumeAttemptId, params.purposeConsumerPlugin, params.purposeConsumerId, params.purposeServerId,
         params.purposeAccountId, params.purposeMachineId, viewer]);
     const service = parseQualifiedPluginContributionKey(params.service);
     const purposeRequest = readConnectedAccountPurposeSetupRequest(params);
     const unavailable = params.expectedAccountId !== undefined && params.expectedAccountId !== viewer?.accountId
         || params.service !== undefined && !service || params.accountId !== undefined && (!service || !params.accountId)
+        || params.resumeAttemptId !== undefined && (!service || !params.resumeAttemptId)
         || params.purpose !== undefined && !purposeRequest;
     React.useEffect(() => {
         if (unavailable) return;
@@ -37,6 +38,7 @@ export function ConnectedServiceConnectRoute() {
             scope: lifetime?.scope ?? null,
             intent: 'link',
             ...(service ? { service } : {}),
+            ...(params.resumeAttemptId ? { resumeAttemptId: params.resumeAttemptId, intent: 'add' as const } : {}),
             ...(service && params.accountId ? { account: { service, accountId: params.accountId }, intent: 'reconnect' as const } : {}),
             ...(purposeRequest ? { purposeRequest, purpose: purposeRequest.purpose, purposeSettlement: 'resourceDefault' as const } : {}),
             ...(params.machineId !== undefined || params.serverIdentityId !== undefined

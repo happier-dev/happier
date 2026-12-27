@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import type { NavigationProp } from 'expo-router/build/react-navigation/native/index';
 
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { useAuth } from '@/auth/context/AuthContext';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useActiveHomeUnavailable } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
@@ -20,8 +21,10 @@ import {
 } from '@/sync/ops/connectedAccounts/connectedAccountOAuthCallback';
 import {
   readCapturedConnectedAccountOAuthCallbackUrl,
+  readConnectedAccountOAuthContinuation,
   releaseCapturedConnectedAccountOAuthCallbackUrl,
 } from '@/sync/ops/connectedAccounts/connectedAccountOAuthCallbackUrl';
+import { buildConnectedServiceSetupRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
@@ -59,6 +62,9 @@ function readCallbackUrl(
     if (typeof first === 'string') query.set(key, first);
   }
   const encoded = query.toString();
+  if (!encoded && typeof params.attemptId === 'string') {
+    return `${canonicalCallbackUrl}?${new URLSearchParams({ attemptId: params.attemptId })}`;
+  }
   if (encoded) return `${canonicalCallbackUrl}?${encoded}`;
   const search =
     Platform.OS === 'web'
@@ -160,7 +166,7 @@ export function ConnectedAccountOAuthCallbackPage({
   invalidClientCopy?: Readonly<{ title: string; body: string }>;
 }> = {}) {
   const router = useRouter();
-  const navigation = useNavigation<NavigationProp<{ Callback: Partial<Record<typeof RESPONSE_PARAMS[number], string>> }>>();
+  const navigation = useNavigation<NavigationProp<{ Callback: Partial<Record<typeof RESPONSE_PARAMS[number] | 'attemptId', string>> }>>();
   const params = useLocalSearchParams();
   const auth = useAuth();
   const settingsScope = useAccountSettingsScope();
@@ -189,7 +195,7 @@ export function ConnectedAccountOAuthCallbackPage({
     // Clear this mounted route before its later history publication can restore
     // the answer. The global Expo router may not have registered its root yet.
     if (RESPONSE_PARAMS.some(key => params[key] !== undefined)) {
-      navigation.setParams(Object.fromEntries(RESPONSE_PARAMS.map(key => [key, undefined])));
+      navigation.setParams({ ...Object.fromEntries(RESPONSE_PARAMS.map(key => [key, undefined])), attemptId: undefined });
     }
   }, [callbackUrl, navigation, params, protocol]);
 
@@ -213,19 +219,37 @@ export function ConnectedAccountOAuthCallbackPage({
           executeAction: execution.execute,
         }
       : undefined;
-    void captured.complete(account)
-      .then((outcome) => {
-        setView(outcome);
-        if (outcome.kind === 'connected')
+    const continuationAttemptId = readConnectedAccountOAuthContinuation(callbackUrl, protocol.callbackUrl);
+    void captured.complete(account).then((outcome) => {
+      setView(outcome);
+      try {
+        if (outcome.kind === 'configurationRequired' && continuationAttemptId !== outcome.attemptId) {
+          navigation.setParams({ attemptId: outcome.attemptId });
+        }
+        if (outcome.kind === 'connected') {
           router.replace(outcome.returnTo as never);
-      })
-      // Anything that stops the completion here leaves the answer with the person, to paste.
-      .catch(() => setView({ kind: 'paste', answer: callbackUrl }));
-  }, [auth.isAuthenticated, homeUnavailable, callbackUrl, execution, router, scope, protocol]);
+        }
+      } catch {
+        // The settled view still works when the router cannot update.
+      }
+    }, () => setView(continuationAttemptId ? { kind: 'invalid' } : { kind: 'paste', answer: callbackUrl }));
+  }, [auth.isAuthenticated, homeUnavailable, callbackUrl, execution, navigation, protocol.callbackUrl, router, scope]);
 
   const openConnections = React.useCallback(
-    () => router.replace(openConnectionsPath as never),
-    [router, openConnectionsPath],
+    () => {
+      if (view.kind === 'configurationRequired' && scope) {
+        const target = view.target;
+        const serviceKey = buildQualifiedPluginContributionKey(target.kind === 'account' ? target.account.service : target.service);
+        const resumeAttemptId = view.attemptId;
+        const destination = buildConnectedServiceSetupRoute(target.kind === 'account'
+          ? { kind: 'reconnect', serviceKey, accountId: target.account.accountId, resumeAttemptId }
+          : { kind: 'service', serviceKey, resumeAttemptId });
+        router.replace({ ...destination, params: { ...destination.params, expectedAccountId: scope.accountId } });
+      } else {
+        router.replace(openConnectionsPath as never);
+      }
+    },
+    [router, openConnectionsPath, scope, view],
   );
   const copyAnswer = React.useCallback(async () => {
     if (view.kind !== 'paste' && view.kind !== 'unfinished') return;
@@ -372,6 +396,21 @@ export function ConnectedAccountOAuthCallbackStateView(props: Readonly<{
                 }
               : undefined
           }
+        />
+      );
+      break;
+    case 'configurationRequired':
+      content = (
+        <SurfaceStateCard
+          testID={testIdPrefix + ':configuration-required'}
+          kind="warning"
+          title={copy.unfinishedTitle}
+          reason={t('capabilities.connectedAccountCallback.finishInStartingTab')}
+          action={{
+            testID: testIdPrefix + ':open-connections',
+            label: copy.openConnections,
+            onPress: props.onOpenConnections,
+          }}
         />
       );
       break;

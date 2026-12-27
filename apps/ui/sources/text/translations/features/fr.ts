@@ -2034,6 +2034,7 @@ const connectedAccountCallbackTranslations = {
         pasteBody: 'Collez ce code sur l’écran de connexion dans Happier en étant connecté au même compte.',
         invalidBody: 'Recommencez depuis l’écran de connexion.',
         unfinishedBody: 'Revenez à l’écran de connexion pour continuer ou collez-y ce code.',
+        finishInStartingTab: 'Terminez la connexion dans l’onglet où vous l’avez commencée.',
         openConnections: 'Ouvrir les comptes connectés',
     }),
       deniedTitle: "Échec de la connexion",

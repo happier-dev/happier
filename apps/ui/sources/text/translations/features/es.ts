@@ -2010,6 +2010,7 @@ const connectedAccountCallbackTranslations = {
         pasteBody: 'Pega este código en la pantalla de conexión de Happier con la sesión iniciada en la misma cuenta.',
         invalidBody: 'Vuelve a iniciar sesión desde la pantalla de conexión.',
         unfinishedBody: 'Vuelve a la pantalla de conexión para continuar iniciando sesión o pega allí este código.',
+        finishInStartingTab: 'Termina de conectar la cuenta en la pestaña en la que empezaste.',
         openConnections: 'Abrir cuentas conectadas',
     }),
       deniedTitle: "No se pudo iniciar sesión",

@@ -9,8 +9,8 @@ const denialCopy = {
 };
 
 export type CallbackCopy = Omit<(typeof mcpSignInTranslations)['en']['callback'], 'openServers'>
-    & Readonly<{ openConnections: string }> & Readonly<typeof denialCopy>;
-type Overrides = Pick<CallbackCopy, 'connectedBody' | 'pasteBody' | 'invalidBody' | 'unfinishedBody' | 'openConnections'>;
+    & Readonly<{ openConnections: string; finishInStartingTab: string }> & Readonly<typeof denialCopy>;
+type Overrides = Pick<CallbackCopy, 'connectedBody' | 'pasteBody' | 'invalidBody' | 'unfinishedBody' | 'openConnections' | 'finishInStartingTab'>;
 export type Locale = keyof typeof mcpSignInTranslations;
 
 export function callbackCopy(locale: Locale, overrides: Overrides): CallbackCopy {
@@ -24,6 +24,7 @@ export const connectedAccountCallbackTranslations = {
         pasteBody: 'To finish connecting, paste this code on the connection screen for the same Happier account.',
         invalidBody: 'Start signing in again from the connection screen.',
         unfinishedBody: 'Return to the connection screen to continue signing in, or paste this code there.',
+        finishInStartingTab: 'Finish connecting in the tab where you started.',
         openConnections: 'Open Credentials',
     }),
 } satisfies Pick<Record<Locale, CallbackCopy>, 'en'>;

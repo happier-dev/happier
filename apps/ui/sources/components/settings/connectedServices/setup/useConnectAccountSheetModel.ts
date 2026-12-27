@@ -31,7 +31,9 @@ export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
         const serviceKey = buildQualifiedPluginContributionKey(request.service);
         return request.intent === 'reconnect' && request.account
             ? { kind: 'reconnect', serviceKey, accountId: request.account.accountId,
-                repair: resolveConnectedAccountRepair(request.failureCode) } : { kind: 'service', serviceKey };
+                repair: resolveConnectedAccountRepair(request.failureCode),
+                ...(request.resumeAttemptId ? { resumeAttemptId: request.resumeAttemptId } : {}) } : { kind: 'service', serviceKey,
+                ...(request.resumeAttemptId ? { resumeAttemptId: request.resumeAttemptId } : {}) };
     });
     const [machineDemand, setMachineDemand] = React.useState<Readonly<{ key: string; required: boolean;
         availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability'] }> | null>(null);

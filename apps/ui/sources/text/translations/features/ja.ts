@@ -1989,6 +1989,7 @@ const connectedAccountCallbackTranslations = {
         pasteBody: '同じアカウントで Happier にサインインし、接続画面にこのコードを貼り付けてください。',
         invalidBody: '接続画面からサインインをやり直してください。',
         unfinishedBody: '接続画面に戻ってサインインを続けるか、このコードを貼り付けてください。',
+        finishInStartingTab: '最初に開いたタブで接続を完了してください。',
         openConnections: '接続済みアカウントを開く',
     }),
       deniedTitle: "サインインに失敗しました",

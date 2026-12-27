@@ -3,6 +3,7 @@ import type { ProviderUsageSourceV1 } from '@happier-dev/protocol/providers/cont
 import type { ProviderConnectedAccountUsageSourceV1 } from '@happier-dev/protocol/rpc/providers';
 import type { PluginLocalizedStringV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { SavedSecretSlotBindingsV1 } from '@happier-dev/protocol/providers/settings/v1';
 import { readSavedSecretSlotBindingIdAtScopeV1, resolveSavedSecretSlotBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { StyleSheet } from 'react-native-unistyles';
@@ -72,6 +73,7 @@ export const ProviderConnectionUsageSection = React.memo(function ProviderConnec
     onChooseBillingKey: ((slotId: string, event?: unknown) => void) | null;
     /** Null when the connection has no API key slot or the selected machine belongs to another Account. */
     onChooseApiKey: ((event?: unknown) => void) | null;
+    onReconnectAccount?: () => void;
     localizeText?: (value: PluginLocalizedStringV2) => string;
 }>) {
     const router = useRouter();
@@ -113,6 +115,7 @@ export const ProviderConnectionUsageSection = React.memo(function ProviderConnec
             isBillingKeySaved={isBillingKeySaved}
             onChooseBillingKey={props.onChooseBillingKey}
             onChooseApiKey={props.onChooseApiKey}
+            onReconnectAccount={props.onReconnectAccount}
         />
     );
 });
@@ -133,6 +136,7 @@ export const ProviderConnectionUsageSectionView = React.memo(function ProviderCo
     isBillingKeySaved: (slotId: string) => boolean;
     onChooseBillingKey: ((slotId: string, event?: unknown) => void) | null;
     onChooseApiKey: ((event?: unknown) => void) | null;
+    onReconnectAccount?: () => void;
 }>) {
     const styles = stylesheet;
     const { presentation, websiteUrl } = props;
@@ -154,7 +158,10 @@ export const ProviderConnectionUsageSectionView = React.memo(function ProviderCo
     const connectionError = presentedConnectionError?.scope ? null : presentedConnectionError;
     // A failure the person fixes by choosing a key (the provider's typed recovery action) leads to that key's
     // picker, the writer its row uses; Retry stays for every other failure, since it cannot supply a key.
-    const keyRecovery = (error: ProviderErrorV1, billingSlotId: string | null): SurfaceStateAction | undefined => {
+    const recover = (error: ProviderErrorV1, billingSlotId: string | null): SurfaceStateAction | undefined => {
+        if (error.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired && props.onReconnectAccount) {
+            return { label: t('connectedServices.detail.actions.reconnect'), onPress: props.onReconnectAccount };
+        }
         if (error.action !== 'add_secret' && error.action !== 'replace_secret') return undefined;
         const choose = billingSlotId === null ? props.onChooseApiKey
             : props.onChooseBillingKey ? (event?: unknown) => props.onChooseBillingKey?.(billingSlotId, event) : null;
@@ -163,10 +170,10 @@ export const ProviderConnectionUsageSectionView = React.memo(function ProviderCo
             onPress: choose,
         } : undefined;
     };
-    const sourceFailures = presentation.sourceErrors.map((failure) => ({ failure, recovery: keyRecovery(failure.error, failure.billingSlotId) }));
+    const sourceFailures = presentation.sourceErrors.map((failure) => ({ failure, recovery: recover(failure.error, failure.billingSlotId) }));
     // One Retry refreshes every source: it sits on the first failure that no key picker answers.
     const retryOwnerIndex = sourceFailures.findIndex(({ recovery }) => !recovery);
-    const connectionRecovery = presentation.connectionError ? keyRecovery(presentation.connectionError, null) : undefined;
+    const connectionRecovery = presentation.connectionError ? recover(presentation.connectionError, null) : undefined;
     // Without a machine nothing can be checked; the machine section says so once, with its picker. Usage keeps
     // only what needs no machine (a billing key), and stays away when there is none.
     const awaitingMachine = !props.refresh && !presentation.checked && !props.refreshing && !props.failed

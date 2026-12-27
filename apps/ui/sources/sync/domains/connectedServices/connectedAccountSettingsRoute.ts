@@ -32,13 +32,14 @@ export type ConnectedAccountSettingsRouteResolution = Readonly<{
 /** The same authentication intent is presented inline or in the collection's detail. */
 export type ConnectedServiceSetupTarget =
     | Readonly<{ kind: 'catalog' }>
-    | Readonly<{ kind: 'service'; serviceKey: string }>
-    | Readonly<{ kind: 'reconnect'; serviceKey: string; accountId: string; repair?: 'configuration' }>;
+    | Readonly<{ kind: 'service'; serviceKey: string; resumeAttemptId?: string }>
+    | Readonly<{ kind: 'reconnect'; serviceKey: string; accountId: string; repair?: 'configuration'; resumeAttemptId?: string }>;
 
 export function buildConnectedServiceSetupRoute(target: ConnectedServiceSetupTarget) {
     return { pathname: '/(app)/settings/connected-services/connect' as const, params: {
         ...(target.kind !== 'catalog' ? { service: target.serviceKey } : {}),
         ...(target.kind === 'reconnect' ? { accountId: target.accountId } : {}),
+        ...(target.kind !== 'catalog' && target.resumeAttemptId ? { resumeAttemptId: target.resumeAttemptId } : {}),
     } };
 }
 

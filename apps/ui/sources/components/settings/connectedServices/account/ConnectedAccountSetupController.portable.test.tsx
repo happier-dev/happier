@@ -38,7 +38,7 @@ import { ManagedListInputV1Schema, ManagedListOutputV1Schema, managedMachineActi
 const managedListPath = managedMachineActionEndpointPathV1('machines.managed.list');
 
 const platform = vi.hoisted(() => ({ os: 'web' as 'web' | 'ios' }));
-const route = vi.hoisted(() => ({ params: {} as Record<string, string>, push: vi.fn() }));
+const route = vi.hoisted(() => ({ params: {} as Record<string, string>, push: vi.fn(), replace: vi.fn(), setParams: vi.fn() }));
 const packaged = vi.hoisted(() => ({ artifacts: [] as unknown[], declarations: [] as unknown[],
     files: new Map<number, Uint8Array>(), reads: 0 }));
 // Native HTTP is a platform boundary. Home/vendor HTTP below uses the installed
@@ -54,7 +54,14 @@ vi.mock('@legendapp/list/react-native', async () => {
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ params: () => route.params, router: { push: route.push } }).module);
+vi.mock('expo-router', async () => {
+    const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
+    return (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+        params: () => route.params,
+        router: { push: route.push, replace: route.replace },
+        navigation: { ...createReactNavigationNativeMock().useNavigation(), setParams: route.setParams },
+    }).module;
+});
 vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
@@ -180,6 +187,8 @@ let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefi
 afterEach(async () => {
     route.params = {};
     route.push.mockClear();
+    route.replace.mockReset();
+    route.setParams.mockReset();
     const { getInstalledPluginUiClientExecutableComposition } = await import('@/components/plugins/reactNative/clientExecutableContributions');
     await getInstalledPluginUiClientExecutableComposition().unload();
     await connection?.dispose();
@@ -334,6 +343,10 @@ async function restorePortableFixture(requestedService = service, homeClient = f
                     if (rejectVercelToken && new Headers(init?.headers).get('authorization') === `Bearer ${rejectVercelToken}`) {
                         return Response.json({ error: { code: 'invalid_token' } }, { status: 401 });
                     }
+                    if (request.pathname === '/login/oauth/token') return Response.json({
+                        token_type: 'Bearer', access_token: 'fixture-vercel-oauth', refresh_token: 'fixture-vercel-refresh', expires_in: 3600,
+                    });
+                    if (request.pathname === '/login/oauth/userinfo') return Response.json({ sub: 'fixture-vercel-user' });
                     if (request.pathname === '/v2/teams') return Response.json({
                         teams: [{ id: 'team_fixture', name: 'Fixture team' }], pagination: { next: null },
                     });
@@ -551,6 +564,89 @@ it.each(['Reconnect sheet', 'account detail'] as const)('offers Vercel OAuth bef
         }))).toEqual([{ kind: 'oauth', intent: 'connect', modeId: 'oauth' }]);
         expect(storage.getState().profile.connectedAccountsV4).toContainEqual(profile);
     } finally { await screen.unmount(); }
+}));
+
+it.each(['persists it', 'cannot persist it'] as const)('returns a Vercel project choice to the mounted sign-in tab without an opener when navigation %s', continuationWrite => withPortableSheetBrowser(async () => {
+    const fixture = await restorePortableFixture(vercel, true, undefined, false, undefined, 503,
+        undefined, undefined, undefined, undefined, true);
+    const { ConnectedAccountOAuthCallbackPage } = await import('../setup/ConnectedAccountOAuthCallbackPage');
+    const open = vi.fn<(url: string, target: string, features: string) => void>();
+    const originalOpen = Object.getOwnPropertyDescriptor(globalThis, 'open');
+    Object.defineProperty(globalThis, 'open', { configurable: true, value: open });
+    const signIn = await renderScreen(<PortableSetup credentials={fixture.credentials} service={vercel} sheet onCancel={() => {}} />);
+    let signInClosed = false;
+    try {
+        await vi.waitFor(() => expect(signIn.findHostByTestId('connected-account-oauth:start')?.props.disabled).toBe(false));
+        await signIn.pressByTestIdAsync('connected-account-oauth:start');
+        await vi.waitFor(() => expect(signIn.findHostByTestId('connected-account-oauth:open')).not.toBeNull());
+        await signIn.pressByTestIdAsync('connected-account-oauth:open');
+        await vi.waitFor(() => expect(open).toHaveBeenCalledWith(expect.any(String), '_blank', 'noopener,noreferrer'));
+        const authorization = new URL(open.mock.calls[0]![0]);
+        const callback = new URL(authorization.searchParams.get('redirect_uri')!);
+        route.params = { state: authorization.searchParams.get('state')!, code: 'fixture-vercel-code', attemptId: 'vendor-attempt-id' };
+        if (continuationWrite === 'cannot persist it') {
+            route.setParams.mockImplementation((params: Record<string, string | undefined>) => {
+                if (params.attemptId !== undefined) throw new Error('Could not write callback continuation');
+            });
+        }
+        const renderReturnTab = async () => renderScreen(<InjectedAuthProvider credentials={fixture.credentials}>
+            <AppShellPluginUiProjectionProvider><ConnectedAccountOAuthCallbackPage protocol={{
+                ...(await import('@/sync/ops/connectedAccounts/connectedAccountOAuthCallback')).CONNECTED_ACCOUNT_OAUTH_CALLBACK_PROTOCOL,
+                callbackUrl: callback.href,
+            }} /></AppShellPluginUiProjectionProvider>
+        </InjectedAuthProvider>);
+        const returned = await renderReturnTab();
+        try {
+            await vi.waitFor(() => expect([...fixture.transactions.values()][0]?.scope.phase).toBe('configurationRequired'));
+            await vi.waitFor(() => expect(signIn.findHostByTestId('connected-account-configuration:projectId.trigger'),
+                signIn.getTextContent()).not.toBeNull());
+            await vi.waitFor(() => expect(returned.getTextContent()).toContain(t('capabilities.connectedAccountCallback.finishInStartingTab')));
+            expect(returned.findHostByTestId('connected-account-oauth-callback:answer')).toBeNull();
+            expect(returned.getTextContent()).not.toContain('fixture-vercel-code');
+            expect(returned.getTextContent()).toContain(t('capabilities.connectedAccountCallback.openConnections'));
+            if (continuationWrite === 'cannot persist it') {
+                const [attemptId] = fixture.transactions.keys();
+                expect(route.setParams).toHaveBeenLastCalledWith({ attemptId });
+                await returned.pressByTestIdAsync('connected-account-oauth-callback:open-connections');
+                expect(route.replace.mock.lastCall?.[0]).toMatchObject({ params: { resumeAttemptId: attemptId } });
+                return;
+            }
+            expect(route.setParams.mock.calls[0]?.[0]).toHaveProperty('attemptId', undefined);
+        } finally { await returned.unmount(); }
+
+        // Reload from the published route parameters after the starting browser tab closes.
+        const continuation = route.setParams.mock.lastCall?.[0] as Record<string, string>;
+        const [attemptId] = fixture.transactions.keys();
+        expect(continuation).toEqual({ attemptId });
+        await signIn.unmount();
+        signInClosed = true;
+        route.params = continuation;
+        const reloaded = await renderReturnTab();
+        try {
+            await vi.waitFor(() => expect(reloaded.findHostByTestId('connected-account-oauth-callback:configuration-required'), reloaded.getTextContent()).not.toBeNull());
+            expect(reloaded.getTextContent()).not.toContain('fixture-vercel-code');
+            await reloaded.pressByTestIdAsync('connected-account-oauth-callback:open-connections');
+            const destination = route.replace.mock.lastCall?.[0] as { pathname: string; params: Record<string, string> };
+            expect(destination.pathname).toBe('/(app)/settings/connected-services/connect');
+            expect(destination.params).toMatchObject({ resumeAttemptId: attemptId, expectedAccountId: fixture.accountId });
+            route.params = destination.params;
+        } finally { await reloaded.unmount(); }
+
+        const { ConnectedServiceConnectRoute } = await import('../setup/ConnectedServiceConnectRoute');
+        const reopened = await renderScreen(<InjectedAuthProvider credentials={fixture.credentials}>
+            <AppShellPluginUiProjectionProvider><ConnectedServiceConnectRoute /></AppShellPluginUiProjectionProvider>
+        </InjectedAuthProvider>);
+        try {
+            await vi.waitFor(() => expect(reopened.findHostByTestId('connected-account-configuration:projectId.trigger'),
+                reopened.getTextContent()).not.toBeNull());
+            expect([...fixture.transactions.keys()]).toEqual([attemptId]);
+            expect(fixture.vendorRequests.filter(url => url.endsWith('/login/oauth/token'))).toHaveLength(1);
+        } finally { await reopened.unmount(); }
+    } finally {
+        if (originalOpen) Object.defineProperty(globalThis, 'open', originalOpen);
+        else Reflect.deleteProperty(globalThis, 'open');
+        if (!signInClosed) await signIn.unmount();
+    }
 }));
 
 it('starts adding a Vercel account with its token when the Home has no client for the browser sign-in', () => withPortableSheetBrowser(async () => {
@@ -1510,11 +1606,11 @@ it('explains why a pasted Vercel token cannot show Gateway Usage without idle Ma
     }
 }));
 
-it.each([['owner', 'plain'], ['owner', 'e2ee'], ['team-member', 'plain']] as const)(
-    'reads or clears Gateway credits without a Machine for %s on a %s Account', (requester, accountMode) => withPortableSheetBrowser(async () => {
+it.each([['owner', 'plain', 'missing'], ['owner', 'e2ee', 'expired'], ['team-member', 'plain', 'missing']] as const)(
+    'reads or clears Gateway credits without a Machine for %s on a %s Account (%s credential)', (requester, accountMode, credentialFailure) => withPortableSheetBrowser(async () => {
     const providerRpc = createProviderSettingsHarness();
     installBundledProviderDeclarationsRpcBoundary(providerRpc);
-    const fixture = await restorePortableFixture(vercel, false, undefined, false,
+    const fixture = await restorePortableFixture(vercel, credentialFailure === 'expired', undefined, false,
         undefined, undefined, undefined, undefined, undefined, providerRpc, false, 200, requester, accountMode);
     const account = { service: vercel, accountId: 'credits-vercel' };
     const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
@@ -1534,17 +1630,20 @@ it.each([['owner', 'plain'], ['owner', 'e2ee'], ['team-member', 'plain']] as con
     await publishPortableProfile(fixture.serverId, [profile], fixture.accountId);
     const ownerAuthorization = `Bearer ${createAccountTokenForTests('owner')}`;
     const credentialRequests: string[] = [];
-    const credential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+    const credential = (expired: boolean) => QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
         ref: account, authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision, configurationRevision,
         metadata: { kind: 'oauth', scopes: [] }, health: { v: 1, status: 'connected', reconnectRequired: false },
-        content: seal('credential', { v: 1, values: { token: 'fixture-vercel-oauth', expiresAtMs: String(Date.now() + 60_000) }, secretRefs: {} }),
+        content: seal('credential', { v: 1, values: {
+            token: 'fixture-vercel-oauth', expiresAtMs: String(Date.now() + (expired ? -1 : 60_000)),
+        }, secretRefs: {} }),
     });
     const notFound = { status: 404, body: { error: 'connect_credential_not_found' } };
     let credentialAvailable = true;
+    let credentialExpired = false;
     homes.answer(fixture.serverId, 'GET /v4/connect/qualified/credential', { select: (_input, request) => {
         const authorization = new Headers(request.init?.headers).get('authorization') ?? '';
         credentialRequests.push(authorization);
-        return authorization === ownerAuthorization && credentialAvailable ? { body: credential } : notFound;
+        return authorization === ownerAuthorization && credentialAvailable ? { body: credential(credentialExpired) } : notFound;
     } });
     homes.answer(fixture.serverId, 'GET /v4/connect/qualified/configuration', { select: (_input, request) =>
         new Headers(request.init?.headers).get('authorization') === ownerAuthorization ? { body: {
@@ -1554,8 +1653,9 @@ it.each([['owner', 'plain'], ['owner', 'e2ee'], ['team-member', 'plain']] as con
         } } : notFound,
     });
     route.params = { ...vercel, accountId: account.accountId };
+    const { ModalProvider } = await import('@/modal');
     const screen = await renderScreen(<InjectedAuthProvider credentials={fixture.credentials}>
-        <AppShellPluginUiProjectionProvider><ConnectedAccountServiceView /></AppShellPluginUiProjectionProvider>
+        <AppShellPluginUiProjectionProvider><ModalProvider><ConnectedAccountServiceView /></ModalProvider></AppShellPluginUiProjectionProvider>
     </InjectedAuthProvider>);
     try {
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-provider-usage')).not.toBeNull());
@@ -1565,15 +1665,24 @@ it.each([['owner', 'plain'], ['owner', 'e2ee'], ['team-member', 'plain']] as con
             await vi.waitFor(() => expect(screen.findHostByTestId('provider-connection-usage:meter:balance')).not.toBeNull());
             expect(screen.getTextContent()).toContain('12.34');
             expect(fixture.vendorRequests).toEqual(['https://ai-gateway.vercel.sh/v1/credits?teamId=team_fixture']);
-            credentialAvailable = false;
+            credentialExpired = credentialFailure === 'expired';
+            credentialAvailable = credentialExpired;
             await screen.pressByTestIdAsync('provider-connection-usage:refresh');
         }
         await vi.waitFor(() => expect(screen.findHostByTestId('provider-connection-usage:error:credits')).not.toBeNull());
         expect(screen.findHostByTestId('provider-connection-usage:meter:balance')).toBeNull();
         expect(fixture.vendorRequests).toHaveLength(requester === 'owner' ? 1 : 0);
-        expect(screen.getTextContent()).toContain(t('connectedServices.errors.profileNotFound'));
+        expect(screen.getTextContent()).toContain(credentialFailure === 'expired'
+            ? t('connectedServices.diagnostics.title.connected_service_credential_reconnect_required')
+            : t('connectedServices.errors.profileNotFound'));
         expect(new Set(credentialRequests)).toEqual(new Set([`Bearer ${fixture.credentials.token}`]));
         expect(fixture.machineRpcs).toBe(0);
+        if (credentialFailure === 'expired') {
+            expect(screen.getTextContent()).toContain(t('connectedServices.detail.actions.reconnect'));
+            await screen.pressByTestIdAsync('provider-connection-usage:error:credits:action');
+            await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-oauth:open'), screen.getTextContent()).not.toBeNull());
+            expect([...fixture.transactions.values()].map(({ scope }) => scope.intent)).toEqual(['reconnect']);
+        }
     } finally { await screen.unmount(); }
 }));
 

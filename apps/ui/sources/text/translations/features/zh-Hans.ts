@@ -1972,6 +1972,7 @@ const connectedAccountCallbackTranslations = {
         pasteBody: '登录同一个 Happier 账号后，将此代码粘贴到连接页面。',
         invalidBody: '请从连接页面重新开始登录。',
         unfinishedBody: '返回连接页面继续登录，或在那里粘贴此代码。',
+        finishInStartingTab: '请在开始连接的标签页中完成连接。',
         openConnections: '打开已连接的账户',
     }),
       deniedTitle: "登录失败",

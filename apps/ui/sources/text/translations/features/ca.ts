@@ -2013,6 +2013,7 @@ const connectedAccountCallbackTranslations = {
         pasteBody: 'Enganxa aquest codi a la pantalla de connexió de Happier amb la sessió iniciada al mateix compte.',
         invalidBody: 'Torna a iniciar la sessió des de la pantalla de connexió.',
         unfinishedBody: 'Torna a la pantalla de connexió per continuar iniciant la sessió o enganxa-hi aquest codi.',
+        finishInStartingTab: 'Acaba de connectar el compte a la pestanya on has començat.',
         openConnections: 'Obre els comptes connectats',
     }),
       deniedTitle: "Ha fallat l’inici de sessió",

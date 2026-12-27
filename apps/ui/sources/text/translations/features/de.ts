@@ -2011,6 +2011,7 @@ const connectedAccountCallbackTranslations = {
         pasteBody: 'Füge diesen Code auf der Verbindungsseite in Happier ein, während du mit demselben Konto angemeldet bist.',
         invalidBody: 'Starte die Anmeldung erneut auf der Verbindungsseite.',
         unfinishedBody: 'Kehre zur Verbindungsseite zurück, um die Anmeldung fortzusetzen, oder füge dort diesen Code ein.',
+        finishInStartingTab: 'Schließe die Verbindung in dem Tab ab, in dem du begonnen hast.',
         openConnections: 'Verbundene Konten öffnen',
     }),
       deniedTitle: "Anmeldung fehlgeschlagen",
