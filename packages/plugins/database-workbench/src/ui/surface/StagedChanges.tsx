@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { DatabaseAccessSummaryV1, DatabaseRelationV1 } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseRelationV1 } from '@happier-dev/plugin-sdk/database';
 import {
   Action,
   Button,
@@ -31,7 +31,7 @@ import { isIdentifierColumn } from './grid.js';
 import { NewRow } from './NewRow.js';
 import { translateUnverifiedServerNotice } from './connectionCopy.js';
 import { formatMoment } from './insights/format.js';
-import { renderWorkbenchWriteSetup } from './writeSetup.js';
+import { isDatabaseWritePolicyRefusal, renderWorkbenchWriteSetup } from './writeSetup.js';
 
 /** A bar at the page's end stands clear of its edge. */
 const PAGE_END = { paddingBottom: HAPPIER_PAGE_METRICS.cardPaddingPx } as const;
@@ -298,14 +298,6 @@ function ReviewRow(
 }
 
 /**
- * The access decider's person refusals: they stand until the Environment's manager changes its database access. While
- * a refusal stands its recovery is the way forward and Apply, which would refuse again, steps back.
- */
-const POLICY_REFUSALS: ReadonlySet<string> = new Set<NonNullable<DatabaseAccessSummaryV1['reason']>>([
-  'database_editing_off', 'database_not_an_editor',
-]);
-
-/**
  * Review old → new before anything is written. Apply is the single committing control; on Production it says so.
  * Changes stay staged through a conflict or refusal, so nothing typed is lost.
  */
@@ -353,7 +345,7 @@ export function StagedReview(
   refusalRef.current = refusal;
   const onConfigured = React.useCallback(() => setRecoveredFor(refusalRef.current), []);
   const writeSetup = renderWorkbenchWriteSetup(host, target, refusalCode, onConfigured);
-  const policyRefusal = refusalCode !== undefined && POLICY_REFUSALS.has(refusalCode);
+  const policyRefusal = isDatabaseWritePolicyRefusal(refusalCode);
   const policyLifted = policyRefusal && recoveredFor === refusal;
   const refusalStands = writeSetup != null ? recoveredFor !== refusal : policyRefusal && !policyLifted;
   const access = useDatabaseAccess(props.targetKey, false);

@@ -1,6 +1,10 @@
 import type { ReactNode } from 'react';
 import type { HostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
 
+export function isDatabaseWritePolicyRefusal(code: string | undefined): boolean {
+  return code === 'database_editing_off' || code === 'database_not_an_editor';
+}
+
 type WriteSetup = Parameters<
   NonNullable<HostDatabaseWorkbench['renderWriteSetup']>
 >[0];

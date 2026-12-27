@@ -5720,7 +5720,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
     });
     const readMachineLocalDatabaseAgentLevel: Parameters<typeof buildTargetActionInvocationRegistry>[0]['readMachineLocalDatabaseAgentLevel'] =
         async (target, context) => {
-            // Read the Machine's database level through the owner's read-only Action as the same requester.
+            // Read the database owner's level through the read-only Action as the same requester.
             const action = { pluginId: DATABASE_ACCESS_READ_REF.pluginId, localId: DATABASE_ACCESS_READ_REF.localId };
             const occurrenceId = readCurrentPluginOccurrenceId(action.pluginId);
             const sourceCustody = readCurrentPluginSourceCustody(action.pluginId);
@@ -5731,7 +5731,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 approvalContext: context, signal: context.signal ?? new AbortController().signal });
             if (result.status !== 'executed') return { ok: false, errorCode: result.code, error: result.message };
             const read = DatabaseAccessReadResultV1Schema.safeParse(result.value);
-            return read.success && read.data.setBy === 'machine' ? read.data : undefined;
+            return read.success && (read.data.setBy === 'machine' || read.data.setBy === 'connectionOwner')
+                ? read.data : undefined;
         };
     const daemonRuntimeActions: DaemonRuntimeActionExecutor | undefined = params?.runtimeActionExecute;
     const designRender = daemonRuntimeActions?.designRender;

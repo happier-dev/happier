@@ -138,8 +138,9 @@ describe('approval profile application mode', () => {
               approvalProfileTeamOrGroupDerived: mergeMode === 'tighten-only', context: { surface: 'agent' },
               targetApproval: { actionId, databaseAgentLevel },
             }).settings;
+            const effectiveAsk = shared === 'ask_first' || (mergeMode === 'tighten-only' && own === 'ask_first');
             const expected = own === 'off' || shared === 'off' ? 'off'
-              : databaseAgentLevel === 'readWriteAsk' || own === 'ask_first' || shared === 'ask_first' ? 'ask_first' : 'allowed';
+              : databaseAgentLevel === 'readWriteAsk' || effectiveAsk ? 'ask_first' : 'allowed';
             expect(readActionAudiencePolicy(applied, actionId, 'agent').mode).toBe(expected);
           });
         }

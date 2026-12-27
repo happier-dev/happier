@@ -6,9 +6,11 @@ import axios from 'axios';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
-import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_ROWS_READ_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_ROWS_READ_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionInputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { DATABASE_CONNECTION_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
@@ -16,8 +18,10 @@ import { prepareRequesterNativeOperation } from '@/daemon/agentIsolation/prepare
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import { projectAdmittedExternalActionMachineContext } from '@/daemon/externalActions/execution';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import * as persistence from '@/persistence';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -84,24 +88,53 @@ async function writeCheckout(root: string, databaseName: string, port: number) {
     database.close();
 }
 
+const sharedConnection = { kind: 'connection', ownerAccountId: ownerId, connectionId: 'teammate-database' } as const;
+
 async function openHarness(input: Readonly<{ directory: string; requester: 'owner' | 'guest'; rootPath: string;
-    separateUsers: boolean | 'unread'; agent?: true }>) {
+    separateUsers: boolean | 'unread'; agent?: true; sharedConnectionGrant?: 'view' | 'edit' }>) {
     const accountId = input.requester === 'owner' ? ownerId : guestId;
+    const custodianAccountId = input.sharedConnectionGrant ? accountId : ownerId;
     const workspace = { serverId, machineId, workspaceId: `${accountId}-ref`, rootPath: input.rootPath };
     const rows = [createPlainProjectAccountRefRow({ id: workspace.workspaceId, serverId, machineId, rootPath: input.rootPath,
         createdAtMs: 1, projectKey: 'project' })];
     vi.spyOn(axios, 'get').mockImplementation(async url => String(url).includes('/encryption/currentness')
         ? { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) }
         : { status: 200, data: { mode: 'plain', updatedAt: 1 } });
-    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => String(url).endsWith('/project-trust/read')
-        ? { status: 200, data: { status: 'absent' } } : projectAccountRowsReadHttpResponse(rows, String(url), body));
+    const emptyIntent = { availabilityCursor: 1, hostingCapability: { enabled: false }, intent: null,
+        release: null, uiArtifacts: [], packageAssets: [] };
+    const availability = PluginAvailabilityActionHttpPathsV1;
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+        if (input.sharedConnectionGrant && String(url).endsWith(availability['account.plugins.availability.intents.list'])) {
+            const { pluginIds = [] } = PluginAvailabilityIntentsListActionInputV1Schema.parse(body);
+            return { status: 200, data: { availabilityCursor: 1, pluginIds: [], failedPluginIds: [],
+                intentReads: pluginIds.map(pluginId => ({ pluginId, response: emptyIntent })) } };
+        }
+        if (input.sharedConnectionGrant && String(url).endsWith(availability['account.plugins.availability.intent.read'])) {
+            return { status: 200, data: emptyIntent };
+        }
+        if (input.sharedConnectionGrant && String(url).endsWith('/sharing/get')) {
+            expect([`Bearer ${token(accountId)}`, `Bearer ${token(accountId, 'computer')}`]).toContain(config?.headers?.Authorization);
+            const { ownerAccountId, connectionId } = sharedConnection;
+            const projection = { ownerAccountId, connectionId, projectKey: null };
+            return { status: 200, data: {
+                ownerAccountId, pluginId: 'happier.database', collectionId: DATABASE_CONNECTION_COLLECTION_ID_V1,
+                rowId: connectionId, access: input.sharedConnectionGrant, encryptionMode: 'plain', encryptedDataKey: null,
+                row: { rowId: connectionId, revision: 1, projection, content: { t: 'plain', v: {
+                    label: 'Teammate database', engine: 'postgres', placement: 'machine',
+                    savedSecretRef: 'fixture-secret-ref', agentAccess: 'readWriteAsk',
+                } } },
+            } };
+        }
+        return String(url).endsWith('/project-trust/read')
+            ? { status: 200, data: { status: 'absent' } } : projectAccountRowsReadHttpResponse(rows, String(url), body);
+    });
     const snapshot = input.separateUsers === 'unread' ? undefined : input.separateUsers
         ? { enabled: true, memberProvisioning: 'linuxUsersV1' as const, status: { kind: 'effective' as const, platform: 'linux' as const }, workspaceRoots: [] }
         : { enabled: false, status: { kind: 'disabled' as const }, workspaceRoots: [] };
     const agentIsolation = { read: () => snapshot };
     const resolveRequesterWorkspaceReader = createRequesterWorkspaceReaderResolver({
         admission: createFilesystemEffectAdmission({ readAgentIsolation: agentIsolation.read, resolveHomeServerIdentityId: async () => serverId,
-            resolveHostIdentity: async () => ({ custodianAccountId: ownerId, machineId, installationId }) }),
+            resolveHostIdentity: async () => ({ custodianAccountId, machineId, installationId }) }),
         readAgentIsolation: () => agentIsolation, readServer: () => ({ serverId, serverHttpBaseUrl: origin }),
         nativeOperationRuntime: { prepareNativeOperation: operation => prepareRequesterNativeOperation(operation, {
             homeServerIdentityId: serverId, machineId, installationId,
@@ -116,9 +149,19 @@ async function openHarness(input: Readonly<{ directory: string; requester: 'owne
         await runWorkspaceEffectWorker([], { input: frames, output, signal: new AbortController().signal,
             currentDirectory: () => memberIdentity.workspaceRoot });
     };
+    const credentials = { token: token(custodianAccountId, 'computer'), encryption: null };
+    if (input.sharedConnectionGrant) vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     const runtime = await runWithServerHttpBaseUrl(origin, () => createAdmittedPluginRuntimeFixture({ runtimeOptions: {
         pluginIds: ['happier.database'], resolveCurrentMachineId: () => machineId, resolveRequesterWorkspaceReader,
-        scopedActionRuntime: { credentials: { token: token(ownerId, 'computer'), encryption: null }, actionsSettingsProvider: createActionSettingsProvider() },
+        ...(input.sharedConnectionGrant ? {
+            externalActionHomeBinding: { serverId, serverIdentityId: serverId },
+            readDaemonRequesterWorkAttribution: () => ({ serverId, accountId: custodianAccountId, machineId, installationId }),
+            accountStorageDependencies: {
+                readCredentials: async () => credentials, isCurrentAccount: () => true,
+                resolveAccountScopeKey: () => resolveAccountSettingsScopeKey(credentials), resolveBaseUrl: () => origin,
+                resolveAccountEncryptionCurrentness: async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
+            },
+        } : { scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() } }),
     } }));
     onTestFinished(() => runtime.dispose());
     const scope = { kind: 'worktree', accountId, installationId, projectKey: 'project', workspace };
@@ -126,9 +169,9 @@ async function openHarness(input: Readonly<{ directory: string; requester: 'owne
         const { pluginId, localId } = parseQualifiedPluginActionId(qualifiedId)!;
         const target = { kind: 'machine', machineId } as const;
         const ingress = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-ingress-fixture', binding: {
-                accountId, custodianAccountId: ownerId, authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+                accountId, custodianAccountId, authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
                 serverIdentityId: serverId, machineId, installationId, actionId: 'action.invoke', requestId: 'database-request',
-                admittedMachineRole: input.requester === 'owner' ? 'manage' : 'use', target, requestEnvelopeDigest: 'a'.repeat(43),
+                admittedMachineRole: accountId === custodianAccountId ? 'manage' : 'use', target, requestEnvelopeDigest: 'a'.repeat(43),
                 ...(input.agent ? { sessionActionSource: { machineId, installationId }, sessionActionOrigin: { v: 1, caller: agentCaller,
                     sourceTurnId: 'database-turn', callerPermissionMode: null, requestId: 'database-request' } } : {}) } });
         // Machine ingress attaches the signed HTTP custody; the rows owner reads the requester's Home through it.
@@ -141,10 +184,13 @@ async function openHarness(input: Readonly<{ directory: string; requester: 'owne
                 serverHttpBaseUrl: origin, isCurrent: async () => true, ...(input.agent ? { getBoundSessionId: () => agentCaller.sessionId } : {}) } });
         if (!authorization) throw new Error('Requester custody did not project');
         return runWithServerHttpBaseUrl(origin, () => runtime.registry.targetActionInvocations.invoke({ pluginId, localId, input: body, surface: 'plugin',
+            ...(input.sharedConnectionGrant ? { invocationSurface: 'agent' as const,
+                requestCurrentIntent: async () => ({ status: 'deferred' as const, artifactId: 'person-review' }) } : {}),
             approvalContext: projectAdmittedExternalActionMachineContext({ ...(input.agent
                 ? { surface: 'agent', authority: 'account_automation', actionCaller: agentCaller } as const
-                : { surface: 'ui', authority: 'present_user' } as const), runtimeAccountId: ownerId, actionRequestId: 'database-request',
+                : { surface: 'ui', authority: 'present_user' } as const), runtimeAccountId: custodianAccountId, actionRequestId: 'database-request',
             externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+            ...(input.sharedConnectionGrant ? { serverIdentityId: serverId } : {}),
             verifyMachineAdmissionCurrent: async () => true }, machineId, 'plain') }));
     };
     const target = (source: JsonValue) => ({ ...scope, source });
@@ -158,9 +204,30 @@ async function openHarness(input: Readonly<{ directory: string; requester: 'owne
         dotenvRows: () => readRows(dotenv, 'public'),
         describeFile: () => invoke(DATABASE_DESCRIBE_ACTION_ID_V1, { operation: 'describe', target: target(file) }),
         fileRows: () => readRows(file, 'main'),
+        readSharedAccess: () => invoke(DATABASE_ACCESS_READ_ACTION_ID_V1, { target: sharedConnection }),
+        writeShared: () => invoke(DATABASE_STATEMENT_RUN_ACTION_ID_V1, {
+            operation: 'statement.run', target: sharedConnection, mode: 'write', executionMode: 'transaction',
+            statements: [{ sql: 'UPDATE orders SET label = label', parameters: [] }],
+        }),
     };
 }
 const text = (value: unknown) => JSON.stringify(value);
+
+it.each([
+    ['view', { status: 'failed', code: 'database_not_an_editor', actionHandlerInvocation: 'notStarted' }],
+    ['edit', { status: 'deferred', artifactId: 'person-review' }],
+] as const)('uses the owner’s policy when an Agent writes to a database shared for %s on the teammate’s computer', async (grant, expected) => {
+    await withTempDir('database-teammate-', async directory => {
+        const teammate = await openHarness({ directory, requester: 'guest', rootPath: directory,
+            separateUsers: false, agent: true, sharedConnectionGrant: grant });
+        const access = await teammate.readSharedAccess();
+        const posts = vi.mocked(axios.post).mock.calls.map(([url]) => new URL(url).pathname);
+        expect(access, text({ access, posts })).toMatchObject({ status: 'executed',
+            value: { setBy: 'connectionOwner', agentAccess: 'readWriteAsk', access: { canWrite: grant === 'edit' } } });
+        const result = await teammate.writeShared();
+        expect(result, text(result)).toMatchObject(expected);
+    });
+});
 
 it.skipIf(process.platform !== 'linux')('gives a separated guest nothing from the owner’s folder that their own row names', async () => {
     await withTempDir('database-foreign-', async directory => {

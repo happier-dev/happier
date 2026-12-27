@@ -36,13 +36,14 @@ export function isSessionApprovalConsentEligibleV1(actionId: string): boolean {
 /**
  * The policy id a stored approval request's Session row would key on (`profileActionId ?? actionId`):
  * a contributed Action (invoked or a target-Action request) by its qualified id, never the invoke carrier. Null when no Session row can
- * change this Action's Ask, or the target's own setting asks every time, so the approval sheet offers none.
+ * change this Action's Ask, the target asks every time, or the request requires a person to decide.
  */
 export function readSessionApprovalConsentActionIdV1(
   request:
-    | Readonly<{ actionId: string; actionArgs?: unknown }>
-    | Readonly<{ kind: 'plugin_target_action'; qualifiedActionId: string; targetAsksEveryTime?: true }>,
+    | Readonly<{ actionId: string; actionArgs?: unknown; deciderRequirement?: 'person' }>
+    | Readonly<{ kind: 'plugin_target_action'; qualifiedActionId: string; targetAsksEveryTime?: true; deciderRequirement?: 'person' }>,
 ): string | null {
+  if (request.deciderRequirement === 'person') return null;
   let actionId: string;
   if ('qualifiedActionId' in request) {
     if (request.targetAsksEveryTime) return null;

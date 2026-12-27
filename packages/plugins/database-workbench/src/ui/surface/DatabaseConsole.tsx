@@ -45,7 +45,7 @@ import { ConsoleParameters } from './ConsoleParameters.js';
 import { ExplainResult } from './ExplainResult.js';
 import { GRID_MIN_TABLE_WIDTH, gridRowKey, isIdentifierColumn, useGridAnatomy, type GridColumn, type GridRow } from './grid.js';
 import { databaseWriteAccessReason } from './databaseAccessCopy.js';
-import { renderWorkbenchWriteSetup } from './writeSetup.js';
+import { isDatabaseWritePolicyRefusal, renderWorkbenchWriteSetup } from './writeSetup.js';
 import { useWorkbenchReadRecovery } from './readRecovery.js';
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
@@ -444,7 +444,9 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
     nativeErrorCode === '25006' || nativeErrorCode === 'ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION' ||
     (descriptor.engine === 'sqlite' && (nativeErrorCode === 'SQLITE_READONLY' || (Number(nativeErrorCode) & 0xff) === 8))
   );
-  const access = useDatabaseAccess(props.targetKey, false);
+  const recoverWriteAccess = error?.sentAsWrite === true && isDatabaseWritePolicyRefusal(error.code);
+  const access = useDatabaseAccess(props.targetKey,
+    recoverWriteAccess && 'environment' in descriptor.target && Boolean(host?.renderEnvironmentAccessSettings));
   const errorMessage = readModeRefusal
     ? error?.sentAsAnalyze
       ? translate('plugins.database.console.analyzeReadOnly', 'Analyze runs read-only.')
@@ -682,6 +684,8 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
               : translate('plugins.database.console.nothingChanged', 'Nothing was changed.')].filter(Boolean).join('\n') || undefined}
           />
         ) : null)}
+        {recoverWriteAccess && access.status === 'ready' && access.environmentTarget && access.value?.setBy === 'environment'
+          ? host?.renderEnvironmentAccessSettings?.({ target: access.environmentTarget, policy: access.value }) : null}
         {sql.result?.ok || !sql.error ? (
           <>
             {cost ? (

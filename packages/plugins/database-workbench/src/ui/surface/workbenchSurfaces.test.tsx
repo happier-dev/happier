@@ -2393,6 +2393,7 @@ describe('Database workbench surfaces', () => {
   });
 
   it.each(['view', 'edit'] as const)('shows shared connection policy without owner controls for a %s grant', async grant => {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1280);
     const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'shared' } as const;
     const connected = { ...descriptor, target };
     const localId = databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1);
@@ -2440,7 +2441,9 @@ describe('Database workbench surfaces', () => {
       expect((await fixture.getAllByRole('button')).find(button => button.name?.startsWith('Agents'))).toBeUndefined();
       expect(await fixture.queryByRole('button', { name: 'Save' })).toBeUndefined();
       expect(await fixture.getByText('Agent access is managed by the connection owner.')).toBeTruthy();
-    } finally { await fixture.dispose(); await host.dispose(); }
+      expect(await fixture.getByText('Who can change data here, and what agents can do.')).toBeTruthy();
+      expect(document.body.textContent).toMatch(/Editing from Happier(?:On|Off)AgentsRead/);
+    } finally { width.mockRestore(); await fixture.dispose(); await host.dispose(); }
   });
 
   it('follows selected Environment access in the header and Console after a Home wake', async () => {
@@ -4969,6 +4972,10 @@ describe('Database workbench surfaces', () => {
     const connected = { ...descriptor, target, access: { canRead: true, canWrite: true } };
     const sql = 'CREATE TABLE invoices (id integer primary key)';
     let configured = false;
+    let editingAllowed = false;
+    let publishAccess: (() => void) | undefined;
+    const readAccess = databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1);
+    const daemon = daemonAnswers([connected]);
     const write = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => configured
       ? { ok: true as const, result: { ok: true, operation: 'statement.run', results: [] } }
       : { ok: false as const, errorCode: 'write_role_setup_required', error: 'Write login required' });
@@ -4978,6 +4985,18 @@ describe('Database workbench surfaces', () => {
     const databaseWorkbench = {
       activityResource: () => { throw new Error('Unexpected Activity demand'); },
       lastLook: () => { throw new Error('Unexpected Last Look demand'); },
+      renderEnvironmentAccessObserver: ({ onChanged }: { onChanged: () => void }) => {
+        publishAccess = onChanged;
+        return null;
+      },
+      renderEnvironmentAccessSettings: ({ target: selected, policy }: { target: unknown; policy: unknown }) => {
+        expect(selected).toEqual(target);
+        expect(policy).toMatchObject({ serverId: 'home', environmentId: 'template', expectedRevision: 2 });
+        return <Button title="Open Environment settings" onPress={() => {
+          editingAllowed = true;
+          publishAccess?.();
+        }} />;
+      },
       renderWriteSetup: (input: { target: unknown; code: string; onConfigured(): void }) => {
         if (input.code !== 'write_role_setup_required') return null;
         expect(input).toMatchObject({ target });
@@ -4996,8 +5015,11 @@ describe('Database workbench surfaces', () => {
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
         pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { ...connectionResourceHandlers(connected), executeAction: daemonAnswers([connected]), actionControl: control.handler,
-        presentActionFailure,
+      handlers: { ...connectionResourceHandlers(connected), actionControl: control.handler, presentActionFailure,
+        executeAction: request => request.action !== readAccess ? daemon(request)
+          : projectNativeJsonValueForTransport({ setBy: 'environment', serverId: 'home', environmentId: 'template', expectedRevision: 2,
+            access: editingAllowed ? { canRead: true, canWrite: true }
+              : { canRead: true, canWrite: false, reason: 'database_editing_off' } }),
         deviceState: request => ({ status: 'ready', value: request.operation === 'read' && request.key?.includes('database-console')
           ? { sql, history: [] } : null }),
       },
@@ -5014,6 +5036,15 @@ describe('Database workbench surfaces', () => {
       await act(async () => control.press('Run'));
       expect(write.mock.calls[1]?.[0].input).toEqual(write.mock.calls[0]?.[0].input);
       expect(await fixture.getByText('Done')).toBeTruthy();
+      write.mockResolvedValueOnce({ ok: false, errorCode: 'database_editing_off', error: 'database_editing_off' });
+      await act(async () => control.press('Run'));
+      expect(await fixture.getByText('Nothing was changed.')).toBeTruthy();
+      await fixture.press(await fixture.getByRole('button', { name: 'Open Environment settings' }));
+      await settle(5);
+      expect(write).toHaveBeenCalledTimes(3);
+      await act(async () => control.press('Run'));
+      expect(write.mock.calls[3]?.[0].input).toEqual(write.mock.calls[0]?.[0].input);
+      expect(await fixture.getByText('Done')).toBeTruthy();
       // The answer to a write can be lost after the database took it: the person checks before repeating it.
       write.mockResolvedValueOnce({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' });
       await act(async () => control.press('Run'));
@@ -5027,6 +5058,7 @@ describe('Database workbench surfaces', () => {
       expect(presentActionFailure.mock.calls.at(-1)?.[0].failure).toMatchObject({ errorCode: 'credential_scope_denied', failureCause });
       expect(await fixture.getByText('This needs Manage on this computer.')).toBeTruthy();
       expect(await fixture.getByText('Nothing was changed.')).toBeTruthy();
+      expect(await fixture.queryByRole('button', { name: 'Open Environment settings' })).toBeUndefined();
     } finally { await fixture.dispose(); }
   });
 

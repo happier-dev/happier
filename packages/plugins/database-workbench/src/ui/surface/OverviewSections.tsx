@@ -47,7 +47,8 @@ export function OverviewAccess(props: Readonly<{ targetKey: string }>) {
   if (!access.summary) return null;
   const agents = access.environmentTarget !== null || access.value?.setBy === 'environment'
     ? t('plugins.database.access.byEnvironment', 'Set by the Environment')
-    : access.value?.setBy === 'machine' && access.status !== 'unavailable' && access.status !== 'stale'
+    : (access.value?.setBy === 'machine' || access.value?.setBy === 'connectionOwner')
+      && access.status !== 'unavailable' && access.status !== 'stale'
       ? databaseCurrentAgentAccessLabel(t, access.value)
       : undefined;
   return (
