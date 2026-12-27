@@ -1368,12 +1368,12 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await screen.pressByTestIdAsync('session-run-details-latest-tool-result-raw-toggle');
         expect(screen.getTextContent()).toContain('Four checks passed');
     });
-    it.each([false, true])('lets the transcript tool own a failed Run result with sidechain=%s instead of rendering it twice', async (withSidechain) => {
+    it('lets the transcript tool own a failed Run result when there are agent messages', async () => {
         runState = createRun({ status: 'failed', finishedAtMs: 2,
             error: { code: 'codex_tool_restriction_unsupported_auth', message: 'private diagnostic' } });
         latestToolResult = { ...runState, summary: 'private diagnostic' };
         publishMarker('failed');
-        if (withSidechain) getStorage().getState().applyMessages('s1', [{
+        getStorage().getState().applyMessages('s1', [{
             id: 'sc-agent', localId: null, createdAt: 2, seq: 3, role: 'agent',
             isSidechain: true, sidechainId: 'toolu_1',
             content: [{ type: 'text', text: 'Checking the changes', uuid: 'sc-text', parentUUID: null }],
@@ -1508,7 +1508,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.getTextContent()).not.toContain(latestToolResult);
         if (status === 'failed') expect(screen.findByTestId('session-run-details-turn-failure')).not.toBeNull();
     });
-    it('shows a rejected model in the Run and puts the Provider output under Technical details', async () => {
+    it.each(['screen', 'panel'] as const)('shows a pre-message model failure above the transcript on the %s', async presentation => {
         const output = 'The provider could not find model fixture/missing. See its model list.';
         runState = createRun({ status: 'failed', finishedAtMs: 2, error: {
             code: 'execution_run_failed', message: output, runtimeIssueV1: {
@@ -1517,12 +1517,19 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
                 failureCause: { phase: 'turn', failureReason: 'model_selection_invalid', providerErrorMessage: output },
             },
         } });
-        latestToolResult = output;
-        await mount({ presentation: 'screen' });
+        if (presentation === 'panel') {
+            publishMarker('failed');
+            runState = createRun({ status: 'failed', finishedAtMs: 2 });
+        }
+        latestToolResult = { status: 'failed', summary: output };
+        await mount({ presentation });
         await loaded();
-        expect(screen.findByTestId('session-run-details-turn-failure')?.props.children).toBe('session.startFailure.modelUnavailable');
+        expect(screen.findAllHostsByTestId('transcript-event-runtime-issue')).toHaveLength(1);
+        expect(screen.getTextContent().split('session.startFailure.modelUnavailable')).toHaveLength(2);
+        expect(screen.getTextContent()).not.toContain('session.subagents.details.empty');
+        expect(screen.findAllHostsByTestId('session-run-details-latest-tool-result')).toHaveLength(0);
         expect(screen.getTextContent()).not.toContain(output);
-        await screen.pressByTestIdAsync('session-run-details-model-failure-details');
+        await screen.pressByTestIdAsync('transcript-event-runtime-issue-details-toggle');
         expect(screen.getTextContent()).toContain(output);
     });
     it('says a failed Run\'s typed cause once, with its account action, instead of a raw tool-result block', async () => {
@@ -2743,7 +2750,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         latestToolResult = { status: 'failed', runId: runState.runId, callId: runState.callId,
             sidechainId: runState.sidechainId, errorCode: code, summary };
         await mount(); await loaded();
-        expect(screen.findByTestId('session-run-details-turn-failure')?.props.children).toBe('runs.runDetails.hostLost');
+        expect(screen.getTextContent().split('runs.runDetails.hostLost')).toHaveLength(2);
         expect(screen.findAllHostsByTestId('session-run-details-latest-tool-result')).toHaveLength(0);
     });
     // Home can still list a Session as running for a while after its host was lost.

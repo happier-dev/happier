@@ -43,6 +43,7 @@ import {
 } from '@/components/sessions/runs/details/resolveDaemonExecutionRunFallback';
 import { resolveExecutionRunGetFailureLoadedState } from '@/components/sessions/runs/details/resolveExecutionRunGetFailureLoadedState';
 import { SessionMessageDetailsView } from '@/components/sessions/transcript/details/SessionMessageDetailsView';
+import { TranscriptFailureNotice } from '@/components/sessions/transcript/events/TranscriptEventRow';
 import { StructuredResultView } from '@/components/tools/renderers/system/StructuredResultView';
 import { WorkflowReviewValue } from '@/components/workflows/run/WorkflowReviewCard';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -129,7 +130,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { useSessionRealtimeTranscriptConsumer } from '@/hooks/session/useSessionRealtimeTranscriptConsumer';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
-import { presentExecutionRunFailure, presentExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentExecutionRunFailure, readExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SessionUsageLimitRecoveryBanner } from '@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { confirmSessionDelete } from '@/components/sessions/actions/confirmSessionDelete';
@@ -1085,13 +1086,17 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         ? state.run.inputTurns?.last : undefined;
     const failedTurn = lastIdleTurn?.state === 'failed' ? lastIdleTurn : null;
     const stoppedDetachedTurn = props.sessionId === null && lastIdleTurn?.state === 'cancelled';
-    // A failed Run says its typed cause the same way a failed turn does: one line and its account action.
+    const runFailed = state.status === 'loaded' && state.run.status === 'failed';
+    const markerFailure = transcriptMessage?.kind === 'tool-call'
+        ? readExecutionRunResultFailure(transcriptMessage.tool.result) : null;
+    const failedBeforeReply = runFailed && unfinishedAnswer === null && !structuredCard
+        && runTranscriptMessages.every(message => message.kind === 'user-text');
+    const renderMarker = transcriptMessage?.kind === 'tool-call' && !failedBeforeReply;
     const runError = (lastIdleTurn?.state === 'completed' ? lastIdleTurn.error : failedTurn?.error)
-        ?? (state.status === 'loaded' && state.run.status === 'failed' ? state.run.error : undefined);
+        ?? (runFailed ? state.run.error ?? markerFailure?.error ?? { code: 'execution_run_failed' } : undefined);
     const turnIssue = runError?.runtimeIssueV1;
-    // A failed Run whose transcript page already says its failure (the SubAgentRun marker) says it once there.
-    const transcriptStatesFailure = failedTurn === null && transcriptMessage?.kind === 'tool-call'
-        && presentExecutionRunResultFailure(transcriptMessage.tool?.result) !== null;
+    // With agent messages, the marker's transcript can present its own result.
+    const transcriptStatesFailure = failedTurn === null && renderMarker && markerFailure !== null;
     const turnFailure = presentExecutionRunFailure(runError, state.status === 'loaded'
         ? resolveExecutionRunBackendLabel(state.run.backendTarget, acpCatalogSnapshot) : null);
     const usageLimitRecovery = state.status === 'loaded' ? state.run.usageLimitRecovery : undefined;
@@ -1106,7 +1111,20 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             && (state.latestToolResult === turnIssue?.sanitizedPreview || state.latestToolResult === state.run.error?.message)
     );
     const showsConversation = props.sessionId !== null && Boolean(session) && transcriptToolId !== null && !structuredCard
-        && transcriptMessage?.kind !== 'tool-call';
+        && !renderMarker && (!failedBeforeReply || runTranscriptMessages.length > 0 || isRunSidechainHydrating);
+    const accountRecovery = turnFailure?.recovery ? <RoundButton
+        testID="session-run-details-turn-failure-action" size="small" display="default" title={turnFailure.recovery}
+        onPress={() => {
+            props.onRequestClose?.();
+            router.push('/(app)/settings/connected-services');
+        }}
+    /> : null;
+    const sessionRecovery = showInTranscript ? {
+        title: t('runPage.menu.showInTranscript'), onPress: showInTranscript,
+    } : props.presentation === 'screen' && leadSessionId !== null ? {
+        title: t('runs.openSession'),
+        onPress: () => router.replace(buildScopedSessionRouteHref({ sessionId: leadSessionId, serverId: leadServerId })),
+    } : null;
     // An answer the conversation below already shows is said there, and an empty one (a stopped turn) says nothing.
     const latestResult = latestToolResultProjection?.result;
     const latestResultText = typeof latestResult === 'string' ? latestResult.trim() : null;
@@ -1228,7 +1246,18 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 {stoppedDetachedTurn ? <Text testID="session-run-details-turn-stopped" style={{ color: theme.colors.text.secondary }}>
                     {t('status.canceled')}
                 </Text> : null}
-                {turnFailure && !transcriptStatesFailure && !conversationStatesFailure ? <>
+                {failedBeforeReply && turnFailure ? (
+                    <View testID="session-run-details-turn-failure">
+                        <TranscriptFailureNotice
+                            text={[turnFailure.message, turnFailure.reset].filter(Boolean).join(' · ')}
+                            issue={turnIssue ?? null}
+                            recovery={accountRecovery ?? (sessionRecovery ? <RoundButton
+                                testID="session-run-details-turn-failure-action" size="small" display="default"
+                                title={sessionRecovery.title} onPress={sessionRecovery.onPress}
+                            /> : null)}
+                        />
+                    </View>
+                ) : turnFailure && !transcriptStatesFailure && !conversationStatesFailure ? <>
                     <Text testID="session-run-details-turn-failure" accessibilityRole="alert" style={{ color: theme.colors.text.secondary }}>
                         {[turnFailure.message, turnFailure.reset].filter(Boolean).join(' · ')}
                     </Text>
@@ -1238,11 +1267,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         lines={turnFailure.modelDetails}
                     /> : null}
                 </> : null}
-                {turnFailure?.recovery ? <RoundButton testID="session-run-details-turn-failure-action" size="small" display="default"
-                    title={turnFailure.recovery} onPress={() => {
-                        props.onRequestClose?.();
-                        router.push('/(app)/settings/connected-services');
-                    }} /> : null}
+                {failedBeforeReply ? null : accountRecovery}
                 {showPreMarkerState ? (
                     <View
                         testID="session-run-details-pre-marker-state"
@@ -1353,7 +1378,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 The result is presented through the transcript's own structured
                 projection; the exact payload a plugin returned stays reachable
                 under its own disclosure rather than being the primary content. */}
-            {latestToolResultProjection !== null && !hasStructuredResult && transcriptMessage?.kind !== 'tool-call' && !latestResultIsFailure && !latestResultSaysNothingNew ? answerFields !== null ? (
+            {latestToolResultProjection !== null && !hasStructuredResult && !renderMarker && !failedBeforeReply && !latestResultIsFailure && !latestResultSaysNothingNew ? answerFields !== null ? (
                 <View testID="session-run-details-answer"><ListPresentationProvider value="page">
                     <ItemGroup title={t('workflows.input.result')}>
                         <WorkflowReviewValue value={answerFields} contract={undefined} testIDPrefix="session-run-details-answer" />
@@ -1406,7 +1431,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 Agent composer; this view decides only whether the run's own interaction
                 projection permits one. The plain `TextInput` that used to sit here was a
                 second composer with its own send state and its own direct runtime call. */}
-            {props.sessionId !== null && session && !structuredCard && transcriptMessage?.kind === 'tool-call' ? (
+            {props.sessionId !== null && session && !structuredCard && renderMarker ? (
                 <SessionMessageDetailsView
                     sessionId={props.sessionId}
                     session={session}
@@ -1421,7 +1446,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     expressionAttachmentDelivery={expressionAttachmentDelivery}
                 />
             ) : null}
-            {(session || props.sessionId === null) && (keptDraftClosed || showMachineNotShared || (structuredCard ? hasTargetPending || composingResumeInput : transcriptMessage?.kind !== 'tool-call')) ? (
+            {(session || props.sessionId === null) && (keptDraftClosed || showMachineNotShared || (structuredCard ? hasTargetPending || composingResumeInput : !renderMarker)) ? (
                 <View style={{ gap: theme.space.s10 }}>
                     {showsConversation && props.sessionId !== null && session ? (
                         // Same container the marker branch gives its transcript
@@ -1444,7 +1469,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                                 messageWrapperTestIdPrefix="session-run-details-transcript-message"
                             />
                         </View>
-                    ) : props.sessionId !== null && hasTargetPending && (structuredCard || transcriptMessage?.kind !== 'tool-call') ? (
+                    ) : props.sessionId !== null && hasTargetPending && (structuredCard || !renderMarker) ? (
                         // Before the Run resolves (no sidechain id yet), and beside a finished result: the
                         // rows still belong on screen. The transcript owns them wherever one is shown.
                         <PendingMessagesTranscriptBlock

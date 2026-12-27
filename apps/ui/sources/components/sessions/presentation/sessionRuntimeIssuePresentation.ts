@@ -531,19 +531,21 @@ export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInpu
     return presented ? { summary: presented.message.split('\n')[0]!, reset: presented.reset } : null;
 }
 
-/**
- * The sentence for a failed Run's own result (a SubAgentRun marker that settled `failed` with a typed
- * error): the same words as the Run's failure, never the executor's raw text, which can carry SDK
- * output and local paths. Null when the result is not a typed failure.
- */
-export function presentExecutionRunResultFailure(result: unknown): string | null {
+/** Read the typed failure recorded by a settled SubAgentRun marker. */
+export function readExecutionRunResultFailure(result: unknown) {
     const payload = readHappierActionToolPayload(result);
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
     const record = payload as Record<string, unknown>;
     if (record.status !== 'failed') return null;
     const error = ExecutionRunErrorSchema.safeParse(record.error);
     if (!error.success) return null;
-    const presented = presentExecutionRunFailure(error.data, typeof record.backendId === 'string' ? record.backendId : null);
+    return { error: error.data, backendId: typeof record.backendId === 'string' ? record.backendId : null };
+}
+
+/** The Run marker's failure sentence, with diagnostics kept out of the summary. */
+export function presentExecutionRunResultFailure(result: unknown): string | null {
+    const failure = readExecutionRunResultFailure(result);
+    const presented = failure && presentExecutionRunFailure(failure.error, failure.backendId);
     return presented ? [presented.message, presented.reset].filter(Boolean).join(' · ') : null;
 }
 
