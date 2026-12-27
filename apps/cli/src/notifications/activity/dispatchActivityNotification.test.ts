@@ -1,3 +1,7 @@
+import { applyAccountSettingsHistoryRestoreV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryRestoreV1';
+import { applyNotificationChannelPreferencePatchToRawSettings } from '@happier-dev/protocol/actions/settings/notificationPreferenceMutations';
+import { prepareAccountNotificationChannelAction } from '@happier-dev/protocol/actions/settings/prepareAccountNotificationChannelAction';
+import { ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -821,6 +825,13 @@ describe('dispatchActivityNotificationAsync', () => {
     await expect(dispatchActivityNotification({ ...input, settings: accountSettingsParse({ attentionDeliveryPolicyV1: {
       events: { resource_limit: { enabled: false } } } }) })).resolves.toMatchObject({ deliveredChannels: 0 });
     expect(delivered).toHaveLength(1);
+    const builtin = NotificationChannelRecordV1Schema.parse({ ...channel, id: 'builtin:expo_push' });
+    const builtinInput = { ...input, dedupeWindowMs: 0,
+      notificationChannelCatalog: { ...input.notificationChannelCatalog, channels: [builtin] } };
+    const settings = applyNotificationChannelPreferencePatchToRawSettings({}, { topics: { machines: false } });
+    await expect(dispatchActivityNotification({ ...builtinInput, settings: accountSettingsParse(settings) }))
+      .resolves.toMatchObject({ deliveredChannels: 0 });
+    expect(delivered).toHaveLength(1);
   });
   it('coalesces a share-safe machine guard episode through the same Machines channel', async () => {
     const delivered: unknown[] = [];
@@ -1147,40 +1158,86 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(sendToAllDevicesAsync).not.toHaveBeenCalled();
   });
 
-  it('re-enables an imported disabled push row without overriding row guards or Account privacy', async () => {
-    const imported = prepareLegacyNotificationChannelCatalogV1({ accountId: 'push-reenable-account', settingsSecretsReadKeys: [],
-      raw: { notificationsSettingsV1: { pushEnabled: false, ready: true, permissionRequest: false,
-        readyIncludeMessageText: false, requestIncludeMessageText: false } } });
-    if (imported.status !== 'ready') throw new Error('Expected a complete legacy push source');
-    const initial = imported.record.channels[0];
-    if (!initial || initial.kind !== 'expo_push') throw new Error('Expected the retained builtin push identity');
-    const updated = NotificationChannelRecordV1Schema.parse({ ...initial, enabled: true });
+  it('delivers the restored built-in push choices without re-enabling a custom channel', async () => {
+    const historicalRaw = applyNotificationChannelPreferencePatchToRawSettings({}, {
+      enabled: true, topics: { ready: true, permissionRequest: true },
+      readyIncludeMessageText: true, requestIncludeMessageText: true,
+    });
+    const builtin = NotificationChannelRecordV1Schema.parse({ v: 1, topics: {}, kind: 'expo_push', id: 'builtin:expo_push' });
+    const webhook = NotificationChannelRecordV1Schema.parse({
+      v: 1, topics: {}, kind: 'webhook', id: 'personal-hook', url: 'https://hooks.example.test/receive', signingSecretRef: null, enabled: false,
+    });
+    const edited = prepareAccountNotificationChannelAction(ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush,
+      { patch: { enabled: false, topics: { ready: false, permissionRequest: false },
+        readyIncludeMessageText: false, requestIncludeMessageText: false } }, [builtin, webhook], () => 'unused');
+    if (edited.kind !== 'write' || !edited.preferences) throw new Error('Expected the settings update');
+    const latestRaw = applyNotificationChannelPreferencePatchToRawSettings(historicalRaw, edited.preferences);
     const reopened = openNotificationChannelCatalogContentV1({ mode: 'plain', material: null,
-      content: sealNotificationChannelCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record: { v: 1, channels: [updated] } }) });
-    if (reopened.status !== 'opened') throw new Error('Expected a readable updated destination');
-    const destination = reopened.record.channels[0]!;
+      content: sealNotificationChannelCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }),
+        mode: 'plain', material: null, record: edited.record }) });
+    if (reopened.status !== 'opened') throw new Error('Expected a readable destination');
     const sendToAllDevicesAsync = vi.fn(async (_title: string, _body: string) => true);
-    const event = { topic: 'ready' as const, sessionId: 'push-reenable-session', sessionTitle: 'Private Session title',
-      waitingForCommandLabel: 'Private waiting label', assistantPreviewText: 'Private assistant preview' };
-    const dispatch = (channel: typeof destination, policy: Readonly<{ enabled?: boolean; statusOnly?: boolean }>) =>
-      dispatchActivityNotification({ settings: accountSettingsParse({ attentionDeliveryPolicyV1: { v: 1,
-        channels: { expo_push: { enabled: policy.enabled ?? true } },
-        privacy: { defaultPreviewBehavior: policy.statusOnly ? 'status_only' : 'include_preview' },
-      } }), notificationChannelCatalog: { status: 'ready', revision: 4, diagnostics: [], channels: [channel] },
-      event, expoPushSender: { sendToAllDevicesAsync }, pluginNotifications: null, fetchSessionNotificationContext,
-      readAccountSessionDeliveryMutedScopes: async () => [] });
-    await expect(dispatch(initial, {})).resolves.toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
-    await expect(dispatch(destination, {})).resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
-    // The endpoint's retained preview restriction survives an enabled-only patch.
-    expect(sendToAllDevicesAsync.mock.calls[0]?.[1]).not.toContain(event.assistantPreviewText);
-    expect(destination).toMatchObject({ id: initial.id, topics: { permissionRequest: false }, readyIncludeMessageText: false });
-    await expect(dispatch(NotificationChannelRecordV1Schema.parse({ ...destination, readyIncludeMessageText: true }), { statusOnly: true }))
-      .resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
-    expect(JSON.stringify(sendToAllDevicesAsync.mock.calls[1])).not.toContain('Private');
-    await expect(dispatch(destination, { enabled: false })).resolves.toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
-    await expect(dispatch(NotificationChannelRecordV1Schema.parse({ ...destination, topics: { ...destination.topics, ready: false } }), {}))
-      .resolves.toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
-    expect(sendToAllDevicesAsync).toHaveBeenCalledTimes(2);
+    const dispatch = (raw: Record<string, unknown>, event: ActivityNotificationEvent) => dispatchActivityNotificationAsync({
+      settings: accountSettingsParse(raw), notificationChannelCatalog: {
+        status: 'ready', revision: 4, diagnostics: [], channels: reopened.record.channels,
+      }, event, expoPushSender: { sendToAllDevicesAsync }, pluginNotifications: null, fetchSessionNotificationContext,
+    });
+    const ready = { topic: 'ready' as const, sessionId: 'restored-session', assistantPreviewText: 'Ready preview' };
+    const request = { topic: 'permission_request' as const, sessionId: 'restored-session', toolName: 'Read',
+      requestId: 'request', toolInput: { description: 'Read preview' } };
+    await expect(dispatch(latestRaw, ready)).resolves.toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
+    await expect(dispatch(latestRaw, request)).resolves.toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
+    const restored = applyAccountSettingsHistoryRestoreV1(latestRaw, historicalRaw);
+    if (restored.status !== 'applied') throw new Error(restored.reason);
+    await expect(dispatch(restored.raw, ready)).resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+    await expect(dispatch(restored.raw, request)).resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+    expect(sendToAllDevicesAsync.mock.calls[0]?.[1]).toContain('Ready preview');
+    expect(sendToAllDevicesAsync.mock.calls[1]?.[1]).toContain('Read');
+  });
+
+  it('keeps the built-in push off when opening released notification settings', async () => {
+    const raw = { notificationsSettingsV1: { v: 1, pushEnabled: false, ready: true, permissionRequest: true,
+      readyIncludeMessageText: true, requestIncludeMessageText: true },
+    notificationChannelsV1: [{ v: 1, kind: 'expo_push', id: 'builtin:expo_push', enabled: false }] };
+    const imported = prepareLegacyNotificationChannelCatalogV1({ accountId: 'legacy-notifications', settingsSecretsReadKeys: [], raw });
+    if (imported.status !== 'ready') throw new Error('Expected a complete legacy source');
+    const sendToAllDevicesAsync = vi.fn(async () => true);
+    const dispatch = (settings: ReturnType<typeof accountSettingsParse>) => dispatchActivityNotificationAsync({
+      settings, notificationChannelCatalog: { status: 'ready', revision: 1, diagnostics: [], channels: imported.record.channels },
+      pluginNotifications: null, expoPushSender: { sendToAllDevicesAsync }, fetchSessionNotificationContext,
+      event: { topic: 'ready', sessionId: 'legacy-notifications-session' },
+    });
+    const before = accountSettingsParse(raw);
+    const after = accountSettingsParse({ attentionDeliveryPolicyV1: before.attentionDeliveryPolicyV1 });
+    await expect(dispatch(before)).resolves.toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
+    await expect(dispatch(after)).resolves.toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
+    expect(sendToAllDevicesAsync).not.toHaveBeenCalled();
+  });
+
+  it('changes Ready preview independently of quota preview', async () => {
+    const builtin = NotificationChannelRecordV1Schema.parse({ v: 1, topics: {}, kind: 'expo_push', id: 'builtin:expo_push', readyIncludeMessageText: true });
+    const sendToAllDevicesAsync = vi.fn(async (_title: string, _body: string) => true);
+    const before = { attentionDeliveryPolicyV1: { v: 1, channels: { expo_push: { previewBehavior: 'include_preview' } } } };
+    const after = applyNotificationChannelPreferencePatchToRawSettings(before, { readyIncludeMessageText: false });
+    for (const raw of [before, after]) {
+      const dispatch = (event: ActivityNotificationEvent) => dispatchActivityNotificationAsync({
+        settings: accountSettingsParse(raw), notificationChannelCatalog: {
+          status: 'ready', revision: 1, diagnostics: [], channels: [builtin],
+        }, pluginNotifications: null, expoPushSender: { sendToAllDevicesAsync }, fetchSessionNotificationContext,
+        dedupeWindowMs: 0, event,
+      });
+      await expect(dispatch({ topic: 'ready', sessionId: 'preview-session', assistantPreviewText: 'Ready preview' }))
+        .resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+      await expect(dispatch({ topic: 'connected_service_quota_blocked', sessionId: 'preview-session',
+        serviceId: 'openai-codex', serviceDisplayName: 'Provider example', issueFingerprint: 'preview-quota',
+        groupId: 'main', profileId: 'primary', limitCategory: 'usage_limit' }))
+        .resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+    }
+    const bodies = sendToAllDevicesAsync.mock.calls.map(([, body]) => body);
+    expect(bodies[0]).toContain('Ready preview');
+    expect(bodies[2]).not.toContain('Ready preview');
+    expect(bodies[1]).toContain('Provider example');
+    expect(bodies[3]).toBe(bodies[1]);
   });
 
   it('admits all selected signing references before delivering any channel', async () => {

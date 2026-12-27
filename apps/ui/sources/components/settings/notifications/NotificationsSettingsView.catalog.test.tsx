@@ -590,7 +590,7 @@ describe('NotificationsSettingsView catalog control authority', () => {
         expect(homeA.pairedWrites).toEqual([]);
     });
 
-    it('displays disabled endpoint topics and disclosure despite independently enabled Account preferences', async () => {
+    it('displays Account preferences after loading a built-in endpoint with old values', async () => {
         const fixture = await openCatalogScreen('builtin', true);
         const { refreshNotificationChannelCatalog } = await import('@/sync/engine/settings/notificationChannelCatalogEngine');
         const { getNotificationChannelCatalogValue } = await import('@/sync/store/settings/notificationChannelCatalogSnapshot');
@@ -603,7 +603,7 @@ describe('NotificationsSettingsView catalog control authority', () => {
             topics: { permissionRequest: false, userActionRequest: false }, requestIncludeMessageText: false });
         const { typesPermissionRequests, typesUserActions, typesRequestPreview } = NOTIFICATIONS_SETTINGS.settings;
         for (const setting of [typesPermissionRequests, typesUserActions, typesRequestPreview]) {
-            expect(catalogControl(fixture.screen, setting).value).toBe(false);
+            expect(catalogControl(fixture.screen, setting).value).toBe(true);
         }
     });
 
@@ -637,7 +637,7 @@ describe('NotificationsSettingsView catalog control authority', () => {
         expect(policy.channels.webhook).toEqual(fixture.policy.channels.webhook);
         expect(policy.events.ready.previewBehavior).toBe('status_only');
         expect(policy.privacy).toEqual(fixture.policy.privacy);
-        expect(resolveAttentionDeliveryPolicyDecision({ policy, event: 'ready', channel: 'expo_push', now: new Date(0) }).previewBehavior).toBe('status_only');
+        expect(resolveAttentionDeliveryPolicyDecision({ policy, event: 'ready', channel: 'expo_push', now: new Date(0) }).previewBehavior).toBe('include_preview');
         expect(raw.futurePreference).toEqual({ retained: 'opaque sibling' });
         expect(raw.sessionRemoteAlertsEnabled).toBe(true);
         expect(fixture.pairedWrites).not.toHaveLength(0);

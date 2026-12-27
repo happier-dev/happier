@@ -8,6 +8,7 @@ import {
   AttentionDeliveryPolicyV1Schema,
   DEFAULT_ATTENTION_DELIVERY_POLICY_V1,
   DEFAULT_ATTENTION_PREVIEW_BEHAVIOR,
+  MACHINE_NOTIFICATION_TOPIC_EVENT_IDS,
   normalizeAttentionDeliveryEventId,
   resolveHappierNotificationSoundId,
   type AttentionDeliveryChannelConfig,
@@ -358,7 +359,10 @@ export function resolveAttentionDeliveryPolicyDecision(
   if (channelConfig.enabled === false) {
     return buildDecision({ ...base, delivery: 'suppress', reason: 'channel_disabled' });
   }
-  if (channelEventConfig.enabled === false) {
+  // The Machines push setting is stored as the service_health event preference.
+  const machinesPushDisabled = channel === 'expo_push' && channelConfig.events.service_health?.enabled === false
+    && MACHINE_NOTIFICATION_TOPIC_EVENT_IDS.some(id => id === event);
+  if (channelEventConfig.enabled === false || machinesPushDisabled) {
     return buildDecision({ ...base, delivery: 'suppress', reason: 'event_disabled' });
   }
   const follow = params.follow ? resolveFollowDeliveryV1(params.follow)

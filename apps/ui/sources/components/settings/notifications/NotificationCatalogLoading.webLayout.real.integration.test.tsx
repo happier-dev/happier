@@ -5,7 +5,6 @@ import { createRoot } from 'react-dom/client';
 import { View } from 'react-native';
 import { expect, it, vi } from 'vitest';
 import { DEFAULT_ATTENTION_DELIVERY_POLICY_V1 } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
-import { ExpoPushNotificationChannelRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
@@ -31,13 +30,11 @@ it('settles unknown catalog switches without replacing row hosts or moving rows'
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
-    const builtin = ExpoPushNotificationChannelRecordV1Schema.parse({ v: 1, id: 'builtin', kind: 'expo_push', enabled: true,
-        topics: { machines: true }, readyIncludeMessageText: false, requestIncludeMessageText: false });
     const noop = () => {};
     const render = (pending: boolean) => <View style={{ width: 640 }}><ListPresentationProvider value="page">
         <NotificationPushSection homeName="Home" pushEnabled={!pending} pending={pending} setPushEnabled={noop}
             mutePhoneWhenComputerFocused={false} setMutePhoneWhenComputerFocused={noop} openPushTroubleshooting={noop} />
-        <NotificationTypesSection policy={DEFAULT_ATTENTION_DELIVERY_POLICY_V1} builtin={pending ? undefined : builtin}
+        <NotificationTypesSection policy={DEFAULT_ATTENTION_DELIVERY_POLICY_V1} hasBuiltin={!pending}
             pushEnabled={!pending} pending={pending} setEventEnabled={noop} setReadyPreviewEnabled={noop}
             setRequestPreviewEnabled={noop} setMachinesEnabled={noop} setMessageContentEnabled={noop} />
     </ListPresentationProvider></View>;

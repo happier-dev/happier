@@ -147,7 +147,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
     );
     const savedBuiltin = findBuiltinNotificationChannel(channelCatalog.channels);
     const catalogPending = channelCatalog.status === 'loading' && !savedBuiltin;
-    const { builtin, policy: pushPolicy } = React.useMemo(() => {
+    const pushPolicy = React.useMemo(() => {
         let latest: NotificationChannelConfigurationPatch | undefined;
         if (savedBuiltin) {
             for (const { owner, patch } of pendingBuiltinEdits) {
@@ -155,14 +155,9 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                 latest = { ...latest, ...patch, topics: { ...latest?.topics, ...patch.topics } };
             }
         }
-        if (!latest || !savedBuiltin) return { builtin: savedBuiltin, policy: attentionPolicy };
-        const { topics, ...properties } = latest;
-        return {
-            builtin: { ...savedBuiltin, ...properties, topics: { ...savedBuiltin.topics, ...topics } },
-            policy: updateAccountNotificationPreferencesFromChannelPatch(attentionPolicy, latest),
-        };
+        return latest ? updateAccountNotificationPreferencesFromChannelPatch(attentionPolicy, latest) : attentionPolicy;
     }, [attentionPolicy, getSignal, pendingBuiltinEdits, savedBuiltin]);
-    const pushEnabled = readAccountNotificationPreference(pushPolicy, 'pushEnabled', builtin ?? null) === true;
+    const pushEnabled = savedBuiltin !== undefined && readAccountNotificationPreference(pushPolicy, 'pushEnabled') === true;
     const remoteAlerts = useRemoteAlertRegistrationStatus({
         enabled: followingEnabled,
         serverId: activeServer.serverId,
@@ -270,7 +265,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
             />
             <NotificationTypesSection
                 policy={pushPolicy}
-                builtin={builtin ?? null}
+                hasBuiltin={savedBuiltin !== undefined}
                 pushEnabled={pushEnabled}
                 pending={catalogPending}
                 setEventEnabled={setExpoPushEventEnabled}

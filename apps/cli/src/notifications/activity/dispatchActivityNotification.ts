@@ -1,4 +1,6 @@
+import { MACHINE_NOTIFICATION_TOPIC_EVENT_IDS } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
+import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
 import { readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/attentionPolicyIngress';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -65,7 +67,7 @@ function isTopicEnabled(channel: {
 }, event: ActivityNotificationEvent): boolean {
   const topic = event.topic;
   if (channel.enabled !== true) return false;
-  if (topic === 'service_health') return channel.topics.machines === true;
+  if (MACHINE_NOTIFICATION_TOPIC_EVENT_IDS.some(id => id === topic)) return channel.topics.machines === true;
   if (topic === 'plugin_notification') return event.type === 'approval' ? channel.topics.permissionRequest === true
     : event.type === 'decision' || event.type === 'blocked' ? channel.topics.userActionRequest === true : channel.topics.ready === true;
   if (topic === 'follow_update') return event.follow.event.kind === 'needs_you'
@@ -80,7 +82,6 @@ function isTopicEnabled(channel: {
   if (topic === 'connected_service_quota_blocked') return channel.topics.connectedServiceQuotaBlocked === true;
   if (topic === 'connected_service_quota_recovered') return channel.topics.connectedServiceQuotaRecovered === true;
   if (topic === 'connected_service_usage') return channel.topics.connectedServiceUsage === true;
-  if (topic === 'guard_stop_warning' || topic === 'guard_attention' || topic === 'machine_guard_activity' || topic === 'resource_limit') return channel.topics.machines === true;
   return false;
 }
 
@@ -273,7 +274,7 @@ export async function listActivityNotificationChannels(params: Readonly<{
     // is registered. Disabled channels/events remain unavailable in the catalog.
     return decision.delivery !== 'suppress' || decision.reason === 'quiet_hours';
   };
-  const shouldCheckPushTokens = channels.some(channel => channel.kind === 'expo_push' && channel.enabled)
+  const shouldCheckPushTokens = channels.some(channel => channel.kind === 'expo_push' && (channel.id === BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID || channel.enabled))
     && configuredForNotifyMe('expo_push') && Boolean(params.pushTokenReader);
   const [pushTokens, pluginChannels] = await Promise.all([
     shouldCheckPushTokens ? params.pushTokenReader!.fetchPushTokens() : Promise.resolve<readonly unknown[]>([]),
@@ -283,7 +284,8 @@ export async function listActivityNotificationChannels(params: Readonly<{
   await assertCurrent();
   return [
     ...channels.map((channel) => ({ value: channel.id, label: channel.kind === 'expo_push' ? 'Push notifications' : channel.id,
-      disabled: !channel.enabled || (channel.kind === 'expo_push' ? !pushConfigured : !configuredForNotifyMe('webhook')
+      disabled: (channel.id !== BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID && !channel.enabled)
+        || (channel.kind === 'expo_push' ? !pushConfigured : !configuredForNotifyMe('webhook')
         || channel.signingSecretRef !== null && savedSecretMaterializer?.inspect(channel.signingSecretRef).status !== 'ready') })),
     ...pluginChannels
       .map(({ value, label, kind, destinationSetup }) => ({ value, label, disabled: !configuredForNotifyMe(kind),
@@ -588,8 +590,8 @@ async function dispatchActivityNotification(params: Readonly<{
   const expoDecision = channelDecision('expo_push');
   const eligibleExpoPushChannels: Extract<(typeof channels)[number], { kind: 'expo_push' }>[] = [];
   for (const channel of channels) {
-    if (channel.kind !== 'expo_push' || !selects(channel.id) || !isTopicEnabled(channel, params.event)
-      || admission.homeOwnsPush) continue;
+    if (channel.kind !== 'expo_push' || !selects(channel.id) || admission.homeOwnsPush
+      || (channel.id !== BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID && !isTopicEnabled(channel, params.event))) continue;
     if (expoDecision.delivery === 'suppress') {
       params.onChannelSuppressed?.(channel.id, expoDecision.reason);
       continue;
