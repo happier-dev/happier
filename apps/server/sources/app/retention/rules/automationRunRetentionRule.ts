@@ -11,6 +11,7 @@ import { emitAutomationUpsert } from '@/app/automations/automationChangePublishe
 import type { RetentionPolicy } from '@/app/retention/config/retentionPolicyTypes';
 import type { RetentionRule } from '@/app/retention/runtime/retentionRuleRegistry';
 import { publishDeletedWorkflowRunsFollowWakesInTx } from '@/app/session/follow/changes';
+import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { readFromSimpleCache, writeToSimpleCache } from '@/storage/cache/simpleCache';
 import { db } from '@/storage/db';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
@@ -403,6 +404,9 @@ export function createAutomationRunRetentionRule(): RetentionRule {
                 }
                 const accountResult = await inTx(async tx => {
                     if (!params.dryRun && accountCandidates.some(candidate => candidate.account !== null)) {
+                        // Deleting tells the Accounts that follow a Run, so they are locked together with its owner.
+                        await acquireWorkflowPublicationLocksInTx(tx, { accountId, runIds: accountCandidates.map(candidate => candidate.id),
+                            includeWatchers: false, includeManagedWakes: false, includeLegacyPendingInputSessions: false, includeWorkflowRunRecipients: false });
                         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'content');
                         if (fence.status !== 'ready') {
                             return {
