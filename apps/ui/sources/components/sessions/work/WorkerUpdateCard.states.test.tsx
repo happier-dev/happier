@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { composeExecutionRunWorkerUpdateHeadlineV1, composeWorkflowRunWorkerUpdateHeadlineV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { composeExecutionRunWorkerUpdateHeadlineV1, composeExecutionRunWorkerUpdateV1, composeWorkflowRunWorkerUpdateHeadlineV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { composeWorkflowRunWorkerUpdateV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
 
@@ -86,6 +86,17 @@ function workerMessage(id: string, update: WorkerUpdateV1): WorkerMessage {
 }
 
 describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
+    it('shows the stopped state once and preserves a stopped Run’s actual output', async () => {
+        const update = (result: string) => composeExecutionRunWorkerUpdateV1({
+            runId: 'stopped-child', sessionId: 'lead', status: 'cancelled', canInspect: true, result,
+        });
+        const card = await renderCard(update('Cancelled'), getActiveServerSnapshot().serverId);
+        expect(card.getTextContent()).toContain(t('sessionWork.workerUpdate.state.stopped'));
+        expect(card.findAllHostsByTestId('worker-update-result')).toHaveLength(0);
+        await card.unmount();
+        const withOutput = await renderCard(update('The first check passed.'), getActiveServerSnapshot().serverId);
+        expect(withOutput.getTextContent()).toContain('The first check passed.');
+    });
     it('mutes the exact worker for the receiving Session and exposes Undo', async () => {
         const { serverId } = home;
         act(() => storage.getState().applySessions([createSessionFixture({ id: 'lead', serverId, active: true })]));

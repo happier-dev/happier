@@ -11,6 +11,10 @@ import { readWorkflowResultReviewId } from '@/components/workflows/run/workflowR
  */
 export function readWorkerResult(update: WorkerUpdateV1): Readonly<{ text: string | undefined; reviewId: string | null }> {
     const { result } = update;
+    // Retained Run reports can carry the executor's stop summary as their result. The card already shows the stopped state.
+    if (update.workerKind === 'execution_run' && update.ownerState === 'cancelled' && result === 'Cancelled') {
+        return { text: undefined, reviewId: null };
+    }
     if (!result || !/^[[{]/.test(result)) return { text: result, reviewId: null };
     // A follow-up fact can stand after the value, on its own lines.
     const end = result.indexOf('\n\n');
