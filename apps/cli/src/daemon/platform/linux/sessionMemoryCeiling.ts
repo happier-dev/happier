@@ -282,6 +282,9 @@ export function createSessionMemoryCeiling(input: SessionMemoryCeilingInput) {
       const unit = tracked.linuxLaunchUnit;
       const sessionId = tracked.happySessionId;
       if (!unit || !sessionId) return { status: 'not_observed' };
+      for (const runner of runners.values()) if (runner.target.tracked === tracked) {
+        for (const pending of runner.pending) if (pending.entry) pending.notified = true;
+      }
       const path = sessionScopeExitEvidencePath(input.activeServerDir, unit);
       let observation = exitObservations.get(tracked);
       if (!observation) {
