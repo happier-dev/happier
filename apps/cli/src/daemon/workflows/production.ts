@@ -5,6 +5,7 @@ import { WorkflowPaidWorkMonthV1Schema } from '@happier-dev/protocol/workflows/w
 import { AnalyticsViewReadInputV1Schema, AnalyticsViewSeriesInputV1Schema, AnalyticsViewSourceEstimateV1Schema, DatabaseStatementReadSavedQueryInputV1Schema,
   type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { deserializeUsageCostUsd, remainingUsageCostUsd, subtractUsageMoney, usageMoneyFromNumber, usageMoneyToNumber } from '@happier-dev/protocol/usage/usageMoney';
 import { DatabaseOperationResultV1Schema, DatabaseStatementCostV1ProtocolSchema, type DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
@@ -4276,6 +4277,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         // pending custody for the terminal recovery owner instead of leaving the
         // parent claimable and replaying this same cancellation indefinitely.
         result = cancelledResult;
+      }
+      // Continue advances the batches. The reviewed rollout succeeds only if all required operations succeed.
+      if (result.state === 'succeeded' && result.completedWithFailures
+        && accepted.approvedOperation?.parent.actionId === MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1) {
+        result = { ...result, state: 'failed', reason: 'machine_setup_child_failed' };
       }
       // Nobody could take this Run from here, so what stopped it is its end.
       if (cannotBeContinued && result.state === 'interrupted') result = { ...result, state: 'failed' };

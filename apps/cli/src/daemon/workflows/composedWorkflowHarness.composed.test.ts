@@ -22,6 +22,7 @@ import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/t
 import {
   ActionsSettingsV1Schema,
   admitAgentStartV1,
+  computeActionInputApprovalDigestV1,
   createAccountScopedCryptoMaterialSnapshotV1,
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
   AutomationRunCauseSchema,
@@ -66,6 +67,10 @@ import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/proto
 import { readSessionInputRequest, settleSessionInputRequestV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { WorkflowAcceptedOriginV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { createMachineSetupEffectPlan } from '@happier-dev/cli-common/machineSetup';
+import { createMachineUpdatesRolloutActionDeps } from '@/machines/setup/composeMachineUpdates';
+import { createWorkflowApprovedOperationReader } from './workflowApprovedOperation';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -2570,6 +2575,101 @@ it('preserves JSON and If progress when reclaim finds an admitting reply with no
 });
 
 describe('composed Workflow front door and claimed execution', () => {
+  it.each([
+    { firstFails: true, description: 'one update fails' },
+    { firstFails: false, description: 'all updates succeed' },
+  ])('reports the settled fleet update rollout when $description', async ({ firstFails }) => {
+    const directory = await projectDirectory();
+    const requestId = randomUUID();
+    const actionId = 'machines.setup.updates.rollout';
+    const target = (machineId: string) => ({
+      homeId: 'server-1', machineId, scope: 'security' as const,
+      plan: createMachineSetupEffectPlan({
+        basis: { kind: 'updates', machineId, scope: 'security' }, steps: [], nativeFacts: [],
+      }),
+    });
+    const input = {
+      homeId: 'server-1', machineId, batches: [[target('first')], [target('second')]],
+      failurePolicy: 'collect_outcomes' as const,
+    };
+    const runId = deriveMachineSetupCombinedRunIdV1({ actionId, homeId: input.homeId, accountId, requestId });
+    // The Home boundary supplies the claim; admission still creates the accepted snapshot.
+    const kit = createWorkflowRunStorageTestkit({ runId, machineId, state: 'claimed', origin: { kind: 'direct' } });
+    const owner = createWorkflowRunActionOwner({
+      resolveAccountId: async () => accountId, storage: kit,
+      definitions: { get: async () => { throw new Error('unexpected_definition_read'); } },
+      resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+      resolveMaterializationContext: async () => ({ effects: {
+        resolveTargetAvailability: async () => true,
+        readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      } }),
+      prepareWorkspace: async () => ({
+        ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } },
+      }),
+    });
+    const readApprovedOperation = createWorkflowApprovedOperationReader({
+      storage: kit, nativeAccountId: accountId, resolveEncryption: async () => ({ witness: currentness }),
+    });
+    const attempted: string[] = [];
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      readApprovedOperation: async request => request.runId
+        ? readApprovedOperation({ ...request, runId: request.runId }) : null,
+      // Only the native update transport and its terminal observation are simulated.
+      machineSetupUpdatesApply: async ({ input }) => {
+        attempted.push(input.machineId);
+        return { status: 'accepted', operationId: `native-${input.machineId}`, machineId: input.machineId };
+      },
+    });
+    const coordinate = workflowDaemonProcess({
+      storage: kit, directory, action: {
+        executor,
+        buildContext: async execution => ({
+          ...buildWorkflowActionContext(execution), serverId: input.homeId, serverIdentityId: input.homeId, runtimeAccountId: accountId,
+        }),
+        observeRun: async () => { throw new Error('Updates must observe their native operation'); },
+        observeOperation: async ({ machineId, operationId }) => ActionOperationSnapshotV1Schema.parse({
+          version: 1, title: 'Apply updates', actionId: 'machines.setup.updates.apply', operationId, revision: 2,
+          scope: { accountId, machineId }, requestId: operationId, createdAt: 1, startedAt: 1, settledAt: 2,
+          cancellation: 'supported',
+          ...(firstFails && machineId === 'first'
+            ? { state: 'failed', error: { errorCode: 'native_failed', error: 'Native update failed' } }
+            : { state: 'succeeded', result: { operationId } }),
+        }),
+      },
+    });
+    const rollout = createMachineUpdatesRolloutActionDeps({
+      orchestrationDirectory: directory, startCombined: owner.startCombined,
+      waitForRun: async request => {
+        const acceptedEnvelope = kit.acceptedEnvelope();
+        if (!acceptedEnvelope) throw new Error('missing_rollout_admission');
+        await coordinate({ runId, attempt: 0, expectedRevision: kit.run().revision,
+          accountCurrentness: currentness, acceptedEnvelope });
+        return owner.waitCombined(request);
+      },
+    });
+    const outcome = await rollout.machineSetupUpdatesRollout!({ input, context: {
+      surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      callerPermissionMode: 'yolo', actionRequestId: requestId, serverId: input.homeId, runtimeAccountId: accountId,
+      approvedActionReplay: { artifactId: 'rollout-review' }, presentUserApproval: {
+        artifactId: 'rollout-review', actionId, requestId, decidingAccountId: accountId,
+        inputDigest: computeActionInputApprovalDigestV1(actionId, input),
+      },
+      operationAcceptance: { actionId, operationId: 'rollout-operation', accept: () => {} },
+    } });
+    expect(attempted).toEqual(['first', 'second']);
+    expect(rowFor(kit, 'update-1-0')).toMatchObject({ lifecycle: 'completed' });
+    const first = rowFor(kit, 'update-0-0')!;
+    if (firstFails) {
+      expect(first.lifecycle).toBe('failed');
+      expect(openRowProgress(kit, first).reason).toMatchObject({ code: 'native_failed' });
+      expect(outcome).toMatchObject({ ok: false, errorCode: 'machine_setup_child_failed', details: { runId } });
+    } else {
+      expect(first.lifecycle).toBe('completed');
+      expect(outcome).toEqual({ operationId: 'rollout-operation', runId });
+    }
+  });
+
   it.skipIf(process.platform === 'win32').each(['direct', 'nonce', 'foreign_nonce', 'hosted', 'hosted_incomplete', 'hosted_window_only', 'hosted_runner_alive', 'hosted_foreign_nonce', 'hosted_miswired', 'windows', 'windows_incomplete', 'windows_foreign_nonce', 'windows_miswired'] as const)('requires exact retired launch custody before failing an Agent leaf (%s)', async transport => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
     const runId = '71717171-7171-4171-8171-717171717171';
