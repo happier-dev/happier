@@ -119,6 +119,7 @@ export async function generateMemoryHintsShard(params: Readonly<{
     ? SessionSynopsisV1Schema.parse({
         ...parsed.synopsis,
         seqTo,
+        updatedAtMs: Date.now(),
       })
     : null;
 
