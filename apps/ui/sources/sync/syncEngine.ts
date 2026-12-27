@@ -17111,7 +17111,7 @@ class Sync {
         if (decision.reason === 'read_failed') {
             storage.getState().setSessionTranscriptLoadIssue(binding.sessionId, {
                 kind: 'read_failed',
-                errorCode: 'internal_error',
+                ...(decision.cause ?? { errorCode: 'internal_error' as const }),
             });
         }
     }

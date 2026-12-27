@@ -6620,6 +6620,65 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(orderedTexts).toEqual(['hello direct', 'followed direct']);
     });
 
+    it.each([
+        { cause: { errorCode: 'agent_format_unsupported', retryable: false }, expectedBody: 'format' },
+        { cause: { errorCode: 'JSONL_RECORD_TOO_LARGE', retryable: false }, expectedBody: null },
+        { cause: { errorCode: 'agent_timeout', retryable: true }, expectedBody: 'answer in time' },
+        { cause: undefined, expectedBody: null },
+    ] as const)('presents a secure transcript refresh failure with cause $cause', async ({ cause, expectedBody }) => {
+        const { ExternalSessionTranscriptRefreshReadAfterResponseV1Schema } = await import(
+            '@happier-dev/protocol/sessions/external/secureRefreshV1'
+        );
+        const { presentTranscriptLoadIssue } = await import('@/components/sessions/shell/transcriptLoadIssuePresentation');
+        const sessionId = `direct_session_refresh_failure_${cause?.errorCode ?? 'unknown'}`;
+        const cursor = 'happier_external_cursor_v1:Y3Vyc29yLTE';
+        storage.getState().applyMachines([createMachine('machine-1')], false);
+        storage.getState().applySessions([createExternalSession(sessionId)]);
+        machineExternalSessionTranscriptPageMock.mockResolvedValueOnce({
+            ok: true,
+            items: [{ id: 'existing', createdAtMs: 1, raw: { role: 'user', content: { type: 'text', text: 'already loaded' } } }],
+            nextCursor: null,
+            tailCursor: cursor,
+            hasMore: false,
+        });
+        const invalidation = createTranscriptInvalidation(sessionId, cursor);
+        machineExternalSessionTranscriptRefreshReadAfterMock.mockImplementationOnce(async () =>
+            ExternalSessionTranscriptRefreshReadAfterResponseV1Schema.parse({
+                v: 1,
+                binding: invalidation.binding,
+                result: { outcome: 'read_failed', ...(cause ? { cause } : {}) },
+            }),
+        );
+
+        const { sync } = await import('./sync');
+        const engine = sync as unknown as {
+            activeServerSessionIds: Set<string>;
+            hasFetchedSessionsSnapshotForActiveServer: boolean;
+            fetchMessages(id: string): Promise<void>;
+            handleExternalSessionTranscriptEphemeralUpdate(update: ReturnType<typeof createTranscriptInvalidation>): Promise<void>;
+        };
+        engine.activeServerSessionIds = new Set([sessionId]);
+        engine.hasFetchedSessionsSnapshotForActiveServer = true;
+        await engine.fetchMessages(sessionId);
+        await engine.handleExternalSessionTranscriptEphemeralUpdate(invalidation);
+
+        const issue = storage.getState().getSessionTranscriptLoadIssue(sessionId);
+        expect(issue).toMatchObject({ kind: 'read_failed', errorCode: cause?.errorCode ?? 'internal_error' });
+        if (!issue) throw new Error('Expected a transcript load issue');
+        const presented = presentTranscriptLoadIssue(issue, {
+            retainedTranscriptVisible: true,
+            machineName: 'Linked computer',
+            homeName: 'Home',
+        });
+        expect(presented.retryable).toBe(cause?.retryable ?? true);
+        if (expectedBody) expect(presented.body?.toLowerCase()).toContain(expectedBody);
+        const messages = storage.getState().sessionMessages[sessionId];
+        const visibleText = (messages?.messageIdsOldestFirst ?? [])
+            .map(id => messages?.messagesById[id])
+            .flatMap(message => message?.kind === 'user-text' ? [message.text] : []);
+        expect(visibleText).toEqual(['already loaded']);
+    });
+
     it('hydrates the source-scoped linked session before applying a pre-hydration transcript invalidation', async () => {
         const sessionId = 'direct_session_push_delta_before_session_hydration';
         const sourceServer = await upsertServerProfile({

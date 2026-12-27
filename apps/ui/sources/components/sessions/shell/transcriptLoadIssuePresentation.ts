@@ -24,7 +24,7 @@ export function isTranscriptLoadIssueRetryable(
 ): boolean {
   if (issue.kind === 'source_discontinuity') return true;
   if (issue.kind === 'read_failed')
-    return issue.errorCode !== 'invalid_request' && issue.errorCode !== 'agent_format_unsupported';
+    return issue.retryable ?? (issue.errorCode !== 'invalid_request' && issue.errorCode !== 'agent_format_unsupported');
   return issue.reason === 'machine_offline';
 }
 

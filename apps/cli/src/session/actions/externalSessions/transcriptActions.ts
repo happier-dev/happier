@@ -255,11 +255,15 @@ export async function executeExternalSessionTranscriptReadAfterAction(
                     }
                     : res,
             });
-        } catch {
+        } catch (error) {
+            const failure = mapExternalSessionProviderFailureToExternalSessionsError(error);
             return ExternalSessionTranscriptRefreshReadAfterResponseV1Schema.parse({
                 v: 1,
                 binding: request.binding,
-                result: { outcome: 'read_failed' },
+                result: {
+                    outcome: 'read_failed',
+                    ...(failure ? { cause: { errorCode: failure.errorCode, retryable: failure.retryable } } : {}),
+                },
             });
         }
     }

@@ -7,6 +7,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ExternalSessionTranscriptPageResponseSchema } from '@happier-dev/protocol';
 
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
+import { ExternalSessionProviderFailureError } from '@/session/external/providerOps';
 
 const validateExternalMachineSourceMock = vi.fn();
 const resolveExternalSessionSurfaceOpsMock = vi.fn();
@@ -201,7 +202,14 @@ describe('external session transcript actions', () => {
     expect(resolveTranscriptRefreshBindingMock).toHaveBeenCalledTimes(1);
   });
 
-  it('fails closed when an Agent returns a malformed current raw record', async () => {
+  it.each([
+    { code: 'format_unsupported', providerRetryable: true, cause: { errorCode: 'agent_format_unsupported', retryable: false } },
+    { code: 'JSONL_RECORD_TOO_LARGE', providerRetryable: false, cause: { errorCode: 'JSONL_RECORD_TOO_LARGE', retryable: false } },
+    { code: 'timeout', providerRetryable: true, cause: { errorCode: 'agent_timeout', retryable: true } },
+    { code: undefined, providerRetryable: undefined, cause: undefined },
+  ] as const)('reports a secure transcript read failure ($code) without native error text', async ({
+    code, providerRetryable, cause,
+  }) => {
     const binding = {
       v: 1 as const,
       machineId: 'machine-1',
@@ -229,12 +237,19 @@ describe('external session transcript actions', () => {
       },
     });
     resolveExternalSessionSurfaceOpsMock.mockResolvedValue({
-      readAfterTranscript: async () => ({
-        outcome: 'advanced',
-        items: [{ id: 'malformed-item', createdAtMs: 2, raw: { role: 'assistant' } }],
-        nextCursor: 'happier_external_cursor_v1:Y3Vyc29yLTI',
-        boundary: 'malformed-item',
-      }),
+      readAfterTranscript: async () => {
+        if (code) {
+          throw new ExternalSessionProviderFailureError({
+            code, retryable: providerRetryable, operation: 'readAfterTranscript', message: 'native transcript failure detail',
+          });
+        }
+        return {
+          outcome: 'advanced',
+          items: [{ id: 'malformed-item', createdAtMs: 2, raw: { role: 'assistant' } }],
+          nextCursor: 'happier_external_cursor_v1:Y3Vyc29yLTI',
+          boundary: 'malformed-item',
+        };
+      },
     });
 
     await expect(transcriptActionsModule.executeExternalSessionTranscriptReadAfterAction({
@@ -244,7 +259,7 @@ describe('external session transcript actions', () => {
     }, secureRefreshContext)).resolves.toEqual({
       v: 1,
       binding,
-      result: { outcome: 'read_failed' },
+      result: { outcome: 'read_failed', ...(cause ? { cause } : {}) },
     });
   });
 
