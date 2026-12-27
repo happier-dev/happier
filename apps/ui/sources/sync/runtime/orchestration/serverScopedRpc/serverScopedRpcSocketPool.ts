@@ -713,8 +713,11 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
                 ? endpoint?.endpoint.leaseId === change.leaseId
                 : (endpoint?.origin ?? resolveHomeClientCertificateOrigin(entry.serverUrl)) === change.origin;
             if (!affected) continue;
-            if (change.kind === 'binding_reconfirmed' && endpoint && isEntryReady(entry)
-                && peekServerReachabilityState(entry.reachabilityServerUrl, entry.token, endpoint)?.phase === 'online') continue;
+            if (change.kind === 'binding_reconfirmed' && endpoint) {
+                const phase = peekServerReachabilityState(entry.reachabilityServerUrl, entry.token, endpoint)?.phase;
+                if (isEntryReady(entry) && phase === 'online') continue;
+                if (entry.connectInFlight && phase !== 'offline' && phase !== 'auth_failed') continue;
+            }
             fireAndForget(stopEntrySocket(entry, true), { tag: 'scoped-rpc-certificate-retired' });
             for (const listener of entry.certificateRetirementListeners) listener();
             entry.certificateRetirementListeners.clear();
