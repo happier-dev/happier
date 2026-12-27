@@ -59,6 +59,7 @@ describe('shared Discussion repository Account custody', () => {
         const invitedRow = (myWork: boolean) => ({ ...invited, messageSeq: 2, unreadCount: muted ? 1 : 2,
             latestMessage: muted && myWork ? invited.latestMessage : latest });
         homes.answer(serverId, 'GET /v1/discussions/passive-share', { body: { discussion: passive } });
+        homes.answer(serverId, 'GET /v1/discussions/invited', { select: () => ({ body: { discussion: invitedRow(false) } }) });
         homes.answer(serverId, 'GET /v1/discussions', { select: (_input, request) => {
             const query = new URL(request.url).searchParams;
             if (query.get('scope') !== 'myWork') return { body: { discussions: [passive, invitedRow(false), owned], nextCursor: null } };
@@ -77,6 +78,7 @@ describe('shared Discussion repository Account custody', () => {
         expect(listIds().sort()).toEqual(['invited', 'owned']);
         const unmount = repository.mount(myWork);
         const unmountDiscussions = repository.mount();
+        let unmountAgain: (() => void) | undefined;
         const row = (scope?: typeof myWork) => repository.getListSnapshot(scope).lists.active.items.find(item => item.id === invited.id);
         try {
             expect(row(myWork)).toMatchObject({ unreadCount: 2, latestMessage: { id: latest.id } });
@@ -87,7 +89,19 @@ describe('shared Discussion repository Account custody', () => {
                 expect(row(myWork)).toMatchObject({ unreadCount: 1, latestMessage: { id: invited.latestMessage.id } });
                 expect(row()).toMatchObject({ unreadCount: 1, latestMessage: { id: latest.id } });
             });
-        } finally { unmount(); unmountDiscussions(); }
+
+            // Covered, My work asks for nothing; shown again it asks only when something changed meanwhile.
+            const myWorkReads = () => homes.requests.filter(request => request.path.includes('scope=myWork')).length;
+            const readsBefore = myWorkReads();
+            unmount();
+            repository.mount(myWork)();
+            muted = false;
+            publishMountedDiscussionChanges({ ...scope, changes: [{ cursor: 2, kind: 'discussion', entityId: invited.id, changedAt: 2 }] });
+            await vi.waitFor(() => expect(row()).toMatchObject({ unreadCount: 2 }));
+            expect(myWorkReads()).toBe(readsBefore);
+            unmountAgain = repository.mount(myWork);
+            await vi.waitFor(() => expect(row(myWork)).toMatchObject({ unreadCount: 2, latestMessage: { id: latest.id } }));
+        } finally { unmount(); unmountAgain?.(); unmountDiscussions(); }
         expect(repository.getListSnapshot().lists.active.items.map(row => row.id).sort()).toEqual([passive.id, 'invited', 'owned'].sort());
     });
 

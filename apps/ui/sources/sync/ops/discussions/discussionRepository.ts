@@ -485,6 +485,8 @@ export function createDiscussionRepository(options: Readonly<{
     let attentionMountReferences = 0;
     let attentionDemand: AbortController | null = null;
     let demandRead: AbortController | null = null;
+    // Something changed while the loaded My work list was covered; it is read again when shown.
+    let myWorkChangedWhileCovered = false;
     let attentionInFlight: Promise<void> | null = null;
     let attentionFrontierInFlight: Promise<void> | null = null;
     const exactAttentionInFlight = new Map<string, Promise<void>>();
@@ -1683,6 +1685,18 @@ export function createDiscussionRepository(options: Readonly<{
         }));
     };
 
+    const refreshMyWork = async (): Promise<void> => {
+        const scope = MY_WORK_DISCUSSION_LIST_SCOPE;
+        myWorkChangedWhileCovered = !mountedAnchors.has(listAnchorKey(scope));
+        if (myWorkChangedWhileCovered) return;
+        const epoch = accessLossEpoch;
+        await Promise.all((['active', 'archived'] as const).map(async state => {
+            if (state === 'archived' && getListSnapshot(scope).lists[state].status === 'idle') return;
+            await listInFlight.get(listReadKey(state, scope));
+            if (epoch === accessLossEpoch && mountedAnchors.has(listAnchorKey(scope))) await refreshList(state, undefined, scope);
+        }));
+    };
+
     const refreshLoaded = async (discussionIds: readonly string[], revisions: ReadonlyMap<string, number>, refresh?: Readonly<{
         readStateOnlyIds?: ReadonlySet<string>;
         docArtifactIds?: ReadonlySet<string>;
@@ -1695,19 +1709,7 @@ export function createDiscussionRepository(options: Readonly<{
         const work: Promise<unknown>[] = [];
         const mounted = [...mountedAnchors.values()].map(entry => entry.anchor);
         const anchors = [...(homeMountReferences > 0 ? [undefined] : []), ...mounted.filter(anchor => !isMyWorkListScope(anchor))];
-        if (!refresh?.myWorkAlreadyRefreshed && mounted.some(isMyWorkListScope) && discussionIds.length > 0) {
-            const scope = MY_WORK_DISCUSSION_LIST_SCOPE;
-            const epoch = accessLossEpoch;
-            for (const state of ['active', 'archived'] as const) {
-                if (state === 'archived' && getListSnapshot(scope).lists[state].status === 'idle') continue;
-                work.push((async () => {
-                    await listInFlight.get(listReadKey(state, scope));
-                    if (epoch === accessLossEpoch && mountedAnchors.has(listAnchorKey(scope))) {
-                        await refreshList(state, undefined, scope);
-                    }
-                })());
-            }
-        }
+        if (!refresh?.myWorkAlreadyRefreshed && discussionIds.length > 0) work.push(refreshMyWork());
         // Doc discovery is qualified by its source; attention membership still
         // belongs to its own query when an Artifact changes.
         if (docArtifactIds?.size) {
@@ -1963,6 +1965,7 @@ export function createDiscussionRepository(options: Readonly<{
     const refreshMountedListsAndAttention = async (deliveryPolicyChanged = false): Promise<void> => {
         const epoch = accessLossEpoch;
         const anchors = [...(homeMountReferences > 0 ? [undefined] : []), ...[...mountedAnchors.values()].map(entry => entry.anchor)];
+        if (!anchors.some(isMyWorkListScope)) myWorkChangedWhileCovered = true;
         await Promise.all([
             ...anchors.flatMap(anchor => (['active', 'archived'] as const)
                 .filter(state => state === 'active' || getListSnapshot(anchor).lists[state].status !== 'idle')
@@ -2274,6 +2277,7 @@ export function createDiscussionRepository(options: Readonly<{
             else if (threadId !== undefined) threadMounts.set(threadId, (threadMounts.get(threadId) ?? 0) + 1);
             else if (anchor === undefined) homeMountReferences += 1;
             else { const key = listAnchorKey(anchor); mountedAnchors.set(key, { anchor, count: (mountedAnchors.get(key)?.count ?? 0) + 1 }); }
+            if (isMyWorkListScope(anchor) && myWorkChangedWhileCovered) void refreshMyWork();
             syncChangeWatch();
             if (reopenedWithWaitingIntent) void reconcilePendingIntents(true, waitsForDiscussionReconnect);
             const watch = mountedWatch;
