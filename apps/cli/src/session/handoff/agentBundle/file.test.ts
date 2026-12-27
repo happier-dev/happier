@@ -101,6 +101,40 @@ describe('session handoff provider bundle file ABI', () => {
     }
   });
 
+  it.each(['binary artifact', 'plain JSON'] as const)('rejects a nested local reference tag in a received %s', async (format) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-handoff-bundle-received-'));
+    const filePath = join(root, 'bundle');
+    // A reference tag without a usable path is enough to test the decoder boundary.
+    const bundle = {
+      providerId: 'codex',
+      remoteSessionId: 'received-session',
+      metadata: [{ nested: { t: 'happier.handoff.file.v1' } }],
+    };
+    try {
+      if (format === 'binary artifact') {
+        const entry = Buffer.from('bundle-owned text');
+        const manifest = Buffer.from(JSON.stringify({
+          t: 'session_handoff_bundle_artifact_v1',
+          bundle: { ...bundle, attachment: { t: 'happier.handoff.entry.v1', entry: 0, sizeBytes: entry.length } },
+          entries: [{ sizeBytes: entry.length }],
+        }));
+        const length = Buffer.alloc(8);
+        length.writeBigUInt64BE(BigInt(manifest.length));
+        await writeFile(filePath, Buffer.concat([
+          Buffer.from('HAPPIER_SESSION_HANDOFF_BUNDLE_V2\n'),
+          length,
+          manifest,
+          entry,
+        ]));
+      } else {
+        await writeFile(filePath, JSON.stringify(bundle));
+      }
+      await expect(readSessionHandoffAgentBundleFile(filePath)).rejects.toThrow('Invalid session handoff transfer payload');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('reads legacy JSON source artifacts written before binary persistence', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-handoff-agent-bundle-legacy-'));
     const filePath = join(root, 'provider-bundle.json');
@@ -108,12 +142,13 @@ describe('session handoff provider bundle file ABI', () => {
       await writeFile(filePath, JSON.stringify({
         providerId: 'codex',
         remoteSessionId: 'legacy-session-1',
-        files: [],
+        files: [{ relativePath: 'sessions/rollout.jsonl', contentBase64: 'aW5saW5l' }],
       }), 'utf8');
 
       await expect(readSessionHandoffAgentBundleFile(filePath)).resolves.toMatchObject({
         agentId: 'codex',
         remoteSessionId: 'legacy-session-1',
+        files: [{ relativePath: 'sessions/rollout.jsonl', contentBase64: 'aW5saW5l' }],
       });
     } finally {
       await rm(root, { recursive: true, force: true });

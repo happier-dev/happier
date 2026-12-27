@@ -313,28 +313,31 @@ export function readSessionHandoffAgentBundleFileChunk(file: FileHandle, sizeByt
   return readExactly(file, Math.min(SESSION_HANDOFF_BUNDLE_CHUNK_BYTES, sizeBytes - offsetBytes), offsetBytes);
 }
 
-function materializeBundleFiles(params: Readonly<{
-  value: unknown;
-  filePath: string;
-  slices: readonly Readonly<{ offsetBytes: number; sizeBytes: number }>[];
-}>): unknown {
+function materializeBundleFiles(
+  value: unknown,
+  artifact?: Readonly<{
+    filePath: string;
+    slices: readonly Readonly<{ offsetBytes: number; sizeBytes: number }>[];
+  }>,
+): unknown {
   const visit = (current: unknown): unknown => {
     if (!current || typeof current !== 'object') return current;
     if (Array.isArray(current)) return current.map(visit);
     const record = current as Record<string, unknown>;
-    if (record.t === ARTIFACT_ENTRY_KIND) {
+    if (record.t === SOURCE_FILE_KIND) throw new Error('Invalid session handoff transfer payload');
+    if (artifact && record.t === ARTIFACT_ENTRY_KIND) {
       if (
         Object.keys(record).some((key) => !['t', 'entry', 'sizeBytes'].includes(key))
         || !isNonNegativeInteger(record.entry)
         || !isNonNegativeInteger(record.sizeBytes)
       ) throw new Error('Invalid session handoff transfer payload');
-      const slice = params.slices[record.entry];
+      const slice = artifact.slices[record.entry];
       if (!slice || slice.sizeBytes !== record.sizeBytes) throw new Error('Invalid session handoff transfer payload');
-      return { t: SOURCE_FILE_KIND, filePath: params.filePath, ...slice };
+      return { t: SOURCE_FILE_KIND, filePath: artifact.filePath, ...slice };
     }
     return Object.fromEntries(Object.entries(record).map(([key, value]) => [key, visit(value)]));
   };
-  return visit(params.value);
+  return visit(value);
 }
 
 export async function readSessionHandoffAgentBundleFile(
@@ -350,7 +353,7 @@ export async function readSessionHandoffAgentBundleFile(
       } catch {
         throw new Error('Invalid session handoff transfer payload');
       }
-      return parseCanonicalSessionHandoffAgentBundle(payload);
+      return parseCanonicalSessionHandoffAgentBundle(materializeBundleFiles(payload));
     }
     const lengthBytes = await readExactly(file, ARTIFACT_LENGTH_BYTES, ARTIFACT_MAGIC.length);
     const manifestLengthBig = lengthBytes.readBigUInt64BE();
@@ -389,8 +392,7 @@ export async function readSessionHandoffAgentBundleFile(
       offsetBytes += entry.sizeBytes;
     }
     if (fileSize !== offsetBytes || (await file.stat()).size !== offsetBytes) throw new Error('Invalid session handoff transfer payload');
-    return parseCanonicalSessionHandoffAgentBundle(materializeBundleFiles({
-      value: manifest.bundle,
+    return parseCanonicalSessionHandoffAgentBundle(materializeBundleFiles(manifest.bundle, {
       filePath: agentBundleFilePath,
       slices,
     }));
