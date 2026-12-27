@@ -106,8 +106,11 @@ export async function createTerminalLaunchSpec(input: Readonly<{
       for (;;) {
         if (signal?.aborted) return 'unknown';
         let result: unknown;
-        try { result = JSON.parse(await readFile(spawnResultPath, 'utf8')); }
-        catch (error) {
+        try {
+          // Empty: the launcher is writing it right now.
+          const text = await readFile(spawnResultPath, 'utf8');
+          if (text) result = JSON.parse(text);
+        } catch (error) {
           if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) return unknown();
         }
         if (signal?.aborted) return 'unknown';

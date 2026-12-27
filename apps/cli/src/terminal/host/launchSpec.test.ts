@@ -55,6 +55,10 @@ describe('terminal native startup receipt', () => {
       const waiting = launch.awaitNativeSpawnResult!(Date.now() + 10_000, 5).then((result) => { settled = true; return result; });
       await delay(25);
       expect(settled).toBe(false);
+      // The launcher writes the file in place, so a reader can meet it while it is still empty.
+      await writeFile(receipt, '');
+      await delay(25);
+      expect(settled).toBe(false);
       await writeFile(receipt, JSON.stringify({ status: 'spawned' }));
       await expect(waiting).resolves.toBe('spawned');
       await writeFile(receipt, JSON.stringify({ status: 'pending' }));
