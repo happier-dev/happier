@@ -8607,6 +8607,12 @@ export function useSessionComposerController({
                             Modal.alert(t('common.error'), t('session.inactiveNotResumableNoticeTitle'));
                             return;
                         }
+                        // The running Session itself receives files, and under "manual" a Send doesn't start it: text and files stay here.
+                        if (!resetStart && hasAttachments && outboundDestination.kind === 'sessionAgent' && !isSessionActive
+                            && resumeEligibility !== 'unknown' && sessionInactiveResumePolicy === 'manual') {
+                            Modal.alert(t('common.error'), t('session.pendingMessages.deliveryBlockedReasons.hostRetiredBeforeDispatch'));
+                            return;
+                        }
 
                         const presentRefusedArmedSend = (
                             refused: Extract<SessionComposerSendDestination, { kind: 'refused' }>,

@@ -1780,6 +1780,52 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         }
     });
 
+    it('keeps the text and file of a stopped Session when messages never start it, and sends them once when they do', async () => {
+        const { storage } = originalStorageModule;
+        const settings = storage.getState().settings;
+        const choosePolicy = (sessionInactiveResumePolicy: 'manual' | 'online_only') => act(async () => {
+            storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy } });
+        });
+        const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+        const input = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+        const send = async () => {
+            pendingFireAndForget.length = 0;
+            await act(async () => { invokeTestInstanceHandler(input(), 'onSend', undefined, 'AgentInput'); });
+            await act(async () => { await pendingFireAndForget[0]; });
+        };
+        try {
+            await choosePolicy('manual');
+            await act(async () => {
+                invokeTestInstanceHandler(input(), 'onChangeText', 'Look at this file', 'AgentInput');
+                invokeTestInstanceHandler(input(), 'onAttachmentsAdded', [
+                    new File([new Uint8Array([97])], 'a.txt', { type: 'text/plain' }),
+                ], 'AgentInput');
+            });
+            await send();
+
+            expect(resumeSessionSpy).not.toHaveBeenCalled();
+            expect(uploadSpy).not.toHaveBeenCalled();
+            expect(relayedSends).toEqual([]);
+            expect(readComposerText(input())).toBe('Look at this file');
+            expect(input().props.attachmentRowItems).toHaveLength(1);
+            expect(modalAlertSpy.mock.calls).toEqual([
+                ['common.error', 'session.pendingMessages.deliveryBlockedReasons.hostRetiredBeforeDispatch'],
+            ]);
+
+            await choosePolicy('online_only');
+            await send();
+
+            expect(resumeSessionSpy).toHaveBeenCalledTimes(1);
+            expect(uploadSpy).toHaveBeenCalledTimes(1);
+            expect(expectSingleRelayedSend().message).toBe('Look at this file');
+            expect(readComposerText(input())).toBe('');
+        } finally {
+            act(() => { screen.tree.unmount(); });
+            storage.setState({ settings });
+            pendingFireAndForget.length = 0;
+        }
+    });
+
     it.each([
         { name: 'the Agent refuses to start', lostReply: false },
         { name: 'the reply is lost and Home still shows the Session stopped', lostReply: true },
