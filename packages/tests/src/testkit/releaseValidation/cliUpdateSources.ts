@@ -274,8 +274,11 @@ async function extractCliPackageTarball(params: {
     });
 
     const packageDir = resolve(extractDir, 'package');
-    if (!existsSync(resolve(packageDir, 'dist', 'index.mjs'))) {
-        throw new Error(`Extracted cli-update package is missing dist/index.mjs: ${packageDir}`);
+    if (
+        !existsSync(resolve(packageDir, 'package-dist', 'index.mjs'))
+        && !existsSync(resolve(packageDir, 'dist', 'index.mjs'))
+    ) {
+        throw new Error(`Extracted cli-update package is missing package-dist/index.mjs or dist/index.mjs: ${packageDir}`);
     }
     try {
         await rename(packageDir, params.snapshotDir);

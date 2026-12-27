@@ -1,3 +1,8 @@
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const cliLaunchSpecMock = vi.hoisted(() => ({
@@ -24,6 +29,34 @@ import {
 describe('cli update release-validation sources', () => {
     beforeEach(() => {
         cliLaunchSpecMock.resolveCliTestLaunchSpec.mockClear();
+    });
+
+    it.each(['package-dist', 'dist'])('extracts and launches a local pack with a %s entrypoint', async (entryDir) => {
+        const testDir = await mkdtemp(join(tmpdir(), 'happier-cli-update-pack-'));
+        try {
+            const packageDir = join(testDir, 'package');
+            await mkdir(join(packageDir, entryDir), { recursive: true });
+            await writeFile(join(packageDir, 'package.json'), '{}');
+            await writeFile(join(packageDir, entryDir, 'index.mjs'), 'console.log("local pack");');
+            const tarballPath = join(testDir, 'cli.tgz');
+            execFileSync('tar', ['-czf', tarballPath, '-C', testDir, 'package']);
+
+            const snapshotDir = await prepareCliUpdateSourceSnapshot({
+                testDir,
+                role: 'to',
+                source: { kind: 'local-pack', ref: tarballPath },
+                env: process.env,
+            });
+            const { resolveCliTestLaunchSpec } =
+                await vi.importActual<typeof import('../process/cliLaunchSpec')>('../process/cliLaunchSpec');
+            const launch = await resolveCliTestLaunchSpec(
+                { testDir, env: process.env },
+                { snapshotDir, preparedDistSnapshotOnly: true },
+            );
+            expect(execFileSync(launch.command, launch.args, { encoding: 'utf8' }).trim()).toBe('local pack');
+        } finally {
+            await rm(testDir, { recursive: true, force: true });
+        }
     });
 
     it('defaults direct test runs to local-build snapshots for both update sides', () => {
