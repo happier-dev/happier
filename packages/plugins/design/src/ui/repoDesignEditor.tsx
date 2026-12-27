@@ -81,13 +81,15 @@ function applyDraftChanges(previous: unknown, draft: unknown, refreshed: unknown
 /**
  * True while each layer named after its place in the file is still the one the draft was written for: it is unchanged, or
  * it changed where it stands, with no layer added or removed around it and its old content not found in another place.
+ * The layer around it must still be there too: another one at the same spot holds somebody else's content.
  */
 function placesHold(previous: DesignLayerTreeV1, refreshed: DesignLayerTreeV1): boolean {
   const samePlaces = (before: readonly string[], after: readonly string[]) =>
     pluginJsonValuesEqual(before.filter(isDesignRepoPlaceId), after.filter(isDesignRepoPlaceId));
   return Object.entries(previous.nodes).every(([id, node]) => {
     const current = refreshed.nodes[id];
-    if (node.kind === 'element' && current?.kind === 'element' && !samePlaces(node.children, current.children)) return false;
+    if (node.kind === 'element'
+      && !samePlaces(node.children, current?.kind === 'element' ? current.children : [])) return false;
     if (!isDesignRepoPlaceId(id) || pluginJsonValuesEqual(node, current)) return true;
     return current?.kind === node.kind && samePlaces(previous.roots, refreshed.roots)
       && !Object.entries(refreshed.nodes).some(([place, other]) => isDesignRepoPlaceId(place)

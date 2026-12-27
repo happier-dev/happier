@@ -16,6 +16,7 @@ import { DesignSwitch, Segmented, Slider } from './designEffectControls.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
 import { useNearView } from './useFirstSeen.js';
 import { designFramePlacements, designFrameViewports, designLayerName, designViewports, type DesignFramePlacement } from './designWorkProjection.js';
+import { isDesignNetworkFailure } from '../designMessages.js';
 import { say, sayCount } from '../designText.js';
 
 export type DesignEditorExportFormat = typeof DESIGN_CODE_EXPORT_FORMATS[number] | typeof DESIGN_TOKEN_EXPORT_FORMATS[number];
@@ -412,13 +413,17 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
   const current = status?.work === work && status.key === key ? status : undefined;
   const displayedScene = { work, rasterMedia, repoTokenModes };
   async function run(label: string, operation: (scene: ExportScene, prepared?: DesignPreparedExports) =>
-    Promise<readonly DesignExportIssue[] | void>, success: string) {
+    Promise<readonly DesignExportIssue[] | void>, success: string, drawnHere = false) {
     let scene: ExportScene = displayedScene;
     setChecking(true);
     setFix(undefined);
     setStatus({ work, key, message: label });
     try {
-      const prepared = await renderExports?.prepare();
+      const prepared = await renderExports?.prepare().catch((error: unknown) => {
+        // This device draws PNG and JPEG itself, so without the Home they show the canvas, waiting edits included.
+        if (drawnHere && error instanceof Error && isDesignNetworkFailure(error.cause)) return undefined;
+        throw error;
+      });
       scene = prepared ?? displayedScene;
       const result = await operation(scene, prepared);
       setStatus({ work: scene.work, key, message: success, issues: result || undefined });
@@ -515,7 +520,7 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
       output = await encodeSingle(imagePlacements[0]!, scene);
     }
     saveDesignFile(outputName, output);
-  }, say('plugins.design.ui.downloaded', 'Downloaded {outputName}.', { outputName }));
+  }, say('plugins.design.ui.downloaded', 'Downloaded {outputName}.', { outputName }), imageFormat !== 'pdf');
 
   const downloadCode = (file: CodeFile) => run(say('plugins.design.ui.preparing2', 'Preparing {name}…', { name: file.name }), async (_scene, prepared) => {
     const scopedNode = DESIGN_CODE_EXPORT_FORMATS.some(format => format === file.format) ? exportNodeId : undefined;
@@ -539,7 +544,7 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
     const ordered = selected.map(frame => ({ frameId: frame.frameId, viewportId: frame.viewport.id, name: `${frame.frameId}-${frame.viewport.id}` }));
     saveDesignFile(socialFile, ordered.length === 1
       ? await raster(scene, ordered[0]!.frameId, ordered[0]!.viewportId, png) : await archive(scene, ordered, png));
-  }, say('plugins.design.ui.downloaded3', 'Downloaded {socialFile}.', { socialFile }));
+  }, say('plugins.design.ui.downloaded3', 'Downloaded {socialFile}.', { socialFile }), true);
 
   const modeName = work.themeModes.find(mode => mode.id === modeId)?.name;
   const nodeName = exportNodeId ? designLayerName(work.frames[frameId]!, exportNodeId) : undefined;

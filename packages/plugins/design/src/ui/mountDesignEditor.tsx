@@ -354,6 +354,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     failure: undefined as DesignRepoEditorFailure | undefined,
     pendingEdits: new Set<DesignLayerHistoryEntry>(),
     refreshing: false,
+    /** The draft on the canvas after Undo brought it back: the checkout it was made on, and the open checkout's media. */
+    draft: undefined as { previous: DesignWorkV1; checkoutMedia: Pick<NonNullable<DesignArtifactEditorOpened['media']>, 'assets' | 'fontFaces'> | undefined } | undefined,
   } : undefined;
   const mediaCheckout = repo?.ref ?? input.copyToRepo?.checkout;
   const draftDevice = input.hostApi?.deviceState?.bind(input.hostApi);
@@ -420,7 +422,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let bgRemovalState: NonNullable<Parameters<typeof DesignCanvasEditor>[0]['removeBackground']>['state'] = null;
   let bgRemovalStop: (() => Promise<unknown>) | undefined;
   let bgRemovalTarget: PluginUiActionExecutionOptions['externalActionTarget'];
-  type CheckoutRefresh = Readonly<{ checkoutRefresh: { work: DesignWorkV1; media: typeof media; previous: DesignWorkV1 } }>;
+  /** A canvas from before or after a Refresh. `previous` is the checkout a draft was made on; the checkout itself has none. */
+  type CheckoutRefresh = Readonly<{ checkoutRefresh: { work: DesignWorkV1; media: typeof media; previous?: DesignWorkV1 } }>;
   /** A template put into the design: Undo goes back to the version before it, as long as the design still reads `work`. */
   type TemplateStep = Readonly<{ restore: { bodyVersion: number; work: DesignWorkV1 } }>;
   type EditorHistoryEntry = DesignLayerHistoryEntry | CheckoutRefresh | TemplateStep;
@@ -439,10 +442,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         mutationId, operations: projectNativeJsonValueForTransport(entry.inverse), ...(entry.allowLocked ? { allowLocked: true } : {}) },
     } };
   }
-  const restoredCheckoutDraft = () => {
-    const next = layerHistory.peek('redo');
-    return repo && next && 'checkoutRefresh' in next ? next : undefined;
-  };
+  const restoredCheckoutDraft = () => repo?.draft;
   const canWrite = () => !repo || !repo.failure && !repo.refreshing;
   const editable = () => committed !== undefined && canEdit && !input.readOnly && !input.frozenPreview && !repo?.refreshing;
   const presence = createDesignPresenceStore();
@@ -1268,7 +1268,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let disposePresence: (() => void) | null = null;
   if (artifact && input.watchPresence && !input.frozenPreview) {
     void input.watchPresence({ kind: 'artifact', artifactId: artifact.ref.artifactId }, (snapshot) => {
-      if (root && !input.signal.aborted) presence.set(designPresenceViewers(snapshot, input.selfAccountId ?? null));
+      if (!root || input.signal.aborted) return;
+      presence.set(designPresenceViewers(snapshot, input.selfAccountId ?? null));
+      // The Home pushes the room again as soon as the App is connected, which is later than the browser's own `online`.
+      if (snapshot?.state === 'active') retryWhenReachable();
     }, { signal: observationSignal }).then((subscription) => {
       const dispose = () => ('dispose' in subscription ? subscription.dispose() : (subscription as Disposable)[Symbol.dispose]());
       if (!root) dispose();
@@ -1651,6 +1654,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!repo) return;
     if (!isRecord(result)) throw new Error(say('plugins.design.ui.theSavedDesignWorkCould', 'The saved Design work could not be read.'));
     const next = DesignWorkV1Schema.parse(result.work);
+    // The saved design also carries what somebody else changed in other frames meanwhile.
+    layerHistory.invalidate(entry => historyLost(entry, committed, next));
     acceptRepoSave(DesignRepoSaveBasisSchema.parse(result.repoSaveBasis), result.workspaceFileWrite);
     committed = next;
   }
@@ -2863,11 +2868,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const current = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal);
       if (!root || input.signal.aborted) return;
       const restoredDraft = restoredCheckoutDraft();
-      const previous = restoredDraft?.checkoutRefresh.previous ?? committed;
+      const previous = restoredDraft?.previous ?? committed;
       const draft = previous && (recovering || restoredDraft) && work !== committed
         ? { work, media, previous }
         : undefined;
-      installRepoWork(current, undefined, matchesRepoSceneBasis(repo.basis, current.repoSaveBasis) ? repo.basis : current.repoSaveBasis);
+      installRepoWork(current);
       work = current.work;
       if (draft) layerHistory.record({ checkoutRefresh: draft });
       observeLibraries();
@@ -2904,8 +2909,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
-  function installRepoWork(current: DesignRepoEditorOpened, acceptedFrameId?: string, basis = current.repoSaveBasis) {
+  function installRepoWork(current: DesignRepoEditorOpened, acceptedFrameId?: string, accepted?: DesignRepoSaveBasis) {
     if (!repo) return;
+    const { basis: observed } = repo;
+    const basis = accepted ?? (current.repoSaveBasis.manifestHash === observed.manifestHash
+      ? { ...current.repoSaveBasis, files: { ...observed.files, ...current.repoSaveBasis.files } } : current.repoSaveBasis);
     const discardingDraft = Boolean(repo.failure) && work !== committed;
     // A draft on Undo is local content. On Redo the step holds the superseded checkout instead.
     layerHistory.invalidate((entry, direction) => 'checkoutRefresh' in entry
@@ -2917,6 +2925,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     repo.diagnostics = current.diagnostics;
     repo.confirmedFiles.clear();
     repo.failure = undefined;
+    repo.draft = undefined;
     canEdit = current.canEdit;
     title = current.title;
     installMedia(current.media);
@@ -3065,9 +3074,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   /**
    * The Work to hand on once the edits made so far have settled; nothing from a closed editor. One that was refused or
    * waits for approval stops this handoff and says why. The editor then shows the saved design, and a new press sends it.
+   * Edits that wait for the Home are sent first: an older design than the one on the canvas is never handed on.
    */
   async function savedWork() {
-    const [queuedRefusal, backgroundRefusal] = await Promise.all([writes > 0 ? pending : undefined, backgroundRemoval]);
+    const waiting = offlineRetry;
+    if (waiting) await retrySave(waiting);
+    const [queuedRefusal, backgroundRefusal] = await Promise.all([waiting || writes > 0 ? pending : undefined, backgroundRemoval]);
     const refusal = queuedRefusal ?? backgroundRefusal;
     if (!root || input.signal.aborted) return undefined;
     if (refusal) throw new Error(errorMessage(refusal.cause, say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.')), { cause: refusal.cause });
@@ -3086,7 +3098,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   async function implementFrame(frameId: string) {
-    const saved = await savedWork();
+    const saved = await savedWork().catch(async error => {
+      // The status already says why, with Retry beside it.
+      if ((await pending)?.retry) return undefined;
+      throw error;
+    });
     if (saved?.artifact) await input.onImplement!({ artifactId: saved.artifact.ref.artifactId, revision: saved.artifact.revision, work: saved.work }, frameId);
   }
 
@@ -3211,7 +3227,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   ) {
     const pendingDraft = restoredCheckoutDraft();
     if (!pendingDraft || !committed) return false;
-    const recovered = mergeCheckoutDraft(pendingDraft.checkoutRefresh.previous, draft, committed, edit?.frameId);
+    const recovered = mergeCheckoutDraft(pendingDraft.previous, draft, committed, edit?.frameId);
     const applied = edit && editLinkedDesignLayers(recovered, repoTokenModes, edit.frameId, edit.operations, edit.revision);
     const merged = applied?.work ?? recovered;
     const existing = new Set(committed.assets);
@@ -3223,7 +3239,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       assets: newAssets,
       fontFaces: draftFaces?.filter(face => !existing.has(face.assetId)) ?? [],
     }) : undefined;
-    const checkoutMedia = pendingDraft.checkoutRefresh.media;
+    const { checkoutMedia } = pendingDraft;
     const result = await input.executeAction(DESIGN_ACTION_IDS.restore, {
       ...mutationBasis(), draft: merged as unknown as JsonValue, ...(newMedia ? { media: newMedia } : {}),
     }, options);
@@ -3233,7 +3249,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       assets: draftAssets ?? [],
       faces: draftFaces ?? [],
     }) : checkoutMedia);
-    layerHistory.invalidate(entry => entry === pendingDraft);
+    if (repo) repo.draft = undefined;
+    layerHistory.invalidate((entry, direction) => direction === 'redo' && 'checkoutRefresh' in entry);
     if (edit && applied) layerHistory.record({ frameId: edit.frameId, inverse: applied.inverse });
     input.onStatus('');
     return true;
@@ -3421,6 +3438,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         id !== frameId && revisions?.[id] === undefined && frame.frameRevision !== draft?.snapshot.frames[id]?.frameRevision);
       if (next && !needsRepoRevisions) {
         const frames = Object.fromEntries(Object.entries(next.frames).map(([id, frame]) => {
+          // A frame this edit left alone keeps the number of the content shown here: somebody else may have changed the file.
+          if (id !== frameId && frame.frameRevision === draft?.snapshot.frames[id]?.frameRevision) return [id, frame];
           const revision = revisions?.[id] ?? (id === frameId ? frameRevision : frame.frameRevision);
           return [id, revision === frame.frameRevision ? frame : { ...frame, frameRevision: revision }];
         }));
@@ -3432,7 +3451,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (!root || input.signal.aborted) return false;
         const matches = current.work.frames[frameId]?.frameRevision === frameRevision
           && matchesRepoSceneBasis(nextBasis, current.repoSaveBasis);
-        installRepoWork(current, matches ? frameId : undefined, matches ? nextBasis : current.repoSaveBasis);
+        installRepoWork(current, matches ? frameId : undefined, matches ? nextBasis : undefined);
         if (!matches) return false;
         acceptRepoSave(nextBasis, result.workspaceFileWrite);
       }
@@ -3605,8 +3624,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const entry = layerHistory.peek(direction);
     if (!editable() || !entry || (requested && requested !== entry)) return;
     if ('checkoutRefresh' in entry) {
-      if (writes > 0) return;
-      layerHistory.record({ checkoutRefresh: { work, media, previous: entry.checkoutRefresh.previous } }, { direction, entry });
+      if (writes > 0 || !repo) return;
+      const { previous } = entry.checkoutRefresh;
+      const shown = repo.draft;
+      layerHistory.record({ checkoutRefresh: { work, media, previous: shown?.previous } }, { direction, entry });
+      repo.draft = previous && { previous, checkoutMedia: shown ? shown.checkoutMedia : media };
       work = entry.checkoutRefresh.work;
       installMedia(entry.checkoutRefresh.media);
       displayBasis = undefined;

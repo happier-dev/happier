@@ -14,8 +14,11 @@ export type DesignWaitingEdit = z.infer<typeof WaitingEditSchema>;
 type NewWaitingEdit = Readonly<{ frameId: string; frameRevision: number; operations: readonly DesignLayerEditV1[] } | Omit<Extract<DesignWaitingEdit, { title: string }>, 'id'>>;
 
 const EMPTY = { edits: [] };
-/** The Home read the change and said no; keeping it would only repeat the same refusal. */
-const REFUSED = new Set(['version_mismatch', 'design_invalid_edit', 'access_denied', 'forbidden']);
+/**
+ * The Home read the change and said no; keeping it would only repeat the same refusal. One that met somebody else's
+ * version stays: the next visit asks again, and the changes made after it wait for the same answer.
+ */
+const REFUSED = new Set(['design_invalid_edit', 'access_denied', 'forbidden']);
 
 /** Changes this device sent, kept until the Home answers, so closing the page can't lose them. */
 export function createDesignWaitingEdits(device: DesignDraftDevice | undefined) {

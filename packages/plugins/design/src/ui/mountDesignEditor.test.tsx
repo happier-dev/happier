@@ -3959,8 +3959,8 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device }: { image?: ReturnType<typeof createDesignPackageAssetV1>;
-        device?: boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
+    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, onImplement }: { image?: ReturnType<typeof createDesignPackageAssetV1>;
+        onImplement?: NonNullable<Parameters<typeof mountDesignEditor>[0]['onImplement']>; device?: boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
         browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
@@ -4067,10 +4067,13 @@ describe('Studio editing commands', () => {
             }
             return { status: 'ready' as const, value: null };
         };
+        let presenceListener: Parameters<NonNullable<Parameters<typeof mountDesignEditor>[0]['watchPresence']>>[1] | undefined;
         let page = new AbortController();
         const mount = () => act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: page.signal, serverId: 'home', chrome: 'studio',
             opened: head, reopen, editorOptions: { initialSelection: { frameId, layerId } }, onStatus: status,
+            ...(onImplement ? { onImplement } : {}),
+            watchPresence: async (_location, listener) => { presenceListener = listener; return { dispose() {} }; },
             presentFailure: async error => error.code === 'action_failed' ? 'Your Home cannot be reached.' : undefined,
             ...(browseMedia ? { hostApi: { browseMedia, version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['browseMedia'] }),
                 publishCurrentUiContext: async () => {} } as unknown as NonNullable<Parameters<typeof mountDesignEditor>[0]['hostApi']> } : {}),
@@ -4098,7 +4101,9 @@ describe('Studio editing commands', () => {
             target.dispatchEvent(event);
             return event.defaultPrevented;
         };
-        return { host, reload, executeAction, frameId, layerId, key, clipboard, status, confirm, persist, reopen, nodes: () => head.work.frames[frameId]!.layerTree.nodes,
+        return { host, reload, executeAction, frameId, layerId, key, clipboard, status, confirm, persist, reopen,
+            /** What the host pushes when the App loses the Home, and when it is connected again. */
+            connection: (state: 'lost' | 'back') => presenceListener?.(state === 'lost' ? null : { v: 1, artifactId: 'work', state: 'active', viewers: [] }), nodes: () => head.work.frames[frameId]!.layerTree.nodes,
             editFromAnotherStudio: async (operations: unknown, targetFrameId = frameId) => designActions[DESIGN_ACTION_IDS.edit].run({
                 ref: { serverId: 'home', artifactId: 'work' }, frameId: targetFrameId, expectedRevision: head.revision,
                 expectedFrameRevision: head.work.frames[targetFrameId]!.frameRevision, mutationId: 'other-studio', operations,
@@ -4444,7 +4449,11 @@ describe('Studio editing commands', () => {
 
     const offline = () => new PluginError({ code: 'action_failed', message: 'Failed to fetch' });
 
-    it.each(['Retry', 'online', 'reopen'] as const)('keeps two moves and a rename waiting for %s', async recovery => {
+    /** What the host answers without sending anything once the browser itself says that it is offline. */
+    const browserOffline = () => new PluginError({ code: 'action_failed', message: 'server_unreachable' });
+
+    it.each([['Retry', offline], ['online', offline], ['reopen', offline], ['Retry', browserOffline], ['online', browserOffline]] as const)(
+        'keeps two moves and a rename waiting for %s (%o)', async (recovery, offline) => {
         const f = await studio({ device: true });
         const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
             .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
@@ -4544,6 +4553,21 @@ describe('Studio editing commands', () => {
         expect(layer().style.translate).toBe(moved);
     });
 
+    it('sends a waiting edit once the Home answers, when the browser was online before the App was connected', async () => {
+        const f = await studio({ device: true });
+        f.conflict(browserOffline());
+        await act(async () => { f.key('d', { ctrlKey: true }); });
+        await act(async () => window.dispatchEvent(new Event('online')));
+        expect(f.persist).not.toHaveBeenCalled();
+        f.recover();
+        await act(async () => f.connection('lost'));
+        expect(f.persist).not.toHaveBeenCalled();
+        await act(async () => f.connection('back'));
+        expect(f.persist).toHaveBeenCalledTimes(1);
+        await act(async () => f.connection('back'));
+        expect(f.persist).toHaveBeenCalledTimes(1);
+    });
+
     it('undoes and redoes a waiting edit while the Home is offline', async () => {
         const f = await studio({ device: true });
         const count = () => [...f.host.querySelectorAll('[data-dce-placement]')]
@@ -4612,6 +4636,57 @@ describe('Studio editing commands', () => {
         expect(f.nodes()[textId]).toMatchObject({ text: 'Collaborator' });
         await act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
         expect(f.nodes()[textId]).toMatchObject({ text: 'Typed offline' });
+    });
+
+    it('still asks after a refused edit and the one behind it were left without Retry', async () => {
+        const first = Promise.withResolvers<void>();
+        const f = await studio({ device: true, beforeEdit: () => first.promise });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const type = (text: string) => act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer().textContent = text;
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+        try {
+            await type('Local A');
+            await type('Local B');
+            await f.editFromAnotherStudio([{ op: 'set_text', nodeId: textId, text: 'Collaborator' }]);
+        } finally {
+            await act(async () => first.resolve());
+        }
+        const saves = f.persist.mock.calls.length;
+        for (let visit = 0; visit < 2; visit++) {
+            f.status.mockClear();
+            await f.reload();
+            await vi.waitFor(() => expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) }));
+            expect(f.nodes()[textId]).toMatchObject({ text: 'Collaborator' });
+            expect(f.persist).toHaveBeenCalledTimes(saves);
+        }
+        await act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Local B' });
+        const kept = f.persist.mock.calls.length;
+        await f.reload();
+        expect(f.persist).toHaveBeenCalledTimes(kept);
+    });
+
+    it('saves a waiting edit before Implement, and hands nothing on while the Home is away', async () => {
+        const onImplement = vi.fn(async () => {});
+        const f = await studio({ device: true, onImplement });
+        const press = (label: string) => act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('button')]
+            .find(button => button.textContent?.trim() === label || button.getAttribute('aria-label') === label)!.click());
+        const implement = async () => { await press('Export / Code'); await press('Implement'); };
+        f.conflict(offline());
+        await act(async () => { f.key('d', { ctrlKey: true }); });
+        await implement();
+        expect(onImplement).not.toHaveBeenCalled();
+        expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
+        f.recover();
+        await implement();
+        expect(f.persist).toHaveBeenCalledOnce();
+        expect(onImplement).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ revision: expect.objectContaining({ bodyVersion: 2 }) }), f.frameId);
     });
 
     it('saves nothing twice when the page closed before the answer to a saved change arrived', async () => {

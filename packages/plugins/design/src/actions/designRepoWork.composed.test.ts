@@ -272,6 +272,8 @@ it.each([
     ['also edited', '<p>AAA</p><p>BBB</p>', '<p>XXX</p><p>AAA, changed</p><p>BBB</p>'],
     ['swapped with its neighbour', '<p>AAA</p><p>BBB</p>', '<p>BBB</p><p>AAA</p>'],
     ['inside a container', '<div><p>AAA</p></div>', '<div><p>XXX</p><p>AAA</p></div>'],
+    ['whose paragraph was replaced', '<p data-node-id="one">AAA</p><p data-node-id="two">BBB</p>', '<p data-node-id="new">XXX</p><p data-node-id="two">BBB</p>'],
+    ['whose paragraph was replaced by one with the same words', '<p data-node-id="one">AAA</p>', '<p data-node-id="new">AAA</p>'],
 ] as const)('refuses a recovered draft once a hand-written layer has moved on (%s)', async (_name, source, external) => {
     const { port } = await checkout();
     const framePath = join(root, folder, (await seed(port)).frames.Frame!.file);

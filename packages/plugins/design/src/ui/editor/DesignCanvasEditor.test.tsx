@@ -2,7 +2,7 @@
 import { addDesignGrading, DESIGN_NEUTRAL_LEVELS } from './designGrading.js';
 import { act, Profiler, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { openZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
 
@@ -515,6 +515,30 @@ describe('DesignCanvasEditor', () => {
     await act(async () => input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
     expect(onRename).toHaveBeenCalledWith('Pricing hero v2');
     expect(editor.container.querySelector('.dce-sheet')).toBeNull();
+    await editor.unmount();
+  });
+
+  it.each([['network_error', false], ['version_mismatch', true]] as const)(
+    'downloads the canvas as an image when the design to hand on stops at %s: %s', async (code, stops) => {
+    const work = createPricingWork();
+    // jsdom draws nothing: reaching the image decoder is what this test can see.
+    const decode = vi.fn(async () => { throw new Error('Nothing is drawn here'); });
+    const native = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'decode');
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', { configurable: true, value: decode });
+    onTestFinished(() => {
+      if (native) Object.defineProperty(HTMLImageElement.prototype, 'decode', native);
+      else Reflect.deleteProperty(HTMLImageElement.prototype, 'decode');
+    });
+    const editor = await mount({ work, chrome: 'studio', initialSelection: null,
+      renderExports: { prepare: async () => { throw new Error('Not saved yet', { cause: new PluginError({ code }) }); } } });
+    await act(async () => editor.button('Export / Code')!.click());
+    await act(async () => editor.button('Image')!.click());
+    await vi.waitFor(() => expect(decode).toHaveBeenCalledOnce());
+    await act(async () => editor.button('Download PNG')!.click());
+    const message = () => editor.container.querySelector('.dce-xfacts[role="alert"]')?.textContent;
+    await vi.waitFor(() => expect(message()).toBeTruthy());
+    expect(message() === 'Not saved yet').toBe(stops);
+    expect(decode).toHaveBeenCalledTimes(stops ? 1 : 2);
     await editor.unmount();
   });
 
