@@ -248,16 +248,19 @@ export async function applyWorkspaceFileReplace(
     // The caller retains the requested paths and can show the omitted refusals
     // from this explicit truncation fact without losing any applied inverse.
     const refusals: FileResult[] = [];
-    let refusalBytes = responseBytes({ ok: true, results: [], truncated: true });
+    const truncatedEnvelopeBytes = responseBytes({ ok: true, results: [], truncated: true });
+    let refusalBytes = 0;
     for (const file of operation.files) {
       const refusal: FileResult = { path: file.path, status: 'failed', reason: 'transport_ceiling' };
-      const nextBytes = responseBytes(refusal) + (refusals.length ? 1 : 0);
-      if (refusalBytes + nextBytes > WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES) {
+      const nextBytes = fileResultBytes(refusal) + (refusals.length ? 1 : 0);
+      if (truncatedEnvelopeBytes + refusalBytes + nextBytes > WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES) {
         return { ok: true, results: refusals, truncated: true };
       }
       refusals.push(refusal);
       refusalBytes += nextBytes;
     }
+    // Each result replaces one reserved entry. All separating commas are already counted.
+    const reservedReplyBytes = responseBytes({ ok: true, results: [] }) + refusalBytes;
     if (context?.signal?.aborted) return { ok: true, results: [], cancelled: operation.files.map(file => file.path) };
     if (operation.kind === 'replace') {
       try { computeFileReplacement(new Uint8Array(), { ...operation.matcher, matchCase: operation.matcher.matchCase ?? false, regex: operation.matcher.regex ?? false }); }
@@ -297,7 +300,7 @@ export async function applyWorkspaceFileReplace(
     const failedFile = (path: string, error: unknown): FileResult => ({ path,
       status: ['ENOENT', 'ENOTDIR'].includes(readErrorCode(error) ?? '') || isFilesystemWriteGuardErrorCode(readErrorCode(error)) ? 'changed' : 'failed',
       reason: error instanceof SyntaxError ? 'invalid_pattern' : readErrorCode(error) ?? 'read_failed' });
-    const prepareFile = async (index: number, prior: readonly FileResult[]): Promise<PreparedFile | FileResult> => {
+    const prepareFile = async (index: number, otherResultsBytes: number): Promise<PreparedFile | FileResult> => {
       const file = operation.files[index];
       const authorization = authorizeFilesystemPathWithinRoot({ targetPath: file.path, rootPath: root.resolvedPath, defaultDirectory: workingDirectory, accessPolicy });
       if (!authorization.valid) return { path: file.path, status: 'failed', reason: 'path_not_allowed' };
@@ -331,10 +334,9 @@ export async function applyWorkspaceFileReplace(
         }
         const renameTo = operation.kind !== 'replace' ? operation.files[index].renameTo : undefined;
         if (renameTo && renameTo !== file.path) result = { ...result, renameTo };
-        const remaining = operation.files.slice(index + 1).map(next => ({ path: next.path, status: 'failed', reason: 'transport_ceiling' }));
-        const otherResultsBytes = responseBytes({ ok: true, results: [...prior, ...remaining] });
-        if (otherResultsBytes + fileResultBytes(result) + (prior.length + remaining.length ? 1 : 0) > WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES)
-          return { path: file.path, status: 'failed', reason: 'transport_ceiling' };
+        if (otherResultsBytes + fileResultBytes(result) > WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES) {
+          return refusals[index];
+        }
         let destinationPath = authorization.resolvedPath;
         if (renameTo && renameTo !== file.path) {
           const destination = isSafeRelativeWorkspacePath(renameTo)
@@ -372,17 +374,22 @@ export async function applyWorkspaceFileReplace(
       // not all file bodies. Ordinary Replace and restore report per file.
       // Publication re-reads a target and the writer checks it again.
       const admitted: FileResult[] = [];
+      let admittedReplyBytes = reservedReplyBytes;
       let refused = false;
       for (let index = 0; index < operation.files.length; index++) {
         if (context?.signal?.aborted) return { ok: true, results: [], cancelled: operation.files.map(file => file.path) };
-        const file = await prepareFile(index, admitted);
+        const otherResultsBytes = admittedReplyBytes - fileResultBytes(refusals[index]);
+        const file = await prepareFile(index, otherResultsBytes);
         if (context?.signal?.aborted) return { ok: true, results: [], cancelled: operation.files.map(file => file.path) };
         if (!('newBytes' in file)) refused = true;
-        admitted.push('newBytes' in file ? file.result : file);
+        const result = 'newBytes' in file ? file.result : file;
+        admitted.push(result);
+        admittedReplyBytes = otherResultsBytes + fileResultBytes(result);
       }
       if (refused) return { ok: true, results: admitted.map((file): FileResult =>
         file.status === 'replaced' ? { path: file.path, status: 'skipped', reason: 'edit_set_aborted' } : file) };
     }
+    let replyBytes = reservedReplyBytes;
     for (let index = 0; index < operation.files.length; index++) {
       if (context?.signal?.aborted) return { ok: true, results, cancelled: operation.files.slice(index).map(file => file.path) };
       const previous = results.at(-1);
@@ -393,9 +400,12 @@ export async function applyWorkspaceFileReplace(
       }
       // Inverse receipts may visit a path repeatedly in reverse time order;
       // each restore must read the bytes produced by its preceding receipt.
-      const file = await prepareFile(index, results);
+      const otherResultsBytes = replyBytes - fileResultBytes(refusals[index]);
+      const file = await prepareFile(index, otherResultsBytes);
       if (context?.signal?.aborted) return { ok: true, results, cancelled: operation.files.slice(index).map(file => file.path) };
-      results.push('newBytes' in file ? await publishFile(file) : file);
+      const result = 'newBytes' in file ? await publishFile(file) : file;
+      results.push(result);
+      replyBytes = otherResultsBytes + fileResultBytes(result);
     }
     return { ok: true, results };
 }

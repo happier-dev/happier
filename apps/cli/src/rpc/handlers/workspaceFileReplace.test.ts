@@ -955,6 +955,88 @@ describe('registered workspace replace transport', () => {
     expect(await preview({ query: '\\bfoo', regex: true })).toMatchObject({ ok: true, files: [{ path: 'unicode.txt', matchCount: 1 }] });
   });
 
+  it.each(['replace', 'editSet'] as const)('sizes %s receipts with work proportional to the files', async kind => {
+    const original = 'old';
+    const expectedHash = hash(Buffer.from(original));
+    const edits = [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } }, text: 'new' }];
+    const stringify = JSON.stringify;
+    for (const count of [16, 64]) {
+      const files = Array.from({ length: count }, (_, index) => ({
+        path: `note-${String(index).padStart(2, '0')}.txt`, expectedHash,
+      }));
+      await Promise.all(files.map(file => writeFile(join(root, file.path), original)));
+      let serializedBytes = 0;
+      const measure = vi.spyOn(JSON, 'stringify').mockImplementation((value, replacer, space) => {
+        const json = stringify(value, replacer, space);
+        if (value && typeof value === 'object'
+          && ('results' in value || ('path' in value && 'status' in value) || 'startUtf16' in value)) {
+          serializedBytes += Buffer.byteLength(json);
+        }
+        return json;
+      });
+      const operation = kind === 'replace' ? { kind, matcher, files }
+        : { kind, files: files.map(file => ({ ...file, edits })) };
+      const result = await applyWorkspaceFileReplace({ rootPath: root, operation }, root, { kind: 'osUser' })
+        .finally(() => measure.mockRestore());
+
+      expect(result.ok && result.results.length === count
+        && result.results.every(file => file.status === 'replaced' && file.edits?.length === 1)).toBe(true);
+      expect(serializedBytes).toBeLessThanOrEqual(6 * Buffer.byteLength(stringify(result)));
+    }
+  });
+
+  it.each([
+    ['replace', 0], ['replace', 1], ['editSet', 0], ['editSet', 1],
+  ] as const)('applies %s at the UTF-8 reply limit plus %i byte', async (kind, extraByte) => {
+    const paths = ['café.txt', '😀.txt'];
+    const query = 'é😀a*';
+    const replacement = '雪';
+    const receipt = (path: string, originalText: string) => ({
+      path, status: 'replaced', hash: hash(Buffer.from(replacement)),
+      ...(kind === 'replace' ? { matchCount: 1 } : {}),
+      edits: [{ startUtf16: 0, deleteLength: originalText.length, insertText: replacement, originalText }],
+    });
+    const first = 'é😀';
+    const reply = (last: string) => ({ ok: true, results: [receipt(paths[0], first), receipt(paths[1], last)] });
+    // The UTF-16 delete length in the second receipt also takes space in JSON.
+    const emptyPaddingSize = Buffer.byteLength(JSON.stringify(reply(first)));
+    const guess = first + 'a'.repeat(WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES - emptyPaddingSize + extraByte);
+    const excess = Buffer.byteLength(JSON.stringify(reply(guess))) - WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES - extraByte;
+    const last = guess.slice(0, guess.length - excess);
+    const expected = reply(last);
+    expect(Buffer.byteLength(JSON.stringify(expected))).toBe(WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES + extraByte);
+
+    const files = await Promise.all([first, last].map(async (text, index) => {
+      const path = paths[index];
+      await writeFile(join(root, path), text);
+      return { path, expectedHash: hash(Buffer.from(text)), edits: [{
+        range: { start: { line: 0, character: 0 }, end: { line: 0, character: text.length } }, text: replacement,
+      }] };
+    }));
+    const result = await apply(kind === 'replace'
+      ? { kind, matcher: { query, replacement, matchCase: true, regex: true },
+        files: files.map(({ path, expectedHash }) => ({ path, expectedHash })) }
+      : { kind, files });
+
+    if (extraByte) {
+      expect(result).toEqual({ ok: true, results: [
+        kind === 'replace' ? expected.results[0] : { path: paths[0], status: 'skipped', reason: 'edit_set_aborted' },
+        { path: paths[1], status: 'failed', reason: 'transport_ceiling' },
+      ] });
+    } else {
+      expect(JSON.stringify(result) === JSON.stringify(expected)).toBe(true);
+    }
+    const contents = () => Promise.all(paths.map(path => readFile(join(root, path), 'utf8')));
+    expect(await contents()).toEqual([extraByte && kind === 'editSet' ? first : replacement, extraByte ? last : replacement]);
+
+    if (!result.ok) throw new Error('Expected file receipts');
+    const undo = buildWorkspaceFileRestoreOperation(result.results);
+    expect(await apply(undo)).toEqual({ ok: true, results: undo.files.map(file => ({
+      path: file.path, status: 'restored', hash: files.find(original => original.path === file.path)!.expectedHash,
+    })) });
+    expect(await contents()).toEqual([first, last]);
+  });
+
   it('does not write when the inverse edits cannot fit the transport result', async () => {
     await writeFile(join(root, 'a.txt'), 'old old');
     const result = await apply({ kind: 'replace', matcher: { ...matcher, replacement: 'n'.repeat(WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES / 2) },
