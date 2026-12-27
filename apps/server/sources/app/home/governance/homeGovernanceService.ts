@@ -40,7 +40,7 @@ import { publishHomeWorkerWake } from "@/app/workers/homeWorkerWake";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 import { applyUsageGrantInTx, applyUsageGrantsInTx, publishUsageGrantChangesInTx, RESETTABLE_USAGE_METRICS, USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE, type ResettableUsageMetric } from "@/app/plans/usageGrants";
 import { readAccountEntitlementPageInTx, readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
-import { countEffectiveAccountPlansInTx, readAccountEntitlementSqlRowsInTx, readEffectiveAccountPlanPageInTx, readProjectedEffectiveAccountPlanIdInTx } from "@/app/plans/accountEntitlementSql";
+import { countEligibleBulkQuotaRecipientsInTx, readAccountEntitlementSqlRowsInTx, readEffectiveAccountPlanPageInTx, readProjectedEffectiveAccountPlanIdInTx } from "@/app/plans/accountEntitlementSql";
 import { resolveAccountQuotaOwner } from "@/app/plans/accountQuotaOwner";
 import { readAccountQuotaSnapshotInTx } from "@/app/plans/planQuotaSnapshot";
 import { adjustPrepaidCreditsInTx, readPrepaidBalanceInTx, type PrepaidCreditMeter } from "@/app/plans/creditLedgerFacade";
@@ -422,7 +422,7 @@ export async function previewHomeBillingBulkInTx(tx: Tx, input: Readonly<{
     if (!isResettableUsageMetric(input.meter)) {
         return { status: "rejected", code: "home_billing_invalid_meter" };
     }
-    const matches = await countEffectiveAccountPlansInTx(tx, { ...input.filter, env: input.env, now: input.now });
+    const matches = await countEligibleBulkQuotaRecipientsInTx(tx, { ...input.filter, env: input.env, now: input.now });
     if (!matches.ok) return { status: "rejected", code: "home_billing_quota_unavailable" };
     return { status: "ok", result: { matchCount: matches.count } };
 }
@@ -452,6 +452,10 @@ export async function applyHomeBillingBulk(input: Readonly<{
             || existing.meter !== input.meter || existing.amount !== input.amount
             || !isDeepStrictEqual(existing.selection, selection))) {
             return { status: "rejected", code: "home_billing_batch_conflict" } as const;
+        }
+        if (!existing) {
+            const matches = await countEligibleBulkQuotaRecipientsInTx(tx, { ...input.filter, env: input.env, now: input.now });
+            if (!matches.ok) return { status: "rejected", code: "home_billing_quota_unavailable" } as const;
         }
         const batch = existing ?? await tx.usageGrantBatch.create({ data: {
             id: input.batchId,

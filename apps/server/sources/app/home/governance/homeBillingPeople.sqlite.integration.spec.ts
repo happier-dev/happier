@@ -18,7 +18,7 @@ beforeAll(async () => {
         initFiles: false,
     });
     await db.account.createMany({ data: [
-        { id: "owner", publicKey: "billing-owner", homeRole: "owner", plan: "free", name: "Owner" },
+        { id: "owner", publicKey: "billing-owner", homeRole: "owner", name: "Owner" },
         { id: "admin", publicKey: "billing-admin", homeRole: "admin", plan: "pro", planSource: "polar", name: "Admin" },
         { id: "pro-a", publicKey: "billing-pro-a", plan: "pro", planSource: "manual", name: "Alpha" },
         { id: "pro-b", publicKey: "billing-pro-b", plan: "pro", planSource: "manual", name: "Beta" },
@@ -67,15 +67,19 @@ describe("Home billing People", () => {
         }))).toEqual({ status: "rejected", code: "home_governance_forbidden" });
     });
 
-    it("filters for effective Cloud Free before paging People", async () => {
-        const env = { ...process.env, HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
+    it("filters for the configured Free plan without including base-tier Accounts", async () => {
+        const catalog = HAPPIER_CLOUD_PLANS_CONFIG_V1;
+        const config = {
+            ...catalog,
+            plans: [...catalog.plans, { id: "free", name: "Free", prices: [], limits: catalog.plans[0]!.limits }],
+        };
+        const env = { ...process.env, HAPPIER_PLANS__CONFIG: JSON.stringify(config) };
         const now = new Date("2026-12-06T12:00:00.000Z");
         const page = await inReadSnapshot((tx) => listHomeBillingPeopleInTx(tx, {
             actorAccountId: "owner", filter: { planId: "free" }, env, now,
         }));
         expect(page).toMatchObject({ status: "ok", result: { nextCursor: null, items: [
-            { accountId: "free", planId: null },
-            { accountId: "owner", planId: null },
+            { accountId: "free", planId: "free" },
         ] } });
     });
 

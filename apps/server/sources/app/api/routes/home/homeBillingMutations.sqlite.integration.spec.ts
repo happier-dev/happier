@@ -4,7 +4,7 @@ import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
-import { HomeBillingBulkApplyResultV1Schema, HomeBillingPersonGetResultV1Schema } from "@happier-dev/protocol/home/governance";
+import { HomeBillingBulkApplyResultV1Schema, HomeBillingBulkPreviewResultV1Schema, HomeBillingPeopleListResultV1Schema, HomeBillingPersonGetResultV1Schema, HomeBillingQueueListResultV1Schema } from "@happier-dev/protocol/home/governance";
 
 import { auth } from "@/app/auth/auth";
 import { writeProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
@@ -27,6 +27,116 @@ beforeAll(async () => {
 afterAll(async () => { if (harness) await harness.close(); });
 
 describe("Home billing mutations", () => {
+    it("uses the same eligible Free Accounts in People and bulk quota grants", async () => {
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", "cloud");
+        const batchId = "billing-free-filter-grant";
+        try {
+            const owner = await db.account.create({ data: {
+                id: "billing-free-filter-owner", publicKey: "billing-free-filter-owner", homeRole: "owner", plan: "pro", encryptionMode: "plain",
+            } });
+            const base = await db.account.create({ data: { publicKey: "billing-free-filter-base", encryptionMode: "plain" } });
+            const expired = await db.account.create({ data: {
+                publicKey: "billing-free-filter-expired", encryptionMode: "plain",
+                plan: "plus", planSource: "manual", planEndsAt: new Date(0),
+            } });
+            const retired = await db.account.create({ data: {
+                publicKey: "billing-free-filter-retired", encryptionMode: "plain", plan: "retired_plan",
+            } });
+            const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const post = (path: string, payload: object) => app.inject({
+                method: "POST", url: `/v1/home/billing/${path}`, headers: { authorization: `Bearer ${token}` }, payload,
+            });
+            const eligibleIds = [base.id, expired.id].sort();
+            const filter = { planId: "free" };
+            const grant = { meter: "voice_seconds", amount: 90 };
+            const people = await post("people/list", { filter });
+            const preview = await post("bulk/preview", { filter, grant });
+            const apply = await post("bulk/apply", { filter, grant, batchId });
+            const queue = await post("queue/list", { issue: "quota_unavailable" });
+            expect.soft(people.statusCode, people.body).toBe(200);
+            expect.soft(HomeBillingPeopleListResultV1Schema.parse(people.json()).items.map(item => item.accountId))
+                .toEqual(eligibleIds);
+            expect.soft(preview.statusCode, preview.body).toBe(200);
+            expect.soft(HomeBillingBulkPreviewResultV1Schema.parse(preview.json())).toEqual({ matchCount: 2 });
+            expect.soft(apply.statusCode, apply.body).toBe(200);
+            if (apply.statusCode === 200) {
+                expect(HomeBillingBulkApplyResultV1Schema.parse(apply.json())).toEqual({ batchId, affectedCount: 2 });
+            }
+            expect.soft(await db.usageGrant.findMany({ where: { batchId }, select: { ownerId: true }, orderBy: { ownerId: "asc" } }))
+                .toEqual(eligibleIds.map(ownerId => ({ ownerId })));
+            expect(queue.statusCode, queue.body).toBe(200);
+            expect(HomeBillingQueueListResultV1Schema.parse(queue.json()).items)
+                .toEqual([expect.objectContaining({ accountId: retired.id, issueReasons: ["quota_unavailable"] })]);
+        } finally {
+            vi.unstubAllEnvs();
+            await app.close();
+            await db.usageGrant.deleteMany({ where: { batchId } });
+            await db.usageGrantBatch.deleteMany({ where: { id: batchId } });
+            await db.homeAdministrationEvent.deleteMany({ where: { actorAccountId: "billing-free-filter-owner" } });
+            await db.account.deleteMany({ where: { publicKey: { startsWith: "billing-free-filter-" } } });
+        }
+    });
+
+    it("refuses a bulk reset before granting a page when a later Account has a retired plan", async () => {
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", "cloud");
+        const batchId = "billing-retired-reset";
+        const ownerId = "billing-retired-reset-owner";
+        try {
+            await db.account.create({ data: {
+                id: ownerId, publicKey: ownerId, homeRole: "owner", encryptionMode: "plain",
+            } });
+            await db.account.createMany({ data: Array.from({ length: USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE }, (_, index) => {
+                const id = `billing-retired-reset-a-${String(index).padStart(3, "0")}`;
+                return { id, publicKey: id, plan: "plus", encryptionMode: "plain" };
+            }) });
+            await db.account.create({ data: {
+                id: "billing-retired-reset-z", publicKey: "billing-retired-reset-z",
+                plan: "retired_plan", encryptionMode: "plain",
+            } });
+            const token = await auth.createToken(ownerId, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const payload = { filter: {}, grant: { meter: "voice_seconds", amount: 90 } };
+            const post = (action: "apply" | "preview", body: object) => app.inject({
+                method: "POST", url: `/v1/home/billing/bulk/${action}`,
+                headers: { authorization: `Bearer ${token}` }, payload: body,
+            });
+
+            const apply = await post("apply", { ...payload, batchId });
+            const preview = await post("preview", payload);
+
+            expect.soft(apply.statusCode, apply.body).toBe(409);
+            expect.soft(apply.json()).toEqual({ error: "home_billing_quota_unavailable" });
+            expect.soft(preview.statusCode, preview.body).toBe(409);
+            expect.soft(preview.json()).toEqual({ error: "home_billing_quota_unavailable" });
+            expect.soft(await db.usageGrant.count({ where: { batchId } })).toBe(0);
+            expect(await db.usageGrantBatch.count({ where: { id: batchId } })).toBe(0);
+        } finally {
+            vi.unstubAllEnvs();
+            await app.close();
+            await db.usageGrant.deleteMany({ where: { batchId } });
+            await db.usageGrantBatch.deleteMany({ where: { id: batchId } });
+            await db.homeAdministrationEvent.deleteMany({ where: { actorAccountId: ownerId } });
+            await db.account.deleteMany({ where: { publicKey: { startsWith: "billing-retired-reset-" } } });
+        }
+    });
+
     it("allocates a bulk Voice reset to a Team member's Account quota", async () => {
         const saved = process.env.HAPPIER_PLANS__CONFIG;
         process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);

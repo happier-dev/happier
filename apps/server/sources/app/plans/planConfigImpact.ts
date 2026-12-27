@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { HomePlansEditorPreviewV1Schema } from '@happier-dev/protocol/home/governance';
-import { PlansConfigV1Schema, SERVER_MONITOR_ADD_ON_PACK_SIZE, type PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { PlansConfigV1Schema, SERVER_MONITOR_ADD_ON_PACK_SIZE, type AccountLimitsV1, type PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+
+import { effectivePinnedSessionsLimit } from '@happier-dev/protocol/sessions/organization/constants';
 
 import type { output } from 'zod/mini';
 
@@ -15,6 +17,10 @@ import { paidTeamGraceCutoff, winningTeamJoinSql } from './accountEntitlementSql
 export type PlanConfigImpact = output<typeof HomePlansEditorPreviewV1Schema>['impact'];
 
 type PlanImpact = Extract<PlanConfigImpact, { status: 'ok' }>['plans'][number];
+
+function limitsForImpact(limits: AccountLimitsV1) {
+    return { ...limits, pinnedSessions: effectivePinnedSessionsLimit(limits.pinnedSessions) };
+}
 
 function immutablePlanFacts(config: PlansConfigV1) {
     const { maxActiveSubscribers: _teamIntake, ...teamFacts } = config.teams ?? {};
@@ -53,9 +59,11 @@ export async function previewPlanConfigImpactInTx(tx: Tx, input: Readonly<{
     for (const planId of table.planOrder) {
         const currentPlan = table.plans.get(planId)!;
         const proposedPlan = candidateTable.plans.get(planId)!;
-        const changedLimits = [...new Set([...Object.keys(currentPlan.limits), ...Object.keys(proposedPlan.limits)])]
-            .filter(key => !isDeepStrictEqual(currentPlan.limits[key as keyof typeof currentPlan.limits],
-                proposedPlan.limits[key as keyof typeof proposedPlan.limits]));
+        const currentLimits = limitsForImpact(currentPlan.limits);
+        const proposedLimits = limitsForImpact(proposedPlan.limits);
+        const changedLimits = [...new Set([...Object.keys(currentLimits), ...Object.keys(proposedLimits)])]
+            .filter(key => !isDeepStrictEqual(currentLimits[key as keyof AccountLimitsV1],
+                proposedLimits[key as keyof AccountLimitsV1]));
         if (changedLimits.length === 0 && !graceChanged) continue;
         // The review presents both enrollment counts whenever Always-On capacity is affected.
         const alwaysOnCapacityChanged = graceChanged
@@ -76,7 +84,7 @@ export async function previewPlanConfigImpactInTx(tx: Tx, input: Readonly<{
                 for (const team of teams) {
                     const current = resolveTeamPlanLimits(table, team.planEndsAt, input.now);
                     const proposed = resolveTeamPlanLimits(candidateTable, team.planEndsAt, input.now);
-                    if (!isDeepStrictEqual(current?.limits, proposed?.limits)
+                    if (!isDeepStrictEqual(current && limitsForImpact(current.limits), proposed && limitsForImpact(proposed.limits))
                         || !isDeepStrictEqual(current?.graceEndsAt, proposed?.graceEndsAt)) affectedTeams++;
                 }
             }
@@ -146,7 +154,7 @@ export async function previewPlanConfigImpactInTx(tx: Tx, input: Readonly<{
                 };
                 const current = resolve(row, table);
                 const proposed = resolve(proposedRow, candidateTable);
-                if (isDeepStrictEqual(current.limits, proposed.limits)
+                if (isDeepStrictEqual(limitsForImpact(current.limits), limitsForImpact(proposed.limits))
                     && isDeepStrictEqual(current.graceEndsAt, proposed.graceEndsAt)) continue;
 
                 const matchingPlans: ChangedPlanEntry[] = [];

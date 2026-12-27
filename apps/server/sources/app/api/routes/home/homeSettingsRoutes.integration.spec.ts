@@ -44,7 +44,7 @@ import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happi
 import { readPlansConfig } from '@/app/plans/plansConfig';
 import { registerHomePlanEditorRoutes } from '@/app/plans/registerHomePlanEditorRoutes';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
-import { HomeAuditListResultV1Schema, HomePlansEditorReadV1Schema } from '@happier-dev/protocol/home/governance';
+import { HomeAuditListResultV1Schema, HomePlansEditorPreviewV1Schema, HomePlansEditorReadV1Schema } from '@happier-dev/protocol/home/governance';
 import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from '@happier-dev/protocol/sessions/organization/constants';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '@happier-dev/protocol';
 
@@ -890,6 +890,48 @@ mOvMdRJP81r2IOKlyrTv1776KSzPjLQ=
             const waiting = HomePlansEditorReadV1Schema.parse(scheduled.json());
             expect(waiting.scheduled?.fields.find(field => field.path === path)?.effectiveValue)
                 .toBe(SESSION_ORGANIZATION_MAX_PINNED_SESSIONS);
+        } finally { vi.unstubAllEnvs(); }
+    });
+
+    it('restores the pin ceiling immediately after saving No limit', async () => {
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', 'cloud');
+        try {
+            const app = createTestApp();
+            const owner = await createAccount('owner');
+            const subscriber = await createAccount('member');
+            await db.account.update({ where: { id: subscriber.accountId }, data: { plan: 'pro', planSource: 'manual' } });
+            const path = 'plans.pro.limits.pinnedSessions';
+            const editPins = (action: 'apply' | 'preview', value: number | null, expectedRevision?: number) =>
+                post(app, `/v1/home/plans/editor/${action}`, owner.token, {
+                    changes: [{ path, value }], ...(expectedRevision !== undefined && { expectedRevision }),
+                });
+            const ceiling = SESSION_ORGANIZATION_MAX_PINNED_SESSIONS;
+            const unlimited = await editPins('apply', null, 0);
+            expect(unlimited.statusCode, unlimited.body).toBe(200);
+            const active = HomePlansEditorReadV1Schema.parse(unlimited.json());
+            expect(active.fields.find(field => field.path === path)).toMatchObject({ overrideValue: null });
+
+            const preview = await editPins('preview', ceiling);
+            expect(preview.statusCode, preview.body).toBe(200);
+            expect.soft(HomePlansEditorPreviewV1Schema.parse(preview.json()).impact)
+                .toMatchObject({ status: 'ok', affectedAccounts: 0, plans: [] });
+            const restored = await editPins('apply', ceiling, active.revision);
+            expect.soft(restored.statusCode, restored.body).toBe(200);
+
+            const lower = await editPins('preview', ceiling - 1);
+            expect(lower.statusCode, lower.body).toBe(200);
+            expect(HomePlansEditorPreviewV1Schema.parse(lower.json()).impact).toMatchObject({
+                status: 'ok', affectedAccounts: 1, plans: [{ planId: 'pro', changedLimits: ['pinnedSessions'] }],
+            });
+            const revision = restored.statusCode === 200
+                ? HomePlansEditorReadV1Schema.parse(restored.json()).revision : active.revision;
+            if (restored.statusCode === 200) {
+                expect(HomePlansEditorReadV1Schema.parse(restored.json()).fields.find(field => field.path === path))
+                    .toMatchObject({ overrideValue: ceiling });
+            }
+            const refused = await editPins('apply', ceiling - 1, revision);
+            expect(refused.statusCode, refused.body).toBe(400);
+            expect(refused.json()).toEqual({ error: 'plan_lowering_notice_required' });
         } finally { vi.unstubAllEnvs(); }
     });
 

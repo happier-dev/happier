@@ -180,7 +180,7 @@ function resolveWinningAccountEntitlement(
         planRenews: row.planRenews, supporterRing: row.supporterRing,
         ...(options.includeVoiceBilling === false ? {} : { planVoiceBillingBlocked: row.planVoiceBillingBlocked }) };
     const resolved = resolveAccountPlan({ account, table, now });
-    const personal = { account, resolved, team: null, teamPool: null, registeredMachinePool: null };
+    const personal = { account, resolved, planConfigAvailable: row.planConfigAvailable, team: null, teamPool: null, registeredMachinePool: null };
     if (!table.ok || !row.teamId || row.teamPaidSeats === null) return personal;
     const teamResolved = resolveTeamPlanLimits(table, row.teamPlanEndsAt, now);
     if (!teamResolved) return personal;
@@ -192,7 +192,7 @@ function resolveWinningAccountEntitlement(
     const registeredMachinePool = resolveRegisteredMachinePool(table, team, teamResolved.graceEndsAt);
     const teamPool = resolveTeamAccountPool(table, team, teamResolved, now);
     return {
-        account, team, teamPool, registeredMachinePool,
+        ...personal, team, teamPool, registeredMachinePool,
         resolved: teamPool ? {
             ...teamResolved,
             limits: {
@@ -217,8 +217,8 @@ export async function readAccountPlanEntitlementsInTx(
     const uniqueAccountIds = [...new Set(accountIds)];
     const entitlements = new Map<string, ReturnType<typeof resolveWinningAccountEntitlement>>();
     if (uniqueAccountIds.length === 0) return entitlements;
-    // Account entitlement SQL includes knownPlans (2x), higherPlans, sandbox sources, and scalar filters.
-    const fixedBindings = 64 + (table.ok ? table.planOrder.length * 4 : 0);
+    // Account entitlement SQL also binds the configured plans for the stored plan availability projection.
+    const fixedBindings = 64 + (table.ok ? table.planOrder.length * 5 : 0);
     for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings })) {
         const rows = await readAccountEntitlementSqlRowsInTx(tx, {
             table,
@@ -271,7 +271,7 @@ export async function readAccountEntitlementPageInTx(tx: Tx, input: Readonly<{
         return { accountId: row.accountId, ownerKind: quotaTeamId ? 'team' as const : 'account' as const,
             ownerId: quotaTeamId ?? row.accountId,
             inGrace, graceEndsAt: winner.graceEndsAt,
-            planConfigAvailable: table.plans.size === 0 || row.plan === null || table.plans.has(row.plan),
+            planConfigAvailable: row.planConfigAvailable,
             effectivePlanId: row.effectivePlanId, effectivePlanSource: row.effectivePlanSource,
             effectivePlanEndsAt: row.effectivePlanEndsAt, nearLimit: row.nearLimit };
     });
@@ -286,7 +286,7 @@ async function readHostedBaseEntitlementInTx(
 ) {
     const entitlement = await readAccountPlanEntitlementInTx(tx, accountId, table, now, options);
     if (!entitlement) return { ok: false, error: 'account_not_found' } as const;
-    if (table.plans.size > 0 && entitlement.account.plan !== null && !table.plans.has(entitlement.account.plan)) {
+    if (!entitlement.planConfigAvailable) {
         return { ok: false, error: 'plan_config_unavailable' } as const;
     }
     return { ok: true, ...entitlement } as const;
@@ -599,7 +599,7 @@ export function resolveHostedAccountLimits(
     entitlement: NonNullable<Awaited<ReturnType<typeof readAccountPlanEntitlementInTx>>>,
     capacity: AlwaysOnCapacity | null,
 ): HostedAccountLimitsResult {
-    if (table.plans.size > 0 && entitlement.account.plan !== null && !table.plans.has(entitlement.account.plan)) {
+    if (!entitlement.planConfigAvailable) {
         return { ok: false, error: 'plan_config_unavailable' };
     }
     const selfHosted = table.plans.size === 0;
