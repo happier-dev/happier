@@ -150,7 +150,9 @@ export function bindSessionSendCliInput(
     localId,
     ...(reply === undefined ? {} : { reply }),
     ...(value.timeoutSeconds === undefined
-      ? value.reply === undefined ? { timeoutSeconds: actionCliDerivedDefault(SESSION_SEND_DEFAULT_TIMEOUT_SECONDS) } : {}
+      ? value.reply === undefined && context.canonicalInput?.kind !== 'notice'
+        ? { timeoutSeconds: actionCliDerivedDefault(SESSION_SEND_DEFAULT_TIMEOUT_SECONDS) }
+        : {}
       : { timeoutSeconds: value.timeoutSeconds }),
   };
 }
