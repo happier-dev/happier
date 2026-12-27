@@ -4,7 +4,7 @@ import type { MachineServiceRowV1 } from '@happier-dev/protocol/actions/specs/ma
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import type { DeploymentEnvironmentHeaderV1, OwnServerDeploymentRuntimeProjectionV1 } from '@happier-dev/deployments/contracts/v1';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { DeploymentDomainHealthCheckV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainHealthCheckV1';
+import { DeploymentDomainHealthCheckV1Schema, readDeploymentDomainDefaultHealthCheckPathV1 } from '@happier-dev/protocol/deployments/deploymentDomainHealthCheckV1';
 import type { DeploymentDomainCloudflareRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentDomainFailureV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { View } from 'react-native';
@@ -745,10 +745,10 @@ function DomainAddForm(
     if (offer.status === 'available' && current.current?.key === temporaryKey) void current.current.onAdd(temporaryDraft);
   };
   const routePath = path.trim();
-  // The outside check is optional: left empty, the Domain owner checks / and accepts any answer below 500.
+  const defaultCheckPath = readDeploymentDomainDefaultHealthCheckPathV1(routePath || undefined);
   const checkPathText = checkPath.trim();
   const checkStatusText = checkStatus.trim();
-  const healthCheck = checkPathText || checkStatusText ? DeploymentDomainHealthCheckV1Schema.safeParse({ path: checkPathText || '/',
+  const healthCheck = checkPathText || checkStatusText ? DeploymentDomainHealthCheckV1Schema.safeParse({ path: checkPathText || defaultCheckPath,
     ...(checkStatusText ? { expectStatus: Number(checkStatusText) } : {}) }) : null;
   const checkValid = healthCheck === null || healthCheck.success && (!checkStatusText || /^\d+$/.test(checkStatusText));
   const duplicate = props.taken.includes(host);
@@ -1009,7 +1009,7 @@ function DomainAddForm(
         <View style={props.phone ? styles.stack : styles.route}>
           <FieldItem
             label={t('projects.deployments.domainFieldCheck')}
-            supportingText={t('projects.deployments.domainCheckHint')}
+            supportingText={t('projects.deployments.domainCheckHint', { path: defaultCheckPath })}
             style={props.phone ? undefined : styles.routeService}
           >
             <FieldTextInput
@@ -1019,7 +1019,7 @@ function DomainAddForm(
               monospace
               autoCapitalize="none"
               accessibilityLabel={t('projects.deployments.domainFieldCheck')}
-              placeholder="/"
+              placeholder={defaultCheckPath}
             />
           </FieldItem>
           <FieldItem label={t('projects.deployments.domainFieldCheckStatus')} style={props.phone ? undefined : styles.routePort}>

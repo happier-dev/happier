@@ -1,10 +1,27 @@
 import { describe, expect, it, vi } from 'vitest';
 import { nativeCaddyDomainRouteIdsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentDomainContentV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
+import { withDeploymentDomainHealthCheckDefaultV1 } from '@happier-dev/protocol/deployments/deploymentDomainHealthCheckV1';
 import { materializeCaddyDomainRouteV1, materializeCaddyInitialConfigV1,
     materializeCaddyDomainRemovalV1, materializeCaddyDomainReplicaSetV1 } from './caddyRouteMaterialization';
 import { logger } from '@/ui/logger';
 
 describe('Caddy public TLS materialization', () => {
+    it('keeps the root outside a path-scoped redirect with a default Domain check', () => {
+        const content = DeploymentDomainContentV1Schema.parse({ hostname: 'www.example.test',
+            target: { service: 'web', containerPort: 3000, path: '/shop', redirectTo: 'https://store.example.test' } });
+        if (content.hostname === null || content.target.kind === 'provider') throw new Error('Expected a native Domain');
+        const domain = withDeploymentDomainHealthCheckDefaultV1({ ...content, hostname: content.hostname, target: content.target });
+        const { route } = materializeCaddyDomainRouteV1({ domainId: 'shop', listener: 'public', domain,
+            upstreams: { kind: 'replicas', containerNames: ['web-1'] }, privateSourceRanges: [] });
+        expect(route).toHaveProperty('handle.0.routes.0.handle.0', expect.objectContaining({ status_code: 308,
+            headers: { Location: ['https://store.example.test{http.request.uri}'] } }));
+        expect(route.match).toEqual([
+            { host: ['www.example.test'], path: ['/shop*'] },
+            { host: ['www.example.test'], path_regexp: { pattern: '^/shop$' } },
+        ]);
+    });
+
     it.each(['public', 'privateOrigin'] as const)('serves maintenance on %s and restores the normal route when disabled', listener => {
         const input: Parameters<typeof materializeCaddyDomainRouteV1>[0] = { domainId: 'app', listener,
             domain: { hostname: 'app.example.test', target: { service: 'web', containerPort: 3000, path: '/app' } },

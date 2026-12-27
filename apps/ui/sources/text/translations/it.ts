@@ -22020,7 +22020,7 @@ settingsSession: {
         domainFieldPath: "Percorso",
         domainPathHint: "es. /docs invia solo quel percorso",
         domainFieldCheck: "Controllo esterno",
-        domainCheckHint: "La pagina che Happier apre dall’esterno, come i tuoi utenti. Se vuoto, Happier controlla / e accetta qualsiasi risposta sotto 500.",
+        domainCheckHint: ({ path }: { path: string }) => `La pagina che Happier apre dall’esterno, come i tuoi utenti. Se vuoto, Happier controlla ${path} e accetta qualsiasi risposta sotto 500.`,
       domainFieldCheckStatus: "Stato HTTP previsto",
       domainRoutedOn: ({ machines }: { machines: string }) => `su ${machines}`,
         domainExists: "Questo indirizzo è già in questo ambiente",

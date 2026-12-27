@@ -21897,7 +21897,7 @@ settingsSession: {
         domainFieldPath: "Chemin",
         domainPathHint: "p. ex. /docs n’envoie que ce chemin",
         domainFieldCheck: "Vérification externe",
-        domainCheckHint: "La page que Happier ouvre de l’extérieur, comme vos utilisateurs. Vide, Happier vérifie / et accepte toute réponse inférieure à 500.",
+        domainCheckHint: ({ path }: { path: string }) => `La page que Happier ouvre de l’extérieur, comme vos utilisateurs. Vide, Happier vérifie ${path} et accepte toute réponse inférieure à 500.`,
       domainFieldCheckStatus: "Statut HTTP attendu",
       domainRoutedOn: ({ machines }: { machines: string }) => `sur ${machines}`,
         domainExists: "Cette adresse est déjà sur cet environnement",

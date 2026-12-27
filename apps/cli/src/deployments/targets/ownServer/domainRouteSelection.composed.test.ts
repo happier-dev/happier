@@ -845,15 +845,11 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
             { machineId: 'a', installationId: 'installed-a' },
         ] } : {}) });
     if (!('contentArtifactId' in input)) throw new Error('Expected prepared Domain input');
-    const actionId = removingNativeOutput ? 'deployments.domains.remove' as const : 'deployments.domains.add' as const;
-    const actionInput = removingNativeOutput ? DeploymentActionInputSchemasV1['deployments.domains.remove'].parse({
-        serverId: input.serverId, environmentId: input.environmentId, domainId: input.domainId,
-        expectedRevision: input.expectedRevision, expectedDomainRevision: 1, requestKey: 'domain-remove',
-    }) : input;
+    const redirectCase = scenario === 'direct installed Caddy redirect';
     const domainContent = DeploymentDomainContentV1Schema.parse({
         hostname: 'qa-domain-1101-ingress.localhost', target: { service: 'web', containerPort: 80,
-            ...(scenario === 'direct installed Caddy redirect' ? { redirectTo: 'https://destination.example.test' } : {}) },
-        healthCheck: { path: '/', expectStatus: 200 },
+            ...(redirectCase ? { path: '/shop', redirectTo: 'https://destination.example.test' } : {}) },
+        ...(!redirectCase ? { healthCheck: { path: '/', expectStatus: 200 } } : {}),
         ...(reviewTunnel ? { ingress: { provider: { kind: 'builtin', id: 'cloudflareNamed' },
             config: { hostname: 'qa-domain-1101-ingress.localhost', controller: { accountId: 'vendor-account',
                 zoneId: 'vendor-zone', tunnel: { kind: 'adopt', tunnelId: 'reviewed-tunnel', name: 'environment-tunnel' },
@@ -868,6 +864,15 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
                 grantRef: machineSecretGrantSubjectKey(retainedConnector.subject), imageRef: retainedConnector.imageRef,
                 version: retainedConnector.version, networkName: retainedConnector.networkName }] } } : {}),
     });
+    const actionId = removingNativeOutput ? 'deployments.domains.remove' as const : 'deployments.domains.add' as const;
+    const actionInput = removingNativeOutput ? DeploymentActionInputSchemasV1['deployments.domains.remove'].parse({
+        serverId: input.serverId, environmentId: input.environmentId, domainId: input.domainId,
+        expectedRevision: input.expectedRevision, expectedDomainRevision: 1, requestKey: 'domain-remove',
+    }) : redirectCase ? DeploymentActionInputSchemasV1['deployments.domains.add'].parse({
+        serverId: input.serverId, environmentId: input.environmentId, domainId: input.domainId,
+        expectedRevision: input.expectedRevision, targetLinkId: input.targetLinkId,
+        expectedTargetLinkRevision: input.expectedTargetLinkRevision, requestKey: input.requestKey, content: domainContent,
+    }) : input;
     const credentials: StoredCredentials = { token: `h.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.s`, encryption: null };
     const incumbent = createDeploymentReceiptDetailV1();
     incumbent.deployment = { ...incumbent.deployment, id: 'serving', environmentId: input.environmentId, targetLinkId: link.id };
@@ -982,16 +987,18 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
         expect(path).toBe(`/v1/deployments/environments/${input.environmentId}/domains`);
         const admitted = DeploymentDomainAddAdmissionInputV1Schema.parse(request.data);
         admissions.push(admitted);
+        const content = { contentArtifactId: admitted.contentArtifactId, contentHeaderVersion: admitted.contentHeaderVersion,
+            contentBodyVersion: admitted.contentBodyVersion };
         const domain = DeploymentDomainHeaderV1Schema.parse({ v: 1, id: input.domainId, environmentId: input.environmentId,
-            targetLinkId: link.id, revision: 1, state: 'applying', contentArtifactId: input.contentArtifactId,
-            contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1,
+            targetLinkId: link.id, revision: 1, state: 'applying', ...content,
+            createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1,
             placements: admitted.placements.map(placement => ({ placement: { serverId: 'home', accountId: 'owner',
                 environmentId: input.environmentId, targetLinkId: link.id, domainId: input.domainId, machineId: placement.machineId,
                 installationId: placement.installationId, nativeServer: placement.nativeServer,
                 actionOperationId: admitted.actionOperationId, requestId: admitted.requestId }, listener: placement.listener, desired: true,
                 environmentContent: { contentArtifactId: environment.environment.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },
                 targetLinkContent: { contentArtifactId: link.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },
-                dockerEngineId: placement.dockerEngineId, content: { contentArtifactId: input.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 } })) });
+                dockerEngineId: placement.dockerEngineId, content })) });
         admittedDomain = domain;
         return { status: 200, data: { ok: true, environmentId: input.environmentId, revision: input.expectedRevision + 1, domain } };
     });
@@ -1611,6 +1618,16 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
                 expect.objectContaining({ machineId: 'a', listener: 'privateOrigin', nativeServer: 'happier_private' }),
                 expect.objectContaining({ machineId: 'a', listener: 'public', nativeServer: 'happier_public' }),
             ]));
+            if (redirectCase) {
+                if (observations[0]?.status !== 'ready') throw new Error('Expected the installed Caddy observation');
+                const exchange = createNativeCaddyAdminExchange(observations[0].adminSocketPath);
+                const routes = await exchange({ method: 'GET', path: '/config/apps/http/servers/happier_public/routes/' });
+                expect(routes.status).toBe(200);
+                expect(routes.value).toEqual(expect.arrayContaining([expect.objectContaining({ match: [
+                    { host: [domainContent.hostname], path: ['/shop*'] },
+                    { host: [domainContent.hostname], path_regexp: { pattern: '^/shop$' } },
+                ] })]));
+            }
         } else if (scenario === 'membership drain') {
             expect(result).toMatchObject({ ok: false, errorCode: 'native_route_unavailable' });
             expect(admissions[0]).toMatchObject({ membershipDeploymentId: 'membership-receipt', membershipMachines: [

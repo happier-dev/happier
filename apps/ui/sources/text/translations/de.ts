@@ -22126,7 +22126,7 @@ settingsSession: {
             domainFieldPath: "Pfad",
             domainPathHint: "z. B. /docs leitet nur diesen Pfad weiter",
             domainFieldCheck: "Prüfung von außen",
-            domainCheckHint: "Die Seite, die Happier von außen wie deine Nutzer öffnet. Leer prüft Happier / und akzeptiert jede Antwort unter 500.",
+            domainCheckHint: ({ path }: { path: string }) => `Die Seite, die Happier von außen wie deine Nutzer öffnet. Leer prüft Happier ${path} und akzeptiert jede Antwort unter 500.`,
       domainFieldCheckStatus: "Erwarteter HTTP-Status",
       domainRoutedOn: ({ machines }: { machines: string }) => `auf ${machines}`,
             domainExists: "Diese Adresse gehört schon zu dieser Umgebung",

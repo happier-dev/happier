@@ -22115,7 +22115,7 @@ settingsSession: {
         domainFieldPath: "Caminho",
         domainPathHint: "ex. /docs envia só esse caminho",
         domainFieldCheck: "Verificação externa",
-        domainCheckHint: "A página que o Happier abre de fora, como os seus utilizadores. Se ficar vazio, o Happier verifica / e aceita qualquer resposta abaixo de 500.",
+        domainCheckHint: ({ path }: { path: string }) => `A página que o Happier abre de fora, como os seus utilizadores. Se ficar vazio, o Happier verifica ${path} e aceita qualquer resposta abaixo de 500.`,
       domainFieldCheckStatus: "Estado HTTP esperado",
       domainRoutedOn: ({ machines }: { machines: string }) => `em ${machines}`,
         domainExists: "Este endereço já está neste ambiente",
