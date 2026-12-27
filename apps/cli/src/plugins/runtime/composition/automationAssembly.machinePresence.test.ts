@@ -127,7 +127,7 @@ it.each(['status report', 'admission'] as const)('preserves native %s refusal af
     expect(admissions).toHaveLength(2);
 });
 
-it.each([true, false])('uses Home-authenticated Account identity for native presence (owner already admitted: %s)', async (hasOwner) => {
+it.each([true, false, 'any-machine'] as const)('uses Home-authenticated Account identity for native presence (%s)', async (hasOwner) => {
     const admitted = ingestCanonicalPluginManifest(PLUGIN_MANIFEST, {
         manifestAuthority: 'bundled_first_party', sourceProvenance: 'registryCustodied',
     });
@@ -151,13 +151,21 @@ it.each([true, false])('uses Home-authenticated Account identity for native pres
         sourceContractVersion: 1, observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller },
         payloadSchema: { type: 'object', additionalProperties: true },
         storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding,
-            definition: { v: 1, sourceInstanceId: 'presence-source', sourceConfig: { v: 1, serverId: 'home', machineId: 'producer', afterRevision: 1 },
+            definition: { v: 1, sourceInstanceId: 'presence-source', sourceConfig: hasOwner === 'any-machine' ? { v: 1 } : { v: 1, serverId: 'home', machineId: 'producer', afterRevision: 1 },
                 displayLabel: 'Producer', filter: null, maximumObservationAgeMs: null } }) };
     const admissions: unknown[] = [];
+    const reports: unknown[] = [];
+    let admissionUnavailable = hasOwner === 'any-machine';
+    let reportUnavailable = false;
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
-        if (String(url).endsWith('/source-status/report')) return { status: 200, data: {} };
+        if (String(url).endsWith('/source-status/report')) {
+            reports.push(body);
+            if (reportUnavailable) throw new Error('Status report HTTP unavailable');
+            return { status: 200, data: {} };
+        }
         if (String(url).endsWith('/events/admit')) {
             admissions.push(body);
+            if (admissionUnavailable) throw new Error('Admission HTTP unavailable');
             return { status: 200, data: { results: [{ kind: 'admitted', runId: 'presence-run', checkpointSafe: true }],
                 continuation: { kind: 'ready', accountCurrentness: { mode: 'plain', version: 0, contentKeyFingerprint: null } } } };
         }
@@ -183,6 +191,28 @@ it.each([true, false])('uses Home-authenticated Account identity for native pres
         revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
     });
     await assembly.refreshActivatedPlugin();
+    if (hasOwner === 'any-machine') {
+        expect(admissions).toHaveLength(0);
+        const observe = (...revisions: number[]) => assembly.admitMachinePresenceOccurrences(revisions.map(revision => ({ v: 1, serverId: 'home',
+            machineId: 'new-producer', transition: 'offline', revision, occurredAt: revision,
+            definitions: [{ automationId: binding.automationId, triggerId: binding.triggerId, triggerRevision: binding.triggerRevision,
+                sourceSelectorId: binding.sourceSelectorId }] })));
+        await observe(2);
+        expect(admissions).toHaveLength(1);
+        expect(reports.at(-1)).toMatchObject({ input: { triggerId: binding.triggerId,
+            state: 'attention', code: 'admissionUnavailable' } });
+        admissionUnavailable = false;
+        await observe(4);
+        expect(admissions).toHaveLength(2);
+        expect(reports.at(-1)).toMatchObject({ input: { triggerId: binding.triggerId,
+            state: 'observing', code: 'none' } });
+        expect(reports).toHaveLength(3);
+        reportUnavailable = true;
+        await observe(6, 8);
+        expect(admissions).toHaveLength(4);
+        expect(reports).toHaveLength(5);
+        return;
+    }
     expect(admissions).toHaveLength(1);
     const profileCalls = getSpy.mock.calls.filter(([url]) => String(url).endsWith('/v1/account/profile'));
     expect(profileCalls.length > 0).toBe(!hasOwner);

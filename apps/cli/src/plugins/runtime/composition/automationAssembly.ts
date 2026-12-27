@@ -564,12 +564,15 @@ export function assembleAutomationRuntime(input: Readonly<{
                     const definitions = projection.definitions.filter(definition =>
                         definition.eventRef.pluginId === eventRef.pluginId && definition.eventRef.localId === eventRef.localId);
                     if (!definitions.length) return;
-                    const result = await nativeEventAdmission({ actionId: 'automation.event.admit',
-                        caller: { kind: 'plugin', pluginId: caller.pluginId, occurrenceId, sourceCustody, materialization: caller },
+                    const observationReceivedAt = Date.now();
+                    const scope = {
+                        caller: { kind: 'plugin' as const, pluginId: caller.pluginId, occurrenceId, sourceCustody, materialization: caller },
                         signal: lifecycle.retirementSignal,
+                    };
+                    const result = await nativeEventAdmission({ ...scope, actionId: 'automation.event.admit',
                         input: { eventRef, occurrenceId: computeCanonicalDomainSeparatedDigest('happier.machine.presence.occurrence.v1',
                             [fact.serverId, fact.machineId, fact.transition, String(fact.revision)]),
-                            occurredAt: fact.occurredAt, observationReceivedAt: Date.now(),
+                            occurredAt: fact.occurredAt, observationReceivedAt,
                             payload: { serverId: fact.serverId, machineId: fact.machineId, transition: fact.transition,
                                 revision: fact.revision, observedAt: fact.occurredAt },
                             subjectContexts: [{ role: 'operand', subject: { kind: 'machine', serverId: fact.serverId, machineId: fact.machineId } }],
@@ -577,6 +580,16 @@ export function assembleAutomationRuntime(input: Readonly<{
                                 triggerId: definition.triggerId, triggerRevision: definition.triggerRevision, sourceSelectorId: definition.sourceSelectorId })) },
                     });
                     if (isActionExecuteFailure(result)) throw createActionExecuteFailureError(result);
+                    const parsed = AutomationEventAdmitResultV1Schema.safeParse(result);
+                    if (!parsed.success || parsed.data.results.length !== definitions.length) return;
+                    for (const [index, definition] of definitions.entries()) {
+                        const disposition = parsed.data.results[index];
+                        const status = projectPluginEventAdmissionSourceStatusV1({ definition, result: disposition,
+                            observationReceivedAt, observedDelta: disposition?.checkpointSafe === true ? 1 : 0 });
+                        // The occurrence is settled; a lost status line must not stop the next ones.
+                        await nativeEventAdmission({ ...scope, actionId: 'automation.event.source.status.report', input: status })
+                            .catch(() => { scope.signal.throwIfAborted(); });
+                    }
                 });
             }
         },
