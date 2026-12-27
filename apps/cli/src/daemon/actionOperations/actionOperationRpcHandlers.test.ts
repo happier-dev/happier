@@ -15,6 +15,7 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { createInstalledMachineRpcFixture } from '@/testkit/apiMachineTransport';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
+import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -267,7 +268,7 @@ describe('action operation observation RPC handlers', () => {
       network.mockRestore();
     }
   });
-  it.each(['machines.managed.acquire', 'machines.managed.delete'] as const)('limits delegated %s discovery and reads to the exact creator resource', async actionId => {
+  it.each(['machines.managed.acquire', 'machines.managed.bootstrap.retry', 'machines.managed.delete'] as const)('limits delegated %s discovery and reads to the exact creator resource', async actionId => {
     const store = createActionOperationStore();
     const scope = { accountId: 'requester', machineId: 'controller' };
     for (const [operationId, accountId, managedId] of [
@@ -281,13 +282,14 @@ describe('action operation observation RPC handlers', () => {
       machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'custodian', machineId: 'controller',
         installationId: 'installation', role: 'use' as const, encryptionMode: 'plain' as const },
       verifyMachineAdmissionCurrent: async () => true,
-      callerInputAuthorization: { v: 1 as const, token: 'home-issued', binding: { accountId: 'requester',
+      callerInputAuthorization: retainVerifiedExternalActionRequester({ ownerShareUnlisted: true, isCurrent: async () => true,
+        authorization: { v: 1 as const, token: 'home-issued', binding: { accountId: 'requester',
         custodianAccountId: 'custodian', machineId: 'controller', installationId: 'installation',
         serverIdentityId: 'home', authentication: { kind: 'account' as const, tokenEpoch: 0 }, actionId,
         target: { kind: 'machine' as const, machineId: 'controller' }, requestId: 'read', requestEnvelopeDigest: 'a'.repeat(43),
         managedAdmission: actionId === 'action.operations.get'
           ? { actionId, input: { homeId: 'home', managedId: 'own-resource', operationId: operationId! } }
-          : { actionId, input: { homeId: 'home', managedId: 'own-resource' } } } },
+          : { actionId, input: { homeId: 'home', managedId: 'own-resource' } } } } }),
     });
     expect(await handlers.listV2({}, context('action.operations.list'))).toMatchObject({ items: [{ operationId: 'own-operation' }] });
     expect((await handlers.listV2({}, context('action.operations.list'))).items).toHaveLength(1);

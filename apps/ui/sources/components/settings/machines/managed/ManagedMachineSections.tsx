@@ -951,7 +951,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     // Only the member it was made for sees this, and only while it works without their key.
     const worksWithoutKey = enrolledMachine?.accessClass === 'restricted' && machine.creationState === 'active' && !resourceEnded;
     const fullAccess = !worksWithoutKey ? null : includedHours ? cloudComputerOffer.offer?.encrypted === true ? <ManagedMachineFullAccessSection /> : null
-        : creatorScoped && machine.controllerAccess ? <ManagedMachineFullAccessSection give={{ onPress: giveFullAccess,
+        : creatorScoped ? <ManagedMachineFullAccessSection give={{ onPress: giveFullAccess,
             loading: pending === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 || signsInAgain && !fullAccessQuestion,
             disabled: !canRecoverCreation || signsInAgain && !fullAccessQuestion || wakeAvailability?.kind === 'unavailable',
             ...(wakeAvailability?.kind === 'unavailable' ? { waitsFor: controllerRequired(controllerName) } : {}) }} /> : null;

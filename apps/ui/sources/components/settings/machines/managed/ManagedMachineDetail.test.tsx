@@ -4492,7 +4492,7 @@ describe('managed Machine detail', () => {
     describe('a computer that works for its member without their key', () => {
         const controller = { machineId: 'company-controller', installationId: 'company-installation' };
         const openPage = async (options: Readonly<{ setUpComputer?: 'away'; viewer?: 'custodian'; accessClass?: 'full';
-            waitingQuestion?: true; retryRefused?: true; notStarted?: true }> = {}) => {
+            withoutControllerAccess?: true; waitingQuestion?: true; retryRefused?: true; notStarted?: true }> = {}) => {
             const target = await upsertAndActivateServer({ serverUrl: 'https://full-access.test', scope: 'tab' });
             const homeId = 'srv_full_access';
             await setServerProfileIdentityForUrl(target.serverUrl, homeId);
@@ -4505,7 +4505,7 @@ describe('managed Machine detail', () => {
                     newSessionWake: options.setUpComputer === 'away' ? { kind: 'unavailable' as const, reason: 'controller_unavailable' as const } : { kind: 'available' as const } } }]);
             const machine = ManagedMachineFullV1Schema.parse({ id: 'team-computer', homeId, custodianAccountId: 'company', enrollmentAccountId: 'member',
                 launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Team sandbox', choices: {} },
-                controller, controllerAccess: { installationPublicKey: encodeBase64(controllerInstallationKeys.publicKey, 'base64url'), custodian: { accountId: 'company' } },
+                controller, ...(options.withoutControllerAccess ? {} : { controllerAccess: { installationPublicKey: encodeBase64(controllerInstallationKeys.publicKey, 'base64url'), custodian: { accountId: 'company' } } }),
                 allocation: 'bound', creationState: 'active', enrolledMachineId: 'team-guest',
                 resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: {} },
                 observation: options.notStarted ? { availability: 'unavailable', reason: 'bootstrap.daemon_service_not_ready', observedAt: 1 }
@@ -4584,7 +4584,7 @@ describe('managed Machine detail', () => {
             } finally { await screen.unmount(); }
         });
         it('says which computer has to come online while the one that set it up is away', async () => {
-            const { screen, button } = await openPage({ setUpComputer: 'away' });
+            const { screen, button } = await openPage({ setUpComputer: 'away', withoutControllerAccess: true });
             try {
                 await waitForHomeGovernance(() => expect(button()?.props.disabled).toBe(true));
                 expect(screen.getTextContent()).toContain(t('managedMachines.controller.requiredUnnamed'));

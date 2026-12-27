@@ -104,8 +104,8 @@ export function createActionOperationRpcHandlers(deps: Readonly<{
       const requestIdentity = request.requestIdentity;
       const scope = await resolveReadScope(context, request.sessionId);
       const requester = readRetainedVerifiedExternalActionRequester(context?.callerInputAuthorization);
-      if (requester?.ownerShareUnlisted && !requestIdentity) return { items: [], nextCursor: null };
       const managedId = managedReadScope(context, scope, 'action.operations.list');
+      if (!managedId && requester?.ownerShareUnlisted && !requestIdentity) return { items: [], nextCursor: null };
       // A retained host request identity does not demand a durable-domain census.
       const owner = requestIdentity || managedId ? null : deps.owner?.();
       if (owner) {
@@ -125,8 +125,9 @@ export function createActionOperationRpcHandlers(deps: Readonly<{
         ...(request.createdAtFromMs !== undefined ? { createdAtFromMs: request.createdAtFromMs } : {}),
         ...(request.createdAtToMs !== undefined ? { createdAtToMs: request.createdAtToMs } : {}),
       });
-      const items = response.items.filter(snapshot => (!managedId || matchesManagedRead(snapshot, managedId))
-        && !isClosedToRequester(requester, scope, snapshot.operationId, 'list'));
+      const items = response.items.filter(snapshot => managedId
+        ? matchesManagedRead(snapshot, managedId)
+        : !isClosedToRequester(requester, scope, snapshot.operationId, 'list'));
       return ActionOperationListV1ResponseSchema.parse({ ...response,
         items: version === 1 ? items.map(projectActionOperationSnapshotForV1Reader) : items });
   };
@@ -136,7 +137,7 @@ export function createActionOperationRpcHandlers(deps: Readonly<{
       const scope = await resolveReadScope(context);
       const managedId = managedReadScope(context, scope, 'action.operations.get', request.operationId);
       const requester = readRetainedVerifiedExternalActionRequester(context?.callerInputAuthorization);
-      if (isClosedToRequester(requester, scope, request.operationId, 'get')) {
+      if (!managedId && isClosedToRequester(requester, scope, request.operationId, 'get')) {
         throw new RpcError(MACHINE_OWNER_SHARE_UNLISTED_MESSAGE, MACHINE_OWNER_SHARE_REQUIRED);
       }
       const deploymentTokenOrigin = readDeploymentTokenOperationOrigin({ actionId: 'action.operations.get', scope, context });
