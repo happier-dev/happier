@@ -13,7 +13,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
 import { AgentInputPopoverSurface } from './AgentInputPopoverSurface';
-import { AGENT_INPUT_POPOVER_WIDTH_PX, AgentInputDocumentPanelContext } from '@/components/sessions/agentInput/selection/useAgentInputPopoverLayout';
+import { AGENT_INPUT_POPOVER_WIDTH_PX, AgentInputDocumentPanelContext, AgentInputPopoverColumnContext } from '@/components/sessions/agentInput/selection/useAgentInputPopoverLayout';
 import { useContainingGlassSurfaceGroup } from '@/components/ui/glass/GlassSurface';
 
 const MOBILE_WEB_AGENT_INPUT_POPOVER_VIEWPORT_MARGIN = 12;
@@ -118,13 +118,14 @@ function renderPopoverContent(
 
 function OpenAgentInputContentPopover(props: AgentInputContentPopoverProps) {
     const windowWidth = useWindowWidth();
-    const usesMobileWebBoundaryLayout = Platform.OS === 'web' && isMobileLayoutWidth(windowWidth);
-    // A form's picker opened inside a floating form (Run now) spans the form's own column: it covers
-    // the form below its chips edge to edge instead of leaving a clipped sliver of the form's footer
-    // beside it. Its content restates what that footer said (the Inputs view leads with readiness).
+    const phone = isMobileLayoutWidth(windowWidth);
+    const usesMobileWebBoundaryLayout = Platform.OS === 'web' && phone;
+    const columnRef = React.useContext(AgentInputPopoverColumnContext);
     const inDocumentPanel = React.useContext(AgentInputDocumentPanelContext);
     const containingSurfaceGroup = useContainingGlassSurfaceGroup();
     const spansFloatingFormColumn = inDocumentPanel && containingSurfaceGroup === 'floating';
+    // The full-width chip picker clears the request and Start on desktop; the phone panel keeps its chip anchor.
+    const clearanceRef = spansFloatingFormColumn && !phone && props.anchor === undefined ? columnRef : undefined;
     const maxWidthCap = React.useMemo(() => {
         // A field-anchored picker takes its field's width (the layout matches the anchor), so no chip cap applies.
         const baseMaxWidthCap = spansFloatingFormColumn ? Number.MAX_SAFE_INTEGER
@@ -149,6 +150,7 @@ function OpenAgentInputContentPopover(props: AgentInputContentPopoverProps) {
             anchorRef={props.anchorRef}
             {...(props.anchor === undefined ? {} : { anchor: props.anchor })}
             boundaryRef={props.boundaryRef}
+            clearanceRef={clearanceRef}
             maxHeightCap={props.maxHeightCap === null ? undefined : props.maxHeightCap ?? 420}
             {...(props.fit ? { fit: props.fit } : {})}
             maxWidthCap={maxWidthCap}

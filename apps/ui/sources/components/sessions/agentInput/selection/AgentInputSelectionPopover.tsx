@@ -15,6 +15,7 @@ export type AgentInputSelectionPopoverProps = Readonly<{
     layer?: 'hoverCard';
     anchorRef: React.RefObject<any>;
     boundaryRef?: React.RefObject<any> | null;
+    clearanceRef?: React.RefObject<any>;
     onRequestClose: () => void;
     maxHeightCap?: number;
     maxWidthCap?: number;
@@ -112,6 +113,7 @@ function OpenAgentInputSelectionPopover(props: AgentInputSelectionPopoverProps) 
             flip={popoverLayout.flip}
             {...(props.fit ? { fit: props.fit } : {})}
             horizontalBoundaryRef={popoverLayout.horizontalBoundaryRef}
+            clearanceRef={props.clearanceRef}
             // Every composer picker is a phone panel: it spans the screen above its chip, and a + menu row's
             // picker pushes inside the menu, where there is no room beside it.
             phonePresentation={props.phonePresentation ?? 'panel'}
