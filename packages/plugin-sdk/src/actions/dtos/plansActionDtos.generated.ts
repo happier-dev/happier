@@ -262,10 +262,13 @@ export type PlansActionResultById = {
             recurringSince: null | number;
         };
         supporterRing: boolean;
-        personalStorePlans?: undefined | {
+        personalSubscriptions?: undefined | {
             id: string;
-            source: 'app_store' | 'play';
+            name: string;
+            source: 'app_store' | 'play' | 'polar';
             endsAt: null | number;
+            renews: boolean;
+            overdue: boolean;
         }[];
         quota?: ActionDtoShape_4588951f88a63d16;
         customerReferralsAvailable?: true | undefined;
