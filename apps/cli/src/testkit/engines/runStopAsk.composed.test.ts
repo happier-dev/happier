@@ -1,4 +1,4 @@
-import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
 import { expect, it, vi } from 'vitest';
 
 import { stopWorkflowPendingExecutionRunInput } from '@/daemon/workflows/stepExecution';
@@ -52,9 +52,10 @@ it.each(engines.flatMap(([name, withEngine]) => [
       const transcript = createReducer();
       const before = stopped.readRunTranscriptSources();
       const beforeTranscript = reducer(transcript, before.rows, before.agentState);
-      const readPermission = (view: ReturnType<typeof reducer>) =>
-        view.messages.find(row => row.kind === 'tool-call' && row.tool.permission?.id === requestId);
-      if (attached) expect(readPermission(beforeTranscript)).toMatchObject({ tool: { permission: { status: 'pending' } } });
+      const readPermission = (view: ReturnType<typeof reducer>, state: ReturnType<typeof createReducer>) =>
+        [...view.messages, ...(before.sidechainId ? projectSidechainMessages(state, before.sidechainId) : [])]
+          .find(row => row.kind === 'tool-call' && row.tool.permission?.id === requestId);
+      if (attached) expect(readPermission(beforeTranscript, transcript)).toMatchObject({ tool: { permission: { status: 'pending' } } });
 
       let result: unknown;
       const run = stopped.readRun();
@@ -77,9 +78,10 @@ it.each(engines.flatMap(([name, withEngine]) => [
       if (attached) {
         const after = stopped.readRunTranscriptSources();
         const updated = reducer(transcript, after.rows.slice(before.rows.length), after.agentState);
-        const reopened = reducer(createReducer(), after.rows, after.agentState, [], { mainHistoryStartLoaded: true });
-        for (const view of [updated, reopened]) {
-          expect(readPermission(view)).toMatchObject({ tool: { permission: { status: 'canceled' } } });
+        const reopenedTranscript = createReducer();
+        const reopened = reducer(reopenedTranscript, after.rows, after.agentState, [], { mainHistoryStartLoaded: true });
+        for (const permission of [readPermission(updated, transcript), readPermission(reopened, reopenedTranscript)]) {
+          expect(permission).toMatchObject({ tool: { permission: { status: 'canceled' } } });
         }
       }
       expect(continuing.openAsks).toBe(1);
