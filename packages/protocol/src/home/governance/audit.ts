@@ -4,6 +4,10 @@ import { z } from '../../zodRuntimePolicy.js';
 import { AccountDisplayProfileV1Schema } from '../../account/accountDisplayProfileV1.js';
 import { AccountStatusV1Schema, HomeRoleV1Schema } from './roles.js';
 
+export const HomeBillingRefundRefusalReasonV1Schema = lazyZodSchema(() => z.enum([
+  'no_verified_order', 'already_refunded', 'provider_mismatch', 'attempt_already_started', 'provider_unavailable', 'provider_rejected',
+]));
+
 /**
  * The Home administration audit trail (plan `2026-09-26-home-owner-console` §3.9, D-2).
  *
@@ -123,7 +127,14 @@ const DETAIL_SHAPES = {
   'community_index.report.dismissed': z.strictObject({ slug: z.string(), reportId: z.string(), reason: z.string() }),
   'public_profile.handle_reclaimed': z.strictObject({ username: z.string(), reason: z.string(), notice: z.string() }),
   'billing.plan.set': z.strictObject({ planId: z.string(), reason: z.optional(z.string()), grantId: z.optional(z.string()), subscriptionId: z.optional(z.string()), effectiveAt: z.optional(z.enum(['now', 'renewal'])) }),
-  'billing.plan.cancel': z.strictObject({ reason: z.optional(z.string()), revoked: z.number().check(z.int(), z.minimum(0)), subscriptionId: z.optional(z.string()), timing: z.optional(z.enum(['now', 'period_end'])), refundStatus: z.optional(z.enum(['not_requested', 'submitted', 'refused', 'outcome_unknown'])) }),
+  'billing.plan.cancel': z.strictObject({
+    reason: z.optional(z.string()),
+    revoked: z.number().check(z.int(), z.minimum(0)),
+    subscriptionId: z.optional(z.string()),
+    timing: z.optional(z.enum(['now', 'period_end'])),
+    refundStatus: z.optional(z.enum(['not_requested', 'submitted', 'refused', 'outcome_unknown'])),
+    refundReason: z.optional(HomeBillingRefundRefusalReasonV1Schema),
+  }),
   'billing.credits.adjust': z.strictObject({ meter: z.string(), amount: z.number().check(z.int()), reason: z.optional(z.string()), key: z.string() }),
   'billing.resync': z.strictObject({ changed: z.boolean() }),
   'billing.reset.grant': z.strictObject({ meter: z.string(), amount: z.number().check(z.int(), z.positive()), reason: z.optional(z.string()) }),

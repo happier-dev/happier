@@ -947,6 +947,7 @@ export const en = {
             endInPast: 'Pick a moment after now',
             replacesNow: ({ plan, price }: { plan: string; price: string }) => `Replaces ${plan} (${price}) now. Their Polar subscription changes.`,
             replacesAtRenewal: ({ plan, price }: { plan: string; price: string }) => `Replaces ${plan} (${price}) when it renews.`,
+            changesToMonthly: 'Billing changes to monthly.',
             granted: ({ plan }: { plan: string }) => `${plan} · granted`,
             grantWorth: ({ price }: { price: string }) => `Worth ${price} a month. Nothing is charged.`,
             grantEndsOn: ({ date }: { date: string }) => `Ends ${date}`,

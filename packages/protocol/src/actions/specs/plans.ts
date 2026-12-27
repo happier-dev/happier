@@ -98,10 +98,6 @@ const SessionExportInputSchema = z.strictObject({
 }));
 export type SessionExportInput = z.infer<typeof SessionExportInputSchema>;
 const UI_SURFACES = { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false, api: false } as const;
-const customerReferralApprovalPolicy = {
-  requiredSurfaces: ['cli', 'agent', 'mcp'],
-  deciderRequirementForInput: () => 'person',
-} satisfies NonNullable<PreNormalizedActionSpec['approvalPolicy']>;
 
 export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
   homeDomainActionRow({
@@ -287,7 +283,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     safety: 'safe',
     sideEffectClass: 'external',
     approval: { result: 'required' },
-    approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['agent', 'mcp', 'cli'] },
+    approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['agent', 'mcp'] },
     placements: [],
     executionPlacement: 'client',
     requiredAuthority: 'account_automation',
@@ -360,7 +356,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     safety: 'safe',
     sideEffectClass: 'write', changesAccount: true,
     placements: [],
-    approvalPolicy: customerReferralApprovalPolicy,
+    approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['agent', 'mcp'] },
     surfaces: { ...UI_SURFACES, agent: true, mcp: true, cli: true },
     cli: { acceptsServerId: true, requiresServerId: true, commands: [{ path: ['plans', 'referral', 'claim'], visibility: 'canonical' }] },
     bindings: { mcpToolName: 'plans_referral_claim' },

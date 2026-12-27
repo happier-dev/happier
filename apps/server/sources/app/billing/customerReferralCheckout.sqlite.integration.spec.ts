@@ -1,4 +1,5 @@
 import { createHmac, randomUUID } from 'node:crypto';
+import { CustomerReferralClaimResultV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -242,6 +243,7 @@ describe('customer referral admission and first-month checkout', () => {
         const checkouts: Array<Record<string, unknown>> = [];
         const discounts: Array<Record<string, unknown>> = [];
         const secondDiscountId = randomUUID();
+        let providerUnavailable = false;
         const pastOrders = new Map<string, Record<string, unknown>>();
         const pastSubscriptions = new Map<string, Record<string, unknown>>();
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
@@ -249,6 +251,7 @@ describe('customer referral admission and first-month checkout', () => {
             const path = url.pathname;
             if (path === '/v1/subscriptions/' || path === '/v1/orders/') {
                 const ref = url.searchParams.get('metadata[reference_id]') ?? '';
+                if (providerUnavailable) return new Response(null, { status: 503 });
                 const order = (path === '/v1/orders/' ? pastOrders : pastSubscriptions).get(ref);
                 const items = order ? [order] : [];
                 return Response.json({ items, pagination: { total_count: items.length, max_page: 1 } });
@@ -318,6 +321,19 @@ describe('customer referral admission and first-month checkout', () => {
             expect((await claim(reusedCustomer.id, code)).statusCode).toBe(404);
             expect((await checkout(returning.id, 'plan:plus:month')).statusCode).toBe(200);
             expect(checkouts[5]).not.toHaveProperty('discount_id');
+
+            fetchImpl.mockClear();
+            providerUnavailable = true;
+            const afterLostAnswer = await claim(friend.id, code);
+            expect(afterLostAnswer.statusCode, afterLostAnswer.body).toBe(200);
+            expect(CustomerReferralClaimResultV1Schema.parse(afterLostAnswer.json())).toEqual({ ok: true });
+            expect((await claim(friend.id, randomUUID())).statusCode).toBe(409);
+            providerUnavailable = false;
+            pastOrders.set(friend.id, { ...pastOrders.get(returning.id), customer: { external_id: friend.id } });
+            const afterPurchase = await claim(friend.id, code);
+            expect(afterPurchase.statusCode, afterPurchase.body).toBe(200);
+            expect(CustomerReferralClaimResultV1Schema.parse(afterPurchase.json())).toEqual({ ok: true });
+            expect(fetchImpl).not.toHaveBeenCalled();
             expect(discounts).toHaveLength(2);
         } finally {
             await app.close();

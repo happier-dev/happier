@@ -20905,6 +20905,11 @@ cancellation. An explicit `null` means no remaining paid plan. Clients omit the
 comparison when the field for that timing is absent. The strict Home detail
 producer and consumers ship together in the unpublished 0.3 cut.
 
+The cancellation audit summary now records an optional `refundReason`. Earlier
+refusals without a reason retain their retry offer. `no_verified_order` and
+`already_refunded` end the offer. Use matching 0.3 Home and audit readers for
+the additional field. Existing rows need no migration.
+
 ## Explicit Design checkout recovery (unreleased 0.3)
 
 The existing Plugin UI `selectActionInput` method accepts a closed

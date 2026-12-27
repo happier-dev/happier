@@ -236,6 +236,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                     detail: { action: 'billing.plan.cancel', summary: {
                         reason: request.body.reason, revoked: 0, subscriptionId: subscription.subscriptionId,
                         timing: request.body.timing ?? 'now', refundStatus: refund.status,
+                        ...(refund.status === 'refused' ? { refundReason: refund.reason } : {}),
                     } },
                 }));
             }

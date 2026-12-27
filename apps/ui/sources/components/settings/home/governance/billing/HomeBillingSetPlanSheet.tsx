@@ -29,6 +29,7 @@ import {
 import {
   homeBillingCancelTargets,
   homeBillingNoCharge,
+  homeBillingPayerPrice,
   homeBillingPlanChoices,
   homeBillingPlanRank,
 } from './homeBillingPresentation';
@@ -54,14 +55,13 @@ const GRANT_END_START_MS = 30 * 24 * 60 * 60 * 1000;
  * this only offers the shape that can succeed.
  */
 type SetPlanMode =
-  | Readonly<{ kind: 'polar'; renewsAt: number | null }>
+  | Readonly<{ kind: 'polar'; payer: HomeBillingPersonGetResultV1['providerPlans'][number] | null }>
   | Readonly<{ kind: 'store'; store: string; storePlanId: string }>
   | Readonly<{ kind: 'grant' }>;
 
 function setPlanMode(person: HomeBillingPersonGetResultV1): SetPlanMode {
   if (homeBillingCancelTargets(person).includes('polar')) {
-    const polar = person.providerPlans.find((plan) => plan.source === 'polar');
-    return { kind: 'polar', renewsAt: polar?.renews ? polar.endsAt : null };
+    return { kind: 'polar', payer: person.providerPlans.find((plan) => plan.source === 'polar') ?? null };
   }
   const store = person.providerPlans.find((plan) =>
     isStoreBillingSource(plan.source),
@@ -107,6 +107,9 @@ export function HomeBillingSetPlanSheet(
   const gutter = useFlowSheetGutterPx();
   const locale = getAppFormattingLocale();
   const mode = React.useMemo(() => setPlanMode(person), [person]);
+  const payer = mode.kind === 'polar' ? mode.payer : null;
+  const renewsAt = payer?.renews ? payer.endsAt : null;
+  const changesToMonthly = payer?.interval === 'year';
   const plans = React.useMemo(
     () => homeBillingPlanChoices(subject.plans, locale),
     [locale, subject.plans],
@@ -189,7 +192,7 @@ export function HomeBillingSetPlanSheet(
       ? t('homeGovernance.billing.sheets.providerRecoveryNeeded')
       : undefined
     : mode.kind === 'polar'
-      ? t('homeGovernance.billing.sheets.setPlanPolar')
+      ? [t('homeGovernance.billing.sheets.setPlanPolar'), ...(changesToMonthly ? [t('homeGovernance.billing.sheets.changesToMonthly')] : [])].join(' ')
       : mode.kind === 'store'
         ? t('homeGovernance.billing.sheets.setPlanStore', { store: mode.store })
         : t('homeGovernance.billing.sheets.setPlanGrant');
@@ -258,8 +261,10 @@ export function HomeBillingSetPlanSheet(
       },
     ];
   });
-  // The receipt under the choice. A Polar change states both prices, so it draws only where this app shows them; a
-  // grant always says when it ends, and what it is worth where prices show.
+  const payerPlan = plans.find((plan) => plan.id === payer?.planId) ?? currentPlan;
+  const currentPrice = homeBillingPayerPrice(payer, subject.plans, locale)
+    ?? (changesToMonthly ? null : payerPlan?.price ?? noCharge);
+  // A grant always says when it ends, and what it is worth where prices show.
   const prices =
     !target || !currentPlan
       ? null
@@ -270,8 +275,8 @@ export function HomeBillingSetPlanSheet(
               kind: 'polar',
               target,
               price: target.price,
-              current: currentPlan,
-              currentPrice: currentPlan.price ?? noCharge,
+              current: payerPlan?.name ?? currentPlan.name,
+              currentPrice,
             } as const)
           : null;
   return (
@@ -310,10 +315,10 @@ export function HomeBillingSetPlanSheet(
               {
                 id: 'renewal',
                 label:
-                  mode.renewsAt === null
+                  renewsAt === null
                     ? t('homeGovernance.billing.sheets.atRenewal')
                     : t('homeGovernance.billing.sheets.atRenewalOn', {
-                        date: formatHomeBillingDay(mode.renewsAt, locale),
+                        date: formatHomeBillingDay(renewsAt, locale),
                       }),
               },
             ]}
@@ -392,16 +397,14 @@ export function HomeBillingSetPlanSheet(
                     label: prices.target.name,
                     value: prices.price,
                     unit: t('planSurface.perMonthShort'),
-                    description:
-                      when === 'renewal'
-                        ? t('homeGovernance.billing.sheets.replacesAtRenewal', {
-                            plan: prices.current.name,
-                            price: prices.currentPrice,
-                          })
-                        : t('homeGovernance.billing.sheets.replacesNow', {
-                            plan: prices.current.name,
-                            price: prices.currentPrice,
-                          }),
+                    ...(prices.currentPrice !== null ? {
+                      description: t(when === 'renewal'
+                        ? 'homeGovernance.billing.sheets.replacesAtRenewal'
+                        : 'homeGovernance.billing.sheets.replacesNow', {
+                        plan: prices.current,
+                        price: prices.currentPrice,
+                      }),
+                    } : {}),
                   },
                 ]
               : [

@@ -9691,6 +9691,7 @@ const zhHans: typeof en = {
             endInPast: '请选择晚于现在的时间',
             replacesNow: ({ plan, price }: { plan: string; price: string }) => `立即替换 ${plan}（${price}）。对方的 Polar 订阅会变更。`,
             replacesAtRenewal: ({ plan, price }: { plan: string; price: string }) => `在续订时替换 ${plan}（${price}）。`,
+            changesToMonthly: '账单将改为按月结算。',
             granted: ({ plan }: { plan: string }) => `${plan} · 已授予`,
             grantWorth: ({ price }: { price: string }) => `每月价值 ${price}。不会扣费。`,
             grantEndsOn: ({ date }: { date: string }) => `${date} 结束`,

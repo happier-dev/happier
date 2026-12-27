@@ -9802,6 +9802,7 @@ const it: typeof en = {
             endInPast: 'Scegli un momento successivo a ora',
             replacesNow: ({ plan, price }: { plan: string; price: string }) => `Sostituisce ${plan} (${price}) subito. Il suo abbonamento Polar cambia.`,
             replacesAtRenewal: ({ plan, price }: { plan: string; price: string }) => `Sostituisce ${plan} (${price}) al rinnovo.`,
+            changesToMonthly: 'La fatturazione diventa mensile.',
             granted: ({ plan }: { plan: string }) => `${plan} · concesso`,
             grantWorth: ({ price }: { price: string }) => `Vale ${price} al mese. Non viene addebitato nulla.`,
             grantEndsOn: ({ date }: { date: string }) => `Termina il ${date}`,

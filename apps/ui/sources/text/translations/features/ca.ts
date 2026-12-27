@@ -9794,6 +9794,7 @@ const ca: typeof en = {
             endInPast: 'Tria un moment posterior a ara',
             replacesNow: ({ plan, price }: { plan: string; price: string }) => `Substitueix ${plan} (${price}) ara. La seva subscripció de Polar canvia.`,
             replacesAtRenewal: ({ plan, price }: { plan: string; price: string }) => `Substitueix ${plan} (${price}) quan es renovi.`,
+            changesToMonthly: 'La facturació passa a ser mensual.',
             granted: ({ plan }: { plan: string }) => `${plan} · concedit`,
             grantWorth: ({ price }: { price: string }) => `Val ${price} al mes. No es cobra res.`,
             grantEndsOn: ({ date }: { date: string }) => `Acaba el ${date}`,

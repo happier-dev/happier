@@ -9751,6 +9751,7 @@ const ja: typeof en = {
             endInPast: '現在より後の日時を選んでください',
             replacesNow: ({ plan, price }: { plan: string; price: string }) => `${plan}(${price})を今すぐ置き換えます。Polar のサブスクリプションが変わります。`,
             replacesAtRenewal: ({ plan, price }: { plan: string; price: string }) => `更新時に ${plan}(${price})を置き換えます。`,
+            changesToMonthly: '請求が月払いに変わります。',
             granted: ({ plan }: { plan: string }) => `${plan} · 付与`,
             grantWorth: ({ price }: { price: string }) => `月額 ${price} 相当。料金は発生しません。`,
             grantEndsOn: ({ date }: { date: string }) => `${date} に終了`,

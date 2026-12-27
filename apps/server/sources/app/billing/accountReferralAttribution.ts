@@ -28,17 +28,21 @@ export async function issueCustomerReferralCode(accountId: string): Promise<stri
 export async function claimReferralCode(
     accountId: string,
     code: string,
-    verifyAffiliate: ((accountId: string, code: string) => Promise<string | null>) | undefined,
+    eligibility: Readonly<{
+        isNewPayingCustomer: () => Promise<boolean>;
+        verifyAffiliate?: (accountId: string, code: string) => Promise<string | null>;
+    }>,
 ): Promise<'claimed' | 'unavailable' | 'already_attributed'> {
-    const [existing, owner] = await Promise.all([
-        db.accountReferralAttribution.findUnique({ where: { accountId }, select: { referralCode: true, source: true } }),
-        db.account.findUnique({ where: { customerReferralCode: code }, select: { id: true } }),
-    ]);
+    const existing = await db.accountReferralAttribution.findUnique({
+        where: { accountId }, select: { referralCode: true, source: true },
+    });
     if (existing && existing.source !== 'legacy') {
         return existing.source === 'customer' && existing.referralCode === code ? 'claimed' : 'already_attributed';
     }
+    if (!await eligibility.isNewPayingCustomer()) return 'unavailable';
+    const owner = await db.account.findUnique({ where: { customerReferralCode: code }, select: { id: true } });
     if (owner?.id === accountId) return 'unavailable';
-    const referralCode = owner ? code : await verifyAffiliate?.(accountId, code);
+    const referralCode = owner ? code : await eligibility.verifyAffiliate?.(accountId, code);
     if (!referralCode) return 'unavailable';
     const source = owner ? 'customer' : 'affiliate';
     if (existing) {

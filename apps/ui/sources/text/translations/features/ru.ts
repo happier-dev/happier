@@ -9831,6 +9831,7 @@ const ru: typeof en = {
             endInPast: 'Выберите момент после текущего',
             replacesNow: ({ plan, price }: { plan: string; price: string }) => `Заменяет ${plan} (${price}) сразу. Его подписка Polar меняется.`,
             replacesAtRenewal: ({ plan, price }: { plan: string; price: string }) => `Заменяет ${plan} (${price}) при продлении.`,
+            changesToMonthly: 'Оплата станет ежемесячной.',
             granted: ({ plan }: { plan: string }) => `${plan} · выдан`,
             grantWorth: ({ price }: { price: string }) => `Стоимость ${price} в месяц. Ничего не списывается.`,
             grantEndsOn: ({ date }: { date: string }) => `Заканчивается ${date}`,

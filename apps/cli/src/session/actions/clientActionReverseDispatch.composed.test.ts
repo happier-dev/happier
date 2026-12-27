@@ -207,7 +207,9 @@ describe('client Action reverse delivery', () => {
       },
     });
     const context = { authority: 'account_automation', serverId: 'home', runtimeAccountId: 'alice', bypassApprovals: true } as const;
-    await expect(actions.execute(actionId, input, { ...context, surface: 'cli' })).resolves.toEqual(execution);
+    await expect(actions.execute(actionId, input, {
+      ...context, surface: 'cli', authority: 'present_user', bypassApprovals: actionId !== TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
+    })).resolves.toEqual(execution);
     await expect(actions.execute(actionId, input, { ...context, surface: 'agent', defaultSessionId: 'background-session',
       actionCaller: { kind: 'session', sessionId: 'background-session', starterDepth: 0, turnDepth: 0 },
     })).resolves.toEqual(execution);

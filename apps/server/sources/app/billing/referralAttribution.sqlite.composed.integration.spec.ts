@@ -9,7 +9,7 @@ import { ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/actions/actionIn
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
-import { CustomerReferralLinkV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
+import { CUSTOMER_REFERRAL_LINK_PATH, CustomerReferralLinkV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
@@ -136,7 +136,7 @@ describe('first-touch web subscription referral attribution', () => {
         }
     });
 
-    it('issues the own link without a question and claims through person approval for the Session requester on a differently owned Machine', async () => {
+    it('issues the own link without a question and claims through approval or saved Allow for the Session requester on a differently owned Machine', async () => {
         const installed = await db.account.create({ data: { encryptionMode: 'plain' } });
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machineId = randomUUID();
@@ -168,8 +168,7 @@ describe('first-touch web subscription referral attribution', () => {
         billingRoutes(app, { env, fetchImpl });
         try {
             const endpoint = await app.listen({ host: '127.0.0.1', port: 0 });
-            const settings = setActionApprovalOverride({ settings: normalizeActionsSettingsV1(),
-                actionId: CUSTOMER_REFERRAL_CLAIM_ACTION_ID, surface: 'agent', approvalRequired: false });
+            let settings = normalizeActionsSettingsV1();
             const host = async (accountId: string) => {
                 const token = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
                 const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
@@ -219,6 +218,17 @@ describe('first-touch web subscription referral attribution', () => {
                 accountId: requester.id, tokenId: randomUUID(),
                 label: await preparePlainAccountApiTokenLabel(requester.id, 'Referral MCP catalog'),
             });
+            const tokenLink = await app.inject({ method: 'POST', url: CUSTOMER_REFERRAL_LINK_PATH,
+                headers: { authorization: `Bearer ${pat.token}` }, payload: {},
+            });
+            expect(tokenLink.statusCode).toBe(200);
+            const tokenCode = CustomerReferralLinkV1Schema.parse(tokenLink.json()).code;
+            expect(tokenCode).not.toBe(code);
+            expect((await db.account.findUniqueOrThrow({ where: { id: requester.id } })).customerReferralCode).toBe(tokenCode);
+            expect(await issuer.execute(CUSTOMER_REFERRAL_CLAIM_ACTION_ID, { referralCode: tokenCode }, { ...ownAgent,
+                actionRequestAttributionV1: { requestRef: 'guest-claim', requester: { serverId, accountId: requester.id },
+                    persona: { serverId, sessionId: ownSessionId }, origin: null },
+            })).toMatchObject({ ok: false, errorCode: 'permission_denied' });
             const referralTool = getActionSpec(CUSTOMER_REFERRAL_CLAIM_ACTION_ID).bindings?.mcpToolName;
             const listTools = async (token: string) => {
                 const reply = await app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp',
@@ -239,15 +249,11 @@ describe('first-touch web subscription referral attribution', () => {
             const frame = readRemoteMcpTestResponse(mcp) as { result: { content: { text: string }[] } };
             const mcpApproval = JSON.parse(frame.result.content[0]!.text);
             expect(mcpApproval).toMatchObject({ errorCode: 'approval_required', details: { artifactId: expect.any(String) } });
-            const automationDecision = await claimant.execute(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
-                { artifactId: mcpApproval.details.artifactId, decision: 'approve' },
-                { ...claimant.context, surface: 'rpc', authority: 'account_automation' });
-            expect(automationDecision).toMatchObject({ ok: false, errorCode: 'present_user_required' });
             const readClaim = async (artifactId: string) => {
                 const result = await claimant.execute(APPROVAL_REQUEST_GET_ACTION_ID_V1, { artifactId });
                 return ApprovalRequestGetResultV1Schema.parse(result.ok && result.result).request;
             };
-            expect(await readClaim(mcpApproval.details.artifactId)).toMatchObject({ status: 'open', deciderRequirement: 'person' });
+            expect(await readClaim(mcpApproval.details.artifactId)).toMatchObject({ status: 'open' });
 
             const agent = { ...claimant.context, surface: 'agent' as const, authority: 'account_automation' as const,
                 defaultSessionId: sessionId, defaultSessionMachineId: machineId,
@@ -262,12 +268,19 @@ describe('first-touch web subscription referral attribution', () => {
             }, sessionId, { actionRequestId: randomUUID() });
             expect(agentAsk).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
             const claim = ActionApprovalRequestCreatedResultSchema.parse(agentAsk.ok && agentAsk.result);
-            expect(await readClaim(claim.artifactId)).toMatchObject({ status: 'open', deciderRequirement: 'person',
+            expect(await readClaim(claim.artifactId)).toMatchObject({ status: 'open',
                 executionOriginV1: { accountId: requester.id, caller: { kind: 'session', sessionId } },
             });
             expect(await issuer.decide(claim.artifactId)).toMatchObject({ ok: false, errorCode: 'approval_not_found' });
             expect(await db.accountReferralAttribution.findUnique({ where: { accountId: requester.id } })).toBeNull();
             expect(providerAccounts).toEqual([]);
+            settings = setActionApprovalOverride({ settings, actionId: CUSTOMER_REFERRAL_CLAIM_ACTION_ID,
+                surface: 'agent', approvalRequired: false });
+            expect(await bridge.executeActionByToolName(ACTION_EXECUTE_TOOL_NAME, {
+                actionId: CUSTOMER_REFERRAL_CLAIM_ACTION_ID, input: { referralCode: code },
+            }, sessionId, { actionRequestId: randomUUID() })).toMatchObject({ ok: true, result: { ok: true } });
+            expect(await claimant.execute(CUSTOMER_REFERRAL_CLAIM_ACTION_ID, { referralCode: code }))
+                .toMatchObject({ ok: true, result: { ok: true } });
             const approvedClaim = await claimant.decide(claim.artifactId);
             const claimRefusal = approvedClaim.ok ? null : {
                 errorCode: approvedClaim.errorCode,

@@ -9711,6 +9711,7 @@ const zhHant: typeof en = {
             endInPast: '請選擇晚於現在的時間',
             replacesNow: ({ plan, price }: { plan: string; price: string }) => `立即取代 ${plan}（${price}）。對方的 Polar 訂閱會變更。`,
             replacesAtRenewal: ({ plan, price }: { plan: string; price: string }) => `在續訂時取代 ${plan}（${price}）。`,
+            changesToMonthly: '帳單將改為按月結算。',
             granted: ({ plan }: { plan: string }) => `${plan} · 已授予`,
             grantWorth: ({ price }: { price: string }) => `每月價值 ${price}。不會扣款。`,
             grantEndsOn: ({ date }: { date: string }) => `${date} 結束`,

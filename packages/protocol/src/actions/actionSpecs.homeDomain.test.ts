@@ -938,27 +938,25 @@ describe('Home and Teams Action family', () => {
     expect(spec.changesAccount).toBe(true);
   });
 
-  it.each([
-    [CUSTOMER_REFERRAL_CLAIM_ACTION_ID, 'claim'],
-  ] as const)('offers %s through the existing protected approval on customer surfaces', (actionId, command) => {
+  it('lets a typed referral claim run directly and makes automation Ask by default', () => {
+    const actionId = CUSTOMER_REFERRAL_CLAIM_ACTION_ID;
     const spec = getActionSpec(actionId);
-    expect(spec.cli?.commands ?? []).toContainEqual({ path: ['plans', 'referral', command], visibility: 'canonical' });
-    expect(spec.bindings?.mcpToolName).toBe(`plans_referral_${command}`);
+    expect(spec.cli?.commands ?? []).toContainEqual({ path: ['plans', 'referral', 'claim'], visibility: 'canonical' });
+    expect(spec.bindings?.mcpToolName).toBe('plans_referral_claim');
     expect(PublicActionIdSchema.safeParse(actionId).success).toBe(false);
-    for (const surface of ['cli', 'agent', 'mcp'] as const) {
-      expect(resolveActionSurfaceAvailability({ actionId, surface })).toMatchObject({ available: true });
-      expect(resolveActionApprovalRouting({ actionId, spec, input: {},
-        context: { surface, authority: 'account_automation' } }))
-        .toMatchObject({ required: true, deciderRequirement: 'person' });
+    const input = { referralCode: 'test-referral' };
+    const defaults = normalizeActionsSettingsV1();
+    for (const surface of ['cli', 'ui'] as const) {
+      expect(resolveActionApprovalRouting({ actionId, spec, input, settings: defaults,
+        context: { surface, authority: 'present_user', actionCaller: { kind: 'host' } } }).required).toBe(false);
     }
-    const settings = setActionApprovalOverride({ settings: normalizeActionsSettingsV1(), actionId,
-      surface: 'cli', approvalRequired: false });
-    expect(resolveActionApprovalRouting({ actionId, spec, input: {}, settings,
-      context: { surface: 'cli', authority: 'present_user' } }))
-      .toMatchObject({ required: true, deciderRequirement: 'person' });
-    expect(resolveActionApprovalRouting({ actionId, spec, input: {}, settings,
-      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } }))
-      .toMatchObject({ required: false });
+    for (const surface of ['agent', 'mcp'] as const) {
+      const context = { surface, authority: 'account_automation' } as const;
+      expect(resolveActionSurfaceAvailability({ actionId, surface })).toMatchObject({ available: true });
+      expect(resolveActionApprovalRouting({ actionId, spec, input, context, settings: defaults }).required).toBe(true);
+      const settings = setActionApprovalOverride({ settings: defaults, actionId, surface, approvalRequired: false });
+      expect(resolveActionApprovalRouting({ actionId, spec, input, context, settings }).required).toBe(false);
+    }
   });
 
   it('keeps invitation bearer URLs out of Action observations without changing caller result schemas', () => {

@@ -55,7 +55,8 @@ export async function readHomePolarRefundRetrySubscriptionIdInTx(tx: Tx, account
         select: { summary: true },
     });
     const detail = event && parseHomeAdministrationEventDetailV1(action, event.summary);
-    if (detail?.action === action && detail.summary.timing === "now" && detail.summary.refundStatus === "refused") {
+    if (detail?.action === action && detail.summary.timing === "now" && detail.summary.refundStatus === "refused"
+        && detail.summary.refundReason !== "no_verified_order" && detail.summary.refundReason !== "already_refunded") {
         return detail.summary.subscriptionId;
     }
 }

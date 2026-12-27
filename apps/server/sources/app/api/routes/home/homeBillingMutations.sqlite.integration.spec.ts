@@ -4,7 +4,7 @@ import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
-import { HomeBillingBulkApplyResultV1Schema } from "@happier-dev/protocol/home/governance";
+import { HomeBillingBulkApplyResultV1Schema, HomeBillingPersonGetResultV1Schema } from "@happier-dev/protocol/home/governance";
 
 import { auth } from "@/app/auth/auth";
 import { writeProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
@@ -153,7 +153,8 @@ describe("Home billing mutations", () => {
         }
     });
 
-    it.each([false, true])("reports an unavailable refund beside completed Polar cancellation with a Team payer: %s", async (seated) => {
+    it.each(["no-order", "team-covered", "already-refunded", "outage"] as const)("shows refund retry only for a recoverable refusal after cancellation: %s", async (scenario) => {
+        const seated = scenario === "team-covered";
         const savedConfig = process.env.HAPPIER_PLANS__CONFIG;
         const savedToken = process.env.POLAR_ACCESS_TOKEN;
         const planId = seated ? "pro" : "plus";
@@ -165,7 +166,7 @@ describe("Home billing mutations", () => {
         });
         process.env.POLAR_ACCESS_TOKEN = "test-token";
         const endsAt = new Date(Date.now() + 86_400_000);
-        const target = await db.account.create({ data: { publicKey: `billing-refund-no-order-target-${seated}`, encryptionMode: "plain",
+        const target = await db.account.create({ data: { publicKey: `billing-refund-no-order-target-${scenario}`, encryptionMode: "plain",
             plan: planId, planSource: "polar", planEndsAt: endsAt, planRenews: true } });
         await inTx(tx => writeProviderPlanCandidatesInTx(tx, target.id, [{ planId, source: "polar",
             endsAt, renews: true, voiceBillingBlocked: false,
@@ -175,6 +176,11 @@ describe("Home billing mutations", () => {
             await db.teamMembership.create({ data: { teamId: team.id, accountId: target.id, role: "member", status: "active" } });
         }
         let cancelled = false;
+        const alreadyRefunded = scenario === "already-refunded";
+        const order = { id: "last-order", status: "paid", paid: true, net_amount: alreadyRefunded ? 699 : 0,
+            currency: "usd", subscription_id: "polar-no-order", customer: { external_id: target.id },
+            metadata: { reference_id: target.id }, created_at: "2026-12-01T00:00:00Z",
+        };
         const calls: string[] = [];
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const path = new URL(String(input)).pathname;
@@ -187,7 +193,16 @@ describe("Home billing mutations", () => {
                 cancelled = true;
                 return new Response(null, { status: 204 });
             }
-            if (path === "/v1/orders/") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
+            if (path === "/v1/orders/") {
+                if (scenario === "outage") return new Response(null, { status: 503 });
+                return Response.json({ items: [order], pagination: { max_page: 1, total_count: 1 } });
+            }
+            if (alreadyRefunded && path === "/v1/orders/last-order") {
+                return Response.json({ ...order, status: "refunded", refunded_amount: 699 });
+            }
+            if (alreadyRefunded && path === "/v1/refunds/" && (init?.method ?? "GET") === "GET") {
+                return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
+            }
             throw new Error(`unexpected Polar call: ${path}`);
         });
         const originalFetch = globalThis.fetch;
@@ -199,7 +214,7 @@ describe("Home billing mutations", () => {
         enableAuthentication(typed);
         homeGovernanceRoutes(typed);
         try {
-            const owner = await db.account.create({ data: { publicKey: `billing-refund-no-order-owner-${seated}`, homeRole: "owner", encryptionMode: "plain" } });
+            const owner = await db.account.create({ data: { publicKey: `billing-refund-no-order-owner-${scenario}`, homeRole: "owner", encryptionMode: "plain" } });
             const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
                 kind: "account", authority: "present_user",
                 authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
@@ -214,15 +229,28 @@ describe("Home billing mutations", () => {
             });
             expect(response.statusCode).toBe(200);
             expect(response.json()).toMatchObject({ kind: "polar", subscriptionId: "polar-no-order",
-                refund: { status: "refused", reason: "no_verified_order" },
+                refund: { status: "refused", reason: scenario === "outage"
+                    ? "provider_unavailable" : alreadyRefunded ? "already_refunded" : "no_verified_order" },
             });
             expect(calls).toContain("DELETE /v1/subscriptions/polar-no-order");
             expect(calls.some((call) => call.startsWith("POST /v1/refunds"))).toBe(false);
+            const after = await readPerson();
+            expect(after.statusCode, after.body).toBe(200);
+            const person = HomeBillingPersonGetResultV1Schema.parse(after.json());
+            expect(person.polarRefundRetrySubscriptionId).toBe(scenario === "outage" ? "polar-no-order" : undefined);
+            if (scenario === "no-order") {
+                // Older cancellations recorded the refusal without a reason.
+                await db.homeAdministrationEvent.updateMany({
+                    where: { action: "billing.plan.cancel", targetKind: "account", targetId: target.id },
+                    data: { summary: { revoked: 0, subscriptionId: "polar-no-order", timing: "now", refundStatus: "refused" } },
+                });
+                const legacy = await readPerson();
+                expect(legacy.statusCode, legacy.body).toBe(200);
+                expect(HomeBillingPersonGetResultV1Schema.parse(legacy.json()).polarRefundRetrySubscriptionId).toBe("polar-no-order");
+            }
             if (before) {
-                const after = await readPerson();
                 expect(before.statusCode, before.body).toBe(200);
-                expect(after.statusCode, after.body).toBe(200);
-                expect(after.json().effective).toMatchObject({ planId: "pro", source: "team" });
+                expect(person.effective).toMatchObject({ planId: "pro", source: "team" });
                 expect(before.json()).toMatchObject({
                     effective: { planId: "pro", source: "polar" },
                     polarCancellationPlans: { now: after.json().effective.planId, periodEnd: "pro" },

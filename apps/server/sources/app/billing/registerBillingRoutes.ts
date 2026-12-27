@@ -114,8 +114,9 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
         }
     });
     app.post(CUSTOMER_REFERRAL_LINK_PATH, {
-        preHandler: [app.authenticate, requirePresentUser],
-        schema: { response: { 200: CustomerReferralLinkV1Schema, 403: PresentUserRequiredResponseSchema, 404: CustomerReferralUnavailableV1Schema } },
+        preHandler: [app.authenticate],
+        config: { allowApiToken: true },
+        schema: { response: { 200: CustomerReferralLinkV1Schema, 404: CustomerReferralUnavailableV1Schema } },
     }, async (request, reply) => {
         if (!polar || !hasCustomerReferralPrice(referralPlans(deps.env ?? await readRequestHomeEnv(request)))) return reply.code(404).send({ error: 'referral_unavailable' });
         const code = await issueCustomerReferralCode(request.userId);
@@ -137,13 +138,15 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
             },
         },
     }, async (request, reply) => {
-        const plans = referralPlans(deps.env ?? await readRequestHomeEnv(request));
-        if (!polar || !plans) return reply.code(404).send({ error: 'referral_unavailable' });
         try {
-            if (await readNewPayingCustomerStatus(polar, request.userId, plans) !== 'new') {
-                return reply.code(404).send({ error: 'referral_unavailable' });
-            }
-            const result = await claimReferralCode(request.userId, request.body.referralCode, verifyAffiliate);
+            const result = await claimReferralCode(request.userId, request.body.referralCode, {
+                isNewPayingCustomer: async () => {
+                    const plans = referralPlans(deps.env ?? await readRequestHomeEnv(request));
+                    return polar !== null && plans !== null
+                        && await readNewPayingCustomerStatus(polar, request.userId, plans) === 'new';
+                },
+                verifyAffiliate,
+            });
             if (result === 'unavailable') return reply.code(404).send({ error: 'referral_unavailable' });
             if (result === 'already_attributed') return reply.code(409).send({ error: 'referral_already_attributed' });
             return reply.send({ ok: true });

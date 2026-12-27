@@ -8,7 +8,7 @@ import { AccountDisplayProfileV1Schema } from '../../account/accountDisplayProfi
 import { AccountPlanQuotaV1Schema, PlanIntervalV1Schema } from '../../plans/accountPlanV1.js';
 import { TeamRoleV1Schema } from '../../teams/team.js';
 import { TeamArtifactCustodyLossV1Schema } from '../../artifacts/artifactOwnerV1.js';
-import { HomeAdministrationEventV1Schema } from './audit.js';
+import { HomeAdministrationEventV1Schema, HomeBillingRefundRefusalReasonV1Schema } from './audit.js';
 import { AccountStatusV1Schema, HomeRoleV1Schema } from './roles.js';
 
 /** Explicit identity reclaim: reason is audited and notice is disclosed to the target Account. */
@@ -276,8 +276,7 @@ export const HomeBillingPlanCancelResultV1Schema = lazyZodSchema(() => z.discrim
       z.strictObject({ status: z.literal('not_requested') }),
       z.strictObject({ status: z.literal('submitted'), orderId: z.string(), refundId: z.string(),
         amountCents: z.number().check(z.int(), z.positive()), providerStatus: z.enum(['pending', 'succeeded']) }),
-      z.strictObject({ status: z.literal('refused'), reason: z.enum(['no_verified_order', 'already_refunded',
-        'provider_mismatch', 'attempt_already_started', 'provider_unavailable', 'provider_rejected']),
+      z.strictObject({ status: z.literal('refused'), reason: HomeBillingRefundRefusalReasonV1Schema,
         providerStatus: z.optional(z.number().check(z.int(), z.minimum(400), z.maximum(499))) }),
       z.strictObject({ status: z.literal('outcome_unknown'), orderId: z.string() }),
     ]),

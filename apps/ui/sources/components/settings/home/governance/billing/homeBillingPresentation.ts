@@ -116,6 +116,21 @@ export function homeBillingRenewingPayer(
   );
 }
 
+/** What the Home lists for the payer's plan (a store's own price may differ by region). */
+export function homeBillingPayerPrice(
+  payer: ProviderPlan | null,
+  plans: HomePlans | null,
+  locale?: string,
+): string | null {
+  if (!payer || !plans || !showsHostedPrices()) return null;
+  const interval = payer.interval ?? 'month';
+  const price = plans.plans.find((plan) => plan.id === payer.planId)
+    ?.prices.find((price) => price.interval === interval);
+  if (!price) return null;
+  const amount = formatMinorAmount(price.amountMinor, price.currency, locale);
+  return interval === 'year' ? amount + t('planInterval.perYear') : amount;
+}
+
 function homeBillingPlanEnded({ effective }: HomeBillingPersonGetResultV1): boolean {
   return effective.endsAt !== null && effective.endsAt <= Date.now();
 }
@@ -138,18 +153,10 @@ export function homeBillingFacts(
   const payer = person.providerFactsVerified
     ? homeBillingRenewingPayer(person)
     : null;
-  // What the Home lists for the payer's plan (a store's own price may differ by region).
-  const payerPlan = payer && plans && showsHostedPrices()
-    ? plans.plans.find((plan) => plan.id === payer.planId)
-    : null;
-  const payerInterval = payer?.interval ?? 'month';
-  const payerPrice = payerPlan?.prices.find((price) => price.interval === payerInterval);
-  const price = payerPrice
-    ? formatMinorAmount(payerPrice.amountMinor, payerPrice.currency, locale)
-    : null;
+  const price = homeBillingPayerPrice(payer, plans, locale);
   if (price) {
-    facts.push(payerInterval === 'year'
-      ? `${price}${t('planInterval.perYear')}`
+    facts.push(payer?.interval === 'year'
+      ? price
       : t('homeGovernance.billing.sheets.perMonth', { price }));
   }
   if (effective.endsAt !== null) {

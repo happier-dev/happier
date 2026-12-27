@@ -259,8 +259,8 @@ describe('a person’s Plan & usage', () => {
     expect(hasTestId(screen, 'home-billing-person-limits')).toBe(true);
   });
 
-  it('shows the verified yearly payer’s amount without quoting a monthly charge', async () => {
-    const catalog = homePlansFixture({ planIds: ['plus'] });
+  it('shows the verified yearly price in the header and the change to monthly in Set plan', async () => {
+    const catalog = homePlansFixture({ planIds: ['plus', 'pro'] });
     const plus = catalog.plans.find((plan) => plan.id === 'plus')!;
     const home = await addHome({
       person: {
@@ -270,9 +270,9 @@ describe('a person’s Plan & usage', () => {
           { planId: 'plus', source: 'polar', endsAt: RENEWS_AT, renews: true, interval: 'year' },
         ],
       },
-      plans: { body: { ...catalog, plans: [{ ...plus, prices: [
-        ...plus.prices, { interval: 'year', amountMinor: 6_900, currency: 'usd' },
-      ] }] } },
+      plans: { body: { ...catalog, plans: catalog.plans.map((plan) => plan.id === plus.id
+        ? { ...plan, prices: [...plan.prices, { interval: 'year', amountMinor: 6_900, currency: 'usd' }] }
+        : plan) } },
     });
     const screen = await renderWithBilling(home);
     await waitForHomeGovernance(() => {
@@ -280,6 +280,14 @@ describe('a person’s Plan & usage', () => {
       expect(subtitle).toContain(`69${t('planInterval.perYear')}`);
       expect(subtitle).not.toContain('6.99');
     });
+    await openSheet(screen, 'home-billing-person-set-plan', 'home-billing-set-plan-body');
+    await press(screen, 'home-billing-set-plan-plan:pro');
+    const receipt = screen.tree.root.findByProps({ testID: 'home-billing-set-plan-prices' }).props.entries[0];
+    expect(receipt).toMatchObject({ value: '$19', unit: t('planSurface.perMonthShort') });
+    expect(receipt.description).toContain(`$69${t('planInterval.perYear')}`);
+    expect(receipt.description).not.toContain('$6.99');
+    expect(screen.tree.root.findByType('ModalChromeFacts').props.chrome.subtitle)
+      .toContain(t('homeGovernance.billing.sheets.changesToMonthly'));
   });
 
   it('fires no billing request for an admin who isn’t an owner', async () => {

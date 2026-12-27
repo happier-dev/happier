@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { isActionAllowedByProfileDefaultV1 } from './actionReadOnlyProfile.js';
+import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
 import { ACTION_IDS } from './actionIds.js';
 import type { ActionId } from './actionIds.js';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
@@ -6084,6 +6085,13 @@ describe('plugin-surface approval posture (§4.1)', () => {
       }).required,
     ).toBe(true);
   });
+});
+
+it('lets the person open Team checkout from a typed command without another approval', () => {
+  const actionId = TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1;
+  expect(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), settings: EMPTY_SETTINGS,
+    context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } },
+  }).required).toBe(false);
 });
 
 describe('a connected assistant, which the person connected themselves', () => {

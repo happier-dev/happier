@@ -9788,6 +9788,7 @@ const pt: typeof en = {
             endInPast: 'Escolha um momento posterior a agora',
             replacesNow: ({ plan, price }: { plan: string; price: string }) => `Substitui ${plan} (${price}) agora. A subscrição Polar da pessoa muda.`,
             replacesAtRenewal: ({ plan, price }: { plan: string; price: string }) => `Substitui ${plan} (${price}) quando renovar.`,
+            changesToMonthly: 'A faturação passa a ser mensal.',
             granted: ({ plan }: { plan: string }) => `${plan} · concedido`,
             grantWorth: ({ price }: { price: string }) => `Vale ${price} por mês. Não é cobrado nada.`,
             grantEndsOn: ({ date }: { date: string }) => `Termina a ${date}`,
