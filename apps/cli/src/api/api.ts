@@ -1805,6 +1805,10 @@ export class ApiClient {
     const registrationServerUrl = resolveServerHttpBaseUrl();
     const registrationCredentials = this.credential;
     let incumbentRow = managedBootstrap ? null : await this.readPublishedMachineRow(opts.machineId);
+    if (incumbentRow?.replacementSource === 'manual' && incumbentRow.replacedByMachineId) {
+      // The retired Machine keeps its historical content, including its original encryption mode.
+      throw new MachineReplacedError(opts.machineId, incumbentRow.replacedByMachineId, true);
+    }
     if (incumbentRow && accountMode === 'plain'
       && !isPlainMachineDataKeyMarker(incumbentRow.dataEncryptionKey)) {
       if (!this.credential.encryption) throw new MachineContentKeyUnavailableError(opts.machineId);
@@ -1940,7 +1944,7 @@ export class ApiClient {
       const raw = response.data.machine;
       const replacementMachineId = readReplacementMachineId(raw);
       if (replacementMachineId) {
-        throw new MachineReplacedError(opts.machineId, replacementMachineId);
+        throw new MachineReplacedError(opts.machineId, replacementMachineId, raw.replacementSource === 'manual');
       }
       if (response.data.installationBindingStatus === MACHINE_INSTALLATION_BINDING_STALE && registrationIdentity?.installationBinding) {
         await forgetStalePairedInstallationBinding(registrationIdentity.installationBinding);
@@ -2036,7 +2040,7 @@ export class ApiClient {
         if (body?.error === 'machine_replaced' || body?.error === 'machine-replaced') {
           const replacementMachineId = readReplacementMachineId(body);
           if (replacementMachineId) {
-            throw new MachineReplacedError(opts.machineId, replacementMachineId);
+            throw new MachineReplacedError(opts.machineId, replacementMachineId, body.replacementSource === 'manual');
           }
         }
       }

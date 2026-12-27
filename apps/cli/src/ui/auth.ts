@@ -58,7 +58,7 @@ import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { ensureMachineRegistered } from '@/api/machine/ensureMachineRegistered';
-import { isMachineSignInRePairRequiredError, MachineSignInRePairUnavailableError } from '@/api/machine/machineRegistrationErrors';
+import { MachineSignInRePairUnavailableError } from '@/api/machine/machineRegistrationErrors';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { initialMachineMetadata } from '@/daemon/machine/metadata';
@@ -1325,17 +1325,13 @@ export async function registerMachineWithAuthenticatedHomeRuntime(input: Readonl
         const api = await ApiClient.create(input.credentials);
         const approvedRePair = input.approvedPairing && !input.rePair
             ? await resolveApprovedMachineSignInRePair(input.credentials.token) : null;
-        const register = (rePairInstallation?: MachineInstallationIdentityV1) => ensureMachineRegistered({
+        const registration = await ensureMachineRegistered({
             api,
             machineId,
             metadata: initialMachineMetadata,
             caller: 'auth.login',
-            ...(rePairInstallation ? { rePairInstallation } : {}),
-        });
-        // The refused ordinary registration is already recorded, so it stands if the re-pair is refused too.
-        const registration = await register(input.rePair?.installation).catch(error => {
-            if (!approvedRePair || !isMachineSignInRePairRequiredError(error)) throw error;
-            return register(approvedRePair.installation);
+            ...(input.rePair ? { rePairInstallation: input.rePair.installation } : {}),
+            ...(approvedRePair ? { approvedRePairInstallation: approvedRePair.installation, approvedSignInStored: true } : {}),
         });
         return { machineId: registration.machineId };
     });

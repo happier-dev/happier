@@ -76,7 +76,7 @@ export class MachineReplacedError extends Error {
     readonly machineId: string;
     readonly replacementMachineId: string;
 
-    constructor(machineId: string, replacementMachineId: string) {
+    constructor(machineId: string, replacementMachineId: string, readonly manuallyReplaced = false) {
         super(`Machine replaced: ${machineId} was replaced by ${replacementMachineId}`);
         this.name = 'MachineReplacedError';
         this.machineId = machineId;
