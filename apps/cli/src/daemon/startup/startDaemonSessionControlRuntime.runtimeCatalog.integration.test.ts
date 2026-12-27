@@ -18,6 +18,8 @@ import { ConnectedServiceQuotasCoordinator } from '@/daemon/connectedServices/qu
 import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '@/daemon/connectedServices/accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
 import { computeConnectedServiceAccessTokenFingerprint } from '@/daemon/connectedServices/refresh/credentialFreshness/tokenFingerprint';
 import { recordClaudeRuntimeProviderAccountUsageSnapshot } from '../../../../../packages/plugins/claude/src/agent/runtime/accountUsage';
+import { readCodexOrdinaryUsageAllowed } from '../../../../../packages/plugins/codex/src/agent/auth/services/quota/rateLimitSnapshot';
+import { mapCodexRateLimitSnapshotToProviderAccountUsageSnapshot } from '../../../../../packages/plugins/codex/src/agent/auth/services/usage/snapshot';
 import { createPersistedTakeoverAdmissionWaiter } from '../spawn/persistedTakeoverAdmission';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { sealManagedControllerActionCodecV1, openManagedControllerActionCodecV1, openManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -16587,10 +16589,17 @@ describe('startDaemonSessionControlRuntime', () => {
         } finally { cancellation.abort(); transport.mockRestore(); readCredential.mockRestore(); writeUsage.mockRestore(); await runtime.stopControlServer(); }
     });
 
-    it.each(['provider-clock', 'receipt-clock'] as const)(
+    it.each(['provider-clock', 'receipt-clock', 'provider-blocked', 'rounded-spend-cap'] as const)(
       'normalizes qualified account usage to the current registered generation before persistence and quota policy (%s)',
       async (clockSource) => {
         const rawZero = clockSource === 'receipt-clock';
+        const codexRecoveryCase = clockSource === 'provider-blocked' || clockSource === 'rounded-spend-cap';
+        const codexRawUsage = clockSource === 'provider-blocked'
+            ? { ordinaryUsageAllowed: false, rateLimits: { primary: { usedPercent: 20 } } }
+            : { rateLimits: { limitId: 'gateway', limitName: 'Gateway', primary: null, secondary: null,
+                individualLimit: { unit: 'usd', limit: '100.00', used: '99.75', remainingPercent: 0, resetsAt: 1_800_000_000 },
+                spendControlReached: false,
+            } };
         const receivedAtMs = 200_000;
         let nowMs = rawZero ? receivedAtMs : 2_000;
         let receivingRawZero = false;
@@ -16796,6 +16805,65 @@ describe('startDaemonSessionControlRuntime', () => {
         });
 
         const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
+        if (codexRecoveryCase) {
+            const scheduler = controlServerInput?.runtimeAuthRecoveryScheduler;
+            if (!scheduler?.settleResultByKey || !scheduler.markProviderOutcomeProofByIdentity || !controlServerInput?.handleProviderAccountUsageSnapshot) {
+                throw new Error('Expected the daemon usage intake and recovery scheduler');
+            }
+            const sessionId = 'sess_usage_group';
+            const serviceId = CODEX_QUALIFIED_SERVICE_KEY;
+            const groupId = 'team';
+            const profileId = 'primary';
+            const resetsAtMs = 100_000;
+            const clock = vi.spyOn(Date, 'now').mockReturnValue(800);
+            onTestFinished(() => { clock.mockRestore(); });
+            const { attemptId } = await scheduler.beginClassifiedFailure({ sessionId, switchesThisTurn: 0,
+                classification: { kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, groupId, profileId, groupGeneration: 7,
+                    resetsAtMs, retryAfterMs: null, quotaScope: 'account', providerLimitId: null, action: null, planType: null,
+                    rateLimits: null, expectedCredentialRevision: credentialRevision, source: 'structured_provider_error' },
+            });
+            await scheduler.settleResultByKey({ sessionId, serviceId, groupId, profileId, expectedAttemptId: attemptId,
+                result: { status: 'no_eligible_member', generation: 7, groupExhausted: true, retryAtMs: resetsAtMs, excluded: [] },
+                classificationFailureKind: 'usage_limit', classificationResetsAtMs: resetsAtMs });
+            const [waiting] = scheduler.readForSession(sessionId);
+            expect(waiting?.nextRetryAtMs).toBe(resetsAtMs);
+            const settleProof = vi.spyOn(scheduler, 'markProviderOutcomeProofByIdentity');
+            clock.mockReturnValue(nowMs);
+
+            const transport = vi.spyOn(accountUsageControlTransport, 'notifyDaemonProviderAccountUsageSnapshot').mockImplementation(async (body) => ({
+                ok: true,
+                result: await controlServerInput.handleProviderAccountUsageSnapshot!({ ...body, source: body.source ?? undefined }),
+            }));
+            const cancellation = new AbortController();
+            onTestFinished(async () => { cancellation.abort(); transport.mockRestore(); await runtime.stopControlServer(); });
+            const host = createNativeAgentAccountUsageService({ sessionId, signal: cancellation.signal,
+                session: { getMetadataSnapshot: () => ({ path: '/tmp/project', host: 'test', homeDir: '/tmp/home', happyHomeDir: '/tmp/happier',
+                    happyLibDir: '/tmp/lib', happyToolsDir: '/tmp/tools' }) },
+            });
+            const source = { serviceId, env: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+                kind: 'group', serviceId, groupId, activeProfileId: profileId, fallbackProfileId: profileId, generation: 7, credentialRevision,
+            }]) } };
+            const ordinaryUsageAllowed = readCodexOrdinaryUsageAllowed(codexRawUsage);
+            const record = {
+                snapshot: mapCodexRateLimitSnapshotToProviderAccountUsageSnapshot({
+                    subject: { providerId: 'codex', kind: 'providerSubject', accountSubjectId: 'acct_group_usage', proof: 'connected_service_provider_account_id' },
+                    rawSnapshot: codexRawUsage, observedAtMs: 1_000, fetchedAtMs: 1_000,
+                }),
+                ...(ordinaryUsageAllowed === null ? {} : { ordinaryUsageAllowed }),
+                source,
+            };
+            expect(await host.recordSnapshot(record)).toMatchObject({ status: 'recorded' });
+            releasePolicy();
+            await vi.waitFor(() => expect(handleAccountUsageChanged).toHaveBeenCalledOnce());
+            if (clockSource === 'provider-blocked') {
+                await new Promise<void>((resolve) => setImmediate(resolve));
+                expect(settleProof).not.toHaveBeenCalled();
+                expect(scheduler.readForSession(sessionId)).toEqual([waiting]);
+            } else {
+                await vi.waitFor(() => expect(scheduler.readForSession(sessionId)).toEqual([]));
+            }
+            return;
+        }
         const proofScheduler = controlServerInput!.runtimeAuthRecoveryScheduler as unknown as {
             markProviderOutcomeProofByIdentity: (input: unknown) => Promise<unknown>;
         };

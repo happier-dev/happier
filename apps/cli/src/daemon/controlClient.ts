@@ -551,6 +551,7 @@ export async function notifyDaemonProviderAccountUsageSnapshot(
     credentialFingerprint?: string | null;
     sourceProviderAccountId?: string;
     policyDisposition?: 'evidence_only';
+    ordinaryUsageAllowed?: boolean;
   }>,
   options: DaemonControlRequestOptions = {},
 ): Promise<{ error?: string } | any> {
@@ -564,6 +565,7 @@ export async function notifyDaemonProviderAccountUsageSnapshot(
     ...(body.credentialFingerprint !== undefined ? { credentialFingerprint: body.credentialFingerprint } : {}),
     ...(body.sourceProviderAccountId ? { sourceProviderAccountId: body.sourceProviderAccountId } : {}),
     ...(body.policyDisposition ? { policyDisposition: body.policyDisposition } : {}),
+    ...(body.ordinaryUsageAllowed === undefined ? {} : { ordinaryUsageAllowed: body.ordinaryUsageAllowed }),
   }, options);
 }
 

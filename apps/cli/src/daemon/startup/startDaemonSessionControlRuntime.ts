@@ -17966,6 +17966,7 @@ export async function startDaemonSessionControlRuntime(
                         materialFingerprint: credentialFingerprint,
                       },
                       snapshot: projected,
+                      ordinaryUsageAllowed: input.ordinaryUsageAllowed,
                     });
                     if (proof.status === 'proof') {
                       quotaProof = {

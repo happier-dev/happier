@@ -973,6 +973,7 @@ export function createDaemonControlApp({
     credentialFingerprint?: string | null;
     sourceProviderAccountId?: string;
     policyDisposition?: 'evidence_only';
+    ordinaryUsageAllowed?: boolean;
   }>) => Promise<unknown>;
   handleProviderAccountUsageAdoption?: (input: Readonly<{
     sessionId: string;
@@ -2958,6 +2959,7 @@ export function createDaemonControlApp({
         credentialFingerprint: z.optional(z.nullable(z.string().check(z.regex(/^sha256:[a-f0-9]{8}$/u)))),
         sourceProviderAccountId: z.optional(z.string().check(z.trim(), z.minLength(1))),
         policyDisposition: z.optional(z.literal('evidence_only')),
+        ordinaryUsageAllowed: z.optional(z.boolean()),
       }),
       response: {
         200: z.object({
@@ -3002,6 +3004,7 @@ export function createDaemonControlApp({
         ...(request.body.credentialFingerprint !== undefined ? { credentialFingerprint: request.body.credentialFingerprint } : {}),
         ...(request.body.sourceProviderAccountId ? { sourceProviderAccountId: request.body.sourceProviderAccountId } : {}),
         ...(request.body.policyDisposition ? { policyDisposition: request.body.policyDisposition } : {}),
+        ...(request.body.ordinaryUsageAllowed === undefined ? {} : { ordinaryUsageAllowed: request.body.ordinaryUsageAllowed }),
       });
       if (!isProviderAccountUsageSnapshotIntakeAccepted(result)) {
         logger.warn('[CONTROL SERVER] Provider account usage snapshot canonical intake failed', {
@@ -5088,6 +5091,7 @@ export function startDaemonControlServer({
 	    credentialFingerprint?: string | null;
     sourceProviderAccountId?: string;
       policyDisposition?: 'evidence_only';
+      ordinaryUsageAllowed?: boolean;
 	  }>) => Promise<unknown>;
 	  handleProviderAccountUsageAdoption?: (input: Readonly<{
 	    sessionId: string;

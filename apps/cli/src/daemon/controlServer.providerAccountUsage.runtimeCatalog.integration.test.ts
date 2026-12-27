@@ -106,8 +106,9 @@ describe('createDaemonControlApp provider account usage routes', () => {
                     source,
                     deriveCredentialFingerprintFromSource: true,
                     credentialFingerprint: 'sha256:deadbeef',
-                sourceProviderAccountId: 'acct_123',
+                    sourceProviderAccountId: 'acct_123',
                     policyDisposition: 'evidence_only',
+                    ordinaryUsageAllowed: false,
                 },
             });
 
@@ -124,6 +125,7 @@ describe('createDaemonControlApp provider account usage routes', () => {
                 credentialFingerprint: 'sha256:deadbeef',
                 sourceProviderAccountId: 'acct_123',
                 policyDisposition: 'evidence_only',
+                ordinaryUsageAllowed: false,
             });
         } finally {
             await app.close();

@@ -60,6 +60,7 @@ type SnapshotRequest = Readonly<{
     sourceProviderAccountId?: string;
     credentialFingerprint?: string;
     policyDisposition?: 'evidence_only';
+    ordinaryUsageAllowed?: boolean;
 }>;
 type PendingSnapshot = Readonly<{
     request: SnapshotRequest;
@@ -396,6 +397,9 @@ export function createNativeAgentAccountUsageService(params: Readonly<{
                     : {}),
                 ...(request.policyDisposition === 'evidence_only'
                     ? { policyDisposition: 'evidence_only' as const }
+                    : {}),
+                ...(typeof request.ordinaryUsageAllowed === 'boolean'
+                    ? { ordinaryUsageAllowed: request.ordinaryUsageAllowed }
                     : {}),
             };
             const pendingKey = snapshotPendingKey(pendingSnapshot);

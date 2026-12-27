@@ -385,7 +385,7 @@ export function mapCodexRateLimitSnapshotToUsageMeters(
  * counts only as a block, because whether it stays true while credits pay is unverified. Null when
  * the snapshot carries neither, as older app-servers do.
  */
-function readCodexOrdinaryUsageAllowed(rawSnapshot: unknown): boolean | null {
+export function readCodexOrdinaryUsageAllowed(rawSnapshot: unknown): boolean | null {
   const root = isRecord(rawSnapshot) ? rawSnapshot : {};
   const explicit = readBoolean(root.ordinaryUsageAllowed ?? root.ordinary_usage_allowed);
   if (explicit !== null) return explicit;

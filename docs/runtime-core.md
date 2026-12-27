@@ -4581,6 +4581,12 @@ works again and settles that recovery, also in a pool. The process keeps reporti
 accounts it was launched with. An in-place sign-in refresh moves only the credential
 revision, so that revision is not compared, and the proof carries the refreshed one.
 
+Codex publishes its explicit ordinary-usage decision alongside the quota reading
+for recovery. The daemon uses it only for fresh, credential-matched readings. A
+provider refusal keeps the wait even when a meter shows quota left. When Codex
+supplies no account-level decision, the meter's exhaustion evidence applies,
+including a spend cap that reports availability at a rounded zero percent.
+
 The Session card shows `resetAtMs` of the recovery record when one belongs to the
 current issue, and the issue's own reset otherwise. Account meters show `resetAtMs`
 of the latest accepted quota reading. A used-up limit without either says that no

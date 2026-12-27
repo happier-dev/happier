@@ -7,6 +7,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY } from '../../../constants.js';
 import { buildAgentAccountUsageRecordId } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
+  AgentAccountUsageRecordSnapshotInput,
   AgentAccountUsageSnapshot,
   AgentExecutionRunConversationEventV1,
   AgentExecutionRunRuntimeContextV1,
@@ -1564,7 +1565,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
   it('publishes group-bound late usage-limit evidence before terminal without a competing recovery report', async () => {
     const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-plugin-usage-limit-recovery-'));
     const settlementOrder: string[] = [];
-    const evidenceRecords: unknown[] = [];
+    const evidenceRecords: AgentAccountUsageRecordSnapshotInput[] = [];
     const recoveryRequests: unknown[] = [];
     try {
       await mkdir(codexHome, { recursive: true });
@@ -1619,8 +1620,8 @@ describe('Codex app-server temporary recoverable turn failures', () => {
             bindingKind: 'group_member',
             groupId: 'team',
           }),
-          recordSnapshot: async (input: unknown) => {
-            if ((input as { policyDisposition?: unknown }).policyDisposition === 'evidence_only') {
+          recordSnapshot: async (input) => {
+            if (input.policyDisposition === 'evidence_only') {
               settlementOrder.push('evidence');
               evidenceRecords.push(input);
             }
@@ -1645,7 +1646,11 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         .toBeGreaterThan(previousReads));
       expect(settled).toBe(false);
       expect(settlementOrder).toEqual([]);
-      clientState.resolveDeferredRateLimitsRead({ rateLimits: { primary: { used_percent: 100 } }, plan_type: 'pro' });
+      clientState.resolveDeferredRateLimitsRead({
+        ordinaryUsageAllowed: false,
+        rateLimits: { primary: { used_percent: 20 } },
+        plan_type: 'pro',
+      });
       const failure = await completion;
       expect(failure).toBeInstanceOf(Error);
       await waitForUsageRecordMatching(
@@ -1654,6 +1659,8 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       );
       expect(recoveryRequests).toEqual([]);
       expect(settlementOrder).toEqual(['evidence', 'terminal']);
+      expect(evidenceRecords[0]?.ordinaryUsageAllowed).toBe(false);
+      expect(evidenceRecords[0]?.snapshot.meters.map(({ remainingPct }) => remainingPct)).toContain(80);
       expect(failure).toMatchObject({
         runtimeAuthClassification: expect.objectContaining({
           kind: 'usage_limit',

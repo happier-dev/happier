@@ -254,6 +254,8 @@ export type AgentAccountUsageSourceContext = Readonly<{
 
 export type AgentAccountUsageRecordSnapshotInput = Readonly<{
   snapshot: AgentAccountUsageSnapshot;
+  /** The provider's explicit ordinary-usage decision for this observation, when available. */
+  ordinaryUsageAllowed?: boolean;
   /** Observed native credential material; the host verifies it against the current source. */
   credentialProof?: Readonly<{ providerAccountId: string; credentialFingerprint: string }>;
   /**

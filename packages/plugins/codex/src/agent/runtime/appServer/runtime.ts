@@ -73,6 +73,7 @@ import { readAgentStartupFailureDetails } from '@happier-dev/plugin-sdk/sessions
 import type { SessionTaskSnapshotEntry } from '@happier-dev/plugin-sdk/sessions/work-state';
 import { ConnectedServiceLimitCategoryV1Schema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { CODEX_RUNTIME_UNAVAILABLE_FOR_AUTH_APPLY } from '../../auth/services/runtime/control/runtimeAuthAdapter.js';
+import { readCodexOrdinaryUsageAllowed } from '../../auth/services/quota/rateLimitSnapshot.js';
 import { readCodexRuntimeRateLimitsSnapshot } from '../../auth/services/quota/runtimeRateLimits.js';
 import { readCodexSessionCatalog, type CodexSessionCatalogReader } from './catalog/index.js';
 import { createCodexGoalControl, createCodexUsageLimitRecoveryControl, setCodexGoal } from '../controls.js';
@@ -1575,8 +1576,10 @@ export function createCodexAppServerRuntime(
         fetchedAtMs: observedAtMs,
         accountLabel: appliedIdentity?.accountLabel ?? verifiedLiveProviderAccount?.providerEmail ?? null,
       });
+      const ordinaryUsageAllowed = readCodexOrdinaryUsageAllowed(rawSnapshot);
       const result = await service.recordSnapshot({
         snapshot,
+        ...(ordinaryUsageAllowed === null ? {} : { ordinaryUsageAllowed }),
         ...(options.policyDisposition ? { policyDisposition: options.policyDisposition } : {}),
         ...(sourceContext && appliedIdentity
           ? { source: { serviceId: appliedIdentity.serviceId } }

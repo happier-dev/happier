@@ -2729,14 +2729,11 @@ export class ConnectedServiceQuotasCoordinator {
     expectedAppliedIdentity: QuotaProbeAppliedIdentity | null;
     snapshotAppliedIdentity: QuotaProbeAppliedIdentity | null;
     snapshot: ConnectedServiceQuotaSnapshotV1;
+    ordinaryUsageAllowed?: boolean;
   }>): QuotaProbeFreshProofResult {
     return resolveQuotaProbeFreshProof({
       nowMs: this.now(),
-      serviceId: input.serviceId,
-      profileId: input.profileId,
-      expectedAppliedIdentity: input.expectedAppliedIdentity,
-      snapshotAppliedIdentity: input.snapshotAppliedIdentity,
-      snapshot: input.snapshot,
+      ...input,
     });
   }
 
