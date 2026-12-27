@@ -2286,6 +2286,16 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         })
       : null;
 
+    const purpose = params.parsed.purpose;
+    // Only a move installs a Personal Home from here: it keeps its exact address, and nobody
+    // may sign up before the moved Home arrives.
+    const purposeEnv: Record<string, string> = purpose?.kind === 'personal-home' ? {
+      HAPPIER_MANAGED_RELAY_PURPOSE: purpose.kind,
+      HAPPIER_CANONICAL_SERVER_URL: purpose.canonicalServerUrl,
+      PORT: new URL(purpose.canonicalServerUrl).port,
+      AUTH_ANONYMOUS_SIGNUP_ENABLED: '0',
+    } : {};
+
     const { buildRemoteBootstrapCommand } = await loadRemoteBootstrapCommandBuilder();
     const result = await deps.runRemoteText({
       ssh: params.ssh,
@@ -2299,7 +2309,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         channel: getReleaseRingPublicLabel(channel),
         data: {
           relayRuntimeMode: mode,
-          relayRuntimeEnv: params.parsed.env ?? {},
+          relayRuntimeEnv: { ...params.parsed.env, ...purposeEnv },
           ...(uploadedServer
             ? { relayRuntimeServerBinaryPath: uploadedServer.binaryPath }
             : {}),

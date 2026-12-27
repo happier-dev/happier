@@ -605,6 +605,30 @@ describe('createRemoteSshManageHostTaskKind', () => {
     expect(eraseCall.timeoutMs).toBeNull();
   });
 
+  it.each([
+    ['a Home that was running', { outcome: 'completed', removedPaths: ['/srv/home/db.sqlite'], stoppedRunningHome: true }, true],
+    ['a stopped Home', { outcome: 'completed', removedPaths: ['/srv/home/db.sqlite'], stoppedRunningHome: false }, true],
+    ['a partial deletion', { outcome: 'partial', removedPaths: [], remainingOwnedPaths: ['/srv/home/files'], stoppedRunningHome: true, error: 'busy' }, true],
+    ['a malformed running state', { outcome: 'completed', removedPaths: [], stoppedRunningHome: 'yes' }, false],
+  ] as const)('reads the erase receipt of %s', async (_name, receipt, accepted) => {
+    const kind = createRemoteSshManageHostTaskKind({
+      resolveHostTrust: async () => ({ status: 'trusted' }), testConnection: async () => {}, installRemoteCli: async () => {},
+      runDaemonServiceCommand: async () => {}, runRelayRuntimeCommand: async () => {},
+      runPersonalHomeCommand: async ({ args }): Promise<SystemTaskJsonObject> => args[1] === 'status' ? {
+        purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:53288' }, running: true,
+        identity: { homeServerIdentityId: 'home-1' }, layout: { dataDir: '/srv/home' },
+        storage: { ownedErasePaths: ['/srv/home/db.sqlite'], estimatedOwnedBytes: 8, destinationEmpty: false },
+        restoreRecovery: { status: 'none', affectedTargets: [] },
+      } : JSON.parse(JSON.stringify(receipt)) as SystemTaskJsonObject,
+    });
+    const erased = kind.run({
+      params: { action: 'personalHome.erase', relayRuntime: { channel: 'stable', mode: 'user' }, ssh: { target: 'dev@example.test', auth: 'agent' } },
+      emit: () => undefined, prompt: async () => ({ confirmed: true }),
+    });
+    if (accepted) await expect(erased).resolves.toEqual({ action: 'personalHome.erase', personalHome: receipt });
+    else await expect(erased).rejects.toMatchObject({ code: 'invalid_cli_response' });
+  });
+
   it('returns remote status only after persisted Personal Home purpose and canonical identity are present', async () => {
     const runPersonalHomeCommand = vi.fn(async () => ({
       purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:53288' },

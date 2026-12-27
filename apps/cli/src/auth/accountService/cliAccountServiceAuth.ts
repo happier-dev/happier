@@ -148,6 +148,15 @@ function deriveDirectoryContentKeys(recoverySecret: Uint8Array) {
   };
 }
 
+/** A Home that makes this key's Account encrypted needs its content key, vouched for by the key itself. */
+function createContentKeyBinding(recoverySecret: Uint8Array, accountSigningSecretKey: Uint8Array) {
+  const { publicKey: contentPublicKey } = tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recoverySecret));
+  return {
+    contentPublicKey: encodeBase64(contentPublicKey),
+    contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({ accountSigningSecretKey, contentPublicKey })),
+  };
+}
+
 async function recoverDirectoryContentKeys(input: Readonly<{
   service: CliAccountServiceSelection;
   request: NonNullable<AuthDependencies['request']>;
@@ -247,12 +256,7 @@ export async function authenticateCliAccountService(
       const keyPair = rotatedKey ? null : tweetnacl.sign.keyPair.fromSeed(key);
       const locator = rotatedKey?.locator ?? keyPair?.publicKey;
       if (!locator) return { kind: 'key_required' };
-      // A Home that makes this key's Account encrypted needs its content key, vouched for by the key itself.
-      const contentPublicKey = keyPair && tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(key)).publicKey;
-      const contentBinding = keyPair && contentPublicKey ? {
-        contentPublicKey: encodeBase64(contentPublicKey),
-        contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({ accountSigningSecretKey: keyPair.secretKey, contentPublicKey })),
-      } : {};
+      const contentBinding = keyPair ? createContentKeyBinding(key, keyPair.secretKey) : {};
       const redeem = async (proofSuite: KeyChallengeProofSuite) => {
         input.signal?.throwIfAborted();
         const issue = KeyChallengeV2IssueResponseSchema.safeParse(await readJson(await request(
@@ -392,6 +396,7 @@ export async function authenticateCliAccountService(
     let finalizeResponse: Response;
     if (recoveryKey) {
       const keyPair = tweetnacl.sign.keyPair.fromSeed(recoveryKey);
+      const contentBinding = createContentKeyBinding(recoveryKey, keyPair.secretKey);
       const operation = createExternalOAuthFinalizeContinuationV1({ providerId, pending: callback.pending });
       const redeem = async (proofSuite: KeyChallengeProofSuite) => {
         const issue = KeyChallengeV2IssueResponseSchema.parse(await readJson(await request('/v1/auth/challenge', {
@@ -408,7 +413,7 @@ export async function authenticateCliAccountService(
           challenge: issue, proofSuite, continuation: operation, credentialKind: 'account_directory',
         });
         input.signal?.throwIfAborted();
-        return await finalize({ pending: callback.pending, ...proof });
+        return await finalize({ pending: callback.pending, ...proof, ...contentBinding });
       };
       try {
         finalizeResponse = await redeem(input.method.action === 'provision' ? 'ed25519' : 'ml-dsa-65');

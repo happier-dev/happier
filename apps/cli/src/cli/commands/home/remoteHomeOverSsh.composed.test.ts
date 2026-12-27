@@ -1,0 +1,303 @@
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { cp, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { createServer, type AddressInfo } from 'node:net';
+import { delimiter, dirname, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { captureConsoleLogAndMuteStdout } from '@/testkit/logger/captureOutput';
+import { withTempDir } from '@/testkit/fs/tempDir';
+
+const remote = vi.hoisted(() => ({ installCli: async (): Promise<string> => { throw new Error('Remote computer is not prepared.'); } }));
+
+// Only the release download is replaced: the "installed" CLI on the other computer is this source tree.
+vi.mock('@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap')>(),
+  installRemoteCli: async () => { await remote.installCli(); },
+}));
+vi.mock('@happier-dev/cli-common/systemTasks', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@happier-dev/cli-common/systemTasks')>(),
+  installRemoteFirstPartyComponent: async () => ({ binaryPath: await remote.installCli(), versionId: 'test', source: null }),
+}));
+
+const { resolveRelayRuntimeDefaults, writePersonalHomeServerArtifactCapability } = await import('@happier-dev/cli-common/firstPartyRuntime');
+const { handleHomeCommand } = await import('../home');
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../..');
+const target = 'mover@other-computer.example.test';
+const homeId = 'srv_moving_home';
+const migrationName = '20260903000000_test';
+const migrationSql = 'CREATE TABLE TestFixture (id TEXT);';
+
+/** The operating system's service manager: one folder of unit states per computer, real server processes. */
+const systemctlScript = `#!${process.execPath}
+const fs = require('node:fs'); const path = require('node:path'); const { spawn } = require('node:child_process');
+const args = process.argv.slice(2).filter((arg) => arg !== '--user' && !arg.startsWith('--property'));
+const now = args.includes('--now'); const [action, unit] = args.filter((arg) => arg !== '--now');
+if (!unit) process.exit(0);
+const units = path.join(process.env.HOME, '.config', 'systemd', 'user');
+const stateDir = path.join(process.env.HOME, 'service-state'); fs.mkdirSync(stateDir, { recursive: true });
+const stateFile = path.join(stateDir, unit + '.json');
+const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : { enabled: false, pid: 0 };
+const alive = () => { try { process.kill(state.pid, 0); return state.pid > 0; } catch { return false; } };
+const save = () => fs.writeFileSync(stateFile, JSON.stringify(state));
+const pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+const stop = () => { if (alive()) { process.kill(state.pid, 'SIGKILL'); while (fs.existsSync('/proc/' + state.pid) && !/^State:\\s+Z/m.test(fs.readFileSync('/proc/' + state.pid + '/status', 'utf8'))) pause(); } state.pid = 0; };
+const start = () => {
+  if (alive()) return;
+  const definition = fs.readFileSync(path.join(units, unit), 'utf8');
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME };
+  for (const line of fs.readFileSync(path.join(units, unit.replace(/\\.service$/, '.env')), 'utf8').split('\\n')) {
+    const match = line.match(/^([A-Za-z_]\\w*)="(.*)"$/); if (match) env[match[1]] = match[2].replace(/\\\\(.)/g, '$1');
+  }
+  const command = definition.match(/^ExecStart=(.+)$/m)[1].replaceAll('"', '').split(' ');
+  const child = spawn(command[0], command.slice(1), { env, detached: true, stdio: 'ignore' }); state.pid = child.pid; child.unref();
+};
+if (action !== 'show') fs.appendFileSync(process.env.TEST_EVENT_LOG || path.join(process.env.HOME, 'events.log'), path.basename(process.env.HOME) + ' ' + action + '\\n');
+if (action === 'show') {
+  const known = fs.existsSync(path.join(units, unit)); const running = alive();
+  process.stdout.write(known ? 'LoadState=loaded\\nActiveState=' + (running ? 'active' : 'inactive') + '\\nSubState=' + (running ? 'running' : 'dead') + '\\nUnitFileState=' + (state.enabled ? 'enabled' : 'disabled') + '\\n' : 'LoadState=not-found\\n');
+} else if (action === 'enable') { state.enabled = true; if (now) start(); save(); }
+else if (action === 'disable') { state.enabled = false; if (now) stop(); save(); }
+else if (action === 'start') { start(); save(); }
+else if (action === 'stop') { stop(); save(); }
+else if (action === 'restart') { if (fs.existsSync(path.join(process.env.HOME, 'no-services'))) process.exit(1); stop(); start(); save(); }
+`;
+
+/** The downloaded server program: its commands and files, without its web API. */
+const serverScript = `#!${process.execPath}
+const fs = require('node:fs'); const path = require('node:path'); const http = require('node:http'); const { createHash } = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
+const env = process.env; const dataDir = env.HAPPIER_SERVER_LIGHT_DATA_DIR;
+const databasePath = path.join(dataDir, 'happier-server-light.sqlite');
+const facts = () => { const db = new DatabaseSync(databasePath); try { return {
+  authenticated: true, homeServerIdentityId: db.prepare('SELECT value FROM SimpleCache WHERE key = ?').get('server.identity.v1').value,
+  accountCount: db.prepare('SELECT count(*) AS n FROM Account').get().n, sessionCount: db.prepare('SELECT count(*) AS n FROM Session').get().n }; } finally { db.close(); } };
+if (process.argv.includes('--migrate-only')) {
+  const staged = path.join(env.HAPPIER_SERVER_LIGHT_DB_DIR || dataDir, 'home.sqlite');
+  if (fs.existsSync(staged) || fs.existsSync(databasePath)) process.exit(0);
+  fs.mkdirSync(dataDir, { recursive: true });
+  const db = new DatabaseSync(databasePath);
+  db.exec('CREATE TABLE SimpleCache (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE Account (id TEXT PRIMARY KEY); CREATE TABLE Session (id TEXT PRIMARY KEY)');
+  db.exec('CREATE TABLE _prisma_migrations (migration_name TEXT NOT NULL, checksum TEXT NOT NULL, finished_at TEXT, rolled_back_at TEXT)');
+  db.prepare('INSERT INTO _prisma_migrations VALUES (?, ?, ?, NULL)').run(${JSON.stringify(migrationName)}, createHash('sha256').update(${JSON.stringify(migrationSql)}).digest('hex'), new Date().toISOString());
+  db.close();
+} else if (process.argv.includes('--attest-personal-home-readiness')) { console.log(JSON.stringify(facts())); }
+else if (process.argv.includes('--materialize-iroh-endpoint-descriptor')) {
+  const revision = Number(process.argv.find((arg) => arg.startsWith('--source-descriptor-revision=')).split('=')[1]) + 1;
+  console.log(JSON.stringify({ status: 'ready', connectionDescriptor: { v: 1, homeServerIdentityId: facts().homeServerIdentityId,
+    canonicalServerUrl: env.HAPPIER_CANONICAL_SERVER_URL, revision, endpoints: [{ kind: 'iroh', endpointId: 'd'.repeat(64) }] } }));
+} else {
+  const db = new DatabaseSync(databasePath); db.prepare('INSERT OR IGNORE INTO SimpleCache VALUES (?, ?)').run('server.identity.v1', 'srv_first_start'); db.close();
+  const secret = path.join(dataDir, 'handy-master-secret.txt'); if (!fs.existsSync(secret)) fs.writeFileSync(secret, 'first-start-secret');
+  const port = Number(env.PORT);
+  http.createServer((_request, response) => response.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}')).listen(port, '127.0.0.1', () => {
+    if (env.HAPPIER_SERVER_STARTUP_RECEIPT_PATH) fs.writeFileSync(env.HAPPIER_SERVER_STARTUP_RECEIPT_PATH, JSON.stringify({
+      nonce: env.HAPPIER_SERVER_STARTUP_RECEIPT_NONCE, pid: process.pid, host: '127.0.0.1', port, personalHomeReadiness: facts() }));
+  });
+}
+`;
+
+async function pickPort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address() as AddressInfo;
+  await new Promise<void>((done) => server.close(() => done()));
+  return port;
+}
+
+async function withTwoComputers(run: (computers: Readonly<{
+  sourceHome: string; otherHome: string; canonicalServerUrl: string; descriptor: Record<string, unknown>;
+  events: () => Promise<string[]>; systemctl: (home: string, ...args: string[]) => string;
+  seedHome: (home: string, identity: string) => Promise<void>;
+}>) => Promise<void>): Promise<void> {
+  await withTempDir('happier-home-over-ssh-', async (root) => {
+    const sourceHome = join(root, 'source');
+    const otherHome = join(root, 'other');
+    const commandsDir = join(root, 'commands');
+    const payloadRoot = join(root, 'download');
+    const eventLog = join(root, 'events.log');
+    const canonicalServerUrl = `http://127.0.0.1:${await pickPort()}`;
+    const remotePath = [commandsDir, dirname(process.execPath), '/usr/local/bin', '/usr/bin', '/bin'].join(delimiter);
+    for (const directory of [sourceHome, otherHome, commandsDir, join(root, 'tmp')]) await mkdir(directory, { recursive: true });
+
+    await mkdir(join(payloadRoot, 'prisma', 'sqlite', 'migrations', migrationName), { recursive: true });
+    await writeFile(join(payloadRoot, 'prisma', 'sqlite', 'migrations', migrationName, 'migration.sql'), migrationSql);
+    await writeFile(join(payloadRoot, 'happier-server'), serverScript, { mode: 0o755 });
+    await writePersonalHomeServerArtifactCapability(payloadRoot);
+
+    await writeFile(join(commandsDir, 'systemctl'), systemctlScript, { mode: 0o755 });
+    await writeFile(join(commandsDir, 'ssh-keyscan'),
+      '#!/bin/sh\necho "other-computer.example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ7W3nQ5k8bZr2XG7x6J2m5z8v1Yb0c4d3e2f1a0b9c8"\n', { mode: 0o755 });
+    await writeFile(join(otherHome, '.bash_profile'), `export PATH='${remotePath}'\n`);
+    await writeFile(join(commandsDir, 'ssh'), `#!/bin/bash
+while [ "$#" -gt 0 ] && [ "$1" != '${target}' ]; do shift; done
+shift
+case "$*" in
+  *relocation-destination*status*) step='destination status' ;;
+  *relay*host*install*) step='destination install' ;;
+  *) step='' ;;
+esac
+cd '${otherHome}'
+env -i HOME='${otherHome}' PATH='${remotePath}' TMPDIR='${join(root, 'tmp')}' TEST_EVENT_LOG='${eventLog}' \\
+  HAPPIER_TEST_FIRST_PARTY_PAYLOAD_ROOT='${payloadRoot}' HAPPIER_TEST_FIRST_PARTY_PAYLOAD_VERSION_ID='0.3.0-test' sh -c "$*"
+status=$?
+if [ -n "$step" ]; then echo "$step $status" >> '${eventLog}'; fi
+exit $status
+`, { mode: 0o755 });
+    await writeFile(join(commandsDir, 'scp'), `#!/bin/bash
+from="\${@: -2:1}"; to="\${@: -1}"
+exec cp "\${from#${target}:}" "\${to#${target}:}"
+`, { mode: 0o755 });
+    remote.installCli = async () => {
+      const binaryPath = join(otherHome, '.happier', 'cli', 'current', 'happier');
+      await mkdir(dirname(binaryPath), { recursive: true });
+      await writeFile(binaryPath, `#!/bin/sh
+exec '${process.execPath}' --conditions=happier-source --import '${join(repoRoot, 'packages/cli-common/registerSourceRuntime.mjs')}' '${join(repoRoot, 'apps/cli/src/index.ts')}' "$@"
+`, { mode: 0o755 });
+      return binaryPath;
+    };
+
+    vi.stubEnv('HOME', sourceHome);
+    vi.stubEnv('HAPPIER_HOME_DIR', join(sourceHome, 'cli'));
+    vi.stubEnv('HAPPIER_ACTIVE_SERVER_ID', undefined);
+    vi.stubEnv('HAPPIER_SERVER_URL', undefined);
+    vi.stubEnv('HAPPIER_WEBAPP_URL', undefined);
+    vi.stubEnv('TEST_EVENT_LOG', eventLog);
+    vi.stubEnv('PATH', [commandsDir, process.env.PATH].join(delimiter));
+    (await import('@/configuration')).reloadConfiguration();
+
+    const systemctl = (home: string, ...args: string[]) => spawnSync(join(commandsDir, 'systemctl'), ['--user', ...args],
+      { encoding: 'utf8', env: { ...process.env, HOME: home, TEST_EVENT_LOG: join(root, 'setup.log') } }).stdout;
+    const seedHome = async (home: string, identity: string) => {
+      const defaults = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'stable', homeDir: home });
+      const units = join(home, '.config', 'systemd', 'user');
+      for (const directory of [defaults.configDir, defaults.dataDir, join(defaults.dataDir, 'files'), join(defaults.dataDir, 'private-files'), units]) await mkdir(directory, { recursive: true });
+      await cp(payloadRoot, join(defaults.installRoot, 'bin'), { recursive: true });
+      await writeFile(join(defaults.installRoot, 'self-host-state.json'), JSON.stringify({ version: '0.3.0-test', purpose: { kind: 'personal-home', canonicalServerUrl } }));
+      const env = {
+        PORT: new URL(canonicalServerUrl).port, HAPPIER_SERVER_HOST: '127.0.0.1', HAPPIER_CANONICAL_SERVER_URL: canonicalServerUrl,
+        HAPPIER_SERVER_LIGHT_DATA_DIR: defaults.dataDir, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain', AUTH_ANONYMOUS_SIGNUP_ENABLED: '0',
+      };
+      await writeFile(join(defaults.configDir, 'server.env'), Object.entries(env).map(([key, value]) => `${key}=${value}\n`).join(''));
+      await writeFile(join(units, `${defaults.serviceName}.env`), Object.entries({ ...env,
+        HAPPIER_SERVER_STARTUP_RECEIPT_PATH: join(defaults.dataDir, 'startup-receipt.json'), HAPPIER_SERVER_STARTUP_RECEIPT_NONCE: 'seeded' })
+        .map(([key, value]) => `${key}="${value}"\n`).join(''));
+      await writeFile(join(units, `${defaults.serviceName}.service`), `[Service]\nExecStart=${join(defaults.installRoot, 'bin', 'happier-server')}\n`);
+      await writeFile(join(defaults.dataDir, 'handy-master-secret.txt'), `${identity}-secret`);
+      await writeFile(join(defaults.dataDir, 'files', 'photo.txt'), `${identity}-file`);
+      const database = new DatabaseSync(join(defaults.dataDir, 'happier-server-light.sqlite'));
+      database.exec('CREATE TABLE SimpleCache (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE Account (id TEXT PRIMARY KEY); CREATE TABLE Session (id TEXT PRIMARY KEY)');
+      database.exec('CREATE TABLE _prisma_migrations (migration_name TEXT NOT NULL, checksum TEXT NOT NULL, finished_at TEXT, rolled_back_at TEXT)');
+      database.prepare('INSERT INTO SimpleCache VALUES (?, ?)').run('server.identity.v1', identity);
+      database.prepare('INSERT INTO Account VALUES (?)').run('owner');
+      database.prepare('INSERT INTO Session VALUES (?)').run('session');
+      database.prepare('INSERT INTO _prisma_migrations VALUES (?, ?, ?, NULL)')
+        .run(migrationName, createHash('sha256').update(migrationSql).digest('hex'), '2026-09-03T00:00:00.000Z');
+      database.close();
+    };
+    try {
+      await run({ sourceHome, otherHome, canonicalServerUrl, seedHome, systemctl,
+        descriptor: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl, revision: 4, endpoints: [{ kind: 'iroh', endpointId: 'c'.repeat(64) }] },
+        events: async () => (await readFile(eventLog, 'utf8').catch(() => '')).split('\n').filter(Boolean) });
+    } finally {
+      for (const home of [sourceHome, otherHome]) {
+        for (const file of await readdir(join(home, 'service-state')).catch(() => [])) systemctl(home, 'stop', file.replace(/\.json$/u, ''));
+      }
+    }
+  });
+}
+
+async function runHome(args: string[]): Promise<Record<string, unknown>> {
+  const output = captureConsoleLogAndMuteStdout();
+  try {
+    await handleHomeCommand([...args, '--json', '--channel', 'stable', '--mode', 'user']);
+    return JSON.parse(output.logs.join('\n').trim().split('\n').at(-1) ?? '') as Record<string, unknown>;
+  } finally {
+    output.restore();
+  }
+}
+
+afterEach(() => vi.unstubAllEnvs());
+
+it.skipIf(process.platform !== 'linux')('moves a Home to a computer that never had one, then deletes it there', async () => {
+  await withTwoComputers(async ({ sourceHome, otherHome, canonicalServerUrl, descriptor, events, systemctl, seedHome }) => {
+    const defaults = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'stable', homeDir: sourceHome });
+    const other = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'stable', homeDir: otherHome });
+    const unit = `${defaults.serviceName}.service`;
+    await seedHome(sourceHome, homeId);
+    systemctl(sourceHome, 'enable', '--now', unit);
+    const { adoptServerProfileHomeConnectionDescriptor } = await import('@/server/serverProfiles');
+    await adoptServerProfileHomeConnectionDescriptor({ descriptor: descriptor as never, observation: 'exact', createIfMissing: true, suggestedName: 'My Home', use: true });
+
+    await expect(runHome(['relocate', '--target', target, '--yes'])).resolves.toMatchObject({
+      ok: true, kind: 'personal_home_relocation',
+      data: { status: 'committed', publishedDescriptor: { homeServerIdentityId: homeId, canonicalServerUrl, revision: 5 } },
+    });
+
+    const log = await events();
+    expect(log[0]).toBe('destination status 0');
+    expect(log.findIndex((line) => line.startsWith('source '))).toBeGreaterThan(0);
+    expect(systemctl(sourceHome, 'show', unit)).toContain('ActiveState=inactive');
+    expect(systemctl(otherHome, 'show', unit)).toContain('ActiveState=active');
+    expect(JSON.parse(await readFile(join(other.installRoot, 'self-host-state.json'), 'utf8')).purpose)
+      .toEqual({ kind: 'personal-home', canonicalServerUrl });
+    await expect(readFile(join(other.dataDir, 'handy-master-secret.txt'), 'utf8')).resolves.toBe(`${homeId}-secret`);
+    await expect(readFile(join(other.dataDir, 'files', 'photo.txt'), 'utf8')).resolves.toBe(`${homeId}-file`);
+    const moved = new DatabaseSync(join(other.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
+    expect(moved.prepare('SELECT value FROM SimpleCache').get()).toEqual({ value: homeId });
+    expect(moved.prepare('SELECT id FROM Account').all()).toEqual([{ id: 'owner' }]);
+    moved.close();
+
+    await expect(runHome(['erase', '--ssh', target, '--yes'])).resolves.toMatchObject({
+      ok: true, data: { action: 'personalHome.erase', personalHome: { stoppedRunningHome: true } },
+    });
+    expect(existsSync(join(other.dataDir, 'happier-server-light.sqlite'))).toBe(false);
+  });
+}, 240_000);
+
+it.skipIf(process.platform !== 'linux').each(['another Home', 'an unfinished restore'] as const)(
+  'leaves the Home running when the other computer holds %s',
+  async (occupant) => {
+    await withTwoComputers(async ({ sourceHome, otherHome, descriptor, events, systemctl, seedHome }) => {
+      const other = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'stable', homeDir: otherHome });
+      const unit = `${other.serviceName}.service`;
+      await seedHome(sourceHome, homeId);
+      systemctl(sourceHome, 'enable', '--now', unit);
+      if (occupant === 'another Home') await seedHome(otherHome, 'srv_other_home');
+      else {
+        await mkdir(join(other.dataDir, '.operations'), { recursive: true });
+        await writeFile(join(other.dataDir, '.operations', 'restore-journal.json'), '{"phase":"preserving"}\n');
+      }
+      const { adoptServerProfileHomeConnectionDescriptor } = await import('@/server/serverProfiles');
+      await adoptServerProfileHomeConnectionDescriptor({ descriptor: descriptor as never, observation: 'exact', createIfMissing: true, suggestedName: 'My Home', use: true });
+
+      await expect(runHome(['relocate', '--target', target, '--yes'])).rejects.toThrow();
+      expect(await events()).toEqual(['destination status 1']);
+      expect(systemctl(sourceHome, 'show', unit)).toContain('ActiveState=active');
+      if (occupant === 'another Home') await expect(stat(join(other.dataDir, 'files', 'photo.txt'))).resolves.toBeDefined();
+    });
+  }, 120_000,
+);
+
+it.skipIf(process.platform !== 'linux')('starts the Home again when the other computer cannot run it', async () => {
+  await withTwoComputers(async ({ sourceHome, otherHome, descriptor, events, systemctl, seedHome }) => {
+    const unit = `${resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'stable', homeDir: sourceHome }).serviceName}.service`;
+    await seedHome(sourceHome, homeId);
+    systemctl(sourceHome, 'enable', '--now', unit);
+    await writeFile(join(otherHome, 'no-services'), '');
+    const { adoptServerProfileHomeConnectionDescriptor } = await import('@/server/serverProfiles');
+    await adoptServerProfileHomeConnectionDescriptor({ descriptor: descriptor as never, observation: 'exact', createIfMissing: true, suggestedName: 'My Home', use: true });
+
+    await expect(runHome(['relocate', '--target', target, '--yes'])).rejects.toThrow();
+    const log = await events();
+    expect(log).toContain('source stop');
+    expect(log.some((line) => /^destination install [1-9]/u.test(line))).toBe(true);
+    expect(systemctl(sourceHome, 'show', unit)).toContain('ActiveState=active');
+  });
+}, 180_000);

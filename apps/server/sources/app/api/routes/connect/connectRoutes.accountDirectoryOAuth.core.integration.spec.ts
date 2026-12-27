@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 // The GitHub endpoints and avatar host are faked through the global fetch stub below.
 vi.mock("@/app/net/outboundIdentityFetch", () => import("@/testkit/outboundFetchViaGlobalFetch"));
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { ZodTypeProvider } from "fastify-type-provider-zod";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
@@ -22,6 +22,12 @@ const { trackApp, closeTrackedApps } = createAppCloseTracker();
 import { deleteAccountFixtures } from "@/testkit/deleteAccountFixtures";
 import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { authRoutes } from "@/app/api/routes/auth/authRoutes";
+import { accountRoutes } from "@/app/api/routes/account/accountRoutes";
+import { buildAccountDirectoryHomeLoginAssertionHttpPathV1, getHomeLoginAdmissionId, HOME_LOGIN_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountDirectory";
+import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
+import { openDirectoryHomeLoginToken } from "@happier-dev/cli-common/accountService";
+import { authenticateCliAccountService } from "../../../../../../cli/src/auth/accountService/cliAccountServiceAuth";
 
 const DIRECTORY_PROOF = "directory-proof-secret";
 const DIRECTORY_PROOF_HASH = createHash("sha256").update(DIRECTORY_PROOF, "utf8").digest("hex");
@@ -732,6 +738,60 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
         }]);
 
         await app.close();
+    });
+
+    it("lets a first CLI sign-up with a key read its encryption mode at the same Home", async () => {
+        applyDirectoryOAuthEnv(harness);
+        stubGithubProviderNetwork({ id: 790, login: "directory-cli-user" });
+        const serverIdentityId = await getOrCreateServerIdentityId(process.env);
+        const app = createTestApp();
+        connectRoutes(app as any);
+        authRoutes(app as any);
+        accountRoutes(app as any);
+        await app.ready();
+        const request = async (path: string, init: RequestInit = {}) => {
+            const response = await app.inject({
+                method: init.method ?? "GET", url: path,
+                headers: Object.fromEntries(new Headers(init.headers)), payload: init.body,
+            });
+            return new Response(response.body, { status: response.statusCode });
+        };
+
+        const signedUp = await authenticateCliAccountService({
+            service: {
+                endpoint: SERVING_ENDPOINT_URL, serverIdentityId, canonicalServerUrl: CANONICAL_SERVER_URL,
+                advertisedMethods: { keyLoginAvailable: true, oauthProviderIds: ["github"], preferredProvisionProviderId: "github" },
+            },
+            method: { kind: "provider", providerId: "github", action: "provision", mode: "keyed" },
+        }, {
+            request,
+            runBrowserCallback: async ({ expected, resolveAuthorizationUrl }) => {
+                const callback = await runCallback(app, await resolveAuthorizationUrl("http://127.0.0.1:34567"));
+                return { ...expected, pending: new URL(callback.headers.location!).searchParams.get("pending")! };
+            },
+        });
+        if (signedUp.kind !== "authenticated") throw new Error(`CLI sign-up ended as ${signedUp.kind}`);
+
+        const recipient = await createHomeEnrollmentTokenRecipient(
+            getHomeEnrollmentTokenRecipientProfile(), (size) => new Uint8Array(randomBytes(size)));
+        const post = (path: string, body: object, token?: string) => request(path, {
+            method: "POST", body: JSON.stringify(body),
+            headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+        });
+        const assertionResponse = await post(buildAccountDirectoryHomeLoginAssertionHttpPathV1(serverIdentityId), {
+            v: 1, homeServerIdentityId: serverIdentityId, clientBoxPublicKeyBase64: privacyKit.encodeBase64(new Uint8Array(recipient.publicKey)),
+        }, signedUp.credential.token);
+        const assertion = await assertionResponse.json();
+        const entered = await post(HOME_LOGIN_HTTP_PATH_V1, { v: 1, assertion });
+        const redemption = await entered.json();
+        const home = await openDirectoryHomeLoginToken({
+            redemption, assertion, secretKey: recipient.secretKey,
+            admission: { homeId: serverIdentityId, accountId: redemption.homeAccountId, admissionId: getHomeLoginAdmissionId(assertion) },
+        });
+
+        const mode = await request("/v1/account/encryption", { headers: { authorization: `Bearer ${home!.token}` } });
+        await expect(mode.json()).resolves.toMatchObject({ mode: "e2ee" });
+        expect(mode.status).toBe(200);
     });
 
     it.each(["keyless", "keyed"] as const)("finishes a %s Directory sign-in when only the Home's settings hold its address", async (mode) => {

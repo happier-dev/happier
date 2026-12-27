@@ -165,13 +165,18 @@ export async function resolveCanonicalPersonalHomeRuntimeLayout(params: Readonly
   platform?: NodeJS.Platform;
   mode?: 'user' | 'system';
   channel?: PublicReleaseRingId;
+  /** A computer without a runtime has no configuration yet; its Home would use the default locations. */
+  allowMissingConfiguration?: boolean;
 }>): Promise<PersonalHomeRuntimeLayout> {
   const platform = params.platform ?? process.platform;
   const mode = params.mode ?? 'user';
   const channel = params.channel ?? 'stable';
   const defaults = resolveRelayRuntimeDefaults({ platform, mode, channel, homeDir: params.homeDir });
   const envPath = join(defaults.configDir, 'server.env');
-  const envText = await readFile(envPath, 'utf8');
+  const envText = await readFile(envPath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (params.allowMissingConfiguration && error.code === 'ENOENT') return '';
+    throw error;
+  });
   const persisted = parseEnvText(envText);
   const layout = resolvePersonalHomeRuntimeLayout({ env: persisted, homeDir: params.homeDir, platform, mode, channel });
   await validateCanonicalPersonalHomeLayout(layout, { ...defaults, homeDir: params.homeDir });
@@ -448,6 +453,14 @@ export async function createCanonicalPersonalHomeOperations(params: Readonly<{
   });
 }
 
+/** Installing the runtime already creates a database, a secret and file folders. They belong to
+ * somebody once an Account exists; until then a moved Home may take their place. */
+async function holdsSomebodysHome(layout: PersonalHomeRuntimeLayout): Promise<boolean> {
+  if (!(await hasMeaningfulPersonalHomeData(layout))) return false;
+  const database = await lstat(layout.databasePath).catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error));
+  return database === null || (await readPersonalHomeDataCountsFromSqlite(layout.databasePath)).accountCount > 0;
+}
+
 /** Composes the destination-local relocation authority from the same canonical
  * layout, restore, SQLite, configuration and deletion owners used by ordinary
  * Personal Home operations. Remote coordinators never receive local paths. */
@@ -479,6 +492,7 @@ export async function createCanonicalPersonalHomeRelocationDestinationOwner(para
     platform,
     mode,
     channel,
+    allowMissingConfiguration: true,
   });
   const resolveAttestedLayout = async (): Promise<PersonalHomeRuntimeLayout> => {
     const layout = await resolveCanonicalPersonalHomeRuntimeLayout({
@@ -486,6 +500,7 @@ export async function createCanonicalPersonalHomeRelocationDestinationOwner(para
       platform,
       mode,
       channel,
+      allowMissingConfiguration: true,
     });
     await validateCanonicalPersonalHomeLayout(layout, { ...defaults, homeDir: params.homeDir });
     if (JSON.stringify(layout) !== JSON.stringify(initialLayout)) {
@@ -498,17 +513,24 @@ export async function createCanonicalPersonalHomeRelocationDestinationOwner(para
     dataDir: initialLayout.dataDir,
     readValidatedTarget: async () => {
       const layout = await resolveAttestedLayout();
-      const configuration = await readPersonalHomeSanitizedConfiguration(layout);
+      const configuration = await readPersonalHomeSanitizedConfiguration(layout)
+        .catch((error: NodeJS.ErrnoException): Record<string, unknown> => {
+          if (error.code !== 'ENOENT') throw error;
+          return {};
+        });
       const database = await lstat(layout.databasePath).catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error));
       return {
         layout,
         canonicalServerUrl: typeof configuration.canonicalServerUrl === 'string' ? configuration.canonicalServerUrl : null,
-        homeServerIdentityId: database ? (await readPersonalHomeIdentityValueFromSqlite(layout.databasePath)).homeServerIdentityId : null,
+        homeServerIdentityId: database && await holdsSomebodysHome(layout) ? (await readPersonalHomeIdentityValueFromSqlite(layout.databasePath)).homeServerIdentityId : null,
       };
     },
     preflightDestination: async () => {
       const layout = await resolveAttestedLayout();
-      if (await hasMeaningfulPersonalHomeData(layout)) {
+      if ((await inspectPersonalHomeRestoreRecovery(layout)).status !== 'none') {
+        throw new PersonalHomeRestoreError('recovery_required', 'Relocation destination has an unfinished Personal Home restore');
+      }
+      if (await holdsSomebodysHome(layout)) {
         throw new PersonalHomeRestoreError(
           'destination_not_empty',
           'Relocation destination contains unrelated Personal Home data',
@@ -526,7 +548,7 @@ export async function createCanonicalPersonalHomeRelocationDestinationOwner(para
         archivePath: input.archivePath,
         operationLeaseHeld: true,
         expectedHomeServerIdentityId: input.expectedHomeServerIdentityId,
-        confirmOverwrite: false,
+        confirmOverwrite: !(await holdsSomebodysHome(layout)),
         isSchemaSupported: async (schemaVersion) => (await readInstalledMigrationCatalog(layout)).some((entry) => entry.name === schemaVersion),
         isHomeRunning: async () => (await params.readServiceStatus()).running,
         stopHome: params.quarantine,
@@ -580,7 +602,7 @@ export async function createCanonicalPersonalHomeRelocationDestinationOwner(para
           reason: `the canonical restore journal is ${recovery.status}${recovery.phase ? ` (${recovery.phase})` : ''}`,
         };
       }
-      if (recovery.status === 'none' && !(await hasMeaningfulPersonalHomeData(layout))) {
+      if (recovery.status === 'none' && !(await holdsSomebodysHome(layout))) {
         return { outcome: 'absent' };
       }
 

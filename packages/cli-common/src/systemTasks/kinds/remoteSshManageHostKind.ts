@@ -213,6 +213,7 @@ export function createRemoteSshPersonalHomeRelocationDestination(params: Readonl
     channel: params.channel,
     mode: params.mode,
     args: ['home', 'relocation-destination', ...args, '--json', '--channel', params.channel, '--mode', params.mode],
+    resultContract: 'task',
     ...(signal ? { signal } : {}),
   });
   const remoteCommand = async (args: readonly string[], operationId: string, signal?: AbortSignal) => parsePersonalHomeRelocationDestinationFacts(
@@ -1415,11 +1416,12 @@ async function promptRemotePersonalHomeApproval(
 }
 
 function parseRemotePersonalHomeEraseResult(value: SystemTaskJsonObject): SystemTaskJsonObject {
-  const allowed = new Set(['outcome', 'removedPaths', 'remainingOwnedPaths', 'remainingUnknownPaths', 'inspectionComplete', 'inspectionError', 'error']);
+  const allowed = new Set(['outcome', 'removedPaths', 'remainingOwnedPaths', 'remainingUnknownPaths', 'stoppedRunningHome', 'inspectionComplete', 'inspectionError', 'error']);
   if (Object.keys(value).some((key) => !allowed.has(key))
     || (value.outcome !== 'completed' && value.outcome !== 'completed_with_cleanup_attention' && value.outcome !== 'erased' && value.outcome !== 'partial')
     || !Array.isArray(value.removedPaths)
-    || value.removedPaths.some((path) => typeof path !== 'string')) {
+    || value.removedPaths.some((path) => typeof path !== 'string')
+    || (value.stoppedRunningHome !== undefined && typeof value.stoppedRunningHome !== 'boolean')) {
     throw new SystemTaskExecutionError('invalid_cli_response', 'Remote Personal Home erase returned an invalid result.');
   }
   return value;

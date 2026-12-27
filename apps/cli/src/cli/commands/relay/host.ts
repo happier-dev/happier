@@ -578,7 +578,9 @@ export async function runRelayHostSubcommand(
   }
 
   const taskParams = resolveRelayRuntimeTaskParams({ channel, mode, ssh });
-  const env = envFlag.values.length > 0 ? parseEnvOverrides(envFlag.values) : null;
+  // The purpose of a Home moved here over SSH arrives with its other settings.
+  const { HAPPIER_MANAGED_RELAY_PURPOSE: managedPurpose, ...envOverrides } = parseEnvOverrides(envFlag.values);
+  const env = Object.keys(envOverrides).length > 0 ? envOverrides : null;
   const selfHostRelayBinaryOverride = String(serverBinaryFlag.value ?? selfHostServerBinaryFlag.value ?? '').trim() || null;
   const [{ createRelayHostEngine }, { createStepPrinter, definitionList, sectionTitle, warn }] = await Promise.all([
     import('@happier-dev/cli-common/relayHost'),
@@ -698,6 +700,9 @@ export async function runRelayHostSubcommand(
       : null;
     const installParams: RelayRuntimeTaskParams = {
       ...taskParams,
+      ...(managedPurpose === 'personal-home' ? {
+        purpose: { kind: managedPurpose, canonicalServerUrl: envOverrides.HAPPIER_CANONICAL_SERVER_URL ?? '' },
+      } : {}),
       onDatabaseUpgradeLine: line => console.error(line),
       ...(mergedEnv ? { env: mergedEnv } : {}),
       ...(selfHostRelayBinaryOverride ? { selfHostRelayBinaryOverride } : {}),

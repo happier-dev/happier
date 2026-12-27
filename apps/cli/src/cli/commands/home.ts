@@ -455,7 +455,7 @@ function withRemoteCreateCliRemedy(error: unknown): unknown {
   return Object.assign(new Error(`${error.message} Or rerun with ${flag}.`), { code, personalHomeTaskFailure: true });
 }
 
-async function readPersonalHomePurpose(params: Readonly<{
+type PersonalHomePurposeReadParams = Readonly<{
   runner: CliSystemTasksRunnerAdapter;
   signal?: AbortSignal;
   sleep: (ms: number) => Promise<void>;
@@ -463,7 +463,20 @@ async function readPersonalHomePurpose(params: Readonly<{
     channel: PublicReleaseRingLabel;
     mode: 'user' | 'system';
   }>;
-}>): Promise<PersonalHomePurpose> {
+}>;
+
+async function readPersonalHomePurpose(params: PersonalHomePurposeReadParams): Promise<PersonalHomePurpose> {
+  const purpose = await readPersonalHomePurposeIfInstalled(params);
+  if (!purpose) throw purposeNotPersonalHome();
+  return purpose;
+}
+
+function purposeNotPersonalHome(): Error {
+  return Object.assign(new Error('The installed managed runtime is not a Personal Home.'), { code: 'purpose_not_personal_home' });
+}
+
+/** Null when this computer has no Home runtime at all. */
+async function readPersonalHomePurposeIfInstalled(params: PersonalHomePurposeReadParams): Promise<PersonalHomePurpose | null> {
   const data = await runTask({
     ...params,
     json: false,
@@ -474,9 +487,8 @@ async function readPersonalHomePurpose(params: Readonly<{
       params: { target: { kind: 'local' }, ...params.runtime },
     },
   });
-  if (!isRecord(data) || !isRecord(data.purpose) || data.purpose.kind !== 'personal-home') {
-    throw Object.assign(new Error('The installed managed runtime is not a Personal Home.'), { code: 'purpose_not_personal_home' });
-  }
+  if (isRecord(data) && data.installed === false && data.purpose === undefined) return null;
+  if (!isRecord(data) || !isRecord(data.purpose) || data.purpose.kind !== 'personal-home') throw purposeNotPersonalHome();
   const canonicalServerUrl = typeof data.purpose.canonicalServerUrl === 'string'
     ? data.purpose.canonicalServerUrl.trim()
     : '';
@@ -486,14 +498,14 @@ async function readPersonalHomePurpose(params: Readonly<{
 
 function taskSpec(
   kind: string,
-  purpose: PersonalHomePurpose,
+  purpose: PersonalHomePurpose | null,
   runtime: Readonly<{ channel: PublicReleaseRingLabel; mode: 'user' | 'system' }>,
   extra: Record<string, SystemTaskJsonValue> = {},
 ): SystemTaskSpec {
   return {
     protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
     kind,
-    params: { target: { kind: 'local' }, ...runtime, purpose, ...extra },
+    params: { target: { kind: 'local' }, ...runtime, ...(purpose ? { purpose } : {}), ...extra },
   };
 }
 
@@ -1571,7 +1583,6 @@ export async function handleHomeCommand(
       ...(signal ? { signal } : {}),
     }) };
   };
-  const purpose = await readPersonalHomePurpose({ runner, signal, sleep: deps.sleep, runtime });
   const { PERSONAL_HOME_SYSTEM_TASK_KINDS } = await import('@happier-dev/cli-common/systemTasks');
   const run = async (
     spec: SystemTaskSpec,
@@ -1583,6 +1594,11 @@ export async function handleHomeCommand(
     if (visible && !json) printSafeFacts(data, operation);
     return data;
   };
+  const purposeParams = { runner, signal, sleep: deps.sleep, runtime };
+  // A move asks its destination before anything is installed there.
+  const purpose = subcommand === 'relocation-destination' && args[0] === 'status'
+    ? await readPersonalHomePurposeIfInstalled(purposeParams)
+    : await readPersonalHomePurpose(purposeParams);
 
   if (subcommand === 'relocation-destination') {
     const action = args[0];
@@ -1718,6 +1734,7 @@ export async function handleHomeCommand(
     }
     throw new Error('Usage: happier home relocation-destination <stage|status|commit|abort> --operation-id ID ... --json');
   }
+  if (!purpose) throw purposeNotPersonalHome();
 
   if (subcommand === 'status') {
     if (args.length > 0) throw new Error(`Unknown home status arguments: ${args.join(' ')}`);
