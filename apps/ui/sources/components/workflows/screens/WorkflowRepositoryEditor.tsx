@@ -442,6 +442,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         showNameField={false} selectedBlockId={selected} onSelectBlock={setSelected} onCustomizeBlock={setSelected}
         view={view} onChangeView={setView} headerMeta={[{ key: 'repository', text: props.location }]}
         authoringFacts={host.authoringFacts} composerScope={host.composerScope}
+        sessionBindingScope={editable ? host.sessionBindingScope : null}
         existingSessions={host.existingSessions} sessionOptionsStatus={host.sessionOptionsStatus}
         onRetrySessionOptions={host.retrySessionOptions} onSessionOptionsDemandChange={host.onSessionOptionsDemandChange}
         onValidationChange={(_result, readCurrent) => { readValidation.current = readCurrent; }}

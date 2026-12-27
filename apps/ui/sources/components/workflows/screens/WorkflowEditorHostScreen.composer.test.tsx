@@ -884,6 +884,106 @@ describe('editor workflow composer', () => {
         }
     });
 
+
+    it('moves a repository Canvas step, compares and saves it, then reopens the file', async () => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+        const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const { useEntityDragDropRuntime } = await import('@/components/ui/treeDragDrop');
+        const { serializeWorkflowDocumentYamlV1 } = await import('@happier-dev/protocol/workflows/workflowDocumentV1');
+        const { WorkflowDefinitionV1Schema } = await import('@happier-dev/protocol/workflows/workflowV1');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Account');
+        const path = '.happier/workflows/move.yaml';
+        const workflow = `repo:${path}`;
+        const project = { machineId: 'repository-machine', directory: '/repository' };
+        const definition = savedAgentDefinition();
+        const step = definition.blocks[0]!;
+        let document: import('@happier-dev/protocol/workflows/workflowDocumentV1').WorkflowDocumentV1 = {
+            kind: 'happier.workflow', version: 1, title: 'Repository move',
+            definition: { ...definition, blocks: [{ ...step, id: 'first' }, { ...step, id: 'second' }] },
+        };
+        let digest = 'a'.repeat(64);
+        let readOnly = false;
+        const writes: unknown[] = [];
+        const readBoundary = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
+            machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
+            execute: async () => ({ workflow, path, digest, consent: 'review_required', document,
+                yaml: await serializeWorkflowDocumentYamlV1(document), ...(readOnly ? { editability: { kind: 'read_only',
+                    issue: { severity: 'error', code: 'legacy_run_when_requires_manual_migration', path: 'blocks.0', blockId: 'first', message: 'Legacy step' },
+                } } : {}) }),
+        });
+        const writeBoundary = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
+            machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.update',
+            execute: input => {
+                writes.push(input);
+                const next = WorkflowDefinitionV1Schema.parse((input as { definition: unknown }).definition);
+                document = { ...document, definition: next };
+                digest = 'b'.repeat(64);
+                return { workflow, path, digest, consent: 'review_required' };
+            },
+        });
+        runBoundaries.set(new URL(appliedHome.serverUrl).origin, { ...readBoundary,
+            async handle(url, init) { return await readBoundary.handle(url, init) ?? writeBoundary.handle(url, init); } });
+        const prefix = 'workflow-repository-editor';
+        const open = async () => {
+            const screen = await renderScreen(<AppPaneProvider>
+                <WorkflowRepositoryEditorRoute seedId={storeRepositoryWorkflowTargetSeed({ workflow, project }, lifetime)} lifetime={lifetime} />
+            </AppPaneProvider>);
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(1));
+            await screen.pressByTestIdAsync(`${prefix}-view:flow`);
+            return screen;
+        };
+        const runtime = useEntityDragDropRuntime();
+        const source = 'repository-test-pointer';
+        // The renderer has no pointer geometry. Carry the grip's item through the real Canvas destination.
+        const unregister = runtime.registerSource({
+            id: source, scope: lifetime.scope, isCurrent: () => true,
+            getItem: () => ({ kind: 'workflow-block', scope: lifetime.scope, draftId: workflow, blockId: 'first' }),
+        });
+        const slot = () => runtime.getDestinations(source).find(destination =>
+            destination.targetId.startsWith(`${prefix}-flow-slot-root-2:`));
+        const ids = (screen: Awaited<ReturnType<typeof open>>) => screen.root.findByType(WorkflowEditorBody)
+            .props.draftStore.get().blocks.map((block: { id: string }) => block.id);
+        try {
+            const screen = await open();
+            try {
+                expect(ids(screen)).toEqual(['first', 'second']);
+                expect(screen.findByTestId(`${prefix}-flow-grip-first`)).not.toBeNull();
+                const target = slot();
+                expect(target?.admission.status).toBe('allowed');
+                await act(async () => expect(await runtime.perform(source, target!.targetId)).toEqual({ status: 'applied' }));
+                expect(ids(screen)).toEqual(['second', 'first']);
+                const compareAction = screen.root.findByType(WorkflowEditorBody).props.menuActions.find((action: { id: string }) => action.id === 'compareFile');
+                expect(compareAction.disabled).toBe(false);
+                await act(async () => compareAction.onSelect());
+                await waitForHomeGovernance(() => expect(screen.findByTestId(`${prefix}-comparison-sheet`)).not.toBeNull());
+                await screen.pressByTestIdAsync('modal-card-close');
+                await screen.pressByTestIdAsync(`${prefix}-save`);
+                await waitForHomeGovernance(() => expect(writes).toMatchObject([{ workflow, expectedHash: 'a'.repeat(64),
+                    definition: { blocks: [{ id: 'second' }, { id: 'first' }] } }]));
+            } finally {
+                await screen.unmount();
+            }
+            const reopened = await open();
+            try { expect(ids(reopened)).toEqual(['second', 'first']); }
+            finally { await reopened.unmount(); }
+            readOnly = true;
+            const locked = await open();
+            try {
+                expect(ids(locked)).toEqual(['second', 'first']);
+                expect(locked.findByTestId(`${prefix}-flow-grip-first`)).toBeNull();
+                expect(runtime.getDestinations(source).filter(destination =>
+                    destination.targetId.startsWith(`${prefix}-flow-slot-`))).toHaveLength(0);
+            } finally {
+                await locked.unmount();
+            }
+        } finally {
+            unregister();
+        }
+    });
+
     it('treats the original YAML as an edit after a visual save', async () => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
