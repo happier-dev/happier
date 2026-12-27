@@ -18,8 +18,6 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useSkillsLibrary, type SkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 
@@ -69,11 +67,7 @@ export const SkillsChoosePage = React.memo(function SkillsChoosePage(
     firstRun.selectedCount === firstRun.items.length;
 
   const home = React.useCallback(() => {
-    const result = runGuardedNavigation(() =>
-      router.push(SKILLS_COLLECTION_ROUTE as never),
-    );
-    if (result !== true)
-      fireAndForget(result, { tag: 'SkillsChooseScreen.home' });
+    router.push(SKILLS_COLLECTION_ROUTE as never);
   }, [router]);
   const turnOn = React.useCallback(async () => {
     // Success lands on the homepage, where the newly on skills travel out to the machines once.

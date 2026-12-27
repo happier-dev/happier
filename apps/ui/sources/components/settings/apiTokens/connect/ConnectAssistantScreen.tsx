@@ -121,7 +121,7 @@ export const ConnectAssistantScreen = React.memo(function ConnectAssistantScreen
                     action={managesHome && scope ? {
                         label: t('connectAssistant.reach.open'),
                         testID: 'connect-assistant.open-reach',
-                        onPress: () => go(() => router.push(homeAdministrationReachPath(scope.serverId))),
+                        onPress: () => router.push(homeAdministrationReachPath(scope.serverId)),
                     } : null}
                 />
             ) : null}

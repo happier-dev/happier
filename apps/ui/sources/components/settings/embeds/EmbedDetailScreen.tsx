@@ -159,8 +159,12 @@ function formatDay(at: string): string {
 }
 
 function navigate(router: ReturnType<typeof useRouter>, href: string, tag: string, mode: 'push' | 'replace' = 'replace') {
-    const result = runGuardedNavigation(() => (mode === 'push' ? router.push(href as never) : router.replace(href as never)));
-    if (result !== true) fireAndForget(result, { tag });
+    if (mode !== 'push') {
+        const result = runGuardedNavigation(() => router.replace(href as never));
+        if (result !== true) fireAndForget(result, { tag });
+    } else {
+        router.push(href as never);
+    }
 }
 
 /** Where a new embed starts: a draft resumed after restoring encryption access, else the defaults. */

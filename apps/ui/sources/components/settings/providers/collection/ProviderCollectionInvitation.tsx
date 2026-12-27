@@ -10,8 +10,6 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { ProviderIcon } from '@/providers/connection/ProviderIcon';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { PROVIDERS_SETTINGS } from '../providersSettings';
 import { selectFeaturedProviders, type ProviderAvailableContribution } from './providerCollectionModel';
@@ -34,8 +32,7 @@ export const ProviderCollectionInvitation = React.memo(function ProviderCollecti
     const { theme } = useUnistyles();
     const marks = selectFeaturedProviders(props.available, INVITATION_MARK_COUNT);
     const openConnectedServices = () => {
-        const result = runGuardedNavigation(() => router.push(CONNECTED_SERVICES_ROUTE as never));
-        if (result !== true) fireAndForget(result, { tag: 'ProviderCollectionInvitation.connectedServices' });
+        router.push(CONNECTED_SERVICES_ROUTE as never);
     };
     return (
         <SettingAnchor setting={PROVIDERS_SETTINGS.settings.connections}>

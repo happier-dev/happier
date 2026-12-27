@@ -2,8 +2,6 @@ import * as React from 'react';
 
 import { useCapabilityAddRouteParams } from '@/components/capabilities/add/CapabilityAddModal';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
   MCP_COLLECTION_ROUTE,
@@ -31,8 +29,7 @@ export function useOpenMcpAddModal(): (
   const router = useRouter();
   const go = React.useCallback(
     (href: string) => {
-      const result = runGuardedNavigation(() => router.push(href as never));
-      if (result !== true) fireAndForget(result, { tag: 'McpAdd.open' });
+      router.push(href as never);
     },
     [router],
   );

@@ -36,8 +36,6 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 /**
  * Settings › Overview's Machines (lab H1): this Home's machines as rows of the page's one sheet, read
@@ -54,9 +52,7 @@ export const OverviewMachinesSection = React.memo(
     const router = useRouter();
     const open = React.useCallback(
       (href: string) => {
-        const result = runGuardedNavigation(() => router.push(href as never));
-        if (result !== true)
-          fireAndForget(result, { tag: 'OverviewMachinesSection.open' });
+        router.push(href as never);
       },
       [router],
     );

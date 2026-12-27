@@ -21,8 +21,6 @@ import {
 } from '@/sync/domains/state/warmCachePersistence';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { MCP_FOUND_ROUTE } from '../collection/mcpServerCollectionModel';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
@@ -105,10 +103,7 @@ export const McpFoundBlock = React.memo(function McpFoundBlock(
     machines: EMPTY_MACHINES,
   });
   const review = React.useCallback(() => {
-    const result = runGuardedNavigation(() =>
-      router.push(MCP_FOUND_ROUTE as never),
-    );
-    if (result !== true) fireAndForget(result, { tag: 'McpFoundBlock.review' });
+    router.push(MCP_FOUND_ROUTE as never);
   }, [router]);
   if (found.length === 0) return null;
   const machineName = (machine: ReachMachine) =>

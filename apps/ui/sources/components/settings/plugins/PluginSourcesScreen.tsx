@@ -53,7 +53,8 @@ export const PluginSourcesScreen = React.memo(function PluginSourcesScreen() {
                 if (next === null && navigationBackClosesDetail) { goToParent(); return; }
                 const href = next === null ? SETTINGS_ROUTES.pluginSources : sourceHref(next);
                 const pushes = navigationBackClosesDetail && routedSource === null;
-                navigate(() => pushes ? router.push(href as never) : router.replace(href as never));
+                if (pushes) router.push(href as never);
+                else navigate(() => router.replace(href as never));
             },
             // A link to a removed source has no list behind it to pop to: the list takes its place.
             onStale: () => navigate(() => router.replace(SETTINGS_ROUTES.pluginSources as never)),

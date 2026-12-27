@@ -48,8 +48,12 @@ export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRa
     const open = React.useCallback((token: ApiTokenSettingsToken) => {
         const href = apiTokenRowHref(token);
         // Switching tokens replaces the open detail; an embed opens in its own collection.
-        const result = runGuardedNavigation(() => (token.embedConfig !== null ? router.push(href) : router.replace(href)));
-        if (result !== true) fireAndForget(result, { tag: 'ApiTokensCollectionRail.open' });
+        if (token.embedConfig === null) {
+            const result = runGuardedNavigation(() => router.replace(href));
+            if (result !== true) fireAndForget(result, { tag: 'ApiTokensCollectionRail.open' });
+        } else {
+            router.push(href);
+        }
     }, [router]);
     const openConnect = React.useCallback(() => {
         const result = runGuardedNavigation(() => router.replace(API_TOKENS_CONNECT_PATH));

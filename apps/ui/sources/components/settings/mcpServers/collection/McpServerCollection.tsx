@@ -75,8 +75,12 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
     const rail = props.variant === 'rail';
     const navigate = React.useCallback((href: string) => {
         // Beside a detail, choosing another item replaces the shown detail instead of stacking history.
-        const result = runGuardedNavigation(() => (rail ? router.replace(href as never) : router.push(href as never)));
-        if (result !== true) fireAndForget(result, { tag: 'McpServerCollection.navigate' });
+        if (rail) {
+            const result = runGuardedNavigation(() => router.replace(href as never));
+            if (result !== true) fireAndForget(result, { tag: 'McpServerCollection.navigate' });
+        } else {
+            router.push(href as never);
+        }
     }, [rail, router]);
     const { settings, serverCount, scope, snapshot, loading, unavailable, reload } = useMcpServersSettings();
     const [query, setQuery] = React.useState('');
@@ -210,8 +214,7 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
             showChevron
             {...(rail ? { pressableStyle: collectionListStyles.row } : {})}
             onPress={() => {
-                const result = runGuardedNavigation(() => router.push(SETTINGS_ROUTES.actions as never));
-                if (result !== true) fireAndForget(result, { tag: 'McpServerCollection.builtIn' });
+                router.push(SETTINGS_ROUTES.actions as never);
             }}
         />
     );

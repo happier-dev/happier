@@ -1,8 +1,6 @@
 import * as React from 'react';
 
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { buildHomeRecoveryHref } from './serverSettingsRouteParams';
 
@@ -11,7 +9,6 @@ export function useHomeSignIn(): (profileRef: string) => void {
     const router = useRouter();
     const returnTo = usePathname();
     return React.useCallback((profileRef: string) => {
-        const result = runGuardedNavigation(() => router.push(buildHomeRecoveryHref({ profileRef, returnTo })));
-        if (result !== true) fireAndForget(result, { tag: 'useHomeSignIn' });
+        router.push(buildHomeRecoveryHref({ profileRef, returnTo }));
     }, [returnTo, router]);
 }

@@ -7,7 +7,6 @@ import { useOpenManagedMachineStartApprovalId } from '@/hooks/inbox/useOpenManag
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 
 import { describeManagedCreation } from './managedCreationPresentation';
 import { useControllableManagedMachine } from './useControllableManagedMachine';
@@ -32,7 +31,7 @@ export function useWaitingMachine(serverId: string | null, machineId: string | n
     if (!off) return null;
     const name = presence.sentenceName ?? presence.name ?? t('common.machine');
     if (start?.pending) return { machineName: name, title: t('managedMachines.creation.starting', { name }), tone: 'neutral' };
-    const open = (href: string) => () => { runGuardedNavigation(() => router.push(href as never)); };
+    const open = (href: string) => () => { router.push(href as never); };
     const failure = start?.failure ?? null;
     const state = managed ? describeManagedCreation(managed, { startWaiting: approvalId !== null }) : null;
     const reason = failure

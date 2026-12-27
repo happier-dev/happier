@@ -32,8 +32,12 @@ const DRAFT_ROLE_MARK = { runsAs: { kind: 'session' } } as const;
 const SEARCH_THRESHOLD = 8;
 
 export function openRoleCollectionHref(router: ReturnType<typeof useRouter>, href: string, replace: boolean, tag: string) {
-    const result = runGuardedNavigation(() => (replace ? router.replace(href as never) : router.push(href as never)));
-    if (result !== true) fireAndForget(result, { tag });
+    if (replace) {
+        const result = runGuardedNavigation(() => router.replace(href as never));
+        if (result !== true) fireAndForget(result, { tag });
+    } else {
+        router.push(href as never);
+    }
 }
 
 export function useRoleCollectionView(entries: readonly RoleCatalogEntry[], query: string) {

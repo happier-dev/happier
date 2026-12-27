@@ -178,8 +178,7 @@ const PluginsDeveloperMenu = React.memo(function PluginsDeveloperMenu() {
                     setOpen(false);
                     const link = links.find((candidate) => candidate.testID === id);
                     if (!link) return;
-                    const result = runGuardedNavigation(() => router.push(link.route as never));
-                    if (result !== true) fireAndForget(result, { tag: 'PluginsNavigationColumn.developers' });
+                    router.push(link.route as never);
                 }}
                 placement="top"
                 variant="slim"

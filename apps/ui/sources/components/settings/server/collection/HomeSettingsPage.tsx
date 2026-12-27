@@ -99,8 +99,12 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
     const repairCertificate = certificateProblem?.action;
 
     const navigate = React.useCallback((href: Href, tag: string, replace = false) => {
-        const result = runGuardedNavigation(() => (replace ? router.replace(href) : router.push(href)));
-        if (result !== true) fireAndForget(result, { tag });
+        if (replace) {
+            const result = runGuardedNavigation(() => router.replace(href));
+            if (result !== true) fireAndForget(result, { tag });
+        } else {
+            router.push(href);
+        }
     }, [router]);
     const openSignIn = useHomeSignIn();
     const signIn = React.useCallback(() => openSignIn(profile.id), [openSignIn, profile.id]);

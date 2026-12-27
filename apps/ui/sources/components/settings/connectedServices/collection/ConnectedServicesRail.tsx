@@ -834,8 +834,12 @@ export const ConnectedServicesRail = React.memo(function ConnectedServicesRail()
     const open = React.useCallback((href: Parameters<typeof router.push>[0] | null, tag: string) => {
         if (!href) return;
         // Beside a detail, choosing another entity replaces the shown detail instead of stacking history.
-        const result = runGuardedNavigation(() => (onDetail ? router.replace(href) : router.push(href)));
-        if (result !== true) fireAndForget(result, { tag });
+        if (onDetail) {
+            const result = runGuardedNavigation(() => router.replace(href));
+            if (result !== true) fireAndForget(result, { tag });
+        } else {
+            router.push(href);
+        }
     }, [onDetail, router]);
 
     // Stable while the menu's facts are, so the phone's navigation bar is not re-published per render.
@@ -880,8 +884,7 @@ export const ConnectedServicesRail = React.memo(function ConnectedServicesRail()
             // Open the shared authoring body. Only its explicit Create writes the Account.
             fireAndForget(addGateway().then((route) => {
                 if (!route) return;
-                const result = runGuardedNavigation(() => router.push(route as never));
-                if (result !== true) fireAndForget(result, { tag: 'ConnectedServicesRail.addGateway.open' });
+                router.push(route as never);
             }), { tag: 'ConnectedServicesRail.addGateway' });
         } : undefined,
         renderNewSecret: (renderTrigger) => (

@@ -379,7 +379,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
 
     // A secret opens as its own page, the same route the Credentials rail selects.
     const openSecret = React.useCallback((ref: string) => {
-        void runGuardedNavigation(() => router.push(buildCredentialsSecretRoute({ ref, serverId: homeId ?? undefined }) as never));
+        router.push(buildCredentialsSecretRoute({ ref, serverId: homeId ?? undefined }) as never);
     }, [homeId, router]);
 
     const openApproval = approvalId && scope ? () => router.pushRetainingCurrent(
@@ -504,7 +504,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             accessEditor={accessEditor}
             onOpenSecret={openSecret}
             selectedRef={selectedRef}
-            onOpenUsedBy={(route) => { void runGuardedNavigation(() => router.push(route as never)); }}
+            onOpenUsedBy={(route) => { router.push(route as never); }}
         />
     );
 });

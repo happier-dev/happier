@@ -262,12 +262,12 @@ export const SkillsListView = React.memo(function SkillsListView(
   const open = React.useCallback(
     (href: string) => {
       // Beside a detail, switching skills replaces the shown detail instead of stacking history.
-      const result = runGuardedNavigation(() =>
-        rail && !atRoot
-          ? router.replace(href as never)
-          : router.push(href as never),
-      );
-      if (result !== true) fireAndForget(result, { tag: 'SkillsRail.open' });
+      if (rail && !atRoot) {
+        const result = runGuardedNavigation(() => router.replace(href as never));
+        if (result !== true) fireAndForget(result, { tag: 'SkillsRail.open' });
+      } else {
+        router.push(href as never);
+      }
     },
     [atRoot, rail, router],
   );

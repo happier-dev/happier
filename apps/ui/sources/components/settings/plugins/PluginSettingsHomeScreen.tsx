@@ -32,7 +32,7 @@ import { useLocalSettingMutable } from '@/sync/store/hooks';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { t } from '@/text';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
-import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
+import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
 import { readMachineAdministrationTargetNeed } from '@/sync/domains/machines/administration/targetSelection';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
@@ -124,7 +124,6 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     const isFocused = useIsFocused();
     const layoutPresented = useLayoutPresentationActive();
     const router = useRouter();
-    const addMachine = useAddMachineAction(router);
     // Settings or the app page: a listing or a plugin's page opens within the host this page is shown in.
     const host = usePluginsSurfaceHost();
     const appShellColumn = useAppShellColumn();
@@ -347,8 +346,8 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                 <>
                 {host === 'app' ? <StoreProjectScopeChip /> : null}
                 {needsMachine ? (
-                    <RoundButton testID="settings.plugins.addMachine" title={addMachine.label} display="secondary"
-                        leading={<AddGlyph />} onPress={addMachine.onPress} />
+                    <RoundButton testID="settings.plugins.addMachine" title={t('settings.addMachine')} display="secondary"
+                        leading={<AddGlyph />} onPress={() => router.push(MACHINES_ADD_ROUTE)} />
                 ) : (
                     <MachineAdministrationTargetSelector
                         presentation="chip"

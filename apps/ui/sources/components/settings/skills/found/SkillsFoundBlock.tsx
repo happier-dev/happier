@@ -15,8 +15,6 @@ import {
   useFoundSkillsCount,
 } from '@/sync/domains/skills/useFoundSkills';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
   SKILLS_FOUND_ROUTE,
@@ -36,11 +34,7 @@ const NO_MACHINES: readonly Readonly<{ machineId: string; name: string }>[] = Ob
 export function useOpenSkillsFound(): () => void {
   const router = useRouter();
   return React.useCallback(() => {
-    const result = runGuardedNavigation(() =>
-      router.push(SKILLS_FOUND_ROUTE as never),
-    );
-    if (result !== true)
-      fireAndForget(result, { tag: 'SkillsFoundBlock.open' });
+    router.push(SKILLS_FOUND_ROUTE as never);
   }, [router]);
 }
 

@@ -3,8 +3,6 @@ import * as React from 'react';
 import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import type { AgentAdministrationCatalog } from '../collection/useAgentAdministrationCatalog';
 import { useOpenAgentAuthoringSession, type AgentAuthoringIntent } from './agentAuthoringSession';
@@ -26,8 +24,7 @@ export function useAgentAuthoringEntry(catalog: Pick<AgentAdministrationCatalog,
             openSession(intent);
             return;
         }
-        const result = runGuardedNavigation(() => router.push(MACHINES_ADD_ROUTE as never));
-        if (result !== true) fireAndForget(result, { tag: 'useAgentAuthoringEntry.setUpMachine' });
+        router.push(MACHINES_ADD_ROUTE as never);
     }, [available, openSession, router]);
     return { available, open } as const;
 }

@@ -96,9 +96,7 @@ function useOpen() {
   const router = useRouter();
   return React.useCallback(
     (href: string) => {
-      const result = runGuardedNavigation(() => router.push(href as never));
-      if (result !== true)
-        fireAndForget(result, { tag: 'SkillsHomepage.open' });
+      router.push(href as never);
     },
     [router],
   );
@@ -147,13 +145,13 @@ export const SkillsHomeOverviewView = React.memo(function SkillsHomeOverviewView
   const filterMachine = React.useCallback(
     (machineId: string) => {
       const href = `${SKILLS_COLLECTION_ROUTE}?machine=${encodeURIComponent(machineId)}`;
-      const result = runGuardedNavigation(() =>
-        pathname === SKILLS_COLLECTION_ROUTE
-          ? router.replace(href as never)
-          : router.push(href as never),
-      );
-      if (result !== true)
-        fireAndForget(result, { tag: 'SkillsHomepage.filterMachine' });
+      if (pathname === SKILLS_COLLECTION_ROUTE) {
+        const result = runGuardedNavigation(() => router.replace(href as never));
+        if (result !== true)
+          fireAndForget(result, { tag: 'SkillsHomepage.filterMachine' });
+      } else {
+        router.push(href as never);
+      }
     },
     [pathname, router],
   );

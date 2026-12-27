@@ -29,8 +29,6 @@ import { projectAgentProviderRows, type AgentProviderRow } from '@/providers/cat
 import { ProviderIcon } from '@/providers/connection/ProviderIcon';
 import { newProviderRoute } from '@/components/settings/providers/collection/providerCollectionModel';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
   AddAgentMenu,
@@ -96,9 +94,7 @@ export const AgentSettingsHome = React.memo(function AgentSettingsHome(
         return;
       }
       const href = createAgentSettingsRoute(row.entry) as never;
-      const result = runGuardedNavigation(() => router.push(href));
-      if (result !== true)
-        fireAndForget(result, { tag: 'AgentSettingsHome.open' });
+      router.push(href);
     },
     [router],
   );
@@ -106,15 +102,10 @@ export const AgentSettingsHome = React.memo(function AgentSettingsHome(
     if (!openAgentRowSignIn(row, { machineAgents, machine, serverId })) openRow(row);
   }, [machine, machineAgents, openRow, serverId]);
   const openProviders = React.useCallback(() => {
-    const result = runGuardedNavigation(() =>
-      router.push(PROVIDERS_ROUTE as never),
-    );
-    if (result !== true)
-      fireAndForget(result, { tag: 'AgentSettingsHome.providers' });
+    router.push(PROVIDERS_ROUTE as never);
   }, [router]);
   const openProvider = React.useCallback((row: AgentProviderRow) => {
-    const result = runGuardedNavigation(() => router.push(newProviderRoute(row.declaration.contributionKey) as never));
-    if (result !== true) fireAndForget(result, { tag: 'AgentSettingsHome.provider' });
+    router.push(newProviderRoute(row.declaration.contributionKey) as never);
   }, [router]);
 
   const needs = React.useMemo(

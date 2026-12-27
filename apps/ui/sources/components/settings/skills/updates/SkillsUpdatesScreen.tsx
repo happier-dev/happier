@@ -23,8 +23,6 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useSkillsLibrary, type SkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useSkillSourceNames } from '../useSkillSourceNames';
 
@@ -114,11 +112,7 @@ export const SkillsUpdatesPage = React.memo(function SkillsUpdatesPage(
   }, [diffs, groups.needsChoice, loadDiff, updates.ready]);
 
   const leave = React.useCallback(() => {
-    const result = runGuardedNavigation(() =>
-      router.push(SKILLS_COLLECTION_ROUTE as never),
-    );
-    if (result !== true)
-      fireAndForget(result, { tag: 'SkillsUpdatesScreen.leave' });
+    router.push(SKILLS_COLLECTION_ROUTE as never);
   }, [router]);
 
   const loading = library.status === 'loading' && library.items.length === 0;

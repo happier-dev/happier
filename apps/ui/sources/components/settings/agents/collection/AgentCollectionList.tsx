@@ -112,8 +112,12 @@ export function resolveAgentGridCellState(row: AgentCollectionRow, offline: bool
 
 export function openCustomAcpEditor(router: ReturnType<typeof useRouter>, backendId: string | null, replace: boolean) {
     const href = createCustomAcpAgentSettingsRoute(backendId) as never;
-    const result = runGuardedNavigation(() => (replace ? router.replace(href) : router.push(href)));
-    if (result !== true) fireAndForget(result, { tag: 'AgentCollectionList.openCustomAcpEditor' });
+    if (replace) {
+        const result = runGuardedNavigation(() => router.replace(href));
+        if (result !== true) fireAndForget(result, { tag: 'AgentCollectionList.openCustomAcpEditor' });
+    } else {
+        router.push(href);
+    }
 }
 
 /** Wide enough for the longest entry description on one line (a menu row clamps its description to one). */
@@ -152,8 +156,12 @@ export function useAgentAddContinuations(openRoute?: (href: Href) => void): Pick
         onOpenAgent: (entry) => {
             const href = createAgentSettingsRoute(entry) as Href;
             if (openRoute) return openRoute(href);
-            const result = runGuardedNavigation(() => (besideDetail ? router.replace(href) : router.push(href)));
-            if (result !== true) fireAndForget(result, { tag: 'AddAgentMenu.openAgent' });
+            if (besideDetail) {
+                const result = runGuardedNavigation(() => router.replace(href));
+                if (result !== true) fireAndForget(result, { tag: 'AddAgentMenu.openAgent' });
+            } else {
+                router.push(href);
+            }
         },
     }), [besideDetail, openRoute, router]);
 }
@@ -386,10 +394,12 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
     const openAgent = React.useCallback((entry: ResolvedAgentCatalogEntry) => {
         const href = createAgentSettingsRoute(entry) as never;
         // Beside a detail, switching agents replaces the shown detail instead of stacking history.
-        const result = runGuardedNavigation(() => (props.variant === 'rail' && onDetailRoute
-            ? router.replace(href)
-            : router.push(href)));
-        if (result !== true) fireAndForget(result, { tag: 'AgentCollectionList.openAgent' });
+        if (props.variant === 'rail' && onDetailRoute) {
+            const result = runGuardedNavigation(() => router.replace(href));
+            if (result !== true) fireAndForget(result, { tag: 'AgentCollectionList.openAgent' });
+        } else {
+            router.push(href);
+        }
     }, [onDetailRoute, props.variant, router]);
 
     const rail = props.variant === 'rail';

@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
+import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { t } from '@/text';
 
@@ -65,7 +65,7 @@ export const PluginReadOnlySnapshotNotice = React.memo(function PluginReadOnlySn
 
 /** No Machine to choose yet: the chooser above is empty, so the notice names the need and opens Add a machine. */
 function PluginNoMachineNotice(props: Readonly<{ testID: string }>) {
-    const addMachine = useAddMachineAction(useRouter());
+    const router = useRouter();
     return (
         <AttentionBanner
             testID={props.testID}
@@ -73,7 +73,7 @@ function PluginNoMachineNotice(props: Readonly<{ testID: string }>) {
             title={t('widgetGlances.needsMachineTitle')}
             description={t('settingsPlugins.targetSelection.noMachine')}
             accessibilityLiveRegion="polite"
-            action={addMachine}
+            action={{ label: t('settings.addMachine'), onPress: () => router.push(MACHINES_ADD_ROUTE) }}
         />
     );
 }

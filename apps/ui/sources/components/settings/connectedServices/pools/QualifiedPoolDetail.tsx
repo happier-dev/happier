@@ -24,7 +24,6 @@ import { useProviderSettingsTarget } from '@/providers/hooks/targetMachine';
 import { usePoolGatewayChoices } from './usePoolGatewayChoices';
 import { resolveConnectedAccountPurposeTargetDisplay } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
 import { useProfile } from '@/sync/store/hooks';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { PoolGatewayChoice } from './poolGatewayChoices';
 
@@ -109,8 +108,7 @@ export const QualifiedPoolDetail = React.memo(function QualifiedPoolDetail(
         })
     ), [labelsByKey, present, profile.connectedAccountGroupsV4, profile.connectedAccountsV4, serviceLabel]);
     const openGateway = React.useCallback((choice: PoolGatewayChoice) => {
-        const result = runGuardedNavigation(() => router.push(choice.detailRoute as never));
-        if (result !== true) fireAndForget(result, { tag: 'QualifiedPoolDetail.openGateway' });
+        router.push(choice.detailRoute as never);
     }, [router]);
 
     const service = group.ref.service;

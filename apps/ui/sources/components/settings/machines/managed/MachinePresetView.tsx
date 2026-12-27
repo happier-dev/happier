@@ -28,7 +28,6 @@ import { resolveMachinePickerPresence } from '@/sync/domains/machines/identity/r
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { getMachineDisplayName, getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
@@ -273,8 +272,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     const rowMark = presentation.markAt(MANAGED_PROVISIONER_MARK_SIZE.row);
     const homeName = resolveHomeDisplayLabel(getServerProfileById(props.serverId), props.serverId);
     const navigate = (href: string) => {
-        const result = runGuardedNavigation(() => router.push(href as never));
-        if (result !== true) fireAndForget(result, { tag: 'MachinePresetView.navigate' });
+        router.push(href as never);
     };
     const openConfiguration = (edit: boolean) => {
         if (!visibleCreation) return;

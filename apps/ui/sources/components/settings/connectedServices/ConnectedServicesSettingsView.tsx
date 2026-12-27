@@ -30,7 +30,6 @@ import { useConnectedAccountPurposeDefaults } from '@/hooks/server/connectedServ
 import { ConnectedAccountActionApprovalNotice } from './ConnectedAccountActionApprovalNotice';
 import { isConnectedAccountSignedOut } from './account/connectedAccountCredentialStatusLabel';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
@@ -154,10 +153,9 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
     router.setParams({ connectedService: undefined, connectedAccount: undefined });
   }, [connectedAccountParam, connectedServiceParam, router]);
 
-  const navigate = React.useCallback((href: Parameters<typeof router.push>[0] | null, tag: string) => {
+  const navigate = React.useCallback((href: Parameters<typeof router.push>[0] | null) => {
     if (!href) return;
-    const result = runGuardedNavigation(() => router.push(href));
-    if (result !== true) fireAndForget(result, { tag });
+    router.push(href);
   }, [router]);
 
   const agents = agentsKnown ? agentEntries : null;
@@ -247,7 +245,7 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
       model={indexModel}
       gatewayFacts={index}
       registryReadFailure={registryReadFailure}
-      onOpen={(href) => navigate(href as never, 'ConnectedServices.add')}
+      onOpen={(href) => navigate(href as never)}
       onConnected={settleAccount}
       renderTrigger={(toggle) => (
         <IconButton
@@ -291,7 +289,7 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
   }
 
   const openAccount = (sheet: ConnectedServicesIndexSheet, accountId: string) => navigate(
-    buildConnectedAccountSettingsRoute(sheet.service, { kind: 'account', accountId }), 'ConnectedServices.openAccount');
+    buildConnectedAccountSettingsRoute(sheet.service, { kind: 'account', accountId }));
   const newPoolServices = selectNewPoolServices(indexModel);
 
   const view = (
@@ -327,18 +325,18 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
           gateways={index.gateways ?? []}
           loading={index.gatewaysLoading}
           unavailable={gatewaysUnavailable}
-          onOpen={(gateway) => navigate(gateway.detailRoute as never, 'ConnectedServices.openGateway')}
+          onOpen={(gateway) => navigate(gateway.detailRoute as never)}
           onAdd={addGateway ? () => {
             // Opening the shared draft is read-only; Create owns approval and persistence.
             fireAndForget(addGateway().then((route) => {
-              if (route) navigate(route as never, 'ConnectedServices.addGateway');
+              if (route) navigate(route as never);
             }), { tag: 'ConnectedServices.addGateway' });
           } : undefined}
         />
       ) : null}
       // Composer gauge preferences live once, with the other usage-limit settings; Credentials leads there.
-      composer={<CredentialsComposerGaugesGroup onOpen={() => navigate('/(app)/settings/session/provider-limits' as never, 'ConnectedServices.openUsageGauges')} />}
-      secrets={<CredentialsSecretsGroup onOpen={(href) => navigate(href as never, 'ConnectedServices.openSecret')} />}
+      composer={<CredentialsComposerGaugesGroup onOpen={() => navigate('/(app)/settings/session/provider-limits' as never)} />}
+      secrets={<CredentialsSecretsGroup onOpen={(href) => navigate(href as never)} />}
       onOpenNpmProfiles={openNpmProfiles}
       renderAddAccount={(section) => (
         <ConnectedServicesAddMenu
@@ -348,7 +346,7 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
           only={section === 'agents' ? AGENT_ADD_CATEGORIES : TOOL_ADD_CATEGORIES}
           label={t(section === 'agents' ? 'connectedServicesCollection.addAgentAccount' : 'connectedServicesCollection.addToolAccount')}
           registryReadFailure={registryReadFailure}
-          onOpen={(href) => navigate(href as never, 'ConnectedServices.addFromSection')}
+          onOpen={(href) => navigate(href as never)}
           onConnected={settleAccount}
           renderTrigger={(toggle) => (
             <SectionActionButton
@@ -378,7 +376,7 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
             navigate(teamCredentialDetailPath({
               serverId: activeAccountScope.serverId,
               teamId: resource.teamId,
-            }, resource.id) as never, 'ConnectedServices.openTeamCredential');
+            }, resource.id) as never);
           }}
         />
       )}
@@ -435,14 +433,14 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
       }}
       onOpenAccount={openAccount}
       onOpenPool={(sheet, groupId) => navigate(
-        buildConnectedAccountSettingsRoute(sheet.service, { kind: 'group', groupId }), 'ConnectedServices.openPool')}
+        buildConnectedAccountSettingsRoute(sheet.service, { kind: 'group', groupId }))}
       onOpenMultiProviderPools={accountGroupsEnabled ? () => navigate(
-        buildMultiProviderPoolSettingsRoute() as never, 'ConnectedServices.multiProviderPools') : undefined}
+        buildMultiProviderPoolSettingsRoute() as never) : undefined}
       renderNewPool={accountGroupsEnabled && newPoolServices.length > 0 ? (renderTrigger) => (
         <NewPoolMenu
           testID="connected-services-index:new-pool-menu"
           services={newPoolServices}
-          onCreate={(sheet) => navigate(buildNewConnectedAccountPoolRoute(sheet.service), 'ConnectedServices.newPool')}
+          onCreate={(sheet) => navigate(buildNewConnectedAccountPoolRoute(sheet.service))}
           renderTrigger={renderTrigger}
         />
       ) : null}
@@ -483,10 +481,10 @@ function ConnectedServicesEmptyMachineState({ navigate }: React.ComponentProps<t
       : t('connectedServicesSettings.emptyNoMachineOnline')}
     action={onlineMachineName ? {
       label: t('connectedServicesSettings.emptyOpenAgents'),
-      onPress: () => navigate('/(app)/settings/agents', 'ConnectedServices.openAgents'),
+      onPress: () => navigate('/(app)/settings/agents'),
     } : {
       label: t('connectedServicesSettings.emptyAction'),
-      onPress: () => navigate('/(app)/settings/machines', 'ConnectedServices.openMachines'),
+      onPress: () => navigate('/(app)/settings/machines'),
     }}
     note={t('connectedServicesSettings.firstRunMeanwhile')}
   />;

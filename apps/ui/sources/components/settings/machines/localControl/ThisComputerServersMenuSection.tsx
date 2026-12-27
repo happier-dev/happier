@@ -10,8 +10,6 @@ import { ActionListSection, type ActionListItem } from '@/components/ui/lists/Ac
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 
@@ -34,10 +32,7 @@ export const ThisComputerServersMenuSection = React.memo(function ThisComputerSe
     const activeServer = useActiveServerSnapshot();
     const onClose = props.onClose;
     const openThisComputer = React.useCallback(() => {
-        const result = runGuardedNavigation(() => router.push(SETTINGS_ROUTES.machinesThisComputer));
-        if (result !== true) {
-            fireAndForget(result, { tag: 'ThisComputerServersMenuSection.nav' });
-        }
+        router.push(SETTINGS_ROUTES.machinesThisComputer);
         onClose();
     }, [onClose, router]);
     if (services.status === 'pending' || (services.status === 'listed' && services.rows.length === 0 && services.complete)) return null;
