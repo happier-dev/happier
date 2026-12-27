@@ -1307,7 +1307,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
       throw error;
     }
     if (!ownedByRefresh) {
-      void pending.finally(() => {
+      return pending.finally(() => {
         if (!ownedByRefresh) release();
       });
     }
