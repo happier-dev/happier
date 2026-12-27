@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import { readTeamRouteAddress } from '@/components/settings/teams/teamRouteParams';
 
 import { RoleDetailScreen } from '@/components/settings/roles/RoleDetailScreen';

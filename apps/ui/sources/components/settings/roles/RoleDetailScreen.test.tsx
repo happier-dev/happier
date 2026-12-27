@@ -637,18 +637,17 @@ describe('Settings › Roles detail', () => {
     it('prefills the owner and returns to the Team list when New starts there', async () => {
         const { NewRoleRoute } = await import('@/app/(app)/settings/roles/new');
         const { teamSharedKindPath } = await import('@/components/settings/teams/teamsRoutes');
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
         const address = { serverId: home.scope.serverId, teamId: teamOwner.teamId };
-        router.setParams(address);
-        try {
-            const screen = await renderScreen(<NewRoleRoute />);
-            await vi.waitFor(() => expect(screen.findHostByTestId('settings.roles.draft.owner.trigger')?.props.accessibilityLabel)
-                .toContain('Release Team'));
-            await screen.pressByTestIdAsync('settings.roles.draft.create');
-            await vi.waitFor(() => expect(home.artifacts.list().find(row => row.id !== roleId)?.owner).toEqual(teamOwner));
-            await vi.waitFor(() => expect(router.replace).toHaveBeenLastCalledWith(teamSharedKindPath(address, 'roles')));
-        } finally {
-            router.setParams({ serverId: undefined, teamId: undefined });
-        }
+        const navigation = { push: router.push, replace: router.replace, back: router.back };
+        // The window's address can already belong to another tab.
+        const screen = await renderScreen(<DestinationInstanceHost tabId="new-role" ref={{ kind: 'settings', params: address }}
+            pathname="/settings/roles/new" focused visible navigation={navigation}><NewRoleRoute /></DestinationInstanceHost>);
+        await vi.waitFor(() => expect(screen.findHostByTestId('settings.roles.draft.owner.trigger')?.props.accessibilityLabel)
+            .toContain('Release Team'));
+        await screen.pressByTestIdAsync('settings.roles.draft.create');
+        await vi.waitFor(() => expect(home.artifacts.list().find(row => row.id !== roleId)?.owner).toEqual(teamOwner));
+        await vi.waitFor(() => expect(vi.mocked(router.replace).mock.lastCall?.[0]).toBe(teamSharedKindPath(address, 'roles')));
     });
 
     it('copies a saved role to a Team and back to Yours without editing either source', async () => {
