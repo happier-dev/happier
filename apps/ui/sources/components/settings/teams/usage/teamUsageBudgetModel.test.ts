@@ -34,7 +34,11 @@ describe('a month’s budget', () => {
 
   it('never calls an unknown or withheld amount zero', () => {
     const unpriced = member({ accountId: 'ada', days: [5], unpricedAgents: ['codex'] });
-    expect(use(TEAM, 100, [unpriced])).toMatchObject({ kind: 'used', value: null, outlook: null });
+    expect(use(TEAM, 100, [unpriced])).toMatchObject({ kind: 'used', value: null, unpriced: 'unpriced', outlook: null });
+    // Part of the use has a price: the amount counts only that part, and the line says so.
+    const priced = member({ accountId: 'bo', days: [5] });
+    expect(use(TEAM, 100, [unpriced, priced])).toMatchObject({ value: 5, bound: 'at_least', unpriced: 'part_unpriced' });
+    expect(use(TEAM, 100, [priced])).not.toHaveProperty('unpriced');
     const partial = member({ accountId: 'ada', days: [5], coverage: { status: 'partial', reasons: ['incomplete_history'] } });
     expect(use(TEAM, 100, [partial])).toMatchObject({ value: 5, bound: 'at_least', outlook: { kind: 'on_pace' } });
     expect(use(TEAM, 4, [partial])).toMatchObject({ outlook: { kind: 'over', usd: 1 } });

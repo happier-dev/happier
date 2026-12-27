@@ -12,6 +12,8 @@ export type TeamSharedUsageFigureV1 = Readonly<{
   /** Which kind of money a cost is. */
   costKind: string | null;
   currency: string;
+  /** All or part of the use has no price: that part is in no cost. */
+  unpriced?: 'unpriced' | 'part_unpriced';
 }>;
 /** The amounts of one or more totals or breakdown rows together. */
 export type TeamSharedUsageAmountsV1 = Pick<TeamSharedUsageV1['totals'], 'eventCount' | 'tokens' | 'cost'>;
@@ -23,8 +25,10 @@ export function addTeamSharedUsageCostsV1(amounts: readonly TeamSharedUsageAmoun
   if (recorded.length === 0) return { value: 0, bound: 'exact', costKind: null, currency: 'USD' };
   const cost = projectUsageSelectedCostBucket(recorded.map((entry) => selectUsageCostBucket(entry.cost, 'auto'))
     .reduce((left, right) => mergeUsageSelectedCosts(left, right, 'auto')));
+  const reason = cost.unavailableReason;
   return { value: cost.amountUsd, costKind: cost.basis?.kind ?? null, currency: cost.basis?.currency ?? 'USD',
-    bound: cost.partial || cost.unavailableReason !== null ? 'at_least' : 'exact' };
+    bound: cost.partial || reason !== null ? 'at_least' : 'exact',
+    ...(reason === 'unpriced' || reason === 'part_unpriced' ? { unpriced: reason } : {}) };
 }
 
 /** Nothing recorded and nothing witnessed: the period is unknown. */

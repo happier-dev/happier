@@ -609,6 +609,16 @@ describe('Budget this month', () => {
     await screen.unmount();
   });
 
+  it('says that use without a price is why an amount doesn’t move', async () => {
+    const serverId = await budgetHome([TEAM, NORA]);
+    harness.answer(serverId, SHARED_PATH, { body: { budgets: [TEAM, NORA], members: [
+      member({ accountId: 'account-nora', days: [24], unpricedAgents: ['codex'] }), member({ accountId: 'account-jun', days: [6] })] } });
+    const screen = await usagePage(serverId);
+    await vi.waitFor(() => expect(budgetsOf(screen)).toContain('— teams.usage.budget.ofAmount(amount=$30), usage.board.page.factUnpriced'));
+    expect(budgetsOf(screen)).toMatch(/usage\.board\.page\.atLeast \$6\.00 teams\.usage\.budget\.ofAmount\(amount=\$40\), [^,]*usage\.board\.page\.costRowPartUnpriced/);
+    await screen.unmount();
+  });
+
   it('lets the page stand while the month is read, and asks for no month without a budget', async () => {
     const without = await usagePage(await budgetHome([]));
     await vi.waitFor(() => expect(text(without)).toContain('teams.usage.budget.none'));

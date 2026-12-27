@@ -73,7 +73,9 @@ function TeamUsageBudgetMeter(props: Readonly<{
   const { id, label, monthlyUsd, use, month } = props;
   const used = use?.kind === 'used' ? use : null;
   const partial = used && used.value !== null && used.bound === 'partial' ? usagePartialHistoryLabel() : '';
-  const sub = [outlookText(use ?? null), partial].filter(Boolean).join(' · ');
+  const unpriced = !used?.unpriced ? ''
+    : used.unpriced === 'unpriced' ? t('usage.board.page.factUnpriced') : t('usage.board.page.costRowPartUnpriced');
+  const sub = [outlookText(use ?? null), partial, unpriced].filter(Boolean).join(' · ');
   const amount = teamUsageBudgetMoney(monthlyUsd);
   const value = use ? usedText(use) : amount;
   const tail = !use ? '' : used ? ` ${t('teams.usage.budget.ofAmount', { amount })}` : ` · ${amount}`;

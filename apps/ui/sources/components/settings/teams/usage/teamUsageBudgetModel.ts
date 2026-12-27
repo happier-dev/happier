@@ -31,6 +31,7 @@ export type TeamUsageBudgetUse =
     /** US dollars; null is unknown, never 0. */
     value: number | null;
     bound: TeamSharedUsageFigure['bound'];
+    unpriced?: TeamSharedUsageFigure['unpriced'];
     outlook:
       | Readonly<{ kind: 'over' | 'on_pace'; usd: number }>
       | Readonly<{ kind: 'runs_out'; dayMs: number }>
@@ -79,7 +80,7 @@ export function readTeamUsageBudgetUse(
   if (!figure) return { kind: 'not_shared' };
   if (month.finishedDays === 0) return { kind: 'not_started' };
   const value = readTeamUsageBudgetUsdV1(figure);
-  const used = { kind: 'used', value, bound: figure.bound } as const;
+  const used = { kind: 'used', value, bound: figure.bound, ...(figure.unpriced ? { unpriced: figure.unpriced } : {}) } as const;
   if (value === null) return { ...used, outlook: null };
   if (isOverTeamUsageBudgetV1({ monthlyUsd }, value)) return { ...used, outlook: { kind: 'over', usd: value - monthlyUsd } };
   if (month.finishedDays < OUTLOOK_FROM_FINISHED_DAY) return { ...used, outlook: null };
