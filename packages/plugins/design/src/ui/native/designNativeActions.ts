@@ -66,7 +66,8 @@ export async function handOffDesignRedesign(hostApi: PluginUiHostApi, source: Re
 
 export type CreatedDesignWork =
   | Readonly<{ kind: 'opened' }>
-  | Readonly<{ kind: 'approval' }>;
+  | Readonly<{ kind: 'approval' }>
+  | Readonly<{ kind: 'openFailed'; error: unknown; retryOpen: () => Promise<CreatedDesignWork> }>;
 
 export type DesignFramePresetId = (typeof DESIGN_FRAME_PRESETS)[number]['id'];
 export type DesignCreateWorkOptions = Readonly<{ presetId?: DesignFramePresetId; folderId?: string; owner?: DesignTeamOwner }>;
@@ -121,10 +122,14 @@ export async function createAndOpenDesignWork(
     const warning = await fileDesignArtifact(hostApi, options.folderId, created.artifactId, new AbortController().signal);
     if (warning) void hostApi.notify(warning, { severity: 'warning' }).catch(() => undefined);
   }
-  await openDesignStudio(
-    hostApi,
-    designStudioWorkPath(created.artifactId),
-    launch,
-  );
-  return { kind: 'opened' };
+  const path = designStudioWorkPath(created.artifactId);
+  const open = async (): Promise<CreatedDesignWork> => {
+    try {
+      await openDesignStudio(hostApi, path, launch);
+      return { kind: 'opened' };
+    } catch (error) {
+      return { kind: 'openFailed', error, retryOpen: open };
+    }
+  };
+  return open();
 }

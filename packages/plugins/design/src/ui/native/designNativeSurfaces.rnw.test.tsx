@@ -89,6 +89,7 @@ async function mount(
   launchInput?: JsonValue,
   selectActionInput?: NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['selectActionInput'],
   presentActionFailure?: NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['presentActionFailure'],
+  onOpenSurface?: (subPath: string | undefined) => void,
 ) {
   const calls: Call[] = [];
   const opened: Opened[] = [];
@@ -120,6 +121,7 @@ async function mount(
         },
         openResource: ({ resource }) => { openedResources.push(resource); },
         openSurface: ({ view, input, subPath }) => {
+          onOpenSurface?.(subPath);
           opened.push({
             // A bare local id reaches the host bound to this plugin.
             view: typeof view === 'string' ? view : view.pluginId === 'happier.design' ? view.localId : view,
@@ -1080,6 +1082,29 @@ describe('Design Home (native)', () => {
     expect(view.opened).toEqual([]);
     await view.press('Retry');
     expect(view.opened).toEqual([studio('work/untitled')]);
+  });
+
+  it('reopens the created Home design on Retry without creating or filing again', async () => {
+    const attempts: (string | undefined)[] = [];
+    const view = await mount(renderHome, (id, input) => {
+      if (id === 'artifact.folders.list') return folderList([['launches', 'Launches', null]], [], 9);
+      if (id === 'artifact.folder.set') return { status: 'updated', revision: 10 };
+      return catalog(id, input);
+    }, {}, undefined, undefined, undefined, subPath => {
+      attempts.push(subPath);
+      if (attempts.length === 1) throw new Error('Studio is unavailable.');
+    });
+    await view.press('New design');
+    await view.pressStarting('Blank', 'menuitem');
+    await view.pressStarting('Folder');
+    await view.pressStarting('Launches', 'radio');
+    await view.press('Done');
+    await view.press('Create design');
+    await view.press('Retry');
+    expect(view.opened).toEqual([studio('work/untitled')]);
+    expect(attempts).toEqual(['work/untitled', 'work/untitled']);
+    expect(view.calls.filter(call => call.id === DESIGN_ACTION_IDS.create)).toHaveLength(1);
+    expect(view.calls.filter(call => call.id === 'artifact.folder.set')).toHaveLength(1);
   });
 
   it('narrows to Design systems and to Shared with Team through the scope chips', async () => {
@@ -2303,6 +2328,24 @@ describe('Project Design tab (native)', () => {
     expect(await reopenedStarterWidths(view.calls)).toEqual([1111]);
     expect(view.calls.find(call => call.id === 'artifact.folder.set')?.input).toEqual({ artifactId: 'untitled', expectedRevision: 9, folderId: 'project-folder' });
     expect(view.opened).toEqual([studio('work/untitled', LAUNCH)]);
+  });
+
+  it('offers to reopen a created Project work when Studio could not open it', async () => {
+    const attempts: (string | undefined)[] = [];
+    const base = respond();
+    const view = await mount(renderProject, (id, input) =>
+      id === DESIGN_ACTION_IDS.listRepo ? { works: [] } : base(id, input),
+    { target }, undefined, undefined, undefined, subPath => {
+      attempts.push(subPath);
+      if (attempts.length === 1) throw new PluginError({ code: 'target_unavailable' });
+    });
+    await view.press('New work');
+    await view.press('Create design');
+    expect(view.text()).toContain('Design could not be opened.');
+    await view.press('Retry');
+    expect(view.opened).toEqual([studio('work/untitled', LAUNCH)]);
+    expect(attempts).toEqual(['work/untitled', 'work/untitled']);
+    expect(view.calls.filter(call => call.id === DESIGN_ACTION_IDS.create)).toHaveLength(1);
   });
 
   it('undoes adding the first Project breakpoint override on its saved revision', async () => {

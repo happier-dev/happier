@@ -83,6 +83,7 @@ import {
 } from './DesignSpecimenCards.js';
 import {
   createAndOpenDesignWork,
+  type CreatedDesignWork,
   designExecute,
   errorText,
   type DesignCreateWorkOptions,
@@ -616,7 +617,7 @@ export function ProjectDesignPage({
     state: 'loading',
   });
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string>();
+  const [notice, setNotice] = useState<{ message: string; retry?: () => void }>();
   const [createWorkOpen, setCreateWorkOpen] = useState(false);
   const [refresh, setRefresh] = useState<RefreshState>({ state: 'idle' });
   const covers = useDesignCovers(hostApi, works.rows);
@@ -836,7 +837,7 @@ export function ProjectDesignPage({
   const go = useCallback((subPath: string, launchOverride: DesignStudioLaunch = launch) => {
     setNotice(undefined);
     void openDesignStudio(hostApi, subPath, launchOverride).catch(async (error) =>
-      setNotice(await errorText(hostApi, error, say('plugins.design.ui.designCouldNotBeOpened', 'Design could not be opened.'))),
+      setNotice({ message: await errorText(hostApi, error, say('plugins.design.ui.designCouldNotBeOpened', 'Design could not be opened.')) }),
     );
   }, [hostApi, launch]);
   const openRepoWork = useCallback((ref: Parameters<typeof designStudioRepoWorkPath>[0]) => {
@@ -870,16 +871,21 @@ export function ProjectDesignPage({
       setRefresh({ state: 'failed', message: await errorText(hostApi, error, say('plugins.design.ui.theRepoCouldNotBe', 'The repo could not be read.')) });
     }
   };
-  const createWork = async (options: DesignCreateWorkOptions) => {
+  const finishCreating = async (task: () => Promise<CreatedDesignWork>) => {
     if (busy) return;
     setBusy(true);
     setNotice(undefined);
     try {
-      const created = await createAndOpenDesignWork(hostApi, launch, options);
+      const created = await task();
       if (created.kind === 'approval')
-        setNotice(say('plugins.design.ui.approveTheRequestToFinishCreating', 'Approve the request to finish creating your design.'));
+        setNotice({ message: say('plugins.design.ui.approveTheRequestToFinishCreating', 'Approve the request to finish creating your design.') });
+      if (created.kind === 'openFailed')
+        setNotice({
+          message: await errorText(hostApi, created.error, say('plugins.design.ui.designCouldNotBeOpened', 'Design could not be opened.')),
+          retry: () => void finishCreating(created.retryOpen),
+        });
     } catch (error) {
-      setNotice(await errorText(hostApi, error, say('plugins.design.ui.designWorkCouldNotBeCreated', 'Design work could not be created.')));
+      setNotice({ message: await errorText(hostApi, error, say('plugins.design.ui.designWorkCouldNotBeCreated', 'Design work could not be created.')) });
     } finally {
       setBusy(false);
     }
@@ -888,13 +894,10 @@ export function ProjectDesignPage({
   return (
     <ScrollArea testID="design.project">
       <Stack gap="large">
-        {notice ? (
-          <Text
-            variant="meta"
-            tone="danger"
-            value={notice}
-            testID="design.project.notice"
-          />
+        {notice?.retry ? (
+          <ErrorState layout="line" title={notice.message} onRetry={notice.retry} testID="design.project.notice" />
+        ) : notice ? (
+          <Text variant="meta" tone="danger" value={notice.message} testID="design.project.notice" />
         ) : null}
         <SystemSection
           system={system}
@@ -956,7 +959,7 @@ export function ProjectDesignPage({
           onClose={() => setCreateWorkOpen(false)}
           onCreate={(options) => {
             setCreateWorkOpen(false);
-            void createWork(options);
+            void finishCreating(() => createAndOpenDesignWork(hostApi, launch, options));
           }}
         />
       ) : null}

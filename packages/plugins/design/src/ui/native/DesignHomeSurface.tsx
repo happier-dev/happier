@@ -111,6 +111,7 @@ import { DesignCreateFolderSheet } from './DesignCreateFolderSheet.js';
 import { useReadOnReturn } from './useReadOnReturn.js';
 import {
   createAndOpenDesignWork,
+  type CreatedDesignWork,
   designExecute,
   errorText,
   handOffDesignRedesign,
@@ -878,22 +879,26 @@ export function DesignHomePage({
     };
     return Object.keys(base).length > 0 ? base : undefined;
   };
-  const createWork = (options: DesignCreateWorkOptions) =>
+  const finishCreating = (task: () => Promise<CreatedDesignWork>): void =>
     void run(
       async () => {
-        const created = await createAndOpenDesignWork(
-          hostApi,
-          studioLaunch(),
-          options,
-        );
+        const created = await task();
         if (created.kind === 'approval')
           setNotice({
             kind: 'waiting',
             text: say('plugins.design.ui.approveTheRequestToFinishCreating', 'Approve the request to finish creating your design.'),
           });
+        if (created.kind === 'openFailed')
+          setNotice({
+            kind: 'failed',
+            execution: projectPluginActionRejectionV1(created.error, translate),
+            retry: () => finishCreating(created.retryOpen),
+          });
       },
-      () => createWork(options),
+      () => finishCreating(task),
     );
+  const createWork = (options: DesignCreateWorkOptions) =>
+    finishCreating(() => createAndOpenDesignWork(hostApi, studioLaunch(), options));
   const openImport = (starter?: DesignStudioLaunch['starter']) =>
     void run(
       () =>
