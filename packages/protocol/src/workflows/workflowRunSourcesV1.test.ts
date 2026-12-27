@@ -16,12 +16,37 @@ it('brings the started Workflow and each saved Workflow inside it once, and leav
     return body ? { artifactId, revision: { headerVersion: 1, bodyVersion: 1 }, header: { kind: 'workflow-definition.v1' },
       body: JSON.stringify({ kind: 'workflow-definition.v1', definition: body }), access: 'owner' as const, othersCanWrite: true } : null;
   };
-  const saved = await readWorkflowRunSavedSourcesV1({ kind: 'saved', definitionId: id(1), revision: { headerVersion: 1, bodyVersion: 1 } }, read);
+  const saved = await readWorkflowRunSavedSourcesV1({ kind: 'saved', definitionId: id(1), revision: { headerVersion: 1, bodyVersion: 1 } }, read, 'person');
   expect(saved.map(source => source.artifactId)).toEqual([id(1), id(2), id(3)]);
   expect(saved[0]).not.toHaveProperty('othersCanWrite');
   expect(reads).toEqual([id(1), id(2), id(3), id(4)]);
-  const inline = await readWorkflowRunSavedSourcesV1({ kind: 'inline', definition: WorkflowDefinitionV1Schema.parse(definition(id(3))) }, read);
+  const inline = await readWorkflowRunSavedSourcesV1({ kind: 'inline', definition: WorkflowDefinitionV1Schema.parse(definition(id(3))) }, read, 'person');
   expect(inline.map(source => source.artifactId)).toEqual([id(3)]);
+});
+
+it.each([false, true])('reads only the edited draft and its current children for Session targets (original used: %s)', async (usesOriginal) => {
+  const withSession = (sessionId: string, ...refs: string[]) => ({ ...definition(...refs), blocks: [
+    ...definition(...refs).blocks,
+    { kind: 'action', id: 'send', actionId: 'session.message.send', input: { sessionId: { kind: 'literal', value: sessionId } } },
+  ] });
+  const bodies = new Map([
+    [id(1), withSession('original-session', id(2))],
+    [id(2), withSession('old-child-session')],
+    [id(3), withSession('current-child-session', ...(usesOriginal ? [id(1)] : []))],
+  ]);
+  const reads: string[] = [];
+  const source = { kind: 'inline' as const, sourceArtifactId: id(1),
+    definition: WorkflowDefinitionV1Schema.parse(withSession('draft-session', id(3))) };
+  const savedSources = await readWorkflowRunSavedSourcesV1(source, async artifactId => {
+    reads.push(artifactId);
+    return { artifactId, revision: { headerVersion: 1, bodyVersion: 1 }, header: { kind: 'workflow-definition.v1' },
+      body: JSON.stringify({ kind: 'workflow-definition.v1', definition: bodies.get(artifactId) }), access: 'owner' as const };
+  }, 'person');
+  expect(reads.sort()).toEqual(usesOriginal ? [id(1), id(2), id(3)] : [id(1), id(3)]);
+  expect(savedSources.map(item => item.artifactId).sort()).toEqual(reads);
+  expect(readWorkflowRunNamedSessionIdsV1({ request: { source }, savedSources }).sort()).toEqual(usesOriginal
+    ? ['current-child-session', 'draft-session', 'old-child-session', 'original-session']
+    : ['current-child-session', 'draft-session']);
 });
 
 it("brings the person's name along only for a Workflow and a child that they alone wrote", async () => {
