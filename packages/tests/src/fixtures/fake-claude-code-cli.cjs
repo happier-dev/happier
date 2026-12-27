@@ -858,6 +858,11 @@ async function runSdkStreamUntilEof() {
           errors: ['Usage limit reached'], result: 'Usage limit reached' });
         continue;
       }
+      if (scenario === 'credit-refusal-on-pool-account' && account === 'b') {
+        emitSdk(createAssistantMessage([{ type: 'text', text: `Account B replied to ${input}` }]));
+        emitSdk(createResultSuccess());
+        continue;
+      }
     }
 
     // Refuses the sign-in it was started with; a renewed one is accepted.

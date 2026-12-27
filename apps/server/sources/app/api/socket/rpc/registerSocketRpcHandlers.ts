@@ -58,6 +58,8 @@ import { isSessionUsageLimitResetCreditRpcMethodV1, resolveMachineRpcExternalAct
 import { prepareManagedFiniteActionWake, projectManagedFiniteWakeFailureCause, readAdmittedNativeAnswerWakeInTx } from '@/app/machines/managed/managedWake';
 import { PendingNativeAnswerLocalIdV1Schema, PendingNativeAnswerMethodV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { retainPendingNativeAnswer } from '@/app/session/pending/retainedPendingNativeAnswer';
+import { applyUndeliveredSessionTurnStop } from '@/app/session/sessionWriteService';
+import { publishSessionTurnMutationAfterCommit } from '@/app/session/turns/publishSessionTurnMutationUpdate';
 import { auth } from "@/app/auth/auth";
 import { eventRouter } from '@/app/events/eventRouter';
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -2842,9 +2844,13 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 callerSocketId: params.socket.id, method,
                 durationMs: forwardStartedAt - startedAt,
             }, 'RPC call admitted to target lookup');
+            const homeStopSessionId = sessionAuthorization?.method === 'abort' && authorization?.kind === 'session.write'
+                ? authorization.sessionId : null;
+            let sessionRunnerAbsent = false;
             const forwarded = await forwardRpcCall({
                 io: params.io,
                 targetUserId,
+                ...(homeStopSessionId ? { onSessionRunnerAbsent: () => { sessionRunnerAbsent = true; } } : {}),
                 scope,
                 method,
                 ...(diagnosticOnly && targetTraceId ? { traceId: targetTraceId } : {}),
@@ -2973,6 +2979,21 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 return;
             }
             const unscopedMethod = method.slice(method.lastIndexOf(":") + 1);
+            if (homeStopSessionId && sessionRunnerAbsent && !forwarded.ok
+                && 'errorCode' in forwarded && forwarded.errorCode === 'target_unavailable' && forwarded.effectAttempted === false) {
+                const result = await applyUndeliveredSessionTurnStop({
+                    sessionId: homeStopSessionId, ownerAccountId: targetUserId, mutationId: randomUUID(), observedAt: startedAt,
+                });
+                if (result?.ok && result.didApply) {
+                    const published = publishSessionTurnMutationAfterCommit({
+                        sessionId: homeStopSessionId, actorUserId: targetUserId, result, action: 'cancel',
+                        applyStartedAtMs: forwardCompletedAt, committedAtMs: Date.now(),
+                    });
+                    callback?.({ ok: true, result: null });
+                    await published;
+                    return;
+                }
+            }
             if (!forwarded.ok && 'errorCode' in forwarded && forwarded.errorCode === 'target_unavailable'
                 && forwarded.effectAttempted === false && authorization?.kind === 'session.permission.respond'
                 && requestAuthentication.authority === 'present_user' && !viewer && !sessionActionOrigin

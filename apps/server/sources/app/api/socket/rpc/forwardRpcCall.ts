@@ -305,6 +305,7 @@ async function executeRpcForwardCall(params: Readonly<{
      * The normal Socket-RPC result remains backward-compatible.
      */
     onSubmittedUnknown?: () => void;
+    onSessionRunnerAbsent?: () => void;
     /** Accepted wake discovery consumes the original invocation's budget and currentness. */
     callerLifetime?: Parameters<typeof waitForRpcTargetAvailability>[0]['callerLifetime'];
 }>): Promise<RpcForwardResult> {
@@ -419,21 +420,24 @@ async function executeRpcForwardCall(params: Readonly<{
             fetchTimeoutMs: resolveRpcClusterFetchTimeoutMs(params.method),
             machineAdmission,
         });
+        const targetUnavailable = params.isTargetUnavailable ? await params.isTargetUnavailable() : presence === 'disconnected';
         const separator = params.method.indexOf(':');
-        const sessionRunnerAbsent = methodRegistrationAbsent && presence === 'unknown' && separator > 0
+        const sessionRunnerAbsent = methodRegistrationAbsent && separator > 0
+            && (presence === 'unknown' || targetUnavailable && params.onSessionRunnerAbsent !== undefined)
             && resolveSocketRpcSessionAuthorization(params.method) !== null
             && await isSessionRunnerAbsent({ io: params.io, userId: params.targetUserId,
                 sessionId: params.method.slice(0, separator), fetchTimeoutMs: resolveRpcClusterFetchTimeoutMs(params.method) });
         const unavailable = recordMethodUnavailable({
             scope: params.scope,
             callStartedAt,
-            targetUnavailable: params.isTargetUnavailable ? await params.isTargetUnavailable() : presence === 'disconnected',
+            targetUnavailable,
             ...((params.admittedMachineTarget || machineAdmission) && presence === 'disconnected'
                 ? { machineAvailabilityDiagnostic: params.disconnectedMachineDiagnostic ?? MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC } : {}),
             // A failed census, guard rejection or cancelled wake is not method absence.
             methodNotFound: methodRegistrationAbsent && presence === 'method-absent' && !params.callerLifetime,
         });
-        return sessionRunnerAbsent ? { ok: false, ...buildSessionRunnerUnavailableRefusal() } : unavailable;
+        if (sessionRunnerAbsent) params.onSessionRunnerAbsent?.();
+        return sessionRunnerAbsent && presence === 'unknown' ? { ok: false, ...buildSessionRunnerUnavailableRefusal() } : unavailable;
     }
 
     if (selection.hadMultipleTargets) {

@@ -14,6 +14,9 @@ import { evaluateAccountStoredContentSocketCompatibility } from "@/app/clientCom
 import { eventRouter } from "@/app/events/eventRouter";
 import { removeMachineAccessGrantInTx } from "@/app/machines/machineAccess";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
+import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
+import { enqueuePendingMessage } from "@/app/session/pending/pendingMessageService";
+import { applySessionTurnMutation } from "@/app/session/sessionWriteService";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -31,10 +34,103 @@ describe("explicit machine stop RPC on SQLite", () => {
             initAuth: false,
             initEncrypt: false,
             initFiles: false,
+            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" },
         });
     });
     beforeEach(() => harness.resetEnv());
     afterAll(async () => await harness.close());
+
+    it.each(["guest with a usage-limit refusal", "owner of an idle Session", "owner with a non-limit failure"] as const)(
+        "routes an undelivered turn Stop for the %s", async scenario => {
+            const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: "plain" } });
+            const session = await db.session.create({
+                data: { accountId: owner.id, tag: randomUUID(), encryptionMode: "plain", metadata: '{"t":"plain","v":{}}' },
+            });
+            const turnId = randomUUID();
+            const isGuest = scenario === "guest with a usage-limit refusal";
+            const callerAccount = isGuest
+                ? await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: "plain" } })
+                : owner;
+            if (isGuest) {
+                await db.sessionGrant.create({
+                    data: { principalKind: "account", sessionId: session.id, createdByAccountId: owner.id,
+                        accountId: callerAccount.id, accessLevel: "edit", canApprovePermissions: false },
+                });
+            }
+            if (scenario !== "owner of an idle Session") {
+                const turn = { v: 1, sessionId: session.id, turnId } as const;
+                const mutate = async (mutation: unknown) => {
+                    expect(await applySessionTurnMutation({
+                        actorUserId: owner.id, authentication: createPresentUserSessionAccessAuthentication(), mutation,
+                    })).toMatchObject({ ok: true, didApply: true });
+                };
+                await mutate({ ...turn, action: "begin", provider: "claude", mutationId: "begin", observedAt: 100 });
+                await mutate({ ...turn, action: "fail", mutationId: "refusal", observedAt: 200, issue: {
+                    v: 1, scope: "primary_session", status: "failed", occurredAt: 200,
+                    ...(isGuest ? { code: "usage_limit", source: "usage_limit" } : { code: "test_failure", source: "unknown" }),
+                } });
+            }
+
+            const pendingInput = {
+                actorUserId: owner.id, authentication: createPresentUserSessionAccessAuthentication(), sessionId: session.id,
+                localId: randomUUID(), content: { t: "plain", v: { role: "user", content: { type: "text", text: "My next message" } } },
+            } as const;
+            if (isGuest) {
+                await db.session.update({ where: { id: session.id }, data: { active: true } });
+                const queued = await enqueuePendingMessage({ ...pendingInput, requestedAction: { v: 1, kind: "enqueue" } });
+                expect(queued, JSON.stringify(queued)).toMatchObject({ ok: true, didWrite: true });
+                await db.session.update({ where: { id: session.id }, data: { active: false } });
+            }
+            const readTurn = () => db.session.findUniqueOrThrow({
+                where: { id: session.id }, select: { latestTurnId: true, latestTurnStatus: true, lastRuntimeIssue: true },
+            });
+            const countReceipts = () => db.sessionTurnMutationReceipt.count({ where: { sessionId: session.id } });
+            const beforeStop = await readTurn();
+            const receiptsBeforeStop = await countReceipts();
+
+            const caller = createFakeSocket({ data: {
+                clientType: "user-scoped", authAuthority: "present_user", authTokenAuthenticationEvidence: [],
+            } });
+            registerSocketRpcHandlers({
+                userId: callerAccount.id, socket: caller as unknown as Socket,
+                io: createSocketRoomDiscoveryHarness(async () => []),
+                sessionPublisherPresence: createSessionPublisherPresence(),
+            });
+            const callback = vi.fn();
+            await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, {
+                method: `${session.id}:abort`, params: {},
+                authorization: { kind: "session.write", sessionId: session.id },
+            }, callback);
+
+            expect(callback).toHaveBeenCalledOnce();
+            const latest = await readTurn();
+            if (isGuest) {
+                expect(callback).toHaveBeenCalledWith({ ok: true, result: null });
+                expect(latest).toMatchObject({ latestTurnId: turnId, latestTurnStatus: "cancelled", lastRuntimeIssue: null });
+                const continuationLocalId = `connected-service-continuation:${randomUUID().replaceAll("-", "")}`;
+                const continueAfterStop = () => enqueuePendingMessage({
+                    ...pendingInput, localId: continuationLocalId,
+                    content: { t: "plain", v: { role: "user", content: { type: "text", text: "Continue" } } },
+                    admissionMode: "continuation_if_no_queued_user_input", requestedAction: { v: 1, kind: "send_now" },
+                });
+                expect(await continueAfterStop()).toMatchObject({
+                    ok: true, suppressed: true, didWrite: false, activationTarget: { requestId: pendingInput.localId },
+                });
+                const replay = await continueAfterStop();
+                expect(replay).toMatchObject({ ok: true, suppressed: true, didWrite: false });
+                expect(replay).not.toHaveProperty("activationTarget");
+                expect(await db.sessionPendingMessage.findMany({
+                    where: { sessionId: session.id }, select: { localId: true, status: true },
+                })).toEqual([{ localId: pendingInput.localId, status: "queued" }]);
+            } else {
+                expect(callback).toHaveBeenCalledWith(expect.objectContaining({
+                    ok: false, errorCode: "target_unavailable", effectAttempted: false,
+                }));
+                expect(latest).toEqual(beforeStop);
+                expect(await countReceipts()).toBe(receiptsBeforeStop);
+            }
+        },
+    );
 
     it.each([RPC_METHODS.SESSION_FORK, RPC_METHODS.SESSION_FORK_PROVIDER_SAFE,
         RPC_METHODS.SESSION_CONTINUE_WITH_REPLAY, RPC_METHODS.SESSION_AGENT_TRANSITION])(

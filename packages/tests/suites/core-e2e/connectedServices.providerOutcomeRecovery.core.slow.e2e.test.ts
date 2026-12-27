@@ -36,7 +36,7 @@
 // no-fresh-candidate no-storm invariant that the requeue suite does not exercise.
 
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
-import { openSessionForRead } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
+import { decryptStoredSessionPayload, openSessionForRead } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
 import { callSessionRpc } from '../../../../apps/cli/src/session/transport/rpc/sessionRpc';
 import { requestInactiveSessionResume } from '../../../../apps/cli/src/session/services/requestInactiveSessionResume';
 import { fetchSessionById } from '../../../../apps/cli/src/session/transport/http/sessionsHttp';
@@ -46,11 +46,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
-import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
+import { decodeStoredCredentials, type StoredCredentials } from '../../../../apps/cli/src/persistence';
 import { resolveSessionSnapshotRequestPurpose } from '../../../../apps/cli/src/api/session/sessionSnapshotRefreshReason';
 import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
 
 import type { ConnectedServiceId } from '@happier-dev/protocol';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
 import {
   spawnConnectedCodexGroupSession,
@@ -365,23 +366,28 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     proxy = null;
   }, 60_000);
 
-  async function stopForegroundTurn(fixture: Awaited<ReturnType<typeof startConnectedServicesClaudeDaemon>>, sessionId: string): Promise<void> {
+  async function stopForegroundTurn(
+    fixture: Awaited<ReturnType<typeof startConnectedServicesClaudeDaemon>>,
+    sessionId: string,
+    credentials: StoredCredentials = { token: fixture.auth.token, encryption: { type: 'legacy', secret: fixture.accountSecret } },
+  ): Promise<unknown> {
     const { crypto } = await openSessionForRead({
       rawSession: await fetchSessionV2(fixture.serverBaseUrl, fixture.auth.token, sessionId),
       accountEncryptionMode: 'e2ee',
-      credentials: { token: fixture.auth.token, encryption: { type: 'legacy', secret: fixture.accountSecret } },
+      credentials,
     });
     if (crypto?.mode !== 'e2ee') throw new Error('Expected the Session to be encrypted');
-    await runWithServerHttpBaseUrl(fixture.serverBaseUrl, () => callSessionRpc({
-      token: fixture.auth.token, sessionId, method: 'abort', request: null, ctx: crypto.ctx,
+    return await runWithServerHttpBaseUrl(fixture.serverBaseUrl, () => callSessionRpc({
+      token: credentials.token, sessionId, method: 'abort', request: { reason: 'Stop the current turn.' }, ctx: crypto.ctx,
     }));
   }
 
-  async function checkPoolContinuation({ emitsPartialAnswer, holdOldExit, queueWaiting, creditRefusal = false, stopAt }: Readonly<{
+  async function checkPoolContinuation({ emitsPartialAnswer, holdOldExit, queueWaiting, creditRefusal = false, stopAt, stopCreditRecoveryAt }: Readonly<{
     emitsPartialAnswer: boolean;
     holdOldExit: boolean;
     queueWaiting: boolean;
     creditRefusal?: boolean;
+    stopCreditRecoveryAt?: 'replacement attach' | 'provider continuation';
     stopAt?: 'during move' | 'during continuation admission';
   }>) {
     const groupId = `claude-pool-continuation-${randomUUID()}`;
@@ -403,6 +409,8 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       { localId: randomUUID(), text: 'waiting oak' },
     ] : [];
     let stopSessionId: string | undefined;
+    let replacementAttachEntered = false;
+    const releaseReplacementAttach = Promise.withResolvers<void>();
     let continuationPostId: number | undefined;
     let continuationPostStatus: number | null = null;
     const releaseContinuationPost = Promise.withResolvers<void>();
@@ -438,6 +446,12 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
           if (request.id === continuationPostId) continuationPostStatus = request.statusCode;
         },
         onRequestStart: async (request) => {
+          if (stopCreditRecoveryAt === 'replacement attach' && stopSessionId && !replacementAttachEntered
+            && request.method === 'GET' && request.path.split('?')[0] === `/v2/sessions/${stopSessionId}`
+            && request.headers['x-happier-request-purpose'] === resolveSessionSnapshotRequestPurpose('manual-recovery')) {
+            replacementAttachEntered = true;
+            await releaseReplacementAttach.promise;
+          }
           if (stopAt === 'during continuation admission' && recoveryArmed && continuationPostId === undefined
             && request.method === 'POST' && request.path === `/v2/sessions/${stopSessionId}/pending`) {
             continuationPostId = request.id;
@@ -521,6 +535,83 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     await waitFor(async () => (await providerInputs()).some(event => event.account === 'a' && event.input === 'pool continuation ash')
       && (await readSession()).latestTurnStatus === 'completed',
     { timeoutMs: 60_000, context: 'account A answers the control turn' });
+
+    if (stopCreditRecoveryAt) {
+      if (!storedCredentials) throw new Error('Expected account credentials for the encrypted Session');
+      const refused = 'pool continuation birch after partial output';
+      const continuation = 'Continue where you left off';
+      const next = { localId: randomUUID(), text: 'next dill' };
+      const continued = async () => (await providerInputs()).filter(event => event.account === 'b' && event.input === continuation);
+      const { crypto } = await openSessionForRead({
+        rawSession: await readSession(), accountEncryptionMode: 'e2ee', credentials: storedCredentials,
+      });
+      if (crypto?.mode !== 'e2ee') throw new Error('Expected an encrypted Session transcript');
+      const readAnswers = async () => (await fetchMessagesSince({ ...query, afterSeq: 0 }))
+        .map(row => JSON.stringify(decryptStoredSessionPayload({ ...crypto, value: row.content.c })));
+      let stop: unknown;
+      try {
+        await send({ text: refused, requestedAction: { v: 1, kind: 'send_now' } });
+        await waitFor(async () => (await providerInputs()).some(event => event.account === 'a'
+          && event.input === refused && event.refused) && (await readSession()).latestTurnStatus === 'in_progress',
+        { timeoutMs: 30_000, context: 'A receives the turn before sending its credit refusal' });
+        stopSessionId = sessionId;
+        if (originalPid === undefined) throw new Error('Expected the Session to have a host process');
+        continuationIngress = { sessionId, pid: originalPid };
+        await writeFile(refusalSignal, '');
+        await waitFor(async () => (await fetchQualifiedConnectedAccountGroup(group)).activeConnectedAccountId === 'b',
+          { timeoutMs: 45_000, context: 'the credit refusal moves the pool to B' });
+        if (stopCreditRecoveryAt === 'replacement attach') {
+          await waitFor(() => replacementAttachEntered,
+            { timeoutMs: 45_000, context: 'the replacement reads the Session before attaching' });
+          expect(await continued()).toHaveLength(0);
+        } else {
+          await waitFor(async () => (await continued()).length > 0,
+            { timeoutMs: 60_000, context: 'the automatic Continue reaches B' });
+        }
+        stop = await stopForegroundTurn(current, sessionId, storedCredentials).catch((error: unknown) => ({
+          ok: false, errorCode: readRpcErrorCode(error) ?? 'session_rpc_failed',
+        }));
+      } finally {
+        releaseReplacementAttach.resolve();
+        await writeFile(continuationSignal, '');
+        await writeFile(refusalSignal, '');
+      }
+      const stopResponse = asRecord(stop);
+      expect.soft(stop ?? { ok: true }, `Home Stop returned ${JSON.stringify(stopResponse)}`).toMatchObject({ ok: true });
+      if (stopCreditRecoveryAt === 'replacement attach' && stopResponse?.ok === false) {
+        // Observe what the refused Stop allowed before enqueueing anything that could supersede Continue.
+        await waitFor(async () => (await readAnswers()).some(answer => answer?.includes(` replied to ${continuation}`)),
+          { timeoutMs: 60_000, context: 'B answers the automatic Continue after Home refuses Stop' });
+      }
+      await waitFor(async () => (await readSession()).latestTurnStatus !== 'in_progress',
+        { timeoutMs: 45_000, context: 'the interrupted turn settles' });
+      await send({ ...next, requestedAction: { v: 1, kind: 'enqueue' } });
+      if (!(await readSession()).active) {
+        const resumed = await runWithServerHttpBaseUrl(query.baseUrl, async () => {
+          const rawSession = await fetchSessionById({ token: storedCredentials.token, sessionId, reason: 'session-control' });
+          if (!rawSession) throw new Error('The stopped Session is missing from Home');
+          const { ownerMetadata } = await openSessionForRead({
+            credentials: storedCredentials, rawSession, accountEncryptionMode: 'e2ee',
+          });
+          if (!ownerMetadata) throw new Error('Cannot open the stopped Session metadata');
+          return requestInactiveSessionResume({
+            credentials: storedCredentials, sessionId, rawSession, metadata: ownerMetadata, requestId: next.localId,
+            executionAuthority: 'present_user', crossesStopHold: true, waitForReady: true, timeoutMs: 90_000,
+          });
+        });
+        expect(resumed).toMatchObject({ ok: true });
+      }
+      await waitFor(async () => (await readAnswers()).some(answer => answer?.includes(` replied to ${next.text}`))
+        && (await readSession()).latestTurnStatus === 'completed',
+      { timeoutMs: 60_000, context: 'B answers the next message after the interrupted turn' });
+      const answers = await readAnswers();
+      const maximumContinuations = stopCreditRecoveryAt === 'replacement attach' ? 0 : 1;
+      expect.soft((await continued()).length).toBeLessThanOrEqual(maximumContinuations);
+      expect.soft(answers.filter(answer => answer?.includes(` replied to ${continuation}`)).length).toBeLessThanOrEqual(maximumContinuations);
+      expect(answers.filter(answer => answer?.includes(` replied to ${next.text}`))).toHaveLength(1);
+      expect((await providerInputs()).filter(event => event.input === next.text).map(event => event.account)).toEqual(['b']);
+      return;
+    }
 
     if (stopAt) {
       stopSessionId = sessionId;
@@ -756,6 +847,16 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     'ends the turn and drains real messages on B when a person stops %s', async stopAt => {
       await checkPoolContinuation({ emitsPartialAnswer: true, holdOldExit: false, queueWaiting: false, stopAt });
     }, 360_000,
+  );
+
+  it.each(['replacement attach', 'provider continuation'] as const)(
+    'stops API-key pool recovery at %s',
+    async stopCreditRecoveryAt => {
+      await checkPoolContinuation({
+        emitsPartialAnswer: true, holdOldExit: false, queueWaiting: false, creditRefusal: true, stopCreditRecoveryAt,
+      });
+    },
+    360_000,
   );
 
   it('continues after a credit refusal in a warm encrypted host with an API-key pool', async () => {

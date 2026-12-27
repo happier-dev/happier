@@ -3,6 +3,7 @@ import type { ReadyAccountEncryptionTransitionFence } from '@/app/encryption/acc
 import { areAccountScopedWritesAllowedForFencedRow, readAccountScopedTargetWritesRejectionInTx } from '@/app/encryption/accountScopedWritePolicy';
 import { readSessionOwnerContentWrites } from '@/app/session/metadata/sessionOwnerContentWrites';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, type AccountDisplayProfileRow } from "@/app/account/profile/accountDisplayProfile";
+import { isSessionUsageLimitIssueCurrentV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { publishSessionUsageLimitWaitInTx } from './metadata/sessionUsageLimitWait';
 import { createHash } from 'node:crypto';
 import { eventRouter } from '@/app/events/eventRouter';
@@ -4627,6 +4628,32 @@ async function applySessionTurnMutationWithOwnerAccess(params: {
     return producesAutomationSessionLifecycleOccurrence(params.turnMutation.action)
         ? await rejoinAutomationOccurrenceInsertRace(operation)
         : await operation();
+}
+
+/** Settle a current usage-limit failure for a Stop already admitted by the Session RPC owner. */
+export async function applyUndeliveredSessionTurnStop(params: Readonly<{
+    sessionId: string;
+    ownerAccountId: string;
+    mutationId: string;
+    observedAt: number;
+}>): Promise<ApplySessionTurnMutationResult | null> {
+    return await rejoinAutomationOccurrenceInsertRace(() => inTx(async tx => {
+        await acquireSessionAccountCursorLocksInTx(tx, [params.sessionId], [], { includeLifecyclePublications: true });
+        const session = await tx.session.findUnique({
+            where: { id: params.sessionId },
+            select: { latestTurnId: true, latestTurnStatus: true, lastRuntimeIssue: true },
+        });
+        if (session?.latestTurnStatus !== "failed" || !session.latestTurnId
+            || !isSessionUsageLimitIssueCurrentV1({ issue: parseStoredRuntimeIssue(session.lastRuntimeIssue) })) return null;
+        return await applySessionTurnMutationWithOwnerAccessInTx({
+            tx,
+            actorUserId: params.ownerAccountId,
+            turnMutation: { v: 1, sessionId: params.sessionId, turnId: session.latestTurnId,
+                mutationId: params.mutationId, observedAt: params.observedAt, action: "cancel", reason: "explicit_stop" },
+            markParticipants: true,
+            principal: { kind: "session_owner_runtime" },
+        });
+    }));
 }
 
 /** Home's admitted Archive changes lifecycle through the same receipt/turn/projection owner. */

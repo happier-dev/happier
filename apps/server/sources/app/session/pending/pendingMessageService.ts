@@ -70,7 +70,7 @@ import { isSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/se
 import { isSessionReactionWakeLocalIdV1, SESSION_REACTION_WAKE_LOCAL_ID_PREFIX_V1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { normalizePendingRequestedActionV1, PendingMessageRequestedActionV1Schema, PendingRequestedActionV1StoredSchema,
     PENDING_NATIVE_ANSWER_REQUESTED_ACTION, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { isPendingLocalId, readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { isContinuationLocalId, isPendingLocalId, readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { PendingMessageMutationFingerprintV1Schema } from '@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { HomeSessionRuntimePlacement } from '@/app/session/messages/sessionInputAdmission';
@@ -1254,6 +1254,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
     if (isSessionAgentTransitionDividerLocalId(localId) || (!eventKind && isSessionReactionWakeLocalIdV1(localId))) {
         return { ok: false, error: "invalid-params" };
     }
+    const continuation = isContinuationLocalId(localId);
     const noRecipientCursors: SessionAccountChangePublication[] = [];
     return { ok: true, localId, admitInTx: async tx => {
             const session = await tx.session.findUnique({
@@ -1261,7 +1262,8 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 select: {
                     tag: true,
                     archivedAt: true,
-                    ...(recovery ? { latestTurnId: true, latestTurnStatus: true, runtimeActivityState: true } as const : {}),
+                    ...(continuation || recovery ? { latestTurnStatus: true } as const : {}),
+                    ...(recovery ? { latestTurnId: true, runtimeActivityState: true } as const : {}),
                     encryptionMode: true,
                     pendingCount: true,
                     pendingBlockedCount: true,
@@ -2095,14 +2097,17 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 return { ok: false, error: 'invalid-params', admissionRejectionCode: 'session_input_muted' } as const;
             }
 
-            if (admissionMode !== undefined) {
+            // A stopped turn leaves nothing for the opaque Continue to resume.
+            // A message already waiting can still take over the requested start.
+            const suppressContinuation = continuation && session.latestTurnStatus === "cancelled";
+            if (admissionMode !== undefined || suppressContinuation) {
                 // A blocked message starts nothing until its sender acts, so it can't replace the continuation.
-                const queuedUserInput = (await tx.sessionPendingMessage.findMany({
+                const queuedUserInput = admissionMode === undefined ? [] : (await tx.sessionPendingMessage.findMany({
                     where: { sessionId, targetExecutionRunId: null, status: "queued", messageRole: "user" },
                     orderBy: { position: "asc" },
                     select: { localId: true, authorAccountId: true, deliveryState: true },
                 })).filter(row => row.deliveryState !== "blocked");
-                if (queuedUserInput.length > 0 || admissionMode === "queued_user_input_only") {
+                if (suppressContinuation || queuedUserInput.length > 0 || admissionMode === "queued_user_input_only") {
                     // The queued message replaces the continuation, so it also takes over its start. It may
                     // have been sent while a runner was alive, which stored no start of its own.
                     let activationTarget: Awaited<ReturnType<typeof armPendingActivationAuthorizationInTx>>;

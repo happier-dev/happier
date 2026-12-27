@@ -385,6 +385,14 @@ export async function callSocketRpc<R>(params: Readonly<{
       }
       throw createRpcCallError({ error: 'Invalid retained answer acknowledgement' });
     }
+    // Home can commit an admitted Stop while no Session runner is available.
+    // The empty transport acknowledgement carries no encrypted runner result.
+    if (params.content.mode === 'e2ee' && params.target.kind === 'session' && params.method === 'abort'
+      && authorization?.kind === SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE && !answeringClient
+      && ack && typeof ack === 'object' && 'ok' in ack && ack.ok === true
+      && 'result' in ack && ack.result === null && Object.keys(ack).length === 2) {
+      return null as R;
+    }
     const result = await socketRpcCodec.decodeResult(params.content, ack, callId);
     // Pending-call cancellation is settled by the ACK owner. A valid decoded
     // acknowledgement remains authoritative even if cancellation arrives later.
