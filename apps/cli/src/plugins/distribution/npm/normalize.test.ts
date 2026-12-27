@@ -78,16 +78,28 @@ describe('normalizeNpmArtifactRequest', () => {
     }).selector).toEqual({ kind: 'range', value: selector });
   });
 
-  it('bounds and runtime-validates registry profile input', () => {
+  it('selects a registry from an inventory larger than 64 profiles', () => {
+    const profiles = Array.from({ length: 65 }, (_, index) => ({
+      version: 1 as const,
+      id: `profile-${index}`,
+      displayName: `Registry ${index}`,
+      origin: `https://registry-${index}.example.test`,
+      scopes: [`@team-${index}`],
+      useAsDefault: false,
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    }));
+    expect(normalizeNpmArtifactRequest({ packageName: '@team-64/plugin', profiles }).selection)
+      .toMatchObject({ profileId: 'profile-64', origin: 'https://registry-64.example.test' });
+  });
+
+  it('rejects invalid registry profile metadata and addresses', () => {
     const profile = {
       version: 1 as const, id: 'profile', displayName: 'Profile', origin: 'https://registry.example.test',
-      scopes: [] as string[], useAsDefault: false, createdAtMs: 1, updatedAtMs: 1,
+      scopes: [], useAsDefault: false, createdAtMs: 1, updatedAtMs: 1,
     };
-    expect(() => normalizeNpmArtifactRequest({ packageName: 'plugin', profiles: Array.from({ length: 65 }, (_, index) => ({ ...profile, id: `p-${index}` })) })).toThrow(/profiles.*limit/i);
-    expect(() => normalizeNpmArtifactRequest({ packageName: 'plugin', profiles: [{ ...profile, id: 'x'.repeat(129) }] })).toThrow(/profile/i);
     expect(() => normalizeNpmArtifactRequest({ packageName: 'plugin', profiles: [{ ...profile, createdAtMs: -1 }] })).toThrow(/profile/i);
-    expect(() => normalizeNpmArtifactRequest({ packageName: 'plugin', profiles: [{ ...profile, origin: `https://${'a'.repeat(3000)}.test` }] })).toThrow(/profile|origin/i);
-    expect(() => normalizeNpmArtifactRequest({ packageName: 'plugin', explicitProfileId: 'x'.repeat(129), profiles: [] })).toThrow(/profile/i);
+    expect(() => normalizeNpmArtifactRequest({ packageName: 'plugin', profiles: [{ ...profile, origin: 'https://registry.example.test/path' }] })).toThrow(/registry origin/i);
   });
 
   it('does not silently use a profile whose origin or scope does not match', () => {

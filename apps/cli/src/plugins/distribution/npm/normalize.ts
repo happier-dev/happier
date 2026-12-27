@@ -1,23 +1,17 @@
 import semver from 'semver';
 import { PUBLIC_NPM_REGISTRY_ORIGIN_V1 as PUBLIC_NPM_REGISTRY_ORIGIN } from '@happier-dev/protocol/marketplace/communityNpmDiscoveryV1';
 
+import { NpmRegistryOriginV1Schema } from '@happier-dev/protocol/rpc/npmRegistryProfiles';
+
 import type { NormalizeNpmArtifactRequestInput, NormalizedNpmArtifactRequest, NpmArtifactSelector, NpmRegistryProfile, NpmRegistrySelection } from './types';
 
 const NPM_PACKAGE_PART = /^[a-z0-9][a-z0-9._~-]*$/;
 const NPM_TAG = /^[a-zA-Z0-9][a-zA-Z0-9._~-]*$/;
 
 export function normalizeNpmRegistryOrigin(value: string): string {
-  if (typeof value !== 'string' || value.length > 2048) throw new Error('Invalid npm registry origin');
-  let url: URL;
-  try {
-    url = new URL(value.trim());
-  } catch {
-    throw new Error('Invalid npm registry origin');
-  }
-  if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
-    throw new Error('Expected a canonical npm registry origin without credentials, path, query, or fragment');
-  }
-  return url.origin;
+  const parsed = NpmRegistryOriginV1Schema.safeParse(value);
+  if (!parsed.success) throw new Error('Expected a canonical npm registry origin without credentials, path, query, or fragment');
+  return parsed.data;
 }
 
 export function normalizeNpmPackageName(value: string): string {
@@ -55,19 +49,19 @@ function canonicalProfile(value: unknown): NpmRegistryProfile {
   const optionalStrings = ['credentialSecretRef', 'trustedCaProfileId', 'proxyProfileId'] as const;
   const rawScopes = Array.isArray(profile.scopes) ? profile.scopes : [];
   if (
-    typeof profile.id !== 'string' || profile.id.length > 256
-    || typeof profile.displayName !== 'string' || profile.displayName.length > 512
-    || typeof profile.origin !== 'string' || profile.origin.length > 2048
-    || !Array.isArray(profile.scopes) || rawScopes.length > 64
-    || rawScopes.some((scope) => typeof scope !== 'string' || scope.length > 214)
-    || optionalStrings.some((key) => profile[key] !== undefined && (typeof profile[key] !== 'string' || (profile[key] as string).length > 512))
+    typeof profile.id !== 'string'
+    || typeof profile.displayName !== 'string'
+    || typeof profile.origin !== 'string'
+    || !Array.isArray(profile.scopes)
+    || rawScopes.some((scope) => typeof scope !== 'string')
+    || optionalStrings.some((key) => profile[key] !== undefined && typeof profile[key] !== 'string')
   ) throw new Error('Invalid npm registry profile');
   const id = profile.id.trim();
   const displayName = profile.displayName.trim();
   const scopes = rawScopes.map((scope) => (scope as string).trim().toLowerCase());
   if (
-    profile.version !== 1 || !id || id.length > 128 || !displayName || displayName.length > 256
-    || scopes.some((scope) => !/^@[a-z0-9][a-z0-9._~-]*$/.test(scope) || scope.length > 214)
+    profile.version !== 1 || !id || !displayName
+    || scopes.some((scope) => !/^@[a-z0-9][a-z0-9._~-]*$/.test(scope))
     || new Set(scopes).size !== scopes.length || typeof profile.useAsDefault !== 'boolean'
     || !Number.isSafeInteger(profile.createdAtMs) || (profile.createdAtMs as number) < 0
     || !Number.isSafeInteger(profile.updatedAtMs) || (profile.updatedAtMs as number) < 0
@@ -87,12 +81,10 @@ function canonicalProfile(value: unknown): NpmRegistryProfile {
 export function normalizeNpmArtifactRequest(input: NormalizeNpmArtifactRequestInput): NormalizedNpmArtifactRequest {
   const packageName = normalizeNpmPackageName(input.packageName);
   if (input.profiles !== undefined && !Array.isArray(input.profiles)) throw new Error('Invalid npm registry profiles');
-  if ((input.profiles?.length ?? 0) > 64) throw new Error('Npm registry profiles exceed the configured limit (64)');
   const profiles = (input.profiles ?? []).map(canonicalProfile);
   if (new Set(profiles.map((profile) => profile.id)).size !== profiles.length) throw new Error('Duplicate npm registry profile id');
-  if (input.explicitProfileId !== undefined && (typeof input.explicitProfileId !== 'string' || input.explicitProfileId.length > 256)) throw new Error('Invalid npm registry profile id');
+  if (input.explicitProfileId !== undefined && typeof input.explicitProfileId !== 'string') throw new Error('Invalid npm registry profile id');
   const explicitProfileId = input.explicitProfileId?.trim();
-  if (explicitProfileId && explicitProfileId.length > 128) throw new Error('Invalid npm registry profile id');
   const explicit = explicitProfileId ? profiles.find((profile) => profile.id === explicitProfileId) : undefined;
   if (explicitProfileId && !explicit) throw new Error(`Unknown npm registry profile '${explicitProfileId}'`);
 

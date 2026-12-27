@@ -396,6 +396,36 @@ describe('npm registry profile service', () => {
       .resolves.toBeUndefined();
   });
 
+  it('routes public and private installs with a large saved registry profile', async () => {
+    const { service } = await makeService();
+    const profileId = `registry-${'x'.repeat(256)}`;
+    const added = await service.mutate({
+      ...addRequest,
+      profileId,
+      profile: {
+        ...addRequest.profile,
+        displayName: 'Private registry '.repeat(33).trim(),
+        scopes: [...addRequest.profile.scopes, ...Array.from({ length: 64 }, (_, index) => `@team-${index}`)],
+      },
+    });
+    expect(added).toMatchObject({ status: 'success' });
+
+    const publicSelection = await service.runArtifactRequest({ packageName: 'public-plugin' }, async ({ request }) => request.selection);
+    expect(publicSelection).toEqual({
+      packageName: 'public-plugin', origin: 'https://registry.npmjs.org', reason: 'publicDefault',
+    });
+
+    for (const explicitProfileId of [undefined, profileId]) {
+      await expect(service.runArtifactRequest(
+        { packageName: '@acme/plugin', explicitProfileId },
+        async ({ request }) => request.selection,
+      )).resolves.toMatchObject({
+        origin: addRequest.profile.origin, profileId,
+        reason: explicitProfileId ? 'explicitProfile' : 'scopeMapping',
+      });
+    }
+  });
+
   it('materializes authorization only inside the selected outbound operation and retries once after credential rotation', async () => {
     const { service } = await makeService();
     await service.mutate(addRequest);
