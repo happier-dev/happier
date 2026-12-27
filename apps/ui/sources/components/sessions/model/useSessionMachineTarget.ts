@@ -22,8 +22,10 @@ import {
     type SessionMachineTargetIdentity,
     type SessionDisplayIdentity,
 } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
+import { resolveSessionWorkspaceTargetState } from '@/sync/domains/session/resolveWorkspaceTargetForSessionFromState';
 import { getStorage, useStorage } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { StorageState } from '@/sync/store/types';
 import { useSessionSelector } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
@@ -100,7 +102,7 @@ function useSessionMachineTargetStorageScope(
  */
 function useSessionTargetSnapshot<T>(
     target: SessionMachineTargetIdentity | null,
-    read: (state: SessionMachineTargetState) => T,
+    read: (state: StorageState) => T,
 ): T {
     const store = getStorage();
     const targetSessionId = extractTargetSessionId(target);
@@ -154,6 +156,13 @@ export function useSessionMachineTarget(target: SessionMachineTargetIdentity | n
                 resolvedTarget,
             ), [resolvedTarget]);
     return useSessionTargetSnapshot(resolvedTarget, read);
+}
+
+export function useSessionWorkspacePreviewTarget(sessionId: string | null) {
+    const target = normalizeSessionId(sessionId);
+    const read = React.useCallback((state: StorageState) =>
+        target ? resolveSessionWorkspaceTargetState(state, target) : null, [target]);
+    return useSessionTargetSnapshot(target || null, read);
 }
 
 export function useSessionMachineControlTarget(sessionId: string, serverId?: string | null): SessionMachineControlTarget | null {

@@ -10,6 +10,8 @@ import type { FilesystemDownloadOutput } from '@happier-dev/protocol/actions/fil
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 
 import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
+import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { createSessionFileNativeTransferBoundary } from '@/components/sessions/files/sessionFileNativeTransferTestkit';
 import { createSessionFilesViewFixture, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { transferMachine } from '@/components/sessions/files/sessionFileTransferTestkit';
@@ -75,6 +77,8 @@ vi.mock('expo-file-system', () => ({
 describe('useFilePreviewSource', () => {
     let transfer: ReturnType<typeof createSessionFileNativeTransferBoundary>;
     let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
+    let machineOnline: boolean | null;
+    let pendingMachineReads: Promise<void> | null;
     let downloadFailure: Extract<FilesystemDownloadOutput, { success: false }> | null;
     beforeAll(prepareSessionFilesViewTestkit);
     beforeEach(async () => {
@@ -84,6 +88,8 @@ describe('useFilePreviewSource', () => {
         handoffs.shares.length = 0;
         nativeSharing.wait = null;
         nativeSharing.onAvailable = () => {};
+        machineOnline = null;
+        pendingMachineReads = null;
         downloadFailure = null;
         transfer = createSessionFileNativeTransferBoundary();
         const serverIdentityId = 'srv_file_preview_source';
@@ -106,10 +112,13 @@ describe('useFilePreviewSource', () => {
             credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'alice', provenance: { v: 1, kind: 'account', authority: 'present_user' }, tokenEpoch: 0 })).toString('base64url')}.signature` },
             machineCarrierOrigin: transfer.origin, rpc: transfer.rpc, request: async (url, init) => {
                 const parsed = new URL(String(url));
-                if (parsed.pathname === '/v1/machines') return Response.json([row]);
+                if (parsed.pathname.startsWith('/v1/machines') && pendingMachineReads) await pendingMachineReads;
+                const currentRow = machineOnline === null ? row
+                    : { ...row, presenceProtocolVersion: 1 as const, active: machineOnline };
+                if (parsed.pathname === '/v1/machines') return Response.json([currentRow]);
                 if (parsed.pathname === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
-                    id => id === row.id ? row : null);
-                if (parsed.pathname === '/v1/machines/m1') return Response.json({ machine: row });
+                    id => id === currentRow.id ? currentRow : null);
+                if (parsed.pathname === '/v1/machines/m1') return Response.json({ machine: currentRow });
                 if (parsed.pathname.startsWith('/v1/actions/')) {
                     const response = await boundary.handle(parsed, init);
                     if (response) return response;
@@ -657,6 +666,68 @@ describe('useFilePreviewSource', () => {
         expect(hook.getCurrent().uri?.startsWith('data:')).toBe(false);
         const file = files.get(hook.getCurrent().uri!);
         expect(file?.chunks.flatMap((chunk) => [...chunk])).toEqual([97, 98, 99]);
+        await hook.unmount();
+    });
+
+    it('settles a shared Session file preview when owner details are unavailable to the friend', async () => {
+        const session = {
+            ...fixture.session,
+            metadataLayoutVersion: 1 as const,
+            metadata: { v: 1 as const },
+            ownerMetadataView: null,
+            access: createSessionAccessFixture('view'),
+        };
+        fixture.storage.setState(state => ({ sessions: { ...state.sessions, [session.id]: session } }));
+        const hook = await renderHook(() => useFilePreviewSource({
+            source: { kind: 'session', sessionId: session.id, filePath: 'shared.png' },
+            enabled: true,
+        }));
+
+        expect(hook.getCurrent()).toMatchObject({ status: 'error', uri: null });
+        expect(transfer.prepares).toEqual([]);
+        await hook.unmount();
+    });
+
+    it('waits for the computer list, settles an offline preview, and recovers on presence alone', async () => {
+        const { serverId, machineId } = fixture.scope;
+        const machineReads = createDeferred<void>();
+        pendingMachineReads = machineReads.promise;
+        onTestFinished(() => machineReads.resolve());
+        machineOnline = false;
+        const publishPresence = (active: boolean) => {
+            const state = fixture.storage.getState();
+            const machine = state.machines[machineId]!;
+            const listedMachine = state.machineListByServerId[serverId]?.find(row => row.id === machineId);
+            const projections = listedMachine && listedMachine !== machine ? [machine, listedMachine] : [machine];
+            publishMachineActivityForTest(projections, { active, activeAt: active ? Date.now() : 0 });
+        };
+        publishPresence(false);
+        fixture.storage.setState(state => ({
+            machineListStatusByServerId: { ...state.machineListStatusByServerId, [serverId]: 'loading' },
+        }));
+        const statuses: string[] = [];
+        const hook = await renderHook(() => {
+            const preview = useFilePreviewSource({
+                source: { kind: 'session', sessionId: fixture.session.id, filePath: 'offline.png' },
+                enabled: true, cacheKey: 'offline-file', sizeBytes: 3,
+            });
+            statuses.push(preview.status);
+            return preview;
+        });
+        expect(new Set(statuses)).toEqual(new Set(['loading']));
+        expect(hook.getCurrent().status).toBe('loading');
+
+        await act(async () => fixture.storage.getState().markMachineListSettled(serverId));
+        expect(hook.getCurrent()).toMatchObject({ status: 'error', uri: null, errorCode: 'target_unavailable' });
+        expect(transfer.prepares).toEqual([]);
+
+        machineOnline = true;
+        await act(async () => publishPresence(true));
+        expect(hook.getCurrent().status).not.toBe('error');
+        pendingMachineReads = null;
+        machineReads.resolve();
+        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('loaded'));
+        expect(transfer.prepares).toHaveLength(1);
         await hook.unmount();
     });
 

@@ -3,8 +3,10 @@ import {
     resolveSessionListLookupSessionServerScopeFromState,
     resolveSessionListPreferredServerIdFromState,
 } from '@/sync/domains/session/listing/sessionListLookupState';
+import { hasAuthoritativeSessionRouteData } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
+    isSessionMachineInventoryLoading,
     resolveMachineControlTargetForSessionFromState,
     resolveMachineTargetForSessionFromState,
     type SessionMachineTargetIdentity,
@@ -13,12 +15,31 @@ import {
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { normalizeWorkspaceRootPath, tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
 
+import type { StorageState } from '@/sync/store/types';
+
 export type WorkspaceTargetForSession = WorkspaceScopeBase & Readonly<{
     workspaceCacheKey: string;
     agentRootPath?: string;
 }>;
 
 export type WorkspaceTargetForSessionState = SessionMachineTargetState & SessionServerLookupStateLike;
+
+type SessionWorkspaceTargetState =
+    | Readonly<{ status: 'ready' } & WorkspaceTargetForSession>
+    | Readonly<{ status: 'loading' | 'unavailable' }>;
+
+export function resolveSessionWorkspaceTargetState(
+    state: StorageState,
+    sessionId: string,
+): SessionWorkspaceTargetState {
+    const target = resolveWorkspaceTargetForSessionFromState(state, sessionId);
+    if (target) return { status: 'ready', ...target };
+
+    if (!hasAuthoritativeSessionRouteData(state.sessions[sessionId])) return { status: 'loading' };
+    const serverId = resolveSessionListPreferredServerIdFromState(state, sessionId);
+    if (serverId && isSessionMachineInventoryLoading(state, serverId)) return { status: 'loading' };
+    return { status: 'unavailable' };
+}
 
 export type ResolveWorkspaceTargetForSessionFromStateOptions = Readonly<{
     fallbackServerId?: string | null;

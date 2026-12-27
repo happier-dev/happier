@@ -459,6 +459,16 @@ export function resolveMachineControlTargetForSessionFromState(
     };
 }
 
+export function isSessionMachineInventoryLoading(state: SessionMachineTargetState, serverId: string): boolean {
+    const inventory = resolveServerScopedMachineInventory({
+        serverId, activeServerId: getActiveServerSnapshot().serverId,
+        get activeMachines() { return Object.values(state.machines ?? {}); },
+        machineListByServerId: state.machineListByServerId ?? {},
+        machineListStatusByServerId: state.machineListStatusByServerId,
+    });
+    return inventory.status === 'loading' || (inventory.machines === null && inventory.status === undefined);
+}
+
 /** A null control target can mean either hydration or a settled refusal to choose a Machine. */
 export function resolveMachineControlTargetStateForSessionFromState(
     state: SessionMachineTargetState,
@@ -475,13 +485,7 @@ export function resolveMachineControlTargetStateForSessionFromState(
         if (!input.sessionMachineId && !normalizeNonEmptyString(input.metadata?.host)) {
             return { status: 'unavailable' };
         }
-        const inventory = resolveServerScopedMachineInventory({
-            serverId, activeServerId: getActiveServerSnapshot().serverId,
-            get activeMachines() { return Object.values(state.machines ?? {}); },
-            machineListByServerId: state.machineListByServerId ?? {},
-            machineListStatusByServerId: state.machineListStatusByServerId,
-        });
-        if (inventory.status === 'loading' || (inventory.machines === null && inventory.status === undefined)) {
+        if (isSessionMachineInventoryLoading(state, serverId)) {
             return { status: 'loading' };
         }
     }

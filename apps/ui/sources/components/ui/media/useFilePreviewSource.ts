@@ -5,7 +5,7 @@ import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/
 
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { t } from '@/text';
-import { useSessionWorkspaceTarget } from '@/hooks/session/useSessionWorkspaceTarget';
+import { useSessionWorkspacePreviewTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import {
     createBytesPreviewSource,
@@ -94,8 +94,8 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
     const enabled = input.enabled === true;
     const cacheOnly = input.cacheOnly === true;
     const kind = source.kind;
-    const sessionScope = useSessionWorkspaceTarget(enabled && source.kind === 'session' ? source.sessionId : null);
-    const rawScope = source.kind === 'workspace' ? source.scope : source.kind === 'session' ? sessionScope : null;
+    const sessionTarget = useSessionWorkspacePreviewTarget(enabled && source.kind === 'session' ? source.sessionId : null);
+    const rawScope = source.kind === 'workspace' ? source.scope : sessionTarget?.status === 'ready' ? sessionTarget : null;
     const managedWorkspace = rawScope?.workspace;
     const scope = React.useMemo<WorkspaceScopeBase | null>(() => rawScope
         ? { serverId: rawScope.serverId, machineId: rawScope.machineId, rootPath: rawScope.rootPath,
@@ -249,6 +249,9 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
     if (resource?.identity === identity && resource.bytes === bytes) return resource.state;
     if (peekedPreviewState) return peekedPreviewState;
     if (cacheOnly) return { status: 'disabled', uri: null, error: null };
+    if (sessionTarget?.status === 'unavailable') {
+        return { status: 'error', uri: null, error: t('files.fileReadFailed'), errorCode: 'target_unavailable' };
+    }
     return progress?.identity === identity
         ? { status: 'loading', uri: null, error: null, progress: progress.value }
         : { status: 'loading', uri: null, error: null };
