@@ -404,7 +404,7 @@ function SeatsSummary(
             max: seats.freeSeats,
           })
         : t('teams.billing.seatsHeadlineDetail');
-  const nextAmount = seats ? teamNextBill(seats, teamSeatedCount(seats), locale) : null;
+  const nextAmount = seats ? teamNextBill(seats, locale) : null;
   const nextBill = nextAmount ? t('teams.billing.nextBill', { amount: nextAmount }) : null;
   const spareSeats = seats && price && !teamFree ? seats.paidSeats - filled : 0;
   const sub =

@@ -574,6 +574,7 @@ export function presentHomeBillingMovement(
         charge: { glyph: 'plus-circle', title: 'homeGovernance.billing.timeline.chargeRecorded' },
         refund: { glyph: 'arrow-counter-clockwise', title: 'homeGovernance.billing.timeline.refundRecorded' },
         reversal: { glyph: 'arrows-down-up', title: 'homeGovernance.billing.timeline.refundReversed' },
+        dispute: { glyph: 'arrows-down-up', title: 'homeGovernance.billing.timeline.disputeRecorded' },
     } as const;
     const label = labels[entry.movement];
     return {

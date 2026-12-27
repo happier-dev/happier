@@ -340,6 +340,7 @@ it("keeps session and daily caps separate from depletion through mint, completio
 it("keeps a spent Voice Pack distinct from an Account that never had minutes", async () => {
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-pack-depletion-", env: {
         HAPPIER_PLANS__CONFIG: "cloud",
+        VOICE_FREE_MINUTES_PER_MONTH: "0",
         HAPPIER_FEATURE_VOICE__ENABLED: "true",
         VOICE_BRIDGE_WS_URL: "ws://localhost/v1/realtime",
         VOICE_BRIDGE_SIGNING_SECRET: "test-signing",
@@ -465,9 +466,6 @@ it("projects the authenticated account balance and admits only known personas an
             leaseId: null, durationSeconds: 15, billedUnits: 8,
             providerUsage: { ...providerUsage, interruptedInputTokens: 3, interruptedOutputTokens: 5 },
         });
-        harness.resetEnv({ VOICE_FREE_MINUTES_PER_MONTH: "0" });
-        expect((await balance()).json()).toMatchObject({ status: "no_minutes_on_plan", remainingSeconds: 0, monthlyIncludedSeconds: 0 });
-        expect((await mint({})).json()).toEqual({ allowed: false, reason: "voice_no_allowance" });
     } finally {
         await internalApp.close();
         await app.close();
@@ -530,6 +528,10 @@ it("reports renewable Voice separately from monthly credit after conversation an
         expect(after).toMatchObject({
             planId: null, status: "ready", remainingSeconds: 0, monthlyIncludedSeconds: 0, sessionLimitSeconds: 1200,
         });
+        harness.resetEnv({ VOICE_FREE_MINUTES_PER_MONTH: "0" });
+        expect(await balance()).toEqual(before);
+        await finishSession("conversation", 4, "zero-allowance-conversation");
+        expect(await balance()).toEqual(before);
         harness.resetEnv({ VOICE_FREE_MINUTES_PER_MONTH: "20" });
         expect(await balance()).toMatchObject({ remainingSeconds: 1200, monthlyIncludedSeconds: 1200 });
         await finishSession("conversation", 4, "metered-conversation");
@@ -1096,8 +1098,8 @@ it.each(["completed", "interrupted", "withheld on a managed Plan", "withheld on 
         VOICE_MAX_SESSION_SECONDS: "60",
         VOICE_BRIDGE_SIGNING_SECRET: signingSecret,
         VOICE_BRIDGE_INTERNAL_SECRET: internalSecret,
-        HAPPIER_PLANS__CONFIG: managedPlan ? "cloud" : undefined,
-        ...(managedPlan ? {
+        HAPPIER_PLANS__CONFIG: managedPlan || packFunded ? "cloud" : undefined,
+        ...(managedPlan || packFunded ? {
             VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX: "10",
             VOICE_PROVIDER_USD_PER_MINUTE: "0.1",
         } : {}),

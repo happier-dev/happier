@@ -9812,6 +9812,7 @@ const zhHans: typeof en = {
             chargeRecorded: '已记录付款',
             refundRecorded: '已记录退款',
             refundReversed: '退款已撤销',
+            disputeRecorded: '已记录付款争议',
             changed: '套餐已更改',
             unchanged: '无变化',
             by: ({ name }: { name: string }) => `由 ${name}`,

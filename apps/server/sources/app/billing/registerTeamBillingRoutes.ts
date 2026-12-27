@@ -266,6 +266,7 @@ export function registerTeamBillingRoutes(
                 hadPaidSeats: hasPaidTeamSeats(qualified.team),
                 planEndsAt: hasPaidTeamSeats(qualified.team) ? qualified.team.planEndsAt : null,
                 planCancellationScheduled: qualified.team.planCancellationScheduled === true,
+                paymentOverdue: qualified.team.planVoiceBillingBlocked === true,
                 checkoutConfigured: billing.checkoutConfigured,
                 intakeFull: billing.intakeFull,
                 seats: {
@@ -291,6 +292,7 @@ export function registerTeamBillingRoutes(
         const eligibleForCheckout = subscriptions !== null && result.checkoutConfigured && !hasObligation && !result.cancellationPending;
         const { activeMemberCount, activeGuestCount, monthlyPrice } = result.seats;
         const [subscription] = subscriptions ?? [];
+        const nextBillSeatCount = subscription?.pending_update?.units ?? subscription?.units ?? undefined;
         const nextSeatQuote = subscription && monthlyPrice ? readNextTeamSeatQuote(subscription, {
             seated: activeMemberCount - activeGuestCount, seatAmountMinor: monthlyPrice.amountMinor, now: new Date(),
         }) : undefined;
@@ -301,6 +303,7 @@ export function registerTeamBillingRoutes(
         return reply.send({
             ...result.seats,
             ...nextSeatQuote,
+            nextBillSeatCount,
             checkoutAvailable: eligibleForCheckout && !result.intakeFull,
             ...(eligibleForCheckout && result.intakeFull ? { full: true as const } : {}),
             billingActions: {
@@ -309,7 +312,8 @@ export function registerTeamBillingRoutes(
                 cancellationPending: result.cancellationPending,
                 cancellationScheduled: scheduled,
                 ...(Number.isNaN(periodEndsAt) ? {} : { periodEndsAt: new Date(periodEndsAt).toISOString() }),
-                ...(subscriptions?.some(isPolarSubscriptionPastDue) ? { paymentOverdue: true as const } : {}),
+                ...((subscriptions === null ? result.paymentOverdue : subscriptions.some(isPolarSubscriptionPastDue))
+                    ? { paymentOverdue: true as const } : {}),
             },
         });
     });

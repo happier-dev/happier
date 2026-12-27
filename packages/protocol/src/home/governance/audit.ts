@@ -255,7 +255,7 @@ export const HomeBillingHistoryEntryV1Schema = lazyZodSchema(() => z.discriminat
     kind: z.literal('movement'),
     id: z.string(),
     at: z.number().check(z.int(), z.minimum(0)),
-    movement: z.enum(['charge', 'refund', 'reversal']),
+    movement: z.enum(['charge', 'refund', 'reversal', 'dispute']),
     grossCents: z.number().check(z.int()),
     currency: z.string().check(z.regex(/^[a-z]{3}$/i)),
   }),

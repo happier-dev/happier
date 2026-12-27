@@ -9872,6 +9872,7 @@ const ja: typeof en = {
             chargeRecorded: '支払いを記録',
             refundRecorded: '返金を記録',
             refundReversed: '返金を取り消し',
+            disputeRecorded: '支払いに関する異議申し立てを記録しました',
             changed: 'プランを変更',
             unchanged: '変更なし',
             by: ({ name }: { name: string }) => `${name} による`,

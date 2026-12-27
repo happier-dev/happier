@@ -46,18 +46,21 @@ export async function recordHomeAdministrationEventInTx(
     });
 }
 
-/** The most recent cancellation must prove this Home ended the Account's Polar subscription. */
+/** The most recent Polar cancellation must prove this Home ended the Account's subscription. */
 export async function readHomePolarRefundRetrySubscriptionIdInTx(tx: Tx, accountId: string): Promise<string | undefined> {
     const action = "billing.plan.cancel";
-    const event = await tx.homeAdministrationEvent.findFirst({
+    const events = await tx.homeAdministrationEvent.findMany({
         where: { action, targetKind: "account", targetId: accountId },
         orderBy: [{ at: "desc" }, { id: "desc" }],
         select: { summary: true },
     });
-    const detail = event && parseHomeAdministrationEventDetailV1(action, event.summary);
-    if (detail?.action === action && detail.summary.timing === "now" && detail.summary.refundStatus === "refused"
-        && detail.summary.refundReason !== "no_verified_order" && detail.summary.refundReason !== "already_refunded") {
-        return detail.summary.subscriptionId;
+    for (const event of events) {
+        const detail = parseHomeAdministrationEventDetailV1(action, event.summary);
+        if (detail?.action !== action) return;
+        const { subscriptionId, timing, refundStatus, refundReason } = detail.summary;
+        if (subscriptionId === undefined && timing === undefined && refundStatus === undefined) continue;
+        return timing === "now" && refundStatus === "refused"
+            && refundReason !== "no_verified_order" && refundReason !== "already_refunded" ? subscriptionId : undefined;
     }
 }
 

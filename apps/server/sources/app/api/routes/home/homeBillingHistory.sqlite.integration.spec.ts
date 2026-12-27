@@ -3,6 +3,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createDisabledAuthEmailDelivery } from '@/app/auth/email/authEmailAdapters';
+import { recordVerifiedPolarDispute, recordVerifiedPolarRefund } from '@/app/billing/revenueLedger';
 import { listHomeBillingHistoryInTx } from '@/app/home/audit/homeBillingHistory';
 import { db, getDbProviderFromEnv } from '@/storage/db';
 import { inReadSnapshot } from '@/storage/inTx';
@@ -27,6 +28,22 @@ it('pages one Account’s verified movements and billing audit events under the 
         { id: 'pending', accountId: subject, kind: 'refund_pending', grossCents: 0, currency: 'chf', occurredAt: at(7) },
         { id: 'other-charge', accountId: other!.id, kind: 'order', grossCents: 9999, currency: 'usd', occurredAt: at(8) },
     ].map(row => ({ ...row, externalId: row.id, provider: 'polar', netCents: row.grossCents })) });
+    const order = {
+        id: 'disputed-order', status: 'paid', paid: true, net_amount: 2500, currency: 'chf',
+        created_at: at(1).toISOString(), metadata: { reference_id: subject }, customer: { external_id: subject },
+    };
+    const env = { HAPPIER_PLANS__CONFIG: 'cloud' };
+    const dispute = (id: string, status: 'lost' | 'won', day: number) => recordVerifiedPolarDispute(order,
+        { id, status, order_id: order.id, amount: 300, currency: 'chf', modified_at: at(day).toISOString() }, env);
+    const refund = (id: string, day: number) => recordVerifiedPolarRefund(order,
+        { id, status: 'succeeded', order_id: order.id, amount: 300, currency: 'chf',
+            created_at: at(day).toISOString(), dispute: { id } }, 'refund.created', env);
+    await dispute('lost', 'lost', 5);
+    await dispute('won-only', 'won', 6);
+    await refund('already-covered', 6);
+    await dispute('already-covered', 'lost', 7);
+    await dispute('covered-later', 'lost', 8);
+    await refund('covered-later', 9);
     await db.homeAdministrationEvent.createMany({ data: [
         { id: 'billing-event', action: 'billing.resync', summary: { changed: true }, at: at(3) },
         { id: 'unrelated', action: 'account.role.set', summary: { from: 'member', to: 'admin' }, at: at(9) },
@@ -40,9 +57,13 @@ it('pages one Account’s verified movements and billing audit events under the 
     });
     const input = { targetId: subject, billingHistory: true, limit: 1 };
     const expected = [
+        { kind: 'movement', id: 'polar:refund:covered-later', at: at(9).getTime(), grossCents: -300, movement: 'refund' },
+        { kind: 'movement', id: 'polar:refund:already-covered', at: at(6).getTime(), grossCents: -300, movement: 'refund' },
+        { kind: 'movement', id: 'polar:dispute:lost:lost', at: at(5).getTime(), grossCents: -300, currency: 'chf', movement: 'dispute' },
         { kind: 'movement', id: 'reversal', at: at(4).getTime(), grossCents: 219, currency: 'chf', movement: 'reversal' },
         { kind: 'movement', id: 'refund', at: at(3).getTime(), grossCents: -219, currency: 'chf', movement: 'refund' },
         { kind: 'audit', event: { id: 'billing-event', at: at(3).getTime(), action: 'billing.resync' } },
+        { kind: 'movement', id: 'polar:order:disputed-order', at: at(1).getTime(), grossCents: 2500, movement: 'charge' },
         { kind: 'movement', id: 'charge', at: at(1).getTime(), grossCents: 1599, currency: 'chf', movement: 'charge' },
     ];
     const assertPage = (result: { billingHistory?: unknown; nextCursor: string | null }, index: number) => {

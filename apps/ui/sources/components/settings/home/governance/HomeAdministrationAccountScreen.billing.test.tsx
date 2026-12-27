@@ -281,6 +281,8 @@ describe('a person’s Plan & usage', () => {
       expect(subtitle).not.toContain('6.99');
     });
     await openSheet(screen, 'home-billing-person-set-plan', 'home-billing-set-plan-body');
+    const currentPlus = screen.tree.root.findAllByProps({ testID: 'home-billing-set-plan-plan:plus' });
+    expect(currentPlus.some((row) => row.props.disabled === true || row.props.accessibilityState?.disabled === true)).toBe(true);
     await press(screen, 'home-billing-set-plan-plan:pro');
     const receipt = screen.tree.root.findByProps({ testID: 'home-billing-set-plan-prices' }).props.entries[0];
     expect(receipt).toMatchObject({ value: '$19', unit: t('planSurface.perMonthShort') });
@@ -915,6 +917,7 @@ describe('the Billing timeline', () => {
     });
     harness.answer(home, AUDIT_PATH, {
       body: { items: [], nextCursor: 'page-two', billingHistory: [
+        { kind: 'movement', id: 'dispute', at: event.at + 2, movement: 'dispute', grossCents: -300, currency: 'chf' },
         { kind: 'movement', id: 'refund', at: event.at + 1, movement: 'refund', grossCents: -219, currency: 'chf' },
         { kind: 'audit', event },
       ] },
@@ -928,6 +931,8 @@ describe('the Billing timeline', () => {
       .toContainEqual({ targetId: 'ada', billingHistory: true, limit: 6 });
     const row = (id: string) => screen.tree.root.findByProps({ testID: `home-billing-person-ledger:${id}` });
     expect(row('movement:refund').props.amount).toMatch(/^-.*CHF.*2[.,]19/u);
+    expect(row('movement:dispute').props.title).toBe(t('homeGovernance.billing.timeline.disputeRecorded'));
+    expect(row('movement:dispute').props.amount).toMatch(/^-.*CHF.*3[.,]00/u);
     expect(row('evt-credits').props.title).toBe(t('homeGovernance.billing.timeline.creditsAdded'));
     expect(row('evt-credits').props.amount).toBe(`+${t('homeGovernance.billing.timeline.minutes', { count: '100' })}`);
     harness.answer(home, AUDIT_PATH, {

@@ -20,6 +20,7 @@ const movementKinds = {
     [SETTLED_REVENUECAT_PURCHASE]: 'charge',
     refund: 'refund',
     refund_reversed: 'reversal',
+    dispute: 'dispute',
 } as const;
 
 function readCursor(cursor: string) {
@@ -62,6 +63,7 @@ export async function listHomeBillingHistoryInTx(
             FROM ${identifier('BillingRevenueEntry')}
             WHERE ${identifier('accountId')} = ${input.targetId}
                 AND ${identifier('kind')} IN (${sql.join(Object.keys(movementKinds))})
+                AND (${identifier('kind')} <> 'dispute' OR ${identifier('grossCents')} <> 0)
         ) AS ${identifier('billingHistory')}
         ${boundary}
         ORDER BY ${at} DESC, ${source} DESC, ${id} DESC
@@ -70,13 +72,11 @@ export async function listHomeBillingHistoryInTx(
     const page = ordered.slice(0, limit);
     const auditIds = page.filter(row => Number(row.sourceRank) === AUDIT).map(row => row.id);
     const movementIds = page.filter(row => Number(row.sourceRank) === MOVEMENT).map(row => row.id);
-    const [auditRows, movements] = await Promise.all([
-        auditIds.length ? tx.homeAdministrationEvent.findMany({ where: { id: { in: auditIds } } }) : [],
-        movementIds.length ? tx.billingRevenueEntry.findMany({
-            where: { id: { in: movementIds } },
-            select: { id: true, occurredAt: true, kind: true, grossCents: true, currency: true },
-        }) : [],
-    ]);
+    const auditRows = auditIds.length ? await tx.homeAdministrationEvent.findMany({ where: { id: { in: auditIds } } }) : [];
+    const movements = movementIds.length ? await tx.billingRevenueEntry.findMany({
+        where: { id: { in: movementIds } },
+        select: { id: true, occurredAt: true, kind: true, grossCents: true, currency: true },
+    }) : [];
     const auditById = new Map((await projectHomeAdministrationEventsInTx(tx, auditRows)).map(event => [event.id, event]));
     const movementsById = new Map(movements.map(movement => [movement.id, movement]));
     const billingHistory: HomeBillingHistoryEntryV1[] = [];

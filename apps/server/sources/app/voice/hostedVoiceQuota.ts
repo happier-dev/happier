@@ -83,7 +83,8 @@ export async function readDailyHostedVoiceUsagePair(
 type VoiceEntitlement = Extract<HostedAccountLimitsResult, { ok: true }>;
 
 function isDefaultSelfHostedVoice(env: NodeJS.ProcessEnv, entitlement: VoiceEntitlement): boolean {
-    return entitlement.selfHosted && env.VOICE_FREE_MINUTES_PER_MONTH === undefined;
+    const minutes = env.VOICE_FREE_MINUTES_PER_MONTH;
+    return entitlement.selfHosted && (minutes === undefined || minutes.trim() === "0");
 }
 
 /** Checkout eligibility needs the configured offer and the Account entitlement. */

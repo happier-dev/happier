@@ -1067,6 +1067,7 @@ export const en = {
             chargeRecorded: 'Payment recorded',
             refundRecorded: 'Refund recorded',
             refundReversed: 'Refund reversed',
+            disputeRecorded: 'Dispute recorded',
             changed: 'Plan changed',
             unchanged: 'No change',
             by: ({ name }: { name: string }) => `by ${name}`,

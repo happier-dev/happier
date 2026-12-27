@@ -233,6 +233,7 @@ export function applyHomeBillingBulk(
     scope,
     actionId: 'home.billing.bulk.apply',
     input,
+    approval: 'surface_confirmed',
     parse: (value) => HomeBillingBulkApplyResultV1Schema.safeParse(value),
   });
 }

@@ -558,6 +558,17 @@ describe("Home billing mutations", () => {
             const person = await post("/v1/home/billing/people/get", {});
             expect(person.statusCode, person.body).toBe(200);
             expect(person.json().polarRefundRetrySubscriptionId).toBe(retryable ? subscription.id : undefined);
+            if (failure === "token-rejected") {
+                const grant = await post("/v1/home/billing/plan/set", { planId: "pro" });
+                expect(grant.statusCode, grant.body).toBe(200);
+                expect(grant.json()).toMatchObject({ kind: "grant" });
+                const ended = await post("/v1/home/billing/plan/cancel", { target: "grant" });
+                expect(ended.statusCode, ended.body).toBe(200);
+                expect(ended.json()).toMatchObject({ kind: "grant" });
+                const refreshed = await post("/v1/home/billing/people/get", {});
+                expect(refreshed.statusCode, refreshed.body).toBe(200);
+                expect(refreshed.json().polarRefundRetrySubscriptionId).toBe(subscription.id);
+            }
             boughtAgain = failure === "bought-again";
             const retryRefund = () => cancel({ retryRefundForSubscriptionId: first.json().subscriptionId });
             if (failure === "validation") {
@@ -603,23 +614,28 @@ describe("Home billing mutations", () => {
         const savedConfig = process.env.HAPPIER_PLANS__CONFIG;
         const savedToken = process.env.POLAR_ACCESS_TOKEN;
         const plusProduct = "897b5f06-d925-45a8-8de7-af2815372d11";
+        const yearlyPlusProduct = "897b5f06-d925-45a8-8de7-af2815372d13";
         const proProduct = "897b5f06-d925-45a8-8de7-af2815372d12";
         const orderId = "billing-polar-last-order";
         process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({ ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
             plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.map((plan) => ({ ...plan,
-                prices: plan.prices.map((price) => ({ ...price, polarProductId: plan.id === "plus" ? plusProduct : proProduct })),
+                prices: plan.prices.map((price) => ({ ...price,
+                    polarProductId: plan.id === "plus" ? plusProduct : proProduct,
+                })),
             })),
         });
         process.env.POLAR_ACCESS_TOKEN = "test-token";
         const target = await db.account.create({ data: { publicKey: "billing-polar-target", encryptionMode: "plain", plan: "plus", planSource: "polar" } });
-        let liveProduct = plusProduct;
+        let liveProduct = yearlyPlusProduct;
         let liveKind = "plus";
         let rejectNextPatch: number | null = null;
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const path = new URL(String(input)).pathname;
             if (path === "/v1/subscriptions/") return Response.json({ items: [{
-                id: "polar-live", status: "active", product_id: liveProduct, recurring_interval: "month",
-                product: { metadata: { happier_kind: liveKind } }, metadata: { reference_id: target.id },
+                id: "polar-live", status: "active", product_id: liveProduct,
+                recurring_interval: liveProduct === yearlyPlusProduct ? "year" : "month", recurring_interval_count: 1,
+                product: { metadata: { happier_kind: liveKind, happier_interval: liveProduct === yearlyPlusProduct ? "year" : "month" } },
+                metadata: { reference_id: target.id },
             }], pagination: { total_count: 1, max_page: 1 } });
             if (path === "/v1/subscriptions/polar-live" && init?.method === "PATCH") {
                 if (rejectNextPatch !== null) {
@@ -689,11 +705,20 @@ describe("Home billing mutations", () => {
             const storeRefusal = await post(await token(owner.id));
             expect(storeRefusal.statusCode).toBe(409);
             expect(storeRefusal.json()).toEqual({ error: "home_billing_provider_managed" });
-            expect(liveProduct).toBe(plusProduct);
+            expect(liveProduct).toBe(yearlyPlusProduct);
             expect(fetchImpl).not.toHaveBeenCalled();
             await inTx(tx => writeProviderPlanCandidatesInTx(tx, target.id, [{
                 planId: "plus", source: "polar", endsAt: null, renews: true, voiceBillingBlocked: false,
             }], true));
+            const samePlan = await app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
+                headers: { authorization: `Bearer ${await token(owner.id)}` },
+                payload: { accountId: target.id, planId: "plus" },
+            });
+            expect(samePlan.statusCode, samePlan.body).toBe(200);
+            const firstPatch = fetchImpl.mock.calls.find(([input, init]) =>
+                new URL(String(input)).pathname === "/v1/subscriptions/polar-live" && init?.method === "PATCH");
+            expect(JSON.parse(String(firstPatch?.[1]?.body))).toMatchObject({ product_id: plusProduct });
+            expect(liveProduct).toBe(plusProduct);
             expect((await post(await token(owner.id))).statusCode).toBe(200);
             expect(fetchImpl.mock.calls.some(([input, init]) => new URL(String(input)).pathname === "/v1/subscriptions/polar-live" && init?.method === "PATCH")).toBe(true);
             expect(await db.planGrant.count({ where: { accountId: target.id } })).toBe(0);

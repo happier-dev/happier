@@ -60,9 +60,10 @@ The provider list is built from what is installed, so it grows when a plugin con
 
 Happier Voice conversations and dictation are available with the OpenAI plugin disabled. The OpenAI plugin enables OpenAI Realtime under **External realtime**.
 
-On a self-hosted 0.3 development Home without Plans or an explicit
-`VOICE_FREE_MINUTES_PER_MONTH` allowance, Happier Voice renews with each
-session. `VOICE_MAX_SESSION_SECONDS` sets the maximum session duration.
+On a self-hosted 0.3 development Home, Happier Voice renews with each session
+when `VOICE_FREE_MINUTES_PER_MONTH` is unset or set to `0`. Set a positive
+value for a monthly allowance. `VOICE_MAX_SESSION_SECONDS` sets the maximum
+session duration.
 The Voice settings card shows a monthly meter when a monthly allowance applies.
 If your Account has no Happier Voice minutes available, Start explains the missing
 allowance. If your conversation reaches its session duration limit, choose

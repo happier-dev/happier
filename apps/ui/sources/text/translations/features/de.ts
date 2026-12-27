@@ -9924,6 +9924,7 @@ const de: typeof en = {
             chargeRecorded: 'Zahlung erfasst',
             refundRecorded: 'Erstattung erfasst',
             refundReversed: 'Erstattung rückgängig gemacht',
+            disputeRecorded: 'Zahlungsanfechtung erfasst',
             changed: 'Plan geändert',
             unchanged: 'Keine Änderung',
             by: ({ name }: { name: string }) => `von ${name}`,

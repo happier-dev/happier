@@ -9952,6 +9952,7 @@ const ru: typeof en = {
             chargeRecorded: 'Платёж зарегистрирован',
             refundRecorded: 'Возврат зарегистрирован',
             refundReversed: 'Возврат отменён',
+            disputeRecorded: 'Спор по платежу зарегистрирован',
             changed: 'Тариф изменён',
             unchanged: 'Без изменений',
             by: ({ name }: { name: string }) => `от ${name}`,

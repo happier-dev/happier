@@ -9923,6 +9923,7 @@ const it: typeof en = {
             chargeRecorded: 'Pagamento registrato',
             refundRecorded: 'Rimborso registrato',
             refundReversed: 'Rimborso stornato',
+            disputeRecorded: 'Contestazione registrata',
             changed: 'Piano modificato',
             unchanged: 'Nessuna modifica',
             by: ({ name }: { name: string }) => `da ${name}`,

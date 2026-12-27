@@ -9832,6 +9832,7 @@ const zhHant: typeof en = {
             chargeRecorded: '已記錄付款',
             refundRecorded: '已記錄退款',
             refundReversed: '退款已撤銷',
+            disputeRecorded: '已記錄付款爭議',
             changed: '方案已變更',
             unchanged: '無變化',
             by: ({ name }: { name: string }) => `由 ${name}`,

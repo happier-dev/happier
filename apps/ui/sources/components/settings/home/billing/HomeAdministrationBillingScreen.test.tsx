@@ -35,6 +35,7 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => {
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
+const { Modal } = await import('@/modal');
 const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { createServerAccountScope } = await import('@/sync/domains/scope/serverAccountScope');
 
@@ -358,22 +359,34 @@ describe('HomeAdministrationBillingScreen', () => {
 });
 
 describe('Distribute resets', () => {
-    it('does not request the plan catalog for a near-limit-only reset', async () => {
+    it('dismisses the near-limit reset without applying or reading the plan catalog', async () => {
         const home = await addHome({ plans: true });
         const scope = createServerAccountScope(home, 'account-ada')!;
+        await harness.requireUiApproval(home, 'home.billing.bulk.apply');
         harness.answer(home, PREVIEW_PATH, { body: { matchCount: 312 } });
+        const onClose = vi.fn();
+        const setChrome = vi.fn();
         const screen = await renderScreen(
             <HomeBillingDistributeResetsSheet scope={scope} filter={{ nearLimit: true }} onViewActivity={vi.fn()}
-                onClose={vi.fn()} setChrome={vi.fn()} />,
+                onClose={onClose} setChrome={setChrome} />,
         );
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.billing.bulk.matchCount(count=312)'));
+        const footer = await renderScreen(setChrome.mock.calls.at(-1)?.[0]?.footer);
+        await act(async () => { footer.findByTestId('home-billing-bulk-cancel')!.props.onPress(); });
+        expect(onClose).toHaveBeenCalledOnce();
         expect(harness.requestsFor(PLANS_PATH)).toHaveLength(0);
+        expect(harness.requestsFor(APPLY_PATH)).toHaveLength(0);
     });
 
     it('counts who the filter matches, then applies once per reset with one batch id across a retry', async () => {
         const home = await addHome({ plans: true });
         const scope = createServerAccountScope(home, 'account-ada')!;
         harness.answer(home, PREVIEW_PATH, { body: { matchCount: 312 } });
+        await harness.requireUiApproval(home, 'home.billing.bulk.apply');
+        const confirmation = vi.mocked(Modal.confirm);
+        confirmation.mockClear();
+        const showModal = vi.mocked(Modal.show);
+        showModal.mockClear();
         let applies = 0;
         harness.answer(home, APPLY_PATH, { select: (input) => {
             applies += 1;
@@ -400,8 +413,12 @@ describe('Distribute resets', () => {
             await act(async () => { footerScreen.findByTestId('home-billing-bulk-apply')?.props.onPress(); });
             await footerScreen.unmount();
         };
+        expect(harness.requestsFor(APPLY_PATH)).toHaveLength(0);
         await pressApply();
         await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-bulk-message'));
+        expect(harness.requestsFor(APPLY_PATH)).toHaveLength(1);
+        expect(confirmation).not.toHaveBeenCalled();
+        expect(showModal).not.toHaveBeenCalled();
         await pressApply();
         await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-bulk-result'));
         // The result is a receipt of what everyone got, in the sheet.

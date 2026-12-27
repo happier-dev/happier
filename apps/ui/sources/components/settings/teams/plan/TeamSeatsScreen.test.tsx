@@ -125,7 +125,7 @@ describe('Team › Seats', () => {
 
   it('shows the billing owner the request waiting for their yes, who holds a seat, and the guests they can give one to', async () => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
-    harness.answer(serverId, SEATS_PATH, { body: seats() });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ nextBillSeatCount: 6 }) });
     const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
 
     await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-review:seat-1'));
@@ -294,7 +294,7 @@ describe('Team › Seats', () => {
       await vi.waitFor(() => expect(harness.requestsFor(refreshPath)).toHaveLength(1));
       expect(harness.requestsFor(refreshPath)[0]?.input).toMatchObject({ checkoutId, teamId: 'team-1' });
       expect(ids(screen)).toContain('team-seats-with-team');
-      harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 2, activeMemberCount: 2, activeGuestCount: 0, checkoutAvailable: false }) });
+      harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 2, nextBillSeatCount: 2, activeMemberCount: 2, activeGuestCount: 0, checkoutAvailable: false }) });
       harness.answer(serverId, `POST ${refreshPath}`, { body: { ok: true, checkoutReceipt: { status: 'settled' } } });
       await screen.pressByTestIdAsync('team-seats-check-again');
       await vi.waitFor(() => expect(screen.findByTestId('team-seats-sub')?.props.children).toContain('$48'));
@@ -313,7 +313,7 @@ describe('Team › Seats', () => {
     harness.answer(serverId, `POST ${refreshPath}`, { body: { ok: true } });
     const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
     await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-check-again'));
-    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 2, activeMemberCount: 2, activeGuestCount: 0,
+    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 2, nextBillSeatCount: 2, activeMemberCount: 2, activeGuestCount: 0,
       checkoutAvailable: false, pendingRequests: [] }) });
     await screen.pressByTestIdAsync('team-seats-check-again');
     await vi.waitFor(() => expect(screen.findByTestId('team-seats-sub')?.props.children).toContain('$48'));
@@ -353,15 +353,15 @@ describe('Team › Seats', () => {
   it.each([
     { ending: false, spare: 'teams.billing.spareSeats(count=1)', nextBill: true },
     { ending: true, spare: 'teams.billing.spareSeatsEnding(count=1)', nextBill: false },
-  ])('bills the people who hold a seat next, and says how long a paid seat left free costs nothing (ending: $ending)', async ({ ending, spare, nextBill }) => {
+  ])('shows the provider’s next bill and spare seats on a paid Team (ending: $ending)', async ({ ending, spare, nextBill }) => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
-    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 3, activeMemberCount: 2, activeGuestCount: 0,
+    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 3, activeMemberCount: 2, activeGuestCount: 0, nextBillSeatCount: 3,
       billingActions: { ...billingActions, cancellationScheduled: ending } }) });
     const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
 
     await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-spare'));
     expect(screen.findByTestId('team-seats-spare')?.props.children).toBe(spare);
-    expect(String(screen.findByTestId('team-seats-sub')?.props.children).includes('$48')).toBe(nextBill);
+    expect(String(screen.findByTestId('team-seats-sub')?.props.children).includes('$72')).toBe(nextBill);
     await screen.unmount();
   });
 
@@ -522,7 +522,7 @@ describe('Team › Seats', () => {
 
   it('keeps the last bill beside one stale notice when a refresh fails, and converges on retry', async () => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
-    harness.answer(serverId, SEATS_PATH, { body: seats() });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ nextBillSeatCount: 6 }) });
     const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
     await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-review:seat-1'));
     expect(ids(screen)).not.toContain('team-stale');
@@ -537,7 +537,7 @@ describe('Team › Seats', () => {
     // The last-known bill stays, said once to be out of date, with one retry.
     expect(screen.findByTestId('team-seats-sub')?.props.children).toContain('$144');
 
-    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 7, activeMemberCount: 8 }) });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 7, nextBillSeatCount: 7, activeMemberCount: 8 }) });
     await screen.pressByTestIdAsync('team-stale-retry');
     await vi.waitFor(() => expect(ids(screen)).not.toContain('team-stale'));
     expect(screen.findByTestId('team-seats-sub')?.props.children).toContain('$168');
@@ -611,7 +611,7 @@ describe('Team seat review sheet', () => {
     expect(onClose).not.toHaveBeenCalled();
 
     harness.answer(serverId, SEATS_PATH, { body: {
-      ...fullPlan, paidSeats: 4, activeMemberCount: 4, pendingRequests: [],
+      ...fullPlan, paidSeats: 4, nextBillSeatCount: 4, activeMemberCount: 4, pendingRequests: [],
     } });
     await act(async () => publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]));
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());

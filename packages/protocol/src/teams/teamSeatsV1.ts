@@ -60,6 +60,8 @@ export const TeamSeatsV1Schema = lazyZodSchema(() => z.strictObject({
     amountMinor: z.int().check(z.minimum(0)),
     currency: z.string().check(z.minLength(1)),
   })),
+  /** The provider’s quantity for the next renewal. Absent when unknown. */
+  nextBillSeatCount: z.optional(z.int().check(z.minimum(1))),
   /** Whether one more person needs a new seat, even when the prorated charge rounds to zero. */
   nextSeatBuysSeat: z.optional(z.boolean()),
   /** What adding one more seat charges today, before tax. Absent when unknown. */

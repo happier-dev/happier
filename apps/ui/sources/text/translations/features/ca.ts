@@ -9915,6 +9915,7 @@ const ca: typeof en = {
             chargeRecorded: 'Pagament registrat',
             refundRecorded: 'Reemborsament registrat',
             refundReversed: 'Reemborsament revertit',
+            disputeRecorded: 'Disputa registrada',
             changed: 'Pla canviat',
             unchanged: 'Sense canvis',
             by: ({ name }: { name: string }) => `per ${name}`,

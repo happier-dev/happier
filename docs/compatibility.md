@@ -968,9 +968,11 @@ Cancellation accepts an explicit `grant` or `polar` target. When a caller omits
 the target, the server selects a billable Polar subscription before considering
 a Home grant. The 0.3 Team Seats response supplies active counts and pending
 request profiles. Clients read the roster through the Team Members route.
-Load matching server, Protocol, SDK and client readers together for the Team
-Seats response change. The released 0.2 frontier has no corresponding Home
-Billing or Team Seats contract.
+The optional `nextBillSeatCount` carries Polar’s pending or current quantity.
+Clients hide the next-bill estimate when the field is absent. Person billing
+history includes `dispute` movements. Load matching server, Protocol, SDK and
+client readers together for these response changes. The released 0.2 frontier
+has no corresponding Home Billing or Team Seats contract.
 
 The Account plan Supporter offer adds the optional `accountCheckoutAvailable`
 monthly and one-time flags for the signed-in Polar checkout. The offer is an

@@ -454,6 +454,9 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         expect(polar.charges(teamId).at(-1)).toEqual({ reason: "subscription_cycle", amount: 3 * SEAT_CENTS, paid: false });
         expect.soft(await readPlan(first)).toMatchObject({ id: "pro", via: "team", renews: true, overdue: true });
         expect((await readSeats(teamId, owner)).billingActions).toMatchObject({ paymentOverdue: true, portalAvailable: true });
+        polar.state.teamListDown = true;
+        expect.soft((await readSeats(teamId, owner)).billingActions).toMatchObject({ paymentOverdue: true });
+        polar.state.teamListDown = false;
         const failedSubscription = polar.live(teamId);
         const nextEnd = failedSubscription.end;
         failedSubscription.end = Date.now() - 60_000;
@@ -474,6 +477,9 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         polar.payOpenBill(teamId);
         await deliver(teamId, "subscription.active");
         expect((await readSeats(teamId, owner)).billingActions).not.toHaveProperty("paymentOverdue");
+        polar.state.teamListDown = true;
+        expect.soft((await readSeats(teamId, owner)).billingActions).not.toHaveProperty("paymentOverdue");
+        polar.state.teamListDown = false;
         expect(await readPlan(first)).toMatchObject({ via: "team", renews: true, overdue: false, graceEndsAt: null });
         expect(await db.team.findUniqueOrThrow({ where: { id: teamId } })).toMatchObject({ planVoiceBillingBlocked: false, paidSeats: 3 });
 
@@ -1690,6 +1696,25 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
             expect(polar.teamReads.subscriptions - reads.subscriptions).toBe(1);
             expect(polar.unitChangeAttempts() - patches).toBe(1);
             expect(polar.live(teamId).units).toBe(2);
+        });
+
+        it("reads Polar’s next bill after a failed reduction and after reconciliation", async () => {
+            const { owner, members, teamId } = await startTeam(3);
+            const membership = await db.teamMembership.findFirstOrThrow({
+                where: { teamId, accountId: members[0]! }, select: { id: true },
+            });
+            polar.state.unitChangesDown = true;
+            const attempts = polar.unitChangeAttempts();
+            const removed = await post("/v1/teams/members/remove", owner, { v: 1, teamId, membershipId: membership.id });
+            expect(removed.statusCode, removed.body).toBe(200);
+            await vi.waitFor(() => expect(polar.unitChangeAttempts()).toBeGreaterThan(attempts));
+            expect(polar.live(teamId)).toMatchObject({ units: 3, pendingUnits: null });
+            expect.soft(await readSeats(teamId, owner)).toMatchObject({ activeMemberCount: 2, nextBillSeatCount: 3 });
+
+            polar.state.unitChangesDown = false;
+            await deliver(teamId);
+            expect(polar.live(teamId)).toMatchObject({ units: 3, pendingUnits: 2 });
+            expect(await readSeats(teamId, owner)).toMatchObject({ activeMemberCount: 2, nextBillSeatCount: 2 });
         });
 
         it("lowers the next bill although Polar's order list fails, and records the payment later", async () => {

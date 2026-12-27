@@ -9948,6 +9948,7 @@ const fr: typeof en = {
             chargeRecorded: 'Paiement enregistré',
             refundRecorded: 'Remboursement enregistré',
             refundReversed: 'Remboursement annulé',
+            disputeRecorded: 'Contestation enregistrée',
             changed: 'Plan modifié',
             unchanged: 'Aucun changement',
             by: ({ name }: { name: string }) => `par ${name}`,

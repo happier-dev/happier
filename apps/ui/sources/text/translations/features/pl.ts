@@ -9943,6 +9943,7 @@ const pl: typeof en = {
             chargeRecorded: 'Zarejestrowano płatność',
             refundRecorded: 'Zarejestrowano zwrot',
             refundReversed: 'Cofnięto zwrot',
+            disputeRecorded: 'Zarejestrowano spór dotyczący płatności',
             changed: 'Plan zmieniony',
             unchanged: 'Bez zmian',
             by: ({ name }: { name: string }) => `przez ${name}`,

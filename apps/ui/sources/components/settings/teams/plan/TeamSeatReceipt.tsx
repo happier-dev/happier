@@ -28,7 +28,7 @@ export function readTeamSeatCost(value: TeamSeatsV1, locale: string): TeamSeatCo
   const { paidSeats, nextSeatDueNowMinor } = value;
   const price = shownTeamSeatPrice(value);
   const { seatedAfter, buysSeat, renewsPlan } = readNextTeamSeatChargeV1(value);
-  const nextTotal = teamNextBill(renewsPlan ? { ...value, billingActions: undefined } : value, seatedAfter, locale);
+  const nextTotal = teamNextBill(renewsPlan ? { ...value, billingActions: undefined } : value, locale, seatedAfter);
   const dueNowAmount = price && nextSeatDueNowMinor !== undefined
     ? formatMinorAmount(nextSeatDueNowMinor, price.currency, locale)
     : null;

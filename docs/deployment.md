@@ -6769,8 +6769,8 @@ and restart the Home.
     An active Team subscription set to cancel keeps its monthly Voice allowance until its paid period ends.
   - Optional controls:
     - `HAPPIER_FEATURE_VOICE__ENABLED` (`true`/`false`, default `true`)
-    - `VOICE_FREE_SESSIONS_PER_MONTH` caps free Voice sessions per month. It also caps renewable sessions when `VOICE_FREE_MINUTES_PER_MONTH` is unset on a self-hosted Home. `0` disables the count cap.
-    - `VOICE_FREE_MINUTES_PER_MONTH` sets the base monthly Voice allowance. An explicit `0` includes no base minutes. A self-hosted Home with this setting unset renews its allowance per session.
+    - `VOICE_FREE_SESSIONS_PER_MONTH` caps free Voice sessions per month. It also caps renewable sessions when `VOICE_FREE_MINUTES_PER_MONTH` is unset or zero on a self-hosted Home. `0` disables the count cap.
+    - `VOICE_FREE_MINUTES_PER_MONTH` sets the base monthly Voice allowance. On a self-hosted Home, leaving this setting unset or setting it to `0` renews the allowance per session. A positive value sets a monthly allowance.
     - `VOICE_MAX_CONCURRENT_SESSIONS` (default `1`)
     - `VOICE_MAX_SESSION_SECONDS` (default `1200`, min `30`)
     - `VOICE_MAX_MINUTES_PER_DAY` (default `0` = unlimited; global per-user guardrail)

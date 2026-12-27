@@ -26,6 +26,7 @@ export const TEAM_PROJECTION_SELECT = {
     id: true,
     paidSeats: true,
     planCancellationScheduled: true,
+    planVoiceBillingBlocked: true,
     autoApproveSeats: true,
     planEndsAt: true,
     name: true,
@@ -57,6 +58,7 @@ export type TeamRecord = Readonly<{
     id: string;
     paidSeats: number;
     planCancellationScheduled?: boolean;
+    planVoiceBillingBlocked?: boolean;
     autoApproveSeats: boolean;
     planEndsAt: Date | null;
     name: string;

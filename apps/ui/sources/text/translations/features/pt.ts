@@ -9909,6 +9909,7 @@ const pt: typeof en = {
             chargeRecorded: 'Pagamento registado',
             refundRecorded: 'Reembolso registado',
             refundReversed: 'Reembolso revertido',
+            disputeRecorded: 'Contestação registada',
             changed: 'Plano alterado',
             unchanged: 'Sem alterações',
             by: ({ name }: { name: string }) => `por ${name}`,
