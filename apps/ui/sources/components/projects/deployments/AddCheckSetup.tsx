@@ -76,9 +76,10 @@ function workflowActionFailure(error: unknown): PluginUiActionFailureV1 {
   };
 }
 
-/** A request that names nothing but what the check is about: no saved, Domain or contributed check to set up. */
-function isPlainNewCheck(seed: PluginUiOpenAutomationEventRequestV1 | undefined): boolean {
-  return seed === undefined || Object.keys(seed.setupInput).every(key => key === 'v' || key === 'subject' || key === 'environmentName');
+/** Home supports standalone checks and plain new Environment checks. */
+function canOfferHomeForNewCheck(seed: PluginUiOpenAutomationEventRequestV1 | undefined): boolean {
+  return seed === undefined || (EnvironmentHealthCheckSubjectV1Schema.safeParse(seed.setupInput.subject).success
+    && Object.keys(seed.setupInput).every(key => key === 'v' || key === 'subject' || key === 'environmentName'));
 }
 
 const NO_CHECK_MACHINE_CANDIDATES: readonly string[] = [];
@@ -208,9 +209,7 @@ export function AddCheckSetup(
   const ownedCollector = useServerScopedMachine(serverId, collectorId, readMachineOwnership);
   const inventoryStatus = useMachineListStatusForServer(serverId);
   const needsOwnedMachine = Boolean(collectorId) && ownedCollector !== true;
-  // A new check can start on the Home instead, so it keeps running while every computer is off. The page that opens a
-  // saved check, a Domain's or a contributed one asks for what only a Machine can run.
-  const offer = useActiveHomeAlwaysOnOffer(serverId, { enabled: isPlainNewCheck(props.seed) });
+  const offer = useActiveHomeAlwaysOnOffer(serverId, { enabled: canOfferHomeForNewCheck(props.seed) });
   const homeOffered = offer.kind !== 'unavailable';
   const inventory = useMachineListForServer(serverId, needsOwnedMachine || homeOffered, true, 'launch');
   const ownedMachineIds = React.useMemo(() => inventory

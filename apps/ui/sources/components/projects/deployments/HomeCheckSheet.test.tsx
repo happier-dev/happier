@@ -6,7 +6,8 @@ import { AutomationDefinitionDetailSchema, HomeMonitorStoredAutomationDefinition
 import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
 import { NotificationChannelCatalogRecordV1Schema, NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { formatPluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
-import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
@@ -201,6 +202,30 @@ async function openMonitoring({ placement, e2eeSecret, machines = [laptop], chan
 }
 
 describe('Add check while every computer is off', () => {
+  it('keeps a watched service check in the Machine editor when the Home offers Always-On', async () => {
+    const subject = { kind: 'machineService', machineId: laptop.id, serviceId: 'watched-web' } as const;
+    const { PluginEventAutomationEditor } = await import('@/components/automations/editor/PluginEventAutomationEditor');
+    const close = vi.fn();
+    const view = await openMonitoring({ page: () => {
+      const lifetime = captureActiveServerAccountScopeLifetime();
+      if (!lifetime) throw new Error('Expected the signed-in Account');
+      return <AddCheckSetup testID="add-check" lifetime={lifetime} onClose={close} seed={{
+        eventRef: HEALTH_CHECK_EVENT_REFS_V1.status, sourceInstanceId: createHealthCheckSourceInstanceIdV1(subject),
+        setupInput: { v: 1, subject }, newSourceSetup: true,
+      }} />;
+    } });
+    try {
+      await vi.waitFor(() => {
+        expect(view.screen.findByTestId('home-check.add')).toBeNull();
+        const editor = view.screen.findByType(PluginEventAutomationEditor);
+        expect(editor.props.newSourceSetup?.seed.setupInput.subject).toEqual(subject);
+        expect(editor.props.newSourceSetup?.heading?.originAlternative).toBeUndefined();
+      });
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
   it('puts the check on the Home and starts its Run on the chosen cloud computer', async () => {
     const view = await openMonitoring();
     try {

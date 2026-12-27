@@ -66,7 +66,11 @@ afterEach(async () => {
     delete fixtureGlobal.activateWatchedHealthSetup;
 });
 
-it.each([true, false])('opens the Health setup sheet from the Service without starting a Workflow (watched: %s)', async (watched) => {
+it.each([
+    { watched: true, baseUrl: 'https://service.example.test', useServiceMachine: false },
+    { watched: true, baseUrl: 'http://[::1]:8080', useServiceMachine: true },
+    { watched: false, baseUrl: null, useServiceMachine: false },
+])('opens Health setup for the Service with endpoint $baseUrl', async ({ watched, baseUrl, useServiceMachine }) => {
     const { homeId: serverIdentityId, accountId, machineId } = boundary;
     const { pluginId, localId: actionId } = HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1;
     const occurrenceId = 'health-install';
@@ -143,7 +147,7 @@ it.each([true, false])('opens the Health setup sheet from the Service without st
     const service = MachineServiceRowV1Schema.parse({ serviceId: watched ? 'watched-web' : 'caddy', name: 'Web',
         authority: watched ? 'machine' : 'infrastructure',
         ...(watched ? {} : { identity: { kind: 'infrastructure', machineId, serviceId: 'caddy', declarationRevision: '1' } }),
-        lifecyclePurpose: watched ? 'development' : 'infrastructure', state: 'running', generation: 'watched-generation',
+        lifecyclePurpose: watched ? 'development' : 'infrastructure', state: 'running', generation: 'watched-generation', baseUrl,
         ...(watched ? { watchId: 'watch-web', watchRevision: '1' } : {}),
         capabilities: { exec: watched, start: false, stop: false, restart: false, logs: true, accounting: true } });
     let actions: ReturnType<typeof useMachineServiceActions> | undefined;
@@ -158,4 +162,8 @@ it.each([true, false])('opens the Health setup sheet from the Service without st
     expect(actions?.outcome).toBeNull();
     expect(navigation.push).not.toHaveBeenCalled();
     expect(screen.findByTestId('health-check-setup')).not.toBeNull();
+    const { AddCheckSetup } = await import('@/components/projects/deployments/AddCheckSetup');
+    const seed = screen.findByType(AddCheckSetup).props.seed;
+    expect(seed?.setupInput.subject).toEqual({ kind: 'machineService', machineId, serviceId: service.serviceId });
+    expect(seed?.monitoringMachineId).toBe(useServiceMachine ? machineId : undefined);
 });

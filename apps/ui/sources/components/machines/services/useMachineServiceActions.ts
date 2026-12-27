@@ -6,6 +6,7 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { daemonProjectionPluginSectionId } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { useMountedClientActionDemand } from '@/components/appShell/plugins/mountedClientActionDemand';
@@ -99,11 +100,13 @@ export function useMachineServiceActions(input: Readonly<{
   const addCheck = canAddCheck && healthProjection.phase !== 'idle' && healthProjection.phase !== 'loading' && execution.binding ? async () => {
     const binding = execution.binding;
     if (!binding?.isCurrent()) return;
+    const baseUrl = service.baseUrl;
+    const loopback = baseUrl && URL.canParse(baseUrl) && isLoopbackHostname(new URL(baseUrl).hostname);
     const outcome = await execution.executeForPresentation(ACTION_INVOKE_ACTION_ID_V1, {
       action: HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1,
       input: {
         subject: { kind: 'machineService', machineId: input.machineId, serviceId: service.serviceId },
-        monitoringMachineId: input.machineId,
+        ...(loopback ? { monitoringMachineId: input.machineId } : {}),
         newSourceSetup: true,
       },
     }, { externalActionTarget: { kind: 'machine', machineId: input.machineId } });

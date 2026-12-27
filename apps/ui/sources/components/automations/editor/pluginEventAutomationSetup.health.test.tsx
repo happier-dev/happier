@@ -1559,6 +1559,7 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
     const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
     const disposeLoader = await installRealActionExecutorModuleLoader();
     const machineService = outcome === 'machineService';
+    const withPeer = machineService || outcome === 'switched';
     const telemetry = outcome === 'telemetryWatcherEstablishing';
     const watcherOwnershipChanged = outcome === 'watcherOwnershipChanged';
     const watcherRefreshedDuringWrite = outcome === 'watcherRefreshedDuringWrite';
@@ -1584,7 +1585,7 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
     let refusedByHome = 0;
     let refreshWatcherProjection = () => {};
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://native-add-check.test',
-        serverIdentityId, accountId, installationId, machineId: collectorMachineId, peerMachineId: outcome === 'switched' ? peerMachineId : undefined, request: async (input, init) => {
+        serverIdentityId, accountId, installationId, machineId: collectorMachineId, peerMachineId: withPeer ? peerMachineId : undefined, request: async (input, init) => {
             const url = new URL(String(input));
             const path = url.pathname;
             if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'] && exactIntentRead)
@@ -1633,7 +1634,7 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
         PLUGIN_MANIFEST, collectorMachineId, outcome === 'secondCheck',
     );
     refreshWatcherProjection = () => publishMachineContributionRegistryProjectionInvalidation({ machineId, serverId: connection.serverId }, 'refresh');
-    const peer = outcome === 'switched'
+    const peer = withPeer
         ? healthSetupFixture(connection.serverId, serverIdentityId, true,
             { eventId: HEALTH_CHECK_EVENT_REFS_V1.status.localId, actionId: 'health/setup' }, PLUGIN_MANIFEST, peerMachineId)
         : null;
@@ -1667,7 +1668,7 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
         })) });
     let sourceFacts = telemetry
         ? { ...readSourceFacts([]), establishingTargets: [{ serverIdentityId, machineId }] }
-        : readSourceFacts(outcome === 'refreshedBeforeWatcher' ? [] : [{ machineId, inputs }]);
+        : readSourceFacts(outcome === 'refreshedBeforeWatcher' ? [] : [{ machineId, inputs }, ...(machineService && peer ? [peer] : [])]);
     const projectionListeners = new Set<() => void>();
     const disposeProjection = publishCommittedAppShellPluginUiProjection(() => inputs.pluginUiProjection,
         id => id === pluginId ? sourceFacts : null, listener => {
@@ -1675,6 +1676,7 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
             return () => { projectionListeners.delete(listener); };
         });
     const alternateProjection = createDeferred<void>();
+    if (machineService) alternateProjection.resolve();
     const schemaResponse = createDeferred<void>();
     const describeMachines = new Set<string>();
     let catalogRefresh: 'label' | 'renderer' | null = null;
@@ -1765,16 +1767,18 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
         });
         if (!seed) throw new Error('Expected the Environment Add check seed');
         const onClose = vi.fn();
+        let reopenMachineService: (() => Promise<void>) | undefined;
         if (machineService) {
             const { createMachineServiceHealthSetupSeedV1 } = await import('../../../../../../packages/plugins/machine-services/src/healthSetup');
             const { createPluginOpenAutomationEventHandler } = await import('@/components/plugins/surfaces/pluginOpenAutomationEventHostApi');
             const navigate = vi.fn();
             const open = createPluginOpenAutomationEventHandler({ accountLifetime: lifetime, isCurrent: lifetime.isCurrent, navigate });
             screen = await renderScreen(<ModalProvider />);
-            await act(async () => {
-                expect(await open({ ...createMachineServiceHealthSetupSeedV1({ subject: setupSubject, monitoringMachineId: machineId }),
+            reopenMachineService = async () => await act(async () => {
+                expect(await open({ ...createMachineServiceHealthSetupSeedV1({ subject: setupSubject }),
                     newSourceSetup: true })).toBeNull();
             });
+            await reopenMachineService();
             expect(navigate).not.toHaveBeenCalled();
         } else {
             screen = await renderScreen(<AddCheckSetup testID="add-check" lifetime={lifetime} seed={seed} collectorPlacement={telemetry || watcherOwnershipChanged}
@@ -1857,8 +1861,9 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
             expect(modal.mock.calls, unavailable?.props.diagnosticCode ?? screen!.getTextContent()).toHaveLength(nativeCall + 1);
         });
         expect(rpc.hostActions).toEqual([]);
+        const observerMachineId = machineService ? peerMachineId : machineId;
         expect(modal.mock.calls[nativeCall]?.[0].props).toMatchObject({
-            launchInput: { observerMachineId: machineId, initialInput: { subject: setupSubject } },
+            launchInput: { observerMachineId, initialInput: { subject: setupSubject } },
         });
         if (telemetry) {
             expect(modal.mock.calls[0]?.[0].props).toMatchObject({ launchInput: { initialInput: seed.setupInput } });
@@ -1872,7 +1877,7 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
         const previews: string[] = [];
         const preview = HealthCheckSetupPreviewResultV1ProtocolSchema.parse({ mode: 'preview',
             sourceConfig: { v: 1, subject: setupSubject, alerts: { channels: [], phases: ['open', 'recovered'] } },
-            destinationSelectionContext: { serverId: connection.serverId, machineId },
+            destinationSelectionContext: { serverId: connection.serverId, machineId: observerMachineId },
         });
         let captureDraft: (() => unknown) | undefined;
         function FooterHost({ children }: { children: React.ReactNode }) {
@@ -1915,7 +1920,7 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
                     adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }), launchInput,
                     handlers: { executeAction: async () => {
                         previews.push(watcherId);
-                        if (watcherId !== machineId) throw new Error('The alternate cannot load a second Environment preview');
+                        if (watcherId !== observerMachineId) throw new Error('Unexpected Machine for the check preview');
                         return preview;
                     }, settleEphemeralInput: async ({ settlement }) => { await settle(settlement); } },
                 });
@@ -1930,7 +1935,7 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
         }
         if (machineService) {
             expect(signedSavedSourceReads).toBe(1);
-            const form = await mountNative(nativeCall, machineId);
+            const form = await mountNative(nativeCall, observerMachineId);
             const endpoint = 'https://service.example.test/ready';
             await typeField('Endpoint', endpoint);
             const add = await form.getByRole('button', { name: 'Add check' });
@@ -1942,6 +1947,18 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
             expect(saved.healthSources).toEqual([expect.objectContaining({ sourceInstanceId, enabled: true,
                 source: expect.objectContaining({ subject: setupSubject, checks: [expect.objectContaining({ config: expect.objectContaining({ endpoint }) })] }),
             })]);
+            await form.dispose();
+            nativeForm = undefined;
+            await screen.unmount();
+            screen = await renderScreen(<ModalProvider />);
+            if (!reopenMachineService) throw new Error('Expected the watched service editor opener');
+            await reopenMachineService();
+            await waitForHomeGovernance(() => {
+                expect(modal.mock.calls).toHaveLength(nativeCall + 3);
+                expect(modal.mock.lastCall?.[0].props).toMatchObject({
+                    launchInput: { observerMachineId, initialInput: { subject: setupSubject } },
+                });
+            });
             return;
         }
         if (peer) {

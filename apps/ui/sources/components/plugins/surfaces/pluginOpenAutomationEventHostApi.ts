@@ -34,7 +34,7 @@ export function createPluginOpenAutomationEventHandler(input: Readonly<{
         if (showHealthSetup) {
             const subject = MachineServiceHealthCheckSubjectV1Schema.safeParse(eventSeed.setupInput.subject);
             if (!subject.success || buildQualifiedPluginContributionKey(eventSeed.eventRef) !== buildQualifiedPluginContributionKey(HEALTH_CHECK_EVENT_REFS_V1.status)
-                || !eventSeed.monitoringMachineId || eventSeed.sourceInstanceId !== createHealthCheckSourceInstanceIdV1(subject.data)) {
+                || eventSeed.sourceInstanceId !== createHealthCheckSourceInstanceIdV1(subject.data)) {
                 return createPluginSurfaceHostApiError('invalid_payload', ['automation_event_seed_invalid']);
             }
             return showHealthSetup(input.accountLifetime, eventSeed)
