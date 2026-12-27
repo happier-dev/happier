@@ -103,6 +103,9 @@ function rowDescription(row: Row): string | null {
   if (!description) return null;
   return description === repositoryLabel(row.links?.repository) || description === row.publisher?.name ? null : description;
 }
+// Undefined while loading, null for a new skill, or its held id. A failed preview offers only the primary.
+type SkillAddPreview = string | null | undefined | Readonly<{ primaryPath: string }>;
+
 type AddState =
   | Readonly<{ status: 'adding' }>
   | Readonly<{
@@ -257,14 +260,12 @@ function SkillAddModalContent(props: SkillAddControllerProps & Readonly<{
   const [reads, setReads] = React.useState<ReadonlyMap<string, RegistryItemV1>>(
     () => new Map(),
   );
-  // What the install preview says about each detail's primary: the held skill's id, null when it is new, undefined
-  // until the preview has answered (the Action decides, including a Git identity from another source).
-  const [heldByPreview, setHeldByPreview] = React.useState<ReadonlyMap<string, string | null | undefined>>(
+  const [previews, setPreviews] = React.useState<ReadonlyMap<string, SkillAddPreview>>(
     () => new Map(),
   );
-  const onHeld = React.useCallback(
-    (key: string, held: string | null | undefined) =>
-      setHeldByPreview((previous) => (previous.get(key) === held && previous.has(key) ? previous : new Map(previous).set(key, held))),
+  const onPreview = React.useCallback(
+    (key: string, preview: SkillAddPreview) =>
+      setPreviews((previous) => previous.get(key) === preview ? previous : new Map(previous).set(key, preview)),
     [],
   );
   const wheres = React.useRef(
@@ -530,13 +531,13 @@ function SkillAddModalContent(props: SkillAddControllerProps & Readonly<{
           row={row}
           sourceTitle={sourceTitle(row.sourceId)}
           onRead={onRead}
-          onHeld={onHeld}
+          onPreview={onPreview}
           onOpenHeld={(skillId) => {
             void openSkill(skillId);
           }}
           initialWhere={wheres.current.get(rowKey(row))}
-          savedRules={(heldByPreview.get(rowKey(row))
-            ? library.items.find(item => item.skillId === heldByPreview.get(rowKey(row)))
+          savedRules={(typeof previews.get(rowKey(row)) === 'string'
+            ? library.items.find(item => item.skillId === previews.get(rowKey(row)))
             : libraryMatch(library.items, row))?.rules}
           initialSelectPaths={selections.current.get(rowKey(row))}
           execute={execute}
@@ -552,9 +553,9 @@ function SkillAddModalContent(props: SkillAddControllerProps & Readonly<{
         const key = rowKey(row);
         const read = reads.get(key) ?? null;
         // The preview after the item read is authoritative; the summary match only stands in until it answers.
-        const previewedHeld = heldByPreview.get(key);
-        const existingId =
-          previewedHeld !== undefined ? previewedHeld : (libraryMatch(library.items, row)?.skillId ?? null);
+        const preview = previews.get(key);
+        const existingId = typeof preview === 'string' ? preview
+          : preview === undefined ? (libraryMatch(library.items, row)?.skillId ?? null) : null;
         const state = adds.get(key);
         const version = read?.summary.version;
         const provenance = version ? (
@@ -601,7 +602,7 @@ function SkillAddModalContent(props: SkillAddControllerProps & Readonly<{
                     'capabilities.skillAdd.detail.problemUnsupported',
                   ),
                 }
-              : !version || previewedHeld === undefined
+              : !version || preview === undefined
                 ? { disabledReason: t('capabilities.skillAdd.detail.loading') }
                 : {}),
             onPress: async () => {
@@ -609,7 +610,7 @@ function SkillAddModalContent(props: SkillAddControllerProps & Readonly<{
                 row,
                 version!,
                 wheres.current.get(key),
-                selections.current.get(key),
+                typeof preview === 'object' && preview !== null ? [preview.primaryPath] : selections.current.get(key),
               );
               if (!result.ok || result.incomplete.length > 0) throw new Error(describeSkillInstallIncomplete(result));
               return null;
@@ -628,7 +629,7 @@ function SkillAddModalContent(props: SkillAddControllerProps & Readonly<{
       catalog.sourceFailures,
       execute,
       groups,
-      heldByPreview,
+      previews,
       install,
       items,
       library,
@@ -706,7 +707,7 @@ function SkillAddDetail(
     sourceTitle: string;
     execute: MountedAuthoringActionExecute;
     onRead: (key: string, item: RegistryItemV1 | null) => void;
-    onHeld: (key: string, held: string | null | undefined) => void;
+    onPreview: (key: string, preview: SkillAddPreview) => void;
     onOpenHeld: (skillId: string) => void;
     onWhereChange: (key: string, where: ReachRulesChangeV1 | undefined) => void;
     initialWhere?: ReachRulesChangeV1;
@@ -748,7 +749,7 @@ function SkillAddDetail(
   // What adding this item would do, asked once the item is read (a dry run, nothing written): whether the library
   // already holds it, and the sibling skills of the same repository that its instructions refer to (added with it
   // unless unticked, or held already).
-  const { execute, onSelectionChange, onHeld } = props;
+  const { execute, onSelectionChange, onPreview } = props;
   const version = read.item?.summary.version;
   const primaryPath = skill?.ref.kind === 'gitTree' ? skill.ref.path
     : skill?.ref.kind === 'wellKnown' ? skill.ref.name : undefined;
@@ -756,14 +757,14 @@ function SkillAddDetail(
   React.useEffect(() => {
     setOffered(null);
     if (!version) {
-      onHeld(key, undefined);
+      onPreview(key, undefined);
       return;
     }
     if (primaryPath === undefined) {
-      onHeld(key, null);
+      onPreview(key, null);
       return;
     }
-    onHeld(key, undefined);
+    onPreview(key, undefined);
     let current = true;
     void previewSkillInstall(execute, {
       kind: 'registry',
@@ -773,8 +774,8 @@ function SkillAddDetail(
     }).then((preview) => {
       if (!current) return;
       const primary = preview.ok ? preview.items.find((item) => item.path === primaryPath) : undefined;
-      // A preview that cannot answer leaves Add to the Action, which holds the same identity on commit.
-      onHeld(key, primary?.inLibrary ?? null);
+      // A failed preview has shown no siblings. Commit only the primary in that case.
+      onPreview(key, primary ? primary.inLibrary ?? null : { primaryPath });
       if (!preview.ok || !primary) return;
       const siblings = preview.items.filter((item) => item.path !== primaryPath);
       if (siblings.length > 0) setOffered({ primary, siblings });
@@ -782,7 +783,7 @@ function SkillAddDetail(
     return () => {
       current = false;
     };
-  }, [execute, key, onHeld, primaryPath, props.row.itemId, props.row.sourceId, version]);
+  }, [execute, key, onPreview, primaryPath, props.row.itemId, props.row.sourceId, version]);
   const siblingChoice = useSkillSiblingChoice({
     primary: offered?.primary ?? null,
     siblings: offered?.siblings ?? NO_PREVIEWS,

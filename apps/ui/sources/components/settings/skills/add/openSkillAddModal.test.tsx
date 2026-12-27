@@ -503,7 +503,7 @@ describe('Skills Add modal through the real Account and registry owners', () => 
         expect(catalog.read('skill-rules').value).toMatchObject({ rules: [expect.objectContaining({ skillId, enabled: true })] });
     });
 
-    it('retains and repairs all sibling rule acknowledgments through the real install Action', async () => {
+    it.each(['repair sibling rules', 'failed preview'] as const)('adds registry skills through the real install Action (%s)', async (scenario) => {
         let phase = 'create Home';
         onTestFailed(() => console.error('Sibling recovery phase:', phase));
         const { createPromptRegistrySkillFixture } = await import('@/dev/testkit/harness/promptMachineTransferBoundary');
@@ -518,7 +518,14 @@ describe('Skills Add modal through the real Account and registry owners', () => 
         ] });
         if (primary.item.payload.kind !== 'skill') throw new Error('Expected skill');
         const main = primary.item.payload.skill;
-        const fixture = await createRegistrySourcesUiHome('modal-sibling-partial', { external: async url => {
+        let failPreview = scenario === 'failed preview';
+        let previewFailed = false;
+        const fixture = await createRegistrySourcesUiHome(`modal-sibling-${scenario.replaceAll(' ', '-')}`, { external: async url => {
+            if (failPreview && url.endsWith('/review/check.sh')) {
+                failPreview = false;
+                previewFailed = true;
+                return new Response(null, { status: 404 });
+            }
             if (url.includes('/git/trees/')) {
                 return Response.json({ sha: main.ref.treeSha, tree: [
                     { path: 'review', type: 'tree', mode: '040000', sha: main.ref.treeSha },
@@ -544,6 +551,13 @@ describe('Skills Add modal through the real Account and registry owners', () => 
         await React.act(async () => { collection().props.model.actions.open(`${fixture.sourceId}|review`); });
         phase = 'wait detail';
         await waitForHomeGovernance(() => expect(screen.findByTestId('skills.add:primary')?.props.disabled).toBe(false));
+        if (scenario === 'failed preview') {
+            expect(previewFailed).toBe(true);
+            await screen.pressByTestIdAsync('skills.add:primary');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('capabilities.skillAdd.open'));
+            expect(fixture.home.boundary.list()).toHaveLength(1);
+            return;
+        }
         fixture.setRulesUnavailable(true);
         phase = 'install';
         await screen.pressByTestIdAsync('skills.add:primary');
