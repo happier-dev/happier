@@ -967,7 +967,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         return executeControl('ui.voice_global.turn_control', { expectedAttempt, control: 'commit_input' }, 'VoiceAttemptControl.commitInput');
     }, [control.canCommitInput, executeControl, expectedAttempt, snapSessionId]);
     const commitInputLabel = control.canCommitInput !== true ? null
-        : t(control.inputToComposer ? 'promptLibrary.templateBehaviorInsert' : 'voicePresence.sendNow');
+        : t(control.inputToComposer ? 'promptLibrary.templateBehaviorInsert' : 'common.send');
 
     const recoverBeforeAttempt = React.useMemo(() => createVoiceAttemptRecoveryDispatch({
         expectedAttempt,

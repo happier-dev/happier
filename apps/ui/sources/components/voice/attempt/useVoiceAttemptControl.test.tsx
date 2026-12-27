@@ -1947,7 +1947,7 @@ describe('useVoiceAttemptControl capture and caption projection', () => {
 
       // Words that go into the composer are never called sent.
       for (const [inputToComposer, label, caption] of [
-        [undefined, t('voicePresence.sendNow'), t('voicePresence.captions.listeningSend')],
+        [undefined, t('common.send'), t('voicePresence.captions.listeningSend')],
         [true, t('promptLibrary.templateBehaviorInsert'), t('voicePresence.captions.listeningInsert')],
       ] as const) {
         await act(async () => setVoiceSessionSnapshot({ ...listening, canCommitInput: true, inputToComposer }));

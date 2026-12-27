@@ -22104,7 +22104,6 @@ const voicePresenceTranslations = { ru: {
         mute: "Выкл. микрофон",
         unmute: "Вкл. микрофон",
         end: "Завершить",
-        sendNow: "Отправить сейчас",
         captions: { thinkingInputUnavailable: "Дождитесь ответа", connecting: "Пока не слушает", listening: "Говорите", listeningSend: "Говорите, затем нажмите «Отправить»", listeningInsert: "Говорите, затем нажмите «Вставить»", transcribing: "Превращаю в текст", thinking: "Готовлю ответ", speaking: "Можно перебить в любой момент", interrupted: "Говорите", muted: "Голос всё ещё может говорить", reconnecting: "Связь потеряна · пробуем снова", blocked: "Разрешите доступ к микрофону, чтобы говорить", failed: "Попробуйте снова или проверьте настройки Голоса", needsYou: "Ждёт вашего решения" },
         recovery: { allow: "Разрешить", setUp: "Настроить", moveHere: "Переместить сюда", moveHereFailed: "Не удалось завершить другой разговор, он продолжается. Попробуйте снова." },
         readAloud: { preparing: "Подготовка к чтению", speaking: "Читает вслух", stop: "Остановить чтение" },

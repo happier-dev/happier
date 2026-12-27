@@ -22065,7 +22065,6 @@ const voicePresenceTranslations = { it: {
         mute: "Silenzia",
         unmute: "Riattiva",
         end: "Termina",
-        sendNow: "Invia ora",
         captions: { thinkingInputUnavailable: "Attendi la risposta", connecting: "Non ti ascolta ancora", listening: "Vai pure", listeningSend: "Parla, poi premi Invia", listeningInsert: "Parla, poi premi Inserisci", transcribing: "Conversione in testo", thinking: "Sto preparando una risposta", speaking: "Puoi interrompere in qualsiasi momento", interrupted: "Vai pure", muted: "Voce può ancora parlare", reconnecting: "Connessione persa · riprovo", blocked: "Consenti l'accesso al microfono per parlare", failed: "Riprova o controlla le impostazioni di Voce", needsYou: "In attesa della tua decisione" },
         recovery: { allow: "Consenti", setUp: "Configura", moveHere: "Sposta qui", moveHereFailed: "Non è stato possibile terminare l’altra conversazione, che è ancora in corso. Riprova." },
         readAloud: { preparing: "Preparazione della lettura", speaking: "Lettura ad alta voce", stop: "Interrompi la lettura" },

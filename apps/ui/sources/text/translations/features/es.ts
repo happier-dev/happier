@@ -22000,7 +22000,6 @@ const voicePresenceTranslations = { es: {
         mute: "Silenciar",
         unmute: "Activar sonido",
         end: "Terminar",
-        sendNow: "Enviar ahora",
         captions: { thinkingInputUnavailable: "Espera la respuesta", connecting: "Aún no te escucha", listening: "Adelante", listeningSend: "Habla y pulsa Enviar", listeningInsert: "Habla y pulsa Insertar", transcribing: "Convirtiéndolo en texto", thinking: "Pensando una respuesta", speaking: "Puedes interrumpir cuando quieras", interrupted: "Adelante", muted: "Voz aún puede hablar", reconnecting: "Sin conexión · reintentando", blocked: "Permite el acceso al micrófono para hablar", failed: "Inténtalo de nuevo o revisa los ajustes de Voz", needsYou: "Esperando tu decisión" },
         recovery: { allow: "Permitir", setUp: "Configurar", moveHere: "Mover aquí", moveHereFailed: "No se pudo terminar la otra conversación y sigue en curso. Inténtalo de nuevo." },
         readAloud: { preparing: "Preparando la lectura", speaking: "Leyendo en voz alta", stop: "Detener la lectura" },

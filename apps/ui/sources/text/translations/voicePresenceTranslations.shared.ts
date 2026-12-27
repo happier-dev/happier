@@ -47,7 +47,6 @@ export type VoicePresenceTranslation = Readonly<{
     unmute: string;
     end: string;
     /** The transport's Send while the call waits on it: send what you said now. */
-    sendNow: string;
     captions: Readonly<{ connecting: string; listening: string; listeningSend: string; listeningInsert: string; transcribing: string; thinking: string; thinkingInputUnavailable: string; speaking: string; interrupted: string; muted: string; reconnecting: string; blocked: string; failed: string; needsYou: string }>;
     /** The transport's short recovery verbs; the full recovery label stays the accessible name. */
     recovery: Readonly<{ allow: string; setUp: string; moveHere: string; moveHereFailed: string }>;
@@ -115,7 +114,6 @@ export const voicePresenceTranslationsEnglish = { en: {
         mute: "Mute",
         unmute: "Unmute",
         end: "End",
-        sendNow: "Send now",
         captions: { thinkingInputUnavailable: "Wait for the reply", connecting: "Not listening yet", listening: "Go ahead", listeningSend: "Talk, then press Send", listeningInsert: "Talk, then press Insert", transcribing: "Turning that into text", thinking: "Working out an answer", speaking: "You can interrupt any time", interrupted: "Go ahead", muted: "Voice can still speak", reconnecting: "Connection lost · trying again", blocked: "Allow microphone access to talk", failed: "Try again, or check Voice settings", needsYou: "Waiting for your decision" },
         recovery: { allow: "Allow", setUp: "Set up", moveHere: "Move here", moveHereFailed: "The other call couldn’t be ended and keeps running. Try again." },
         readAloud: { preparing: "Getting ready to read", speaking: "Reading aloud", stop: "Stop reading" },

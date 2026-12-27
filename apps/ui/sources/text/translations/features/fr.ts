@@ -22138,7 +22138,6 @@ const voicePresenceTranslations = { fr: {
         mute: "Couper le micro",
         unmute: "Réactiver",
         end: "Terminer",
-        sendNow: "Envoyer maintenant",
         captions: { thinkingInputUnavailable: "Attends la réponse", connecting: "N'écoute pas encore", listening: "Vas-y", listeningSend: "Parle, puis appuie sur Envoyer", listeningInsert: "Parle, puis appuie sur Insérer", transcribing: "Transcription en cours", thinking: "Préparation d’une réponse", speaking: "Tu peux interrompre à tout moment", interrupted: "Vas-y", muted: "Voix peut encore parler", reconnecting: "Connexion perdue · nouvel essai", blocked: "Autorise l’accès au micro pour parler", failed: "Réessaie ou vérifie les réglages de Voix", needsYou: "En attente de ta décision" },
         recovery: { allow: "Autoriser", setUp: "Configurer", moveHere: "Déplacer ici", moveHereFailed: "L’autre conversation n’a pas pu être arrêtée et continue. Réessaie." },
         readAloud: { preparing: "Préparation de la lecture", speaking: "Lecture à voix haute", stop: "Arrêter la lecture" },

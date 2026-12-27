@@ -21740,7 +21740,6 @@ const voicePresenceTranslations = { de: {
         mute: "Stumm",
         unmute: "Ton an",
         end: "Beenden",
-        sendNow: "Jetzt senden",
         captions: { thinkingInputUnavailable: "Warte auf die Antwort", connecting: "Hört noch nicht zu", listening: "Lege los", listeningSend: "Sprich, dann tippe auf Senden", listeningInsert: "Sprich, dann tippe auf Einfügen", transcribing: "Wird in Text umgewandelt", thinking: "Antwort wird erarbeitet", speaking: "Du kannst jederzeit unterbrechen", interrupted: "Lege los", muted: "Voice kann weiter sprechen", reconnecting: "Keine Verbindung · neuer Versuch", blocked: "Erlaube den Mikrofonzugriff, um zu sprechen", failed: "Versuche es erneut oder prüfe die Voice-Einstellungen", needsYou: "Wartet auf deine Entscheidung" },
         recovery: { allow: "Erlauben", setUp: "Einrichten", moveHere: "Hierher holen", moveHereFailed: "Das andere Gespräch konnte nicht beendet werden und läuft weiter. Versuche es erneut." },
         readAloud: { preparing: "Vorlesen wird vorbereitet", speaking: "Liest vor", stop: "Vorlesen beenden" },
