@@ -23,6 +23,9 @@ import { createFxAgentRuntime } from '../../../../../packages/plugins/fx/src/age
 import { createAntigravityAgentRuntime } from '../../../../../packages/plugins/antigravity/src/agent/runtime/factory';
 import { createCustomAcpAgentRuntime } from '../../../../../packages/plugins/custom-acp/src/agent/runtime/factory';
 import { createOhMyPiAgentRuntime } from '../../../../../packages/plugins/ohmypi/src/agent/runtime/engine';
+import { createCodexAgentRuntime } from '../../../../../packages/plugins/codex/src/agent/runtime/engine';
+import { createOpenCodeAgentRuntime } from '../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime';
+import { OPEN_CODE_BACKEND_MODE_ENV_KEY } from '../../../../../packages/plugins/opencode/src/agent/runtime/mode';
 import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createStableRunnerPluginExecService } from '@/plugins/runtime/invocation/services/exec';
@@ -43,6 +46,7 @@ type AcpPromptRecording = readonly (
 )[];
 
 type AcpWire = Readonly<{
+  environment?: Readonly<Record<string, string>>;
   authMethod?: string;
   effortOption?: string;
   resetEffortOnModelChange?: true;
@@ -95,7 +99,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     const home = join(cwd, 'home');
     mkdirSync(home);
     const kimiHome = join(home, '.kimi-code');
-    const env = { HOME: home, USERPROFILE: home,
+    const env = { HOME: home, USERPROFILE: home, ...wire.environment,
       ...(wire.journal === 'kimi' && { KIMI_CODE_HOME: kimiHome }) };
     const kimiSessionDir = (sessionId: string) => join(kimiHome, 'sessions', 'workspace', sessionId);
     const journalPath = (sessionId: string) => join(kimiSessionDir(sessionId), 'agents', 'main', 'wire.jsonl');
@@ -329,6 +333,10 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       resolveSystemTool: async ({ toolId }: { toolId: string }) => ({ resolutionId: 'relay',
         result: { executable: { kind: 'systemTool', id: toolId }, executablePath: process.execPath },
         launch: { command: process.execPath, args: [relay], env } }),
+      async resolveExecutable(executable: Parameters<Parameters<typeof createStableRunnerPluginExecService>[0]['resolveExecutable']>[0]) {
+        if (executable.kind !== 'managedDependency' || executable.id !== 'codex-acp') throw new Error('Unexpected ACP managed executable');
+        return { command: process.execPath, args: [relay] };
+      },
       authorizeLaunch: async () => { throw new Error('Only the relay is launched'); },
       authorizeResolvedAgentNativeLaunch: async (launch: Parameters<NonNullable<Parameters<typeof createStableRunnerPluginExecService>[0]['authorizeResolvedAgentNativeLaunch']>>[0]) => {
         launchEnv = launch.env ?? {};
@@ -539,6 +547,8 @@ export const withAntigravityEngine = acpEngine('antigravity', createAntigravityA
 export const withQuietAntigravityEngine = acpEngine('antigravity', createAntigravityAgentRuntime, { effortOption: 'thought_level', steering: 'prompt', quietStart: true });
 export const withCustomAcpEngine = acpEngine('custom-acp', createCustomAcpAgentRuntime, { configured: true });
 export const withOhMyPiEngine = acpEngine('ohMyPi', createOhMyPiAgentRuntime, { effortOption: 'reasoning_effort', steering: 'injected' });
+export const withCodexAcpEngine = acpEngine('codex', createCodexAgentRuntime, { environment: { HAPPIER_CODEX_BACKEND_MODE: 'acp' } });
+export const withOpenCodeAcpEngine = acpEngine('opencode', createOpenCodeAgentRuntime, { environment: { [OPEN_CODE_BACKEND_MODE_ENV_KEY]: 'acp' } });
 
 const devin = DEVIN_MANIFEST.contributes.agents![0]!;
 export const withDevinEngine = acpEngine('devin', createHostDeclarativeAcpAgentRuntimeFactory(
