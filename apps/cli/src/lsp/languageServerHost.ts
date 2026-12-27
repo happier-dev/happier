@@ -503,7 +503,6 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                     || input.kind === 'codeActions' && !input.range || input.kind === 'callHierarchy' && (!input.hierarchy || input.hierarchy.direction === 'prepare')) && !position)
                     return { status: 'error', errorCode: 'invalid_position' };
                 if ((input.kind === 'rangeFormatting' || input.kind === 'inlayHint') && !input.range
-                    || (input.kind === 'formatting' || input.kind === 'rangeFormatting') && !input.formattingOptions
                     || input.kind === 'workspaceSymbol' && input.query === undefined
                     || input.kind === 'completionResolve' && (!input.itemId || !input.serverId)
                     || input.kind === 'semanticTokens' && (!input.range && (!input.previousResultId || !input.serverId))

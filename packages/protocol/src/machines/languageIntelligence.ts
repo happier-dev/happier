@@ -144,6 +144,8 @@ export const LanguageIntelligenceQueryPositionSchema = lazyZodSchema(() => z.uni
   LanguageIntelligencePositionSchema,
   z.strictObject({ line: revision(), symbol: nonempty(), occurrence: z.optional(z.number().check(z.int(), z.positive())) }),
 ]));
+export const DEFAULT_LANGUAGE_INTELLIGENCE_FORMATTING_OPTIONS = Object.freeze({ tabSize: 2, insertSpaces: true });
+
 export const DaemonLspQueryRequestSchema = lazyZodSchema(() => z.strictObject({
   rootPath: nonempty(), path: LanguageIntelligencePathSchema,
   kind: z.enum(['hover', 'definition', 'references', 'documentSymbols', 'diagnostics', 'prepareRename', 'rename', 'willRenameFiles', 'codeActions',

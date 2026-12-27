@@ -317,6 +317,37 @@ describe('language intelligence composed host', () => {
             } finally { await f.host.dispose(); }
         });
     });
+    it('formats through the Action with default indentation and preserves explicit range options', async () => {
+        await withTempDir('happier-lsp-formatting-', async rootPath => {
+            const path = 'a.ts';
+            await writeFile(join(rootPath, path), 'abc');
+            const f = await fixture(rootPath, 1, { editingFeatures: true });
+            try {
+                const target = { machineId: 'machine', rootPath, path, languageId: 'typescript' };
+                const context = { surface: 'ui', authority: 'present_user' } as const;
+                const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } };
+                const preview = (options?: { range: typeof range; formattingOptions?: { tabSize: number; insertSpaces: boolean } }) =>
+                    f.executor.execute('code.format.apply', { ...target, operation: { kind: 'preview', ...options } }, context);
+                const whole = await preview();
+                expect.soft(whole).toMatchObject({ ok: true, result: { status: 'ok', kind: 'formatting',
+                    files: [{ path, edits: [{ range, text: '  a' }] }] } });
+                expect.soft(await preview({ range })).toMatchObject({ ok: true, result: { status: 'ok', kind: 'rangeFormatting',
+                    files: [{ path, edits: [{ range, text: '  a' }] }] } });
+                expect(await preview({ range, formattingOptions: { tabSize: 4, insertSpaces: false } }))
+                    .toMatchObject({ ok: true, result: { status: 'ok', kind: 'rangeFormatting',
+                        files: [{ path, edits: [{ range, text: '\ta' }] }] } });
+
+                if (!whole.ok) return;
+                const response = DaemonLspQueryResponseSchema.parse(whole.result);
+                if (response.status !== 'ok' || response.kind !== 'formatting') return;
+                expect(await f.executor.execute('code.format.apply',
+                    { ...target, operation: { kind: 'apply', files: response.files } }, context))
+                    .toMatchObject({ ok: true, result: { ok: true, results: [{ path, status: 'replaced' }] } });
+                expect(await readFile(join(rootPath, path), 'utf8')).toBe('  abc');
+            } finally { await f.host.dispose(); }
+        });
+    });
+
     it('serves editing intelligence through the registered strict wire and native supervisor', async () => {
         await withTempDir('happier-lsp-editing-', async rootPath => {
             await writeFile(join(rootPath, 'a.ts'), 'abc');

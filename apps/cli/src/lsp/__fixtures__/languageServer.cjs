@@ -16,7 +16,12 @@ const answer = message => {
     if (message.method === 'textDocument/completion') {reply(message.id,options.completionItems?{isIncomplete:false,items:options.completionItems}:options.completionDefaults?{isIncomplete:false,itemDefaults:{data:{native:true},insertTextFormat:2,editRange:range},items:[{label:'fixture',kind:3,textEditText:'fixture(${1:value})$0'}]}:{isIncomplete:false,items:[{label:'fixture',kind:3,insertText:'fixture(${1:value})$0',insertTextFormat:2,data:{native:true}}]});return;}
     if (message.method === 'completionItem/resolve') {reply(message.id,{...message.params,detail:'resolved',additionalTextEdits:[{range:{start:{line:0,character:0},end:{line:0,character:0}},newText:'import x;\n'}]});return;}
     if (message.method === 'textDocument/signatureHelp') {reply(message.id,{signatures:[{label:'fixture(value)',parameters:[{label:[8,13]}]}],activeSignature:0,activeParameter:0});return;}
-    if (message.method === 'textDocument/formatting' || message.method === 'textDocument/rangeFormatting') {reply(message.id,[{range,newText:'formatted'}]);return;}
+    if (message.method === 'textDocument/formatting' || message.method === 'textDocument/rangeFormatting') {
+      const formatting = message.params.options;
+      const indentation = formatting.insertSpaces ? ' '.repeat(formatting.tabSize) : '\t';
+      reply(message.id, [{ range: message.params.range ?? range, newText: indentation + 'a' }]);
+      return;
+    }
     if (message.method === 'textDocument/codeAction' && message.params?.context?.only?.includes('source.organizeImports')) {organizerUri=uri;reply(message.id,[{title:'Organize',kind:'source.organizeImports.fixture',...(options.organizerNeedsResolve?{}:options.organizerCommandOnly?{command:{title:'Organize',command:'fixture.fix'}}:{edit:{changes:{[uri]:[{range,newText:'organized'}]}}})}]);return;}
     if (message.method === 'codeAction/resolve') {reply(message.id,{...message.params,edit:{changes:{[organizerUri]:[{range,newText:'organized'}]}}});return;}
     if (message.method === 'textDocument/typeDefinition' || message.method === 'textDocument/implementation') {reply(message.id,[{uri,range}]);return;}

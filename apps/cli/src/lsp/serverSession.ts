@@ -14,6 +14,7 @@ import { logger } from '@/ui/logger';
 import { disposePluginProtocolClientGracefullyForHost } from '@/plugins/runtime/invocation/services/exec';
 import { resolveLanguageServerDocumentLanguageId, type LanguageServerDefinition } from './languageServerDefinitions';
 import type { ReadLanguageServerInitializationOptions } from './managedProtocol';
+import { DEFAULT_LANGUAGE_INTELLIGENCE_FORMATTING_OPTIONS } from '@happier-dev/protocol/machines/languageIntelligence';
 import type { DaemonLspQueryRequest, LanguageIntelligenceCommandSchema, LanguageIntelligenceCapabilities, LanguageIntelligenceDiagnosticsEntry, LanguageIntelligencePosition, LanguageIntelligenceServerStatus } from '@happier-dev/protocol/machines/languageIntelligence';
 import type { z } from 'zod/mini';
 import { applyDocumentTextEdit } from './documentText';
@@ -670,15 +671,16 @@ export function createServerSession(options: CreateServerSessionOptions): Server
                     || input.kind === 'inlayHint' || input.kind === 'selectionRange') {
                     if ((input.kind === 'inlayHint' || input.kind === 'rangeFormatting') && !input.range)
                         throw new LanguageServerSessionError('request_failed');
-                    if ((input.kind === 'formatting' || input.kind === 'rangeFormatting') && !input.formattingOptions)
-                        throw new LanguageServerSessionError('request_failed');
                     if ((input.kind === 'signatureHelp' || input.kind === 'selectionRange') && !input.position)
                         throw new LanguageServerSessionError('request_failed');
+                    const formattingOptions = input.formattingOptions
+                        ?? (input.kind === 'formatting' || input.kind === 'rangeFormatting'
+                            ? DEFAULT_LANGUAGE_INTELLIGENCE_FORMATTING_OPTIONS : undefined);
                     value = await request(`textDocument/${input.kind}`, { textDocument,
                         ...(input.range ? { range: input.range } : {}),
                         ...(input.kind === 'selectionRange' ? { positions: [input.position!] } : input.position ? { position: input.position } : {}),
                         ...(input.signatureContext && input.kind === 'signatureHelp' ? { context: input.signatureContext } : {}),
-                        ...(input.formattingOptions ? { options: input.formattingOptions } : {}) });
+                        ...(formattingOptions ? { options: formattingOptions } : {}) });
                 }
                 else if (input.kind === 'diagnostics') {
                     if (capabilities.diagnostics === 'pull') {
