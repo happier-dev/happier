@@ -348,6 +348,7 @@ async function evaluateAndApplyHistoryMutationInTx(input: Readonly<{
     const { tx, accountId, version, mutation, fence, kvRows, snapshotsByVersion, artifactsById } = input;
     if (!matchesFenceCurrentness(fence, mutation)) return { status: "conflict" };
     if (mutation.operation.kind === "purge") {
+        if (version === fence.account.settingsVersion) return { status: "conflict" };
         const transfer = kvRows.get(PROFILE_TRANSFER_ACCOUNT_KV_KEY)! as ReservedAccountScopedKvRowReadResult<ProfileTransferContentV1>;
         if (transfer.status !== "present" && transfer.status !== "deleted" && transfer.status !== "absent") {
             return { status: "storage_unavailable" };

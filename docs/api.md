@@ -423,7 +423,8 @@ resource revision. A whole-root removal claim does not authorize credential loss
 Plain normalization checks the actual recorded document; an authorized client
 opens and reseals E2EE history without server decryption. Unknown credential shapes
 remain in that version. The upgrade above sends the same mutations in its own
-transaction. Explicit purge addresses only the requested retained version.
+transaction. Single and batch purge can delete older retained versions. A purge
+of the live Settings version returns `conflict` for that version.
 
 Restoring a snapshot uses the ordinary current Settings CAS writer after the
 classification-aware merge. Historical preferences first pass through their
