@@ -100,7 +100,7 @@ describe('createPublicAcpPermissionHandler', () => {
             toolName,
             { path: '/workspace/forbidden.txt', bytes: 9 },
             { origin: 'host_acp_fs_write' },
-          )).resolves.toEqual({ decision: 'denied' });
+          )).resolves.toMatchObject({ decision: 'denied', reasonCode: 'workspace_write_denied' });
         }
       } finally {
         lifetime.abort();

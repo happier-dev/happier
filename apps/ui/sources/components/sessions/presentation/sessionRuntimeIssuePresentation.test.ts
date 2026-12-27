@@ -220,6 +220,15 @@ it('names the Agent somebody set up themselves that the Runâ€™s computer doesnâ€
     expect(summaries.size).toBe(SUPPORTED_LANGUAGE_CODES.length);
 });
 
+it('shows why a Run workspace write was refused', () => {
+    const error = {
+        code: 'execution_run_tool_refused',
+        refusedTool: { name: 'writeTextFile', readOnly: false, reasonCode: 'workspace_write_denied' },
+    };
+    expect(presentExecutionRunFailureSummary(error).summary).toContain('workspace_write_denied');
+    expect(presentExecutionRunFailure(error)?.message).toContain('writeTextFile');
+});
+
 it('names the refused tool of a Run that ended there, and says so without the name where only the code is known', async () => {
     const error = { code: 'execution_run_tool_refused', refusedTool: { name: 'Write', readOnly: true } };
     const summaries = new Set<string>();

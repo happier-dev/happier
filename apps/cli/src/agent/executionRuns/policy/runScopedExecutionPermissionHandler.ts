@@ -1,5 +1,5 @@
 import type { AcpPermissionHandler } from '@/agent/acp/AcpBackend';
-import type { ExecutionRunPermissionInteractionMode } from './executionRunPermissionInteractionPolicy';
+import type { ExecutionRunPermissionInteractionMode, ExecutionRunPermissionInteractionRequestKind } from './executionRunPermissionInteractionPolicy';
 import { type ExecutionRunPermissionCallContext, type ExecutionRunPermissionHandler, type ExecutionRunPermissionResponder } from './executionRunPermissionDecision';
 import type { AcpPermissionCallContext } from '@/agent/acp/permissions/acpPermissionHandler';
 import { prepareRunToolPolicy, type RunToolPolicyOptions, type ToolPermissionCallContext } from '@/agent/permissions/providerEnforced/immediatePolicy';
@@ -10,7 +10,7 @@ import { buildRunScopedExecutionPermissionRequestId, readRunScopedExecutionPermi
 export { buildRunScopedExecutionPermissionRequestId };
 
 /** The tool this turn was refused last, with the Agent's own call id. */
-export type RefusedRunTool = Readonly<{ toolCallId: string; toolName: string; personRefused?: true }>;
+export type RefusedRunTool = Readonly<{ toolCallId: string; toolName: string; personRefused?: true; reasonCode?: string }>;
 
 export function readRunScopedExecutionProviderRequestId(params: Readonly<{
   runId: string;
@@ -37,7 +37,7 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
     requestId: string;
     reason: string;
   }>) => void | Promise<void>;
-  readInteractionMode?: (requestKind: 'question' | 'permission') => ExecutionRunPermissionInteractionMode;
+  readInteractionMode?: (requestKind: ExecutionRunPermissionInteractionRequestKind) => ExecutionRunPermissionInteractionMode;
 }>): Readonly<{
   handler: Omit<AcpPermissionHandler, 'handleToolCall'> & Pick<ExecutionRunPermissionHandler, 'handleToolCall' | 'settleObservedDecision'>;
   respondToPermissionRequest: ExecutionRunPermissionResponder;
@@ -62,7 +62,9 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
   const noteDecision = (toolCallId: string, toolName: string, result: PermissionResult) => {
     // `abort` refuses the tool too; for some Agents it is the only "no", and they still end the turn themselves.
     refusedTool = result.decision === 'denied' || result.decision === 'abort'
-      ? { toolCallId, toolName, ...(result.personRefused ? { personRefused: true } : {}) }
+      ? { toolCallId, toolName,
+        ...(result.personRefused ? { personRefused: true } : {}),
+        ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}) }
       : null;
   };
   const scopedRequestId = (requestId: string) => buildRunScopedExecutionPermissionRequestId({

@@ -1,8 +1,57 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { resolveExecutionRunPermissionInteractionMode } from './executionRunPermissionInteractionPolicy';
 import { createExecutionRunPermissionHandler, resolveExecutionRunInputAuthority } from './executionRunPermissionDecision';
 import { createRunScopedExecutionPermissionHandler } from './runScopedExecutionPermissionHandler';
 
 describe('execution-run hands-off permission ceiling', () => {
+  it('refuses a host file write when the Role forbids workspace writes even in Full access', async () => {
+    const handler = createExecutionRunPermissionHandler({ permissionMode: 'yolo', backendId: 'grok', workspaceWrites: 'deny' });
+    await expect(handler.handleToolCall('write', 'writeTextFile', { path: '/repo/a' }, { origin: 'host_acp_fs_write' }))
+      .resolves.toMatchObject({ decision: 'denied', reasonCode: 'workspace_write_denied' });
+  });
+
+  it('keeps an attached Auto host write below its admitted input ceiling', async () => {
+    const run = createRunScopedExecutionPermissionHandler({
+      runId: 'run', controllerOccurrenceId: 'occurrence', parentSessionId: 'session',
+      handler: createExecutionRunPermissionHandler({ permissionMode: 'default', backendId: 'grok' }),
+      toolPolicy: { permissionMode: 'workspace_write' },
+    });
+    try {
+      await expect(run.handler.handleToolCall('write', 'writeTextFile', { path: '/repo/a' }, {
+        origin: 'host_acp_fs_write',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+      })).resolves.toMatchObject({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling' });
+    } finally {
+      await run.dispose('test completed');
+    }
+  });
+
+  it('offers the workspace terminal approval that Auto cannot supply', async () => {
+    const publishPendingRequest = vi.fn();
+    const handler = createExecutionRunPermissionHandler({ permissionMode: 'workspace_write', backendId: 'grok', publishPendingRequest });
+    const run = createRunScopedExecutionPermissionHandler({
+      runId: 'run', controllerOccurrenceId: 'occurrence', parentSessionId: null, handler,
+      readInteractionMode: requestKind => resolveExecutionRunPermissionInteractionMode({
+        intent: 'agent', runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response',
+        permissionMode: 'workspace_write', requestKind, interactionTargetAvailable: true,
+        backendCapabilities: { canRespondToPermission: true, canSurfaceParentSessionPrompt: true },
+      }),
+    });
+    const signal = new AbortController();
+    try {
+      const result = run.handler.handleToolCall('terminal', 'Bash', { command: 'echo', args: ['hello'] },
+        { origin: 'host_acp_terminal', requireExplicitApproval: 'provider', signal: signal.signal });
+      // A pending request stays open for a person. A silent refusal wins this race immediately.
+      const offered = vi.waitFor(() => expect(publishPendingRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ toolName: 'Bash' })));
+      expect(await Promise.race([offered.then(() => 'offered'), result.then(result => result.decision)])).toBe('offered');
+      expect(await run.respondToPermissionRequest('terminal', true)).toBe(true);
+      await expect(result).resolves.toMatchObject({ decision: 'approved' });
+    } finally {
+      signal.abort();
+      await run.dispose('test completed');
+    }
+  });
   it('uses the workspace read policy for Runs while refusing the compound Morning command', async () => {
     const admitted = resolveExecutionRunInputAuthority({ permissionMode: 'read_only' });
     if (!admitted.ok) throw new Error(admitted.error);

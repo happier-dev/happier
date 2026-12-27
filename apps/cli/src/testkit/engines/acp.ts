@@ -58,7 +58,8 @@ type AcpWire = Readonly<{
   recordPrompt?: (env: Readonly<Record<string, string | undefined>>) => AcpPromptRecording;
 }>;
 
-type Message = Readonly<{ id?: number | string; method?: string; params?: any; result?: any; stderr?: string }>;
+type Message = Readonly<{ id?: number | string; method?: string; params?: any; result?: any;
+  error?: { code: number; message: string; data?: unknown }; stderr?: string }>;
 
 /** An Agent that speaks ACP over its own stdio process. The process only relays its bytes to this test. */
 const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: AcpWire = {}) => (
@@ -181,8 +182,14 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       socket.setEncoding('utf8').on('error', () => undefined).on('data', chunk => {
         const lines = (buffered += chunk).split('\n');
         buffered = lines.pop()!;
-        for (const { id, method, params, result } of lines.filter(line => line.trim()).map(line => JSON.parse(line) as Message)) {
-          if (!method) { answers.get(id)?.resolve(result); answers.delete(id); continue; }
+        for (const { id, method, params, result, error } of lines.filter(line => line.trim()).map(line => JSON.parse(line) as Message)) {
+          if (!method) {
+            const pending = answers.get(id);
+            answers.delete(id);
+            if (error) pending?.reject(Object.assign(new Error(error.message), { code: error.code, data: error.data }));
+            else pending?.resolve(result);
+            continue;
+          }
           if (method === 'initialize') write(socket, { id, result: { protocolVersion: 1,
             ...(wire.journal === 'kimi' ? { agentInfo: { name: 'kimi', version: '2.4.1' } } : {}),
             agentCapabilities: { loadSession: true,

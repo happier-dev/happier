@@ -48,7 +48,11 @@ export function createRefusedToolTurnEndReader(params: Readonly<{
                 passedRefusal = null;
                 if (stopped) return { kind: 'stopped_by_person' };
                 return failed ? { kind: 'failed',
-                    diagnostic: createExecutionRunRefusedToolDiagnostic({ name: refused.toolName, readOnly: params.readOnly }) } : null;
+                    diagnostic: createExecutionRunRefusedToolDiagnostic({
+                        name: refused.toolName,
+                        readOnly: params.readOnly,
+                        ...(refused.reasonCode ? { reasonCode: refused.reasonCode } : {}),
+                    }) } : null;
             }
             default:
                 return null;

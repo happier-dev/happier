@@ -239,11 +239,11 @@ export function createAcpClientFsMethods(params: {
       decision === 'approved'
       || (!owner?.requireExplicitApproval && (decision === 'approved_for_session' || decision === 'approved_execpolicy_amendment'))
     );
-    const denied = (): Error => target ? new RequestError(
+    const denied = (reasonCode = 'permission_denied'): RequestError => new RequestError(
       ACP_FS_WRITE_DENIED_ERROR_CODE,
-      `Permission denied: writing ${targetPath} was not approved`,
-      { path: targetPath, toolCallId },
-    ) : new Error(`Permission denied for writeTextFile (${toolCallId})`);
+      `Permission denied for writeTextFile: ${reasonCode}`,
+      { path: targetPath, toolCallId, reasonCode },
+    );
     const rethrowAsAcpFsError = (error: unknown): never => {
       throw target ? toAcpFsError(error, targetPath) : error;
     };
@@ -265,7 +265,7 @@ export function createAcpClientFsMethods(params: {
         permissionInput,
         permissionContext,
       );
-      if (!isApproved(result.decision)) throw denied();
+      if (!isApproved(result.decision)) throw denied(result.reasonCode);
     }
 
     owner?.assertCurrent();
@@ -277,7 +277,7 @@ export function createAcpClientFsMethods(params: {
       permissionInput,
       permissionContext,
     );
-    if (finalDecision && !isApproved(finalDecision.decision)) throw denied();
+    if (finalDecision && !isApproved(finalDecision.decision)) throw denied(finalDecision.reasonCode);
     if (!target) await resolveRequestPath(targetPath, { kind: 'write' });
     owner?.assertCurrent();
     const bytes = Buffer.from(req.content, 'utf8');

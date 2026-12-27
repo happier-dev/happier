@@ -22,6 +22,8 @@ export type ExecutionRunPermissionBackendCapabilities = Readonly<{
   backendId?: string | null;
 }>;
 
+export type ExecutionRunPermissionInteractionRequestKind = 'question' | 'permission' | 'host_permission';
+
 export type ExecutionRunPermissionInteractionContext = Readonly<{
   intent: ExecutionRunIntent;
   runClass: ExecutionRunClass;
@@ -29,7 +31,7 @@ export type ExecutionRunPermissionInteractionContext = Readonly<{
   retentionPolicy: ExecutionRunRetentionPolicy;
   permissionMode: string;
   /** Questions collect an answer without granting tool authority. */
-  requestKind?: 'question' | 'permission';
+  requestKind?: ExecutionRunPermissionInteractionRequestKind;
   parentSessionId?: string | null;
   interactionTargetAvailable?: boolean;
   backendCapabilities?: ExecutionRunPermissionBackendCapabilities | null;
@@ -97,7 +99,8 @@ export function resolveExecutionRunPermissionInteractionMode(
     || (promptCapable && canonicalPermissionMode === 'safe-yolo' && Boolean(context.parentSessionId)));
 
   if (!scopedQuestion && (!promptCapable || canonicalPermissionMode === 'read-only'
-    || canonicalPermissionMode === 'plan' || canonicalPermissionMode === 'safe-yolo')) {
+    || canonicalPermissionMode === 'plan'
+    || (canonicalPermissionMode === 'safe-yolo' && context.requestKind !== 'host_permission'))) {
     return 'deterministic';
   }
 

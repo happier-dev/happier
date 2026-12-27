@@ -179,7 +179,10 @@ export function createAcpWorkspaceTerminal(input: Readonly<{
       const permission = await input.permissionHandler.handleToolCall(terminalId, 'Bash', command, {
         origin: 'host_acp_terminal', requireExplicitApproval: authority?.requireExplicitApproval ?? 'provider', signal,
       });
-      if (permission.decision !== 'approved') throw new RequestError(403, 'ACP terminal execution was not approved');
+      if (permission.decision !== 'approved') {
+        const reasonCode = permission.reasonCode ?? 'permission_denied';
+        throw new RequestError(403, `ACP terminal execution was not approved: ${reasonCode}`, { reasonCode });
+      }
       signal.throwIfAborted();
       authority?.assertCurrent();
 

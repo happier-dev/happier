@@ -176,6 +176,7 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
             decision: 'denied' as const,
             ...(result.nativeChoice ? { nativeChoice: result.nativeChoice } : {}),
             ...(result.personRefused ? { personRefused: true } : {}),
+            ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}),
           });
         }
         if (result.status !== 'approved') {

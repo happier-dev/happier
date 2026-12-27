@@ -270,6 +270,7 @@ export const ExecutionRunRefusedToolSchema = lazyZodSchema(() => z.looseObject({
   name: z.string().check(z.minLength(1)),
   /** The Run may only read, so every other tool like it is refused too. */
   readOnly: z.boolean(),
+  reasonCode: z.optional(z.string()),
 }));
 export type ExecutionRunRefusedTool = z.infer<typeof ExecutionRunRefusedToolSchema>;
 

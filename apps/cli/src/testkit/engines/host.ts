@@ -1,4 +1,5 @@
 import { ExternalActionExecutionAuthorizationV1Schema, accountSettingsParse, ingestPluginManifestV2, sealSavedSecretResourceStoredContentV1, type SessionTurnMutationV1 } from '@happier-dev/protocol';
+import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
 import { vi } from 'vitest';
@@ -33,7 +34,7 @@ import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { AgentRuntime, AgentSessionRuntime, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { HostCurrentSessionUiServices } from '@/agent/runtime/state/currentSessionUiTypes';
-import type { AgentState, Metadata, UserMessage } from '@/api/types';
+import type { AgentState, Metadata, PermissionMode, UserMessage } from '@/api/types';
 import { computeSessionConfigOptionControlsFromOverride, resolveSessionConfigOptionOverridesFromMetadata } from '@happier-dev/agents';
 import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
 import { applySessionConfigOptionOverridesToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
@@ -305,6 +306,7 @@ export async function openSession(
   stored?: Metadata,
   authorizeNewTurn?: Parameters<typeof createNativeAgentRuntimeSessionPlanFixture>[0]['authorizeNewTurn'],
   homeSession?: CloudHomeSession,
+  permissionMode: PermissionMode = 'default',
 ): Promise<EngineConversation & {
   readMetadata(): Metadata | null;
   readTranscriptSources: EngineConversation['readAppTranscriptSources'];
@@ -348,7 +350,7 @@ export async function openSession(
     outcomes.push({ status, reason: status === 'failed' ? lastMessage : '' });
   };
   const session = homeSession?.client ?? createMutableApiSessionClientFixture({ sessionId: 'engine-session',
-    metadata: stored ?? applySessionConfigOptionOverridesToMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0,
+    metadata: stored ?? applySessionConfigOptionOverridesToMetadata(createTestMetadata({ permissionMode, permissionModeUpdatedAt: 0,
       ...(engine.providerBinding ? { machineId: ENGINE_MACHINE_ID, [SESSION_PROVIDER_BINDING_METADATA_KEY_V1]: engine.providerBinding } : {}) }), options(engine)), overrides: { ownAccountId: readAccountIdFromToken(credentials.token), rpcHandlerManager: rpc as never,
       enqueueAgentMessageCommitted: writeAgentRow as never, enqueueUserTextMessageCommitted: write, enqueueSessionEventCommitted: write, enqueueSessionTurnMutation: writeTurn,
       reconcileSessionInputForProviderDispatch: async () => 'admitted', onUserMessage: next => { receive = next; } } });
@@ -371,14 +373,14 @@ export async function openSession(
     createInvocationServices: services(engine), createSessionHostServiceOwners: () => ({ ...createSessionHostServiceOwners(), ...engine.sessionOwners }),
     sessionInput: buildPluginSessionBindingInput({
       credentials, directory: engine.cwd,
-      backendTarget: configured?.agentTarget ?? { kind: 'backend', backendId: agent.id }, ...(configured ? { runtimeDescriptorV1: configured.runtimeDescriptorV1 } : {}), modelId: engine.model, permissionMode: 'default', sessionConfigOptionOverrides: options(engine),
+      backendTarget: configured?.agentTarget ?? { kind: 'backend', backendId: agent.id }, ...(configured ? { runtimeDescriptorV1: configured.runtimeDescriptorV1 } : {}), modelId: engine.model, permissionMode, sessionConfigOptionOverrides: options(engine),
       ...(resume ? { resume } : {}),
       environmentVariables: { ...nativeHome, ...engine.env, ...(engine.launchSecret ? { [engine.launchSecret.name]: engine.launchSecret.value } : {}) },
     }),
   });
   const opened = await plan.config.createSessionRuntime({
     directory: engine.cwd, metadata: {}, machineId: homeSession?.machineId ?? 'machine', session, transcriptSession: createCurrentSessionTranscriptPort(() => session as never), messageBuffer: {}, mcpServers: {},
-    permissionHandler, getPermissionMode: () => 'default', setThinking: () => undefined, readCredentials: async () => credentials, memoryRecallGuidanceEnabled: false, resolveFreshSessionSystemPrompt,
+    permissionHandler, getPermissionMode: () => permissionMode, setThinking: () => undefined, readCredentials: async () => credentials, memoryRecallGuidanceEnabled: false, resolveFreshSessionSystemPrompt,
   } as never);
   const operations = opened.operations as typeof opened.operations & HostSessionRuntimeHookRuntime;
   const isTurnInFlight = () => operations.isTurnInFlight?.() === true;
@@ -397,7 +399,7 @@ export async function openSession(
   // Home's boundary: this Session keeps no waiting messages of its own, so an accepted one has only its effects to settle.
   const accepted = createSessionProviderInputOutcomeBinding({ getTarget: () => homeSession?.client ?? ({ sessionId: session.sessionId,
     hasPendingProviderInput: () => false, observeProviderInputSettlement: () => undefined }) });
-  const queue = createPermissionModeQueueState({ session, agentTargetKey: agent.id, initialPermissionMode: 'default', inFlightSteer: {
+  const queue = createPermissionModeQueueState({ session, agentTargetKey: agent.id, initialPermissionMode: permissionMode, inFlightSteer: {
     isTurnInFlight, supportsInFlightSteer: () => operations.supportsInFlightSteer?.() === true,
     canSteerPrompt: () => operations.canSteerPrompt?.() ?? isTurnInFlight(),
     isProviderNativeCommand: prompt => operations.isProviderNativeCommand?.(prompt) === true,
@@ -438,7 +440,7 @@ export async function openSession(
     const seq = ++inputs;
     const localId = `input-${seq}`;
     receive!({ role: 'user', content: { type: 'text', text: message }, localId, seq, ...pending, meta: {
-      happierInputAuthorityV1: { v: 1, producer: 'cli', caller: { kind: 'host' }, permission: { admittedPermissionCeiling: 'default' } } } } as UserMessage);
+      happierInputAuthorityV1: { v: 1, producer: 'cli', caller: { kind: 'host' }, permission: { admittedPermissionCeiling: executionRunPermissionIntentV1(permissionMode) } } } } as UserMessage);
     return localId;
   };
   const send = async (message: string) => { deliver(message); };
@@ -574,7 +576,7 @@ function readQuestionAnswers(input: unknown, labels: readonly string[]): Record<
 export async function startRun(
   engine: SimulatedEngine,
   text: string,
-  runOptions?: Readonly<{ bounded?: true; permissionMode?: 'read_only'; observeMessage?: ExecutionRunHostRuntimeMessageHandler;
+  runOptions?: Readonly<{ bounded?: true; permissionMode?: 'default' | 'workspace_write' | 'read_only' | 'yolo'; observeMessage?: ExecutionRunHostRuntimeMessageHandler;
     /** The Workflow whose step started the Run. */
     workflowRunId?: string;
     /** The Home of the person who started it, which keeps their usage. */
@@ -673,9 +675,11 @@ export async function startRun(
     } } } : {}),
     getPermissionRequestStore: readAskStore });
   if (session) {
+    // This send comes from the person who started the Run and carries its admitted mode.
+    const admittedMode = executionRunPermissionIntentV1(runOptions?.permissionMode ?? 'default');
     const result = await host.send(runId, { message: text, localInputId: nextInput(), permissionRequestStore: readAskStore(),
-      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
-      effectiveCallerPermissionMode: 'default',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: admittedMode },
+      effectiveCallerPermissionMode: admittedMode,
     });
     if (!result.ok) {
       await host.dispose();

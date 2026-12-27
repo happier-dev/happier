@@ -484,8 +484,12 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     if (teamCredentialFailure) return { message: teamCredentialFailure, reset: null, recovery: null };
     const setupFailure = presentSetupProcessFailure(error.finiteCommandFailure);
     if (setupFailure) return { message: setupFailure, reset: null, recovery: null };
-    if (error.refusedTool) return { reset: null, recovery: null, message: t('runs.runDetails.toolRefusedNamed', {
-        tool: error.refusedTool.name, readOnly: error.refusedTool.readOnly }) };
+    if (error.refusedTool) {
+        const { name, readOnly, reasonCode } = error.refusedTool;
+        const summary = t('runs.runDetails.toolRefusedNamed', { tool: name, readOnly });
+        const message = reasonCode ? formatSessionFailureLine([summary], reasonCode) ?? summary : summary;
+        return { reset: null, recovery: null, message };
+    }
     if (agent && error.code === EXECUTION_RUN_OWN_AGENT_UNAVAILABLE) return { reset: null, recovery: null,
         message: t('runs.runDetails.ownAgentUnavailable', { agent }) };
     if (error.runtimeIssueV1) {

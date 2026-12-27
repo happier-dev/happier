@@ -90,12 +90,14 @@ export class ExecutionRunTurnStoppedByPersonError extends Error {
 
 /** What a turn that ended on a refused tool failed with; the error below is made from it. */
 export function createExecutionRunRefusedToolDiagnostic(refusedTool: ExecutionRunRefusedTool): AgentRuntimeDiagnosticDataV1 {
+  const refusal = refusedTool.readOnly
+    ? `This Run is read-only, so ${refusedTool.name} was refused`
+    : `${refusedTool.name} was refused`;
+  const reason = refusedTool.reasonCode ? ` (${refusedTool.reasonCode})` : '';
   return {
     code: EXECUTION_RUN_TOOL_REFUSED, severity: 'error',
-    message: refusedTool.readOnly
-      ? `This Run is read-only, so ${refusedTool.name} was refused. The Agent stopped there without an answer.`
-      : `${refusedTool.name} was refused. The Agent stopped there without an answer.`,
-    details: { refusedTool: { name: refusedTool.name, readOnly: refusedTool.readOnly } },
+    message: `${refusal}${reason}. The Agent stopped there without an answer.`,
+    details: { refusedTool },
   };
 }
 
