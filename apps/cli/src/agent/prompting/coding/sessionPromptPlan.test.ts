@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import axios from 'axios';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { Session } from 'node:inspector';
+import { join } from 'node:path';
+import { readHostedSessionScope, runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
 import { ArtifactReadBatchInputV1Schema, ArtifactReadHeadersBatchInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { artifactReadResponse, artifactListResponse } from '@/testkit/http/artifactHome';
@@ -98,14 +102,14 @@ async function countFunctionCalls(functionName: string, run: () => void): Promis
 /** A protected runner: Session credentials without its owner's key; the daemon answers its facts. */
 function createProtectedPromptPlan(sessionId: string,
   enqueue: ReturnType<typeof vi.fn<() => Promise<{ persisted: true; delivered: false }>>>,
-  readAdmittedFacts: NonNullable<DaemonAgentRuntimeTurnContributionsBridge['readAdmittedFacts']>, workspaceId = 'accepted-workspace') {
+  readAdmittedFacts: NonNullable<DaemonAgentRuntimeTurnContributionsBridge['readAdmittedFacts']>, workspaceId = 'accepted-workspace', directory = '/tmp/project') {
   return createSessionPromptPlanResolver({
       opts: {
         credentials: bindRequesterSessionCredentialScope({ token: 'rootless-project-test', encryption: null }, {
           serverId: 'home', serverHttpBaseUrl: 'https://home.invalid',
           requesterSession: { sessionId, attribution: {
-            accountId: 'owner', serverId: 'home', machineId: 'test-machine', installationId: 'test-installation',
-          } },
+            accountId: 'requester', serverId: 'home', machineId: 'test-machine', installationId: 'test-installation',
+          }, machineAdmission: { custodianAccountId: 'machine-owner', role: 'use' } },
         }),
         accountSettingsContext: {
           source: 'network', sessionHostLaunchOnly: true, settings: accountSettingsParse({}),
@@ -113,9 +117,9 @@ function createProtectedPromptPlan(sessionId: string,
         },
       },
       session: { ...createApiSessionClientFixture(), sessionId,
-        getMetadataSnapshot: () => createTestMetadata({ workspaceId }),
+        getMetadataSnapshot: () => createTestMetadata({ path: directory, workspaceId }),
         getProjectKey: () => 'accepted-project', enqueueSessionEventCommitted: enqueue },
-      agentId: 'codex', machineId: 'test-machine', directory: '/tmp/project', memoryRecallGuidanceEnabled: false,
+      agentId: 'codex', machineId: 'test-machine', directory, memoryRecallGuidanceEnabled: false,
       readNativeSessionId: () => 'native',
       daemonBridge: { ...daemonBridge, readAdmittedFacts },
   });
@@ -151,6 +155,43 @@ describe('session prompt-plan producer', () => {
     await expect(resolve()).rejects.toMatchObject({ code: 'preparation_pending', retryable: true });
     readProject.mockResolvedValueOnce(refusal('project_prompt_entry_unavailable', false));
     await expect(resolve()).rejects.toMatchObject({ code: 'project_prompt_entry_unavailable', retryable: false });
+  });
+
+  it('uses the guest Session directory and its admitted worker preference on a shared Machine', async () => {
+    await withTempDir('compute-guidance-guest-', async directory => {
+      await mkdir(join(directory, '.happier'));
+      await writeFile(join(directory, '.happier', 'project.json'), JSON.stringify({
+        version: 1, scripts: {
+          'guest-check': { source: { kind: 'command', command: 'pnpm test' }, execution: 'portable' },
+        },
+      }));
+      const sessionId = 'guest-session';
+      const workspaceId = 'guest-checkout';
+      const readAdmittedFacts = vi.fn<NonNullable<DaemonAgentRuntimeTurnContributionsBridge['readAdmittedFacts']>>(
+        async demand => {
+          if (demand.kind === 'workspace_worker_preferences') {
+            return { kind: demand.kind, enabled: true, allowAdHoc: false, destinationLabel: 'guest-worker' };
+          }
+          if (demand.kind === 'session_prompt_sources') {
+            return { kind: demand.kind, project: { ok: true, blocks: [], designPrompt: null },
+              sources: { status: 'ready', inheritedBlocks: [], sessionBlocks: [], incomplete: false } };
+          }
+          throw new Error(`Unexpected admitted demand: ${demand.kind}`);
+        },
+      );
+      const enqueue = vi.fn(async () => ({ persisted: true as const, delivered: false as const }));
+      const prompt = await runAddedHostedSession({ environment: {}, workingDirectory: directory, end: () => {} }, async () => {
+        readHostedSessionScope()!.protectedRequesterLaunch = {
+          projection: { accountId: 'requester', serverId: 'home', sessionId, versionFloor: 0,
+            launchPlacement: { projectKey: 'accepted-project', workspaceId } },
+        };
+        return await createProtectedPromptPlan(sessionId, enqueue, readAdmittedFacts, workspaceId, directory)();
+      });
+      expect(prompt).toContain(`rootPath=${JSON.stringify(directory)}`);
+      expect(prompt).toContain('"guest-check"');
+      expect(prompt).toContain('destination: guest-worker');
+      expect(readAdmittedFacts.mock.calls.filter(([demand]) => demand.kind === 'workspace_worker_preferences')).toHaveLength(1);
+    });
   });
 
   it('gives the Agent the prompts its start brought when the Session has no sign-in of its person', async ({ onTestFinished }) => {

@@ -280,9 +280,6 @@ export function createSessionPromptPlanResolver(params: Readonly<{
           }
         })()
       : undefined;
-    const knownMetadataWorkspaceId = typeof sessionMetadata?.workspaceId === 'string' && sessionMetadata.workspaceId.trim().length > 0
-      ? sessionMetadata.workspaceId.trim()
-      : null;
     const earlyComputeGuidancePromise = shouldResolveComputeGuidance && (protectedProjectRead || protectedPlacement)
       ? resolveSessionProjectComputeGuidance({
           directory: params.directory, serverId, machineId: params.machineId, signal,
@@ -301,16 +298,6 @@ export function createSessionPromptPlanResolver(params: Readonly<{
             return null;
           },
         })
-      : shouldResolveComputeGuidance && knownMetadataWorkspaceId
-      ? resolveSessionProjectComputeGuidance({
-          directory: params.directory,
-          serverId,
-          machineId: params.machineId,
-          workspaceId: knownMetadataWorkspaceId,
-          credentials: params.opts.credentials,
-          operationContext,
-          signal,
-        }).catch(() => null)
       : null;
     const roleContextPreparation = (() => {
       try { return Promise.resolve(params.resolveRoleContext?.(signal)); }
