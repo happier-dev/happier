@@ -1564,7 +1564,7 @@ describe('production workflow coordinator', () => {
               if (event === 'restart') throw restart;
               if (event === 'pause') boundary.requestControl('pause_requested');
             }
-            return { managedId, rootPath: guest, source: {
+            return { managedId, rootPath: guest, directory: guest, source: {
               ...localWorkspaceSource, kind: 'target', id: managedId, rootPath: guest,
               resolveJavaScriptRuntime: async () => process.execPath,
               spawn: request => {

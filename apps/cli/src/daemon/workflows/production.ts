@@ -199,6 +199,7 @@ export type OpenWorkflowRunSandboxRequest = Readonly<{
 type OpenWorkflowRunSandbox = (request: OpenWorkflowRunSandboxRequest) => Promise<Readonly<{
   managedId: string;
   rootPath: string;
+  directory: string;
   source: import('@/workspaces/source/workspaceSource').WorkspaceSource;
 }>>;
 
@@ -3966,7 +3967,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }),
       resolveWorkspace: createCoordinatorWorkspaceResolver({
         store: durableStore,
-        projectWorkspace: runSandbox ? { ...accepted.workspaceTarget.project, directory: runSandbox.rootPath,
+        projectWorkspace: runSandbox ? { ...accepted.workspaceTarget.project, directory: runSandbox.directory,
           checkoutRootPath: runSandbox.rootPath } : accepted.workspaceTarget.project,
         ...(workspaceSource ? { workspaceSource } : {}),
         ...(accepted.workspaceTarget.originalCommittedRevision

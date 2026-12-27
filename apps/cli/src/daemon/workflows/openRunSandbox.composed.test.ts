@@ -54,19 +54,32 @@ it.skipIf(process.platform !== 'linux' || !sandboxHolder || !sandboxHelper).each
   { start: 'schedule', source: 'authored folder' },
   { start: 'manual', source: 'no file choice' },
   { start: 'schedule', source: 'no file choice' },
+  { start: 'manual', source: 'nested checkout' },
 ] as const)('opens a saved Sandbox Copy once for a $start start with $source', async ({ start, source: sourceKind }) => {
   const local = sourceKind !== 'remote';
+  const nested = sourceKind === 'nested checkout';
   const root = await mkdtemp(join(await realpath(tmpdir()), 'workflow-sandbox-copy-'));
   const lifetime = new AbortController();
   let plugins: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
   try {
-    if (local) plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [agentTarget.identity.pluginId] } });
+    if (local) plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: {
+      pluginIds: [agentTarget.identity.pluginId, ...(nested ? ['happier.scm.backend.git'] : [])],
+    } });
     const guest = join(root, 'guest');
     const source = join(root, 'source');
     await Promise.all([mkdir(guest), mkdir(source)]);
     await writeFile(join(source, 'uncommitted.txt'), 'from the captured Project folder');
     await writeFile(join(guest, 'uncommitted.txt'), 'different guest home content');
     const execFile = promisify(execFileCallback);
+    const projectDirectory = nested ? join(source, 'packages', 'app') : source;
+    if (nested) {
+      await mkdir(projectDirectory, { recursive: true });
+      await writeFile(join(projectDirectory, 'relative.txt'), 'nested Project file');
+      await execFile('git', ['init', '-q', source]);
+      await execFile('git', ['-C', source, 'add', '.']);
+      await execFile('git', ['-C', source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+        '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Project fixture']);
+    }
     const managedId = 'sandbox-on-controller';
     // Provider transport uses an isolated local guest directory. The opener builds and copies the real archive.
     type SandboxAdapter = Parameters<typeof openWorkflowRunSandbox>[1]['adapter'];
@@ -107,7 +120,9 @@ it.skipIf(process.platform !== 'linux' || !sandboxHolder || !sandboxHelper).each
       origin: { kind: 'automation', automationId, cause: automationCause } });
     const copyScheduledProjectFiles = vi.fn(async () => { throw new Error('unexpected remote Project files copy'); });
     const startedIn: string[] = [];
-    const actions = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['cli'] } });
+    const actions = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+      'session.spawn_new': ['cli'], 'machines.command.run': ['cli'],
+    } });
     const coordinate = createProductionWorkflowRunCoordinator({
       token: 'token', accountId, machineId, storage, copyScheduledProjectFiles,
       resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
@@ -140,11 +155,18 @@ it.skipIf(process.platform !== 'linux' || !sandboxHolder || !sandboxHelper).each
           expect(actionAdmission?.input).toMatchObject({ managedTargetPlacement: { managedId, workspaceRoot } });
           expect(workspaceRoot.startsWith(join(guest, '.happier', 'workspaces') + '/')).toBe(true);
           expect(await readFile(join(workspaceRoot, 'uncommitted.txt'), 'utf8')).toBe('from the captured Project folder');
+          if (nested) {
+            const cwd = join(workspaceRoot, 'packages', 'app');
+            expect(request.directory).toBe(cwd);
+            expect(actionAdmission?.input).toMatchObject({ directory: { kind: 'path', path: cwd } });
+            expect((await execFile('git', ['-C', cwd, 'rev-parse', '--show-toplevel'])).stdout.trim()).toBe(workspaceRoot);
+          }
           startedIn.push(workspaceRoot);
           return { sessionId: 'sandbox-agent' };
         },
         action: { executor: createActionExecutor({ readActionsSettings: () => actions }),
-          buildContext: async execution => buildWorkflowActionContext(execution),
+          buildContext: async execution => execution.sessionStartup ? buildWorkflowActionContext(execution)
+            : { surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' },
           observeRun: async () => { throw new Error('unexpected child Run'); } },
       },
       onCommittedTransition: () => {},
@@ -160,10 +182,16 @@ it.skipIf(process.platform !== 'linux' || !sandboxHolder || !sandboxHelper).each
             provisioner: { pluginId: 'happier.machine.test', localId: 'sandbox' }, presetId: 'development' },
           ...(sourceKind === 'no file choice' ? {} : { projectFiles }),
           ...(sourceKind !== 'authored folder' ? {
-            projectFilesSource: { target: { ...target, machineId: local ? machineId : 'remote-machine' }, directory: source },
+            projectFilesSource: { target: { ...target, machineId: local ? machineId : 'remote-machine' }, directory: projectDirectory },
           } : {}),
         } },
-        inlineDefinition: { version: 1, inputs: [], blocks: [onlyStep], defaults: {
+        inlineDefinition: { version: 1, inputs: [], blocks: [onlyStep, ...(nested ? [{
+          kind: 'code', id: 'check-file', input: [], code: `
+            const { readFile } = await import('node:fs/promises');
+            if (await readFile('relative.txt', 'utf8') !== 'nested Project file') throw new Error('Wrong Project file');
+            return { outcome: 'continue' };
+          `,
+        }] : [])], defaults: {
           agentTarget,
         } },
       } }),

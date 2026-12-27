@@ -66,7 +66,7 @@ export async function openWorkflowRunSandbox(request: RunSandboxRequest, host: R
   const runtime = selection?.kind === 'sync' ? host.resolveManagedProjectFilesSync?.() : undefined;
   const { requesterAttribution, requesterOperationContext } = request;
   const { prepareSessionTargetWorkspace } = await import('../spawn/prepareSessionTargetPlacement');
-  const { targetRoot } = await prepareSessionTargetWorkspace({
+  const { workspace: { targetRoot }, directory: targetDirectory } = await prepareSessionTargetWorkspace({
     target, sessionKey: request.runId, workspace: { hostRoot: request.project.directory, targetRoot: target.home },
     projectFiles: { selection, activeServerDir: host.activeServerDir, requesterScmAccounts,
       ...(runtime ? { prepareSync: async preparation => {
@@ -90,5 +90,5 @@ export async function openWorkflowRunSandbox(request: RunSandboxRequest, host: R
   registerManagedWorkspaceTarget({ ...placement, target });
   const source = resolveSessionTargetWorkspace(placement);
   if (!source) throw new ManagedMachineControllerError('workspace_unavailable');
-  return { managedId, rootPath: targetRoot, source };
+  return { managedId, rootPath: targetRoot, directory: targetDirectory, source };
 }
