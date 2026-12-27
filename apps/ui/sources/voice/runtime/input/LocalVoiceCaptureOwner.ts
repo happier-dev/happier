@@ -131,6 +131,8 @@ type LocalVoiceCaptureOwnerDeps = Readonly<{
         controlSessionId: string;
         source: Extract<TurnEndpointSignal['source'], 'native_vad' | 'web_vad' | 'device_recognizer'>;
     }>) => void;
+    /** Changed interim text before the UI projection applies its throttle. */
+    onInterimTranscript?: (partial: RuntimeCapturePartial) => void;
     /** Interim/committed transcript updates, equality-gated + throttled by the owner. */
     onPartialTranscript?: (partial: RuntimeCapturePartial) => void;
     onPartialTranscriptCleared?: () => void;
@@ -430,7 +432,11 @@ export function createLocalVoiceCaptureOwner(
         if (trimmed.length === 0) {
             return;
         }
+        const changed = latestPartialTranscript !== trimmed;
         latestPartialTranscript = trimmed;
+        if (!flush && changed) {
+            deps.onInterimTranscript?.({ controlSessionId, transcript: trimmed });
+        }
         if (!deps.onPartialTranscript) {
             return;
         }
@@ -655,22 +661,36 @@ export function createLocalVoiceCaptureOwner(
         return sherpaSttController;
     };
     const getDaemonStreamingSttController = (): DaemonStreamingSttController => {
-        const daemonDeps: DaemonStreamingSttControllerDeps = {
-            endpointController: createEndpointController(),
-            getSettings: getCaptureSettings,
-            createClient: () => ({
-                createStreamingSttSender: (params) => {
-                    const signal = params.callSignal;
-                    if (!signal) return createDefaultDaemonVoiceInferenceClient().createStreamingSttSender(params);
-                    if (daemonStreamingSttCallClient?.signal !== signal) {
-                        daemonStreamingSttCallClient = { signal, client: createDefaultDaemonVoiceInferenceClient() };
-                    }
-                    return daemonStreamingSttCallClient.client.createStreamingSttSender(params);
+        if (!daemonStreamingSttController) {
+            const daemonDeps: DaemonStreamingSttControllerDeps = {
+                endpointController: createEndpointController(),
+                getSettings: getCaptureSettings,
+                webVad: {
+                    getPolicy: sessionId => (
+                        runtimeTurnPolicyController.isHandsFreeCaptureSession({ provider: 'local_neural', sessionId })
+                        && isVoiceBargeInEnabled(getCaptureSettings())
+                    ) ? resolveHandsFreeTurnEndpointPolicy() : null,
+                    controller: createWebVadController({
+                        // The daemon recognizer owns the endpoint for this capture.
+                        onEndpointSignal: () => {},
+                        onSpeechCandidateStart: forwardSpeechCandidateStart,
+                        onSpeechCandidateFalseAlarm: forwardSpeechCandidateFalseAlarm,
+                    }),
                 },
-            }),
-        };
-        daemonStreamingSttController ??= options.createDaemonStreamingSttController?.(daemonDeps)
-            ?? createDefaultDaemonStreamingSttController(daemonDeps);
+                createClient: () => ({
+                    createStreamingSttSender: (params) => {
+                        const signal = params.callSignal;
+                        if (!signal) return createDefaultDaemonVoiceInferenceClient().createStreamingSttSender(params);
+                        if (daemonStreamingSttCallClient?.signal !== signal) {
+                            daemonStreamingSttCallClient = { signal, client: createDefaultDaemonVoiceInferenceClient() };
+                        }
+                        return daemonStreamingSttCallClient.client.createStreamingSttSender(params);
+                    },
+                }),
+            };
+            daemonStreamingSttController = options.createDaemonStreamingSttController?.(daemonDeps)
+                ?? createDefaultDaemonStreamingSttController(daemonDeps);
+        }
         unretiredSttControllers.add(daemonStreamingSttController);
         return daemonStreamingSttController;
     };

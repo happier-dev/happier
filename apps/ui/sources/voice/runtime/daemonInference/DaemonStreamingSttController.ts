@@ -1,6 +1,8 @@
 import type { SttController, SttStartParams, SttStopResult } from '@/voice/input/sttController';
 import { resolveLocalNeuralSttCaptureSettings } from '@/voice/input/resolveLocalNeuralSttCaptureSettings';
 import type { TurnEndpointController } from '@/voice/runtime/input/TurnEndpointController';
+import type { TurnEndpointPolicy } from '@/voice/runtime/input/TurnEndpointDetector';
+import type { WebVadController } from '@/voice/runtime/input/WebVadController';
 import { classifyVoiceMachineError, createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import { readSafeVoiceRuntimeFailureCode, recordVoiceRuntimeFailure } from '@/voice/runtime/voiceRuntimeFailureCode';
 import type {
@@ -34,6 +36,10 @@ export type DaemonStreamingSttControllerDeps = Readonly<{
     createClient?: () => DaemonStreamingSttClient;
     createPcmCapture?: (options: DaemonSpeechPcmCaptureOptions) => DaemonSpeechPcmCapture;
     endpointController?: TurnEndpointController;
+    webVad?: Readonly<{
+        controller: WebVadController;
+        getPolicy: (sessionId: string) => TurnEndpointPolicy | null;
+    }>;
     recordStartFailure?: (error: unknown, context: Readonly<{ step: DaemonSpeechStreamStartStep }>) => void;
 }>;
 
@@ -310,7 +316,7 @@ export function createDaemonStreamingSttController(
                 return;
             }
             startStep = 'capture_start';
-            const capture = createPcmCapture({
+            const pcm = createPcmCapture({
                 micSession,
                 capturePurpose,
                 signal,
@@ -363,6 +369,31 @@ export function createDaemonStreamingSttController(
                     });
                 },
             });
+            const vadPolicy = sessionId && capturePurpose === 'conversation'
+                ? deps.webVad?.getPolicy(sessionId)
+                : null;
+            const vad = deps.webVad?.controller;
+            // The acoustic detector borrows the physical mic and retires with
+            // this capture on finish, mute, cancellation and reconnection.
+            const capture: DaemonSpeechPcmCapture = vad && sessionId && vadPolicy ? {
+                ...pcm,
+                async start() {
+                    await pcm.start();
+                    if (!isAborted() && pcm.isActive()) {
+                        void vad.startSession({
+                            sessionId, micSession,
+                            minSpeechMs: vadPolicy.minSpeechMs,
+                            redemptionMs: vadPolicy.silenceMs,
+                        });
+                    }
+                },
+                async finish() {
+                    await Promise.all([vad.stopSession(sessionId), pcm.finish()]);
+                },
+                async stop() {
+                    await Promise.all([vad.stopSession(sessionId), pcm.stop()]);
+                },
+            } : pcm;
             handle = {
                 params,
                 prefixText,

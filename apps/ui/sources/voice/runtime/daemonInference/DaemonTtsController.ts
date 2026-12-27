@@ -134,9 +134,14 @@ export class DaemonTtsController {
             if (abortController.signal.aborted) {
                 return;
             }
-            clearStopper = params.registerPlaybackStopper(() => {
-                abortController.abort();
-            });
+            const stop = () => abortController.abort();
+            clearStopper = params.registerPlaybackStopper.registerTarget?.({
+                stop,
+                beginCandidate: playback.beginInterruptionCandidate,
+                resolveCandidate: resolution => {
+                    if (resolution === 'false_alarm') playback.resolveInterruptionCandidate(resolution);
+                },
+            }) ?? params.registerPlaybackStopper(stop);
 
             if (abortController.signal.aborted) {
                 return;

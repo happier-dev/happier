@@ -176,12 +176,16 @@ const localVoiceCaptureOwner = createLocalVoiceCaptureOwner({
     bargeInController.onUserSpeechCandidate({
       sessionId: controlSessionId,
       bargeInEnabled: isVoiceBargeInEnabled(admission.captureAttempt.settings),
+      speakingElapsedMs: resolveBargeInSpeakingElapsedMs(Date.now()),
     });
   },
   onSpeechCandidateFalseAlarm: ({ controlSessionId }) => {
     const admission = readCaptureAdmission(controlSessionId);
     if (admission) admission.speechTurnSeq = undefined;
     bargeInController.cancelUserSpeechCandidate({ sessionId: controlSessionId });
+  },
+  onInterimTranscript: ({ controlSessionId, transcript }) => {
+    bargeInController.onInterimTranscript({ sessionId: controlSessionId, transcript });
   },
   onPartialTranscript: ({ controlSessionId, transcript }) => {
     if (!liveUtterance) {

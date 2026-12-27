@@ -1,6 +1,7 @@
 import {
     DEFAULT_ADAPTIVE_INTERRUPTION_IGNORED_PHRASES,
     isDirectedVoiceVisualStop,
+    isInProtectedSpeechHead,
     resolveBackchannelDecision,
     resolveDirectedVoicePlaybackControl,
     type AdaptiveInterruptionConfig,
@@ -79,10 +80,12 @@ export type VoiceBargeInController = Readonly<{
     onUserSpeechCandidate: (input: Readonly<{
         sessionId: string;
         bargeInEnabled?: boolean;
+        speakingElapsedMs?: number;
     }>) => Readonly<{
         status: 'candidate';
         playback: VoicePlaybackInterruptionMode;
     }> | Readonly<{ status: 'ignored' }>;
+    onInterimTranscript: (input: Readonly<{ sessionId: string; transcript: string }>) => void;
     cancelUserSpeechCandidate: (input: Readonly<{ sessionId: string }>) => void;
     /**
      * Evaluate a user-speech-during-playback signal and, if it is a real
@@ -154,6 +157,10 @@ export function createVoiceBargeInController(deps: VoiceBargeInControllerDeps): 
         return true;
     };
 
+    const scheduleCandidateExpiry = (sessionId: string) => setTimer(() => {
+        clearCandidate('false_alarm', sessionId);
+    }, candidateMaxMs);
+
     const beginCandidate = (input: Readonly<{ sessionId: string; bargeInEnabled?: boolean }>) => {
         if (input.bargeInEnabled === false) return { status: 'ignored' as const };
         const sessionId = String(input.sessionId ?? '').trim();
@@ -166,10 +173,7 @@ export function createVoiceBargeInController(deps: VoiceBargeInControllerDeps): 
         }
         clearCandidate('false_alarm');
         const playback = deps.playback.beginInterruptionCandidate();
-        const timer = setTimer(() => {
-            clearCandidate('false_alarm', sessionId);
-        }, candidateMaxMs);
-        candidate = { sessionId, playback, timer };
+        candidate = { sessionId, playback, timer: scheduleCandidateExpiry(sessionId) };
         return { status: 'candidate' as const, playback };
     };
 
@@ -181,7 +185,18 @@ export function createVoiceBargeInController(deps: VoiceBargeInControllerDeps): 
             clearCandidate('false_alarm');
             echoGuard.onTtsStopped();
         },
-        onUserSpeechCandidate: beginCandidate,
+        onUserSpeechCandidate: (input) => {
+            if (input.speakingElapsedMs !== undefined
+                && isInProtectedSpeechHead(input.speakingElapsedMs, adaptiveConfig.gate?.protectedHeadMs)) {
+                return { status: 'ignored' };
+            }
+            return beginCandidate(input);
+        },
+        onInterimTranscript: ({ sessionId, transcript }) => {
+            if (candidate?.sessionId !== sessionId || echoGuard.shouldDrop(transcript)) return;
+            clearTimer(candidate.timer);
+            candidate = { ...candidate, timer: scheduleCandidateExpiry(sessionId) };
+        },
         cancelUserSpeechCandidate: ({ sessionId }) => {
             clearCandidate('false_alarm', String(sessionId ?? '').trim());
         },
