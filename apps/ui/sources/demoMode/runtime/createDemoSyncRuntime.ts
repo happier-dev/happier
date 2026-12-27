@@ -216,12 +216,13 @@ export function createDemoSyncRuntime(story: DemoStory, sessions: ReturnType<typ
             if (lifetime?.isCurrent()) await ensureSessionDraftRepositoryHydrated(lifetime.scope);
         },
         markSessionViewed: async ({ sessionId, serverId }, options) => {
-            if (serverId !== story.serverId) return;
+            if (serverId !== story.serverId) return false;
             const session = storage.getState().sessions[sessionId];
-            if (!session) return;
+            if (!session) return false;
             const seq = options?.sessionSeq ?? session.seq;
-            if ((session.lastViewedSessionSeq ?? 0) >= seq) return;
+            if ((session.lastViewedSessionSeq ?? 0) >= seq) return false;
             sessions.updateSession(sessionId, { lastViewedSessionSeq: seq, unreadSince: null });
+            return true;
         },
         refreshSessions: noRefresh,
         refreshArtifactsByIds: noRefresh,

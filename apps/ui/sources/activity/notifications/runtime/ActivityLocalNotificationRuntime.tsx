@@ -74,7 +74,7 @@ import { isActivityLocalNotificationMutedForWake, subscribeActivityLocalNotifica
 import { isSessionFollowStalledOccurrenceCurrentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
 import { resolveActivityStalledEventIdentityV1 } from '@happier-dev/protocol/activity/eventIdentity';
 import { playNotificationCue, resolveNotificationCue } from '../sounds/notificationCue';
-import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
+import { isAppAttended, subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 function resolveLocalNotificationEventKind(event: ActivityLocalNotificationEvent): ActivityAttentionDeliveryEventKind {
     if (event.kind === 'ready') return 'ready';
@@ -133,8 +133,7 @@ function isSessionActivelyViewedForLocalNotification(event: ActivityLocalNotific
         return false;
     }
 
-    // A browser tab or desktop window can keep a Session open while the person works elsewhere.
-    return Platform.OS !== 'web' || isHostWindowFocused();
+    return isAppAttended();
 }
 
 /**

@@ -248,7 +248,8 @@ describe('sync.markSessionViewed (authoritative read cursor)', () => {
         const sessionId = 'metadata-contraction';
         storage.getState().applySessions([createPlainSession({ sessionId })]);
         const { sync } = await import('./sync');
-        await expect(sync.markSessionViewed(activeAddress(sessionId))).resolves.toBeUndefined();
+        await expect(sync.markSessionViewed(activeAddress(sessionId))).resolves.toBe(true);
+        await expect(sync.markSessionViewed(activeAddress(sessionId))).resolves.toBe(false);
         expect(emitWithAckMock.mock.calls.filter(([event]) => event === 'update-metadata')).toEqual([]);
     });
 
@@ -525,7 +526,7 @@ describe('sync.markSessionViewed (authoritative read cursor)', () => {
 
         const { sync } = await import('./sync');
 
-        await expect(sync.markSessionViewed(activeAddress(sessionId))).resolves.toBeUndefined();
+        await expect(sync.markSessionViewed(activeAddress(sessionId))).resolves.toBe(false);
 
         expect(storage.getState().sessions[sessionId]?.lastViewedSessionSeq).toBe(3);
     });

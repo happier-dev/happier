@@ -7050,19 +7050,19 @@ class Sync {
         sessionSeq?: number;
         pendingActivityAt?: number;
         personalFollowRulesByServerId?: ActivitySessionRuleMatchSource['personalFollowRulesByServerId'];
-    }): Promise<void> {
+    }): Promise<boolean> {
         const address = normalizeSessionAddress(addressInput.serverId, addressInput.sessionId);
-        if (!address) return;
+        if (!address) return false;
         const { serverId, sessionId } = address;
         const session = this.readSessionAtAddress(address);
-        if (!session) return;
+        if (!session) return false;
         const tracked = isSessionPersonallyTrackedForViewer(session);
         const followsByRule = !tracked && session.viewer !== undefined && opts?.personalFollowRulesByServerId !== undefined
             && readActivitySessionRuleMatches({
                 ...readActivityFollowRuleStoreFacts(storage.getState()),
                 personalFollowRulesByServerId: opts.personalFollowRulesByServerId,
             }, address, session, Date.now()).length > 0;
-        if (!tracked && !followsByRule) return;
+        if (!tracked && !followsByRule) return false;
         const startTracking = followsByRule && session.viewer?.readState.state === 'not_started';
         const usedActiveSession = this.isAppliedTransportServer(serverId);
         const activeCredentials = this.credentials;
@@ -7074,9 +7074,9 @@ class Sync {
                 ? Math.max(0, Math.trunc(session.lastViewedSessionSeq))
                 : 0;
         const nextAuthoritativeSeq = startTracking ? sessionSeq : Math.max(existingAuthoritativeSeq, sessionSeq);
+        let acknowledged = false;
         if (startTracking || nextAuthoritativeSeq > existingAuthoritativeSeq) {
             // Pre-viewer Homes retain their released optimistic scalar behavior.
-            // Current Homes return the canonical private attention with the ACK.
             if (!session.viewer) this.applyLocalReadCursor(address, nextAuthoritativeSeq);
             try {
                 // The applied Home's live socket already carries this Account's credential: an advance on
@@ -7089,9 +7089,10 @@ class Sync {
                         { sid: sessionId, lastViewedSessionSeq: nextAuthoritativeSeq, ...(startTracking ? { startTracking } : {}) },
                         { timeoutMs: null })
                     : await emitSessionReadCursorUpdateWithServerScope(address, nextAuthoritativeSeq, ...(startTracking ? [true] as const : []));
-                if (usedActiveSession && this.credentials !== activeCredentials) return;
+                if (usedActiveSession && this.credentials !== activeCredentials) return false;
                 const current = this.readSessionAtAddress(address);
-                if (!current || (!followsByRule && !isSessionPersonallyTrackedForViewer(current))) return;
+                if (!current || (!followsByRule && !isSessionPersonallyTrackedForViewer(current))) return false;
+                acknowledged = result.result === 'success';
                 const viewer = SessionViewerProjectionV1Schema.safeParse(result.viewer);
                 if (viewer.success) {
                     this.retireSessionListSnapshot(serverId);
@@ -7133,15 +7134,16 @@ class Sync {
             }
         }
 
-        if (!this.isAppliedTransportServer(serverId)) return;
+        if (!this.isAppliedTransportServer(serverId)) return acknowledged;
         const current = storage.getState().sessions[sessionId];
-        if (!current || !isSessionPersonallyTrackedForViewer(current)) return;
+        if (!current || !isSessionPersonallyTrackedForViewer(current)) return acknowledged;
         const ownerMetadata = readSessionOwnerMetadataView(current);
-        if (!ownerMetadata || !readExternalSessionLink(ownerMetadata)) return;
-        if (updateMetadataWithViewedExternalSessionProgress(ownerMetadata) === ownerMetadata) return;
+        if (!ownerMetadata || !readExternalSessionLink(ownerMetadata)) return acknowledged;
+        if (updateMetadataWithViewedExternalSessionProgress(ownerMetadata) === ownerMetadata) return acknowledged;
         await this.updateSessionMetadataWithRetry(sessionId, (metadata) => (
             readExternalSessionLink(metadata) ? updateMetadataWithViewedExternalSessionProgress(metadata) : metadata
         ));
+        return acknowledged;
     }
 
     private publishExternalSessionObservedProgress(

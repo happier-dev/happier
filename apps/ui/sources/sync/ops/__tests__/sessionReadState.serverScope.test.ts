@@ -385,6 +385,15 @@ describe('sessionSetManualReadStateWithServerScope (real Action and scoped trans
         expect(holds.shouldSuppressAutomaticMarkViewed({ sessionId: 'sid-1', sessionSeq: 7, activationId })).toBe(true);
     });
 
+    it('holds the newest main message unread when a subagent wrote after it', async () => {
+        seedSession();
+        answer('unread', 4);
+        const activationId = holds.beginSessionViewingActivation('sid-1');
+        visibility.setFocusedSessionId('sid-1');
+        await setReadState('sid-1', 'unread', { serverId: home.id });
+        expect(holds.shouldSuppressAutomaticMarkViewed({ sessionId: 'sid-1', sessionSeq: 5, activationId })).toBe(true);
+    });
+
     it('holds an open Session of another Home unread, and nothing for the same id on this one', async () => {
         seedRow(otherHome.id, { lastViewedSessionSeq: 7 });
         const activationId = holds.beginSessionViewingActivation('sid-1');

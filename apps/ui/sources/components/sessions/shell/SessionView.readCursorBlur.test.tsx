@@ -533,6 +533,34 @@ describe('SessionView read cursor on blur', () => {
         await view.unmount();
     });
 
+    it('retries a failed read mark only on the opened Home reconnect while attended', async () => {
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        acknowledgeViewer = true;
+        storage.getState().applySessions([{ ...storage.getState().sessions.s1!, viewer: viewerAt(0) }]);
+        refuseReadCursor = true;
+        const view = await viewSession(true);
+        expect(markedSeqs()).toEqual([2]);
+
+        const reconnect = async (serverId: string) => {
+            await act(async () => publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true }));
+            await view.settle();
+        };
+        refuseReadCursor = false;
+        await reconnect('home-b');
+        expect(markedSeqs()).toEqual([2]);
+        await reconnect(account.home.id);
+        expect(markedSeqs()).toEqual([2, 2]);
+        expect(storage.getState().sessions.s1?.viewer?.readState).toMatchObject({ lastViewedSessionSeq: 2 });
+
+        await view.show(false);
+        await view.receive(4);
+        await reconnect(account.home.id);
+        expect(markedSeqs()).toEqual([2, 2]);
+        await view.show(true);
+        expect(markedSeqs()).toEqual([2, 2, 4]);
+        await view.unmount();
+    });
+
     it('marks the current session seq when opening a non-chat cockpit surface', async () => {
         const { SessionView } = await import('./SessionView');
         const screen = await renderScreen(

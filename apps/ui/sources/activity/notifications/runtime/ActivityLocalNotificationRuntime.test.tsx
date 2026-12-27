@@ -1183,6 +1183,25 @@ describe('ActivityLocalNotificationRuntime', () => {
         });
     });
 
+    it('delivers a native alert for the open Session when the app is backgrounded', async () => {
+        visibleSessionIdsValue = ['session-1'];
+        const { reactNativeWebAppState } = await import('@/dev/testkit/mocks/reactNative');
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
+
+        try {
+            await act(async () => {
+                reactNativeWebAppState.emit('background');
+                notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []);
+            });
+            await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledTimes(1));
+        } finally {
+            await act(async () => reactNativeWebAppState.emit('active'));
+            await screen.unmount();
+        }
+    });
+
     it('sends same-session Tauri notifications when the desktop window is not active', async () => {
         await showAlertContent();
         const globalWithDocument = globalThis as unknown as { document?: unknown };

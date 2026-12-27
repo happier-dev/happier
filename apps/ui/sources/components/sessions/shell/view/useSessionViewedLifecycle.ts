@@ -10,6 +10,7 @@ import {
     shouldSuppressAutomaticMarkViewed,
 } from '@/sync/domains/session/readState/sessionManualUnreadHold';
 import { sync } from '@/sync/sync';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { isAppAttended, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { runAfterInteractionsWithFallback } from '@/utils/timing/runAfterInteractionsWithFallback';
@@ -84,8 +85,8 @@ export function useSessionViewedLifecycle(input: UseSessionViewedLifecycleInput)
             sync.markSessionViewed({ serverId, sessionId }, {
                 sessionSeq,
                 ...(rules ? { personalFollowRulesByServerId: { [serverId]: rules } } : {}),
-            }).then(() => {
-                clearManualUnreadHold({ sessionId, activationId: opts.activationId });
+            }).then(acknowledged => {
+                if (acknowledged) clearManualUnreadHold({ sessionId, activationId: opts.activationId });
             }),
             { tag: 'SessionView.markSessionViewed' },
         );
@@ -103,7 +104,6 @@ export function useSessionViewedLifecycle(input: UseSessionViewedLifecycleInput)
 
         if (!serverId || !sessionId) return;
         const activationId = beginSessionViewingActivation(sessionId);
-        const endReminderViewing = beginSessionReminderViewing({ serverId, sessionId });
         activationIdRef.current = activationId;
         const initialVisibleSeq = visibleReadSeqRef.current;
         activeViewingSeqRef.current = {
@@ -123,7 +123,6 @@ export function useSessionViewedLifecycle(input: UseSessionViewedLifecycleInput)
             });
 
         return () => {
-            endReminderViewing();
             const activeViewingSeq = activeViewingSeqRef.current;
             const activeViewingSeqMatches = activeViewingSeq?.serverId === serverId
                 && activeViewingSeq.sessionId === sessionId
@@ -197,14 +196,32 @@ export function useSessionViewedLifecycle(input: UseSessionViewedLifecycleInput)
     }, [input.surfaceFocused, markSessionViewed, rulesReady]);
 
     React.useEffect(() => {
-        if (!input.surfaceFocused) return;
-        let attended = isAppAttended();
-        return subscribeToRuntimeActiveChange(() => {
-            const returned = !attended && isAppAttended();
-            attended = isAppAttended();
-            if (!returned || (visibleReadSeqRef.current === null && unseenProgressRef.current === null)) return;
+        if (!input.surfaceFocused || !serverId || !sessionId) return;
+        return subscribeHomeAccountChange(event => {
+            if (event.source !== 'connected' || event.firstConnect || visibleReadSeqRef.current === null) return;
+            markSessionViewed({ sessionSeq: visibleReadSeqRef.current, activationId: activationIdRef.current });
+        }, { serverIds: [serverId], reconnect: 'refresh' });
+    }, [input.surfaceFocused, markSessionViewed, serverId, sessionId]);
+
+    React.useEffect(() => {
+        if (!input.surfaceFocused || !serverId || !sessionId) return;
+        const address = { serverId, sessionId };
+        let endReminderViewing = isAppAttended() ? beginSessionReminderViewing(address) : undefined;
+        const stopWatching = subscribeToRuntimeActiveChange(() => {
+            if (!isAppAttended()) {
+                endReminderViewing?.();
+                endReminderViewing = undefined;
+                return;
+            }
+            if (endReminderViewing) return;
+            endReminderViewing = beginSessionReminderViewing(address);
+            if (visibleReadSeqRef.current === null && unseenProgressRef.current === null) return;
             // Nothing is sent when the Home already has this position.
             markSessionViewed({ sessionSeq: visibleReadSeqRef.current ?? 0, activationId: activationIdRef.current });
         }, { includeWindowFocus: true });
-    }, [input.surfaceFocused, markSessionViewed]);
+        return () => {
+            stopWatching();
+            endReminderViewing?.();
+        };
+    }, [input.surfaceFocused, markSessionViewed, serverId, sessionId]);
 }

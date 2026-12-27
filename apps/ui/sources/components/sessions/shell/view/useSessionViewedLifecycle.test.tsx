@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { act } from 'react-test-renderer';
+import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -23,7 +25,14 @@ vi.mock('@/activity/source/activityPersonalSessionMembership', async (importOrig
 
 afterEach(() => { followRules.current = {}; standardCleanup(); vi.restoreAllMocks(); });
 describe('session viewed reminder lifecycle', () => {
-    it('clears the due reminder on focused opening without a read cursor and preserves Keep in Needs attention', async () => {
+    it('clears the due reminder on attended opening or return without a read cursor', async () => {
+        const { Platform } = await import('react-native');
+        const os = Platform.OS;
+        Reflect.set(Platform, 'OS', 'web');
+        stubBrowserEventWindowForTests('https://reminder-lifecycle.example/');
+        let focused = false;
+        vi.stubGlobal('document', { visibilityState: 'visible', hasFocus: () => focused });
+        onTestFinished(() => { Reflect.set(Platform, 'OS', os); vi.unstubAllGlobals(); });
         const profile = await upsertServerProfile({ serverUrl: 'https://reminder-lifecycle.example' });
         await setServerProfileIdentityForUrl(profile.serverUrl, 'srv_lifecycle');
         const address = { serverId: 'srv_lifecycle', sessionId: 'reminded-session' };
@@ -40,6 +49,12 @@ describe('session viewed reminder lifecycle', () => {
         const hook = await renderHook((input: UseSessionViewedLifecycleInput) => useSessionViewedLifecycle(input), { initialProps });
         expect(store.getState().sessionOrganizationAttentionStandingsBySessionKey[key]?.remindAt).toBe(1);
         await hook.rerender({ address, surfaceFocused: true, visibleReadSeq: null });
+        expect(store.getState().sessionOrganizationAttentionStandingsBySessionKey[key]?.remindAt).toBe(1);
+        expect(api.applySessionOrganizationBatch).not.toHaveBeenCalled();
+        await act(async () => {
+            focused = true;
+            window.dispatchEvent(new Event('focus'));
+        });
         await vi.waitFor(() => expect(store.getState().sessionOrganizationAttentionStandingsBySessionKey[key])
             .toEqual({ sessionId: address.sessionId, standing: true, updatedAt: 2 }));
         await hook.unmount();
@@ -54,7 +69,7 @@ describe('session viewed reminder lifecycle', () => {
         await loadSyncSingletonForTests();
         const { sync } = await import('@/sync/sync');
         const { holdManualUnreadForActivation, getCurrentSessionViewingActivationId } = await import('@/sync/domains/session/readState/sessionManualUnreadHold');
-        const viewed = vi.spyOn(sync, 'markSessionViewed').mockResolvedValue();
+        const viewed = vi.spyOn(sync, 'markSessionViewed').mockResolvedValue(true);
         const address = { serverId: 'srv_lifecycle', sessionId: 'outside-session' };
         const at = (unseenProgress: string | null, surfaceFocused = true): UseSessionViewedLifecycleInput =>
             ({ address, surfaceFocused, visibleReadSeq: 0, unseenProgress });
@@ -75,7 +90,7 @@ describe('session viewed reminder lifecycle', () => {
         await loadSyncSingletonForTests();
         const { sync } = await import('@/sync/sync');
         const { holdManualUnreadForActivation, getCurrentSessionViewingActivationId } = await import('@/sync/domains/session/readState/sessionManualUnreadHold');
-        const viewed = vi.spyOn(sync, 'markSessionViewed').mockResolvedValue();
+        const viewed = vi.spyOn(sync, 'markSessionViewed').mockResolvedValue(true);
         const address = { serverId: 'srv_lifecycle', sessionId: 'rule-session' };
         const input: UseSessionViewedLifecycleInput = { address, surfaceFocused: true, visibleReadSeq: 3 };
         const publish = () => { followRules.current = { [address.serverId]: { status: 'ready', serverId: address.serverId, accountId: 'account-a', rules: [] } }; };

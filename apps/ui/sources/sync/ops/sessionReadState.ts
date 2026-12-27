@@ -252,7 +252,8 @@ export async function sessionSetManualReadStateWithServerScope(
         if (isOpen && settledReadState === 'unread') {
             holdManualUnreadForActivation({
                 sessionId,
-                sessionSeq: readCachedSession()?.seq ?? 0,
+                // The Home counts from the newest main message; a subagent's later one isn't what the person sees.
+                sessionSeq: Math.min(readCachedSession()?.seq ?? 0, (parsed.lastViewedSessionSeq ?? 0) + 1),
                 activationId: getCurrentSessionViewingActivationId(sessionId),
             });
         } else if (isOpen && settledReadState === 'read') {
