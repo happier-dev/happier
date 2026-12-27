@@ -2,6 +2,7 @@ import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRi
 import { resolvePublicReleaseRingIdForLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import type { HappierService, HappierServiceBackend, HappierServicePlatform, HappierServiceTargetMode } from '../types.js';
+import { isDesktopManagedDaemonPin } from '../services/isDesktopManagedDaemonPin.js';
 
 export type BackgroundServiceRepairMode = 'user' | 'system';
 
@@ -43,8 +44,8 @@ function toRepairableDaemonServices(services: readonly HappierService[]): Happie
         && service.verification === 'verified'
         && (service.scope === 'user' || service.scope === 'system')
         && (service.platform === 'darwin' || service.platform === 'linux' || service.platform === 'win32')
-        && typeof service.instanceId === 'string'
-        && service.instanceId.trim().length > 0
+        // Discovery leaves the logical instance ID unset for default-following services.
+        && ((service.targetMode === 'default-following' && Boolean(service.happierHomeDir)) || Boolean(service.instanceId?.trim()))
         && typeof service.definitionPath === 'string'
         && service.definitionPath.trim().length > 0
         && typeof service.targetMode === 'string'
@@ -98,9 +99,11 @@ export function buildBackgroundServiceRepairPlan(params: Readonly<{
         ?? null;
 
     const actions: BackgroundServiceRepairAction[] = [];
-    const removableServices = compatibleDefaultService
-        ? repairableServices.filter((service) => service.id !== compatibleDefaultService.id)
-        : [...repairableServices];
+    const removableServices = repairableServices.filter((service) => (
+        service.id !== compatibleDefaultService?.id
+        && !isDesktopManagedDaemonPin(service)
+        && Boolean(service.instanceId?.trim())
+    ));
 
     for (const service of removableServices) {
         const releaseChannel = normalizeServiceReleaseChannel(service);
@@ -123,7 +126,7 @@ export function buildBackgroundServiceRepairPlan(params: Readonly<{
         });
     }
 
-    if (!compatibleDefaultService && repairableServices.length > 0) {
+    if (!compatibleDefaultService && removableServices.length > 0) {
         actions.push({
             kind: 'install-default-following-service',
             releaseChannel: params.currentReleaseChannel,

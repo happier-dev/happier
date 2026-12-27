@@ -1,3 +1,8 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { resolveInstalledFirstPartyComponentPaths } from '@happier-dev/cli-common/firstPartyRuntime';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const {
@@ -32,11 +37,78 @@ vi.mock('@happier-dev/cli-common/happierRuntime', async () => {
     return {
         ...actual,
         applyCliUninstallPlan: applyCliUninstallPlanMock,
+        discoverHappierServices: (params: Parameters<typeof actual.discoverHappierServices>[0]) => {
+            const home = params?.processEnv?.HOME;
+            if (!home) throw new Error('Service discovery requires a fixture home');
+            return actual.discoverHappierServices({
+                ...params,
+                roots: [{ path: join(home, 'services'), scope: 'user' }],
+                commands: { run: () => 'ActiveState=active\nSubState=running\n' },
+            });
+        },
         uninstallHappierService: uninstallHappierServiceMock,
     };
 });
 
 import { runCleanupSupportCommand } from './cleanupSupportCommand.js';
+import { collectSupportMaintenanceContext } from '../runtime/collectSupportMaintenanceContext.js';
+
+async function withDaemonServices(
+    inventory: 'default' | 'desktop' | 'coexisting' | 'orphan' | 'duplicate',
+    run: (collect: () => ReturnType<typeof collectSupportMaintenanceContext>, orphanPath: string) => Promise<void>,
+): Promise<void> {
+    const root = await mkdtemp(join(tmpdir(), 'happier-support-services-'));
+    try {
+        const processEnv = { HOME: root, HAPPIER_HOME_DIR: join(root, '.happier'), PATH: '' };
+        const { currentPath, binaryPath } = resolveInstalledFirstPartyComponentPaths({
+            componentId: 'happier-cli',
+            channel: 'stable',
+            processEnv,
+        });
+        const servicesDir = join(root, 'services');
+        await mkdir(currentPath, { recursive: true });
+        await mkdir(servicesDir);
+
+        const desktopEnv = {
+            HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'pinned',
+            HAPPIER_DAEMON_SERVICE_MANAGED_BY: 'desktop',
+            HAPPIER_HOME_DIR: processEnv.HAPPIER_HOME_DIR,
+            HAPPIER_SERVER_URL: 'https://home.example.test',
+        };
+        const writeService = (label: string, executable: string, env: Record<string, string>) =>
+            writeFile(join(servicesDir, `${label}.service`), [
+                '[Service]',
+                `ExecStart=${JSON.stringify(executable)} daemon start-sync`,
+                ...Object.entries(env).map(([name, value]) => `Environment=${name}=${JSON.stringify(value)}`),
+                '',
+            ].join('\n'));
+
+        if (inventory !== 'desktop') {
+            await writeService('happier-daemon.default', binaryPath, {
+                HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
+                HAPPIER_HOME_DIR: processEnv.HAPPIER_HOME_DIR,
+            });
+        }
+        if (inventory !== 'default') {
+            await writeService('happier-daemon.home', binaryPath, desktopEnv);
+        }
+        if (inventory === 'orphan') {
+            await writeService('happier-daemon.orphan', join(root, 'old', 'happier'), {
+                HAPPIER_HOME_DIR: processEnv.HAPPIER_HOME_DIR,
+                HAPPIER_SERVER_URL: 'https://old.example.test',
+            });
+        } else if (inventory === 'duplicate') {
+            await writeService('happier-daemon.home-copy', binaryPath, desktopEnv);
+        }
+
+        await run(
+            () => collectSupportMaintenanceContext({ processEnv, platform: 'linux' }),
+            join(servicesDir, 'happier-daemon.orphan.service'),
+        );
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+}
 
 describe('runCleanupSupportCommand', () => {
     function installOutputBuilderMock(): void {
@@ -170,6 +242,43 @@ describe('runCleanupSupportCommand', () => {
             actions: [
                 { command: 'hprev daemon restart', reason: 'DAEMON_STARTED_WITH_DIFFERENT_CLI' },
             ],
+        });
+    });
+
+    it.each(['default', 'desktop', 'coexisting', 'orphan'] as const)('only removes orphans from the %s service inventory', async (inventory) => {
+        await withDaemonServices(inventory, async (collect, orphanPath) => {
+            const context = await collect();
+            expect(context.services).toHaveLength({ default: 1, desktop: 1, coexisting: 2, orphan: 3 }[inventory]);
+            const deps = { collectMaintenanceContext: () => context };
+            const preview = await runCleanupSupportCommand({ json: true, yes: false }, deps);
+            expect(uninstallHappierServiceMock).not.toHaveBeenCalled();
+            const applied = await runCleanupSupportCommand({ json: true, yes: true }, deps);
+            const hasOrphan = inventory === 'orphan';
+
+            if (hasOrphan) {
+                expect(context.warnings.map((warning) => warning.code)).toContain('ORPHAN_DAEMON_SERVICE');
+            } else {
+                expect.soft(context.warnings).toEqual([]);
+            }
+            expect.soft(JSON.parse(preview.output).actions).toEqual(hasOrphan
+                ? [expect.objectContaining({ command: 'remove background service happier-daemon.orphan' })]
+                : []);
+            expect.soft(JSON.parse(applied.output)).toMatchObject({
+                executedActions: hasOrphan ? ['remove:happier-daemon.orphan'] : [],
+                actions: [],
+            });
+            expect(uninstallHappierServiceMock.mock.calls).toEqual(hasOrphan
+                ? [[expect.objectContaining({ label: 'happier-daemon.orphan', definitionPath: orphanPath })]]
+                : []);
+        });
+    });
+
+    it('warns when two Desktop pins target the same Home', async () => {
+        await withDaemonServices('duplicate', async (collect) => {
+            const context = await collect();
+            expect(context.warnings.map((warning) => warning.code)).toEqual([
+                'CONFLICTING_PINNED_DAEMON_SERVICES_FOR_SERVER',
+            ]);
         });
     });
 

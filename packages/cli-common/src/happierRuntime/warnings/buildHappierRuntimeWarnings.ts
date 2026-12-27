@@ -1,5 +1,6 @@
 import type { HappierInstallationInventory, HappierRuntimeWarning, HappierService, HappierServiceInventory } from '../types.js';
 import { isHappierRuntimePathWithinRoot, normalizeHappierRuntimePath } from '../runtimePathMatching.js';
+import { isDesktopManagedDaemonPin } from '../services/isDesktopManagedDaemonPin.js';
 import { buildRepairCommandsForHappierRuntimeWarning } from './buildRepairCommandsForHappierRuntimeWarning.js';
 import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 
@@ -74,6 +75,10 @@ function getVerifiedDaemonServices(services: HappierServiceInventory): HappierSe
     return services.services.filter((entry) => entry.serviceType === 'daemon' && entry.verification === 'verified');
 }
 
+function isLegacyPinnedService(service: HappierService): boolean {
+    return service.targetMode !== 'default-following' && !isDesktopManagedDaemonPin(service);
+}
+
 function buildDefaultFollowingDuplicateWarnings(services: HappierServiceInventory): HappierRuntimeWarning[] {
     const defaultFollowingServices = getVerifiedDaemonServices(services)
         .filter((service) => service.targetMode === 'default-following');
@@ -108,7 +113,7 @@ function buildPinnedConflictWarnings(services: HappierServiceInventory): Happier
             repairCommands: buildRepairCommandsForHappierRuntimeWarning('CONFLICTING_PINNED_DAEMON_SERVICES_FOR_SERVER'),
         });
     }
-    if (pinnedServices.length > 0) {
+    if (pinnedServices.some(isLegacyPinnedService)) {
         warnings.push({
             code: 'LEGACY_PINNED_DAEMON_SERVICE',
             severity: 'warning',
@@ -122,7 +127,7 @@ function buildPinnedConflictWarnings(services: HappierServiceInventory): Happier
 function buildPinnedAndDefaultConflictWarnings(services: HappierServiceInventory): HappierRuntimeWarning[] {
     const verifiedDaemons = getVerifiedDaemonServices(services);
     const hasDefaultFollowing = verifiedDaemons.some((service) => service.targetMode === 'default-following');
-    const hasPinned = verifiedDaemons.some((service) => service.targetMode !== 'default-following');
+    const hasPinned = verifiedDaemons.some(isLegacyPinnedService);
     if (!hasDefaultFollowing || !hasPinned) {
         return [];
     }
