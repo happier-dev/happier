@@ -571,7 +571,8 @@ function assertExternalLinkedAdmissionRecord(
     || raw.request.sessionId !== input.sessionId
     || raw.operationId !== input.operationId
     || raw.status !== 'running'
-    || raw.phase !== 'admitting'
+    || (raw.phase !== 'admitting'
+      && !(raw.phase === 'spawning' && raw.priorStableStorage.state === 'snapshot_complete'))
     || raw.fence.kind !== 'none'
     || raw.checkpoint.requiredItemFailures.total !== 0
     || raw.canonicalOwnerEvidence.disagreement !== undefined
@@ -986,7 +987,9 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
         input.operationId,
         input.context?.accountScope,
       );
-      if (isExternalLinkedLocallyConverged(record, input)) return;
+      // A replacement for a published snapshot still needs Home admission for its own attempt.
+      if (isExternalLinkedLocallyConverged(record, input)
+        && record.priorStableStorage.state === 'machine_only') return;
       assertExternalLinkedAdmissionRecord(record, input);
       if (!dependencies.isFollowSuspended({
         sessionId: input.sessionId,

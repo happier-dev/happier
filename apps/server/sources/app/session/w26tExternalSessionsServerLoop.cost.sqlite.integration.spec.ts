@@ -265,6 +265,11 @@ describe('W26-T External Sessions Server loop SQL & relay cost contracts (SQLite
         await db.accessKey.create({ data: { accountId: owner.id, machineId, sessionId: session.id, data: '{}' } });
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id,
             createdByAccountId: owner.id, accountId: recipient.id, accessLevel: 'view' } });
+        const publishedContent = { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'published before takeover' } } } as const;
+        const publishedMessage = await db.sessionMessage.create({ data: {
+            sessionId: session.id, seq: publication.publishedThroughServerSeq, localId: randomUUID(),
+            content: publishedContent, messageRole: 'user',
+        } });
         const attempt = {
             v: 1 as const,
             claim: { sessionId: session.id, operationId: randomUUID(), operationClaimId: randomUUID() },
@@ -278,13 +283,21 @@ describe('W26-T External Sessions Server loop SQL & relay cost contracts (SQLite
             limits: { maxItems: 100, maxSerializedBytes: 1_000_000 },
             command,
         });
-        const admitted = await execute({
-            ...attempt, kind: 'admit_persisted_takeover', mode: 'external_linked',
+        const admission = {
+            ...attempt, kind: 'admit_persisted_takeover' as const, mode: 'external_linked' as const,
             expectedSessionMetadataVersion: session.metadataVersion,
             expectedSessionSeq: session.seq,
-            expectedPriorStableStorage: { state: 'snapshot_complete', publication },
-        });
+            expectedPriorStableStorage: { state: 'snapshot_complete' as const, publication },
+        };
+        const admitted = await execute(admission);
         expect(admitted, JSON.stringify(admitted)).toMatchObject({ kind: 'takeover_admitted' });
+        const replacement = {
+            ...admission,
+            claim: { ...attempt.claim, operationClaimId: randomUUID() },
+            expectedRevision: 3,
+            attemptId: randomUUID(),
+        };
+        expect(await execute(replacement)).toMatchObject({ kind: 'takeover_admitted' });
         await withAuthenticatedTestApp(
             (app) => sessionRoutes(app as Parameters<typeof sessionRoutes>[0]),
             async (app) => {
@@ -296,8 +309,10 @@ describe('W26-T External Sessions Server loop SQL & relay cost contracts (SQLite
                     expect(response.statusCode, response.body).toBe(200);
                     return response.json().session;
                 };
-                const bind = { ...attempt, kind: 'bind_external_linked_takeover' as const, expectedRevision: 2 };
-                expect(await execute({ ...bind, attemptId: randomUUID() })).toMatchObject({ kind: 'error', errorCode: 'invalid_state' });
+                const bind = { ...attempt, kind: 'bind_external_linked_takeover' as const, expectedRevision: 3,
+                    claim: replacement.claim, attemptId: replacement.attemptId };
+                expect(await execute({ ...bind, claim: attempt.claim, attemptId: attempt.attemptId }))
+                    .toMatchObject({ kind: 'error', errorCode: 'invalid_state' });
                 const before = await read();
                 const recipientBefore = await read(recipient.id);
                 expect(before).not.toHaveProperty('pendingVersion');
@@ -326,7 +341,7 @@ describe('W26-T External Sessions Server loop SQL & relay cost contracts (SQLite
                 expect(await read(recipient.id)).toEqual(recipientBefore);
                 expect(await execute(bind)).toMatchObject({ kind: 'takeover_bound' });
                 const records = await db.sessionSystemRecord.findMany({ where: { sessionId: session.id, kind: 'takeover_admission' } });
-                expect(records.map(record => record.version)).toEqual([2]);
+                expect(records.map(record => record.version)).toEqual([3]);
             },
         );
 
@@ -353,6 +368,9 @@ describe('W26-T External Sessions Server loop SQL & relay cost contracts (SQLite
             return views;
         };
         const recipientBeforeNewTurn = await readRecipientViews();
+        expect(recipientBeforeNewTurn[`/v1/sessions/${session.id}/messages`]).toMatchObject({
+            messages: [{ id: publishedMessage.id, content: publishedContent }],
+        });
         const rejoined = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
             binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
         if (rejoined.status !== 'registered') throw new Error('Expected the linked publisher to rejoin');
@@ -419,7 +437,7 @@ describe('W26-T External Sessions Server loop SQL & relay cost contracts (SQLite
         expect(await turn('complete')).toMatchObject({ ok: true, didApply: true, latestTurnStatus: 'completed' });
         expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: input.localId } },
             select: { replyProgress: true } })).toMatchObject({ replyProgress: { acceptedTurnId: turnId, outcome: { kind: 'terminal_no_result' } } });
-        expect(await db.sessionMessage.count({ where: { sessionId: session.id } })).toBe(0);
+        expect(await db.sessionMessage.count({ where: { sessionId: session.id } })).toBe(1);
         expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { seq: true, publishedThroughServerSeq: true } }))
             .toEqual({ seq: publication.publishedThroughServerSeq, publishedThroughServerSeq: publication.publishedThroughServerSeq });
         expect(await readRecipientViews()).toEqual(recipientBeforeNewTurn);

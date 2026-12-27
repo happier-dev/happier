@@ -880,7 +880,8 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
         return operationSuccess(await publishBestEffort(admittedRecord, admission));
       }
       if (
-        admissionOutcome?.status === 'failed'
+        active.phase === 'admitting'
+        && admissionOutcome?.status === 'failed'
         && admissionOutcome.errorCode === EXTERNAL_LINKED_ADMISSION_ACK_AMBIGUOUS
       ) {
         const reconciliation = await awaitAdmissionReconciliation(active, attemptId, admission);
