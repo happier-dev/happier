@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ScmWorktreeIncludeSummarySchema } from '../../scm/worktrees.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING } from '../../machines/machineAccessV1.js';
-import { readRpcErrorCode, RPC_ERROR_CODES } from '../../rpc/errors.js';
+import { isRpcMachineAdmissionUnavailable, readRpcErrorCode, RPC_ERROR_CODES } from '../../rpc/errors.js';
 import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
 
 import { SessionAuthoringCheckoutCreationDraftV1Schema } from '../authoring/creationFieldsV1.js';
@@ -127,6 +127,9 @@ export function projectSessionCreationTargetPreparationRpcFailureV1(
       failureCause: { phase: 'rpc.admission', errorClass: 'Error', httpStatus: null, ...failureEvidence.failureCause, errorCode: code } };
   }
   const { httpStatus } = projectActionFailureCauseV1(error);
+  if (isRpcMachineAdmissionUnavailable(code, failureEvidence.failureCause)) {
+    return { type: 'error', code: 'target_unavailable', retryable: true, ...failureEvidence };
+  }
   if (code === RPC_ERROR_CODES.FORBIDDEN || httpStatus === 401 || httpStatus === 403) {
     return { type: 'error', code: 'permission_denied', retryable: false, ...failureEvidence };
   }

@@ -1,4 +1,4 @@
-import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
+import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
 import { MachineAvailabilityDiagnosticV1Schema } from '../machines/machineAccessV1.js';
 import { readFiniteCommandFailureDetailsV1 } from '../actions/operations/finiteCommandFailureV1.js';
 import { SocketRpcAnsweringClientCandidatesV1Schema } from './answeringClient.js';
@@ -111,7 +111,10 @@ export function isRpcSessionMachineControlUnavailableError(error: unknown): bool
 
 /** Recognize Home's Machine availability refusal through the validated RPC cause. */
 export function isRpcMachineAdmissionUnavailableError(error: unknown): boolean {
-  return error instanceof RpcError && error.rpcErrorCode === RPC_ERROR_CODES.FORBIDDEN
-    && error.failureCause?.phase === 'rpc.admission.machine'
-    && error.failureCause.errorCode === 'machine_unavailable';
+  return error instanceof RpcError && isRpcMachineAdmissionUnavailable(error.rpcErrorCode, error.failureCause);
+}
+
+export function isRpcMachineAdmissionUnavailable(code: unknown, cause: ActionFailureCauseV1 | undefined): boolean {
+  return code === RPC_ERROR_CODES.FORBIDDEN && cause?.phase === 'rpc.admission.machine'
+    && cause.errorCode === 'machine_unavailable';
 }

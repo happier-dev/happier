@@ -16,17 +16,17 @@ describe('Session creation target preparation V1', () => {
       .toEqual({ ok: false, result: { type: 'error', code: 'spawn_failed', retryable: true, failureCause,
         launchError: { kind: 'launch_error', code: 'checkout_failed', message: 'checkout_failed' } } });
   });
-  it.each(['raw', 'transport'] as const)('preserves machine admission cause through %s path-directory preflight', shape => {
+  it.each(['raw', 'transport'] as const)('distinguishes an unavailable computer from refused access through %s preflight', shape => {
     const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error',
       errorCode: 'machine_unavailable', httpStatus: 403 };
-    const raw = { error: 'Forbidden', errorCode: 'RPC_FORBIDDEN', failureCause };
+    const raw = { error: 'Forbidden', errorCode: 'RPC_FORBIDDEN', failureCause, effectAttempted: false };
     let refusal: unknown = raw;
     if (shape === 'transport') {
       try { readMachineActionRpcResult(raw); } catch (error) { refusal = error; }
     }
     const prepared = readSessionCreationTargetPreparationResultV1(refusal);
-    expect(prepared).toEqual({ ok: false, result: { type: 'error', code: 'permission_denied',
-      retryable: false, failureCause } });
+    expect(prepared).toEqual({ ok: false, result: { type: 'error', code: 'target_unavailable',
+      retryable: true, failureCause, effectAttempted: false } });
     if (!prepared.ok) expect(SessionSpawnNewResultV1Schema.parse(prepared.result)).toEqual(prepared.result);
   });
 
@@ -39,7 +39,7 @@ describe('Session creation target preparation V1', () => {
 
   it.each([401, 403])('preserves an HTTP %s admission cause without exposing transport details', status => {
     const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error',
-      errorCode: 'machine_unavailable', httpStatus: status };
+      errorCode: 'access_denied', httpStatus: status };
     const error = Object.assign(new Error('private transport detail'), {
       response: { status }, failureCause,
     });
