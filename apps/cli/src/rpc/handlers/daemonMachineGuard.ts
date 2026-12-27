@@ -69,8 +69,9 @@ export function registerDaemonMachineGuardRpcHandlers(rpc: RpcHandlerRegistrar, 
     await admitted.assertCurrent();
     return result;
   });
-  const readActivity = (request: Pick<ActivityLogListInput, 'range' | 'filter'>, requester: GuardViewRequester) => options.activity.list({
+  const readActivity = (request: Pick<ActivityLogListInput, 'range' | 'filter' | 'dayStartMs'>, requester: GuardViewRequester) => options.activity.list({
     range: request.range, ...(request.filter ? { filter: request.filter } : {}),
+    ...(request.dayStartMs === undefined ? {} : { dayStartMs: request.dayStartMs }),
     ...(!requester.isCustodian ? { requester: { serverId: requester.serverId, accountId: requester.accountId,
       machineId: requester.machineId, installationId: requester.installationId } } : {}),
   });

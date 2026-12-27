@@ -1,4 +1,5 @@
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { startOfLocalDayMs } from '@/utils/time/localDay';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -182,12 +183,6 @@ function OfflineActivityState(props: Readonly<{ serverId: string; machineId: str
     lastSeenAt={activity?.activeAt ?? null} testID={props.testID} />;
 }
 
-function startOfDay(at: number): number {
-  const date = new Date(at);
-  date.setHours(0, 0, 0, 0);
-  return date.getTime();
-}
-
 function ActivityContent(
   props: Readonly<{
     size: WidgetSizeV1;
@@ -320,7 +315,7 @@ function ActivityContent(
     );
   }
 
-  const today = startOfDay(Date.now());
+  const today = startOfLocalDayMs(Date.now());
   const todayCount = receipts.filter(
     (receipt) => receipt.entry.at >= today,
   ).length;
@@ -419,7 +414,7 @@ function groupByDay(
 }>[] {
   const groups: { dayStart: number; receipts: ActivityReceipt[] }[] = [];
   for (const receipt of receipts) {
-    const dayStart = startOfDay(receipt.entry.at);
+    const dayStart = startOfLocalDayMs(receipt.entry.at);
     const last = groups[groups.length - 1];
     if (last && last.dayStart === dayStart) last.receipts.push(receipt);
     else groups.push({ dayStart, receipts: [receipt] });
@@ -431,7 +426,7 @@ const ACTIVITY_WEEKDAY = Object.freeze({ weekday: 'long' } as const);
 
 function describeDay(dayStart: number, today: number): string {
   if (dayStart === today) return t('machines.widgets.body.activity.todayGroup');
-  if (dayStart === startOfDay(today - 1))
+  if (dayStart === startOfLocalDayMs(today - 1))
     return t('machines.widgets.body.activity.yesterdayGroup');
   return formatWithCachedDateTimeFormatter(dayStart, undefined, ACTIVITY_WEEKDAY);
 }

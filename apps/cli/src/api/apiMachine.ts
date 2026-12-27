@@ -4552,6 +4552,8 @@ export class ApiMachineClient {
                 });
             }),
         });
+        void this.refreshOperationProtocolCapabilitiesAdvertisement()
+            .catch((error) => logger.warn('[API MACHINE] Guard Activity capability publication failed', { error: serializeAxiosErrorForLog(error) }));
     }
 
     executeMachineGuardAction(args: Parameters<NonNullable<ActionExecutorDeps['machineGuardAction']>>[0]): Promise<unknown> {
@@ -6535,6 +6537,10 @@ export class ApiMachineClient {
         if (snapshot?.status === 'ready'
             && snapshot.features.capabilities.machines.scmStatusSnapshotPaging?.protocolVersions.includes(1) === true) {
             capabilities = { ...capabilities, scmStatusSnapshotPaging: { protocolVersions: [1] } };
+        }
+        if (this.machineGuardLocalAction && snapshot?.status === 'ready'
+            && snapshot.features.capabilities.machines.guardActivityViewerDay?.protocolVersions.includes(1) === true) {
+            capabilities = { ...capabilities, guardActivityViewerDay: { protocolVersions: [1] } };
         }
         if (!capabilities) return null;
         const personalBroker = this.providerBrokerAccountConnectionIngressLive

@@ -30,6 +30,42 @@ vi.mock('expo-image', () => ({ Image: 'Image' }));
 // Only RPC transport and native platform adapters are replaced. Journal persistence, projection, admission,
 // watch parking, recovery and the shared UI store all run their production code.
 describe('Guard Activity store through daemon routes', () => {
+  it('uses the viewer midnight for both Today rows and counts on list and watch', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'guard-activity-day-'));
+    const now = Date.UTC(2026, 11, 27, 4);
+    try {
+      const activity = await createActivityLog({ activeServerDir: directory, nowMs: () => now,
+        resourceSummary: { reportAutomaticAction: () => {} } });
+      const handlers = new Map<string, RpcHandler>();
+      const target = { serverId: 'home', machineId: 'machine', installationId: 'install', custodianAccountId: 'owner' };
+      registerDaemonMachineGuardRpcHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+        target: () => target, activity,
+        guard: { readView: async () => { throw new Error('Unexpected read'); }, watch: async () => { throw new Error('Unexpected watch'); },
+          watchWarnings: async () => { throw new Error('Unexpected warning watch'); } },
+        keepRunning: async () => ({ status: 'not_pending' }),
+      });
+      for (const [id, at] of [['previous', Date.UTC(2026, 11, 26, 22)], ['amsterdam', Date.UTC(2026, 11, 26, 23)], ['utc', Date.UTC(2026, 11, 27)]] as const) {
+        await activity.append({ v: 1, id, at, kind: 'stopped_session', rule: 'memory_guard', outcome: 'done',
+          attribution: { serverId: 'home', machineId: 'machine', accountId: 'owner', installationId: 'install' } });
+      }
+      const context = { signal: new AbortController().signal,
+        machineAdmission: { machineId: 'machine', installationId: 'install', custodianAccountId: 'owner',
+          actorAccountId: 'owner', role: 'manage' as const, encryptionMode: 'plain' as const },
+        verifyMachineAdmissionCurrent: async () => true };
+      for (const [dayStartMs, expected] of [
+        [Date.UTC(2026, 11, 26, 8), ['utc', 'amsterdam', 'previous']],
+        [Date.UTC(2026, 11, 26, 23), ['utc', 'amsterdam']],
+      ] as const) {
+        const request = { machineId: 'machine', serverId: 'home', range: 'today', dayStartMs };
+        const list = MachineGuardActivityListV1Schema.parse(await handlers.get(RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST)!(request, context));
+        expect(list.entries.map(row => row.id)).toEqual(expected);
+        expect(list.counts.stopped).toBe(expected.length);
+        const watch = MachineGuardActivityWatchResultV1Schema.parse(await handlers.get(RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH)!(request, context));
+        expect(watch).toMatchObject({ changed: true, list });
+      }
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
   it('materializes one cold list, shares demand, catches a capture/arm append and recovers with requester isolation', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'guard-activity-store-'));
     const now = Date.UTC(2026, 10, 30, 12);

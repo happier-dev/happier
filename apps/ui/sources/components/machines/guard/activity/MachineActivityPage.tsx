@@ -22,6 +22,7 @@ import { DEFAULT_MACHINE_GUARD_ACTIVITY_QUERY, type MachineGuardActivityQuery } 
 import { useMachineGuardActivity } from '@/sync/domains/machines/guard/useMachineGuardView';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
+import { startOfLocalDayMs } from '@/utils/time/localDay';
 
 import { MachineTabSubHead } from '@/components/machines/page/MachineTabSubHead';
 import { MachineFreshnessChip } from '@/components/machines/page/MachineFreshnessChip';
@@ -156,8 +157,7 @@ const ACTIVITY_DAY_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = { weekday: 'long
 
 /** "Today", "Yesterday", "Monday, October 6". */
 function formatActivityDay(dayStart: number): string {
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    const delta = Math.round((today.getTime() - dayStart) / 86_400_000);
+    const delta = Math.round((startOfLocalDayMs(Date.now()) - dayStart) / 86_400_000);
     if (delta === 0) return t('machineGuard.activity.today');
     if (delta === 1) return t('machineGuard.activity.yesterday');
     return formatWithCachedDateTimeFormatter(dayStart, undefined, ACTIVITY_DAY_FORMAT_OPTIONS);

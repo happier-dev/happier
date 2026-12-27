@@ -11,12 +11,7 @@ export function buildRecentSessionListDateGroupKey(dateKey: string): string {
     return `recent:day:${dateKey}`;
 }
 
-/** Local day labels change at midnight, including after a daylight-saving transition. */
-export function startOfNextLocalDayMs(nowMs: number): number {
-    const next = new Date(nowMs);
-    next.setHours(24, 0, 0, 0);
-    return next.getTime();
-}
+export { startOfNextLocalDayMs } from '@/utils/time/localDay';
 
 function toLocalDateKey(timestamp: number): string {
     const date = new Date(timestamp);

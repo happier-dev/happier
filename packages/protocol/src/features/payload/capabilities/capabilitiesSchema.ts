@@ -132,6 +132,7 @@ export const CapabilitiesSchema = lazyZodSchema(() => z.object({
       connectedAccountAuthentication: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
       scmComparisonIndexPaging: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
       scmStatusSnapshotPaging: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
+      guardActivityViewerDay: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
       poolSelectionBatch: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
       poolSessionPlacement: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
       sessionSpawn: z.catch(z.optional(MachineSessionSpawnProtocolCapabilityV1Schema), undefined),

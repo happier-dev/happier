@@ -6,6 +6,7 @@ import type { IconName } from '@/components/ui/icons/iconRegistry.generated';
 import { describeMachineTerminalLabel } from '@/components/machines/terminal/machineTerminalTitle';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { t } from '@/text';
+import { startOfLocalDayMs } from '@/utils/time/localDay';
 
 import { formatGuardClock, formatGuardDuration, guardKeepReasonLabel, guardLevelWord } from '../guardPresentation';
 
@@ -168,10 +169,9 @@ export function groupGuardActivityByDay(entries: readonly MachineGuardActivityRo
     freedMemoryBytes: number;
     inTrashBytes: number;
 }>[] {
-    const startOf = (at: number) => { const date = new Date(at); date.setHours(0, 0, 0, 0); return date.getTime(); };
     const groups = new Map<number, MachineGuardActivityRowV1[]>();
     for (const entry of entries.slice().sort((a, b) => b.at - a.at)) {
-        const day = startOf(entry.at);
+        const day = startOfLocalDayMs(entry.at);
         groups.set(day, [...(groups.get(day) ?? []), entry]);
     }
     return [...groups.entries()].sort((a, b) => b[0] - a[0]).map(([dayStart, dayEntries]) => ({

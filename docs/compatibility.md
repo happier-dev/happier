@@ -21185,6 +21185,16 @@ earlier daemon the warning read stays unavailable and the app keeps delivered
 notifications without starting the ambient Guard view. Aligned 0.3 daemon,
 Protocol and app builds restore live warning updates. No persisted shape changes.
 
+## Guard Activity Today (unreleased 0.3)
+
+The Guard Activity list Action and daemon watch accept the same optional
+viewer midnight, `dayStartMs`. The app sends it for Today only when the target
+machine advertises `guardActivityViewerDay`. The daemon publishes that
+capability after installing the Guard routes and confirming Home supports the
+capability. Without it, the app sends the original request and the daemon uses
+UTC midnight. The open Today watch refreshes at local midnight even if the
+journal has no new entries. No stored Activity format changes.
+
 ## Failed tests in a finished turn (unreleased 0.3)
 
 The end-of-turn facts (`AutomationSessionLifecycleFactsSchema`) may carry `testsFailed: true`, which starts

@@ -15,6 +15,7 @@ export const MACHINE_GUARD_ACTIVITY_RULES_V1 = ['memory_guard', 'idle_sessions',
 const id = () => z.string().check(z.minLength(1));
 const bytes = () => z.number().check(z.nonnegative());
 const count = () => z.number().check(z.int(), z.nonnegative());
+export const MachineGuardActivityDayStartV1Schema = lazyZodSchema(() => count());
 
 // Executable references are closed. Their JSON input is retained data, not admission:
 // the original Action must validate it and enforce its own approval before any effect.
