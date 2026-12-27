@@ -8483,6 +8483,35 @@ describe('WorkflowEditorHostScreen trigger save persistence (FIN-1209)', () => {
         expect(screen.findHostByTestId('session-lifecycle-attention-kind-decision')?.props['aria-pressed']).toBe(false);
         await screen.unmount();
     });
+    it('keeps the selected evaluator failure step when switching from Sentence to List', async () => {
+        await serveMountedDraftActionHome();
+        const base = createWorkflowDefinitionFixture();
+        const definition = createWorkflowDefinitionFixture({
+            ...base,
+            blocks: [{
+                kind: 'loop', id: 'review-loop', body: base.blocks,
+                repetition: { kind: 'evaluate', history: 'none', maxIterations: 2, evaluator: {
+                    kind: 'step', id: 'evaluate-review', input: [], result: { kind: 'text' }, decisionMode: { kind: 'yesno' },
+                    document: { text: 'Is the review complete?', references: [], attachments: [] },
+                    onFailure: { then: 'continue', steps: [{
+                        kind: 'wait', id: 'notify-reviewer',
+                        document: { text: 'Notify the reviewer', references: [], attachments: [] },
+                    }] },
+                } },
+            }],
+        });
+        const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: 'Review draft', definition });
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId }} />);
+        await vi.waitFor(() => expect(readBodyProps()?.draftStore.get().blocks[0]?.id).toBe('review-loop'));
+        await act(async () => readBodyProps()!.onChangeView('sentence'));
+        await screen.pressByTestIdAsync('workflow-editor-sentence-step:notify-reviewer');
+        expect(readBodyProps()?.selectedBlockId).toBe('notify-reviewer');
+        await act(async () => readBodyProps()!.onChangeView('steps'));
+        expect(readBodyProps()?.view).toBe('steps');
+        expect(readBodyProps()?.selectedBlockId).toBe('notify-reviewer');
+        await screen.unmount();
+    });
+
     it('keeps explicit Cron mode across the real editor Steps and Sentence presentations', async () => {
         await serveMountedDraftActionHome();
         const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: 'Weekly Cron draft',

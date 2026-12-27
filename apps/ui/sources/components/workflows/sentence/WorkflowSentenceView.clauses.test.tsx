@@ -53,7 +53,13 @@ const definition = WorkflowDefinitionV1Schema.parse({
   }],
   alwaysAtEnd: [{
     kind: 'loop', id: 'finish-up',
-    repetition: { kind: 'count', count: { kind: 'literal', value: 2 } },
+    repetition: {
+      kind: 'evaluate', history: 'none', maxIterations: 2,
+      evaluator: {
+        ...step('evaluate-finish'), decisionMode: { kind: 'yesno' },
+        onFailure: { then: 'continue', steps: [wait('notify-finish')] },
+      },
+    },
     body: [wait('archive')],
   }],
 });
@@ -100,6 +106,7 @@ describe('WorkflowSentenceView nested and failure clauses (Plan D UD3)', () => {
       's-sentence-clause:alert:body',
       's-sentence-clause:alert:always',
       's-sentence-clause:finish-up:body',
+      's-sentence-clause:evaluate-finish:onFailure',
     ]) {
       expect(screen.findByTestId(clause), clause).not.toBeNull();
     }
@@ -111,6 +118,7 @@ describe('WorkflowSentenceView nested and failure clauses (Plan D UD3)', () => {
       'page-owner',
       'close-alert',
       'archive',
+      'notify-finish',
     ]) {
       expect(
         screen.findByTestId(`s-sentence-step:${nested}`),
@@ -124,6 +132,8 @@ describe('WorkflowSentenceView nested and failure clauses (Plan D UD3)', () => {
     expect(onSelectBlock).toHaveBeenLastCalledWith('close-alert');
     await screen.pressByTestIdAsync('s-sentence-step:archive');
     expect(onSelectBlock).toHaveBeenLastCalledWith('archive');
+    await screen.pressByTestIdAsync('s-sentence-step:notify-finish');
+    expect(onSelectBlock).toHaveBeenLastCalledWith('notify-finish');
     await screen.unmount();
   });
 });

@@ -60,6 +60,7 @@ export function projectWorkflowSentenceLines(
     };
     if (block.kind === 'loop') {
       list(block.body, loopLead(block.repetition.kind), 'body');
+      if (block.repetition.kind === 'evaluate') children(block.repetition.evaluator, depth);
     } else if (block.kind === 'parallel') {
       block.branches.forEach((lane, index) => list(
         lane.blocks,
