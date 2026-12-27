@@ -1739,6 +1739,11 @@ it('adopts a Store pack through the Account writer and posts its published stick
     });
     expect(catalogReads).toEqual([catalogUrl]);
 
+    const { MediaPicture } = await import('@/components/ui/media/MediaPicture');
+    const postedSticker = {
+        uri: `data:image/png;base64,${originalImageBase64}`,
+        accessibilityLabel: 'Test blue dot',
+    };
     const messagesBefore = fixture.messages.length;
     const producerScreen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
         target={{ kind: 'discussion', address: { serverId }, discussionId }} active />
@@ -1761,8 +1766,9 @@ it('adopts a Store pack through the Account writer and posts its published stick
         const posted = fixture.messages.at(-1);
         if (!posted) throw new Error('Expected the mounted Discussion composer to persist the sticker');
         expect(posted.content).toMatchObject({ t: 'encrypted' });
-        // The posted message, now shown in the page, reads its exact pinned picture once, as every reader of it does.
-        await waitForHomeGovernance(() => expect(catalogReads).toEqual([catalogUrl, catalogUrl]));
+        await waitForHomeGovernance(() => expect(producerScreen.root.findAllByType(MediaPicture)
+            .map(({ props }) => props)).toContainEqual(expect.objectContaining(postedSticker)));
+        expect(catalogReads, 'the posted sticker uses the installed pack').toEqual([catalogUrl]);
 
         await producerScreen.unmount();
         producerMounted = false;
@@ -1773,22 +1779,18 @@ it('adopts a Store pack through the Account writer and posts its published stick
             kind: 'pack_asset', packId: publishedPackId, assetId: pack.items[0]!.id,
             version: source.version, label: pack.items[0]!.label,
         } } }] });
-        expect(catalogReads).toEqual([catalogUrl, catalogUrl]);
+        expect(catalogReads).toEqual([catalogUrl]);
         const { DiscussionMessageContent } = await import('./DiscussionMessageContent');
         const { PostedExpressionList } = await import('@/components/expressions/PostedExpressionList');
-        const { MediaPicture } = await import('@/components/ui/media/MediaPicture');
         const screen = consumerScreen = await renderScreen(<DiscussionMessageContent message={reopened} serverId={serverId}
             accountLifetime={accountLifetime} profile="transcript" />);
         await waitForHomeGovernance(() => {
             expect(screen.root.findAllByType(PostedExpressionList)).toHaveLength(1);
             const pictures = screen.root.findAllByType(MediaPicture);
             expect(pictures).toHaveLength(1);
-            expect(pictures[0]!.props).toMatchObject({
-                uri: `data:image/png;base64,${originalImageBase64}`,
-                accessibilityLabel: 'Test blue dot',
-            });
+            expect(pictures[0]!.props).toMatchObject(postedSticker);
         });
-        expect(catalogReads).toEqual([catalogUrl, catalogUrl, catalogUrl]);
+        expect(catalogReads, 'the reopened sticker uses the installed pack').toEqual([catalogUrl]);
     } finally {
         await consumerScreen?.unmount();
         if (producerMounted) await producerScreen.unmount();
