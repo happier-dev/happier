@@ -1126,12 +1126,7 @@ it.each([{ session: null, scene: 'first-run' }, { session: 'finished', scene: 'a
     },
 );
 
-it.each([
-    { workflowsOnSecondary: true, showsUnsupported: false },
-    { workflowsOnSecondary: false, showsUnsupported: true },
-])('uses the secondary Home’s advertised capability for the phone Active notice ($workflowsOnSecondary)', async ({
-    workflowsOnSecondary, showsUnsupported,
-}) => {
+it.each([true, false])('says the phone Active page is empty once every Home answered (secondary Home has Workflows: %s)', async (workflowsOnSecondary) => {
     const supportsWorkflows = (home: string) => home === 'beta' || workflowsOnSecondary;
     const homes = await serveSessionActionHome({
         homes: [
@@ -1190,15 +1185,15 @@ it.each([
                 .map(request => request.home))].sort();
             await waitForHomeGovernance(() => {
                 expect(homesReading('/v2/sessions/query')).toEqual(['alpha', 'beta']);
-                expect(homesReading(WORKFLOW_RUN_STORAGE_HTTP_PATH)).toEqual(['beta']);
+                // A Home without Workflows holds no Runs: it isn't asked, and nothing is missing from the page.
+                expect(homesReading(WORKFLOW_RUN_STORAGE_HTTP_PATH)).toEqual(workflowsOnSecondary ? ['alpha', 'beta'] : ['beta']);
                 const content = screen.getTextContent();
-                expect(content).toContain(t('sessionsList.queryIncompleteTitle'));
-                expect(content.includes(t('sessionsList.queryHomesNeedUpdateDescription'))).toBe(showsUnsupported);
-                expect(screen.findHostByTestId('sessions-library:active-empty')).toBeNull();
+                expect(content).not.toContain(t('sessionsList.queryIncompleteTitle'));
+                expect(content).not.toContain(t('sessionsList.queryHomesNeedUpdateDescription'));
+                expect(screen.findHostByTestId('sessions-library:active-empty')).not.toBeNull();
             });
 
-            // Only the active Home supplies the Run window. The same empty window
-            // can certify Active as empty once the view is limited to that Home.
+            // Limited to one Home, the page stays complete and empty.
             await act(async () => {
                 await updateEffectiveHomeViewState(current => ({
                     ...current, activeTargetKind: 'server', activeTargetId: beta.profileId,
