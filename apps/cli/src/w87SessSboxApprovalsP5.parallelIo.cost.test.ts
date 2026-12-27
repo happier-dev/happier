@@ -403,7 +403,6 @@ describe("W87 CLI Parallel I/O P5 cost contracts (Part 2: W2a, W2b, W3, W9, W12)
           }),
           resolveProjectHomeIdentity: async () => "home-w87",
           projectHomeId: "home-w87",
-          widgetHomeId: "home-w87",
           todoHomeBaseUrl: "https://home-w87.test",
           todoHomeServerId: "home-w87",
           homeAccountId: "acct-w87",

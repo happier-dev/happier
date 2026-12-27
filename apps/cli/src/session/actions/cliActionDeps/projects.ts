@@ -48,7 +48,7 @@ function isOrganizationPayload(payload: ProjectAccountRowPayloadV1): payload is 
 }
 export function createCliProjectActionDeps(
   params: Pick<CliActionDepsParams, 'serverId' | 'credentials' | 'isCredentialCurrent' | 'machineActionDirectTargetTransport' | 'projectAction' | 'projectWorkerAccountAction' | 'projectDefinitionAction' | 'serverHttpBaseUrl' | 'serverIdentityId' | 'token'>,
-  { readAdmittedProjectRows, actionOperationAction, callMachineAction, dispatchOriginalAccountMachineAction, isMachineActionServerScopeCurrent, executionRunActionFailure, isExecutionRunActionAbort, projectHomeAdmission, projectAccountAdmission, projectRowsAuthority, readProjectRows, resolveProjectHomeIdentity, withProjectHome, admitProjectRows, readProjectRequesterArtifact, projectHomeId, widgetHomeId, homeAccountId, todoHomeBaseUrl, todoHomeServerId, approvalsStore, exactHome }: Readonly<{
+  { readAdmittedProjectRows, actionOperationAction, callMachineAction, dispatchOriginalAccountMachineAction, isMachineActionServerScopeCurrent, executionRunActionFailure, isExecutionRunActionAbort, projectHomeAdmission, projectAccountAdmission, projectRowsAuthority, readProjectRows, resolveProjectHomeIdentity, withProjectHome, admitProjectRows, readProjectRequesterArtifact, projectHomeId, homeAccountId, todoHomeBaseUrl, todoHomeServerId, approvalsStore, exactHome }: Readonly<{
     readAdmittedProjectRows: CliAdmittedProjectRowsReader;
     actionOperationAction: NonNullable<ActionExecutorDeps['actionOperationAction']>;
     callMachineAction: CliMachineActionCall;
@@ -65,7 +65,6 @@ export function createCliProjectActionDeps(
     admitProjectRows: CliProjectAdmission['admitProjectRows'];
     readProjectRequesterArtifact: CliProjectAdmission['readProjectRequesterArtifact'];
     projectHomeId: string;
-    widgetHomeId: string;
     homeAccountId: string | null;
     todoHomeBaseUrl: string;
     todoHomeServerId: string;
@@ -472,12 +471,13 @@ export function createCliProjectActionDeps(
     projectWorkspaceRefs: async (args, context) => {
       // Usage can name an admitted native Project from another source namespace.
       // The checkout projection below still limits checkout choices to this Home.
+      const serverId = await resolveProjectHomeIdentity();
       const rows = await readAdmittedProjectRows({
         kinds: ['workspace-ref', 'project-organization'],
-        ...(args.includeUsageProjects ? {} : { serverId: await resolveProjectHomeIdentity() }),
+        ...(args.includeUsageProjects ? {} : { serverId }),
       }, context?.signal, context, args.actionId ?? 'action.options.resolve');
       if (!rows) return { ok: false, errorCode: 'project_account_access_denied', error: 'project_account_access_denied' };
-      const projected = projectProjectListV1({ serverId: widgetHomeId, workspaceRefs: rows.workspaceRefs, organizations: rows.organizations,
+      const projected = projectProjectListV1({ serverId, workspaceRefs: rows.workspaceRefs, organizations: rows.organizations,
         includeHidden: args.includeUsageProjects });
       return { workspaceRefs: projected.items.map(item => item.ref), ...(args.includeUsageProjects && {
         usageProjects: projectUsageOptionFacts([...projected.projectGroups, ...projected.hiddenProjectGroups], rows.organizations),

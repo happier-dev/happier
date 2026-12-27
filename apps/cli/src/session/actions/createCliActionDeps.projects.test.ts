@@ -2,7 +2,8 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import axios from 'axios';
 import * as fs from 'node:fs/promises';
 import { configuration } from '@/configuration';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { readSettings, writeSettings } from '@/persistence';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -148,6 +149,7 @@ describe('project definition exact Machine transport', () => {
 });
 
 function accountBoundary(options?: Readonly<{
+  homeIdentityId?: string;
   visibleUnpinned?: boolean;
   conflictFirstMutation?: boolean;
   memoryRows?: readonly AuthoringMemoryRowV1[];
@@ -155,17 +157,18 @@ function accountBoundary(options?: Readonly<{
   relationships?: readonly WorkspaceSyncRelationshipV1[];
   machinePresence?: MachinePresenceV1;
 }>) {
-  const ref = (id: string, serverId = 'home-a', machineId = 'machine-a') => ({
+  const homeIdentityId = options?.homeIdentityId ?? 'home-a';
+  const ref = (id: string, serverId = homeIdentityId, machineId = 'machine-a') => ({
     id, serverId, machineId, rootPath: `/work/${id}`, projectKey: id === 'second' ? 'first' : id, createdAtMs: 1,
   });
   const row = (key: ProjectAccountRowKeyV1, value: unknown) => ProjectAccountRowV1Schema.parse({
     key, revision: 2, content: { t: 'plain', v: { key, value } },
   });
   // "visible" was set up from a Source, so it is a Project the person added (owner 11-08: the list holds those).
-  const refs = [{ ...ref('visible'), source: { sourceId: 'visible-source', revision: 1 } }, ref('second', 'home-a', 'machine-b'), ref('first'), ref('visible', 'home-b')];
+  const refs = [{ ...ref('visible'), source: { sourceId: 'visible-source', revision: 1 } }, ref('second', homeIdentityId, 'machine-b'), ref('first'), ref('visible', 'home-b')];
   const rows = [
     ...refs.map(value => row({ kind: 'workspace-ref', serverId: value.serverId, id: value.id }, value)),
-    row({ kind: 'project-organization', serverId: 'home-a', projectKey: 'first' },
+    row({ kind: 'project-organization', serverId: homeIdentityId, projectKey: 'first' },
       { hidden: options?.visibleUnpinned !== true, pinned: options?.visibleUnpinned !== true, promptStack: options?.promptStack ?? [] }),
     ...(options?.relationships ? [row({ kind: 'relationship-graph' }, { relationships: options.relationships })] : []),
   ];
@@ -542,19 +545,33 @@ describe('projects.list through the real CLI Account composition', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
-  it('offers the visible checkouts of this Home as the typed Checkout input choices, through the admission the input validator uses', async () => {
-    accountBoundary({ visibleUnpinned: true });
-    const owner = executor();
+  it('offers the visible checkouts of the saved Home as typed Checkout choices in Session MCP', async () => {
+    const homeIdentityId = 'srv_project_home_a';
+    accountBoundary({ visibleUnpinned: true, homeIdentityId });
     const accountId = `project-account-${accountFixtureSequence}`;
-    const surface = { serverId: 'home-a', accountId, owner: { kind: 'home' as const } };
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const serverId = 'project-profile-a';
+    const serverUrl = 'https://home-a.test';
+    const previousSettings = await readSettings();
+    await writeSettings({ ...previousSettings, servers: { ...previousSettings.servers, [serverId]: {
+      id: serverId, name: 'Project Home', serverUrl, webappUrl: serverUrl, createdAt: 1, updatedAt: 1,
+      homeConnectionDescriptor: { v: 1, homeServerIdentityId: homeIdentityId, canonicalServerUrl: serverUrl, revision: 1,
+        endpoints: [{ kind: 'https', url: serverUrl }] },
+    } } });
+    onTestFinished(() => writeSettings(previousSettings));
+    const owner = createActionExecutor(createCliActionDeps({
+      token, credentials: { token, encryption: null }, sessionId: 'checkout-session', mode: 'plain', ctx: null,
+      serverId, serverHttpBaseUrl: serverUrl,
+    }));
+    const surface = { serverId, accountId, owner: { kind: 'home' as const } };
     const request = { consumer: { kind: 'widget' as const, surface, definition: { kind: 'builtin' as const, id: 'project_checkouts' } }, fieldPath: 'checkout' };
-    const result = await owner.execute('action.options.resolve', request, { surface: 'mcp', bypassApprovals: true, serverId: 'home-a' });
+    const result = await owner.execute('action.options.resolve', request, { surface: 'mcp', bypassApprovals: true, serverId });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { optionsSourceId: 'host-input:workspace' } });
     if (!result.ok) return;
     const options = (result.result as { options: readonly { value: { id: string; serverId: string; machineId: string } }[] }).options;
     // Another Home's checkout is not a choice, and a choice carries the complete ref the validator resolves.
     expect(options.map(option => option.value.id).sort()).toEqual(['first', 'second', 'visible']);
-    expect(options.every(option => option.value.serverId === 'home-a')).toBe(true);
+    expect(options.every(option => option.value.serverId === homeIdentityId)).toBe(true);
     expect(options.find(option => option.value.id === 'second')?.value).toMatchObject({ machineId: 'machine-b', rootPath: '/work/second' });
   });
 
