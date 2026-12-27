@@ -18,10 +18,22 @@ import {
 } from '@happier-dev/cli-common/systemTasks';
 import { createFakeTailscaleCli } from '@happier-dev/tests/testkit/tailscale/fakeTailscaleCli';
 import { buildLaunchdPlistXml, renderSystemdServiceUnit } from '@happier-dev/cli-common/service';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createFakeHappierCli, restoreEnvVar } from './fakeHappierCli.testkit.js';
 import { createHsetupSystemTaskRegistry } from './registry.js';
+
+// The default registry reads and saves this computer's own settings; no test may meet a person's.
+const ownHomeDir = process.env.HAPPIER_HOME_DIR;
+let testHomeDir: string;
+beforeEach(() => {
+  testHomeDir = mkdtempSync(join(tmpdir(), 'happier-registry-home-'));
+  process.env.HAPPIER_HOME_DIR = testHomeDir;
+});
+afterEach(() => {
+  restoreEnvVar('HAPPIER_HOME_DIR', ownHomeDir);
+  rmSync(testHomeDir, { recursive: true, force: true });
+});
 
 function prepareInstalledDaemonFixture(cliPath: string): void {
   const homeDir = join(cliPath, '..');

@@ -13,6 +13,7 @@ it('preserves the native operator refusal through secure-access setup without UR
       stderr: "sending serve config: 401 Unauthorized: must be root, or be an operator and able to run 'sudo tailscale' to serve a path or Unix socket\n/private/operator/path token=private-token",
     }],
   });
+  vi.stubEnv('HAPPIER_HOME_DIR', dirname(fakeCli.cliPath));
   vi.stubEnv('HAPPIER_TAILSCALE_BIN', fakeCli.cliPath);
   vi.stubEnv('HAPPIER_FAKE_TAILSCALE_STATE_PATH', join(dirname(fakeCli.cliPath), 'scenario.json'));
   vi.stubEnv('HAPPIER_FAKE_TAILSCALE_LOG_PATH', join(dirname(fakeCli.cliPath), 'invocations.log'));
