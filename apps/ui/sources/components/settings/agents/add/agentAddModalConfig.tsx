@@ -216,18 +216,24 @@ export function AgentAddModal(props: AgentAddModalProps & Readonly<{
     onClose();
   }, [onAddedStay, onClose]);
   const command = useAcpBackendEditor({ backendId: null, onCreated, onDiscard: onClose }, mode === 'command');
+  const saveDraft = React.useCallback(() => command.save(onAddedStay), [command.save, onAddedStay]);
   const { requestExit } = useAuthoringDraftExitGuard({
     isDirty: command.dirty,
     isDirtyRef: command.dirtyRef,
     onDiscard: command.discard,
-    onSave: command.save,
+    onSave: saveDraft,
     onContinue: onClose,
   });
   React.useLayoutEffect(() => {
     registerDismissGuard?.(requestExit);
     return () => registerDismissGuard?.(undefined);
   }, [registerDismissGuard, requestExit]);
-  return <AgentAddController {...props} renderCommand={command.render} onModeChange={setMode}>
+  const openAdded = React.useCallback(async (definitionId: string) => {
+    if (!await requestExit()) return;
+    onAddedStay(definitionId);
+    onClose();
+  }, [onAddedStay, onClose, requestExit]);
+  return <AgentAddController {...props} renderCommand={command.render} onModeChange={setMode} onOpenAdded={openAdded}>
     {config => <CapabilityAddModalBody {...props} config={config} />}
   </AgentAddController>;
 }
@@ -235,11 +241,12 @@ export function AgentAddModal(props: AgentAddModalProps & Readonly<{
 /** Reuse the selected-read, plugin handoff and setup/receipt controller in every listing host. */
 export function AgentAddController(props: AgentAddModalProps & Readonly<{
   openRoute?: (href: Href) => void;
+  onOpenAdded?: (definitionId: string) => void | Promise<void>;
   renderCommand?: () => React.ReactNode;
   onModeChange?: (key: string) => void;
   children: (config: CapabilityAddModalConfig<AgentAddRow>, resolving: boolean) => React.ReactNode;
 }>): React.ReactNode {
-  const { params, onAddedStay, onClose, onModeChange, openRoute, renderCommand } = props;
+  const { params, onAddedStay, onClose, onModeChange, openRoute, onOpenAdded, renderCommand } = props;
   const router = useRouter();
   const openPluginReview = React.useCallback((href: ReturnType<typeof buildPluginListingRoute>) => {
     if (openRoute) return openRoute(href);
@@ -625,7 +632,9 @@ export function AgentAddController(props: AgentAddModalProps & Readonly<{
                     label: t('capabilities.agentAdd.openAgent', {
                       name: agent?.name ?? row.summary.title,
                     }),
-                    onPress: () => { if (rowCurrent(row)) params.onOpenDefinition(addedState.definitionId); },
+                    onPress: () => {
+                      if (rowCurrent(row)) return (onOpenAdded ?? params.onOpenDefinition)(addedState.definitionId);
+                    },
                   },
                   ...(openRoute ? { onDone: onClose } : {}),
                 },
@@ -681,6 +690,7 @@ export function AgentAddController(props: AgentAddModalProps & Readonly<{
       groups,
       machines,
       onAddedStay,
+      onOpenAdded,
       params,
       query,
       changeQuery,

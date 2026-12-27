@@ -272,7 +272,7 @@ export function useAcpBackendEditor(props: AcpBackendEditorProps, presented = tr
         router.replace(pendingHref as never);
     }, [dirty, layoutMode, pendingHref, router]);
 
-    const save = React.useCallback(async (): Promise<boolean> => {
+    const save = React.useCallback(async (onCreated = props.onCreated): Promise<boolean> => {
         if (!settingsLoaded || !authority || !capturedScope || !isEditorCurrent()) return false;
         const candidate: Draft = {
             ...effectiveDraft,
@@ -323,7 +323,7 @@ export function useAcpBackendEditor(props: AcpBackendEditorProps, presented = tr
                 : saved,
             identifiersEdited: true, errors: {}, authority: acknowledgedAuthority }));
         if (isNew) {
-            if (props.onCreated) props.onCreated(saved.id);
+            if (onCreated) onCreated(saved.id);
             else setPendingHref(createCustomAcpAgentSettingsRoute(saved.id));
         }
         return true;
@@ -429,7 +429,7 @@ export function useAcpBackendEditor(props: AcpBackendEditorProps, presented = tr
                     testID: `${TEST_ID}.save`,
                     title: t('common.save'),
                     disabled: !settingsLoaded || (!dirty && !isNew),
-                    onPress: save,
+                    onPress: () => save(),
                 },
                 menu: <PageHeaderMenu testID={`${TEST_ID}.menu`} actions={menuActions} />,
             }}

@@ -260,6 +260,7 @@ describe('Skills Add modal through the real Account and registry owners', () => 
 
     it('keeps Write in the modal, preserves its draft on mode visits, and creates only on Add', async () => {
         const { home, sourceId, externalRequests } = await createRegistrySourcesUiHome('modal-write');
+        const { Modal } = await import('@/modal');
         const onClose = vi.fn(), onAdded = vi.fn();
         const screen = await renderScreen(<SkillAddModal onClose={onClose} params={{ modeKey: 'write', sourceId, onAdded }} />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('skill.draft.header')).not.toBeNull());
@@ -273,12 +274,19 @@ describe('Skills Add modal through the real Account and registry owners', () => 
         await React.act(async () => screen.findByType(SkillInstructionsSection).props.draft.onChange(text));
         expect(home.boundary.list()).toHaveLength(0);
         await React.act(async () => screen.pressByTestId('skills.add:mode:link'));
+        await React.act(async () => screen.changeTextByTestId('skills.add.link.url', 'https://github.com/fixture/unfinished'));
         await React.act(async () => screen.pressByTestId('skills.add:mode:write'));
         expect(screen.findByType(SkillInstructionsSection).props.draft.text).toBe(text);
         await screen.pressByTestIdAsync('skills.add:primary');
         await waitForHomeGovernance(() => expect(home.boundary.list()).toHaveLength(1));
         await waitForHomeGovernance(() => expect(screen.findByTestId('skills.add:open-added')).not.toBeNull());
+        vi.mocked(Modal.alert).mockClear();
         await screen.pressByTestIdAsync('skills.add:open-added');
+        expect(Modal.alert).toHaveBeenCalledOnce();
+        expect(onClose).not.toHaveBeenCalled();
+        expect(onAdded).not.toHaveBeenCalled();
+        await React.act(async () => vi.mocked(Modal.alert).mock.calls[0]![2]!.find(button => button.style === 'destructive')!.onPress!());
+        expect(onClose).toHaveBeenCalledOnce();
         expect(onAdded).toHaveBeenCalledExactlyOnceWith(home.boundary.list()[0]!.id);
         expect(home.boundary.list()).toHaveLength(1);
     });

@@ -338,7 +338,7 @@ describe('CapabilityAddModalBody', () => {
     expect(body.nodes('add:detail:pdf').length).toBeGreaterThan(0);
   });
 
-  it('after a stay add, the footer offers the added item and Done, and Done closes the dialog', async () => {
+  it('lets Open own departure and closes on Done when it has no continuation', async () => {
     const openAdded = vi.fn();
     const body = await renderBody(
       async (skill) => ({ itemId: `skill-${skill.name}`, then: 'stay' }),
@@ -351,9 +351,9 @@ describe('CapabilityAddModalBody', () => {
     expect(body.nodes('add:primary')).toHaveLength(0);
     await body.press('add:open-added');
     expect(openAdded).toHaveBeenCalledTimes(1);
-    expect(body.onClose).toHaveBeenCalledTimes(1);
+    expect(body.onClose).not.toHaveBeenCalled();
     await body.press('add:done');
-    expect(body.onClose).toHaveBeenCalledTimes(2);
+    expect(body.onClose).toHaveBeenCalledOnce();
     expect(body.onAdded).not.toHaveBeenCalled();
   });
 

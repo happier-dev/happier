@@ -275,6 +275,36 @@ it.each([['adds on one press', false], ['asks once where the person chose Ask', 
     expect(questions() - before).toBe(ask ? 1 : 0);
 });
 
+it('opens an added registry Agent once after discarding a command draft', async () => {
+    const boundary = await setup('registry-open-with-draft');
+    const params = { ...callbacks(), sourceId: ACP };
+    const { Modal } = await import('@/modal');
+    const { openAgentAddModal } = await import('./agentAddModalConfig');
+    openAgentAddModal(params);
+    const opened = vi.mocked(Modal.show).mock.calls.at(-1)![0];
+    const onClose = () => {
+        void Promise.resolve(opened.onDismissRequest?.('action')).then(allowed => {
+            if (allowed !== false) opened.onRequestClose?.();
+        });
+    };
+    const screen = await renderSettingsView(React.createElement(opened.component, { ...opened.props, onClose }));
+    await screen.pressByTestIdAsync('agents.add:mode:command');
+    await act(async () => screen.changeTextByTestId('settings.acpCatalog.backendEditor.command', 'sample-agent'));
+    await screen.pressByTestIdAsync('agents.add:mode:browse');
+    const stage = screen.findAll(node => node.props.testID === 'agents.add:collection:stage' && typeof node.props.onLayout === 'function')[0]!;
+    await act(async () => stage.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1080, height: 600 } } }));
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('agents.add:primary')?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync('agents.add:primary');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('agents.add:open-added')).not.toBeNull());
+    vi.mocked(Modal.alert).mockClear();
+    await screen.pressByTestIdAsync('agents.add:open-added');
+    expect(Modal.alert).toHaveBeenCalledOnce();
+    expect(params.onOpenDefinition).not.toHaveBeenCalled();
+    await act(async () => vi.mocked(Modal.alert).mock.calls[0]![2]!.find(button => button.style === 'destructive')!.onPress!());
+    expect(params.onOpenDefinition).toHaveBeenCalledExactlyOnceWith(expect.any(String));
+    expect(boundary.acpWrites()).toBe(1);
+});
+
 it('withdraws catalog demand while source administration is open, then reads current results on return', async () => {
     const { fixture, plugins } = await setup('source-demand');
     const calls = observeReads();

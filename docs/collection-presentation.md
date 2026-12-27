@@ -723,7 +723,10 @@ the default and page scrolling retains its header in the page flow. Add uses
 this placement so its detail starts beside the tools rather than below them.
 The Add detail places its single primary immediately after identity/purpose
 through `CapabilityAddDetailAction`; `detailFooter` supplies that operation's
-descriptor. Input batch footers keep their separate scope.
+descriptor. After an add that stays open, the dialog's Open and custom Done
+callbacks own the departure, including any unsaved-draft decision. Done
+without a callback uses the normal dialog close. Input batch footers keep
+their separate scope.
 Collection's keyboard hint reserves “Escape → table” for table presentation;
 list presentation says “close”, including when the enclosing dialog owns Escape.
 

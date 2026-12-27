@@ -807,7 +807,7 @@ function AddCollection<Item>(
             ? 'secondary'
             : 'primary'
         }
-        onCloseDialog={props.onClose}
+        onDone={props.onClose}
         onPrimaryDone={(result) => {
           if (result.then === 'stay' || activeKey.current !== key
             || activeQuery.current !== props.search?.value) {
@@ -1129,7 +1129,8 @@ function AddDetail<Item>(
     beginOperation: () => boolean;
     finishOperation: (error: string | null) => void;
     primaryDisplay: 'primary' | 'secondary';
-    onCloseDialog: (() => void) | undefined;
+    onCloseDialog?: (() => void) | undefined;
+    onDone?: () => void;
     onPrimaryDone: (
       result: Readonly<{ itemId: string; then?: 'close' | 'stay' }>,
     ) => void;
@@ -1196,7 +1197,7 @@ function AddDetail<Item>(
               display={nextLeads ? 'secondary' : props.primaryDisplay}
               onPress={() => {
                 props.onCloseDialog?.();
-                afterAdd.onDone?.();
+                (afterAdd.onDone ?? props.onDone)?.();
               }}
               testID={`${props.testID}:done`}
             />,

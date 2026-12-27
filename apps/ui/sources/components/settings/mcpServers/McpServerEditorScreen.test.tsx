@@ -983,7 +983,11 @@ async function renderEditorScreen(
           ...(options.registry ? { sourceId: options.registry.sourceId } : {}),
           onAdded: routerReplaceSpy,
         }}
-        onClose={routerBackSpy}
+        onClose={() => {
+          void Promise.resolve(options.dismissGuard?.current?.('action')).then((allowed) => {
+            if (allowed !== false) routerBackSpy();
+          });
+        }}
         registerDismissGuard={
           options.dismissGuard
             ? (guard) => {
@@ -1385,11 +1389,16 @@ describe('McpServerEditorScreen', () => {
   });
   it('lands on one catalog result and adds its reviewed pin through the real MCP Add entry', async () => {
     const registry = createMcpAddRegistryFixture();
+    const dismissGuard = { current: null as CustomModalDismissGuard | null };
     const screen = await renderEditorScreen({
       addModal: true,
       addMode: 'catalog',
       registry,
+      dismissGuard,
     });
+    await act(async () => screen.pressByTestId('mcp.add:mode:paste'));
+    await typeConfig(screen, 'mcp.add.paste.input', 'unfinished-paste-draft');
+    await act(async () => screen.pressByTestId('mcp.add:mode:catalog'));
     const stage = screen
       .findAllByTestId('mcp.add:collection:stage')
       .find((node) => typeof node.props.onLayout === 'function');
@@ -1504,7 +1513,9 @@ describe('McpServerEditorScreen', () => {
     const created = McpServersSettingsV1Schema.parse(
       liveMcpSettings,
     ).servers.find((server) => server.origin?.kind === 'registry')!;
-    expect(routerReplaceSpy).toHaveBeenCalledWith(created.id, {
+    expect(modalAlertSpy).toHaveBeenCalledTimes(1);
+    expect(routerBackSpy).toHaveBeenCalledTimes(1);
+    expect(routerReplaceSpy).toHaveBeenCalledExactlyOnceWith(created.id, {
       afterAdd: true,
     });
     expect(rowMutationRequests).toHaveLength(1);
