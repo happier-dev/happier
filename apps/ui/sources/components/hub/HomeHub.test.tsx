@@ -846,6 +846,19 @@ describe('HomeHub', () => {
         expect(screen.findAllByTestId('home-unreachable-retry').length).toBeGreaterThan(0);
     });
 
+    it('says it on a phone in the lead that stands above the floating bar', async () => {
+        settings.viewport = { width: 390, height: 900 };
+        const screen = await renderHome();
+        await vi.waitFor(() => expect(screen.findByTestId('home-hero')).not.toBeNull());
+        publishAppliedActiveServerRuntimeAvailability(true);
+        await act(async () => { storage.setState({ endpointStatus: 'offline', socketStatus: 'disconnected', endpointReason: null, syncError: null }); });
+        const retry = screen.findByTestId('home-unreachable-retry');
+        expect(retry).not.toBeNull();
+        let inLead = false;
+        for (let node = retry?.parent ?? null; node; node = node.parent) if (node.props?.testID === 'home-hub.fold-lead') inLead = true;
+        expect(inLead).toBe(true);
+    });
+
     it('holds a quiet page while it is not known yet whether a machine can run a session', async () => {
         settings.guidanceKind = 'loading';
         const loading = await renderHome();

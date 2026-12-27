@@ -837,18 +837,21 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
             {customizeOpen ? null : <View ref={customizeRef} collapsable={false}><HubCustomizeButton onPress={openCustomize} /></View>}
         </View>
     );
+    // The widgets' reads wait on the Home: one line says why, and the sections keep their room. A visible
+    // column already says it above its own rows.
+    const homeNotice = homeUnavailable && !columnSaysHome ? (
+        <HomeHubReadingColumn>
+            <ItemGroup surface="none"><HomeReachabilityGate variant="line">{null}</HomeReachabilityGate></ItemGroup>
+        </HomeHubReadingColumn>
+    ) : null;
+    // Under a phone's hero the notice is part of the lead the hero's foot keeps above the floating bar.
+    const noticeInLead = phone && heroActive;
     const sections = (
         <>
             <React.Suspense fallback={null}>
                 {customizeOpen ? <HomeCustomizeBar onDone={closeCustomize} interactionBoundaryRef={contentRef} /> : null}
             </React.Suspense>
-            {/* The widgets' reads wait on the Home: one line says why, and the sections keep their room. A visible
-                column already says it above its own rows. */}
-            {homeUnavailable && !columnSaysHome ? (
-                <HomeHubReadingColumn>
-                    <ItemGroup surface="none"><HomeReachabilityGate variant="line">{null}</HomeReachabilityGate></ItemGroup>
-                </HomeHubReadingColumn>
-            ) : null}
+            {noticeInLead ? null : homeNotice}
             {heroComposer ? null : phoneLead}
             <React.Suspense fallback={null}>
                 {briefOpen ? <HomeHubReadingColumn><VoiceBriefBlock onClose={() => setBriefOpen(false)} /></HomeHubReadingColumn> : null}
@@ -932,7 +935,8 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
                         {/* The present and Customize sit on the column the hero and the composer share, right under the
                             composer: what waits in the Inbox is said at the fold, before what finished while you were away.
                             On a phone this lead stands whole above the floating bar: the hero's foot is measured by it. */}
-                        <View ref={heroFrame.foldLeadRef} onLayout={heroFrame.measure}>
+                        <View testID="home-hub.fold-lead" ref={heroFrame.foldLeadRef} onLayout={heroFrame.measure}>
+                            {noticeInLead ? homeNotice : null}
                             <HomeHubReadingColumn>
                                 <ItemGroup surface="none">
                                     <View style={styles.statusRow}>

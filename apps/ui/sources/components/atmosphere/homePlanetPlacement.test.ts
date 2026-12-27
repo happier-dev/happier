@@ -70,8 +70,11 @@ describe('Home atmosphere rhythm (lab layout())', () => {
     expect(foot).toBe(844 - 84 - 400 - 150 - HOME_PHONE_HERO_FOOT_PX);
     // A taller bar (labels, a docked Voice Island) or larger text ends the hero sooner by exactly that much.
     expect(homeRiseFoot({ paneHeight: 844, aboveBottom: 400, fold: { coveredBelow: 104, leadHeight: 150 } })).toBe(foot - 20);
-    // A short phone keeps the planet's whole ordered fade: the foot never drops under it.
-    expect(homeRiseFoot({ paneHeight: 667, aboveBottom: 330, fold })).toBe(140);
+    // A lead made taller by the Home's notice still fits a short phone, whose ordered fade is 90 px.
+    const notice = { coveredBelow: 56, leadHeight: 100 };
+    expect(homeRiseFoot({ paneHeight: 740, aboveBottom: 455, fold: notice })).toBe(740 - 56 - 455 - 100 - HOME_PHONE_HERO_FOOT_PX);
+    // The foot never drops under that whole fade.
+    expect(homeRiseFoot({ paneHeight: 667, aboveBottom: 330, fold })).toBe(100);
   });
   it("ends the ordered planet fade 14 pixels above the next section", () => {
     expect(

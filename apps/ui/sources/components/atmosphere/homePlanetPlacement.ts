@@ -72,10 +72,12 @@ export function homeHorizonBand(
 
 /**
  * Rise's foot: the space under the hero where the planet's body fades out in order. The lab keeps "Your
- * Home" in view just above the fold, so the foot ends there; it never shortens the ordered fade (130 px
- * plus its 4 px and 6 px margins) and never grows past the lab's 200 px under the hero's own 52.
+ * Home" in view just above the fold, so the foot ends there; it never shortens the ordered fade (130 px, a
+ * phone's 90, plus its 4 px and 6 px margins) and never grows past the lab's 200 px under the hero's own 52.
  */
-const RISE_FOOT_MIN_PX = 140;
+const RISE_FADE_PX = 130;
+const RISE_PHONE_FADE_PX = 90;
+const RISE_FADE_MARGINS_PX = 10;
 const RISE_FOOT_MAX_PX = 252;
 /** From the hero's foot to the fold: the gap to the first section, its header row and about 40 px under it. */
 const RISE_FOLD_RESERVE_PX = 100;
@@ -90,7 +92,8 @@ export function homeRiseFoot(
   const room = input.fold
     ? input.paneHeight - input.fold.coveredBelow - input.aboveBottom - input.fold.leadHeight - HOME_PHONE_HERO_FOOT_PX
     : input.paneHeight - input.aboveBottom - RISE_FOLD_RESERVE_PX;
-  return Math.round(Math.max(RISE_FOOT_MIN_PX, Math.min(RISE_FOOT_MAX_PX, room)));
+  const shortest = (input.fold ? RISE_PHONE_FADE_PX : RISE_FADE_PX) + RISE_FADE_MARGINS_PX;
+  return Math.round(Math.max(shortest, Math.min(RISE_FOOT_MAX_PX, room)));
 }
 
 export function homeRiseFootFade(
@@ -98,7 +101,7 @@ export function homeRiseFootFade(
 ) {
   const end = input.nextTop - 14;
   return {
-    from: Math.max(input.aboveBottom + 4, end - (input.phone ? 90 : 130)),
+    from: Math.max(input.aboveBottom + 4, end - (input.phone ? RISE_PHONE_FADE_PX : RISE_FADE_PX)),
     to: end,
   };
 }
