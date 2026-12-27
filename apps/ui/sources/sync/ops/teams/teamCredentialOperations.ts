@@ -61,6 +61,7 @@ import {
 } from '@happier-dev/protocol/teams';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { PlannedSessionTeamCredentialContextV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { PrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
@@ -215,6 +216,7 @@ export function discoverEntitledTeamCredentialResources(params: Readonly<{
     application?: ProviderBrokerApplicationBindingV1;
     applications?: readonly ProviderBrokerApplicationBindingV1[];
     executionMachineId?: string;
+    plannedSession?: PlannedSessionTeamCredentialContextV1;
     cursor?: string;
     shouldContinue: () => boolean;
     actionContext?: Pick<ActionExecutorContext, 'surface' | 'authority' | 'actionCaller'>;
@@ -227,6 +229,7 @@ export function discoverEntitledTeamCredentialResources(params: Readonly<{
             ...(params.application ? { application: params.application } : {}),
             ...(params.applications ? { applications: params.applications } : {}),
             ...(params.executionMachineId ? { executionMachineId: params.executionMachineId } : {}),
+            ...(params.plannedSession ? { plannedSession: params.plannedSession } : {}),
             ...(params.cursor ? { cursor: params.cursor } : {}) },
         parse: value => TeamCredentialResourceDiscoveryPageV1Schema.parse(value),
         executorOptions: { homeDomainReadCurrentness: params.shouldContinue },

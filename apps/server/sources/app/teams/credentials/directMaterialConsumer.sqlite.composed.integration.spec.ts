@@ -716,6 +716,8 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         const [owner, recipient, outsider] = await Promise.all(Array.from({ length: 3 }, () =>
             db.account.create({ data: { encryptionMode: 'plain' } })));
         const team = await db.team.create({ data: { name: 'Shared Provider catalog' } });
+        const otherTeam = await db.team.create({ data: { name: 'Other Team' } });
+        await db.teamMembership.create({ data: { teamId: otherTeam.id, accountId: recipient!.id, role: 'member' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner!.id, role: 'owner' } });
         const member = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient!.id, role: 'member' } });
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: recipient!.id,
@@ -735,7 +737,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         const sourceVersion = 'direct-provider-catalog-v1';
         const resource = await db.teamCredentialResource.create({ data: {
             teamId: team.id, custodianAccountId: owner!.id, displayName: storedPlainPrivateLabel('Shared Provider'),
-            disclosureCeiling: 'direct_allowed', sessionUsePolicy: 'personal_allowed',
+            disclosureCeiling: 'direct_allowed', sessionUsePolicy: 'team_context_required',
             sourceBindingJson: JSON.stringify(source),
             requestPolicyJson: JSON.stringify({ allowedModelIds: [allowed], allowedProtocolKinds: ['openai_responses'], reasoningEffort: null }),
             memberGrants: { create: { teamMembershipId: member.id, deliveryMode: 'direct' } },
@@ -826,8 +828,9 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         app.decorate('machineDaemonPresence', { in: () => ({ fetchSockets: async () => [] }) });
         app.decorate('forwardRpcForUser', createServerRpcForwarder({ io }));
         registerTeamCredentialResourceRoutes(app);
-        const pick = (executionMachineId?: string) => post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, {
-            teamIds: [team.id], resourceIds: [resource.id], application, ...(executionMachineId ? { executionMachineId } : {}) });
+        const pick = (executionMachineId?: string, primaryTeamId = team.id) => post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, {
+            teamIds: [team.id], resourceIds: [resource.id], application,
+            ...(executionMachineId ? { executionMachineId, plannedSession: { primaryTeamId, teamVisibilityTeamIds: [] } } : {}) });
         try {
             const noMachine = await pick();
             expect(noMachine.statusCode, noMachine.body).toBe(200);
@@ -839,8 +842,13 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                 application, availability: 'available', direct: { sourceMemberKey, sourceVersion } })]);
             expect(picker.body).not.toContain(key);
             expect(vendor).toHaveBeenCalled();
+            const refused = await pick(machine.id, otherTeam.id);
+            expect(refused.statusCode, refused.body).toBe(200);
+            expect(TeamCredentialResourceDiscoveryPageV1Schema.parse(refused.json()).resources[0]).toMatchObject({
+                readiness: { kind: 'policy_denied', reason: 'team_context_required' }, providerModels: [],
+            });
             const { kind: _catalogDiscriminator, ...selection } = rows![0]!.selection;
-            const session = await db.session.create({ data: { accountId: recipient!.id,
+            const session = await db.session.create({ data: { accountId: recipient!.id, primaryTeamId: team.id,
                 tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
             const binding = sessionModelSelectionV2TeamBindingIntent({ v: 2, updatedAt: 1, ref: { source: 'team_resource', ...selection } },
                 { application: rows![0]!.application, executionMachineId: machine.id });
@@ -855,7 +863,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                 readCatalog: () => readSessionTeamCredentialProviderModels({
                     homeDomainAction: async request => (await post(catalogPath, request.input as object)).json(),
                     lease, agentId: 'codex', agentTargetKey: selection.agentTargetKey, resourceId: selection.resourceId,
-                    teamId: selection.teamId, deliveryMode: 'direct', executionMachineId: machine.id, signal, application,
+                    teamId: selection.teamId, deliveryMode: 'direct', executionMachineId: machine.id, sessionId: session.id, signal, application,
                 }),
                 openTeamDirect: createDaemonTeamCredentialDirectMaterialOpen({ clientOpen: materialClient.open,
                     workerMachineId: machine.id, signal }),
@@ -870,9 +878,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             }, accountId);
             expect((await catalogOpen(outsiderMachine.id)).json()).toEqual({ status: 'unavailable', reason: 'access_removed' });
             expect((await catalogOpen(outsiderMachine.id, outsider!.id)).json()).toEqual({ status: 'unavailable', reason: 'access_removed' });
-            await db.teamCredentialResource.update({ where: { id: resource.id }, data: { sessionUsePolicy: 'team_context_required' } });
             expect((await catalogOpen(machine.id)).json()).toEqual({ error: 'team_context_required' });
-            await db.teamCredentialResource.update({ where: { id: resource.id }, data: { sessionUsePolicy: 'personal_allowed' } });
             await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: resource.id } });
             expect((await catalogOpen(machine.id)).json()).toEqual({ status: 'unavailable', reason: 'access_removed' });
             await expect(start(allowed)).rejects.toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'access_removed' });

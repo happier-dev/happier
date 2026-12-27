@@ -273,6 +273,26 @@ describe('SessionModelPicker', () => {
         expect(withdrawn?.props.accessibilityLabel).toContain(t('teams.credentials.detail.notFound'));
         await favoriteScreen.unmount();
     });
+    it.each([
+        ['team_context_required', 'session.startFailure.teamCredentialBinding.runTeamContextRequired'],
+        ['team_visibility_required', 'session.startFailure.teamCredentialBinding.runTeamVisibilityRequired'],
+    ] as const)('renders the Team requirement %s when a shared connection returns no selectable models', async (reason, messageKey) => {
+        const { selection, resource } = brokeredTeamModelFixture();
+        const readiness = { kind: 'policy_denied', reason } as const;
+        const screen = await renderScreen(<SessionModelPicker agentTargetKey={selection.agentTargetKey}
+            declarationContext={{ kind: 'account' }} nativeModels={[]} providerGroups={[]} providerProjectionAuthoritative
+            teamCredentialResources={[{ ...resource, allowedRoutes: ['direct'], mayReceiveDirect: true,
+                mayBroker: false, directMaterialState: 'current', readiness, providerModels: [], recoveryAction: null }]}
+            onRecoverTeamCredentialResource={vi.fn()}
+            teamCredentialDisplayNames={{ [resource.id]: 'Shared connection' }} teamNameById={{ [resource.teamId]: 'Studio' }}
+            selected={null} onSelect={() => {}} />);
+        await screen.pressByTestIdAsync('selection-list-section-disclosure:unavailable');
+        expect(screen.getTextContent()).toContain(t(messageKey));
+        const statusKey = JSON.stringify(['section-status', `team-resource:${resource.teamId}:${resource.id}`]);
+        const refusal = screen.findByTestId(`model-picker-overlay-option:${statusKey}`);
+        expect(refusal?.props.disabled).toBe(true);
+    });
+
     it('selects the runtime-applied Team row rather than a same-model Built-in row after a V1 launch', async () => {
         const { selection, active, resource } = brokeredTeamModelFixture();
         const metadata = MetadataSchema.parse({ path: '/workspace', host: 'test',

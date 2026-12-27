@@ -7,6 +7,7 @@ import { createProviderEndpointSetFingerprintV2 } from '@happier-dev/protocol/pr
 import { DaemonProviderModelProjectionResponseV1Schema, type DaemonProviderModelProjectionRequestV1, type DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import type { TeamCredentialDirectMaterialOpener } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
+import { TeamCredentialSessionPolicyRefusalV1Schema } from '@happier-dev/protocol/teams/credentials/resourceReadinessV1';
 
 import { presentProviderCatalogObservation } from '@/providers/catalog/assemble';
 import { awaitWithinProviderOperation, type ProviderOperationLifetime } from '@/providers/operationLifetime';
@@ -36,10 +37,16 @@ export async function projectDirectProviderConnectionSourceCatalog(input: Readon
     const opened = await awaitWithinProviderOperation(input.open({
       teamId: selector.teamId, resourceId: selector.resourceId, sourceMemberKey: selector.sourceMemberKey,
       slot: { kind: 'provider_model' },
-      consumer: { kind: 'provider_model_catalog', machineId, expectedResourceRevision: selector.expectedResourceRevision },
+      consumer: { kind: 'provider_model_catalog', machineId, expectedResourceRevision: selector.expectedResourceRevision,
+        ...(selector.plannedSession ? { plannedSession: selector.plannedSession } : {}),
+        ...(selector.sessionId ? { sessionId: selector.sessionId } : {}) },
       signal: input.lifetime.signal,
     }), input.lifetime);
-    if (!opened.ok) return { status: 'error', error: createProviderErrorV1('provider_authorization_changed') };
+    if (!opened.ok) {
+      const refusal = TeamCredentialSessionPolicyRefusalV1Schema.safeParse('operationError' in opened ? opened.operationError.error : undefined);
+      return { status: 'error', error: createProviderErrorV1('provider_authorization_changed'),
+        ...(refusal.success ? { teamCredentialReadiness: { kind: 'policy_denied', reason: refusal.data } } : {}) };
+    }
     const { material, sourceMember } = opened.payload;
     if (opened.payload.resourceRevision !== selector.expectedResourceRevision || opened.payload.sourceVersion !== selector.sourceVersion
       || computeTeamCredentialSourceMemberKeyV1(sourceMember) !== selector.sourceMemberKey

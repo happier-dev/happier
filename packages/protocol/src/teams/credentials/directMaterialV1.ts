@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { PlannedSessionTeamCredentialContextV1Schema } from './resourceV1.js';
 
 import {
   computeCanonicalDomainSeparatedDigest,
@@ -258,6 +259,8 @@ export const TeamCredentialDirectMaterialConsumerV1Schema = lazyZodSchema(() => 
     kind: z.literal('provider_model_catalog'),
     machineId: BoundedIdentitySchema,
     expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
+    plannedSession: z.optional(PlannedSessionTeamCredentialContextV1Schema),
+    sessionId: z.optional(BoundedIdentitySchema),
   }),
   z.strictObject({
     kind: z.literal('execution_run'),

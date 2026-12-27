@@ -115,6 +115,8 @@ export async function projectTeamCredentialCatalogModels(
             resourceId: projectionRequest.resourceId,
             expectedResourceRevision: projectionRequest.resourceRevision,
             ...recipientCatalog.material,
+            ...(recipientCatalog.plannedSession ? { plannedSession: recipientCatalog.plannedSession } : {}),
+            ...(recipientCatalog.sessionId ? { sessionId: recipientCatalog.sessionId } : {}),
         } : undefined;
         const sourceAccountId = recipientCatalog?.accountId ?? projectionRequest.custodianAccountId;
         const machineIds = projectionRequest.deliveryMode === 'vendor-native'
@@ -236,6 +238,13 @@ export async function projectTeamCredentialCatalogModels(
             resource.recoveryAction = 'source_owner_action';
             continue;
         }
+        const policyRefusal = reasons?.find(reason => typeof reason !== 'string' && reason.kind === 'policy_denied');
+        if (policyRefusal && resource.providerModels.length === 0) {
+            resource.readiness = policyRefusal;
+            resource.recoveryAction = null;
+            delete resource.deliveryUnavailableReason;
+            continue;
+        }
         // Current direct material keeps a row available only when the row can
         // still be presented: an available row with no model rows needs a
         // source presentation, which a failed Provider observation cannot supply.
@@ -247,7 +256,7 @@ export async function projectTeamCredentialCatalogModels(
             delete resource.deliveryUnavailableReason;
         } else if (resource.providerModels.length === 0) {
             if (!reasons?.length) continue;
-            const limits = reasons.filter(reason => typeof reason !== 'string');
+            const limits = reasons.filter(reason => typeof reason !== 'string' && reason.kind === 'limit_reached');
             if (limits.length > 0) {
                 const reset = limits.flatMap(limit => limit.resetsAtUtc ? [limit.resetsAtUtc] : []).sort()[0];
                 const metric = limits.find(limit => limit.metric !== undefined)?.metric;

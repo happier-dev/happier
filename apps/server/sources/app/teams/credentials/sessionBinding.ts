@@ -19,7 +19,7 @@ import { StoredSessionTeamCredentialNativeSelectionV1Schema, readSessionTeamCred
 import type { ManagedControllerCurrentnessV1, ManagedCredentialInstallInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { admitTeamCredentialSourceModelRowsV1 } from '@happier-dev/protocol/rpc/providers';
 import { projectProviderBindingAuthorizationTicketReferenceV1 } from '@happier-dev/protocol/providers/grants/v1';
-import { readTeamCredentialSessionUseRequirementV1, TeamCredentialRequestPolicyV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { readTeamCredentialSessionUseRequirementV1, TeamCredentialRequestPolicyV1Schema, type PlannedSessionTeamCredentialContextV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { ProjectSourcesReadInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceRefV1';
 import { readProjectSourceCustodyInTx, resolveProjectSourceAccessInTx } from '@/app/projects/sources/projectSourceService';
 import { projectTeamCredentialProviderModels } from './providerModelProjection';
@@ -2248,7 +2248,8 @@ export type ExecutionRunCredentialContext = Readonly<{
 
 /** The operation that uses a Team credential. */
 export type TeamCredentialOperationConsumer =
-    | Readonly<{ kind: "platform_operation" | "action_operation" | "provider_model_catalog"; resourceId: string }>
+    | Readonly<{ kind: "platform_operation" | "action_operation"; resourceId: string }>
+    | Readonly<{ kind: "provider_model_catalog"; resourceId: string; plannedSession?: PlannedSessionTeamCredentialContextV1 }>
     | Readonly<{ kind: "session"; sessionId: string }>
     | (ExecutionRunCredentialContext & Readonly<{
         kind: "execution_run";
@@ -2269,7 +2270,7 @@ export type TeamCredentialOperationConsumer =
  * Session's context, so the parent's ownership and Session-use policy (Team
  * context and visibility) apply to it. A detached Run dispatched by an
  * admitted Workflow uses that Workflow's verified origin for this policy.
- * Finite operations and catalog reads use that same resource admission without Session context.
+ * Catalog reads for a new Session use its proposed context. Other finite operations have no Session context.
  */
 export async function admitTeamCredentialOperationBindingInTx(
     tx: Tx,
@@ -2351,7 +2352,8 @@ export async function admitTeamCredentialOperationBindingInTx(
         resourceId: input.poolMemberResourceId ?? input.consumer.resourceId,
         ...placement,
         deliveryMode: input.deliveryMode,
-        plannedSession: { primaryTeamId, teamVisibilityTeamIds: [] },
+        plannedSession: (input.consumer.kind === "provider_model_catalog" ? input.consumer.plannedSession : undefined)
+            ?? { primaryTeamId, teamVisibilityTeamIds: [] },
         authentication: input.authentication,
     });
 }

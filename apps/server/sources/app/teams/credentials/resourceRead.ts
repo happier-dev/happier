@@ -12,7 +12,7 @@ import type { MachinePoolPrivateLabelProjectionV1 } from '@happier-dev/protocol/
 
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
-import type { TeamCredentialAutomationScopeV1, TeamCredentialErrorCodeV1, TeamCredentialRequestPolicyV1, TeamCredentialRequestProtocolKindV1, TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type { PlannedSessionTeamCredentialContextV1, TeamCredentialAutomationScopeV1, TeamCredentialErrorCodeV1, TeamCredentialRequestPolicyV1, TeamCredentialRequestProtocolKindV1, TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
 import {
     qualifyTeamOperationAuthenticationInTx,
@@ -621,6 +621,8 @@ export type TeamCredentialCatalogProjectionRequest = Readonly<{
         accountId: string;
         machineId: string;
         material: Readonly<{ sourceMemberKey: string; sourceVersion: string }>;
+        plannedSession?: PlannedSessionTeamCredentialContextV1;
+        sessionId?: string;
     }>;
     directMaterialReferences: readonly Readonly<{ sourceMemberKey: string; sourceVersion: string }>[];
 }>;
@@ -922,6 +924,8 @@ type CredentialReadInput = Readonly<{
     authentication: TeamOperationAuthenticationContext;
     application?: ProviderBrokerApplicationBindingV1;
     executionMachineId?: string;
+    plannedSession?: PlannedSessionTeamCredentialContextV1;
+    sessionId?: string;
     /** The read of one exact resource whose Provider connection the sharer's computer is asked about. */
     observeSource?: true;
     cursor?: string;
@@ -1204,6 +1208,8 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
                 const recipientCatalog = input.executionMachineId && source.kind === "provider_connection"
                     && material && directMaterialReferences.length === 1 ? {
                         accountId: input.actorAccountId, machineId: input.executionMachineId, material,
+                        ...(input.plannedSession ? { plannedSession: input.plannedSession } : {}),
+                        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
                     } : undefined;
                 projectionRequests.push({ ...base, deliveryMode: "direct", directMaterialReferences, recipientCatalog });
             }

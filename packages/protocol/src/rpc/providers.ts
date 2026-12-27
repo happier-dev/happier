@@ -78,7 +78,8 @@ import { TeamCredentialConnectedPoolSourceBindingV1Schema, TeamCredentialConnect
 import { ProviderAccountUsageSnapshotV1Schema } from '../connect/providerAccountUsagePrimitives.js';
 import { TeamCredentialResourceTestApplicationRequestV1Schema } from '../teams/credentials/externalProviderApiV1.js';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '../teams/credentials/resourceV1.js';
-import { TeamCredentialLimitReachedReadinessV1Schema } from '../teams/credentials/resourceReadinessV1.js';
+import { TeamCredentialModelReadinessV1Schema } from '../teams/credentials/resourceReadinessV1.js';
+import { PlannedSessionTeamCredentialContextV1Schema } from '../teams/credentials/resourceV1.js';
 import { ProviderModelBindingSourceV1Schema, ProviderModelConfirmationSourceV1Schema } from '../providers/compatibility/sourceFacts.js';
 
 const ProviderRpcIdentityV1Schema = lazyZodSchema(() => z.strictObject({
@@ -843,6 +844,8 @@ export const DaemonProviderModelProjectionRequestV1Schema = lazyZodSchema(() => 
     expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
     sourceMemberKey: z.string().check(z.minLength(1), z.maxLength(256)),
     sourceVersion: z.string().check(z.minLength(1), z.maxLength(256)),
+    plannedSession: z.optional(PlannedSessionTeamCredentialContextV1Schema),
+    sessionId: z.optional(z.string().check(z.minLength(1))),
   })),
   /** Recipient presentation batch. These rows never authorize installation. */
   teamCredentialResources: z.optional(z.array(TeamCredentialResourceCatalogEntryV1Schema)),
@@ -1296,7 +1299,7 @@ export const DaemonProviderModelProjectionResponseV1Schema = lazyZodSchema(() =>
   z.strictObject({
     status: z.literal('error'),
     error: ProviderErrorV1Schema,
-    teamCredentialReadiness: z.optional(TeamCredentialLimitReachedReadinessV1Schema),
+    teamCredentialReadiness: z.optional(TeamCredentialModelReadinessV1Schema),
   }),
 ]));
 export type DaemonProviderModelProjectionResponseV1 = z.infer<typeof DaemonProviderModelProjectionResponseV1Schema>;

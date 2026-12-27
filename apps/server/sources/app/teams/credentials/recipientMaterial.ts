@@ -2,7 +2,7 @@ import { decodeTeamCredentialRecipientMaterial, encodeTeamCredentialRecipientMat
 import type { TeamCredentialActionOperationConsumerV1 } from '@happier-dev/protocol/teams/credentials/actionOperationV1';
 import { admitTeamCredentialDirectActionDeclarationInTx } from './actionDeclarationAdmission';
 import type { CurrentPluginDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
-import { computeTeamCredentialSourceMemberKeyV1, matchesTeamCredentialSourceVersionBasisV1, parseTeamCredentialDirectMaterialStoredV1, parseTeamCredentialSourceVersionV1, type TeamCredentialDirectMaterialUseV1, type TeamCredentialDirectMaterialStoredV1, type TeamCredentialDirectMaterialMineResponseV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { computeTeamCredentialSourceMemberKeyV1, matchesTeamCredentialSourceVersionBasisV1, parseTeamCredentialDirectMaterialStoredV1, parseTeamCredentialSourceVersionV1, type TeamCredentialDirectMaterialConsumerV1, type TeamCredentialDirectMaterialUseV1, type TeamCredentialDirectMaterialStoredV1, type TeamCredentialDirectMaterialMineResponseV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { type TeamCredentialPreparationOutputV1 } from '@happier-dev/protocol/teams/credentials/actionsV1';
 
@@ -541,7 +541,7 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
             | { kind: "session"; sessionId: string }
             | (ExecutionRunCredentialContext & { kind: "execution_run"; parentSessionId: string | null })
             | { kind: "platform_operation"; operationId: string }
-            | { kind: "provider_model_catalog" }
+            | Extract<TeamCredentialDirectMaterialConsumerV1, { kind: "provider_model_catalog" }>
             | TeamCredentialActionOperationConsumerV1
         >;
         /** The verified executing installation; its owning Account's declaration admits the Action. */
@@ -557,8 +557,9 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
     const resourceIdentity = await tx.teamCredentialResource.findUnique({
         where: { id: input.resourceId }, select: { custodianAccountId: true },
     });
-    const admissionSessionId = input.consumer.kind === "session" ? input.consumer.sessionId
-        : input.consumer.kind === "execution_run" ? input.consumer.parentSessionId : null;
+    const consumer = input.consumer;
+    const sessionId = consumer.kind === "session" || consumer.kind === "provider_model_catalog" ? consumer.sessionId : undefined;
+    const admissionSessionId = sessionId ?? (consumer.kind === "execution_run" ? consumer.parentSessionId : null);
     const declarationAccountId = input.consumer.kind === "action_operation" ? input.actionAdmission?.declarationAccountId : undefined;
     const admissionAudience = await readSessionAccountCursorAudienceInTx(tx, admissionSessionId ? [admissionSessionId] : [],
         [input.recipientAccountId, ...(resourceIdentity ? [resourceIdentity.custodianAccountId] : []),
@@ -593,11 +594,8 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
     // transaction, so the binding admission does not qualify it again.
     const admitted = await admitTeamCredentialOperationBindingInTx(tx, {
         qualifiedAtAdmission: true,
-        consumer: input.consumer.kind === "session"
-            ? input.consumer
-            : input.consumer.kind !== "execution_run"
-                ? { kind: input.consumer.kind, resourceId: input.resourceId }
-                : { ...input.consumer, resourceId: input.resourceId },
+        consumer: sessionId ? { kind: "session", sessionId }
+            : { ...consumer, resourceId: input.resourceId },
         accountId: input.recipientAccountId,
         expectedResourceRevision: input.expectedResourceRevision,
         slot: input.slot,

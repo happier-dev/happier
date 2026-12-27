@@ -58,6 +58,7 @@ export function teamCredentialUnavailableReason(
         return teamCredentialDeliveryUnavailableReason(resource.deliveryUnavailableReason, readSharedConnectionName(resource, displayNames), unavailableMode, short);
     }
     const readiness = deliveryMode ? readTeamCredentialDeliveryReadinessV1(resource.readiness, deliveryMode) : resource.readiness;
+    if (readiness.kind === 'policy_denied' && readiness.reason) return presentRunTeamCredentialRejection(readiness.reason);
     if (short) return readiness.kind === 'available' ? null : resourceShortUnavailableLabel(readiness);
     switch (readiness.kind) {
         case 'available': return null;
@@ -246,7 +247,8 @@ export function buildTeamCredentialModelPickerSections(
         if (options.length === 0) {
             const unavailableReason = teamCredentialUnavailableReason(resource, undefined, false, input.teamCredentialDisplayNames);
             if (!unavailableReason) return [];
-            const recoveryPresentation = teamCredentialRecoveryPresentation(
+            const policyDenied = resource.readiness.kind === 'policy_denied' && resource.readiness.reason !== undefined;
+            const recoveryPresentation = policyDenied ? null : teamCredentialRecoveryPresentation(
                 resource.recoveryAction, { isSourceCustodian: false },
             );
             const recovery = recoveryPresentation === null || namesOwnRecovery(resource, input.teamCredentialDisplayNames)
@@ -257,12 +259,12 @@ export function buildTeamCredentialModelPickerSections(
                 label: displayName,
                 description: [unavailableReason, recovery]
                     .filter((value): value is string => Boolean(value)).join(' · '),
-                disabled: !input.onRecoverTeamCredentialResource,
+                disabled: policyDenied || !input.onRecoverTeamCredentialResource,
                 availability: 'unavailable',
                 unavailableReason: teamCredentialUnavailableReason(resource, undefined, true)
                     ?? resourceShortUnavailableLabel(resource.readiness,
                         input.teamCredentialResourceStatusByKey?.get(`${resource.teamId}:${resource.id}`)),
-                ...(input.onRecoverTeamCredentialResource
+                ...(!policyDenied && input.onRecoverTeamCredentialResource
                     ? { onActivate: () => input.onRecoverTeamCredentialResource?.(resource) } : {}),
                 accessibilityLabel: [teamName, homeName, displayName, unavailableReason, recovery]
                     .filter((value): value is string => Boolean(value)).join(', '),

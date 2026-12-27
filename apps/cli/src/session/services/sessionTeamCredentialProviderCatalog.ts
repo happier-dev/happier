@@ -1,6 +1,7 @@
 import type { ActionExecutorDeps, ProviderBrokerApplicationBindingV1, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol';
 import type { TeamCredentialRouteV1 } from '@happier-dev/protocol/teams';
 
+import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
 import { projectAgentProviderBrokerApplications } from '@/providers/broker/applicationProjection';
@@ -17,6 +18,7 @@ export async function readSessionTeamCredentialProviderModels(input: Readonly<{
   agentTargetKey: string;
   resourceId: string;
   executionMachineId?: string;
+  sessionId?: string;
   teamId: string;
   deliveryMode: TeamCredentialRouteV1;
   application?: ProviderBrokerApplicationBindingV1;
@@ -42,10 +44,14 @@ export async function readSessionTeamCredentialProviderModels(input: Readonly<{
   const resources = await readSessionTeamCredentialResourceCatalog({
     homeDomainAction: input.homeDomainAction, applications, teamIds: [input.teamId], resourceId: input.resourceId, signal: input.signal,
     ...(input.executionMachineId ? { executionMachineId: input.executionMachineId } : {}),
+    ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     ...(input.brokerModelId ? { brokerModel: { resourceId: input.resourceId, modelId: input.brokerModelId } } : {}),
   });
   const resource = resources.find(candidate => candidate.id === input.resourceId);
   if (resource) {
+    if (resource.readiness.kind === 'policy_denied' && resource.readiness.reason) {
+      throw new SessionTeamCredentialBindingRejectedError(resource.readiness.reason);
+    }
     const refusal = projectTeamCredentialLaunchReadinessRefusal(resource, input.deliveryMode, 'readiness');
     if (refusal) {
       throw new SessionTeamCredentialLaunchUnavailableError(refusal.code, 'readiness', refusal.failureCause ? refusal : undefined);

@@ -41,7 +41,7 @@ import {
   encodeTeamKeysetCursorV1,
   readTeamKeysetIdV1,
 } from '../cursor.js';
-import { TeamCredentialResourceReadinessV1Schema } from './resourceReadinessV1.js';
+import { TeamCredentialResourceReadinessV1Schema, TeamCredentialSessionPolicyRefusalV1Schema } from './resourceReadinessV1.js';
 import { TeamCredentialUsageCapabilitiesV1Schema, TeamCredentialUsageLimitDenialV1Schema } from './usageV1.js';
 import { TeamCredentialUsageLimitDefinitionV1Schema } from './usageV1.js';
 import { TeamCredentialAllowedRoutesV1Schema, TeamCredentialDeliveryPolicyV1Schema } from './deliveryV1.js';
@@ -78,8 +78,7 @@ export const TeamCredentialDisclosureCeilingV1Schema = lazyZodSchema(() => z.enu
 
 export const TeamCredentialSessionUsePolicyV1Schema = lazyZodSchema(() => z.enum([
   'personal_allowed',
-  'team_context_required',
-  'team_visibility_required',
+  ...TeamCredentialSessionPolicyRefusalV1Schema.options,
 ]));
 
 /** Evaluate the resource's context requirement before Home resolves any required visibility grant. */
@@ -379,6 +378,12 @@ export const TeamCredentialResourceReadInputV1Schema = lazyZodSchema(() => z.str
   z.refine(input => input.observeSource === undefined || (input.resourceId !== undefined && input.application === undefined))));
 export type TeamCredentialResourceReadInputV1 = z.infer<typeof TeamCredentialResourceReadInputV1Schema>;
 
+export const PlannedSessionTeamCredentialContextV1Schema = z.strictObject({
+  primaryTeamId: z.nullable(z.string().check(z.minLength(1))),
+  teamVisibilityTeamIds: z.array(z.string().check(z.minLength(1))).check(z.maxLength(128)),
+});
+export type PlannedSessionTeamCredentialContextV1 = z.infer<typeof PlannedSessionTeamCredentialContextV1Schema>;
+
 /** Account-scoped set read; Team authority is still admitted independently. */
 export const TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 = '/v1/teams/credential-resources/entitled/discover';
 
@@ -387,6 +392,8 @@ export const TeamCredentialResourceDiscoverInputV1Schema = lazyZodSchema(() => z
   /** Exact selection. An empty Team set lets the Home resolve the selected resources' Teams. */
   resourceIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
   executionMachineId: z.optional(z.string().check(z.minLength(1))),
+  plannedSession: z.optional(PlannedSessionTeamCredentialContextV1Schema),
+  sessionId: z.optional(z.string().check(z.minLength(1))),
   application: z.optional(ProviderBrokerApplicationBindingV1Schema),
   /** Each application receives its own projection of the same admitted candidate window. */
   applications: z.optional(z.array(ProviderBrokerApplicationBindingV1Schema).check(z.minLength(1))),

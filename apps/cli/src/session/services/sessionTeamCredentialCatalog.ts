@@ -83,6 +83,7 @@ export async function readSpawnConnectedServicesTeamResources(params: Readonly<{
   teamIds: readonly string[];
   resourceId?: string;
   executionMachineId?: string;
+  sessionId?: string;
   application?: ProviderBrokerApplicationBindingV1;
   brokerModelId?: string;
   signal?: AbortSignal;
@@ -97,6 +98,7 @@ export async function readSpawnConnectedServicesTeamResources(params: Readonly<{
         actionId: 'teams.credentials.entitled.list', input: { teamId, ...(cursor ? { cursor } : {}),
           ...(params.resourceId ? { resourceId: params.resourceId } : {}),
           ...(params.executionMachineId ? { executionMachineId: params.executionMachineId } : {}),
+          ...(params.sessionId ? { sessionId: params.sessionId } : {}),
           ...(params.application ? { application: params.application } : {}),
           ...(brokerModelId ? { brokerModelId } : {}) },
         context: { surface: 'cli', ...(params.serverId ? { serverId: params.serverId } : {}) },
@@ -156,7 +158,7 @@ type CatalogInput = Readonly<{
   applications: readonly ProviderBrokerApplicationBindingV1[];
   executionMachineId?: string;
   signal?: AbortSignal;
-}> & Pick<TeamCredentialResourceDiscoverInputV1, 'brokerModel'>;
+}> & Pick<TeamCredentialResourceDiscoverInputV1, 'brokerModel' | 'sessionId'>;
 
 async function readSelectedSessionTeamCredentialResources(input: CatalogInput, resourceIds: readonly string[]) {
   const pages: TeamCredentialResourceCatalogEntryV1[][] = [];
@@ -171,6 +173,7 @@ async function readSelectedSessionTeamCredentialResources(input: CatalogInput, r
           : input.applications.length > 1 ? { applications: input.applications } : {}),
         ...(input.brokerModel && input.applications.length ? { brokerModel: input.brokerModel } : {}),
         ...(input.executionMachineId ? { executionMachineId: input.executionMachineId } : {}),
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
         ...(cursor ? { cursor } : {}),
       },
       context: { surface: 'cli' }, ...(input.signal ? { signal: input.signal } : {}),
@@ -230,6 +233,7 @@ async function readSessionTeamCredentialApplicationPages(input: CatalogInput): P
       ...(exactId ? { resourceId: exactId } : {}),
       ...(brokerModel && application ? { brokerModelId: brokerModel.modelId } : {}),
       ...(input.executionMachineId ? { executionMachineId: input.executionMachineId } : {}),
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
     });
   // Reads across independent applications can execute concurrently while

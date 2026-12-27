@@ -177,6 +177,8 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
           agentTargetKey: input.agentTargetKey, resourceId: input.resourceId, teamId: input.teamId,
           executionMachineId: dependencies.machineId,
           deliveryMode: input.deliveryMode, signal, ...(application ? { application } : {}),
+          ...(input.deliveryMode === 'direct' && consumer?.kind !== 'execution_run'
+            ? { sessionId: consumer?.sessionId ?? input.sessionId } : {}),
           ...(lentRuntime?.provider ? { serves: ({ implementationIdentity, endpointTemplateId, protocol }) =>
             implementationIdentity.pluginId === lentRuntime.provider?.identity.pluginId && implementationIdentity.localId === lentRuntime.provider.identity.localId
             && lentRuntime.endpoints.some(endpoint => endpoint.endpointTemplateId === endpointTemplateId && endpoint.protocol === protocol) } : {}),

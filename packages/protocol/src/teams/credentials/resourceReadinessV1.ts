@@ -10,6 +10,17 @@ export const TeamCredentialLimitReachedReadinessV1Schema = lazyZodSchema(() => z
   resetsAtUtc: z.optional(z.string().check(z.iso.datetime())),
 }));
 
+export const TeamCredentialSessionPolicyRefusalV1Schema = z.enum(['team_context_required', 'team_visibility_required']);
+
+export const TeamCredentialPolicyDeniedReadinessV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('policy_denied'),
+  reason: z.optional(TeamCredentialSessionPolicyRefusalV1Schema),
+}));
+
+export const TeamCredentialModelReadinessV1Schema = lazyZodSchema(() => z.union([
+  TeamCredentialLimitReachedReadinessV1Schema, TeamCredentialPolicyDeniedReadinessV1Schema,
+]));
+
 /** Safe, content-free readiness reported by the credential-resource owner. */
 export const TeamCredentialResourceReadinessV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('available') }),
@@ -28,7 +39,7 @@ export const TeamCredentialResourceReadinessV1Schema = lazyZodSchema(() => z.dis
     ])),
   }),
   z.strictObject({ kind: z.literal('update_required') }),
-  z.strictObject({ kind: z.literal('policy_denied') }),
+  TeamCredentialPolicyDeniedReadinessV1Schema,
   TeamCredentialLimitReachedReadinessV1Schema,
 ]));
 export type TeamCredentialResourceReadinessV1 = z.infer<typeof TeamCredentialResourceReadinessV1Schema>;

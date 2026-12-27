@@ -27,6 +27,7 @@ import { resolveApprovalProfileMachineDefault, useApprovalProfiles } from '@/hoo
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { isCrewRowPresetEligibleV1 } from '@happier-dev/protocol/sessions';
+import { readSessionInitialAccessVisibilityTeamIdsV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { projectAccountManagedSessionDefaults } from '@/sync/ops/teams/managedSessionDefaults';
 import { sanitizeNewSessionConfigOverridesForModelSelection } from '@/components/sessions/new/modules/newSessionConfigOptionOverrideSanitization';
@@ -1745,7 +1746,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
         agentTargetKey: selectedBackendTargetKey,
         explicitChoices: inheritedApprovalProfileId !== undefined ? { approvalProfileId: inheritedApprovalProfileId } : explicitApprovalProfileChoice,
     }).approvalProfileId, [creationDefaultsContext, selectedBackendTargetKey, explicitApprovalProfileChoice, inheritedApprovalProfileId]);
+    const authoredPrimaryTeamId = managedSessionDefaults.read.context.primaryTeamId ?? accessDraftState.primaryTeamId;
+    const accessForPersistence = React.useMemo(() => ({ access: accessDraftState.access, primaryTeamId: authoredPrimaryTeamId }),
+        [accessDraftState.access, authoredPrimaryTeamId]);
+    const plannedSession = React.useMemo(() => {
+        const { primaryTeamId, access } = accessForPersistence;
+        const teamVisibilityTeamIds = readSessionInitialAccessVisibilityTeamIdsV1(access);
+        return primaryTeamId || teamVisibilityTeamIds.length ? { primaryTeamId, teamVisibilityTeamIds } : undefined;
+    }, [accessForPersistence]);
     const teamCredentialCatalog = useHomeTeamCredentialModelCatalog({
+        plannedSession,
         serverId: targetServerId,
         machineId: selectedMachineId,
         managedPresetCatalogControllerId,
@@ -2734,9 +2744,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const sharedModelName = sharedModelResource ? readSharedConnectionName(sharedModelResource, teamCredentialCatalog.displayNames) : null;
     const sharedModelConnection = sharedModelName && { ...sharedModelName, brokered: selectedTeamCredentialModel?.deliveryMode === 'brokered' };
     const inheritedVisibilityTeamId = inheritedTeamVisibility?.teamId ?? null;
-    const authoredPrimaryTeamId = managedSessionDefaults.read.context.primaryTeamId ?? accessDraftState.primaryTeamId;
-    const accessForPersistence = React.useMemo(() => ({ access: accessDraftState.access, primaryTeamId: authoredPrimaryTeamId }),
-        [accessDraftState.access, authoredPrimaryTeamId]);
     const launchAccess = React.useMemo(() => inheritedVisibilityTeamId === null ? accessForPersistence : {
         access: withTeamVisibility(accessForPersistence.access, inheritedVisibilityTeamId),
         primaryTeamId: managedSessionDefaults.read.context.primaryTeamId ?? inheritedVisibilityTeamId,

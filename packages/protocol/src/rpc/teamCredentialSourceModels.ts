@@ -3,7 +3,7 @@ import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../connect/connectedServi
 import { ProviderErrorV1Schema, sharedConnectionErrorV1 } from '../providers/errors.js';
 import { isSharedConnectionRefusalCodeV1, SHARED_CONNECTION_REFUSAL_CODES_V1 } from '../providers/sharedConnectionRefusalV1.js';
 import { ProviderBrokerApplicationBindingV1Schema } from '../providers/brokerRouteGrantV1.js';
-import type { TeamCredentialLimitReachedReadinessV1Schema } from '../teams/credentials/resourceReadinessV1.js';
+import type { TeamCredentialModelReadinessV1Schema } from '../teams/credentials/resourceReadinessV1.js';
 import { DaemonProviderModelProjectionResponseV1Schema, type DaemonProviderModelProjectionGroupV1, type DaemonProviderModelProjectionRowV1 } from './providers.js';
 
 const SHARE_REFUSAL_CODES = ['share_again_required', 'share_record_unavailable'] as const;
@@ -22,7 +22,7 @@ export type TeamCredentialSourceModelProjectionFailureV1 = Readonly<{
   status: 'unavailable';
   reason: typeof TEAM_CREDENTIAL_SOURCE_MODEL_PROJECTION_FAILURE_REASONS_V1[number];
   error?: z.infer<typeof ProviderErrorV1Schema>;
-  readiness?: z.infer<typeof TeamCredentialLimitReachedReadinessV1Schema>;
+  readiness?: z.infer<typeof TeamCredentialModelReadinessV1Schema>;
 }>;
 
 /** Shared source-row admission for recipient projection and broker execution.

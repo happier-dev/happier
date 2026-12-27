@@ -440,6 +440,91 @@ describe('useProviderModelProjection', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('holds displayed Team models only until the new Session context settles on the same computer', async () => {
+        await account.reset();
+        serverId = (await account.restore({ features: createRootLayoutFeaturesResponse({ features: {
+            providers: { enabled: true }, teams: { enabled: true, credentialResources: { enabled: true, externalApi: { enabled: false } } },
+        } }) })).serverId;
+        installBundledProviderDeclarationsRpcBoundary(rpc);
+        const { resolveAccountAgentTeamCredentialDemand } = await import('@/providers/catalog/accountProviderDeclarations');
+        const { useHomeTeamCredentialModelCatalog } = await import('@/hooks/teams/useHomeTeamCredentialModelCatalog');
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const application = resolveAccountAgentTeamCredentialDemand(agentTargetKey, { kind: 'account' }).applications[0]!;
+        const selection = { kind: 'team_credential_provider_model' as const, teamId: 'team-1', resourceId: 'muse-share',
+            expectedResourceRevision: 1, deliveryMode: 'direct' as const, agentTargetKey, modelId: 'muse-shared' };
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id: selection.resourceId, teamId: selection.teamId, displayName: teamCredentialDisplayNameFixture('Muse'),
+            resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null,
+            mayBroker: false, mayReceiveDirect: true, directMaterialState: 'current', sessionUsePolicy: 'team_visibility_required',
+            connectedServiceSelections: [], sourcePresentation: { kind: 'provider', provider: null },
+            providerModels: [{ selection, descriptor: { id: selection.modelId, name: 'Muse' }, application,
+                sourceRevision: 'source-1', availability: 'available' }],
+        });
+        const generic = { ...resource, providerModels: [] };
+        const readiness = { kind: 'policy_denied', reason: 'team_visibility_required' } as const;
+        const refused = createDeferred<void>();
+        const empty = createDeferred<void>();
+        const otherComputer = createDeferred<void>();
+        account.home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture()], nextCursor: null } });
+        account.home.answer(serverId, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, { select: input => {
+            const { applications, executionMachineId, plannedSession } = TeamCredentialResourceDiscoverInputV1Schema.parse(input);
+            const denied = plannedSession?.primaryTeamId === 'team-other';
+            const changedVisibility = plannedSession?.teamVisibilityTeamIds.includes('team-visibility');
+            const respondAfter = executionMachineId === 'machine-b' ? otherComputer.promise
+                : denied ? refused.promise : changedVisibility ? empty.promise : undefined;
+            const page = { resources: !applications ? [generic] : denied
+                ? [{ ...generic, readiness }] : changedVisibility ? [] : [resource], nextCursor: null };
+            return { respondAfter, body: TeamCredentialResourceDiscoveryPageV1Schema.parse({ ...page, failures: [],
+                ...(applications ? { applicationPages: applications.map(() => page) } : {}),
+            }) };
+        } });
+        describeProviderModels.mockResolvedValue({ ...projection(), teamCredentialResources: [resource] });
+        const hook = await renderHook(({ teamId, machineId, visibility }: { teamId: string; machineId: string; visibility?: string }) =>
+            useHomeTeamCredentialModelCatalog({
+                serverId, enabled: true, agentTargetKey, machineId,
+                plannedSession: { primaryTeamId: teamId, teamVisibilityTeamIds: visibility ? [visibility] : [] },
+            }), { initialProps: { teamId: 'team-1', machineId: 'machine-a' } });
+        const modelIds = () => hook.getCurrent().resources.flatMap(row => row.providerModels.map(model => model.selection.modelId));
+        const expectReady = async () => await waitForHomeGovernance(() => {
+            expect(hook.getCurrent().current).toBe(true);
+            expect(modelIds()).toEqual([selection.modelId]);
+        });
+        try {
+            await expectReady();
+            await hook.rerender({ teamId: 'team-other', machineId: 'machine-a' });
+            expect(hook.getCurrent().current).toBe(false);
+            expect(modelIds()).toEqual([selection.modelId]);
+            expect(hook.getCurrent().resourceStatusByKey.get('team-1:muse-share')).toEqual({ kind: 'pending' });
+            refused.resolve();
+            await waitForHomeGovernance(() => {
+                expect(hook.getCurrent().current).toBe(true);
+                expect(modelIds()).toEqual([]);
+                expect(hook.getCurrent().resources[0]?.readiness).toEqual(readiness);
+            });
+
+            await hook.rerender({ teamId: 'team-1', machineId: 'machine-a' });
+            await expectReady();
+            await hook.rerender({ teamId: 'team-1', machineId: 'machine-a', visibility: 'team-visibility' });
+            expect(modelIds()).toEqual([selection.modelId]);
+            empty.resolve();
+            await waitForHomeGovernance(() => {
+                expect(hook.getCurrent().current).toBe(true);
+                expect(modelIds()).toEqual([]);
+            });
+
+            await hook.rerender({ teamId: 'team-1', machineId: 'machine-a' });
+            await expectReady();
+            await hook.rerender({ teamId: 'team-other', machineId: 'machine-b' });
+            expect(hook.getCurrent().current).toBe(false);
+            expect(modelIds()).toEqual([]);
+        } finally {
+            refused.resolve();
+            empty.resolve();
+            otherComputer.resolve();
+            await hook.unmount();
+        }
+    });
+
     it('recovers a cold Machine transport refusal on the addressed Machine reconnect', async () => {
         const { clearMachineRequestReachabilityForMachine } = await import('@/sync/domains/machines/reachability/machineReachability');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');

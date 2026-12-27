@@ -1,4 +1,5 @@
 import { TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1, teamDirectoryQueryKeyV1, mergeTeamCredentialCatalogResourcesV1, type TeamAddressV1, type TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
+import type { PlannedSessionTeamCredentialContextV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { resolveAccountAgentTeamCredentialDemand, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -16,9 +17,11 @@ export function homeTeamCredentialCatalogSelection(
     address: TeamAddressV1,
     application?: ProviderBrokerApplicationBindingV1,
     executionMachineId?: string,
+    plannedSession?: PlannedSessionTeamCredentialContextV1,
 ) {
     // Generic discovery is Home-scoped. Only the application projection resolves native delivery.
-    return { address, application, executionMachineId: application ? executionMachineId : undefined };
+    return { address, application, executionMachineId: application ? executionMachineId : undefined,
+        plannedSession: application && executionMachineId ? plannedSession : undefined };
 }
 
 type CatalogSnapshot = ReturnType<typeof getTeamCredentialResourceCatalogSnapshot>;
