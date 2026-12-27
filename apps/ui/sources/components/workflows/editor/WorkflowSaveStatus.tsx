@@ -417,7 +417,7 @@ function WorkflowComparisonSection(props: Readonly<{
                     {row.values ? (['yours', 'saved'] as const).map(side => <Text key={side}
                         testID={`${props.testID}-${row.key}-${side}`} style={styles.status}>
                         {props.savedRevisions && side === 'yours' ? `${props.leftLabel} · ${row.values![side]}`
-                            : row.storePrompt && side === 'saved' ? `${t('workflows.page.saveStatus.newerVersion')} · ${row.values.saved}`
+                            : row.storePrompt && side === 'saved' ? `${t('workflows.page.saveStatus.newerVersion')} · ${row.values!.saved}`
                             : t(side === 'yours' ? 'workflows.page.saveStatus.compareYours' : 'workflows.page.saveStatus.compareSaved',
                                 { value: row.values![side] })}
                     </Text>) : <Text style={styles.status}>{row.word}</Text>}

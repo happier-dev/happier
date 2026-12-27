@@ -46,7 +46,7 @@ export function readStoreCopySource(artifact: DecryptedArtifact) {
             lineage = WorkflowDefinitionArtifactHeaderV1ReadSchema.safeParse(header).data?.metadata.storeCopy?.lineage;
             break;
         default:
-            lineage = readStoreArtifactCopyLineageV1(header);
+            lineage = readStoreArtifactCopyLineageV1(header ?? undefined);
     }
     return lineage && lineage.memberKey === undefined ? lineage.source : null;
 }

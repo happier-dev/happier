@@ -112,10 +112,11 @@ export function createHostedExpressionHandlers(input: Readonly<{
         if (expression.kind === 'pack_asset') {
             const [member] = await readDiscussionAssetMembers(scope, [expression], options?.signal);
             if (!canRespond() || options?.signal?.aborted) return { kind: 'unavailable' };
-            const packAction = includePackAction && resolvePublicPackAssetStoreReference(expression) ? { canOpenPack: true as const } : {};
+            const opensPack = includePackAction && resolvePublicPackAssetStoreReference(expression) !== null;
             return member
-                ? { kind: 'pack_asset', mediaType: member.mediaType, contentBase64: encodeBase64(member.bytes), ...packAction }
-                : { kind: 'unavailable', ...packAction };
+                ? { kind: 'pack_asset', mediaType: member.mediaType, contentBase64: encodeBase64(member.bytes),
+                    ...(opensPack ? { canOpenPack: true as const } : {}) }
+                : { kind: 'unavailable', ...(opensPack ? { canOpenPack: true as const } : {}) };
         }
         const media = readMediaContext();
         if (!areServerAccountScopesEqual(media.accountLifetime?.scope, scope)) return { kind: 'unavailable' };

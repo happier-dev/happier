@@ -555,7 +555,7 @@ export function readTriggerWhen(
     observationOnly?: Readonly<{ kind: 'observationOnly' }>,
 ): TriggerWhenValue | null {
     if (trigger.kind === 'pluginEvent') return { kind: 'pluginEvent', value: null, eventRef: trigger.eventRef,
-        ...(trigger.sourceStatus ? { sourceStatus: trigger.sourceStatus } : {}),
+        ...('sourceStatus' in trigger && trigger.sourceStatus ? { sourceStatus: trigger.sourceStatus } : {}),
         ...(observationOnly ? { observationOnly } : {}) };
     if (trigger.kind === 'prComment' || trigger.kind === 'ciFailed') {
         const deadline = 'watch' in trigger ? trigger.watch?.deadline
