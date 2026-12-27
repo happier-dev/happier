@@ -1206,6 +1206,8 @@ export function useMachineTerminalSession(params: Readonly<{
         resumeRendererRead();
         pendingWritePreviewBytesRef.current.delete(getRendererWriteKey(pendingWrite));
         if (event.ackedByteOffset < expectedAckedByteOffset) {
+            // The producer has already advanced past these URL notices. Only the bytes can be replayed.
+            runtime.applyFrames(pendingWrite.deferredFrames.filter((frame) => frame.t === 'url'));
             const retryCursor = pendingWrite.nextCursor.mode === 'byte-offset'
                 ? pendingWrite.byteOffset
                 : cursorRef.current;

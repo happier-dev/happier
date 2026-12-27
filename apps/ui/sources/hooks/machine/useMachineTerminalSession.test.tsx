@@ -2408,7 +2408,7 @@ describe('useMachineTerminalSession', () => {
         }
     });
 
-    it('releases a rejected queued native write and retries its original bytes without ACK credit', async () => {
+    it('preserves the Open URL affordance when retrying a short native write without ACK credit', async () => {
         terminalOps.ensure.mockResolvedValue({ ok: true, terminalId: 'term-native-reject', reused: false });
         const byteFrame = {
             t: 'bytes' as const,
@@ -2423,7 +2423,8 @@ describe('useMachineTerminalSession', () => {
             .mockResolvedValueOnce({
                 ok: true,
                 terminalId: 'term-native-reject',
-                frames: [byteFrame],
+                frames: [byteFrame, { t: 'url', terminalId: 'term-native-reject', byteOffset: 3,
+                    url: 'https://example.com/login', kind: 'auth' }],
                 nextByteOffset: 3,
                 availableByteOffset: 3,
                 droppedBeforeByteOffset: 0,
@@ -2498,6 +2499,16 @@ describe('useMachineTerminalSession', () => {
             bytes: new Uint8Array([65, 66, 67]),
         }));
         expect(terminalOps.streamCreditRead).not.toHaveBeenCalled();
+
+        expect(hook.getCurrent().detectedUrl).toMatchObject({ url: 'https://example.com/login', kind: 'auth' });
+        await act(async () => {
+            hook.getCurrent().dismissDetectedUrl();
+            hook.getCurrent().onWriteComplete(rendererWriteComplete({
+                terminalId: 'term-native-reject', seq: 5, byteOffset: 0, byteLength: 3, ackedByteOffset: 3,
+                writeGeneration: readWriteGeneration(writeBytes.mock.calls[1]?.[0])!,
+            }));
+        });
+        expect(hook.getCurrent().detectedUrl).toBeNull();
 
         await hook.unmount();
     });
