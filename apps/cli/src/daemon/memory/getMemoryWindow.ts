@@ -124,7 +124,8 @@ async function getExternalMemoryWindow(params: ExternalMemoryWindowRequest): Pro
           const snippet = extractItem(page.items[i]!);
           if (snippet) nextNewer.push(snippet);
         }
-        newerContext = nextNewer;
+        // This page is closer to the target than the context already collected.
+        newerContext = [...nextNewer, ...newerContext.slice(0, padding - nextNewer.length)];
       } else {
         newerContext = [];
       }
