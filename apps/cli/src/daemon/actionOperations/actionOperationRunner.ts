@@ -2,7 +2,7 @@ import { isSetupUserServiceRestartAction } from './projectOpenReceiptPersistence
 import { isMachineSetupCombinedActionIdV1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_BOUND_SETUP_REPORT_ACTION_IDS_V1, MANAGED_EXEC_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MachineSetupApplyResultV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
 import { randomUUID } from 'node:crypto';
-import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
+import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, MACHINE_SERVICE_ADOPT_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { LocalServiceStartFailureDetailsV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { isProjectCheckoutRemovalActionIdV1, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
@@ -27,7 +27,7 @@ import { OpenProjectResultV1Schema, projectOpenProjectRefusalV1 } from '@happier
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { MachineReachabilityConfigureResultV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
-import { MachineServiceAdoptResultV1Schema } from '@happier-dev/protocol/local/services/adoptionV1';
+import { MachineServiceAdoptInputV1Schema, MachineServiceAdoptResultV1Schema } from '@happier-dev/protocol/local/services/adoptionV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { normalizeSessionCreationSelectionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -212,9 +212,14 @@ export function createActionOperationRunner(deps: Readonly<{
         operationReview: { waitForResume: async () => { throw new Error('action_operation_unavailable'); } },
       });
     }
-    const existing = request.requestId
+    const exact = request.requestId
       ? deps.store.findByRequestIdentity(request.scope, request.actionId, request.requestId)
       : null;
+    const adoptionInput = !exact && request.actionId === MACHINE_SERVICE_ADOPT_ACTION_ID
+      ? MachineServiceAdoptInputV1Schema.safeParse(request.input).data : undefined;
+    const reopenedAdoption = adoptionInput?.mode === 'apply'
+      ? deps.store.findServiceAdoptionContinuation(request.scope, adoptionInput) : null;
+    const existing = exact ?? reopenedAdoption;
     if (request.existingDeploymentOperationId && (request.actionId !== 'deployments.deploy'
       || !existing || existing.operationId !== request.existingDeploymentOperationId
       || existing.state !== 'accepted' && existing.state !== 'running'
@@ -277,7 +282,7 @@ export function createActionOperationRunner(deps: Readonly<{
           request.resumeRetained ? createCanonicalJsonSigningInput(comparableInput(request.input)) : inputIdentity));
     const hasMatchingOrigin = !existing || deps.store.hasMatchingDeploymentChildIdentity(existing.operationId, request.deploymentChildIdentity)
       && deps.store.hasMatchingDeploymentTokenOrigin(existing.operationId, request.deploymentTokenOrigin);
-    if (existing && (!hasMatchingOrigin || !hasMatchingInputIdentity && !reviewedReentry && !retainedReentry)) {
+    if (existing && (!hasMatchingOrigin || !hasMatchingInputIdentity && !reviewedReentry && !retainedReentry && !reopenedAdoption)) {
       return await timeWebLatencyPhase('action.operation.input_conflict', () => ({
         ok: false as const, errorCode: 'action_request_input_conflict', error: 'action_request_input_conflict',
       }), undefined, () => ({ operationId: existing.operationId,
@@ -570,7 +575,7 @@ export function createActionOperationRunner(deps: Readonly<{
               code: reachability.data.errorCode ?? 'action_outcome_unknown' }, reachability.data);
             return executionResult;
           }
-          const adoption = action.actionId === 'machines.services.adopt' && executionResult.ok
+          const adoption = action.actionId === MACHINE_SERVICE_ADOPT_ACTION_ID && executionResult.ok
             ? MachineServiceAdoptResultV1Schema.safeParse(executionResult.result) : null;
           if (adoption?.success && adoption.data.kind === 'partial') {
             deps.store.updateObservation(operationId, { kind: 'outcome_uncertain', code: adoption.data.errorCode }, adoption.data);
@@ -619,8 +624,11 @@ export function createActionOperationRunner(deps: Readonly<{
             }
             return executionResult;
           }
+          const adoptionProgress = action.actionId === MACHINE_SERVICE_ADOPT_ACTION_ID && nativeOutcome?.ok
+            ? MachineServiceAdoptResultV1Schema.safeParse(nativeOutcome.result).data : undefined;
           const failureResult = !executionResult.ok
             ? (executionResult.errorCode === 'cancelled' ? undefined : request.failureResult?.project(executionResult))
+              ?? (adoptionProgress?.kind === 'partial' ? adoptionProgress : undefined)
               ?? projectDeploymentTargetLinkFailureV1(action.actionId, executionResult.details)?.details
               ?? projectDeploymentBackupFailureResultV1(action.actionId, executionResult.errorCode, executionResult.details)
               ?? (action.actionId === 'machines.reboot' ? MachineRebootResultV1Schema.safeParse(executionResult.details).data : undefined) : undefined;

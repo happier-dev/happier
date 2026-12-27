@@ -51,6 +51,7 @@ describe('watched Compose adoption through the Action host', () => {
         { mode: 'e2ee', bindingFailure: 'before' }, { mode: 'e2ee', bindingFailure: 'after' },
         { mode: 'plain', bindingFailure: 'create' }, { mode: 'e2ee', bindingFailure: 'create' },
         { mode: 'plain', bindingFailure: 'bindings' }, { mode: 'e2ee', bindingFailure: 'bindings' },
+        { mode: 'plain', bindingFailure: 'bindings-reopened' },
         { mode: 'plain', bindingFailure: 'read' }, { mode: 'e2ee', bindingFailure: 'read' },
     ] as const)('reviews value-free input and settles $mode adoption failure $bindingFailure without changing native custody', async ({ mode, bindingFailure }) => {
         const distinctBindings = [
@@ -153,7 +154,8 @@ else process.exit(23);
             environment.environment.projectSourceId = 'source';
             environment.environment.owner = { kind: 'account', accountId: 'owner' };
             let creates = 0;
-            let loseBindingResponse = true;
+            let bindingAttempts = 0;
+            let loseBindingResponse = bindingFailure === 'before' || bindingFailure === 'after';
             let refuseNativeLookup = false;
             const writes: string[] = [];
             let grants: readonly MachineSecretGrantV1[] = [];
@@ -230,7 +232,8 @@ else process.exit(23);
                         bindingPreparation: { runtimeInstallations: [installation], buildInstallation: installation } } };
                 }
                 if (request.method === 'POST' && path === '/v1/deployments/environments/adopted-environment/bindings') {
-                    if (bindingFailure === 'bindings') return { status: 503,
+                    bindingAttempts++;
+                    if ((bindingFailure === 'bindings' || bindingFailure === 'bindings-reopened') && bindingAttempts === 1) return { status: 503,
                         data: { error: 'database_transaction_conflict_exhausted', statusCode: 503 } };
                     if (loseBindingResponse && bindingFailure === 'before') {
                         loseBindingResponse = false;
@@ -331,7 +334,7 @@ else process.exit(23);
             const composeCalls = async () => (await readFile(callsPath, 'utf8')).trim().split('\n')
                 .map(line => JSON.parse(line) as { args: string[] }).filter(call => call.args.includes('config')).length;
             const beforeApply = await composeCalls();
-            if (bindingFailure === 'create' || bindingFailure === 'bindings' || bindingFailure === 'read') {
+            if (bindingFailure === 'create' || bindingFailure === 'bindings' || bindingFailure === 'bindings-reopened' || bindingFailure === 'read') {
                 phase = `definite ${bindingFailure} refusal`;
                 expect(await executor.execute('machines.services.adopt', apply, context))
                     .toMatchObject(bindingFailure === 'read' ? { ok: false, errorCode: 'action_home_signed_out' } : {
@@ -342,6 +345,30 @@ else process.exit(23);
                 expect(creates).toBe(bindingFailure === 'create' ? 0 : 1);
                 expect(writes).toEqual(bindingFailure === 'create' ? [] : ['/v1/deployments/environments']);
                 expect(metadata).toEqual(originalMetadata);
+                if (bindingFailure === 'bindings' || bindingFailure === 'bindings-reopened') {
+                    const scope = { accountId: 'owner', machineId: 'machine-a' };
+                    const receipt = operations.store.list({ ...scope, states: ['failed'] }).items.find(row => row.actionId === 'machines.services.adopt');
+                    expect(receipt && operations.store.get(scope, receipt.operationId)).toMatchObject({ state: 'failed',
+                        error: { errorCode: 'database_transaction_conflict_exhausted', effectAttempted: false,
+                            failureCause: { phase: 'home.database.transaction', httpStatus: 503 } },
+                        result: { kind: 'partial', environmentId: 'adopted-environment', revision: 1, targetLinkId: 'native-target' } });
+                    const retry = bindingFailure === 'bindings' ? apply : { ...apply, requestKey: 'adopt-after-reopen' };
+                    if (bindingFailure === 'bindings-reopened') {
+                        expect(await executor.execute('machines.services.adopt', { ...base, requestKey: retry.requestKey, mode: 'review' }, context))
+                            .toMatchObject({ ok: true, result: { kind: 'review', reviewedDigest: review.reviewedDigest } });
+                    }
+                    expect(await executor.execute('machines.services.adopt', retry, context)).toMatchObject({ ok: true,
+                        result: { kind: 'adopted', environmentId: 'adopted-environment', targetLinkId: 'native-target', revision: 2 } });
+                    expect(creates).toBe(1);
+                    expect(bindingAttempts).toBe(2);
+                    expect(writes).toEqual(['/v1/deployments/environments', '/v1/deployments/environments/adopted-environment/bindings']);
+                    const store = createCredentialedAccountArtifactStore(credentials);
+                    const artifact = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => store.read(environment.environment.contentArtifactId,
+                        { prepareRecipients: false, includeSharedAudience: false }));
+                    if (!artifact || typeof artifact.body !== 'string') throw new Error('Expected opened Environment content');
+                    expect(DeploymentEnvironmentContentV1Schema.parse(JSON.parse(artifact.body)).bindings)
+                        .toEqual(apply.bindings.map(binding => ({ ...binding, grantRef: expect.any(String) })));
+                }
                 return;
             }
             const firstApply = await executor.execute('machines.services.adopt', apply, context);

@@ -13,6 +13,7 @@ import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../../machines/managed/actionI
 import { MachineSetupOperationReferenceV1Schema, MachineSetupReviewedStepV1Schema } from '../../machines/setup/machineSetupOperationV1.js';
 import { MachineSetupSourceProposalV1Schema } from '../../machines/setup/machineSetupSourcesV1.js';
 import { MachineServiceAdoptResultV1Schema } from '../../local/services/adoptionV1.js';
+import { MACHINE_SERVICE_ADOPT_ACTION_ID } from '../../local/services/actionIdsV1.js';
 import { OpenProjectResultV1Schema } from '../../projects/openProjectV1.js';
 import { ProjectSourceIdentityV1Schema } from '../../projects/sources/projectSourceIdentityV1.js';
 import { SessionAgentUpdateNoticeV1Schema, SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1 } from '../../sessions/creation/sessionSpawnNewResultV1.js';
@@ -143,6 +144,15 @@ export function canResumeDeploymentTeardownOperationV1(snapshot: ActionOperation
 export const deploymentTeardownOperationReentryV1: ActionOperationReentryPolicyV1 = snapshot =>
   canResumeDeploymentTeardownOperationV1(snapshot) ? 'reinvoke'
     : snapshot.state === 'succeeded' || snapshot.state === 'failed' || snapshot.state === 'cancelled' ? 'replay' : 'refuse';
+
+/** A committed Create receipt can continue its reviewed bindings after a definite refusal. */
+export function readCommittedServiceAdoptionContinuationV1(snapshot: ActionOperationSnapshotV1) {
+  if (snapshot.actionId !== MACHINE_SERVICE_ADOPT_ACTION_ID || (snapshot.state !== 'failed' && snapshot.state !== 'running')) return;
+  const result = MachineServiceAdoptResultV1Schema.safeParse(snapshot.result).data;
+  if (result?.kind === 'partial' && result.environmentId && result.revision !== undefined && result.targetLinkId
+    && !isActionOutcomeUnknownErrorCodeV1(result.errorCode)
+    && (snapshot.state === 'running' || result.errorCode === snapshot.error?.errorCode)) return result;
+}
 
 export const ActionOperationStateV1Schema = lazyZodSchema(() => z.enum([
   'accepted', 'running', 'succeeded', 'failed', 'cancelled',
@@ -769,7 +779,8 @@ export const ActionOperationSnapshotV1Schema: z.ZodMiniObject<{
     const setupRunLink = setupRun?.success && setupRun.data.operationId === snapshot.operationId
       && setupRun.data.runId !== undefined && setupRun.data.terminalId === undefined;
     if (!setupRunLink && (!rebootRefusal?.success || rebootRefusal.data.kind === 'accepted')
-      && (!adoptionContinuation?.success || adoptionContinuation.data.kind !== 'partial') && !projectOpenReceipt && !spawnRefusal
+      && (!adoptionContinuation?.success || adoptionContinuation.data.kind !== 'partial')
+      && !readCommittedServiceAdoptionContinuationV1(snapshot) && !projectOpenReceipt && !spawnRefusal
       && !backupFailure && !restore?.success && !linkProvisioned?.success && !contributedRefusal && !isolationRefusal && !reachabilityReceipt) {
       context.addIssue({ code: 'custom', path: ['result'], message: 'Results must match their operation settlement or typed continuation.' });
     }
@@ -1051,6 +1062,7 @@ export function canAdvanceActionOperationSnapshotV1(current: ActionOperationSnap
       && !isActionOutcomeUnknownErrorCodeV1(incoming.error.errorCode));
   }
   if (['succeeded', 'failed', 'cancelled'].includes(current.state) && incoming.state !== current.state
-    && !(canResumeDeploymentTeardownOperationV1(current) && incoming.state !== 'accepted')) return false;
+    && !((canResumeDeploymentTeardownOperationV1(current) || readCommittedServiceAdoptionContinuationV1(current))
+      && incoming.state !== 'accepted')) return false;
   return !(current.state === 'running' && incoming.state === 'accepted');
 }

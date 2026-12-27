@@ -1,7 +1,7 @@
 import { isSetupUserServiceRestartAction } from './projectOpenReceiptPersistence';
 import type { BackupOutcomeEventV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { canAdvanceActionOperationSnapshotV1, canResumeDeploymentTeardownOperationV1, ActionOperationFailureV1ReadSchema,
+import { canAdvanceActionOperationSnapshotV1, canResumeDeploymentTeardownOperationV1, readCommittedServiceAdoptionContinuationV1, ActionOperationFailureV1ReadSchema,
   ActionOperationSnapshotV1Schema, projectActionOperationListSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type {
   ActionOperationDomainRefV1,
@@ -15,6 +15,8 @@ import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows';
 
 import type { ActionOperationQueryScope, ActionOperationScope, DeploymentTokenOperationOrigin, ManagedCreationContinuationResult } from './actionOperationTypes';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MachineServiceAdoptInputV1Schema, type MachineServiceAdoptInputV1 } from '@happier-dev/protocol/local/services/adoptionV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MachineSetupApplyResultV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import type { LiveWorkCategoryV1, LiveWorkItemV1, LiveWorkInventoryV1, LiveWorkListenerV1 } from '@/daemon/lifecycle/managedActivity';
@@ -517,8 +519,13 @@ export function createActionOperationStore(options?: Readonly<{
     const current = snapshots.get(operationId);
     if (!current) return null;
     if (isTerminal(current)) return current;
-    const updated = update(current);
+    let updated = update(current);
     if (updated === current) return current;
+    if (isTerminal(updated) && updated.result === current.result && readCommittedServiceAdoptionContinuationV1(current)) {
+      // The reopened result supplied input to this attempt. Only new owner evidence can settle it.
+      const { result: _prior, ...settled } = updated;
+      updated = settled;
+    }
     const next = freezeSnapshot(updated);
     snapshots.set(operationId, next);
     try { notify(next, current, recordSetupRunBinding); }
@@ -744,9 +751,12 @@ export function createActionOperationStore(options?: Readonly<{
     /** Only the canonical declared terminal re-entry may reopen the same operation. */
     reenter(operationId: string): ActionOperationSnapshotV1 | null {
       const current = snapshots.get(operationId);
-      if (!current || !canResumeDeploymentTeardownOperationV1(current)) return current ?? null;
+      if (!current) return null;
+      const continuation = current.state === 'failed' ? readCommittedServiceAdoptionContinuationV1(current) : undefined;
+      if (!continuation && !canResumeDeploymentTeardownOperationV1(current)) return current;
       const { settledAt: _settled, error: _error, result: _result, observation: _observation, ...retained } = current;
       const next = freezeSnapshot({ ...retained, state: 'running', revision: current.revision + 1,
+        ...(continuation ? { result: continuation } : {}),
         startedAt: current.startedAt ?? lifecycleTime(current) });
       snapshots.set(operationId, next);
       notify(next, current);
@@ -943,6 +953,20 @@ export function createActionOperationStore(options?: Readonly<{
     ): ActionOperationSnapshotV1 | null {
       prune();
       return findByRequestIdentity(scope, actionId, requestId);
+    },
+
+    findServiceAdoptionContinuation(scope: ActionOperationQueryScope,
+      input: Extract<MachineServiceAdoptInputV1, { mode: 'apply' }>): ActionOperationSnapshotV1 | null {
+      prune();
+      for (const snapshot of [...snapshots.values()].reverse()) {
+        if (!inScope(snapshot, scope) || !readCommittedServiceAdoptionContinuationV1(snapshot)) continue;
+        const metadata = invocationMetadata.get(snapshot.operationId);
+        if (!metadata) continue;
+        const original = MachineServiceAdoptInputV1Schema.safeParse(readPreparedInput(metadata)).data;
+        if (original?.mode === 'apply' && sameStrictJsonValue({ ...original, requestKey: input.requestKey }, input,
+          { omitUndefinedObjectMembers: true })) return snapshot;
+      }
+      return null;
     },
 
     hasMatchingInputIdentity(operationId: string, inputIdentity: string, legacyInputIdentity = inputIdentity): boolean {
