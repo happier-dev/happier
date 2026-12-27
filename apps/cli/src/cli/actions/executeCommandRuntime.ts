@@ -495,6 +495,9 @@ export async function runParsedActionCliCommand(params: Readonly<{
     const { isInteractiveTerminal } = await import('@/terminal/prompts/promptInput');
     const executorOptions = {
       credentials,
+      ...(!json && isSessionListActionId(command.actionId) && callerInput.plain === true
+        ? { includeSessionListResumeStatus: false }
+        : {}),
       shareAccountEncryptionModeCache: true,
       ...(answersHere && !approve && !isInteractiveTerminal('stderr') ? { refuseUnansweredAsk: true as const } : {}),
       ...(!linkJson ? { onApprovalRequested: createCliActionApprovalPresenter({

@@ -4,6 +4,7 @@ import type { AccountSettings } from '@happier-dev/protocol';
 
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { StoredCredentials } from '@/persistence';
+import { resolveSessionListContributionRegistry, type SessionListRegistryOptions } from './sessionListContributionRegistry';
 import { summarizeSessionRowWithMetadata, type SessionSummary } from '@/cli/output/session/sessionSummary';
 import { buildCliSessionRowModel, type CliSessionRowModel } from '@/cli/output/session/buildCliSessionRowModel';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -22,7 +23,7 @@ import { projectCliSessionAwarenessFromPresentationV1 } from '@/cli/output/sessi
 import { projectCliSessionListFilterFactsFromViewsV1, readCliSessionListOrganizationAssignmentsV1 } from '@/cli/output/session/sessionListFilterFacts';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { buildSessionAwarenessListResultV1, markSessionListQueryResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
-import type { SessionAwarenessListResultV1, SessionListQueryV1, SessionListViewV1 } from '@happier-dev/protocol';
+import type { SessionAwarenessListResultV1, SessionListQueryV1 } from '@happier-dev/protocol';
 import { matchSessionBotFilterV1, matchSessionProjectScopeV1, matchSessionListStartedByV1, readSessionListStartedByV1, resolveSessionProjectScopeV1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { FollowRulePreviewCandidateV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRulePreviewV1';
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -231,10 +232,12 @@ async function readAdmittedSessionsPage(params: Readonly<{
   return { sessions, nextCursor: null, hasNext: false };
 }
 
-type ListSessionsParams = Readonly<{
+type ListSessionsParams = SessionListRegistryOptions & Readonly<{
   project?: QualifiedProjectKeyV1;
   workspaceRefs?: readonly WorkspaceRefV1[];
   credentials: StoredCredentials;
+  /** Account sign-in already bound to this read, if the transport has its own authorization. */
+  contributionAccountCredentials?: StoredCredentials | null;
   /** Already-bound Account snapshot; external Actions must not fetch Account-wide settings. */
   accountSettings?: AccountSettings | null;
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
@@ -242,7 +245,6 @@ type ListSessionsParams = Readonly<{
     method: 'GET' | 'POST'; path: string; body?: unknown;
   }>) => Readonly<Record<string, string>> | null;
   query?: SessionListQueryV1;
-  view?: SessionListViewV1;
   activeOnly?: boolean;
   archivedOnly?: boolean;
   includeSystem: boolean;
@@ -251,7 +253,6 @@ type ListSessionsParams = Readonly<{
   includeLastMessagePreview?: boolean;
   limit?: number;
   cursor?: string;
-  signal?: AbortSignal;
   /** Host-admitted corpus; applied before any row, awareness, or preview projection. */
   allowedSessionIds?: readonly string[];
   /** Private current-fact projection for Follow preview; never part of an Action list DTO. */
@@ -351,6 +352,7 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
     const sessionProjectKeyResolver = params.project || params.filterCandidates
       ? createSessionProjectKeyResolverV1(params.workspaceRefs) : undefined;
     const projectScope = params.project ? resolveSessionProjectScopeV1(params.project, params.workspaceRefs) : undefined;
+    let contributionRegistry: SessionListRegistryOptions['contributionRegistry'];
     const appendPageRows = async (rawRows: typeof initialPage.sessions) => {
       for (const rawRow of rawRows) {
         params.signal?.throwIfAborted();
@@ -391,8 +393,15 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
             ? meaningfulActivityAt
             : rawRow.updatedAt,
         );
+        if (contributionRegistry === undefined) {
+          contributionRegistry = await resolveSessionListContributionRegistry(
+            params,
+            params.resolveAuthorizationHeaders ? params.contributionAccountCredentials ?? null : params.credentials,
+          );
+        }
         const row = buildCliSessionRowModel({
           rawSession: rawRow,
+          contributionRegistry,
           accountSettings: accountSettingsContext.settings,
           opened: { presentation, keyCustody },
         });

@@ -500,6 +500,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   accountIdentityConnectAction?: ActionExecutorDeps['accountIdentityConnectAction'];
   presentUserActionConfirmation?: ActionExecutorDeps['presentUserActionConfirmation'];
   happyHomeDir?: Parameters<typeof CreateCliActionExecutor>[0]['happyHomeDir'];
+  includeSessionListResumeStatus?: boolean;
   admittedAccountEncryptionMode?: Parameters<typeof createCliActionDeps>[0]['admittedAccountEncryptionMode'];
   decisionApprovalStore?: Parameters<typeof createCliActionDeps>[0]['decisionApprovalStore'];
   connectedAccountAuthenticationHost?: Parameters<typeof createCliActionDeps>[0]['connectedAccountAuthenticationHost'];
@@ -964,6 +965,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       : undefined;
     return createCliActionExecutor({
       ...cryptoContext,
+      includeSessionListResumeStatus: params.includeSessionListResumeStatus,
       ...(onApprovalRequested ? { onApprovalRequested } : {}),
       ...(requesterWorkflowStart ? { requesterWorkflowStart } : {}),
       ...(credentials.encryptionUnavailable ? { installedCredentials: params.credentials } : {}),

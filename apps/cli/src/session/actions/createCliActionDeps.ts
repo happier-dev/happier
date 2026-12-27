@@ -678,6 +678,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
   };
   const { sessionList, sessionRead, sessionFollowPreview } = params.credentials
     ? createSessionListActionDeps({
+        happyHomeDir: params.happyHomeDir,
+        includeResumeStatus: params.includeSessionListResumeStatus,
         resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
         ...(params.isCredentialCurrent ? { isCredentialCurrent: params.isCredentialCurrent } : {}),
         readWorkspaceRefs: async input => {

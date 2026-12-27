@@ -237,6 +237,8 @@ export type CliActionExactHomeTarget =
   | Readonly<{ serverId?: undefined; serverHttpBaseUrl?: undefined }>
   | Readonly<{ serverId: string; serverHttpBaseUrl: string }>;
 export type CliActionDepsParams = Readonly<{
+  /** The terminal's one-line Session list has no resume-status column. */
+  includeSessionListResumeStatus?: boolean;
   token: string;
   /** The installed sign-in behind a call that holds no keys. It seals a held Action for its person, and makes the
    * Session a proven limited API token may start. */

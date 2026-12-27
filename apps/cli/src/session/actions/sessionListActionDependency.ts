@@ -18,6 +18,7 @@ import { createSessionFollowPreview } from './followPreview';
 import type { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { readRequesterHomeWithinActionLifetime } from '@/daemon/sessionEncryption/requesterCurrentness';
 import type { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
+import { resolveSessionListContributionRegistry } from '@/session/services/sessionListContributionRegistry';
 
 /** The one typed answer for a query arm an admitted one-Session corpus cannot serve. */
 function unsupportedSessionListQueryArmsResult(arms: readonly string[]) {
@@ -40,6 +41,7 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
   serverId: string;
   serverHttpBaseUrl: string;
   material: SessionTransportEncryptionMaterial;
+  contributionRegistry?: Parameters<typeof listSessions>[0]['contributionRegistry'];
 }>): NonNullable<ActionExecutorDeps['sessionList']> {
   return async (input) => {
     if (input.project) return { ok: false, errorCode: 'session_list_project_filter_unsupported', error: 'session_list_project_filter_unsupported' };
@@ -108,6 +110,10 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
       return unsupportedSessionListQueryArmsResult(admission.arms);
     }
     const queryMatches = admission === null || admission.kind === 'match';
+    const hasRows = page ? page.sessions.length > 0 : detail !== null;
+    const contributionRegistry = queryMatches && hasRows
+      ? await resolveSessionListContributionRegistry({ ...input, contributionRegistry: params.contributionRegistry }, null)
+      : null;
     const accountEncryptionMode = params.material.mode;
     const botFilter = query?.bot;
     const needsPresentation = botFilter !== undefined || input.view === 'awareness';
@@ -122,6 +128,7 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
         rawSession,
         accountEncryptionMode,
         accountSettings: null,
+        contributionRegistry,
       });
       const presentationMatches = (input.includeSystem === true || row.isSystem !== true)
         && (input.activeOnly !== true || row.active === true)
@@ -195,6 +202,9 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
 export function createSessionListActionDeps(params: Readonly<{
   readWorkspaceRefs?: (input: Parameters<NonNullable<ActionExecutorDeps['sessionList']>>[0]) => Promise<readonly WorkspaceRefV1[]>;
   credentials: StoredCredentials;
+  happyHomeDir?: string;
+  includeResumeStatus?: boolean;
+  contributionRegistry?: Parameters<typeof listSessions>[0]['contributionRegistry'];
   isCredentialCurrent?: () => boolean | Promise<boolean>;
   resolveAccountSettings?: () => AccountSettings | null;
   /** This computer has no key to the person's Settings: the list uses the ones it already holds. */
@@ -297,6 +307,10 @@ export function createSessionListActionDeps(params: Readonly<{
       ...(qualifiedProject ? { project: qualifiedProject, workspaceRefs: await params.readWorkspaceRefs?.({ context, project: qualifiedProject, signal }) } : {}),
       ...(filterCandidates ? { filterCandidates, workspaceRefs, accountSettings: params.resolveAccountSettings?.() ?? null } : {}),
       credentials: requester?.credentials ?? params.credentials,
+      happyHomeDir: params.happyHomeDir,
+      contributionAccountCredentials: context.externalActionExecutionAuthorization ? null : params.credentials,
+      contributionRegistry: params.contributionRegistry,
+      includeResumeStatus: filterCandidates ? false : params.includeResumeStatus,
       serverFeaturesSnapshot: allowedSessionIds && !requester
         ? await params.resolveServerFeaturesSnapshot?.() : undefined,
       resolveAuthorizationHeaders,
