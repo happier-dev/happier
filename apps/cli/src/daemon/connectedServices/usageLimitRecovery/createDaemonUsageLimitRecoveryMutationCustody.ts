@@ -1,4 +1,5 @@
 import { isSessionTranscriptKeptOutsideHomeV1 } from '@happier-dev/protocol/sessions/external/operationV1';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { randomUUID } from 'node:crypto';
 
 import type {
@@ -320,7 +321,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
             continue;
           }
           if (closed) break;
-          if (!resolved.ok || resolved.sessionId !== sessionId) continue;
+          if (!resolved.ok || resolved.sessionId !== sessionId || readSessionAccessProjectionRoleV1(resolved.rawSession) !== 'owner') continue;
           await resolveSessionCustody(sessionId, resolved.rawSession);
           retainedSessionIds.delete(sessionId);
           boundSessionIds.push(sessionId);

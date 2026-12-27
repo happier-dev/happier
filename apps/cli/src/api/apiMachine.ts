@@ -7194,31 +7194,54 @@ export class ApiMachineClient {
         isShuttingDown?: () => boolean;
     }>): Promise<Readonly<{ recoveredSessionIds: readonly string[]; retainedSessionIds: readonly string[] }>> {
         const recoveredSessionIds: string[] = [];
-        let retainedSessionIds: readonly string[] = [];
         const isShuttingDown = (): boolean => params.isShuttingDown?.() === true;
         if (isShuttingDown()) {
-            return { recoveredSessionIds, retainedSessionIds };
+            return { recoveredSessionIds, retainedSessionIds: [] };
         }
         const sessionIds = await discoverDaemonSessionClientDurableMutationJournalSessionIds(
             configuration.activeServerDir,
         );
         if (isShuttingDown()) {
-            return { recoveredSessionIds, retainedSessionIds };
+            return { recoveredSessionIds, retainedSessionIds: [] };
         }
         const usageBindings = await params.bindUsageLimitRecoveryJournals(sessionIds);
-        retainedSessionIds = usageBindings.retainedSessionIds;
-        for (const sessionId of sessionIds) {
-            if (isShuttingDown()) break;
+        const retainedSessionIds = new Set(usageBindings.retainedSessionIds);
+        const withSessionAccountContext = this.lifecycleDependencies.withSessionAccountContext;
+        const flush = async (sessionId: string): Promise<void> => {
+            if (isShuttingDown()) return;
             const { outbox } = this.getDaemonTerminalSessionMutationOutbox(sessionId, isShuttingDown);
-            if (isShuttingDown()) break;
+            if (isShuttingDown()) return;
             await outbox.awaitReady();
-            if (isShuttingDown()) break;
+            if (isShuttingDown()) return;
             await outbox.flush('startup');
             recoveredSessionIds.push(sessionId);
+        };
+        for (const sessionId of sessionIds) {
+            if (isShuttingDown()) break;
+            if (retainedSessionIds.has(sessionId) && withSessionAccountContext) {
+                try {
+                    await withSessionAccountContext(sessionId, async (requester) => {
+                        if (!requester || isShuttingDown()) return;
+                        await runWithServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl, async () => {
+                            const binding = await requester.daemonSessionMutationCustody.bindRecoveredJournals([sessionId]);
+                            if (binding.retainedSessionIds.includes(sessionId)) return;
+                            await flush(sessionId);
+                            retainedSessionIds.delete(sessionId);
+                        });
+                    });
+                } catch (error) {
+                    logger.warn('[API MACHINE] Failed to recover mutations with the Session Account', {
+                        sessionId,
+                        error: serializeAxiosErrorForLog(error),
+                    });
+                }
+                if (!retainedSessionIds.has(sessionId)) continue;
+            }
+            await flush(sessionId);
         }
         return {
             recoveredSessionIds,
-            retainedSessionIds,
+            retainedSessionIds: [...retainedSessionIds],
         };
     }
 
