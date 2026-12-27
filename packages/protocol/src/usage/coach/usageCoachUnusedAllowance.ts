@@ -12,18 +12,20 @@ export type UsageCoachUnusedAllowance = Readonly<{
 }> & NonNullable<UsageCoachFinding['allowance']>;
 
 /**
- * Undefined when no plan has both a known reset and a pace. A reading counts as fresh for minutes only; until the
- * next one arrives its own pace still speaks for the same window, and the finding names the reading's time.
+ * Ranks readings observed since the period began that have both a known reset and a pace. Until the next reading
+ * arrives, its own pace still speaks for the same window, and the finding names the reading's time.
  */
-export function projectUsageCoachUnusedAllowance(quota: readonly ConnectedServiceQuotaGetResultV1[] | undefined, asOfMs: number | null): UsageCoachUnusedAllowance | undefined {
+export function projectUsageCoachUnusedAllowance(quota: readonly ConnectedServiceQuotaGetResultV1[] | undefined,
+    asOfMs: number | null, periodStartMs: number): UsageCoachUnusedAllowance | undefined {
     let most: UsageCoachUnusedAllowance | undefined;
     for (const { source: { ref }, current, pace, history } of quota ?? []) {
-        const headline = pickConnectedServiceQuotaHeadlineWindow((current?.meters ?? []).map(meter => {
+        if (!current || current.observedAtMs < periodStartMs) continue;
+        const headline = pickConnectedServiceQuotaHeadlineWindow(current.meters.map(meter => {
             const usedPct = deriveQuotaUtilizationPct(meter);
             return { meterId: meter.meterId, comparable: isConnectedServiceQuotaMeterPercentRankable(meter),
                 remainingFraction: usedPct === null ? null : 1 - usedPct / 100, windowDurationMs: meter.windowDurationMs ?? null };
         }));
-        if (!current || !headline) continue;
+        if (!headline) continue;
         const shown = pace.find(row => row.meterId === headline.meterId)?.value;
         const value = shown?.status === 'unavailable' && shown.reason === 'stale'
             ? deriveProviderAccountUsagePace({ snapshot: current, meterId: headline.meterId, nowMs: current.observedAtMs,

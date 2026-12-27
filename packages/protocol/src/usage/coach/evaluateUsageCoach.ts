@@ -558,8 +558,7 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
             }
             case 'unused_allowance': {
                 const allowance = input.unusedAllowance;
-                if (!allowance || input.asOfMs === null || allowance.resetAtMs <= input.asOfMs
-                    || allowance.observedAtMs < input.period.startMs) return insufficient(id, capability);
+                if (!allowance || input.asOfMs === null || allowance.resetAtMs <= input.asOfMs) return insufficient(id, capability);
                 const { observedAtMs, unusedFraction, ...window } = allowance;
                 // Less than the 1% a person can read is used up.
                 if (Math.round(unusedFraction * 100) === 0) return { detectorId: id, requiredEvidence: [capability], status: 'no_finding' };

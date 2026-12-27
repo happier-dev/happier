@@ -1006,7 +1006,7 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
     // A rolling period always reaches now; a chosen range that is over has no reset ahead of it.
     const readAllowance = query.includeSessionEvidence && query.includeCoach !== false
       && ('relative' in query.period || (coachAsOfMs !== null && coachEndMs !== null && coachAsOfMs <= coachEndMs))
-      ? projectUsageCoachUnusedAllowance(quotaFields.quota, coachAsOfMs) : undefined;
+      ? projectUsageCoachUnusedAllowance(quotaFields.quota, coachAsOfMs, startMs) : undefined;
     const admittedAllowance = admitted?.coach.inputs.unusedAllowance as typeof readAllowance;
     const unusedAllowance = readAllowance && admittedAllowance && sameStrictJsonValue(readAllowance, admittedAllowance)
       ? admittedAllowance : readAllowance;

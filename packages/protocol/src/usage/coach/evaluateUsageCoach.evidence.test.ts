@@ -39,8 +39,8 @@ const accounting = (reads: number[]) => {
 };
 
 const HOUR = 3_600_000;
-const quotaRead = (accountId: string, meters: readonly { id: string; hours: number; usedPct: number; resetInHours?: number }[], readHoursAgo = 0) => {
-    const now = 1_000 * HOUR;
+const quotaRead = (accountId: string, meters: readonly { id: string; hours: number; usedPct: number; resetInHours?: number }[], readHoursAgo = 0, observedAtMs = 1_000 * HOUR) => {
+    const now = observedAtMs;
     const recordKey = { providerId: 'test', accountSubjectId: accountId, subjectKind: 'account' as const, quotaScope: 'account' as const };
     return projectProviderAccountUsageQuotaReadV1({ nowMs: now + readHoursAgo * HOUR,
         input: { source: { bindingKind: 'account', ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId } } },
@@ -51,13 +51,28 @@ const quotaRead = (accountId: string, meters: readonly { id: string; hours: numb
                 utilizationPct: meter.usedPct, unit: 'requests', windowDurationMs: meter.hours * HOUR, status: 'ok', details: {},
                 resetsAt: meter.resetInHours === undefined ? null : now + meter.resetInHours * HOUR })) }) });
 };
+const allowancePeriod = { startMs: 900 * HOUR, endMs: 1_003 * HOUR };
 const allowance = (quota: ReturnType<typeof quotaRead>[], asOfMs = 1_000 * HOUR) =>
-    evaluateUsageCoach({ ...base, period: { startMs: 900 * HOUR, endMs: 1_003 * HOUR }, asOfMs, unusedAllowance: projectUsageCoachUnusedAllowance(quota, asOfMs) },
+    evaluateUsageCoach({ ...base, period: allowancePeriod, asOfMs, unusedAllowance: projectUsageCoachUnusedAllowance(quota, asOfMs, allowancePeriod.startMs) },
         bundledUsageModelPriceCatalog);
 const allowanceRow = (...input: Parameters<typeof allowance>) =>
     allowance(...input).evaluations.find(row => row.detectorId === 'unused_allowance');
 
 describe('allowance that would go unused', () => {
+    it('ranks only readings from Today even when yesterday’s plan had more room', () => {
+        const nowMs = 1_010 * HOUR;
+        const query = normalizeUsageQuery({ period: { relative: 'today' }, timeZoneOffsetMinutes: 0 });
+        const yesterday = quotaRead('yesterday', [{ id: 'weekly', hours: 168, usedPct: 5, resetInHours: 84 }], 10);
+        const morning = quotaRead('morning', [{ id: 'weekly', hours: 168, usedPct: 20, resetInHours: 84 }], 1, 1_009 * HOUR);
+        const coachOf = (value: readonly ReturnType<typeof quotaRead>[]) => resolveUsagePageAggregation({ queries: [query], nowMs,
+            quota: { status: 'available', value }, coachPreferences: { v: 1 },
+            howYouWork: [{ query, asOfMs: nowMs, detail: { status: 'partial' } }],
+        }, bundledUsageModelPriceCatalog).results[0]!.coach!;
+        const expected = { allowance: { account: { accountId: 'morning' } },
+            measurements: [{ metric: 'unused_allowance_share', value: expect.closeTo(0.6, 6), unit: 'count' }] };
+        expect(coachOf([morning]).findings.find(row => row.detectorId === 'unused_allowance')).toMatchObject(expected);
+        expect(coachOf([yesterday, morning]).findings.find(row => row.detectorId === 'unused_allowance')).toMatchObject(expected);
+    });
     it.each(['error', 'unknown', 'not_loaded'] as const)('still delivers the page with the plan advice when Session detail is %s', status => {
         const nowMs = 1_000 * HOUR;
         const query = normalizeUsageQuery({ period: { relative: '7days' } });

@@ -833,6 +833,10 @@ with its saved key. Legacy plans report separate session and weekly windows.
 [Z.AI Usage Query Plugin](https://docs.z.ai/devpack/extension/usage-query-plugin) ·
 [Ollama Cloud balance](https://docs.ollama.com/api/balance)
 
+Usage Coach ranks projected unused allowance using quota readings observed
+since the selected period began. A reading from before Today cannot hide a
+plan with a usable reading from Today.
+
 A source can declare an optional separate `billingCredential`, including a Saved
 Secret slot and permitted transport. Account and Machine binding writers validate
 that slot against the declaration. It never replaces the inference credential.
