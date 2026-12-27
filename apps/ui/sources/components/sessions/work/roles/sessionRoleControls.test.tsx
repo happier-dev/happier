@@ -329,6 +329,64 @@ describe('Session Role and notes controls', () => {
         expect(savedCrewRows()).toEqual([{ rowId: expect.any(String), as: 'subagent', label: 'Scout', job: 'Read the diff' }]);
     });
 
+    it.each(['session', 'subagent'] as const)('adds a %s to the member’s branch and offers it in the launch menu', async as => {
+        const { SessionCrewRowSheet } = await import('../SessionCrewRowSheet');
+        const { projectSessionCrewTree } = await import('../projectSessionCrewTree');
+        const { SessionAgentsLaunchMenu } = await import('@/components/sessions/agents/launch/SessionAgentsLaunchMenu');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const branch = { rowId: 'builder', as: 'session' as const, label: 'Builder', job: 'Build it' };
+        setMetadata({ work: { sessionRolesV1: {
+            overrides: {}, sessionRoles: {}, notes: '', crew: { source: { kind: 'account' }, rows: [branch], branchRowId: branch.rowId },
+        } } });
+        const scope = { serverId: connection!.serverId, accountId: storage.getState().settingsScope!.accountId };
+        const onClose = vi.fn();
+        const screen = await renderScreen(<SessionCrewRowSheet sessionId="worker" scope={scope} as={as} usedRoleIds={[]}
+            onClose={onClose} setChrome={() => {}} />);
+        await act(async () => { screen.changeTextByTestId('session-crew-row.name', 'Checker'); });
+        await act(async () => { screen.changeTextByTestId('session-crew-row.job', 'Check the diff'); });
+        await screen.pressByTestIdAsync('session-crew-row.save');
+        await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+        const rows = savedCrewRows()!;
+        const { roots } = projectSessionCrewTree({
+            rows, branchRowId: branch.rowId, rowIdByItemKey: new Map(),
+            groups: { needsYou: [], working: [], recent: [], archived: [] },
+        });
+        expect(roots.map(node => node.row)).toEqual([
+            { rowId: expect.any(String), as, label: 'Checker', job: 'Check the diff', parentRowId: branch.rowId },
+        ]);
+        const onStart = vi.fn();
+        const launch = await renderScreen(<SessionAgentsLaunchMenu
+            crew={{ title: 'Crew', serverId: scope.serverId, sessionAgentId: null, rows: roots.map(node => node.row), onStart }}
+            launcher={{ unavailableReason: null, intents: ['delegate'], agentIds: [], openConversation: vi.fn(),
+                openRun: vi.fn(), openDetails: vi.fn(), openStartDraft: vi.fn(), providerLaunch: null,
+                startBuiltinWorkflow: vi.fn(), startPluginWorkflow: vi.fn(), startWorkflow: vi.fn() }} />);
+        const menu = launch.root.findByType(DropdownMenu).props;
+        const rowId = roots[0]!.row.rowId;
+        expect(menu.items).toContainEqual(expect.objectContaining({ id: `crew-row:${rowId}`, title: 'Checker' }));
+        await act(async () => { menu.onSelect(`crew-row:${rowId}`); });
+        expect(onStart).toHaveBeenCalledExactlyOnceWith(rowId);
+    });
+
+    it('keeps an explicit parent or an existing root when editing from a member’s Session', async () => {
+        const scope = { serverId: connection!.serverId, accountId: storage.getState().settingsScope!.accountId };
+        const member = { rowId: 'member', as: 'session' as const, label: 'Builder', job: 'Build it' };
+        const sibling = { rowId: 'sibling', as: 'session' as const, label: 'Tester', job: 'Test it' };
+        const root = { rowId: 'root', as: 'subagent' as const, label: 'Reporter', job: 'Report it' };
+        const child = { rowId: 'child', as: 'subagent' as const, label: 'Checker', job: 'Check it', parentRowId: sibling.rowId };
+        setMetadata({ work: { sessionRolesV1: {
+            overrides: {}, sessionRoles: {}, notes: '', crew: {
+                source: { kind: 'account' }, rows: [member, sibling, root], branchRowId: member.rowId,
+            },
+        } } });
+        expect(await roleActions.setSessionCrewRow('worker', child, scope)).toMatchObject({ ok: true });
+        expect(savedCrewRows()).toEqual([member, sibling, root, child]);
+
+        const { parentRowId: _parent, ...childEdit } = child;
+        expect(await roleActions.setSessionCrewRow('worker', { ...childEdit, job: 'Check the tests' }, scope)).toMatchObject({ ok: true });
+        expect(await roleActions.setSessionCrewRow('worker', { ...root, job: 'Report the result' }, scope)).toMatchObject({ ok: true });
+        expect(savedCrewRows()).toEqual([member, sibling, { ...root, job: 'Report the result' }, { ...child, job: 'Check the tests' }]);
+    });
+
     it('changes a row that has not started, or removes it, in this Session', async () => {
         const { SessionCrewRowSheet } = await import('../SessionCrewRowSheet');
         const onClose = vi.fn();

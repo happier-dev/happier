@@ -215,9 +215,11 @@ export function applySessionCrewRowEditV1<TMetadata extends Record<string, unkno
   let rows: SessionCrewRowV1[];
   if (edit.kind === 'upsert') {
     const rowIndex = previous.findIndex(row => row.rowId === edit.row.rowId);
+    const parentRowId = edit.row.parentRowId ?? (rowIndex < 0 ? existing?.branchRowId : previous[rowIndex]?.parentRowId);
+    const row = parentRowId === undefined ? edit.row : { ...edit.row, parentRowId };
     rows = [...previous];
-    if (rowIndex < 0) rows.push(edit.row);
-    else rows[rowIndex] = edit.row;
+    if (rowIndex < 0) rows.push(row);
+    else rows[rowIndex] = row;
     editedRowIds.add(edit.row.rowId);
   } else {
     if (!previous.some(row => row.rowId === edit.rowId)) return metadata;
