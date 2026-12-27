@@ -110,7 +110,7 @@ export function classifyTailscaleServeRootSlot(
     }
 
     const maybeHttps = line.match(/^(https:\/\/\S+)/iu)?.[1];
-    if (maybeHttps && !line.toLowerCase().includes('proxy')) {
+    if (maybeHttps) {
       currentHttpsUrl = normalizeHttpsUrl(maybeHttps);
       exposure = readAddressExposure(line);
       // A new foreground Serve session owns the whole listener. An existing
@@ -243,7 +243,7 @@ export function tailscaleServeHttpsUrlForOwnedConfigFromStatus(params: Readonly<
     }
 
     const maybeHttps = line.match(/^(https:\/\/\S+)/i)?.[1];
-    if (maybeHttps && !line.toLowerCase().includes('proxy')) {
+    if (maybeHttps) {
       currentBase = normalizeHttpsUrl(maybeHttps);
       continue;
     }
@@ -292,7 +292,7 @@ export function readTailscaleServeAddress(
   for (const rawLine of String(serveStatusText ?? '').split(/\r?\n/)) {
     const line = rawLine.trim();
     const maybeHttps = line.match(/^(https:\/\/\S+)/i)?.[1];
-    if (maybeHttps && !line.toLowerCase().includes('proxy')) {
+    if (maybeHttps) {
       currentBase = normalizeHttpsUrl(maybeHttps);
       exposure = readAddressExposure(line);
       continue;

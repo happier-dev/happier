@@ -55,6 +55,18 @@ describe('classifyTailscaleServeRootSlot', () => {
     expect(classifyTailscaleServeRootSlot(status('Funnel on', 'tailnet only'), upstream, { httpsPort: 8443 })).toMatchObject({ kind: 'conflict', exposure: 'serve' });
   });
 
+  it('recognizes an address whose machine name contains the word proxy', () => {
+    const status = [
+      'https://reverse-proxy.tailnet.ts.net (tailnet only)',
+      '|-- / proxy http://127.0.0.1:3005',
+      '|-- /other proxy http://127.0.0.1:9999',
+    ].join('\n');
+    const httpsUrl = 'https://reverse-proxy.tailnet.ts.net';
+    expect.soft(classifyTailscaleServeRootSlot(status, upstream)).toEqual({ kind: 'exact', exposure: 'serve', httpsUrl });
+    expect.soft(tailscaleServeHttpsUrlForOwnedConfigFromStatus({ serveStatusText: status, internalServerUrl: upstream })).toBe(httpsUrl);
+    expect.soft(tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, upstream)).toBe(httpsUrl);
+  });
+
   it('preserves an unrelated Serve root mapping', () => {
     expect(classifyTailscaleServeRootSlot([
       'https://machine.tailnet.ts.net',
