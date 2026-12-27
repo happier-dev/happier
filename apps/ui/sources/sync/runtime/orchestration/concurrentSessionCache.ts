@@ -776,7 +776,7 @@ async function refreshServerSnapshot(
     intent: ConcurrentRefreshIntent,
     requestedMachineIds?: readonly string[],
     selectionMode?: MachineInventorySelectionMode,
-): Promise<void> {
+): Promise<Readonly<{ sessions: PromiseSettledResult<void>; machines: PromiseSettledResult<void> }> | undefined> {
     const startedAt = Date.now();
     const capturedReadTransport = createCapturedServerReadTransport({ serverId: entry.id, profile: entry, credentials: entry.credentials,
         accountEncryptionObservation: entry.accountEncryptionObservation?.binding, superviseReachability: true });
@@ -949,8 +949,8 @@ async function refreshServerSnapshot(
         }
         // A Session-list failure cannot suppress an independent Machine grant read.
         // Settle both readers before releasing this Home's refresh lifetime.
-        const outcomes = await Promise.allSettled([refreshSessions(), refreshMachines()]);
-        for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
+        const [sessions, machines] = await Promise.allSettled([refreshSessions(), refreshMachines()]);
+        return { sessions, machines };
     } finally {
         syncPerformanceTelemetry.recordDuration(
             'sync.concurrent.refresh',
@@ -1271,9 +1271,7 @@ async function runRefresh(
                 phase: successAtBeforeRefresh === null ? 'loading' : 'refreshing',
             });
         }
-        try {
-            await refreshServerSnapshot(entry, abortController.signal, intent);
-        } catch (error) {
+        const publishFailure = (error: unknown, readers: Readonly<{ machines: boolean; sessions: boolean }>) => {
             if (abortController.signal.aborted || isAbortError(error)) {
                 return;
             }
@@ -1281,7 +1279,7 @@ async function runRefresh(
             // The exact-token reachability owner already retired this Account's
             // projections. Its signed-out fact outranks this request's rejection.
             if (entry.reachabilityState.phase === 'auth_failed') return;
-            if (intent !== 'continue') {
+            if (readers.machines) {
                 const cachedMachines = storage.getState().machineListByServerId?.[entry.id] ?? null;
                 updateConcurrentMachineListCache({
                     serverId: entry.id,
@@ -1293,12 +1291,23 @@ async function runRefresh(
             // during it and the reachability owner's `offline` fact are both more current than a
             // stale error, so neither is overwritten. The last success time is preserved either
             // way, so retained rows stay truthfully labelled.
-            if (refreshesSessions &&
+            if (readers.sessions &&
                 entry.reachabilityState.phase === 'online'
                 && entry.lastSessionListSuccessAt === successAtBeforeRefresh
             ) {
                 publishConcurrentSessionListObservation({ entry, phase: 'error', failure: classifySessionListFailure(error) });
             }
+        };
+        try {
+            const outcomes = await refreshServerSnapshot(entry, abortController.signal, intent);
+            if (outcomes?.machines.status === 'rejected') {
+                publishFailure(outcomes.machines.reason, { machines: true, sessions: false });
+            }
+            if (outcomes?.sessions.status === 'rejected') {
+                publishFailure(outcomes.sessions.reason, { machines: false, sessions: true });
+            }
+        } catch (error) {
+            publishFailure(error, { machines: intent !== 'continue', sessions: refreshesSessions });
         } finally {
             if (entry.refreshAbortController === abortController) {
                 entry.refreshAbortController = null;

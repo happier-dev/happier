@@ -351,7 +351,11 @@ describe('concurrent session cache supervised sockets', () => {
         h.setResponder(async input => new URL(String(input)).pathname === '/v2/sessions'
             ? Response.json({ error: 'Unavailable' }, { status: 503 }) : null);
         h.socket().trigger('update', { id: 'grant-changed', seq: 1, createdAt: 2, body: { t: 'account-change' } });
-        await vi.waitFor(() => expect(machines()?.[0]?.access?.role).toBe('manage'));
+        await vi.waitFor(() => expect(observation()?.phase).toBe('error'));
+        expect(machines()?.[0]?.access?.role).toBe('manage');
+        expect.soft(status()).toBe('idle');
+        const { resolveHomeTargetSummary } = await import('@/components/navigation/connectionStatus/resolveHomeConnectionSummary');
+        expect(resolveHomeTargetSummary({ authStatus: 'signedIn', projectionStatus: status() }).kind).toBe('connected');
     });
 
     it('reads one Session page and services a Machine update received during that page', async () => {
