@@ -124,9 +124,9 @@ export function deploymentAccountPurgeCases() {
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
         };
-        await db.machine.update({ where: { id: owner.machine.id }, data: { ...machineMetadata, installationPublicKey: key.publicKey } });
+        await db.machine.update({ where: { id: owner.machine.id }, data: { ...machineMetadata, installationPublicKey: new Uint8Array(key.publicKey) } });
         const authorMachine = await db.machine.create({ data: { ...machineMetadata, id: randomUUID(), accountId: author.id,
-            installationId: randomUUID(), installationPublicKey: nacl.sign.keyPair().publicKey } });
+            installationId: randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
         await db.machineGrant.create({ data: { machineId: authorMachine.id, ...grant(author.id) } });
         await db.machineGrant.create({ data: { machineId: owner.machine.id, ...grant(owner.account.id) } });
         await db.machineGrant.create({ data: { machineId: owner.machine.id, principalKind: 'account',

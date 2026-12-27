@@ -2408,6 +2408,7 @@ describe('installed deployment storage and target composition', () => {
                 let domainAttached = reviewedAssignedDomain;
                 let removedAssignedDomain = false;
                 if (assignedDomainHeader) {
+                    if (!hasDeploymentArtifactContentV1(assignedDomainHeader)) throw new Error('Expected assigned Domain fixture content');
                     put(assignedDomainHeader.contentArtifactId, 'deployment-domain.v1',
                         { hostname: assignedHostname, target: { kind: 'provider' } });
                     const previous = vi.mocked(axios.request).getMockImplementation()!;
@@ -2665,6 +2666,7 @@ describe('installed deployment storage and target composition', () => {
                     contentArtifactId: 'platform-domain-artifact', contentHeaderVersion: 1, contentBodyVersion: 1,
                     createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1 });
                 // Provider-assigned Domains begin without a hostname or private header title.
+                if (!hasDeploymentArtifactContentV1(domain)) throw new Error('Expected Domain fixture content');
                 put(domain.contentArtifactId, 'deployment-domain.v1', content, assignedDomainVerify ? '' : undefined);
                 const previousHttp = vi.mocked(axios.request).getMockImplementation()!;
                 vi.mocked(axios.request).mockImplementation(async request => {
