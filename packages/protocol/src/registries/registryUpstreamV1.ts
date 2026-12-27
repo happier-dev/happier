@@ -36,6 +36,11 @@ export type RegistryUpdateCheckResultV1 = Readonly<{
     machineId?: string; sourceId?: string; sourceTitle?: string }>[];
 }>;
 
+/** An exact Store target may replace a different copy only when the source offered it as the update. */
+export function isRegistryVersionUpdateV1(upstream: RegistryUpstreamCheckV1 | undefined, targetVersion: string): boolean {
+  return upstream?.state === 'update_available' && upstream.latest?.kind === 'version' && upstream.latest.version === targetVersion;
+}
+
 /** Exact reviewed input identity; a supplying runtime occurrence is provenance. */
 export function registryContentRefEqualV1(a: RegistryContentRefV1, b: RegistryContentRefV1): boolean {
   return a.kind === 'version' && b.kind === 'version' ? a.version === b.version

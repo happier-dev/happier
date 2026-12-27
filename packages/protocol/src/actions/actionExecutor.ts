@@ -4,7 +4,9 @@ import { readShownProviderAddressChangeV1 } from '../providers/connections/endpo
 import { hashWave2StoreCopyContentV1 } from '../artifacts/artifactSharingV1.js';
 import { materializeStoreItemCopyV1, replaceStoreItemCopyV1, StoreAdoptInputV1Schema } from '../registries/registryStoreCopyV1.js';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../registries/registryActionsV1.js';
-import { REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '../registries/registryActionIdsV1.js';
+import { REGISTRY_ITEMS_READ_ACTION_ID_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '../registries/registryActionIdsV1.js';
+import { readStoreArtifactCopyLineageV1 } from '../registries/registryCopyLineageV1.js';
+import { isRegistryVersionUpdateV1 } from '../registries/registryUpstreamV1.js';
 import { findCommunityIndexRegistrySourceV1, resolveLegacyRegistrySourceRefV1 } from '../registries/registrySourcesV1.js';
 import { ACTION_ID_FAMILIES_V1, COMMUNITY_INDEX_ACTION_IDS_V1, STORE_ADOPT_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
 import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SERVERS_LIST_ACTION_ID_V1, isCrewRowRunActionV1 } from './actionIds.js';
@@ -7462,8 +7464,25 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           const held = ArtifactActionOutputSchemasV1['artifact.get'].safeParse(opened);
           if (!held.success) return invalidActionOutputFailure(held.error);
           if (!held.data.artifact) return { ok: false, errorCode: 'not_found', error: 'not_found' };
+          const lineage = readStoreArtifactCopyLineageV1(held.data.artifact.header);
+          if (!lineage || lineage.memberKey || lineage.source.sourceId !== source.sourceId || lineage.source.itemId !== source.itemId) {
+            return { ok: false, errorCode: 'listing_unavailable', error: 'listing_unavailable' };
+          }
+          if (lineage.source.version !== source.version) {
+            const checked = completeActionResult(await deps.registryActionExecute({
+              actionId: REGISTRY_UPDATES_CHECK_ACTION_ID_V1, input: { kind, source: lineage.source }, context: ctx,
+            }));
+            if (!checked.ok) return checked;
+            const observation = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[REGISTRY_UPDATES_CHECK_ACTION_ID_V1].safeParse(checked.result);
+            if (!observation.success) return invalidActionOutputFailure(observation.error);
+            const upstream = observation.data.results[0]?.upstream;
+            if (!isRegistryVersionUpdateV1(upstream, source.version)) {
+              return { ok: false, errorCode: 'listing_unavailable', error: 'listing_unavailable',
+                ...(upstream?.state === 'unchecked' ? { details: { status: upstream.reason } } : {}), effectAttempted: false };
+            }
+          }
           const next = replaceStoreItemCopyV1({ kind, source, ...(discardChanges ? { discardChanges } : {}) },
-            listing.data.item, held.data.artifact, { serverId, accountId });
+            listing.data.item, held.data.artifact, lineage, { serverId, accountId });
           if (!next) return { ok: false, errorCode: 'listing_unavailable', error: 'listing_unavailable' };
           if (next.state === 'changed') return { ok: false, errorCode: 'store_copy_changed', error: 'store_copy_changed', effectAttempted: false };
           ctx.signal?.throwIfAborted();

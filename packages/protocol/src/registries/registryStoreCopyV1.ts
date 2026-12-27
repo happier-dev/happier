@@ -11,7 +11,7 @@ import { z } from '../zodRuntimePolicy.js';
 import type { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from './registryActionsV1.js';
 import { projectRegistryAssetPackListingV1 } from './registryAssetPackV1.js';
 import { RegistryItemPointerV1Schema, type RegistryItemPointerV1 } from './registryContentRefV1.js';
-import { hashRegistryCopyContentV1, readStoreArtifactCopyLineageV1 } from './registryCopyLineageV1.js';
+import { hashRegistryCopyContentV1, type RegistryCopyLineageV1 } from './registryCopyLineageV1.js';
 import { isWave2CommunityPayloadV1 } from './registryItemsV1.js';
 import { WAVE2_COMMUNITY_ARTIFACT_KINDS_V1, type Wave2CommunityArtifactKindV1 } from './registrySourcesV1.js';
 
@@ -99,13 +99,12 @@ export function replaceStoreItemCopyV1(
   input: Readonly<{ kind: Wave2CommunityArtifactKindV1; source: RegistryItemPointerV1; discardChanges?: true }>,
   item: RegistryReadItem,
   held: z.infer<typeof ArtifactDocumentV1Schema>,
+  lineage: RegistryCopyLineageV1,
   scope: Readonly<{ serverId: string; accountId: string }>,
 ) {
   const { kind, source, discardChanges } = input;
   const { artifactId, header, body, revision } = held;
-  const lineage = readStoreArtifactCopyLineageV1(header);
-  if (!lineage || lineage.memberKey || lineage.source.sourceId !== source.sourceId
-      || lineage.source.itemId !== source.itemId || typeof body !== 'string') return null;
+  if (typeof body !== 'string') return null;
   const content = freezeWave2StoreArtifactContentV1(kind, { artifactId, header, body });
   if (!discardChanges && !isUnchangedWave2StoreCopyContentV1(content, lineage.baseContentHash)) return { state: 'changed' as const };
   const next = materializeStoreItemCopyV1({ kind, source }, item, artifactId, scope);

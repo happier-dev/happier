@@ -842,6 +842,7 @@ it('updates the copy a person already has from its listing, and asks before losi
             presentation="pane" onClose={() => {}} />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('store.prompt:primary')).not.toBeNull());
         await waitForHomeGovernance(() => expect(screen.findByTestId('store.payload.exact')).not.toBeNull());
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.prompt:primary')?.props.disabled).toBe(false));
         const text = screen.getTextContent();
         await screen.pressByTestIdAsync('store.prompt:primary');
         await screen.unmount();
@@ -899,6 +900,11 @@ it('updates the copy a person already has from its listing, and asks before losi
     expect(await readBack()).toEqual([{ id: first!.id, markdown: 'Review the release notes.' }]);
     await reviewUpdate(false);
 
+    // Reopening a historical listing must leave the newer copy intact.
+    expect(await press('1')).not.toContain(copy('capabilities.store.community.listing.updatesCopy', { version: '2' }));
+    expect(await readBack()).toEqual([{ id: first!.id, markdown: 'Review the release notes.' }]);
+    expect(router.push).toHaveBeenLastCalledWith(`/artifacts/${first!.id}`);
+
     const account = await captureLazyActionAccountContext(fixture.home.id);
     const held = await account.fetchArtifact(first!.id);
     account.dispose();
@@ -908,6 +914,10 @@ it('updates the copy a person already has from its listing, and asks before losi
         expectedRevision: { headerVersion: held!.headerVersion, bodyVersion: held!.bodyVersion } },
     { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
     await readBack();
+    answer(`/v1/community-index/listings/${itemId}`, { body: { status: 'live',
+        summary: { sourceId, kind: 'prompt', itemId, version: '3', title: 'Release review' },
+        markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
+        versions: [{ version: '3', changelog: null, createdAt: 1 }] } });
     const ask = vi.spyOn(Modal, 'alertAsync').mockImplementation(async () => {});
     try {
         await press('3');
@@ -965,6 +975,10 @@ it('recovers the exact reviewed copy after its inventory read fails', async () =
     const { createArtifactInventoryDemandHarness } = await import('@/dev/testkit/harness/artifactInventoryDemandHarness');
     const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
     const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async (url, init) => {
+        if (url.pathname === `/v1/community-index/listings/${itemId}`) return Response.json({ status: 'live',
+            summary: { sourceId, kind: 'prompt', itemId, version: '2', title: 'Patch review' },
+            markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
+            versions: [{ version: '2', changelog: null, createdAt: 1 }] });
         if (!url.pathname.startsWith(listingPath)) return catalog.handle(url.pathname + url.search, init);
         const version = url.pathname.slice(listingPath.length);
         return Response.json({ fetchedAt: 1, summary: { sourceId, kind: 'prompt', itemId, version, title: 'Patch review' },

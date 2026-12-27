@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { StoreVerifiedBadge } from './catalog/StoreVerifiedBadge';
 import type { MarketplaceCatalogReferenceV1 } from '@happier-dev/protocol/marketplace';
-import { makeRegistryPublishedAssetPackIdV1 } from '@happier-dev/protocol/registries';
+import { isRegistryVersionUpdateV1, makeRegistryPublishedAssetPackIdV1 } from '@happier-dev/protocol/registries';
 import { isWave2CommunityArtifactKindV1,
     type RegistryItemPointerV1, type RegistryItemV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -14,6 +14,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CapabilityAddDetailAction, type CapabilityListingConfig } from '@/components/capabilities/add/CapabilityAddModal';
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
 import { useRegistryItem } from '@/registries/useRegistryItem';
+import { useRegistryActionRead } from '@/registries/useRegistryActionRead';
 import { useRegistrySourceDescriptor } from '@/registries/useRegistrySourceRevision';
 import { PluginListingFacts } from '@/components/settings/plugins/listing/PluginListingFacts';
 import { admitRegistrySummaryMark } from '@/registries/registryBrandMark';
@@ -196,7 +197,14 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
     const [made, setMade] = React.useState<Readonly<{ listingKey: string; artifactId: string; version: string }> | null>(null);
     const openedVersion = read.item && 'version' in read.item.payload ? read.item.payload.version : null;
     const heldCopy = made?.listingKey === listingKey && made.version === openedVersion ? made : storedCopy;
-    const opensHeldCopy = heldCopy !== null && (editorArtifactKind !== null || heldCopy.version === openedVersion);
+    const checksCopyUpdate = heldCopy !== null && editorArtifactKind === null && openedVersion !== null
+        && heldCopy.version !== openedVersion;
+    const copyUpdate = useRegistryActionRead('registries.updates.check', checksCopyUpdate ? {
+        kind, source: { sourceId: reference.sourceId, itemId: reference.itemId, version: heldCopy.version },
+    } : {}, value => value.results[0]?.upstream, undefined, checksCopyUpdate);
+    const updatePending = checksCopyUpdate && copyUpdate.loading;
+    const canUpdateCopy = checksCopyUpdate && isRegistryVersionUpdateV1(copyUpdate.value ?? undefined, openedVersion);
+    const opensHeldCopy = heldCopy !== null && !canUpdateCopy;
     const config = React.useMemo<CapabilityListingConfig<RegistryItemV1>>(() => ({
         testID: `store.${kind}`,
         catalog: { itemKey: item => item.summary.itemId },
@@ -290,7 +298,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                 </> } : {}),
                 primary: {
                     ...(copyReadFailure ? { disabledReason: copyReadFailure }
-                        : copyResolving && !heldCopy ? { disabledReason: t('common.loading') } : {}),
+                        : updatePending || (copyResolving && !heldCopy) ? { disabledReason: t('common.loading') } : {}),
                     label: content?.actionLabel ?? t(!heldCopy ? 'common.use' : opensHeldCopy ? 'common.open' : 'common.update'),
                     onPress: !content && heldCopy && opensHeldCopy ? async () => {
                         if (payload.kind === 'workflow') {
@@ -310,7 +318,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                 },
             };
         } } : {}),
-    }), [content, copyResolving, editorArtifactKind, engagement, heldCopy, kind, likeInFooter, listingKey, openRoute, opensHeldCopy, packAdded, packCopy, recipient, destination, reportTarget, retryCopy, sourceTitle]);
+    }), [content, copyResolving, editorArtifactKind, engagement, heldCopy, kind, likeInFooter, listingKey, openRoute, opensHeldCopy, packAdded, packCopy, recipient, destination, reportTarget, retryCopy, sourceTitle, updatePending]);
     return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
 }
 

@@ -45,11 +45,13 @@ async function roundTrip(kind: Wave2CommunityArtifactKindV1, document: Readonly<
         [accountId, createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' })]));
     const catalog = createPromptLibraryCatalogBoundary();
     let publication: CommunityIndexPublishInputV1 | undefined;
+    const versions = new Map<string, CommunityIndexPublishInputV1>();
     const served = await serveActionHomes({
         homes: [{ key: 'home', serverUrl: 'https://wave2-publication.example.test', accountId: publisher, currentAccount: true }],
         async route(request) {
             if (request.method === 'POST' && request.path === `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings`) {
                 publication = CommunityIndexPublishInputV1Schema.parse(request.body);
+                versions.set(publication.version, publication);
                 return Response.json({ slug: publication.slug, version: publication.version }, { status: 201 });
             }
             const init = { method: request.method, headers: request.headers,
@@ -62,10 +64,18 @@ async function roundTrip(kind: Wave2CommunityArtifactKindV1, document: Readonly<
     disposals.push(served.dispose);
     setRuntimeFetch(async (input, init) => {
         const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
-        if (publication && url === communityIndexListingUrlV1(catalogUrl, publication.slug, publication.version)) {
-            return Response.json({ fetchedAt: 1,
+        if (publication && url === communityIndexListingUrlV1(catalogUrl, publication.slug)) {
+            return Response.json({ status: 'live',
                 summary: { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, kind, itemId: publication.slug,
-                    version: publication.version, title: publication.title }, payload: publication.payload });
+                    version: publication.version, title: publication.title },
+                markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
+                versions: [...versions.keys()].map(version => ({ version, changelog: null, createdAt: 1 })) });
+        }
+        for (const published of versions.values()) {
+            if (url !== communityIndexListingUrlV1(catalogUrl, published.slug, published.version)) continue;
+            return Response.json({ fetchedAt: 1,
+                summary: { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, kind, itemId: published.slug,
+                    version: published.version, title: published.title }, payload: published.payload });
         }
         return served.fetch(input, init);
     });
@@ -123,6 +133,7 @@ async function roundTrip(kind: Wave2CommunityArtifactKindV1, document: Readonly<
         const next = String(Number(version) + 1);
         publication = CommunityIndexPublishInputV1Schema.parse({ ...publication, title: content.title, version: next,
             payload: { ...publication.payload, version: next, header: content.header, body: content.body } });
+        versions.set(next, publication);
         return { ...source, version: next };
     };
     const replaceCopy = (next: typeof source, discardChanges?: true) => execute.confirmed('store.adopt', { kind, source: next,
@@ -149,6 +160,9 @@ it('updates a copied Prompt in place and keeps where the person filed it', async
     expect(updated.copy.rawHeader).toMatchObject({ title: 'Release review 2', favorite: true });
     expect(JSON.parse(String(updated.copy.body))).toMatchObject({ markdown: 'Review the release and its notes.' });
     expect(updated.status).toMatchObject({ state: 'up_to_date', locallyModified: false, currentVersion: next.version });
+
+    expect(await round.replaceCopy(round.source)).toMatchObject({ ok: false, errorCode: 'listing_unavailable' });
+    expect((await round.reopen(next.version)).lineage.source).toEqual(next);
 });
 
 it('leaves an edited copy alone until the person discards their changes', async () => {
