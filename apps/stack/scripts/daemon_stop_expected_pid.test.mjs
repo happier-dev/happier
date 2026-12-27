@@ -12,6 +12,7 @@ import { stopLocalDaemon } from './daemon.mjs';
 import { spawnDetachedTestProcess } from './testkit/core/spawn_test_process.mjs';
 import { writeStubHappierCliFiles } from './testkit/core/stub_happier_cli_files.mjs';
 import { resolvePreferredStackDaemonStatePaths } from './utils/auth/credentials_paths.mjs';
+import { isRecordedStackProcessRetired } from './utils/proc/ownership.mjs';
 import { recordStackRuntimeStart } from './utils/stack/runtime_state.mjs';
 
 // These cases call the real stopLocalDaemon. Inside a Happier Session the runner env names the
@@ -54,7 +55,7 @@ for (const publication of ['env-discovery', 'state', 'all']) {
       await stopLocalDaemon({ cliBin: join(tmp, 'missing', 'happier.mjs'), cliHomeDir,
         internalServerUrl, stackName, cliIdentity, runtimeStatePath,
         env: { ...process.env, HAPPIER_STACK_REPO_DIR: '', HAPPIER_STACK_STACK: stackName } });
-      assert.throws(() => process.kill(daemonPid, 0), { code: 'ESRCH' });
+      assert.equal(isRecordedStackProcessRetired(daemonPid), true);
       const line = logs.find(line => line.includes(`killed stuck daemon pid ${daemonPid} `));
       assert.ok(line, 'retirement must emit a kill attribution');
       const expectedSources = publication === 'all' ? 'state,lock,env-discovery,runtime-membership' : publication;
@@ -115,7 +116,7 @@ for (const liveness of ['retired', 'alive', 'inconclusive']) {
         assert.doesNotThrow(() => kill(daemonPid, 0), 'a replacement process survives retirement of the recorded daemon');
       } else if (liveness === 'retired') {
         await stop();
-        assert.throws(() => kill(daemonPid, 0), { code: 'ESRCH' });
+        assert.equal(isRecordedStackProcessRetired(daemonPid), true);
         daemonPid = null;
       } else {
         await assert.rejects(stop, { code: 'daemon_stop_incomplete', reason: 'daemon_liveness_inconclusive' });
@@ -152,7 +153,7 @@ test('stopLocalDaemon retires unpublished starting generations only for the exac
       internalServerUrl, stackName,
       env: { ...process.env, HAPPIER_STACK_REPO_DIR: '', HAPPIER_STACK_STACK: stackName } });
 
-    for (const pid of pids.slice(0, 2)) assert.throws(() => process.kill(pid, 0), 'unpublished daemon generations must retire');
+    for (const pid of pids.slice(0, 2)) assert.equal(isRecordedStackProcessRetired(pid), true, 'unpublished daemon generations must retire');
     for (const pid of pids.slice(2)) assert.doesNotThrow(() => process.kill(pid, 0), 'other stacks, sibling homes and sessions must survive');
   } finally {
     for (const pid of pids) { try { process.kill(pid, 'SIGKILL'); } catch {} }
@@ -186,7 +187,7 @@ test('stopLocalDaemon retires the recorded source bundle owner even when CLI sto
       env: { ...process.env, HAPPIER_STACK_REPO_DIR: '', HAPPIER_STACK_STACK: stackName } });
 
     assert.equal(existsSync(markerPath), true, 'retirement must use the retained source CLI launch');
-    assert.throws(() => process.kill(daemonPid, 0), 'retirement must not forget a PID when its publication disappears');
+    assert.equal(isRecordedStackProcessRetired(daemonPid), true, 'retirement must not forget a PID when its publication disappears');
     daemonPid = null;
   } finally {
     if (daemonPid) { try { process.kill(daemonPid, 'SIGKILL'); } catch {} }
@@ -209,7 +210,7 @@ test('stopLocalDaemon remembers the scoped owner before a stop command removes d
     await writeFile(cliEntrypoint, `import { unlinkSync } from 'node:fs';\nunlinkSync(${JSON.stringify(statePath)});\n`);
     await stopLocalDaemon({ cliBin: cliEntrypoint, cliEntrypoint, cliHomeDir, internalServerUrl, stackName,
       env: { ...process.env, HAPPIER_STACK_REPO_DIR: '', HAPPIER_STACK_STACK: stackName } });
-    assert.throws(() => process.kill(daemonPid, 0), 'disappearing publication is not proof of process retirement');
+    assert.equal(isRecordedStackProcessRetired(daemonPid), true, 'disappearing publication is not proof of process retirement');
     daemonPid = null;
   } finally {
     if (daemonPid) { try { process.kill(daemonPid, 'SIGKILL'); } catch {} }
@@ -235,7 +236,7 @@ test('stopLocalDaemon retires retained bundle PIDs only for its CLI home without
     await stopLocalDaemon({ cliBin: join(tmp, 'missing', 'happier.mjs'), cliHomeDir,
       internalServerUrl, runtimeStatePath, stackName,
       env: { ...process.env, HAPPIER_STACK_REPO_DIR: '', HAPPIER_STACK_STACK: stackName } });
-    for (const pid of pids.slice(0, 2)) assert.throws(() => process.kill(pid, 0), `retained bundle PID ${pid} must be retired`);
+    for (const pid of pids.slice(0, 2)) assert.equal(isRecordedStackProcessRetired(pid), true, `retained bundle PID ${pid} must be retired`);
     assert.doesNotThrow(() => process.kill(pids[2], 0), 'another identity must survive even when it is the latest runtime PID');
   } finally {
     for (const pid of pids) { try { process.kill(pid, 'SIGKILL'); } catch {} }
@@ -340,7 +341,7 @@ test('stopLocalDaemon skips stop when expectedPid does not match current daemon 
       env: daemonEnv,
     });
     assert.equal(existsSync(markerPath), true);
-    assert.throws(() => process.kill(daemonPid, 0), { code: 'ESRCH' });
+    assert.equal(isRecordedStackProcessRetired(daemonPid), true);
     daemonPid = null;
   } finally {
     if (daemonPid) { try { process.kill(daemonPid, 'SIGKILL'); } catch {} }
@@ -412,13 +413,7 @@ test('stopLocalDaemon stops a live daemon from daemon.state.json when cli dist i
       env: { ...process.env, HAPPIER_STACK_STACK: stackName },
     });
 
-    let alive = true;
-    try {
-      process.kill(daemonPid, 0);
-    } catch {
-      alive = false;
-    }
-    assert.equal(alive, false, `expected daemon pid ${daemonPid} to be stopped`);
+    assert.equal(isRecordedStackProcessRetired(daemonPid), true, `expected daemon pid ${daemonPid} to be stopped`);
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
@@ -467,7 +462,7 @@ test('stopLocalDaemon delegates legacy POSIX state without persisted identity to
       env: process.env,
     });
 
-    assert.throws(() => process.kill(daemonPid, 0));
+    assert.equal(isRecordedStackProcessRetired(daemonPid), true);
     daemonPid = null;
   } finally {
     if (daemonPid) {
@@ -575,7 +570,7 @@ test('identity stop discovers a live inherited child before CLI stop changes its
       stackName, cliIdentity: 'identity-a', env: { ...process.env, HAPPIER_STACK_REPO_DIR: '', HAPPIER_STACK_STACK: stackName } });
     assert.equal(readProcessInstanceFingerprintSync(childPid), births.get(childPid), 'exec child survives with changed identity');
     assert.ok(logs.some(line => line.includes(`skipped pid ${childPid}`) && line.includes('sources=env-discovery;')));
-    assert.throws(() => process.kill(parent.pid, 0), { code: 'ESRCH' });
+    assert.equal(isRecordedStackProcessRetired(parent.pid), true);
   } finally {
     t.mock.restoreAll();
     for (const [pid, birth] of births) {
