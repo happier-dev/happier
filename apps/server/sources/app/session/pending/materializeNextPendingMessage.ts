@@ -651,19 +651,14 @@ async function materializePendingTargetInTx(
             select: { localId: true },
         });
         if (!hasEligibleQueued) {
-            const pendingCount = await tx.sessionPendingMessage.count({
-                where: { sessionId, targetExecutionRunId: null, status: "queued", AND: ordinaryPendingMessageWhere() },
-            });
-            if (pendingCount <= 0) {
-                return {
-                    ok: true,
-                    didMaterialize: false,
-                    pendingCount: sessionRow.pendingCount ?? 0,
-                    pendingBlockedCount: sessionRow.pendingBlockedCount ?? 0,
-                    pendingVersion: sessionRow.pendingVersion ?? 0,
-                    deliveryState: noopDeliveryState,
-                };
-            }
+            return {
+                ok: true,
+                didMaterialize: false,
+                pendingCount: sessionRow.pendingCount ?? 0,
+                pendingBlockedCount: sessionRow.pendingBlockedCount ?? 0,
+                pendingVersion: sessionRow.pendingVersion ?? 0,
+                deliveryState: noopDeliveryState,
+            };
         }
     }
 

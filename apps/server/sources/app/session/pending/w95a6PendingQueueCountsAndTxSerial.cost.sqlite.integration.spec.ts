@@ -218,6 +218,22 @@ describe('W95A-6 Pending Queue Counts & Tx Serialization Contract (SQLite)', () 
         expect(large.every(read => read.rows <= 1)).toBe(true);
     });
 
+    it('looks at an empty Pending queue once and still claims past a stale zero counter', async () => {
+        const { owner, session, publisherAuthority } = await createBoundSessionFixture();
+        const claim = () => materializeNextPendingMessage({ actorUserId: owner.id, sessionId: session.id, publisherAuthority,
+            deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
+
+        const empty = await measureTxAndSql('claim(empty)', claim);
+        expect(empty.result).toMatchObject({ ok: true, didMaterialize: false, pendingCount: 0 });
+        expect(empty.countForModel('SessionPendingMessage'), JSON.stringify(empty.countsSnapshot)).toBe(1);
+
+        expect(await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId: 'behind-stale-zero',
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'waiting' } } },
+            requestedAction: { v: 1, kind: 'enqueue' }, authentication })).toMatchObject({ ok: true });
+        await db.session.update({ where: { id: session.id }, data: { pendingCount: 0 } });
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'behind-stale-zero' } });
+    });
+
     it('drops both redundant COUNT(*) queries in execution-run listPendingMessages, serializes tx ops, and enforces cross-account refusal', async () => {
         const { owner, outsider, session } = await createBoundSessionFixture();
         const runId = `run-list-${randomUUID()}`;

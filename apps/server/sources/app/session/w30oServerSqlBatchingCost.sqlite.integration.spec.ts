@@ -146,7 +146,7 @@ describe('W30-O server SQL batching & narrow-select cost contracts (SQLite)', ()
         expect(recipDraft.status).toBe('updated');
 
         // BEFORE: 13 recipients => 13 UserKVStore SELECT sweeps + 2 KV CAS reads + 2 post-CAS re-reads = 17 UserKVStore SELECTs.
-        // AFTER: 1 batched UserKVStore SELECT sweep across all 13 recipients + 2 KV CAS reads + 1 batched post-CAS re-read = <= 4 UserKVStore SELECTs.
+        // AFTER: 1 batched UserKVStore SELECT sweep across all 13 recipients + 2 KV CAS reads = 3 UserKVStore SELECTs.
         const measured = await captureSqlTelemetry(() => deleteOwnedSession({
             sessionId: session.id,
             ownerAccountId: owner.id,
@@ -154,7 +154,7 @@ describe('W30-O server SQL batching & narrow-select cost contracts (SQLite)', ()
         }));
 
         expect(measured.result).toEqual({ ok: true });
-        expect(sqlTableVerbCount(measured.summary, 'SELECT', 'UserKVStore')).toBeLessThanOrEqual(4);
+        expect(sqlTableVerbCount(measured.summary, 'SELECT', 'UserKVStore')).toBeLessThanOrEqual(3);
 
         // Both drafts must have been tombstoned (value === null).
         const remainingNonNullDrafts = await db.userKVStore.count({

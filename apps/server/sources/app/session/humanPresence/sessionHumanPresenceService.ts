@@ -462,7 +462,7 @@ export function createSessionHumanPresenceService(input: Readonly<{
             admittedArtifactLocations: [],
         } : await inReadSnapshot(async tx => {
             const authentication = readSessionAccessAuthenticationFromSocket(socket);
-            const where = await buildSessionAccessWhere({
+            const where = requestedSessionIds.length === 0 ? {} : await buildSessionAccessWhere({
                 tx,
                 accountId,
                 capability: "readTranscript",

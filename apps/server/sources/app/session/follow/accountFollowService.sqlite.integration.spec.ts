@@ -181,18 +181,23 @@ describe('Account Follow service', () => {
             status: status === 'completed' ? 'failed' : 'completed' } })).toMatchObject({ ok: true, value: { accepted: false } });
         const transaction = db.$transaction;
         let inventories = 0;
+        let sessionReads = 0;
         const tracedTransaction = async (work: (tx: Tx) => Promise<unknown>, options?: Parameters<typeof db.$transaction>[1]) => transaction(async tx => {
             // Count reads at the real persistent boundary; all query results and domain logic stay real.
             const messages = vi.spyOn(tx.sessionMessage, 'findMany');
             const pending = vi.spyOn(tx.sessionPendingMessage, 'findMany');
+            const sessions = vi.spyOn(tx.session, 'findUnique');
             try { return await work(tx); }
             finally { inventories += messages.mock.calls.length + pending.mock.calls.length;
-                messages.mockRestore(); pending.mockRestore(); }
+                sessionReads += sessions.mock.calls.length;
+                messages.mockRestore(); pending.mockRestore(); sessions.mockRestore(); }
         }, options);
         db.$transaction = tracedTransaction as typeof db.$transaction;
         try {
             expect(await accept()).toEqual({ ok: true, value: { accepted: true, alreadyRepresented: false } });
             expect(inventories).toBe(0);
+            // The placement comes with the Session facts, not from a read of its own.
+            expect(sessionReads).toBe(3);
         } finally { db.$transaction = transaction; }
         expect(await accept()).toEqual({ ok: true, value: { accepted: true, alreadyRepresented: true } });
         expect(await getAccountFollowRule(scope)).toMatchObject({ ok: true, value: { rule: { sources: [{
