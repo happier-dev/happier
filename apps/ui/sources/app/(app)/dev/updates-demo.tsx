@@ -73,7 +73,7 @@ function buildDemoGroups(state: DemoState): UpdatesGroup[] {
         agent: {
             ...projectMachineAgent({ agentId: 'claude', title: 'Claude Code', facts: null,
                 checking: false, stale: false, connectedServices: [], job: null }),
-            installed: true, version: '2.1.3', latestVersion: '2.1.4', update: { supported: true, command: null },
+            installed: true, version: '2.1.3', latestVersion: '2.1.4', updateAvailable: true, update: { supported: true, command: null },
         },
         task: state === 'failed'
             ? { running: false, step: null, errorMessage: 'The update didn’t finish. Try again.', logPath: '/Users/lee/.happier/logs/provider-installs/claude-2026-09-25.log' }

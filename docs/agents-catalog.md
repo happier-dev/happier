@@ -2315,6 +2315,9 @@ Agent start-block classifier: unknown, failed or stale inventory permits a launc
 attempt; only positively known unavailability blocks Start. The daemon remains
 responsible for launch admission and its typed failures. Latest-version lookup failure alone yields
 `latestVersion: null` and does not invalidate installation or readiness facts.
+Agent inventory compares the installed CLI against the latest stable release, so a
+stable version can be offered over its alpha or beta builds. The release comparison
+is independent of whether Happier can run the update or shows the installer's command.
 
 In the development app, failed whole-inventory reads also retain their classified
 failure on the Account-qualified snapshot, even before any Agent row is known.

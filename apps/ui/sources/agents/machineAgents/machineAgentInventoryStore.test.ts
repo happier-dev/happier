@@ -109,10 +109,12 @@ describe('machine agent inventory store', () => {
         it('clears once a later probe reports the updated or installed Agent', () => {
             expect(read(current, 200, 'update')).toBe('ready');
             expect(read({ version: '0.178.0', latestVersion: '0.177.4' }, 200, 'update')).toBe('ready');
+            expect(read({ version: '0.178.0-beta.1', latestVersion: '0.177.4' }, 200, 'update')).toBe('ready');
             expect(read({ version: '0.177.4', latestVersion: null }, 200, 'install')).toBe('ready');
         });
         const stays: ReadonlyArray<readonly [string, Partial<MachineAgentInventoryItem>, number, 'install' | 'update', 'machine'?]> = [
             ['the old version is still installed', { version: '0.162.1', latestVersion: '0.177.4' }, 200, 'update'],
+            ['the release is newer than the installed prerelease', { version: '0.177.4-beta.1', latestVersion: '0.177.4' }, 200, 'update'],
             ['the latest version is unknown', { version: '0.177.4', latestVersion: null }, 200, 'update'],
             ['the versions cannot be compared', { version: 'build-a', latestVersion: 'build-b' }, 200, 'update'],
             ['the facts were read before the job', current, 50, 'update'],

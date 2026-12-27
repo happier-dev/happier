@@ -18,7 +18,17 @@ function parseSemVer(raw: string): ParsedSemVer | null {
 export function compareSemVer(a: string, b: string): -1 | 0 | 1 | null {
     const left = parseSemVer(a);
     const right = parseSemVer(b);
-    if (!left || !right) return null;
+    return left && right ? compareParsedSemVer(left, right) : null;
+}
+
+/** Compare an installed version against a stable release target. */
+export function compareSemVerToStableRelease(installed: string, target: string): -1 | 0 | 1 | null {
+    const left = parseSemVer(installed);
+    const right = parseSemVer(target);
+    return left && right && right.prerelease.length === 0 ? compareParsedSemVer(left, right) : null;
+}
+
+function compareParsedSemVer(left: ParsedSemVer, right: ParsedSemVer): -1 | 0 | 1 {
     for (let index = 0; index < 3; index += 1) {
         if (left.core[index] !== right.core[index]) return left.core[index]! > right.core[index]! ? 1 : -1;
     }

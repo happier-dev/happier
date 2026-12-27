@@ -1,4 +1,4 @@
-import { isNewerVersion, isUpdateItemActionable, type UpdateItem } from './updateItem';
+import { isManualUpdateItemAvailable, isUpdateItemActionable, type UpdateItem } from './updateItem';
 
 /**
  * What the always-mounted entries (sidebar pill, collapsed rail, phone header, Settings row, tray)
@@ -51,8 +51,7 @@ export function buildUpdatesSummary(
     let completed = false;
     for (const item of items) {
         if (isUpdateItemActionable(item)) actionableCount += 1;
-        else if ((item.state === 'available' || item.state === 'required') && item.action.kind === 'manual'
-            && isNewerVersion(item.currentVersion, item.latestVersion)) manualCount += 1;
+        else if (isManualUpdateItemAvailable(item)) manualCount += 1;
         if (item.state === 'required' && item.action.kind === 'run') required = true;
         if (item.state === 'running') runningCount += 1;
         if (item.state === 'failed') failedCount += 1;

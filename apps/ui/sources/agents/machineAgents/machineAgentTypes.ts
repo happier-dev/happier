@@ -134,6 +134,8 @@ export type MachineAgent = Readonly<{
     installed: boolean;
     version: string | null;
     latestVersion: string | null;
+    /** A newer stable release is known, independently of how the Agent can be updated. */
+    updateAvailable?: true;
     update: Readonly<{ supported: boolean; command: string | null }> | null;
     signIn: MachineAgentSignIn;
     /**

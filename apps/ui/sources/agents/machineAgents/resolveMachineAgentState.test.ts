@@ -6,7 +6,7 @@ const facts: Parameters<typeof resolveMachineAgentState>[0] = {
     installed: true,
     platform: { supported: true },
     signIn: { status: 'signedIn', via: { kind: 'connected', serviceId: 'account', title: 'Account', profileLabel: 'Work' }, nativeLogin: 'terminal', connectedServices: [] },
-    dependencies: [], version: '1.0.0', latestVersion: '1.0.0', update: { supported: true, command: null }, job: null,
+    dependencies: [], update: { supported: true, command: null }, job: null,
 };
 
 describe('machine agent readiness', () => {
@@ -19,7 +19,7 @@ describe('machine agent readiness', () => {
     it('distinguishes signed-out and missing facts without treating unknown native auth as signed out', () => {
         expect(resolveMachineAgentState({ ...facts, signIn: { ...facts.signIn, status: 'signedOut', via: null } })).toBe('needsSignIn');
         expect(resolveMachineAgentState({ ...facts, signIn: { ...facts.signIn, status: 'unknown', via: null } })).toBe('unknown');
-        expect(resolveMachineAgentState({ ...facts, latestVersion: '1.1.0' })).toBe('updateAvailable');
+        expect(resolveMachineAgentState({ ...facts, updateAvailable: true })).toBe('updateAvailable');
         expect(resolveMachineAgentState({ ...facts, known: false, checking: true })).toBe('checking');
         expect(resolveMachineAgentState({ ...facts, known: false })).toBe('unknown');
         expect(resolveMachineAgentState({ ...facts, checking: true })).toBe('ready');
@@ -36,6 +36,6 @@ describe('machine agent readiness', () => {
         const cancelled = { ...job, outcome: { kind: 'failed' as const, code: 'cancelled' as const, stepId: 'cli', message: 'Cancelled' } };
         expect(resolveMachineAgentState({ ...facts, installed: false, job: cancelled })).toBe('notInstalled');
         expect(resolveMachineAgentState({ ...facts, job: { ...cancelled, intent: 'update' } })).toBe('ready');
-        expect(resolveMachineAgentState({ ...facts, latestVersion: '2.0.0', job: { ...cancelled, intent: 'update' } })).toBe('updateAvailable');
+        expect(resolveMachineAgentState({ ...facts, updateAvailable: true, job: { ...cancelled, intent: 'update' } })).toBe('updateAvailable');
     });
 });

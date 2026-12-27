@@ -230,7 +230,7 @@ export function buildRemoteCliUpdateItem(params: Readonly<{
 export function buildAgentCliUpdateItem(params: Readonly<{
     machineId: string;
     online: boolean | null;
-    agent: (Pick<MachineAgent, 'agentId' | 'title' | 'installed' | 'version' | 'latestVersion' | 'update' | 'stale'>
+    agent: (Pick<MachineAgent, 'agentId' | 'title' | 'installed' | 'version' | 'latestVersion' | 'updateAvailable' | 'update' | 'stale'>
         & Readonly<{ platform: Pick<MachineAgent['platform'], 'supported'> }>) | null;
     task: UpdateRunObservation;
 }>): UpdateItem | null {
@@ -251,6 +251,7 @@ export function buildAgentCliUpdateItem(params: Readonly<{
     return resolveRow(item, {
         online: params.online && !agent.stale,
         task: params.task,
+        state: !agent.version || !agent.latestVersion ? 'unknown' : agent.updateAvailable ? 'available' : 'upToDate',
         canRun: updateSupported,
         manual: userManaged ? { kind: 'manual', command } : null,
     });

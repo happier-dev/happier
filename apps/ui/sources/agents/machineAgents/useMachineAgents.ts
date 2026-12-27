@@ -443,7 +443,7 @@ type MachineAgentsByMachineTarget = Readonly<{
 }>;
 
 export type MachineAgentUpdateFact = Pick<MachineAgent,
-    'agentId' | 'definitionId' | 'title' | 'state' | 'installed' | 'version' | 'latestVersion' | 'update' | 'stale'>
+    'agentId' | 'definitionId' | 'title' | 'state' | 'installed' | 'version' | 'latestVersion' | 'updateAvailable' | 'update' | 'stale'>
     & Readonly<{ platform: Readonly<{ supported: boolean }> }>;
 
 /**
@@ -468,6 +468,7 @@ export function selectMachineAgentUpdateFacts(
         if (previous && previous.agentId === agent.agentId && previous.definitionId === agent.definitionId
             && previous.title === agent.title && previous.state === agent.state && previous.installed === agent.installed
             && previous.version === agent.version && previous.latestVersion === agent.latestVersion
+            && previous.updateAvailable === agent.updateAvailable
             && sameUpdate && previous.platform.supported === agent.platform.supported && previous.stale === stale) return previous;
         return {
             agentId: agent.agentId,
@@ -477,6 +478,7 @@ export function selectMachineAgentUpdateFacts(
             installed: agent.installed,
             version: agent.version,
             latestVersion: agent.latestVersion,
+            updateAvailable: agent.updateAvailable,
             update: update ? { supported: update.supported, command: update.command } : null,
             platform: { supported: agent.platform.supported },
             stale,

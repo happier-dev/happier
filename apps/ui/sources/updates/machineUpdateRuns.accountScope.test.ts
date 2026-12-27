@@ -103,7 +103,7 @@ describe('machine update account scope at the real RPC credential boundary', () 
             platform: { supported: true }, update: { supported: true, command: null }, stale: false,
         };
         const row = (version: string | null) => buildAgentCliUpdateItem({
-            machineId: 'studio', online: true, agent: { ...agent, version },
+            machineId: 'studio', online: true, agent: { ...agent, version, updateAvailable: version === agent.version ? true : undefined },
             task: observeMachineUpdateRun(readMachineUpdateRuns(scope), 'studio:agent:claude'),
         });
         network.setRpcResponder(async (request) => {

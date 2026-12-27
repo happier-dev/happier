@@ -1,8 +1,8 @@
 import type { MachineAgent, MachineAgentState } from './machineAgentTypes';
-import { resolveMachineAgentAcquireIntentV1, resolveMachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
+import { resolveMachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 
 /** Readiness is derived here; consumers only choose how to present this state. */
-export function resolveMachineAgentState(input: Pick<MachineAgent, 'installed' | 'platform' | 'signIn' | 'dependencies' | 'version' | 'latestVersion' | 'update' | 'job'> & Readonly<{
+export function resolveMachineAgentState(input: Pick<MachineAgent, 'installed' | 'platform' | 'signIn' | 'dependencies' | 'updateAvailable' | 'update' | 'job'> & Readonly<{
     known?: boolean;
     fit?: MachineAgent['fit'];
     checking?: boolean;
@@ -21,7 +21,7 @@ export function resolveMachineAgentState(input: Pick<MachineAgent, 'installed' |
     // Just installed by its job: the sign-in the Machine is reading now is a check in progress, not an unknown.
     if (prerequisite === 'unknown' && input.checking && input.job?.intent === 'install' && input.job.outcome?.kind === 'succeeded') return 'checking';
     if (prerequisite !== 'ready') return prerequisite;
-    if (resolveMachineAgentAcquireIntentV1(input) === 'update') return 'updateAvailable';
+    if (input.updateAvailable && input.update?.supported) return 'updateAvailable';
     return 'ready';
 }
 

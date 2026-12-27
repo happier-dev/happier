@@ -2,7 +2,7 @@ import { t } from '@/text';
 import { partitionMachineFleetPresence } from '@/sync/domains/machines/reachability/machineReachability';
 import { isStoreUpdateActionable } from '@/components/store/updates/storeUpdatesModel';
 import { planUpdateAll } from '@/updates/items/buildUpdatesSummary';
-import { isNewerVersion, type UpdateItem } from '@/updates/items/updateItem';
+import { isManualUpdateItemAvailable, isUpdateItemActionable, type UpdateItem } from '@/updates/items/updateItem';
 import type { UpdatesGroup } from '@/updates/useUpdatesContentModel';
 import { formatLastSeen as formatLastSeenDefault } from '@/utils/sessions/sessionUtils';
 
@@ -117,6 +117,13 @@ export function describeUpdatesGroupRow(
     const ready = group.items.find((item) => item.state === 'ready');
     if (ready) return { title, status: withSessionNote(namedItemStatus(ready), [ready]), tone: 'info', action: runnableAction(ready) };
 
+    const manualAgents = group.items.filter((item) => item.subject.kind === 'agent-cli' && !item.skipped && isManualUpdateItemAvailable(item));
+    if (manualAgents.length > 0) {
+        const status = manualAgents.length === 1 ? namedItemStatus(manualAgents[0]!)
+            : t('updates.summary.available', { count: manualAgents.length });
+        return { title, status, tone: 'info', action: null };
+    }
+
     if (group.items.some((item) => item.state === 'checking')) {
         return { title, status: t('updates.row.checking'), tone: 'pending', action: null };
     }
@@ -138,11 +145,7 @@ function isQuietMachineGroup(group: UpdatesGroup): boolean {
         if (item.state === 'running' || item.state === 'failed' || item.state === 'ready' || item.state === 'checking') return false;
         if ((item.state === 'unknown' || item.state === 'unchecked')
             && (item.action.kind === 'manual' || item.subject.kind === 'happier-cli')) return false;
-        if ((item.state === 'available' || item.state === 'required') && !item.skipped) {
-            // An update Happier runs, or a newer version the person installs themselves, is something to do.
-            if (item.action.kind === 'run') return false;
-            if (item.action.kind === 'manual' && isNewerVersion(item.currentVersion, item.latestVersion)) return false;
-        }
+        if (isUpdateItemActionable(item) || (!item.skipped && isManualUpdateItemAvailable(item))) return false;
         return true;
     });
 }

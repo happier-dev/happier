@@ -1,4 +1,5 @@
-export { isNewerVersion } from '@happier-dev/protocol/updates/versionComparison';
+import { isNewerVersion } from '@happier-dev/protocol/updates/versionComparison';
+export { isNewerVersion };
 import type { UpdateSubject, UpdateItemState, UpdateItemActionVerb } from '@happier-dev/protocol/actions/updatesActionFamily';
 export type { UpdateSubject, UpdateItemState } from '@happier-dev/protocol/actions/updatesActionFamily';
 
@@ -76,6 +77,12 @@ export function isUpdateItemActionable(item: UpdateItem): boolean {
     return (item.state === 'available' || item.state === 'required')
         && item.action.kind === 'run'
         && !item.skipped;
+}
+
+/** A manual action can also be shown when there is no confirmed newer release. */
+export function isManualUpdateItemAvailable(item: UpdateItem): boolean {
+    return (item.state === 'available' || item.state === 'required') && item.action.kind === 'manual'
+        && (item.subject.kind === 'agent-cli' || isNewerVersion(item.currentVersion, item.latestVersion));
 }
 
 export function buildUpdateItemId(machineKey: string, subject: UpdateSubject): string {

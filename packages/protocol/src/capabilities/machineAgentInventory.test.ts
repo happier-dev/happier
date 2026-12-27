@@ -27,7 +27,9 @@ describe('machine Agent execution prerequisites', () => {
     expect(resolveMachineAgentAcquireIntentV1({ ...installed, installed: false })).toBe('install');
     expect(resolveMachineAgentAcquireIntentV1(installed)).toBe('update');
     expect(resolveMachineAgentAcquireIntentV1({ ...installed, version: '1.2.4' })).toBeNull();
-    expect(resolveMachineAgentAcquireIntentV1({ ...installed, version: '1.2.3-beta.1' })).toBeNull();
+    expect(resolveMachineAgentAcquireIntentV1({ ...installed, version: '1.2.4-alpha.1' })).toBe('update');
+    expect(resolveMachineAgentAcquireIntentV1({ ...installed, version: '1.2.4-beta.1' })).toBe('update');
+    expect(resolveMachineAgentAcquireIntentV1({ ...installed, version: '1.2.5-beta.1' })).toBeNull();
     expect(resolveMachineAgentAcquireIntentV1({ ...installed, latestVersion: '1.2.4-beta.1' })).toBeNull();
     expect(resolveMachineAgentAcquireIntentV1({ ...installed, update: null })).toBeNull();
     expect(resolveMachineAgentAcquireIntentV1({ ...installed, version: null })).toBeNull();

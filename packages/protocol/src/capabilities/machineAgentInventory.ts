@@ -7,7 +7,7 @@ import type { PluginProjectionV2 } from '../daemon/contributionRegistryProjectio
 import { AcpBackendDefinitionV1Schema, AcpBackendLaunchV1Schema, readConfiguredAcpLoginSupportV1, type AcpBackendDefinitionV1, type AcpCatalogAuthSupportV1 } from '../acp/catalog/settingsV1.js';
 import type { AcpCatalogSnapshotV1 } from '../acp/catalog/catalogRowsV1.js';
 import { AcpPlatformFitV1Schema } from '../acp/catalog/registry/acpPlatformFitV1.js';
-import { isNewerVersion } from '../updates/versionComparison.js';
+import { compareSemVerToStableRelease } from '../updates/semverComparison.js';
 import { buildConfiguredAcpAgentSelectionV1, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '../agents/executionTargetV1.js';
 import { agentRoutingIdAddressesContributionIdentityV1, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 import { buildQualifiedPluginContributionKey, resolveBundledAgentRoutingIdForContributionIdentityV1 } from '../plugins/contributionKey.js';
@@ -100,13 +100,19 @@ export const MachineAgentInventoryItemSchema = lazyZodSchema(() => (<T extends z
 })));
 export type MachineAgentInventoryItem = z.output<typeof MachineAgentInventoryItemSchema>;
 
+/** Compare the observed Agent with the stable update target, independently of its installer. */
+export function compareMachineAgentToStableVersionV1(input: Pick<MachineAgentInventoryItem,
+  'version' | 'latestVersion'>): -1 | 0 | 1 | null {
+  return input.version && input.latestVersion ? compareSemVerToStableRelease(input.version, input.latestVersion) : null;
+}
+
 /** Unknown or non-comparable versions preserve an already installed executable. */
 export function resolveMachineAgentAcquireIntentV1(input: Pick<MachineAgentInventoryItem,
   'installed' | 'version' | 'latestVersion'> & Readonly<{
     update?: Readonly<Pick<MachineAgentInventoryItem['update'], 'supported'>> | null;
   }>): 'install' | 'update' | null {
   if (!input.installed) return 'install';
-  return input.update?.supported && isNewerVersion(input.version, input.latestVersion) ? 'update' : null;
+  return input.update?.supported && compareMachineAgentToStableVersionV1(input) === -1 ? 'update' : null;
 }
 
 /** Shared installation/authentication prerequisite, before UI update/job presentation. */

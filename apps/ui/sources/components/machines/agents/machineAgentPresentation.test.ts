@@ -70,7 +70,7 @@ describe('machine agent presentation', () => {
         expect(resolveMachineAgentPickerPlacement({ ...missing, stale: false })).toMatchObject({ opensSetup: true });
     });
     it('keeps a runnable installed Agent selectable while its optional update is pending or failed', () => {
-        const installed = agent({ installed: true, version: '1.0.0', latestVersion: '2.0.0',
+        const installed = agent({ installed: true, version: '1.0.0', latestVersion: '2.0.0', updateAvailable: true,
             update: { supported: true, command: null },
             signIn: { status: 'signedIn', via: { kind: 'native', accountLabel: null }, nativeLogin: 'terminal', connectedServices: [] } });
         for (const outcome of [null, { kind: 'failed', code: 'download_failed', stepId: 'download', message: 'Update failed' }] as const) {
