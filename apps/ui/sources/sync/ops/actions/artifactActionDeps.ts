@@ -521,6 +521,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     if (!artifact.isDecrypted) throw artifactContentUnavailable(artifact);
                     if (!artifact.rawHeader || artifact.bodyVersion === undefined) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
                     const document = ArtifactDocumentV1Schema.parse({ artifactId: artifact.id, header: artifact.rawHeader, body: artifact.body,
+                        storageMode: artifact.storageMode,
                         provenance: artifact.provenance,
                         ...projectArtifactOwnerFacts(artifact), access: artifact.access, seq: artifact.seq,
                         publicAudience: artifact.publicAudience,

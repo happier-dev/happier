@@ -189,6 +189,7 @@ export function projectArtifactHeaderV1(value: unknown, options?: Readonly<{ inc
 }
 export const ArtifactDocumentV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ArtifactHeaderV1Schema, { headerVersion: true, bodyVersion: true }), {
   body: z.nullable(ArtifactBodyV1Schema), revision: ArtifactRevisionV1Schema,
+  storageMode: z.optional(z.enum(['plain', 'e2ee'])),
   provenance: z.optional(ArtifactRevisionProvenanceV1Schema),
   /** Diagnostic projection from an admitted current audience, not caller authority. */
   shared: z.optional(z.boolean()),

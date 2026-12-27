@@ -11,7 +11,7 @@ import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/u
 import { t } from '@/text';
 import { DiscussionComposer, type DiscussionComposerPresentation } from './DiscussionComposer';
 import type { DiscussionDetailsTarget } from './discussionDetailsTarget';
-import { discussionFailureLabel } from './discussionFailureLabel';
+import { discussionFailureLabel, itemDiscussionSendRecoveryLabel } from './discussionFailureLabel';
 import { useDiscussionDraft } from './useDiscussionDraft';
 import { useNewDiscussionCreate } from './useNewDiscussionCreate';
 
@@ -68,6 +68,7 @@ export function DiscussionInlineCreateComposer(
     (mutation.status === 'failed' ||
       mutation.status === 'outcome_unknown' ||
       mutation.status === 'approval_pending');
+  const modeChanged = failedCode === 'discussion_encryption_mode_mismatch';
   return (
     <>
       {!props.presentation?.externalComment && create.createUnavailableLabel ? (
@@ -81,7 +82,7 @@ export function DiscussionInlineCreateComposer(
         <View testID={`${props.testID}.needsPerson`} style={styles.needsPerson}>
           <Text variant="meta" style={styles.needsPersonText}>
             {mutation.status === 'failed'
-              ? discussionFailureLabel(mutation.errorCode)
+              ? itemDiscussionSendRecoveryLabel(mutation) ?? discussionFailureLabel(mutation.errorCode)
               : mutation.status === 'approval_pending'
                 ? t('approvals.status.open')
                 : t('session.collaboration.discussion.deliveryUnknown')}
@@ -104,7 +105,8 @@ export function DiscussionInlineCreateComposer(
             />
           ) : null}
         </View>
-      ) : (
+      ) : null}
+      {!needsPerson || modeChanged || props.presentation?.externalComment ? (
         <DiscussionComposer
           scope={binding.scope}
           accountLifetime={binding}
@@ -123,8 +125,10 @@ export function DiscussionInlineCreateComposer(
           draftAddress={create.draftAddress}
           focusOnOpen={props.focusOnOpen === true}
           {...props.presentation}
+          note={props.presentation?.externalComment || !create.commentStorageNotice ? props.presentation?.note
+            : <Text variant="meta" style={styles.needsPersonText}>{create.commentStorageNotice}</Text>}
         />
-      )}
+      ) : null}
     </>
   );
 }

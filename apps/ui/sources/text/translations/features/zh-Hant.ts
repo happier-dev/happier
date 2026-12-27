@@ -4789,6 +4789,9 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
             suggestions: ({ count }) => `${count} 則建議`,
         },
         passage: {
+            plainCommentNotice: "此文件未加密，因此你的留言也不會加密。",
+            replyModeChanged: "此項目現已加密。請在這裡新增留言，已輸入的文字會保留。",
+            commentModeChanged: "此項目的加密設定已變更。請重新開啟並新增留言，已輸入的文字會保留。",
             comment: '評論',
             you: '你',
             changed: '已變更',

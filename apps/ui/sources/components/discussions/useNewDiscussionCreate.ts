@@ -10,6 +10,8 @@ import {
 import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 
+import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 import { createDiscussionClient } from '@/sync/api/discussions/discussionActions';
@@ -108,6 +110,21 @@ export function useNewDiscussionCreate(
     address: draftAddress,
     composer: false,
   });
+  const resolveAccountMode = React.useCallback(async (signal: AbortSignal) => {
+    const context = await captureLazyActionAccountContext(params.scope.serverId, signal, undefined, params.scope);
+    try {
+      return await context.resolveAccountMode(signal);
+    } finally {
+      context.dispose();
+    }
+  }, [params.scope]);
+  const accountMode = usePluginSurfaceAccountEncryptionMode({
+    accountLifetime: draft.itemEncryptionMode === 'plain' ? params.accountLifetime : null,
+    resolveMode: resolveAccountMode,
+  });
+  const docCommentPlain = draft.itemEncryptionMode === 'plain';
+  const commentStorageNotice = docCommentPlain && accountMode.status === 'ready' && accountMode.mode === 'e2ee'
+    ? t('artifacts.browser.passage.plainCommentNotice') : null;
   // Anchored inline comments (e.g. a Task or Doc margin) never appear in the Home Discussions list,
   // so opening an inline composer must not eagerly mount Account-wide Discussions list syncing.
   const [repository] = useDiscussionRepository(
@@ -169,7 +186,7 @@ export function useNewDiscussionCreate(
     snapshot.lists.active.status === 'locked' ||
     snapshot.lists.active.status === 'error';
   const composerDisabled = draftUnavailable || repositoryUnavailable;
-  const createDisabled = composerBlocked || composerDisabled;
+  const createDisabled = composerBlocked || composerDisabled || (docCommentPlain && accountMode.status !== 'ready');
   const createUnavailableLabel =
     draft.status === 'offline' || snapshot.lists.active.status === 'offline'
       ? t('session.collaboration.discussion.offline')
@@ -253,6 +270,7 @@ export function useNewDiscussionCreate(
       kind: 'create',
       creationLocalId: restoredAttempt.creationLocalId,
       messageLocalId: restoredAttempt.messageLocalId,
+      expectedItemEncryptionMode: restoredAttempt.expectedItemEncryptionMode,
       title,
       content,
       ...readDiscussionMentionedParticipantIdsV1(content),
@@ -328,12 +346,14 @@ export function useNewDiscussionCreate(
       const participants = draft.participants.length
         ? { participants: draft.participants }
         : {};
+      const itemMode = draft.passage && draft.itemEncryptionMode ? { expectedItemEncryptionMode: draft.itemEncryptionMode } : {};
       const draftSubmission = draft.captureSubmittedCurrentness(
         {
           kind: 'create',
           ...ids.current,
           ...(anchor ? { anchor } : {}),
           ...participants,
+          ...itemMode,
         },
         { content, composed: textContent, title },
       );
@@ -345,6 +365,7 @@ export function useNewDiscussionCreate(
         ...readDiscussionMentionedParticipantIdsV1(content),
         ...(anchor ? { anchor } : {}),
         ...participants,
+        ...itemMode,
         draftSubmission,
         ...(attachments ? { attachmentSources: attachments.sources } : {}),
       });
@@ -376,6 +397,7 @@ export function useNewDiscussionCreate(
     createDisabled,
     composerDisabled,
     createUnavailableLabel,
+    commentStorageNotice,
     titleRequired,
     setTitleRequired,
     dismissRefusal,

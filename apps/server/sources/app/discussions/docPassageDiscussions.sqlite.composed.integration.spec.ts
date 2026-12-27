@@ -1,20 +1,25 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { createActionExecutor, FeaturesResponseSchema, normalizeActionsSettingsV1 } from '@happier-dev/protocol';
+import { DESIGN_WORK_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import Fastify, { type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { DiscussionCreateRequestV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
 import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DiscussionMessageContentV1StoredSchema } from '@happier-dev/protocol/discussions/content';
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { DiscussionCreateResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionSummaryV1Schema } from '@happier-dev/protocol/discussions/models';
-import { prepareDocDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
+import { prepareCanvasDiscussionMutationV1, prepareDocDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import tweetnacl from 'tweetnacl';
+import { createDiscussionActionDeps } from '../../../../cli/src/discussions/discussionActionDeps';
 import { encrypt } from '../../../../cli/src/api/encryption';
 import { openSessionStoredContent, sealSessionStoredContent } from '../../../../cli/src/session/transport/encryption/sessionStoredContentCodec';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
@@ -31,8 +36,13 @@ import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { archiveDiscussion, createDiscussion, postDiscussionMessage, restoreDiscussion } from './mutations';
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
+import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { getDiscussion, listDiscussions, readDiscussionMessageInTx, readDiscussionMessages } from './queries';
 import { readDiscussionAttention } from './attentionFacts';
+import { readDiscussionAccountEncryptionInventoryInTx } from './accountEncryptionMigration';
 import { setDiscussionReadCursor } from './readState';
 import { inviteDiscussionParticipant } from './accessService';
 
@@ -41,7 +51,7 @@ const text = (value: string) => ({ v: 1, parts: [{ t: 'text', text: value }] });
 
 describe('Doc passage Discussions through the canonical writer and client codec (SQLite composition)', () => {
     let harness: LightSqliteHarness;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-doc-discussions-', initEncrypt: true,
+    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-doc-discussions-', initEncrypt: true, initFiles: true,
         env: { HAPPIER_FEATURE_SESSIONS__ENABLED: '1', HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1' } }); }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
@@ -64,6 +74,160 @@ describe('Doc passage Discussions through the canonical writer and client codec 
             } }, mentionedAccountIds: [], replyTarget: { kind: 'doc_passage', doc } } });
         return { owner, reader, doc, passage, request };
     }
+
+    it.each(['doc', 'design'] as const)('opens a sealed-Account writer’s new %s comment as the plain item owner', async kind => {
+        const { owner, doc } = await fixture();
+        const writer = await createEnrolledE2eeFixtureAccount();
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const plainWriter = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const namedReader = await createEnrolledE2eeFixtureAccount();
+        await makeShareEligibleForTest(writer.id, namedReader.id);
+        const serverId = await getOrCreateServerIdentityId();
+        const design = kind === 'design' ? await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(),
+            kind: deriveArtifactStoredKindV1({ kind: DESIGN_WORK_ARTIFACT_KIND_V1 }),
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: 'Canvas', kind: DESIGN_WORK_ARTIFACT_KIND_V1 })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ v: 1 })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        }) : null;
+        if (design && !design.ok) throw new Error(design.error);
+        const artifactId = design?.artifact.id ?? doc.ref.artifactId;
+        await db.artifactGrant.createMany({ data: [writer.id, namedReader.id, plainWriter.id].map(accountId => ({
+            principalKind: 'account', artifactId, accountId, accessLevel: 'view', createdByAccountId: owner.id,
+        })) });
+        const ref = { artifactId, serverId };
+        const content = text('Please clarify this.');
+        const participant = { kind: 'account' as const, accountId: namedReader.id };
+        const artifactMention = { kind: MENTION_KIND_V1.artifact, token: '@source',
+            ref: buildMentionRefForKindV1(MENTION_KIND_V1.artifact, artifactId) };
+        const linkedContent = { ...content, parts: [...content.parts, { t: 'reference', reference: artifactMention }] };
+        const preparePublication = (content: unknown) => design
+            ? prepareCanvasDiscussionMutationV1({ target: { v: 1, ref, baseRevision: {
+                headerVersion: design.artifact.headerVersion, bodyVersion: design.artifact.bodyVersion,
+            }, frameId: 'frame', frameRevision: 1, nodeId: 'headline' }, localId: randomUUID(), content }, serverId)
+            : prepareDocDiscussionMutationV1('doc.comment.reply', { target: { ref: { ...ref, kind: 'doc' },
+                revision: doc.revision, range: { start: 8, end: 13 }, quote: 'again' },
+                localId: randomUUID(), content }, serverId);
+        const publication = preparePublication({ ...content, parts: [...content.parts, { t: 'mention', participant }] });
+        if (publication.actionId !== 'discussion.create') throw new Error('Expected a new comment');
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        // Replace credential verification only. The client crosses loopback HTTP and the registered Home routes.
+        const token = (id: string) => `fixture.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.fixture`;
+        const accountIdsByToken = new Map([owner.id, writer.id, outsider.id, namedReader.id, plainWriter.id].map(id => [`Bearer ${token(id)}`, id]));
+        app.decorate('authenticate', async (request: FastifyRequest, reply) => {
+            const id = accountIdsByToken.get(request.headers.authorization ?? '');
+            if (!id) return reply.code(401).send();
+            request.userId = id;
+            request.authAuthority = 'present_user';
+            request.authTokenKind = 'account';
+            request.authTokenLegacy = false;
+        });
+        registerDiscussionRoutes(app);
+        registerAccountEncryptionRoutes(app);
+        artifactsRoutes(app);
+        const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+        const features = { status: 'ready' as const, features: FeaturesResponseSchema.parse({
+            features: { sessions: { enabled: true, conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } } },
+            capabilities: { serverIdentity: { serverIdentityId: serverId } },
+        }) };
+        const executor = (id: string, encryption: typeof writer.cliEncryption | null) => createActionExecutor(createDiscussionActionDeps({
+            credentials: { token: token(id), encryption }, serverId, serverIdentityId: serverId, serverHttpBaseUrl: origin,
+            resolveServerFeaturesSnapshot: () => features,
+        }));
+        const context = { surface: 'cli' as const, authority: 'present_user' as const, serverId,
+            actionsSettings: normalizeActionsSettingsV1({ v: 1 }) };
+        try {
+            const created = await executor(writer.id, writer.cliEncryption).execute('discussion.create', {
+                ...publication.input, participants: [participant],
+            }, context);
+            expect(created).toMatchObject({ ok: true, result: { discussion: { encryptionMode: 'plain' } } });
+            if (!created.ok) throw new Error(created.errorCode);
+            const { discussion: { id: discussionId } } = DiscussionCreateResultV1Schema.parse(created.result);
+            const address = { discussionId };
+            const read = await executor(owner.id, null).execute('discussion.read', address, context);
+            expect(read).toMatchObject({ ok: true, result: { messages: [{ content: publication.input.firstMessage.content }] } });
+            expect(await executor(outsider.id, null).execute('discussion.read', address, context))
+                .toMatchObject({ ok: false, errorCode: 'discussion_not_found' });
+
+            const writerActions = executor(writer.id, writer.cliEncryption);
+            const named = await writerActions.execute('discussion.create', {
+                title: 'Shared notes', creationLocalId: randomUUID(), participants: [participant],
+                firstMessage: { localId: randomUUID(), content: linkedContent },
+            }, context);
+            if (!named.ok) throw new Error(named.errorCode);
+            const namedDiscussion = DiscussionCreateResultV1Schema.parse(named.result).discussion;
+            expect(namedDiscussion.encryptionMode).toBe('e2ee');
+            expect(await executor(namedReader.id, namedReader.cliEncryption).execute('discussion.read', { discussionId: namedDiscussion.id }, context))
+                .toMatchObject({ ok: true, result: { messages: [{ content: linkedContent }] } });
+            expect(await executor(owner.id, null).execute('discussion.read', { discussionId: namedDiscussion.id }, context))
+                .toMatchObject({ ok: false, errorCode: 'discussion_not_found' });
+
+            const privateDiscussion = await writerActions.execute('discussion.create', {
+                title: 'Private notes', creationLocalId: randomUUID(),
+                ...(design ? {} : { anchor: publication.input.anchor }),
+                firstMessage: { localId: randomUUID(), content: linkedContent },
+            }, context);
+            if (!privateDiscussion.ok) throw new Error(privateDiscussion.errorCode);
+            const privateSummary = DiscussionCreateResultV1Schema.parse(privateDiscussion.result).discussion;
+            expect(privateSummary.encryptionMode).toBe('e2ee');
+            expect(await executor(owner.id, null).execute('discussion.read', { discussionId: privateSummary.id }, context))
+                .toMatchObject({ ok: false, errorCode: 'discussion_not_found' });
+
+            const stale = await writerActions.execute('discussion.create', { ...publication.input,
+                expectedItemEncryptionMode: 'e2ee', creationLocalId: randomUUID(),
+                firstMessage: { ...publication.input.firstMessage, localId: randomUUID() },
+            }, context);
+            expect(stale).toMatchObject({ ok: false, errorCode: 'discussion_encryption_mode_mismatch' });
+
+            const inventory = await inReadSnapshot(tx => readDiscussionAccountEncryptionInventoryInTx(tx, { accountId: writer.id, authentication }));
+            expect(inventory.items.map(row => row.discussionId).sort())
+                .toEqual([namedDiscussion.id, privateSummary.id].sort());
+
+            const bytes = Buffer.from('A small attachment');
+            const blobId = randomUUID();
+            const upload = preparePublication({ v: 1, parts: [...content.parts, { t: 'attachment', attachment: {
+                kind: 'file', id: blobId, name: 'note.txt',
+                file: { blobId, mime: 'text/plain', sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') },
+            } }] });
+            if (upload.actionId !== 'discussion.create') throw new Error('Expected attached root');
+            const uploadLocalId = upload.input.creationLocalId ?? randomUUID();
+            const { firstMessage, title, anchor } = upload.input;
+            const attachment = { blobId, t: 'plain' as const };
+
+            const attached = await app.inject({ method: 'POST', url: '/v1/discussions/upload', headers: {
+                authorization: `Bearer ${token(writer.id)}`, 'content-type': 'application/vnd.happier.discussion-upload-v1',
+            }, payload: Buffer.concat([Buffer.from(JSON.stringify({ operation: 'create', attachments: [{ ...attachment, storedSizeBytes: bytes.length }],
+                input: { creationLocalId: uploadLocalId, anchor, titleContent: { t: 'plain', v: { v: 1, title } },
+                    firstMessage: { ...firstMessage, mentionedAccountIds: [], attachments: [attachment],
+                        content: { t: 'plain', v: firstMessage.content } } },
+            }) + '\n'), bytes]) });
+            expect(attached.json()).toMatchObject({ discussion: { encryptionMode: 'plain' } });
+            const openedAttachment = DiscussionCreateResponseV1Schema.parse(attached.json());
+            expect(await executor(owner.id, null).execute('discussion.attachment.read', {
+                discussionId: openedAttachment.discussion.id, messageId: openedAttachment.firstMessage.id, blobId,
+            }, context)).toMatchObject({ ok: true, result: { bytesBase64: bytes.toString('base64') } });
+
+            const reply = (localId: string) => writerActions.execute('discussion.post', {
+                discussionId, localId, content: text('A follow-up'),
+            }, context);
+            const firstReply = randomUUID();
+            expect(await reply(firstReply)).toMatchObject({ ok: true, result: { message: { content: text('A follow-up') } } });
+            // Change the Account and stored artifact basis at the boundary the Home admission reads.
+            await db.$transaction([
+                db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee' } }),
+                db.artifact.update({ where: { id: artifactId }, data: { dataEncryptionKey: Uint8Array.of(2, 1) } }),
+            ]);
+            expect(await reply(randomUUID())).toMatchObject({ ok: false, errorCode: 'discussion_encryption_mode_mismatch' });
+            const plainContent = text('A follow-up from the plaintext Account');
+            expect(await executor(plainWriter.id, null).execute('discussion.post', {
+                discussionId, localId: randomUUID(), content: plainContent,
+            }, context)).toMatchObject({ ok: true, result: { message: { content: plainContent } } });
+            expect(await reply(firstReply)).toMatchObject({ ok: true, result: { message: { content: text('A follow-up') } } });
+        } finally {
+            await app.close();
+        }
+    });
 
     it('applies selected-Team scope before the Doc preparation window', async () => {
         const { owner, doc, request } = await fixture();

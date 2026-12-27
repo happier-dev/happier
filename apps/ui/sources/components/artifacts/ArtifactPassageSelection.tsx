@@ -111,6 +111,7 @@ export function ArtifactPassageSelection(
   props: Readonly<{
     artifactId: string;
     markdown: string;
+    itemEncryptionMode?: 'plain' | 'e2ee';
     revision: Revision | null;
     margin?: ArtifactPassageMargin;
     onRequestNativeSelection?: (request: ArtifactNativeSelectionRequest) => void;
@@ -161,6 +162,7 @@ function NativePassageSelection(
   props: Readonly<{
     artifactId: string;
     markdown: string;
+    itemEncryptionMode?: 'plain' | 'e2ee';
     revision: Revision;
     scope: ServerAccountScope | null;
     margin?: ArtifactPassageMargin;
@@ -221,7 +223,7 @@ function NativePassageSelection(
           range });
         const attach = marginRef.current?.attach;
         if (attach) attach.complete(passage);
-        else router.push(client.beginPassageComment(passage) as Href);
+        else router.push(client.beginPassageComment(passage, props.itemEncryptionMode) as Href);
         return true;
       };
       if (selection && typeof selection.renderedText === 'string'
@@ -232,7 +234,7 @@ function NativePassageSelection(
           && input.renderedText.slice(input.start, input.end) === input.text
           && publish({ ...input, renderedText: input.renderedText }) });
     },
-  }], [artifactId, attaching, client, markdown, props.onRequestNativeSelection, revision, router, scope]);
+  }], [artifactId, attaching, client, markdown, props.itemEncryptionMode, props.onRequestNativeSelection, revision, router, scope]);
   return (
     <View>
       <ArtifactProseBody
@@ -311,6 +313,7 @@ function WebPassageSelection(
   props: Readonly<{
     artifactId: string;
     markdown: string;
+    itemEncryptionMode?: 'plain' | 'e2ee';
     revision: Revision;
     scope: ServerAccountScope | null;
     margin?: ArtifactPassageMargin;
@@ -537,10 +540,11 @@ function WebPassageSelection(
     if (attach) attach.complete(passage);
     // Beside the body the comment opens in the margin, at its passage; without a margin it opens as a page.
     else if (startComment) startComment(passage);
-    else router.push(client.beginPassageComment(passage) as Href);
+    else router.push(client.beginPassageComment(passage, props.itemEncryptionMode) as Href);
   }, [
     client,
     props.artifactId,
+    props.itemEncryptionMode,
     props.markdown,
     props.revision,
     router,

@@ -29,14 +29,24 @@ import { taskRowIdForDiscussion } from './taskDiscussionIdentity';
 
 type ReactionChanges = NonNullable<AccountEncryptionMigrateDiscussionsDirectiveV1['items'][number]['messages'][number]['reactions']>;
 
-async function readRows(tx: Tx, accountId: string) {
-    const rows = await tx.discussion.findMany({ where: { ownerAccountId: accountId }, orderBy: { id: 'asc' },
+// Plain item-wide comments by an encrypted Account already have the intended
+// plaintext representation. They never enter that Account's decryption directive.
+const plainItemComments = { encryptionMode: 'plain', anchorArtifactId: { not: null } } satisfies Prisma.DiscussionWhereInput;
+
+async function readRows(tx: Tx, accountId: string, options?: {
+    exclude?: Prisma.DiscussionWhereInput;
+    plaintextReplayItems?: ReadonlySet<string>;
+}) {
+    const ownedRows = await tx.discussion.findMany({ where: { ownerAccountId: accountId, NOT: options?.exclude }, orderBy: { id: 'asc' },
         select: { id: true, encryptionMode: true, dataEncryptionKey: true, artifactWrappedKey: true, anchorArtifactId: true, titleContent: true, grants: { select: { accountId: true, teamId: true, teamGroupId: true } },
             messages: { orderBy: { id: 'asc' }, select: { id: true, content: true,
                 attachments: { orderBy: { blobId: 'asc' }, select: { blobId: true, messageId: true, storageKey: true, encryptionMode: true,
                     storedSizeBytes: true, removedByAccountId: true } } } },
             keyEnvelopes: { orderBy: { recipientAccountId: 'asc' }, select: { recipientAccountId: true,
                 encryptedDataKey: true, recipientContentPublicKeyFingerprint: true } } } });
+    const replayItems = options?.plaintextReplayItems;
+    const rows = replayItems === undefined ? ownedRows : ownedRows.filter(row =>
+        row.encryptionMode !== 'plain' || row.anchorArtifactId === null || replayItems.has(row.id));
     const messageIds = rows.flatMap(row => row.messages.map(message => message.id));
     const reactionsByTarget = await readMessageReactionsForTargetsInTx(tx, 'discussion_message', messageIds, { failOnMalformed: true });
     const guestReactionsByTarget = await readPublicShareGuestReactionsForTargetsInTx(tx, messageIds, { failOnMalformed: true });
@@ -48,7 +58,9 @@ export async function readDiscussionAccountEncryptionInventoryInTx(tx: Tx, input
     accountId: string; authentication: SessionAccessAuthentication;
 }>): Promise<DiscussionAccountEncryptionInventoryV1> {
     const items: DiscussionAccountEncryptionInventoryV1['items'] = [];
-    const { rows, reactionsByTarget, guestReactionsByTarget } = await readRows(tx, input.accountId);
+    const { rows, reactionsByTarget, guestReactionsByTarget } = await readRows(tx, input.accountId, {
+        exclude: { ...plainItemComments, ownerAccount: { encryptionMode: 'e2ee' } },
+    });
     const taskKeys = await readOwnedTaskMigrationKeysInTx(tx, input.accountId, rows.flatMap(row => taskRowIdForDiscussion(row.id) ?? []));
     for (const row of rows) {
         const storedMode = row.encryptionMode;
@@ -158,8 +170,12 @@ export async function matchDiscussionAccountEncryptionMigrationPostStateInTx(tx:
     preparedAttachments?: PreparedDiscussionAttachmentConversions;
     managedTasks?: ReadonlySet<string>;
 }>): Promise<{ status: 'matched' | 'mismatch' }> {
-    const { rows, reactionsByTarget, guestReactionsByTarget } = await readRows(tx, input.accountId);
     const items = new Map(input.directive?.items.map(item => [item.discussionId, item]));
+    // On a plaintext replay, migrated item comments and previously plaintext
+    // item comments have the same shape. Only the former are in the directive.
+    const { rows, reactionsByTarget, guestReactionsByTarget } = await readRows(tx, input.accountId, input.toMode === 'plain' ? {
+        plaintextReplayItems: new Set(items.keys()),
+    } : undefined);
     if (items.size !== (input.directive?.items.length ?? 0) || items.size !== rows.length) return { status: 'mismatch' };
     for (const row of rows) {
         const item = items.get(row.id);
@@ -208,7 +224,8 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
     targetRecipient?: VerifiedOtherResourceRecipientV1;
     authentication?: SessionAccessAuthentication;
 }>): Promise<{ status: 'applied' | 'migration_incomplete' }> {
-    const { rows, reactionsByTarget, guestReactionsByTarget } = await readRows(tx, input.accountId);
+    const { rows, reactionsByTarget, guestReactionsByTarget } = await readRows(tx, input.accountId,
+        input.fromMode === 'e2ee' ? { exclude: plainItemComments } : undefined);
     const items = new Map(input.directive?.items.map(item => [item.discussionId, item]));
     if (items.size !== (input.directive?.items.length ?? 0) || items.size !== rows.length) return { status: 'migration_incomplete' };
     const expectedTargetCustody: Array<Readonly<{ storageKey: string; reuseKey: string }>> = [];

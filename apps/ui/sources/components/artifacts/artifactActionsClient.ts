@@ -114,11 +114,11 @@ export function createArtifactActionsClient(scope: ServerAccountScope,
         return read;
     }
     /** Seed the existing private Discussion draft from the source's captured Home; one draft per passage. */
-    const startPassageComment = (passage: DocPassageRefV1) => {
+    const startPassageComment = (passage: DocPassageRefV1, itemEncryptionMode?: 'plain' | 'e2ee') => {
         const draftId = uuidv5(JSON.stringify(['happier.doc-passage-comment-draft.v1', passage.ref.serverId,
             passage.ref.artifactId, passage.revision.headerVersion, passage.revision.bodyVersion,
             passage.range.start, passage.range.end]), uuidv5.URL);
-        writeDiscussionSessionDraft({ scope, address: { kind: 'newDiscussion', draftId }, patch: { passage } });
+        writeDiscussionSessionDraft({ scope, address: { kind: 'newDiscussion', draftId }, patch: { passage: { ...passage, ...(itemEncryptionMode ? { itemEncryptionMode } : {}) } } });
         return { draftId, href: buildDiscussionRouteHref({ target: { kind: 'new', address: { serverId: scope.serverId }, draftId } }) };
     };
     return {
@@ -127,7 +127,7 @@ export function createArtifactActionsClient(scope: ServerAccountScope,
         /** The seeded draft, for a comment written in place (a Doc's margin) or on its own page (`href`). */
         startPassageComment,
         /** Seed the draft and return the new-Discussion page that writes it. */
-        beginPassageComment: (passage: DocPassageRefV1) => startPassageComment(passage).href,
+        beginPassageComment: (passage: DocPassageRefV1, itemEncryptionMode?: 'plain' | 'e2ee') => startPassageComment(passage, itemEncryptionMode).href,
         /**
          * Re-attach an existing passage thread to a fresh basis: the thread's own draft carries the passage
          * captured at the current revision, so the person's next comment is posted into that same thread

@@ -554,7 +554,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         <DesignImproveSheetHost setup={improving} models={models} onClose={() => setImproving(undefined)} />
         {input.feedbackPresentation && feedbackOn ? <DesignFeedbackSheet presentation={input.feedbackPresentation} sessionId={input.session.sessionId}
             subject={{ ref: { serverId: feedbackOn.ref.serverId, artifactId: feedbackOn.ref.artifactId }, revision: feedbackOn.ref.revision, frameId: feedbackOn.frameId,
-                title: feedbackOn.opened.title, work: feedbackOn.opened.work }}
+                title: feedbackOn.opened.title, work: feedbackOn.opened.work, storageMode: feedbackOn.opened.storageMode }}
             executeAction={input.executeAction} signal={input.signal} onPosted={() => setCommentsPosted(count => count + 1)} onClose={() => setFeedbackOn(undefined)}
             {...(input.presentFailure ? { presentFailure: input.presentFailure } : {})} /> : null}
     </div>;

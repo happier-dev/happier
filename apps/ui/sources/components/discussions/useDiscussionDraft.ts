@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { DiscussionCommentItemModeV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import type {
     SessionDraftAddressV2} from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import type { JsonValue as StrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -68,6 +69,7 @@ export type DiscussionDraft = DiscussionComposerValue & Readonly<{
     participants: readonly DiscussionInitialParticipantV1[];
     setParticipants(participants: readonly DiscussionInitialParticipantV1[]): void;
     passage: DocPassageRefV1 | null;
+    itemEncryptionMode?: DiscussionCommentItemModeV1;
     submitted: DiscussionDraftSubmittedContentV2 | null;
     setPassage(passage: DocPassageRefV1 | null): void;
     prepareContent(content: DiscussionMessageContentV1, options?: DiscussionDraftContentOptions): DiscussionMessageContentV1;
@@ -143,6 +145,7 @@ type NonComposerDraftFields = Readonly<{
     participants: readonly DiscussionInitialParticipantV1[];
     participantsMutationId?: string;
     passage: DocPassageRefV1 | null;
+    itemEncryptionMode?: DiscussionCommentItemModeV1;
     submitted: DiscussionDraftSubmittedContentV2 | null;
 }>;
 
@@ -150,6 +153,11 @@ function extractNonComposerDraftFields(
     address: DiscussionDraftAddress,
     document: DiscussionDraftDocumentV2 | null,
 ): NonComposerDraftFields {
+    const storedPassage = document?.passage?.value;
+    const openPassage = (value: NonNullable<typeof storedPassage>): DocPassageRefV1 => {
+        const { itemEncryptionMode: _mode, ...passage } = value;
+        return passage;
+    };
     return {
         title: address.kind === 'newDiscussion'
             && document?.target.kind === 'newDiscussion'
@@ -163,7 +171,8 @@ function extractNonComposerDraftFields(
         replyTargetMutationId: document?.replyTarget?.mutationId,
         participants: document?.participants?.value ?? NO_RECIPIENTS,
         participantsMutationId: document?.participants?.mutationId,
-        passage: document?.passage?.value ?? null,
+        passage: storedPassage ? openPassage(storedPassage) : null,
+        itemEncryptionMode: storedPassage?.itemEncryptionMode,
         submitted: document?.submission?.value ?? null,
     };
 }
@@ -606,6 +615,7 @@ export function useDiscussionDraft(params: Readonly<{
         participants,
         setParticipants,
         passage,
+        itemEncryptionMode: fields.itemEncryptionMode,
         submitted,
         setPassage,
         prepareContent,
@@ -636,6 +646,7 @@ export function useDiscussionDraft(params: Readonly<{
         participants,
         setParticipants,
         passage,
+        fields.itemEncryptionMode,
         submitted,
         setPassage,
         prepareContent,

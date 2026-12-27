@@ -4858,6 +4858,9 @@ const artifactsBrowserTranslations = { pt: {
             suggestions: ({ count }) => count === 1 ? '1 sugestão' : `${count} sugestões`,
         },
         passage: {
+            plainCommentNotice: "Este documento não está criptografado, então seu comentário também não será.",
+            replyModeChanged: "Este item agora está criptografado. Comece um novo comentário aqui. Seu texto será mantido.",
+            commentModeChanged: "A criptografia deste item mudou. Abra-o novamente e comece um novo comentário. Seu texto será mantido.",
             comment: 'Comentar',
             you: 'Você',
             changed: 'Alterado',

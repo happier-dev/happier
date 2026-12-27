@@ -146,6 +146,7 @@ type LayerWriteDraft = LayerWriteOptions & Readonly<{
 export type DesignArtifactEditorOpened = Readonly<{
   artifactId: string;
   revision: ArtifactRevisionV1;
+  storageMode?: 'plain' | 'e2ee';
   title: string;
   /** The Project the Work is linked to (`header.projectKey`); absent for a Work linked to none. */
   projectKey?: string;
@@ -166,6 +167,7 @@ export type DesignRefinementNote = Readonly<{
 }>;
 
 export type DesignEditorMountInput = Readonly<{
+  accountEncryptionMode?: 'plain' | 'e2ee';
   binary?: Pick<HostedWebArtifactBinaryClient, 'withStagedUpload'> & Partial<Pick<HostedWebArtifactBinaryClient, 'read' | 'releaseRead'>>;
   element: HTMLElement;
   executeAction: ExecuteAction;
@@ -339,6 +341,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const artifact = 'artifactId' in opened ? {
     ref: { serverId: input.serverId, artifactId: opened.artifactId },
     revision: opened.revision,
+    storageMode: opened.storageMode,
   } : undefined;
   const repo = 'ref' in opened ? {
     ref: opened.ref,
@@ -438,6 +441,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     /** The newest message the Discussion list has reported. */
     listedSeq?: number;
     resolved: boolean;
+    encryptionMode: 'plain' | 'e2ee';
     capabilities: ResolutionCapabilities;
     projection: ReturnType<typeof projectDesignDiscussionRead>;
   };
@@ -532,12 +536,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       ? { kind: 'accepted', revision: outcome.acceptedRevision } : { kind: 'declined' });
   }
 
-  function addDiscussion(first: DiscussionOpenedMessageV1, resolved: boolean, capabilities: ResolutionCapabilities) {
+  function addDiscussion(first: DiscussionOpenedMessageV1, resolved: boolean, capabilities: ResolutionCapabilities, encryptionMode: Discussion['encryptionMode']) {
     const existing = discussions.get(first.discussionId);
-    if (existing) { existing.resolved = resolved; existing.capabilities = capabilities; projected = undefined; return; }
+    if (existing) {
+      existing.resolved = resolved;
+      existing.capabilities = capabilities;
+      existing.encryptionMode = encryptionMode;
+      projected = undefined;
+      return;
+    }
     const { ref, revision } = artifactBasis();
     const message = projectDesignDiscussionMessage(first, input.selfAccountId);
-    const discussion: Discussion = { first, resolved, capabilities, messages: new Map([[first.id, message]]), projection: projectDesignDiscussionRead(first, [message], ref, work, revision) };
+    const discussion: Discussion = { first, resolved, capabilities, encryptionMode, messages: new Map([[first.id, message]]), projection: projectDesignDiscussionRead(first, [message], ref, work, revision) };
     discussions.set(first.discussionId, discussion);
     projected = undefined;
   }
@@ -571,7 +581,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   function adoptListedDiscussion(thread: NonNullable<Awaited<ReturnType<typeof readDesignCanvasDiscussions>>>['threads'][number]) {
-    addDiscussion(thread.first, thread.archived, thread.capabilities);
+    addDiscussion(thread.first, thread.archived, thread.capabilities, thread.encryptionMode);
     const discussion = discussions.get(thread.first.discussionId);
     if (!discussion) return;
     const known = discussion.listedSeq;
@@ -653,6 +663,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           const capabilities = summary.discussion.capabilities;
           const capabilitiesChanged = discussion.capabilities.archive !== capabilities.archive || discussion.capabilities.restore !== capabilities.restore;
           discussion.capabilities = capabilities;
+          discussion.encryptionMode = summary.discussion.encryptionMode;
           const resolved = summary.discussion.archivedAt !== null;
           if (resolved && !discussion.resolved) {
             finishThreadResolution(discussionId);
@@ -1024,9 +1035,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (linkReviewInvalidated) { linkReviewInvalidated = false; openLinkReview(); }
     });
   }
-  async function presentActionFailure(error: unknown, fallback: string) {
+  async function presentActionFailure(error: unknown, fallback: string, itemComment?: Parameters<typeof failureText>[4]) {
     if (!root || input.signal.aborted) return;
-    const message = await failureText(error, fallback, input.presentFailure, input.signal);
+    const message = await failureText(error, fallback, input.presentFailure, input.signal, itemComment);
     if (root && !input.signal.aborted) input.onStatus(message);
     return message;
   }
@@ -1180,17 +1191,22 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if ('firstMessage' in receipt) {
       if (receipt.serverId !== input.serverId) return;
       const { firstMessage } = receipt;
-      addDiscussion(firstMessage, false, receipt.discussion.capabilities);
+      addDiscussion(firstMessage, false, receipt.discussion.capabilities, receipt.discussion.encryptionMode);
       return firstMessage.messageRef;
     }
     return applyPostedMessage(receipt);
   }
 
-  async function comment(target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown) {
+  async function comment(target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown, itemEncryptionMode?: 'plain' | 'e2ee') {
+    let itemComment: Parameters<typeof failureText>[4];
     try {
-      const key = JSON.stringify([target, parent, draft]);
-      if (preparedComment?.key !== key) preparedComment = { key, action: prepareDesignComment(nodeRef(target), draft, parent, input.serverId) };
-      const posted = await postDesignComment(input.executeAction, preparedComment.action, parent, options);
+      const key = JSON.stringify([target, parent, draft, itemEncryptionMode]);
+      if (preparedComment?.key !== key) preparedComment = { key, action: prepareDesignComment(nodeRef(target), draft, parent, input.serverId, itemEncryptionMode) };
+      const { action } = preparedComment;
+      if (action.actionId === 'discussion.reply') {
+        if (discussions.get(action.input.discussionId)?.encryptionMode === 'plain') itemComment = 'plainReply';
+      } else if (action.input.expectedItemEncryptionMode) itemComment = 'pinnedCreate';
+      const posted = await postDesignComment(input.executeAction, action, parent, options);
       if (!root || input.signal.aborted) return;
       if (posted.kind === 'approval') {
         input.onStatus(say('plugins.design.ui.approveTheRequestToPost', 'Approve the request to post this comment.'));
@@ -1199,14 +1215,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const created = posted.kind === 'thread' ? posted.created : undefined;
       if (created) {
         if (created.serverId !== input.serverId) return;
-        addDiscussion(created.firstMessage, false, created.discussion.capabilities);
+        addDiscussion(created.firstMessage, false, created.discussion.capabilities, created.discussion.encryptionMode);
       } else if (posted.kind === 'reply') applyPostedMessage(posted.post);
       preparedComment = undefined;
       input.onStatus('');
       render();
       return { accepted: true, ...(created ? { threadId: created.discussion.id, messageRef: created.firstMessage.messageRef } : {}) };
     } catch (error) {
-      await presentActionFailure(error, say('plugins.design.ui.theCommentWasNotPosted', 'The comment was not posted.'));
+      await presentActionFailure(error, say('plugins.design.ui.theCommentWasNotPosted', 'The comment was not posted.'), itemComment);
     }
   }
   const refinementRecord = {
@@ -2511,6 +2527,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           {...(artifact && !input.frozenPreview && draftDevice ? {
             commentDraftDevice: { request: draftDevice, key: designFeedbackDraftKey(artifact.ref) },
           } : {})}
+          commentItemEncryptionMode={artifact?.storageMode}
+          commentAccountEncryptionMode={input.accountEncryptionMode}
           onCommentDraftChange={clearPreparedComment}
           comments={discussionProjection.comments}
           proposals={discussionProjection.proposals}
@@ -2604,9 +2622,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           } : {})}
           {...(input.expressionHost ? { expressionHost: input.expressionHost } : {})}
           {...(artifact || linkReviewDemand.openLinkReview ? {
-            onComment: async (target: Parameters<typeof nodeRef>[0], draft: DesignCommentInput, parent: unknown) => {
+            onComment: async (target: Parameters<typeof nodeRef>[0], draft: DesignCommentInput, parent: unknown, itemEncryptionMode?: 'plain' | 'e2ee') => {
               if (isDesignLinkReviewParent(parent)) return replyOnLink(parent, draft);
-              if (artifact) return comment(target, draft, parent);
+              if (artifact) return comment(target, draft, parent, itemEncryptionMode);
             },
           } : {})}
           {...(linkReviewDemand.openLinkReview ? { onModerateComment: moderateLinkComment } : {})}
@@ -2659,6 +2677,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!root || input.signal.aborted) return;
       accept(opened.work, opened.revision);
       active.revision = opened.revision;
+      active.storageMode = opened.storageMode;
       media = opened.media;
       breakpointProjection = opened.breakpointProjection;
       title = opened.title;

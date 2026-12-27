@@ -4768,6 +4768,9 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             suggestions: ({ count }) => `${count} 条建议`,
         },
         passage: {
+            plainCommentNotice: "此文档未加密，因此你的评论也不会加密。",
+            replyModeChanged: "此项目现已加密。请在这里新建评论，已输入的文字会保留。",
+            commentModeChanged: "此项目的加密设置已更改。请重新打开并新建评论，已输入的文字会保留。",
             comment: '评论',
             you: '你',
             changed: '已更改',

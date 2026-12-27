@@ -1681,14 +1681,15 @@ export function createAccountArtifactStore(params: Readonly<{
       return artifactIds.map(() => ({ status: 'rejected', reason }));
     }
   };
-  /** What the item's own encrypted header says. Null for a Plain item, or one this computer can't open. */
-  const openSealedHeader = async (artifactId: string, signal?: AbortSignal) => {
+  /** The admitted item mode and, for sealed items, the key to wrap the thread's key. */
+  const openCommentedHeader = async (artifactId: string, signal?: AbortSignal) => {
     const stored = readStoredHeaderItem((await fetchStoredHeaders([artifactId], { signal }))[0]);
-    if (!stored || stored.encryptionMode === 'plain') return null;
+    if (!stored) return null;
+    if (stored.encryptionMode === 'plain') return { mode: 'plain' as const };
     try {
       const codec = await openCodec(contentCredentials, stored.dataEncryptionKey, stored.encryptionMode, artifactDataKeyOpeningPurposesV1(stored.kindHint));
       const opened = openForSealing(codec, null, stored);
-      return opened && codec.mode === 'e2ee' ? { ...opened, dataKey: codec.dataKey } : null;
+      return opened && codec.mode === 'e2ee' ? { mode: 'e2ee' as const, ...opened, dataKey: codec.dataKey } : null;
     }
     catch (error) { if (error instanceof ArtifactEncryptionMaterialUnavailableError) return null; throw error; }
   };
@@ -2454,12 +2455,13 @@ export function createAccountArtifactStore(params: Readonly<{
     readLockedDocument,
     /** The item a comment is written on: the key its content opens with, and whose item its own encrypted header says it is. */
     openCommentedItem: async (artifactId: string, signal?: AbortSignal) => {
-      const opened = await openSealedHeader(artifactId, signal);
-      return opened && { dataKey: opened.dataKey, ownerAccountId: opened.sealedFor?.ownerAccountId };
+      const opened = await openCommentedHeader(artifactId, signal);
+      return opened?.mode === 'e2ee' ? { mode: opened.mode, dataKey: opened.dataKey, ownerAccountId: opened.sealedFor?.ownerAccountId } : opened;
     },
     /** Whether the item's own encrypted header, or this Account's record of its own item, names this Team. */
     isSharedWithTeam: async (artifactId: string, teamId: string, signal?: AbortSignal): Promise<boolean> => {
-      const sealedFor = (await openSealedHeader(artifactId, signal))?.sealedFor;
+      const opened = await openCommentedHeader(artifactId, signal);
+      const sealedFor = opened?.mode === 'e2ee' ? opened.sealedFor : null;
       if (!sealedFor) return false;
       if (sealedFor.teamId === teamId) return true;
       return !!params.credentials && sealedFor.ownerAccountId === contentAccountId && isItemSharedWithTeamV1(await readItemShares({

@@ -4823,6 +4823,9 @@ const artifactsBrowserTranslations = { ja: {
             suggestions: ({ count }) => `提案 ${count} 件`,
         },
         passage: {
+            plainCommentNotice: "このドキュメントは暗号化されていないため、コメントも暗号化されません。",
+            replyModeChanged: "この項目は暗号化されました。ここで新しいコメントを作成してください。入力したテキストは保持されます。",
+            commentModeChanged: "この項目の暗号化設定が変わりました。開き直して新しいコメントを作成してください。入力したテキストは保持されます。",
             comment: 'コメント',
             you: 'あなた',
             changed: '変更あり',

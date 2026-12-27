@@ -168,7 +168,7 @@ async function adapter(mode: 'plain' | 'e2ee', transport: ReturnType<typeof http
     const encryption = mode === 'e2ee' ? await Encryption.create(secret) : null;
     return createDiscussionActionAdapter({ scope: { ...scope, serverId }, serverIdentityId, request: transport.request,
         readSourceArtifactRecipients: artifactAccess(transport.request).readRecipients,
-        openCommentedArtifact: async () => commented,
+        openCommentedArtifact: async () => commented ? { mode: 'e2ee', ...commented } : null,
         accountMode: mode, encryption, availability: 'available' });
 }
 const context = { surface: 'ui' as const, serverId: scope.serverId };
@@ -606,7 +606,7 @@ describe('Discussion attachment byte transport', () => {
                 uploads.push(frame.subarray(newline + 1));
                 return transport.request('/v1/discussions', { ...init, body: JSON.stringify(metadata.input) });
             } });
-        const result = doc ? await executeDocDiscussionWriteV1('doc.comment.reply', { target: passage, localId: 'doc-root', content: textContent }, context, execute)
+        const result = doc ? await executeDocDiscussionWriteV1('doc.comment.reply', { target: passage, localId: 'doc-root', content: textContent, expectedItemEncryptionMode: mode }, context, execute)
             : await execute({ actionId: 'discussion.create', input: { ...input, firstMessage: { ...input.firstMessage, content } }, context });
         expect(result).toMatchObject(doc ? { ok: true, result: { message: { content } } } : { firstMessage: { content } });
         expect(uploads).toHaveLength(1);
@@ -635,7 +635,7 @@ describe('Discussion UI Action adapter', () => {
         const plugin = { ...context, serverIdentityId: 'srv_unrelated_home', surface: 'plugin' as const };
         const target = { v: 1 as const, ref: { serverId: homeId, artifactId: 'design-work' },
             baseRevision: { headerVersion: 5, bodyVersion: 5 }, frameId: 'pricing', frameRevision: 5, nodeId: 'heading' };
-        const commentAction = prepareCanvasDiscussionMutationV1({ target, localId: 'comment', content }, homeId);
+        const commentAction = prepareCanvasDiscussionMutationV1({ target, localId: 'comment', content, expectedItemEncryptionMode: 'e2ee' }, homeId);
         const comment = DiscussionCreateResultV1Schema.parse(await execute({ ...commentAction, context: plugin }));
         const operations = [{ op: 'set_text' as const, nodeId: 'heading', text: 'Reviewed heading' }];
         const proposal = { v: 1 as const, target, operations };
@@ -705,7 +705,7 @@ describe('Discussion UI Action adapter', () => {
                 revision: { headerVersion: 1, bodyVersion: 1 } };
             const comment = { kind: 'doc_passage_comment' as const,
                 passage: { ...doc, range: { start: 0, end: 5 }, quote: 'Notes' }, content };
-            await write({ actionId: 'discussion.create', context, input: { ...input, anchor: { kind: 'doc', doc },
+            await write({ actionId: 'discussion.create', context, input: { ...input, anchor: { kind: 'doc', doc }, expectedItemEncryptionMode: 'e2ee',
                 firstMessage: { ...input.firstMessage, content: comment, replyTarget: { kind: 'doc_passage', doc } } } });
             const currentSecret = new Uint8Array(32).fill(91);
             const recovery = await createRotatedRecoveryAccountFixture({ homeId: rotationHome, accountId: scope.accountId,
@@ -778,7 +778,7 @@ describe('Discussion UI Action adapter', () => {
         const execute = await adapter('e2ee', transport);
         const doc = { ref: { kind: 'doc' as const, serverId: scope.serverId, artifactId: 'notes' }, revision: { headerVersion: 1, bodyVersion: 1 } };
         const rootContent = { kind: 'doc_passage_comment' as const, passage: { ...doc, range: { start: 0, end: 5 }, quote: 'Notes' }, content };
-        await execute({ actionId: 'discussion.create', input: { ...input, anchor: { kind: 'doc', doc },
+        await execute({ actionId: 'discussion.create', input: { ...input, anchor: { kind: 'doc', doc }, expectedItemEncryptionMode: 'e2ee',
             firstMessage: { ...input.firstMessage, content: rootContent, replyTarget: { kind: 'doc_passage', doc } } }, context });
         reads.length = 0;
         const result = await execute({ actionId: 'discussion.list', input: { state: 'active', anchorDocArtifactId: 'notes' }, context });
@@ -1282,9 +1282,9 @@ describe('Discussion UI Action adapter', () => {
             expect(await read({ ...moved, dataEncryptionKey: await sealToReader(decodeBase64(sealed.key), 'discussion') })).toMatchObject(opened);
         });
 
-        it('makes no such key for a Document that this device cannot open, and still comments', async () => {
+        it('uses the pinned encrypted mode when this device cannot open the Document key', async () => {
             const transport = http('e2ee');
-            expect(await executeDocDiscussionWriteV1('doc.comment.reply', { target: signedDocTarget, localId: 'unopened', content }, context, await adapter('e2ee', transport)))
+            expect(await executeDocDiscussionWriteV1('doc.comment.reply', { target: signedDocTarget, localId: 'unopened', content, expectedItemEncryptionMode: 'e2ee' }, context, await adapter('e2ee', transport)))
                 .toMatchObject({ ok: true });
             expect(transport.creates[0]?.artifactWrappedKey).toBeUndefined();
         });

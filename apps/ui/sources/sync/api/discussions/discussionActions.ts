@@ -9,7 +9,7 @@ import type { DiscussionCreateResultV1, DiscussionReadResultV1 } from '@happier-
 import { DocCollaborationActionOutputSchemasV1, deriveDocCommentDiscussionCreationLocalIdV1,
     type DocCommentReplyInputV1, type DocEditProposeInputV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { createArtifactAccessApi, fetchArtifactReadBatch } from '@/sync/api/artifacts/apiArtifacts';
-import { readCommentedArtifactIdV1, withDiscussionCreationAnchorV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
+import { readCommentedArtifactIdV1, resolveDiscussionCreationModeV1, withDiscussionCreationAnchorV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import { isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { openArtifactForSealing } from '@/sync/domains/artifacts/artifactSealedHeader';
 import { ActionApprovalRequestCreatedResultSchema, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -25,7 +25,7 @@ import type { ItemRecipientAdmissionV1, ItemSharesV1 } from '@happier-dev/protoc
 import { admitCreatedDiscussionRecipientsV1, admitDiscussionRecipientsV1, deriveDiscussionIdV1, readDiscussionTitleV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { runResourceRecipientKeyPreparationV1, sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionOpenedMessageV1Schema, DiscussionOpenedSummaryV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema, DiscussionReadInputV1Schema, DiscussionReadResultV1Schema, DiscussionReadStateResultV1Schema, DiscussionRenameInputV1Schema, type DiscussionActionInputV1ById } from '@happier-dev/protocol/discussions/actions';
-import { DiscussionMessageContentV1Schema, DiscussionMessageContentV1StoredSchema, DiscussionTitleV1Schema, type DiscussionTitleV1, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1 } from '@happier-dev/protocol/discussions/content';
+import { DiscussionMessageContentV1Schema, DiscussionMessageContentV1StoredSchema, DiscussionTitleV1Schema, type DiscussionTitleV1, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1, isDiscussionArtifactEditProposalContentV1 } from '@happier-dev/protocol/discussions/content';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
 import { buildDiscussionMessageReactionsPathV1, MessageReactionMutationResponseV1Schema, MessageReactionMutationV1Schema,
     type MessageReactionChangeV1, type OpenedMessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
@@ -125,7 +125,7 @@ type AdapterOptions = Readonly<{
     /** This person's own record of whom they chose. Read only when somebody still waits for a key. */
     readShares?: () => Promise<ItemSharesV1 | null>;
     /** The Artifact a comment is written on: the key its content opens with, and whose it is. Null for a Plain one, or one this device can't open. */
-    openCommentedArtifact?: (artifactId: string, signal?: AbortSignal) => Promise<Readonly<{ dataKey: Uint8Array; ownerAccountId?: string }> | null>;
+    openCommentedArtifact?: (artifactId: string, signal?: AbortSignal) => Promise<Readonly<{ mode: 'plain' }> | Readonly<{ mode: 'e2ee'; dataKey: Uint8Array; ownerAccountId?: string }> | null>;
     availability: SessionCollaborationAvailability;
     attachmentSources?: readonly PreparedAttachmentSource[];
     mutationKeyContext?: DiscussionMutationKeyContext;
@@ -520,8 +520,14 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 const creationLocalId = args.creationLocalId ?? randomUUID();
                 const messageLocalId = args.firstMessage.localId ?? randomUUID();
                 const retained = account?.accountMode === 'e2ee' || internalTask ? await findCreatedDiscussion(options, creationLocalId, signal) : null;
-                createdId = account?.accountMode === 'e2ee' ? deriveDiscussionIdV1({ createdByAccountId: options.scope.accountId, creationLocalId, anchor: args.anchor }) : null;
-                if (retained && createdId && retained.id !== createdId) throw refusal('outcome_unknown');
+                const artifactId = readCommentedArtifactIdV1(args);
+                const followsItemMode = artifactId !== null && !isDiscussionArtifactEditProposalContentV1(args.firstMessage.content);
+                if (!followsItemMode && args.expectedItemEncryptionMode !== undefined) return failure('discussion_invalid_content');
+                const openedItem = !retained && artifactId && args.expectedItemEncryptionMode !== 'plain'
+                    ? await options.openCommentedArtifact?.(artifactId, signal) : null;
+                if (followsItemMode && !retained && !args.expectedItemEncryptionMode && !openedItem) return failure('discussion_content_unavailable');
+                const mode = account?.accountMode && resolveDiscussionCreationModeV1(account.accountMode,
+                    followsItemMode ? args.expectedItemEncryptionMode ?? openedItem?.mode : undefined);
                 let taskKey: DiscussionCreateRequestV1['taskKey'] = retained?.taskKey ? { wrappedDiscussionKey: retained.taskKey.wrappedDiscussionKey } : undefined;
                 let key: ResourceDataKey | null;
                 if (retained) key = await resourceKey(options, retained);
@@ -531,16 +537,19 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     taskKey = prepared.taskKey;
                     key = prepared.mode === 'plain' ? { mode: 'plain', dataKey: null, dataEncryptionKey: null }
                         : { mode: 'e2ee', dataKey: prepared.dataKey, dataEncryptionKey: prepared.taskKey.wrappedDiscussionKey };
-                } else if (account?.accountMode === 'e2ee') {
+                } else if (mode === 'e2ee') {
                     const recipient = await readAccountResourceSealRecipient({ request: options.request,
                         homeId: options.serverIdentityId, accountId: options.scope.accountId, signal, assertCurrent,
                         readLocalXWingPublicKey: async () => await account.encryption?.readOwnAccountXWingPublicKey?.() });
                     key = await createResourceDataKey({ mode: 'e2ee', sealToAccount: { recipient, purpose: 'discussion' } });
-                } else key = await createResourceDataKey({ mode: account!.accountMode!,
+                } else key = await createResourceDataKey({ mode: 'plain',
                     ...(account?.encryption ? { encryptDataEncryptionKey: value => account.encryption!.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'discussion' }) } : {}) });
                 const ownerFingerprint = key?.mode === 'e2ee' ? key.recipientFingerprint : undefined;
                 if (!key || (key.mode === 'e2ee' && !taskKey && !retained && !ownerFingerprint)) return failure('discussion_encryption_mode_mismatch');
                 mutationKey = key;
+                createdId = !internalTask && key.mode === 'e2ee'
+                    ? deriveDiscussionIdV1({ createdByAccountId: options.scope.accountId, creationLocalId, anchor: args.anchor }) : null;
+                if (retained && createdId && retained.id !== createdId) throw refusal('outcome_unknown');
                 const title = DiscussionTitleV1Schema.parse({ v: 1, title: args.title, ...(createdId ? { discussionId: createdId } : {}) });
                 const content = DiscussionMessageContentV1Schema.parse(args.firstMessage.content);
                 const bindings = buildDiscussionAttachmentBindingsV1(content, key.mode === 'plain' ? 'plain' : 'encrypted');
@@ -553,8 +562,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     sealSessionStoredContent(sealContext, StrictJsonValueSchema.parse(content)),
                 ]);
                 if (titleContent.status !== 'ready' || messageContent.status !== 'ready') return failure('discussion_encryption_mode_mismatch');
-                const artifactId = readCommentedArtifactIdV1(args);
-                const commented = key.mode === 'e2ee' && !taskKey && artifactId ? await options.openCommentedArtifact?.(artifactId, signal) : null;
+                const commented = key.mode === 'e2ee' && !taskKey && openedItem?.mode === 'e2ee' ? openedItem : null;
                 artifactOwnerAccountId = commented?.ownerAccountId;
                 const artifactWrappedKey = commented && createdId && key.mode === 'e2ee' && ownerFingerprint
                     ? await sealDiscussionArtifactWrappedKeyV1(createdId, key.dataKey, commented.dataKey, createUiTaskResourceCrypto(null).seal) : undefined;
@@ -728,7 +736,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 const args = DiscussionPostInputV1Schema.parse(input);
                 const value = DiscussionPostResponseV1Schema.parse(payload);
                 if (value.message.discussionId !== args.discussionId) throw refusal('outcome_unknown');
-                return DiscussionPostResultV1Schema.parse({ ...envelope, message: await openMessage(serverId, mutationKey, value.message), messageSeq: value.messageSeq });
+                return DiscussionPostResultV1Schema.parse({ ...envelope, message: await openMessage(serverId, mutationKey, value.message), encryptionMode: mutationKey.mode, messageSeq: value.messageSeq });
             }
             if (actionId === 'discussion.read_state.set') return DiscussionReadStateResultV1Schema.parse({ ...envelope, cursor: DiscussionReadResponseV1Schema.parse(payload) });
             if (actionId === 'discussion.invite' || actionId === 'discussion.access.grants.set') {
@@ -754,7 +762,8 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 : dispatched ? 'outcome_unknown' : signal?.aborted ? 'canceled' : 'discussion_invalid_content';
             return { ...failure(code), ...(error instanceof Error && 'details' in error && (code === 'team_authentication_required' || code === 'discussion_invalid_mention') ? { details: error.details } : {}),
                 ...(preparingRecipients ? { effectAttempted: true } : {}), ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
-                failureCause: projectActionFailureCauseV1(error, actionId) };
+                failureCause: projectActionFailureCauseV1(error,
+                    !dispatched && code === 'discussion_encryption_mode_mismatch' ? 'discussion.prepare' : actionId) };
         }
     };
     return execute;
@@ -782,11 +791,13 @@ async function openCommentedArtifact(account: LazyActionAccountContext, artifact
     const [read] = await fetchArtifactReadBatch(account.credentials, [artifactId], { request: account.request, signal, projection: 'headers' });
     const artifact = read?.ok && !('availability' in read.artifact) ? read.artifact : null;
     const envelope = artifact?.dataEncryptionKey;
-    if (!artifact || !envelope || isPlainArtifactDataKeyMarker(envelope)) return null;
+    if (!artifact || !envelope) return null;
+    if (artifact.encryptionMode === 'plain' && isPlainArtifactDataKeyMarker(envelope)) return { mode: 'plain' as const };
+    if (artifact.encryptionMode !== 'e2ee' || isPlainArtifactDataKeyMarker(envelope)) return null;
     const dataKey = await (await resolveAccountContextEncryption(account))?.decryptEncryptionKey(envelope,
         { serverId: account.serverId, accountId: account.accountId, workClass: 'interactive', dataKeyPurpose: 'artifact' });
     const opened = dataKey && await openArtifactForSealing(dataKey, null, { ...artifact, id: artifactId });
-    return dataKey && opened ? { dataKey, ownerAccountId: opened.sealedFor?.ownerAccountId } : null;
+    return dataKey && opened ? { mode: 'e2ee' as const, dataKey, ownerAccountId: opened.sealedFor?.ownerAccountId } : null;
 }
 
 export async function executeDiscussionActionInAccountContext(account: LazyActionAccountContext, availability: SessionCollaborationAvailability,
@@ -1311,6 +1322,7 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
                 }
                 if (initial.data.length > 0) input.onResolvedParticipants?.(initial.data);
                 const posted = await run('doc.comment.reply', { target: passage, localId: input.messageLocalId, content,
+                    expectedItemEncryptionMode: input.expectedItemEncryptionMode,
                     ...(initial.data.length > 0 ? { participants: initial.data } : {}) }, signal, undefined, input.attachmentSources);
                 if (posted.kind !== 'succeeded') return posted;
                 const details = await run('discussion.get', { discussionId: posted.value.message.discussionId }, signal);
@@ -1320,6 +1332,7 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
             }
             return run('discussion.create', {
             creationLocalId: input.creationLocalId, title: input.title, anchor: input.anchor,
+            expectedItemEncryptionMode: input.expectedItemEncryptionMode,
             participants: participants.length > 0 ? participants : undefined,
             firstMessage: { localId: input.messageLocalId, content: input.content,
                 mentionedAccountIds: input.mentionedAccountIds === undefined ? undefined : [...input.mentionedAccountIds],

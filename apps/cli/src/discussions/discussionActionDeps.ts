@@ -3,7 +3,7 @@ import { projectDiscussionGrantRecipientPreparationFailureV1 } from '@happier-de
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
-import { readCommentedArtifactIdV1, withDiscussionCreationAnchorV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
+import { readCommentedArtifactIdV1, resolveDiscussionCreationModeV1, withDiscussionCreationAnchorV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
@@ -27,7 +27,7 @@ import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions
 import { buildDiscussionMutationRequestBodyV1, discussionCreateHasOtherReadersV1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_HTTP_PATHS_V1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionAgentPostRequestV1Schema, DiscussionAgentPostResponseV1Schema, DiscussionAgentCreateRequestV1Schema, DiscussionAgentCreateResponseV1Schema, type DiscussionAgentPublisherRequestV1, type DiscussionAgentPublisherResponseV1, type DiscussionMessagesResponseV1, DiscussionPostResponseV1Schema, DiscussionReadResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionOpenedMessageV1Schema, DiscussionOpenedSummaryV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema, DiscussionReadInputV1Schema, DiscussionReadResultV1Schema, DiscussionReadStateResultV1Schema, DiscussionRenameInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionMessageV1Schema, DiscussionSummaryV1Schema, type DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
-import { DiscussionMessageContentV1StoredSchema, readDiscussionMentionedParticipantIdsV1, DiscussionTitleV1Schema, type DiscussionTitleV1 } from '@happier-dev/protocol/discussions/content';
+import { DiscussionMessageContentV1StoredSchema, isDiscussionArtifactEditProposalContentV1, readDiscussionMentionedParticipantIdsV1, DiscussionTitleV1Schema, type DiscussionTitleV1 } from '@happier-dev/protocol/discussions/content';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DiscussionAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
@@ -592,6 +592,13 @@ export function createDiscussionActionDeps(options: Readonly<{
         const existing = signedBinding?.discussionTask === undefined
           && (workflowCanvas || args.creationLocalId || context.approvedActionReplay) && (currentness?.mode === 'e2ee' || internalTask)
           ? await recoverCreation(creationLocalId) : null;
+        const commentedArtifactId = readCommentedArtifactIdV1(args);
+        const followsItemMode = commentedArtifactId !== null && !isDiscussionArtifactEditProposalContentV1(args.firstMessage.content);
+        if (!followsItemMode && args.expectedItemEncryptionMode !== undefined) return failure('discussion_invalid_content');
+        const commentedItem = commentedArtifactId && actsForOwnAccount && args.expectedItemEncryptionMode !== 'plain'
+          ? await runWithServerHttpBaseUrl(serverUrl, () => createCredentialedAccountArtifactStore(options.credentials,
+            { serverIdentityId: options.serverIdentityId }).openCommentedItem(commentedArtifactId, signal)) : null;
+        if (followsItemMode && !existing && !args.expectedItemEncryptionMode && !commentedItem) return failure('discussion_content_unavailable');
         let ownerContentPublicKeyFingerprint: string | undefined;
         let taskKey: DiscussionCreateRequestV1['taskKey'] = existing?.taskKey ? { wrappedDiscussionKey: existing.taskKey.wrappedDiscussionKey } : undefined;
         let key: ResourceDataKey;
@@ -609,8 +616,10 @@ export function createDiscussionActionDeps(options: Readonly<{
           key = prepared.mode === 'plain' ? { mode: 'plain', dataKey: null, dataEncryptionKey: null }
             : { mode: 'e2ee', dataKey: prepared.dataKey, dataEncryptionKey: prepared.taskKey.wrappedDiscussionKey };
         } else {
+          const mode = resolveDiscussionCreationModeV1(currentness!.mode,
+            followsItemMode ? args.expectedItemEncryptionMode ?? commentedItem?.mode : undefined);
           let accountRecipient;
-          if (currentness!.mode === 'e2ee') {
+          if (mode === 'e2ee') {
             const homeId = options.serverIdentityId ?? await resolveServerProfileHomeIdentityId(serverId);
             const accountId = signedBinding?.accountId ?? readAccountIdFromToken(options.credentials.token);
             if (!homeId || !accountId) throw new DiscussionRequestError('recipient_key_unavailable');
@@ -623,7 +632,7 @@ export function createDiscussionActionDeps(options: Readonly<{
             }
             signal?.throwIfAborted();
           }
-          key = await createResourceDataKey({ credentials: options.credentials, mode: currentness!.mode, purpose: 'discussion',
+          key = await createResourceDataKey({ credentials: options.credentials, mode, purpose: 'discussion',
             ...(accountRecipient ? { accountRecipient } : { suite: 'legacy' }),
             ...(ownerContentPublicKeyFingerprint ? { expectedContentPublicKeyFingerprint: ownerContentPublicKeyFingerprint } : {}),
           });
@@ -641,10 +650,6 @@ export function createDiscussionActionDeps(options: Readonly<{
         const equality = (canonicalIntent: string) => key.mode === 'e2ee'
           ? { kind: 'e2eeTag' as const, tag: deriveDiscussionMutationEqualityTagV1({ dataKey: key.dataKey, canonicalIntent }) } : undefined;
         const crypto = cryptoContext(key);
-        const commentedArtifactId = readCommentedArtifactIdV1(args);
-        const commentedItem = key.mode === 'e2ee' && !taskKey && createdId && commentedArtifactId && actsForOwnAccount
-          ? await runWithServerHttpBaseUrl(serverUrl, () => createCredentialedAccountArtifactStore(options.credentials,
-            { serverIdentityId: options.serverIdentityId }).openCommentedItem(commentedArtifactId, signal)) : null;
         const body = buildDiscussionMutationRequestBodyV1({
           kind: 'create', creationLocalId, titleContent: sealSessionStoredContent({ ...crypto, payload: title }),
           creationEqualityEvidenceV1: equality(serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title, firstMessage, anchor: args.anchor, participants })),
@@ -652,7 +657,7 @@ export function createDiscussionActionDeps(options: Readonly<{
           ...(participants === undefined ? {} : { participants }),
           ...(taskKey ? { taskKey } : key.mode === 'e2ee' && ownerContentPublicKeyFingerprint ? { dataEncryptionKey: key.dataEncryptionKey,
             expectedOwnerContentPublicKeyFingerprint: ownerContentPublicKeyFingerprint } : {}),
-          ...(commentedItem && createdId && key.mode === 'e2ee' && ownerContentPublicKeyFingerprint ? { artifactWrappedKey: await sealDiscussionArtifactWrappedKeyV1(createdId, key.dataKey,
+          ...(commentedItem?.mode === 'e2ee' && createdId && key.mode === 'e2ee' && ownerContentPublicKeyFingerprint ? { artifactWrappedKey: await sealDiscussionArtifactWrappedKeyV1(createdId, key.dataKey,
             commentedItem.dataKey, async (value, itemKey) => encodeBase64(encryptWithDataKey(value, itemKey))) } : {}),
           firstMessage: { ...firstMessage, authoredContent: firstMessage.content, content: sealSessionStoredContent({ ...crypto, payload: firstMessage.content }),
             requestEqualityEvidenceV1: equality(serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...firstMessage })) },
@@ -813,7 +818,7 @@ export function createDiscussionActionDeps(options: Readonly<{
           value = response.value;
         } else value = DiscussionPostResponseV1Schema.parse(await writeMutation(bound,
           actionId === 'discussion.reply' ? 'reply' : 'post', postRequest, args.content, key, args.discussionId, args.attachmentSources));
-        return DiscussionPostResultV1Schema.parse({ ...envelope, message: projectMessage(key, args.discussionId, value.message), messageSeq: value.messageSeq });
+        return DiscussionPostResultV1Schema.parse({ ...envelope, message: projectMessage(key, args.discussionId, value.message), encryptionMode: key.mode, messageSeq: value.messageSeq });
       }
       if (actionId === 'discussion.owner.transfer') {
         const args = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(parsed.data);

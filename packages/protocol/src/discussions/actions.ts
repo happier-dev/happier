@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { DiscussionCommentItemModeV1Schema } from './artifactCommentRecipientsV1.js';
 import { DiscussionAttachmentReadInputV1Schema, DiscussionAttachmentReadRequestV1Schema, DiscussionAttachmentReadResultV1Schema, DiscussionAttachmentRemovedV1Schema, DiscussionAttachmentSourcesV1Schema, type DiscussionAttachmentSourceV1 } from './attachments.js';
 export { DiscussionAttachmentReadInputV1Schema, DiscussionAttachmentReadResultV1Schema } from './attachments.js';
 export type { DiscussionAttachmentReadInputV1, DiscussionAttachmentReadResultV1 } from './attachments.js';
@@ -158,11 +159,14 @@ const DiscussionSessionParticipantTargetV1Schema = lazyZodSchema(() => z.strictO
   kind: z.literal('session'), sessionId: SessionTargetV1Schema,
 }));
 
+
 export const DiscussionCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
   creationLocalId: DiscussionActionLocalIdSchema,
   attachmentSources: z.optional(DiscussionAttachmentSourcesV1Schema),
   title: DiscussionActionTitleSchema,
   anchor: z.optional(DiscussionAnchorV1Schema),
+  /** The item's mode when the person opened it. The sealed body carries this to Home. */
+  expectedItemEncryptionMode: z.optional(DiscussionCommentItemModeV1Schema),
   participants: z.optional(z.array(z.union([DiscussionAccountParticipantRefV1Schema, z.extend(DiscussionSessionParticipantTargetV1Schema, {
     answerPolicy: DiscussionInitialSessionParticipantV1Schema.shape.answerPolicy,
   })])).check(
@@ -371,6 +375,7 @@ export type DiscussionCreateResultV1 = z.infer<typeof DiscussionCreateResultV1Sc
 export const DiscussionPostResultV1Schema = lazyZodSchema(() => z.strictObject({
   ...ResultEnvelopeShape,
   message: DiscussionOpenedMessageV1Schema,
+  encryptionMode: z.optional(DiscussionCommentItemModeV1Schema),
   messageSeq: z.number().check(z.int(), z.minimum(1)),
 }));
 export type DiscussionPostResultV1 = z.infer<typeof DiscussionPostResultV1Schema>;

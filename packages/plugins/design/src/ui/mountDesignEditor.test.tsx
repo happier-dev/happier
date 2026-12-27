@@ -2823,8 +2823,16 @@ describe('hosted Studio parity', () => {
         expect(receivedDrafts).toEqual([expect.stringContaining('Feedback on "Pricing", Start a Team: Raise contrast.')]);
     });
 
-    it.each(['shared', 'private'] as const)('handles mounted phone feedback (%s)', async flow => {
-        const hasThread = flow !== 'private';
+    it.each(['shared', 'private-plain', 'private-e2ee'] as const)('handles mounted phone feedback (%s)', async flow => {
+        const hasThread = flow === 'shared';
+        const storageMode = flow === 'private-plain' ? 'plain' : 'e2ee';
+        const onStatus = vi.fn();
+        const modeMismatch = (phase: 'discussion.create' | 'discussion.reply') => new PluginError({
+            code: 'discussion_encryption_mode_mismatch', failureCause: {
+                phase, errorClass: 'Error', errorCode: 'discussion_encryption_mode_mismatch', httpStatus: 400,
+            },
+        });
+        let createAttempt = 0;
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -2878,6 +2886,8 @@ describe('hosted Studio parity', () => {
             if (id === 'discussion.create') {
                 const { DISCUSSION_ACTION_INPUT_SCHEMAS_V1 } = await import('@happier-dev/protocol/discussions/actions');
                 const written = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.create'].parse(_input);
+                expect(written.expectedItemEncryptionMode).toBe(storageMode);
+                if (createAttempt++ === 0) throw modeMismatch(id);
                 sharedComments.push(written.firstMessage.content);
                 return { v: 1, serverId: 'home', discussion: { ...discussion, anchor: written.anchor },
                     firstMessage: { ...firstMessage, content: written.firstMessage.content } };
@@ -2891,6 +2901,7 @@ describe('hosted Studio parity', () => {
                 hasMoreOlder: false, messageSeq: 1, incomplete: false };
             if (id === 'discussion.reply') {
                 replyAttempt++;
+                if (replyAttempt === 1) throw modeMismatch(id);
                 if (replyAttempt === 2) return { kind: 'approval_request_created', artifactId: 'pending-native-reply', actionId: id };
                 if (replyAttempt === 3) throw new PluginError({ code: 'network_error', message: 'The posted reply response was lost.' });
                 throw sideChatFailure;
@@ -2900,10 +2911,10 @@ describe('hosted Studio parity', () => {
         let detach: (() => void) | undefined;
         onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
         await act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
-            serverId: 'home', sessionId: 'design-session', chrome: 'touch', opened: { artifactId: 'work', revision, title: 'Pricing', work, projectKey },
+            serverId: 'home', sessionId: 'design-session', chrome: 'touch', opened: { artifactId: 'work', revision, title: 'Pricing', work, projectKey, storageMode },
             hostApi: { openSideChat, publishCurrentUiContext },
             expressionHost: { openExpressionPicker: async () => sticker },
-            editorOptions: { initialSelection: { frameId, layerId: nodeId } }, onStatus() {},
+            editorOptions: { initialSelection: { frameId, layerId: nodeId } }, onStatus,
         }); });
         expect(publishCurrentUiContext.mock.lastCall?.[0]?.detail?.projectKey).toBe(projectKey);
         const ask = (parent: Element) => [...parent.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Ask agent')!;
@@ -2927,6 +2938,7 @@ describe('hosted Studio parity', () => {
             expect(executeAction).toHaveBeenCalledWith('discussion.reply', expect.objectContaining({ discussionId,
                 replyTarget: { kind: 'message', messageId: 'root' } }), expect.anything());
             expect(thread.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('Raise contrast.');
+            expect(onStatus).toHaveBeenLastCalledWith('This item is encrypted now. Start a new comment here; your text is kept.');
             await postComment(thread);
             await postComment(thread);
             await postComment(thread);
@@ -2989,6 +3001,10 @@ describe('hosted Studio parity', () => {
             await typeFeedback('This can be shared.');
             await postComment(thread);
             expect(attempts('discussion.create')).toHaveLength(1);
+            expect(onStatus).toHaveBeenLastCalledWith('This item’s encryption changed. Reopen it and start a new comment; your text is kept.');
+            expect(thread.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('This can be shared.');
+            await postComment(thread);
+            expect(attempts('discussion.create')).toHaveLength(2);
             expect(sharedComments).toEqual([expect.objectContaining({ kind: 'canvas_node_comment', node: expect.objectContaining(target),
                 content: { v: 1, parts: [{ t: 'text', text: 'This can be shared.' }] } })]);
             expect(privateNotes).toEqual([expect.stringContaining('Raise contrast.')]);

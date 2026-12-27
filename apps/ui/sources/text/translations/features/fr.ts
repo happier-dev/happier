@@ -4899,6 +4899,9 @@ const artifactsBrowserTranslations = { fr: {
             suggestions: ({ count }) => count < 2 ? `${count} suggestion` : `${count} suggestions`,
         },
         passage: {
+            plainCommentNotice: "Ce document n’est pas chiffré, donc ton commentaire ne le sera pas non plus.",
+            replyModeChanged: "Cet élément est maintenant chiffré. Commence un nouveau commentaire ici ; ton texte est conservé.",
+            commentModeChanged: "Le chiffrement de cet élément a changé. Rouvre-le et commence un nouveau commentaire ; ton texte est conservé.",
             comment: 'Commenter',
             you: 'Toi',
             changed: 'Modifié',

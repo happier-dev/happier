@@ -4876,6 +4876,9 @@ const artifactsBrowserTranslations = { de: {
             suggestions: ({ count }) => count === 1 ? '1 Vorschlag' : `${count} Vorschläge`,
         },
         passage: {
+            plainCommentNotice: "Dieses Dokument ist unverschlüsselt, daher ist dein Kommentar es auch.",
+            replyModeChanged: "Dieses Element ist jetzt verschlüsselt. Beginne hier einen neuen Kommentar; dein Text bleibt erhalten.",
+            commentModeChanged: "Die Verschlüsselung dieses Elements hat sich geändert. Öffne es erneut und beginne einen neuen Kommentar; dein Text bleibt erhalten.",
             comment: 'Kommentieren',
             you: 'Du',
             changed: 'Geändert',

@@ -270,6 +270,9 @@ const PRESENTATION_LOADERS: Partial<Record<ActionId, () => Promise<ActionCliPres
   'discussion.create': async () => (
     await import('@/cli/commands/discussions/discussionPresentation')
   ).DISCUSSION_CREATE_PRESENTATION,
+  'doc.comment.reply': async () => (
+    await import('@/cli/commands/discussions/discussionPresentation')
+  ).DISCUSSION_POST_PRESENTATION,
   'discussion.post': async () => (
     await import('@/cli/commands/discussions/discussionPresentation')
   ).DISCUSSION_POST_PRESENTATION,

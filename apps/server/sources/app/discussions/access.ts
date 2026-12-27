@@ -168,6 +168,8 @@ export interface DiscussionContext {
     ownerAccountId: string;
     storageMode: DiscussionStorageMode;
     access: ResourceGrantAccess;
+    /** The source now requires a sealed comment. Earlier plaintext messages can still be read. */
+    plainReplyBlockedByItemMode?: true;
     /** Only the commented item lets them read; they hold no place in the Discussion itself. */
     throughItem?: true;
     keyReadiness: boolean;
@@ -233,7 +235,8 @@ function discussionGrantFacts(row: DiscussionAccessFacts, qualifiedTeamIds?: Rea
     const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(row.ownerAccount);
     return {
         ownerAccountId: row.ownerAccountId,
-        encryptionMode: mode.status === "ready" && mode.mode === row.encryptionMode ? mode.mode : null,
+        encryptionMode: mode.status === "ready" && (mode.mode === row.encryptionMode
+            || (row.anchorArtifactId !== null && row.encryptionMode === "plain")) ? row.encryptionMode : null,
         accountGrants: [...row.accountGrants, ...itemReaders.map(accountId => ({ accountId, accessLevel: 'edit' as const,
             account: { status: 'active' as const } }))],
         teamGrants: qualifiedTeamIds ? row.teamGrants.filter(grant => qualifiedTeamIds.has(grant.team.id)) : row.teamGrants,
@@ -498,7 +501,10 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
         } : {};
         if (access.encryptionMode === "plain") {
             if (privacyKit.encodeBase64(new Uint8Array(row.dataEncryptionKey)) !== ARTIFACT_PLAIN_DATA_KEY_MARKER) continue;
+            const plainReplyBlockedByItemMode = account.encryptionMode === 'e2ee'
+                && row.anchorArtifactId !== null && itemAccess?.get(row.anchorArtifactId)?.encryptionMode === 'e2ee';
             contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: "plain",
+                ...(plainReplyBlockedByItemMode ? { plainReplyBlockedByItemMode: true } : {}),
                 access: admittedAccess, keyReadiness: true, dataEncryptionKey: null, ...throughItem, ...actorAudience,
                 ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });
             continue;

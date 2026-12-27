@@ -52,7 +52,7 @@ function ArtifactBodyFallback(props: ArtifactBodyProps) {
     if (language || text !== body || artifact.bodyVersion === undefined || typeof artifact.body !== 'string' || !isArtifactTextDocument(artifact)) {
         return <ArtifactProseBody testID="artifact:body" markdown={artifactDocumentMarkdown(text, language)} />;
     }
-    return <ArtifactPassageSelection artifactId={artifact.id} markdown={body}
+    return <ArtifactPassageSelection artifactId={artifact.id} markdown={body} itemEncryptionMode={artifact.storageMode}
         revision={{ headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion }}
         margin={props.margin} onRequestNativeSelection={showArtifactPassageRefineSheet} scope={props.lifetime?.scope} />;
 }

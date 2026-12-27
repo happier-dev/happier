@@ -181,7 +181,7 @@ export const DISCUSSION_READ_PRESENTATION: ActionCliPresentation = successPresen
 export const DISCUSSION_CREATE_PRESENTATION: ActionCliPresentation = {
   ...successPresentation({
     parse: (payload) => DiscussionCreateResultV1Schema.parse(payload),
-    human: (result) => console.log(ok(`Discussion created: ${titleOf(result.discussion)} (${result.discussion.id})`)),
+    human: (result) => console.log(ok(`Discussion created: ${titleOf(result.discussion)} (${result.discussion.id}, ${result.discussion.encryptionMode === 'e2ee' ? 'encrypted' : 'plaintext'})`)),
   }),
   failureFields: (_failure, context) => createFailureFields(context),
   describeFailure: (_failure, context) => {
@@ -195,7 +195,10 @@ export const DISCUSSION_CREATE_PRESENTATION: ActionCliPresentation = {
 export const DISCUSSION_POST_PRESENTATION: ActionCliPresentation = {
   ...successPresentation({
     parse: (payload) => DiscussionPostResultV1Schema.parse(payload),
-    human: (result) => console.log(ok(`Message posted (sequence ${result.messageSeq}, local id ${result.message.localId ?? 'unavailable'})`)),
+    human: (result) => {
+      const storage = result.encryptionMode ? result.encryptionMode === 'e2ee' ? ', encrypted' : ', plaintext' : '';
+      console.log(ok(`Message posted (sequence ${result.messageSeq}, local id ${result.message.localId ?? 'unavailable'}${storage})`));
+    },
   }),
   failureFields: (_failure, context) => {
     const localId = readInputString(context.input, 'localId');

@@ -4877,6 +4877,9 @@ const artifactsBrowserTranslations = { pl: {
             suggestions: ({ count }) => count === 1 ? '1 sugestia' : `Sugestie: ${count}`,
         },
         passage: {
+            plainCommentNotice: "Ten dokument nie jest szyfrowany, więc Twój komentarz też nie będzie.",
+            replyModeChanged: "Ten element jest teraz zaszyfrowany. Zacznij tu nowy komentarz. Twój tekst zostanie zachowany.",
+            commentModeChanged: "Szyfrowanie tego elementu się zmieniło. Otwórz go ponownie i zacznij nowy komentarz. Twój tekst zostanie zachowany.",
             comment: 'Skomentuj',
             you: 'Ty',
             changed: 'Zmieniono',

@@ -23,7 +23,6 @@ import { acquireArtifactPublicationLocksInTx, resolveArtifactPublicationAdmissio
 import { beforeAccountChangePublication } from '@/app/changes/markAccountChanged';
 import { acquireDiscussionMutationAccountsInTx, prepareDiscussionMutationAccounts, isDiscussionCredentialCurrentInTx, resolveDiscussionContextInTx, filterAccountsWithCurrentDiscussionReadAccessInTx, discussionContextStorageAdapter, newDiscussionContextStorageAdapter, type DiscussionContext } from './access';
 import { fenceSessionAccountCursorAudienceInTx, readSessionAccountCursorAudienceInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
-import { readCommentedArtifactIdV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import { admitDiscussionDocSourceInTx, discussionArtifactSource, readDiscussionDocSourceAuthorityAccountIdsInTx, resolveDiscussionDocSourcesInTx, resolveDiscussionReplyTargetInTx, validateDiscussionDocContentSource } from './docPassages';
 import { admitDiscussionSecondOpinionSourceInTx } from './secondOpinion';
 import { validateInitialDiscussionGrantsInTx, applyInitialDiscussionGrantsInTx, bindDiscussionExecutableParticipantInTx } from './accessService';
@@ -54,6 +53,7 @@ import { lockTaskMutationInTx } from '@/app/todos/taskResourceService';
 import { deriveDiscussionIdV1, personalExternalTaskDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { isManagedTaskDiscussionId, taskDiscussionId } from './taskDiscussionIdentity';
 
+import { readDiscussionCreationItemInTx } from './docPassages';
 type Actor = Readonly<{ actorAccountId: string; authentication: SessionAccessAuthentication }>;
 type ExactDiscussion = Actor & Readonly<{ discussionId: string }>;
 type StorageMode = DiscussionContext['storageMode'];
@@ -448,13 +448,20 @@ export async function createDiscussionInTx(
         }
     }
     if (task && (request.dataEncryptionKey || request.recipientKeyEnvelopes)) return discussionFailure('discussion_invalid_recipient_envelope');
-    const commentedArtifactId = readCommentedArtifactIdV1(request);
-    const initial = task ? discussionSuccess({ storageMode: task.access.encryptionMode,
-        dataEncryptionKey: task.access.encryptionMode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
+    const commentedItem = await readDiscussionCreationItemInTx(tx, { ...input, authentication: creatorAuthentication, request });
+    if (!commentedItem.ok) return commentedItem;
+    const { commentedArtifactId } = commentedItem.value;
+    const itemMode = task?.access.encryptionMode ?? commentedItem.value.encryptionMode;
+    if (itemMode !== undefined && request.titleContent.t !== (itemMode === 'plain' ? 'plain' : 'encrypted')) {
+        return discussionFailure('discussion_encryption_mode_mismatch');
+    }
+    const initial = task && itemMode ? discussionSuccess({ storageMode: itemMode,
+        dataEncryptionKey: itemMode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
             : new TextEncoder().encode(request.taskKey?.wrappedDiscussionKey ?? ''),
         participantAccountIds: [], grantAccountIds: [], recipientKeyEnvelopes: [],
     }) : await validateInitialDiscussionGrantsInTx(tx, { actorAccountId: input.actorAccountId,
-        authentication: creatorAuthentication, request, sourceAudienceAccountIds: creationAdmission.sourceAudienceAccountIds, commentsOnSource: commentedArtifactId !== null });
+        authentication: creatorAuthentication, request, itemMode, sourceAudienceAccountIds: creationAdmission.sourceAudienceAccountIds,
+        commentsOnSource: commentedArtifactId !== null });
     if (!initial.ok) return initial;
     if (request.artifactWrappedKey && commentedArtifactId === null) return discussionFailure('discussion_invalid_content');
     const mode = initial.value.storageMode;
@@ -481,7 +488,7 @@ export async function createDiscussionInTx(
     if (!validateDiscussionDocContentSource({ content: intent.content, source, root: source !== null })) {
         return discussionFailure('discussion_invalid_reply_target');
     }
-    const admission = await admitDiscussionDocSourceInTx(tx, { ...input, source, requireEdit: intent.docEditProposal,
+    const admission = await admitDiscussionDocSourceInTx(tx, { ...input, source, sourceWasAdmitted: commentedItem.value.encryptionMode !== undefined, requireEdit: intent.docEditProposal,
         destination: { kind: 'resource', resourceId: request.creationLocalId,
             adapter: newDiscussionContextStorageAdapter({ resourceId: request.creationLocalId, ownerAccountId,
                 encryptionMode: mode, participantAccountIds: [...readers].filter(accountId => accountId !== ownerAccountId) }) } });
@@ -868,6 +875,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     if (!context.keyReadiness) return discussionFailure('discussion_content_unavailable');
     if (context.access.level === 'view') return discussionFailure('discussion_publication_read_only');
     if (discussion.archivedAt) return discussionFailure('discussion_archived');
+    if (context.plainReplyBlockedByItemMode) return discussionFailure('discussion_encryption_mode_mismatch');
     if (!await admitDiscussionAttachmentsInTx(tx, { ownerAccountId: context.ownerAccountId, mode: context.storageMode,
         request: parsed.data, plainReferences: intent.plainAttachmentReferences,
         prepared: input.preparedAttachments })) return discussionFailure('discussion_invalid_content');

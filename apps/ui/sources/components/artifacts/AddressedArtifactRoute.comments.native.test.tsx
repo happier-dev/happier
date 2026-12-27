@@ -124,5 +124,29 @@ it('sends a comment to the Home its document link names, where the next open rea
     // Nothing is compared here; a failure shows every request the page sent.
     requests: discussions.requests.slice(sentBefore).map(request => `${request.method} ${request.serverId} ${request.path}`),
   }).toEqual({ comments: ['1'], asked: [other.serverId], requests: expect.any(Array) }), WAIT);
+  const discussionId = other.thread.stored()!.discussion.id;
+  const replyRoute = `/v1/discussions/${discussionId}/messages`;
+  discussions.answer(other.serverId, `POST ${replyRoute}`, {
+    select: () => ({ status: 400, body: { error: 'discussion_encryption_mode_mismatch' } }),
+  });
+  const { ArtifactPassageThreadReply } = await import('./ArtifactPassageThreadReply');
+  const { DiscussionComposer } = await import('@/components/discussions/DiscussionComposer');
+  const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+  const margin = await current.render(<ArtifactPassageThreadReply serverId={other.serverId} discussionId={discussionId}
+    resolveAccountLabel={() => null} resolveSessionLabel={() => null} onOpen={() => {}} />);
+  const replyComposer = () => margin.findAllByType(DiscussionComposer)[0];
+  const reply = 'Keep the refused margin reply.';
+  await vi.waitFor(() => expect(replyComposer()).toBeDefined(), WAIT);
+  await act(async () => replyComposer()!.props.onChange({ text: reply, mentions: [] }));
+  await act(async () => replyComposer()!.props.onSend({ v: 1, parts: [{ t: 'text', text: reply }] }));
+  const refusal = () => margin.findAllByType(SurfaceStateCard).find(card => card.props.kind === 'warning');
+  await vi.waitFor(() => expect(refusal()?.props.title)
+    .toBe('This item is encrypted now. Start a new comment here; your text is kept.'), WAIT);
+  expect(discussions.requests.filter(request => request.method === 'POST' && request.path === replyRoute)
+    .map(request => request.serverId)).toEqual([other.serverId]);
+  expect(other.thread.messages).toHaveLength(1);
+  await act(async () => refusal()!.props.action.onPress());
+  expect(replyComposer()!.props.value.text).toBe(reply);
+  await margin.unmount();
   await reopened.unmount();
 });

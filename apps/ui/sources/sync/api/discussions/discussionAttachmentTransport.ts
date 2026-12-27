@@ -22,7 +22,7 @@ export async function readDiscussionAttachmentTransportResponse(response: Respon
     if (!response.ok) {
         const parsed = DiscussionErrorResponseV1Schema.safeParse(payload);
         throw Object.assign(refuse(parsed.success ? parsed.data.error : response.status === 404 ? 'unsupported_action' : 'outcome_unknown'),
-            discussionRefusalDetails(parsed));
+            { status: response.status }, discussionRefusalDetails(parsed));
     }
     return payload;
 }

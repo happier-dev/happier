@@ -363,6 +363,9 @@ export type ArtifactsBrowserTranslations = Readonly<{
         onlyYou: string;
     }>;
     passage: Readonly<{
+        plainCommentNotice: string;
+        replyModeChanged: string;
+        commentModeChanged: string;
         comment: string;
         you: string;
         changed: string;
@@ -806,6 +809,9 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             suggestions: ({ count }) => count === 1 ? '1 suggestion' : `${count} suggestions`,
         },
         passage: {
+            plainCommentNotice: "This Doc isn't encrypted, so your comment won't be either.",
+            replyModeChanged: "This item is encrypted now. Start a new comment here; your text is kept.",
+            commentModeChanged: "This item’s encryption changed. Reopen it and start a new comment; your text is kept.",
             comment: 'Comment',
             you: 'You',
             changed: 'Changed',

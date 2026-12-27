@@ -82,7 +82,18 @@ export async function refusalText(error: unknown, fallback: string) {
 }
 
 /** Why a step failed: the host's words for a refused Action, else the step's own sentence. */
-export async function failureText(error: unknown, fallback: string, presentFailure: PresentDesignFailure | undefined, signal: AbortSignal) {
+export async function failureText(error: unknown, fallback: string, presentFailure: PresentDesignFailure | undefined,
+    signal: AbortSignal, itemComment?: 'pinnedCreate' | 'plainReply') {
+    if (itemComment && isPluginError(error) && error.code === 'discussion_encryption_mode_mismatch'
+        && error.data.failureCause?.httpStatus === 400) {
+        const { phase } = error.data.failureCause;
+        if (itemComment === 'plainReply' && phase === 'discussion.reply') {
+            return say('plugins.design.ui.replyModeChanged', 'This item is encrypted now. Start a new comment here; your text is kept.');
+        }
+        if (itemComment === 'pinnedCreate' && phase === 'discussion.create') {
+            return say('plugins.design.ui.commentModeChanged', 'This item’s encryption changed. Reopen it and start a new comment; your text is kept.');
+        }
+    }
     const words = isPluginError(error) ? await presentFailure?.(error, signal).catch(() => undefined) : undefined;
     return words ?? errorMessage(error, fallback);
 }

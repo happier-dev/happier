@@ -149,7 +149,7 @@ export async function readDesignCanvasDiscussions(
             const canvas = thread.anchor?.kind === 'canvas' ? thread.anchor.canvas : null;
             return canvas?.ref.serverId === ref.serverId && canvas.ref.artifactId === ref.artifactId && thread.firstMessage
                 ? [{ canvas, first: thread.firstMessage, archived: thread.archivedAt !== null, capabilities: thread.capabilities,
-                    messageSeq: thread.messageSeq }] : [];
+                    messageSeq: thread.messageSeq, encryptionMode: thread.encryptionMode }] : [];
         }),
     };
 }

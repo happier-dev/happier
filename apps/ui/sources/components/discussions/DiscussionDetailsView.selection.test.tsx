@@ -126,6 +126,7 @@ const draftState = vi.hoisted(() => ({
   text: '',
   mentions: [] as readonly unknown[],
   passage: null as DocPassageRefV1 | null,
+  itemEncryptionMode: undefined as 'plain' | 'e2ee' | undefined,
   pendingMutationAttempt: null as SessionDiscussionDraftMutationAttempt | null,
   status: 'clean' as
     | 'clean'
@@ -705,6 +706,7 @@ describe('DiscussionDetailsView selection', () => {
     draftState.text = '';
     draftState.mentions = [];
     draftState.passage = null;
+    draftState.itemEncryptionMode = undefined;
     draftState.status = 'clean';
     draftState.conflict = null;
     draftState.pendingMutationAttempt = null;
@@ -3365,6 +3367,42 @@ describe('DiscussionDetailsView selection', () => {
     };
   }
 
+  it.each([
+    { phase: 'discussion.post', httpStatus: 400 },
+    { phase: 'discussion.prepare', httpStatus: 400 },
+    { phase: 'discussion.post', httpStatus: null },
+  ])('keeps a refused item reply (%s)', async ({ phase, httpStatus }) => {
+    failedPost('discussion_encryption_mode_mismatch', 'dismiss');
+    const mutation = snapshot.mutations as Record<string, Record<string, unknown>>;
+    mutation['post-local-failed']!.failureCause = {
+      phase, errorClass: 'Error', errorCode: 'discussion_encryption_mode_mismatch', httpStatus,
+    };
+    draftState.text = 'Refused message';
+    const { summary } = snapshot.threads['discussion-a'];
+    const before = summary.anchor;
+    summary.anchor = {
+      kind: 'doc',
+      doc: { ref: { kind: 'doc', serverId: 'srv_discussion_selection_a', artifactId: 'runbook' },
+        revision: { headerVersion: 1, bodyVersion: 1 } },
+    };
+    try {
+      const screen = await renderScreen(<DiscussionDetailsView target={{
+        kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a',
+      }} active />);
+      const recovery = 'This item is encrypted now. Start a new comment here; your text is kept.';
+      const label = screen.findByTestId('session-discussion-message-status-post-local-failed')?.props.children;
+      if (phase === 'discussion.post' && httpStatus === 400) expect(label).toBe(recovery);
+      else {
+        expect(label).toEqual(expect.any(String));
+        expect(label).not.toBe(recovery);
+      }
+      await press(screen, 'session-discussion-mutation-dismiss');
+      expect(composerProps.current?.value).toMatchObject({ text: 'Refused message' });
+    } finally {
+      summary.anchor = before;
+    }
+  });
+
   it('re-enables the composer after a definitive refusal, names the reason, and dismisses it with the draft intact', async () => {
     failedPost('discussion_invalid_mention', 'dismiss');
     draftState.text = 'Refused message';
@@ -3482,13 +3520,24 @@ describe('DiscussionDetailsView selection', () => {
     ).not.toBe('post-local-failed');
   });
 
-  it('lets a refused conversation creation be dismissed and drafted again', async () => {
+  it.each([undefined, 'plain', 'e2ee'] as const)('keeps refused creation drafts (%s)', async (mode) => {
+    if (mode) {
+      draftState.passage = captureDocPassageV1({
+        ref: { kind: 'doc', artifactId: 'runbook', serverId: 'srv_discussion_selection_a' },
+        revision: { headerVersion: 1, bodyVersion: 1 },
+        source: 'Selected passage.',
+        range: { start: 0, end: 17 },
+      });
+      draftState.itemEncryptionMode = mode;
+    }
     (snapshot.mutations as Record<string, unknown>)['create-local-failed'] = {
       kind: 'create',
       localId: 'create-local-failed',
       messageLocalId: 'create-message-failed',
       status: 'failed',
-      errorCode: 'discussion_post_denied',
+      errorCode: mode ? 'discussion_encryption_mode_mismatch' : 'discussion_post_denied',
+      ...(mode ? { expectedItemEncryptionMode: mode, failureCause: { phase: 'discussion.create', errorClass: 'Error',
+        errorCode: 'discussion_encryption_mode_mismatch', httpStatus: 400 } } : {}),
       recovery: 'dismiss',
       content: {
         v: 1,
@@ -3526,12 +3575,15 @@ describe('DiscussionDetailsView selection', () => {
         ),
     ).toBe(true);
     const failure = screen.findAllByType(SurfaceStateCard).find((node) => node.props.testID === 'session-discussion-create-failure');
-    expect(failure?.props.title).toBe('You can no longer post in this Session.');
+    expect(failure?.props.title).toBe(mode
+      ? 'This item’s encryption changed. Reopen it and start a new comment; your text is kept.'
+      : 'You can no longer post in this Session.');
     expect(screen.findByTestId('session-discussion-mutation-retry')).toBeNull();
 
     await press(screen, 'session-discussion-mutation-dismiss');
     expect(draftState.releaseSubmittedAttempt).toHaveBeenCalledTimes(1);
     expect(repositoryDismiss).toHaveBeenCalledWith('create-local-failed');
+    expect(composerProps.current?.value).toMatchObject({ text: 'Refused opener' });
   });
 
   it.each([

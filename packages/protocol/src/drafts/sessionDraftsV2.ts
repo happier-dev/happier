@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { ProjectOpenDraftDocumentV2Schema } from '../projects/openProjectDraftV1.js';
+import { DiscussionCommentItemModeV1Schema } from '../discussions/artifactCommentRecipientsV1.js';
 import { DocPassageRefV1Schema } from '../artifacts/artifactCollaborationV1.js';
 import { DiscussionMessageContentV1Schema } from '../discussions/content.js';
 import { DiscussionLocalIdSchema, DiscussionMessageIdSchema } from '../discussions/references.js';
@@ -190,6 +191,12 @@ export function readSessionDraftAccountChangeEntityIdV2(entityId: string): Sessi
 export const CanonicalSessionDraftAddressV2Schema = z.string().check(z.minLength(1), z.refine((value) => parseCanonicalSessionDraftAddressV2(value) !== null, 'Expected a canonical session draft address'));
 export type CanonicalSessionDraftAddressV2 = z.infer<typeof CanonicalSessionDraftAddressV2Schema>;
 
+export const DiscussionDraftPassageV2Schema = lazyZodSchema(() => z.nullable(z.strictObject({
+  ...DocPassageRefV1Schema.shape,
+  itemEncryptionMode: z.optional(DiscussionCommentItemModeV1Schema),
+}).check(z.refine(({ itemEncryptionMode: _mode, ...passage }) => passage.ref.serverId !== undefined
+  && DocPassageRefV1Schema.safeParse(passage).success, 'A retained passage requires its captured Home'))));
+
 const DiscussionDraftFieldSchema = <T extends z.ZodMiniType>(value: T) => z.strictObject({
   mutationId: z.string().check(z.uuid()),
   value,
@@ -229,9 +236,7 @@ export const DiscussionDraftDocumentV2Schema = z.strictObject({
   /** New Discussion only: the people and agents chosen to invite at create. Addressing stays in the message. */
   participants: z.optional(DiscussionDraftFieldSchema(DiscussionInitialParticipantsV1Schema)),
   /** The source basis is private draft content, never local-only retry metadata. */
-  passage: z.optional(DiscussionDraftFieldSchema(z.nullable(DocPassageRefV1Schema.check(
-    z.refine(value => value.ref.serverId !== undefined, 'A retained passage requires its captured Home'),
-  )))),
+  passage: z.optional(DiscussionDraftFieldSchema(DiscussionDraftPassageV2Schema)),
   submission: z.optional(DiscussionDraftFieldSchema(z.nullable(DiscussionDraftSubmittedContentV2Schema))),
 }).check(z.superRefine((document, context) => {
   if (document.title && document.target.kind !== 'newDiscussion') {

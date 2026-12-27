@@ -1761,6 +1761,24 @@ describe('sessionDraftRepository', () => {
         expect(restored.getSessionDraftSnapshot(scope, address)?.localSupplement.discussionMutationAttempt).toEqual(attempt);
     });
 
+    it('retains the item encryption mode of a submitted Doc comment after reloading the protected draft', () => {
+        const storage = createMemoryStorage();
+        const address = { kind: 'newDiscussion' } as const;
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('e2ee', { type: 'legacy', secret: new Uint8Array(32).fill(7) }),
+            getSessionContext: () => { throw new Error('No Session is required'); }, randomBytes: length => new Uint8Array(length) });
+        const repository = createSessionDraftRepository({ storage, syncEnabled: false, cipher });
+        repository.writeDiscussionSessionDraft({ scope, address, patch: { text: 'Keep the earlier decision' } });
+        repository.writeSessionDraftLocalSupplement({ scope, address, patch: { discussionMutationAttempt: {
+            kind: 'create', creationLocalId: 'submitted-doc-root', messageLocalId: 'submitted-doc-message',
+            expectedItemEncryptionMode: 'plain', currentness: repository.captureSessionDraftCurrentness({ scope, address }),
+        } } });
+
+        const reopened = createSessionDraftRepository({ storage, syncEnabled: false, cipher });
+        expect(reopened.getSessionDraftSnapshot(scope, address)?.localSupplement.discussionMutationAttempt).toMatchObject({
+            kind: 'create', creationLocalId: 'submitted-doc-root', expectedItemEncryptionMode: 'plain',
+        });
+    });
+
     it('persists a Discussion retry identity in the existing local draft supplement across reload', () => {
         const storage = createMemoryStorage();
         const address = { kind: 'discussion', discussionId: 'discussion-a' } as const;

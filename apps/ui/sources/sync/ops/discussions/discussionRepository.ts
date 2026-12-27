@@ -40,7 +40,7 @@ export type DiscussionRepositoryClient = Readonly<Pick<ReturnType<typeof createD
     list(input?: DiscussionListInputV1, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionListResultV1>>;
     get(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     read: ReturnType<typeof createDiscussionClient>['read'];
-    create(input: Readonly<{ creationLocalId: string; messageLocalId: string; title: string; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; anchor?: DiscussionAnchorV1; participants?: readonly NonNullable<DiscussionCreateInputV1['participants']>[number][]; onResolvedParticipants?: (participants: readonly DiscussionInitialParticipantV1[]) => void; replyTarget?: DiscussionReplyTargetV1; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionCreateResultV1>>;
+    create(input: Readonly<{ creationLocalId: string; messageLocalId: string; title: string; expectedItemEncryptionMode?: DiscussionCreateInputV1['expectedItemEncryptionMode']; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; anchor?: DiscussionAnchorV1; participants?: readonly NonNullable<DiscussionCreateInputV1['participants']>[number][]; onResolvedParticipants?: (participants: readonly DiscussionInitialParticipantV1[]) => void; replyTarget?: DiscussionReplyTargetV1; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionCreateResultV1>>;
     post(input: Readonly<{ discussionId: string; localId: string; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; replyTarget?: DiscussionReplyTargetV1; publicReviewLink?: DiscussionPublicReviewLinkV1 | null; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext): Promise<DiscussionPostOutcome>;
     rename(discussionId: string, title: string, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     archive(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
@@ -67,6 +67,7 @@ type CreateIntent = Readonly<{
     kind: 'create';
     creationLocalId: string;
     messageLocalId: string;
+    expectedItemEncryptionMode?: DiscussionCreateInputV1['expectedItemEncryptionMode'];
     title: string;
     content: DiscussionMessageContentV1;
     mentionedAccountIds?: readonly string[];
@@ -98,6 +99,7 @@ export type DiscussionRepositoryMutation = Readonly<{
     localId: string;
     messageLocalId?: string;
     discussionId?: string;
+    expectedItemEncryptionMode?: CreateIntent['expectedItemEncryptionMode'];
     status: DiscussionMutationStatus;
     artifactId?: string;
     errorCode?: string;
@@ -1287,7 +1289,9 @@ export function createDiscussionRepository(options: Readonly<{
         intents.set(localId, intent);
         updateMutation(localId, {
             kind: intent.kind, localId,
-            ...(intent.kind === 'create' ? { messageLocalId: intent.messageLocalId } : { discussionId: intent.discussionId }),
+            ...(intent.kind === 'create' ? { messageLocalId: intent.messageLocalId,
+                ...(intent.expectedItemEncryptionMode ? { expectedItemEncryptionMode: intent.expectedItemEncryptionMode } : {}),
+            } : { discussionId: intent.discussionId }),
             status,
             content: intent.content,
             ...(intent.mentionedAccountIds ? { mentionedAccountIds: intent.mentionedAccountIds } : {}),

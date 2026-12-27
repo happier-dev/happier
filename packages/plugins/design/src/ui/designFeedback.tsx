@@ -56,11 +56,11 @@ export async function tellDesignAgent(executeAction: ExecuteAction, feedback: Re
 
 /** One comment, prepared once per draft so that posting it again is the same comment. */
 export function prepareDesignComment(target: CanvasNodeRefV1, draft: DesignCommentInput, parent: unknown,
-  serverId: string): ReturnType<typeof prepareCanvasDiscussionMutationV1> {
+  serverId: string, itemEncryptionMode?: 'plain' | 'e2ee'): ReturnType<typeof prepareCanvasDiscussionMutationV1> {
   return prepareCanvasDiscussionMutationV1({
     target, localId: globalThis.crypto.randomUUID(),
     content: { v: 1, parts: buildDesignCommentParts(draft) },
-    ...(parent ? { parentMessageRef: parent } : {}),
+    ...(parent ? { parentMessageRef: parent } : itemEncryptionMode ? { expectedItemEncryptionMode: itemEncryptionMode } : {}),
   }, serverId);
 }
 
@@ -80,6 +80,7 @@ export type DesignFeedbackSubject = Readonly<{
   frameId: string;
   title: string;
   work: DesignWorkV1;
+  storageMode?: 'plain' | 'e2ee';
 }>;
 
 /**
@@ -120,11 +121,11 @@ export function DesignFeedbackSheet(props: Readonly<{
         outcome: await failureText(error, say('plugins.design.ui.theFeedbackWasNotSent', 'The feedback was not sent.'), props.presentFailure, signal) } };
     }
   }
-  async function comment(draft: DesignCommentInput): Promise<DesignCommentSubmissionResult> {
+  async function comment(draft: DesignCommentInput, itemEncryptionMode?: 'plain' | 'e2ee'): Promise<DesignCommentSubmissionResult> {
     setPosted(undefined);
     try {
-      const key = JSON.stringify([target, draft]);
-      if (prepared.current?.key !== key) prepared.current = { key, action: prepareDesignComment(target, draft, null, target.ref.serverId) };
+      const key = JSON.stringify([target, draft, itemEncryptionMode]);
+      if (prepared.current?.key !== key) prepared.current = { key, action: prepareDesignComment(target, draft, null, target.ref.serverId, itemEncryptionMode) };
       const result = await postDesignComment(props.executeAction, prepared.current.action, null, { signal });
       if (result.kind === 'approval') {
         setPosted({ tone: 'waiting', text: say('plugins.design.ui.approveTheRequestToPost', 'Approve the request to post this comment.') });
@@ -135,7 +136,8 @@ export function DesignFeedbackSheet(props: Readonly<{
       close();
       return { accepted: true, ...(result.kind === 'thread' ? { threadId: result.created.discussion.id } : {}) };
     } catch (error) {
-      setPosted({ tone: 'failed', text: await failureText(error, say('plugins.design.ui.theCommentWasNotPosted', 'The comment was not posted.'), props.presentFailure, signal) });
+      setPosted({ tone: 'failed', text: await failureText(error, say('plugins.design.ui.theCommentWasNotPosted', 'The comment was not posted.'),
+        props.presentFailure, signal, itemEncryptionMode ? 'pinnedCreate' : undefined) });
       return { accepted: false };
     }
   }
@@ -145,6 +147,7 @@ export function DesignFeedbackSheet(props: Readonly<{
         <div className="dce">
           <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_COLLABORATION_CSS} />
           <DesignCommentPopover thread={null} where={where} placement="sheet" style={{}} tell={{ inSession: true }} canComment
+            itemEncryptionMode={subject.storageMode} accountEncryptionMode={props.presentation.surface.accountEncryptionMode}
             draftDevice={draftRequest && designFeedbackDraftTarget({ request: draftRequest, key: designFeedbackDraftKey(subject.ref) }, target, null)}
             onAskAgent={tell} onReply={comment} onClose={close} />
           {posted ? <div className="dce-thread sheet"><p className={`tell ${posted.tone}`} role={posted.tone === 'failed' ? 'alert' : 'status'}>

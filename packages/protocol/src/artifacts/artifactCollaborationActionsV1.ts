@@ -1,4 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
+import { DiscussionCommentItemModeV1Schema } from '../discussions/artifactCommentRecipientsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PromptDocArtifactRefV1Schema } from '../prompts/library/promptArtifactRefsV1.js';
 import { ArtifactActionOutputSchemasV1, ArtifactDocumentV1Schema, type ArtifactActionIdV1 } from './artifactActionsV1.js';
@@ -37,6 +38,7 @@ export const DocCommentReplyInputV1Schema = lazyZodSchema(() => z.strictObject({
   localId: DiscussionLocalIdSchema,
   content: DiscussionTextMessageContentV1Schema,
   participants: z.optional(DiscussionInitialParticipantsV1Schema),
+  expectedItemEncryptionMode: z.optional(DiscussionCommentItemModeV1Schema),
 }).check(z.refine(value => value.target.ref.serverId === undefined
   || ((value.discussionRef === undefined || value.target.ref.serverId === value.discussionRef.serverId)
     && (value.parentMessageRef === undefined || value.target.ref.serverId === value.parentMessageRef.discussion.serverId)),
@@ -45,7 +47,7 @@ z.refine(value => value.discussionRef === undefined || value.parentMessageRef ==
   || (value.discussionRef.serverId === value.parentMessageRef.discussion.serverId
     && value.discussionRef.discussionId === value.parentMessageRef.discussion.discussionId),
   'Parent message must belong to the selected Discussion'),
-z.refine(value => !value.participants?.length || (value.discussionRef === undefined && value.parentMessageRef === undefined),
+z.refine(value => !(value.participants?.length || value.expectedItemEncryptionMode) || (value.discussionRef === undefined && value.parentMessageRef === undefined),
   'Initial invitations require a new Discussion')));
 export type DocCommentReplyInputV1 = z.infer<typeof DocCommentReplyInputV1Schema>;
 
@@ -71,7 +73,9 @@ export type CanvasDiscussionNoteV1 = z.infer<typeof CanvasDiscussionNoteV1Schema
 
 export const CanvasCommentReplyInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...canvasCommentFields(), parentMessageRef: z.optional(DiscussionMessageRefV1Schema),
-}));
+  expectedItemEncryptionMode: z.optional(DiscussionCommentItemModeV1Schema),
+}).check(z.refine(value => !value.parentMessageRef || !value.expectedItemEncryptionMode,
+  'Creation intent requires a new Discussion')));
 
 export const CanvasCommentAskAgentInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...canvasCommentFields(), parentMessageRef: DiscussionMessageRefV1Schema, sessionId: DiscussionIdSchema,
@@ -143,6 +147,7 @@ export function prepareCanvasDiscussionMutationV1(input: unknown, serverId: stri
   }) };
   return { actionId: 'discussion.create', input: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.create'].parse({
     ...(localId === undefined ? {} : { creationLocalId: deriveCanvasCommentDiscussionCreationLocalIdV1({ ref, localId }) }),
+    ...('expectedItemEncryptionMode' in request ? { expectedItemEncryptionMode: request.expectedItemEncryptionMode } : {}),
     anchor: { kind: 'canvas', canvas: { ref, revision } }, title: 'kind' in authored && authored.kind === 'canvas_edit_proposal' ? 'Design proposal' : 'Design comments',
     firstMessage: {
       ...(localId === undefined ? {} : { localId }),
@@ -323,7 +328,7 @@ export function prepareDocDiscussionMutationV1(actionId: 'doc.comment.reply' | '
       creationLocalId: deriveDocCommentDiscussionCreationLocalIdV1({ ref: { ...target.ref, serverId: target.ref.serverId ?? serverId }, localId: request.localId }),
       anchor: { kind: 'doc', doc: { ref: target.ref, revision: target.revision } },
       title: 'Document comments', firstMessage: { localId: request.localId, content, replyTarget },
-      ...(isComment && request.participants !== undefined ? { participants: request.participants } : {}),
+      ...(isComment ? { participants: request.participants, expectedItemEncryptionMode: request.expectedItemEncryptionMode } : {}),
     }) };
   }
   const childId = parent ? 'discussion.reply' as const : 'discussion.post' as const;

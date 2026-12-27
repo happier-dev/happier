@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { captureDocPassageV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 
@@ -14,9 +15,10 @@ import {
   clearDiscussionRepositoryRegistryForTests,
   getDiscussionRepository,
 } from '@/sync/ops/discussions/discussionRepositoryRegistry';
-import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { resetSessionDraftRepositoryForTests, writeDiscussionSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
+import { DiscussionComposer } from './DiscussionComposer';
 import { DiscussionInlineCreateComposer } from './DiscussionInlineCreateComposer';
 import { useNewDiscussionCreate } from './useNewDiscussionCreate';
 
@@ -102,6 +104,33 @@ function makeCreatedDiscussion(creationLocalId: string): DiscussionOpenedSummary
 }
 
 describe('F6: DiscussionInlineCreateComposer mount cost contract', () => {
+  it.each(['plain', 'e2ee'] as const)('keeps the Doc margin draft when Home refuses its opened mode (%s)', async (itemEncryptionMode) => {
+    const draftId = 'doc-margin';
+    const text = 'Keep this draft';
+    const passage = captureDocPassageV1({
+      ref: { kind: 'doc', artifactId: 'runbook', serverId: SCOPE.serverId },
+      revision: { headerVersion: 1, bodyVersion: 1 },
+      source: 'Selected passage.',
+      range: { start: 0, end: 17 },
+    });
+    writeDiscussionSessionDraft({ scope: SCOPE, address: { kind: 'newDiscussion', draftId },
+      patch: { text, passage: { ...passage, itemEncryptionMode } } });
+    discussionApi.list.mockResolvedValue({ kind: 'succeeded', value: { discussions: [] } });
+    discussionApi.create.mockResolvedValue({ kind: 'failed', errorCode: 'discussion_encryption_mode_mismatch',
+      failureCause: { phase: 'discussion.create', errorClass: 'Error', errorCode: 'discussion_encryption_mode_mismatch', httpStatus: 400 } });
+
+    const screen = await renderScreen(<DiscussionInlineCreateComposer testID="doc-margin"
+      binding={BINDING} draftId={draftId} onCreated={vi.fn()} />);
+    const composer = () => screen.findAllByType(DiscussionComposer)[0]!;
+    await act(async () => {
+      await composer().props.onSend({ v: 1, parts: [{ t: 'text', text }] });
+      await flushHookEffects();
+    });
+    expect(discussionApi.create).toHaveBeenCalledWith(expect.objectContaining({ expectedItemEncryptionMode: itemEncryptionMode }), undefined);
+    expect(screen.findByTestId('doc-margin.needsPerson')?.findAll(node =>
+      node.props.children === 'artifacts.browser.passage.commentModeChanged').length).toBeGreaterThan(0);
+    expect(composer().props.value).toMatchObject({ text });
+  });
   it('mounts 0 Account-wide Discussions home lists when an anchor is present, and still creates + notifies onCreated on submit', async () => {
     // Prime the singleton repository so we can observe repository.mount calls directly at the owner boundary.
     const repo = getDiscussionRepository({

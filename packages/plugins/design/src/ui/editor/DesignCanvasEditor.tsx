@@ -282,8 +282,10 @@ export type DesignCanvasEditorProps = Readonly<{
   /** Shared expression/pack/GIF resolution and picker host for rich comments. */
   expressionHost?: DesignCommentExpressionHost;
   /** Post a comment on a layer (a new thread, or a reply when `parent` is set). */
-  onComment?: (target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown) => Promise<DesignCommentSubmissionResult | undefined>;
+  onComment?: (target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown, itemEncryptionMode?: 'plain' | 'e2ee') => Promise<DesignCommentSubmissionResult | undefined>;
   commentDraftDevice?: DesignDraftDevice;
+  commentItemEncryptionMode?: 'plain' | 'e2ee';
+  commentAccountEncryptionMode?: 'plain' | 'e2ee';
   onCommentDraftChange?: () => void;
   /** Tell the agent: the note, or the open thread, goes to a Session and never to the Discussion. */
   onRefineNote?: (thread: DesignCommentThread) => void;
@@ -1644,10 +1646,14 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       {...(props.onAskAgent ? { tell: { inSession: props.tellsThisSession === true } } : {})}
       canComment={Boolean(props.onComment)}
       expressionHost={props.expressionHost}
+      itemEncryptionMode={props.commentItemEncryptionMode} accountEncryptionMode={props.commentAccountEncryptionMode}
       draftDevice={props.commentDraftDevice && designFeedbackDraftTarget(props.commentDraftDevice, thread, thread.openingThreadId)}
       onDraftChange={props.onCommentDraftChange}
-      onReply={async (draft) => {
-        const result = await props.onComment?.({ frameId: thread.frameId, nodeId: thread.nodeId }, draft, openedThread?.parent ?? null);
+      onReply={async (draft, itemEncryptionMode) => {
+        const target = { frameId: thread.frameId, nodeId: thread.nodeId };
+        const parent = openedThread?.parent ?? null;
+        const result = await (itemEncryptionMode === undefined ? props.onComment?.(target, draft, parent)
+          : props.onComment?.(target, draft, parent, itemEncryptionMode));
         const threadId = result?.threadId;
         if (threadId) setThread(current => current === thread ? { ...current, threadId } : current);
         return result;

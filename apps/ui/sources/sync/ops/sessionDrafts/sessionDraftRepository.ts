@@ -1,10 +1,11 @@
 import { z } from 'zod/mini';
-import { DocPassageRefV1Schema, type DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
+import { DiscussionCommentItemModeV1Schema, type DiscussionCommentItemModeV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
+import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 import type { DiscussionDraftSubmittedContentV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { omit } from 'zod/mini';
 import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { parseCanonicalSessionDraftAddressV2, SESSION_DRAFT_LIST_MAX_COUNT_V2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
-import { canonicalSessionDraftAddressV2, isAccountOwnedDraftAddressV2, NewSessionDraftDocumentV2Schema, DiscussionDraftDocumentV2Schema, SessionDraftAddressV2Schema, SessionDraftDocumentV2Schema, type SessionDraftAddressV2, type SessionDraftDocumentV2, type SessionDraftListResponseV2, type SessionDraftListRequestV2, type SessionDraftMutateRequestV2, type SessionDraftMutateResponseV2, type SessionDraftReadResponseV2, type SessionDraftRecordV2, type SessionDraftStoredContentEnvelopeV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { canonicalSessionDraftAddressV2, isAccountOwnedDraftAddressV2, NewSessionDraftDocumentV2Schema, DiscussionDraftDocumentV2Schema, DiscussionDraftPassageV2Schema, SessionDraftAddressV2Schema, SessionDraftDocumentV2Schema, type SessionDraftAddressV2, type SessionDraftDocumentV2, type SessionDraftListResponseV2, type SessionDraftListRequestV2, type SessionDraftMutateRequestV2, type SessionDraftMutateResponseV2, type SessionDraftReadResponseV2, type SessionDraftRecordV2, type SessionDraftStoredContentEnvelopeV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { pluginJsonValuesEqual as areJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { parsePermissionIntentAlias } from '@happier-dev/agents';
@@ -88,6 +89,7 @@ export type SessionDiscussionDraftMutationAttempt = Readonly<
         creationLocalId: string;
         messageLocalId: string;
         anchor?: DiscussionAnchorV1;
+        expectedItemEncryptionMode?: DiscussionCommentItemModeV1;
         participants?: readonly DiscussionInitialParticipantV1[];
         replyTarget?: DiscussionReplyTargetV1;
         currentness: SessionDraftCurrentness;
@@ -356,7 +358,7 @@ export type DiscussionSessionDraftPatch = Readonly<{
     text?: string;
     mentions?: readonly StrictJsonValue[];
     attachments?: readonly StrictJsonValue[];
-    passage?: DocPassageRefV1 | null;
+    passage?: (DocPassageRefV1 & Readonly<{ itemEncryptionMode?: DiscussionCommentItemModeV1 }>) | null;
     submission?: DiscussionDraftSubmittedContentV2 | null;
     recipients?: readonly DiscussionInitialParticipantV1[];
     replyTarget?: DiscussionReplyTargetV1 | null;
@@ -1002,6 +1004,9 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
                     creationLocalId: value.creationLocalId.trim(),
                     messageLocalId: value.messageLocalId.trim(),
                     ...(value.anchor === undefined ? {} : { anchor: createStoredReadSchema(DiscussionAnchorV1Schema).parse(value.anchor) }),
+                    ...(value.expectedItemEncryptionMode === undefined ? {} : {
+                        expectedItemEncryptionMode: DiscussionCommentItemModeV1Schema.parse(value.expectedItemEncryptionMode),
+                    }),
                     ...(value.participants === undefined ? {} : { participants: createStoredReadSchema(DiscussionInitialParticipantsV1Schema).parse(value.participants) }),
                     ...(value.replyTarget === undefined ? {} : { replyTarget: createStoredReadSchema(DiscussionReplyTargetV1Schema).parse(value.replyTarget) }),
                     currentness,
@@ -1869,7 +1874,7 @@ export class SessionDraftRepository {
             writes.push({ path: { kind: 'participants' }, value: DiscussionInitialParticipantsV1Schema.parse(params.patch.participants) });
         }
         if (params.patch.passage !== undefined) {
-            const passage = params.patch.passage === null ? null : DocPassageRefV1Schema.parse(params.patch.passage);
+            const passage = DiscussionDraftPassageV2Schema.parse(params.patch.passage);
             if (passage !== null && passage.ref.serverId !== params.scope.serverId) {
                 throw new Error('Discussion draft passage requires the exact captured Home');
             }

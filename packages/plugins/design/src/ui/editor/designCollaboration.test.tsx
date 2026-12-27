@@ -221,6 +221,39 @@ describe('Design collaboration', () => {
         await editor.unmount();
     });
 
+    it('keeps restored feedback pinned until the writer starts a new comment on the reopened Work', async () => {
+        const work = createPricingWork();
+        const feedback = { frameId: 'pricing-page', layerId: layerIdByName(work, 'pricing-page', 'Start a Team'), audience: 'discussion' as const };
+        const target = { frameId: feedback.frameId, nodeId: feedback.layerId };
+        let persisted = { text: '' };
+        const request: NonNullable<PluginUiHostApi['deviceState']> = async mutation => {
+            if (mutation.operation === 'update') persisted = { ...persisted, ...mutation.set };
+            return { status: 'ready', value: persisted };
+        };
+        const onComment = vi.fn(async () => ({ accepted: false }));
+        const open = (mode: 'plain' | 'e2ee') => mount({
+            work, chrome: 'touch', initialSelection: null, initialFeedback: feedback, onComment,
+            commentDraftDevice: { request, key: 'pricing-draft' }, commentItemEncryptionMode: mode,
+        });
+        const first = await open('plain');
+        const field = (editor: Awaited<ReturnType<typeof open>>) => editor.container.querySelector('.dce-thread')!;
+        await writeNote(field(first), 'Keep this draft.');
+        await act(async () => first.button('Post comment')!.click());
+        expect(onComment).toHaveBeenLastCalledWith(target, 'Keep this draft.', null, 'plain');
+        await first.unmount();
+
+        const reopened = await open('e2ee');
+        onTestFinished(reopened.unmount);
+        expect(field(reopened).querySelector('textarea')?.value).toBe('Keep this draft.');
+        await act(async () => reopened.button('Post comment')!.click());
+        expect(onComment).toHaveBeenLastCalledWith(target, 'Keep this draft.', null, 'plain');
+
+        await writeNote(field(reopened), '');
+        await writeNote(field(reopened), 'A new comment here.');
+        await act(async () => reopened.button('Post comment')!.click());
+        expect(onComment).toHaveBeenLastCalledWith(target, 'A new comment here.', null, 'e2ee');
+    });
+
     it('addresses the first note of someone who can only look to the design, and leaves the agent as their other choice', async () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');

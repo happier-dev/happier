@@ -1,7 +1,9 @@
 import { DiscussionReplyTargetV1Schema, type DiscussionCanvasNodeReplyTargetV1, type DiscussionDocPassageReplyTargetV1, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { DiscussionMessageContentV1StoredSchema } from '@happier-dev/protocol/discussions/content';
+import type { DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
+import { readCommentedArtifactIdV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
+import { DiscussionMessageContentV1Schema, DiscussionMessageContentV1StoredSchema, isDiscussionArtifactEditProposalContentV1 } from '@happier-dev/protocol/discussions/content';
 import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { mayInjectResourceContextInTx, type ContextDisclosureResource } from '@/app/session/access/sessionContextInjection';
@@ -247,23 +249,50 @@ export function validateDiscussionDocContentSource(input: Readonly<{
         && passage.revision.bodyVersion === input.source.revision.bodyVersion);
 }
 
+export async function readDiscussionCreationItemInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; authentication: SessionAccessAuthentication; request: DiscussionCreateRequestV1;
+}>): Promise<DiscussionResult<{ commentedArtifactId: string | null; encryptionMode?: 'plain' | 'e2ee' }>> {
+    const { request } = input;
+    const commentedArtifactId = readCommentedArtifactIdV1(request);
+    const basis = { commentedArtifactId };
+    const source = discussionArtifactSource(request.firstMessage.replyTarget);
+    if (!commentedArtifactId || !source || request.firstMessage.docEditProposal === true) return discussionSuccess(basis);
+    const plainRoot = request.firstMessage.content.t === 'plain'
+        ? DiscussionMessageContentV1Schema.safeParse(request.firstMessage.content.v) : null;
+    if (plainRoot?.success && isDiscussionArtifactEditProposalContentV1(plainRoot.data)) return discussionSuccess(basis);
+    const admitted = await readDiscussionDocSourceInTx(tx, { ...input, source });
+    return admitted.ok ? discussionSuccess({ ...basis, encryptionMode: admitted.value.encryptionMode }) : admitted;
+}
+
 /** Quote writes and executable reads both reuse G's current source→destination policy. */
-export async function admitDiscussionDocSourceInTx(tx: Tx, input: Readonly<{
+async function readDiscussionDocSourceInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; authentication: SessionAccessAuthentication;
-    source: DiscussionArtifactSource | null; destination?: ContextDisclosureResource; requireEdit?: boolean;
-    /** The item the destination comments on. Its readers are the destination's, so quoting it there reaches nobody new. */
-    commentedArtifactId?: string | null;
-}>): Promise<DiscussionResult<void>> {
-    if (!input.source) return discussionSuccess(undefined);
+    source: DiscussionArtifactSource; requireEdit?: boolean;
+}>): Promise<DiscussionResult<{ encryptionMode: 'plain' | 'e2ee' }>> {
     const read = await readArtifactForCallerInTx(tx, { actorAccountId: input.actorAccountId,
-        authentication: input.authentication, artifactId: input.source.ref.artifactId });
-    if (!read.ok) return discussionFailure('discussion_content_unavailable');
+        authentication: input.authentication, artifactId: input.source.ref.artifactId, projection: 'headers' });
+    if (!read.ok || 'availability' in read.artifact) return discussionFailure('discussion_content_unavailable');
     if (input.requireEdit && !hasResourceAccessLevelV1(read.artifact.access, 'edit')) {
         return discussionFailure('discussion_publication_read_only');
     }
     if (input.source.kind === 'canvas' && read.artifact.kindHint !== DESIGN_WORK_ARTIFACT_KIND_V1
         && read.artifact.kindHint !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) {
         return discussionFailure('discussion_invalid_reply_target');
+    }
+    return discussionSuccess({ encryptionMode: read.artifact.encryptionMode });
+}
+
+export async function admitDiscussionDocSourceInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; authentication: SessionAccessAuthentication;
+    source: DiscussionArtifactSource | null; destination?: ContextDisclosureResource; requireEdit?: boolean;
+    /** The item the destination comments on. Its readers are the destination's, so quoting it there reaches nobody new. */
+    commentedArtifactId?: string | null;
+    sourceWasAdmitted?: boolean;
+}>): Promise<DiscussionResult<void>> {
+    if (!input.source) return discussionSuccess(undefined);
+    if (!input.sourceWasAdmitted) {
+        const admitted = await readDiscussionDocSourceInTx(tx, { ...input, source: input.source });
+        if (!admitted.ok) return admitted;
     }
     if (input.destination && input.commentedArtifactId !== input.source.ref.artifactId) {
         const disclosure = await mayInjectResourceContextInTx(tx, { configuringAccountId: input.actorAccountId,

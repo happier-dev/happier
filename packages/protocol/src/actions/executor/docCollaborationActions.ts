@@ -322,7 +322,7 @@ export async function executeDocDiscussionWriteV1(actionId: 'doc.comment.reply' 
     if (!created.success || !sameHome(created.data.serverId, context.serverId)
       || created.data.firstMessage.discussionId !== created.data.discussion.id) return refuse('invalid_action_output');
     return { ok: true, result: DiscussionPostResultV1Schema.parse({ v: created.data.v, serverId: created.data.serverId,
-      message: created.data.firstMessage, messageSeq: created.data.discussion.messageSeq }) };
+      message: created.data.firstMessage, encryptionMode: created.data.discussion.encryptionMode, messageSeq: created.data.discussion.messageSeq }) };
   }
   const posted = DiscussionPostResultV1Schema.safeParse(result);
   if (!posted.success || !sameHome(posted.data.serverId, context.serverId)

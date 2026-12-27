@@ -46,6 +46,8 @@ import { loadDiscussionKnownAccountActorFactsInTx, loadDiscussionReactionActorId
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
 import { isManagedTaskDiscussionId, taskRowIdForDiscussion } from './taskDiscussionIdentity';
 
+import { resolveDiscussionCreationModeV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
+
 interface DiscussionActorInput {
     actorAccountId: string;
     discussionId: string;
@@ -69,6 +71,7 @@ export async function validateInitialDiscussionGrantsInTx(tx: Tx, input: Readonl
     sourceAudienceAccountIds?: readonly string[];
     /** The Discussion is a comment on that source, which keeps deciding who reads it. */
     commentsOnSource?: boolean;
+    itemMode?: DiscussionStorageMode;
 }>): Promise<DiscussionResult<InitialDiscussionGrants>> {
     if (!await isDiscussionAccountCredentialAdmittedInTx(tx, { accountId: input.actorAccountId, authentication: input.authentication })) {
         return discussionFailure("discussion_not_found");
@@ -101,7 +104,8 @@ export async function validateInitialDiscussionGrantsInTx(tx: Tx, input: Readonl
     if (new Set(envelopes.map(envelope => envelope.recipientAccountId)).size !== envelopes.length) {
         return discussionFailure("discussion_invalid_recipient_envelope");
     }
-    if (mode.mode === "plain") {
+    const storageMode = resolveDiscussionCreationModeV1(mode.mode, input.itemMode);
+    if (storageMode === "plain") {
         if (input.request.dataEncryptionKey !== undefined || input.request.expectedOwnerContentPublicKeyFingerprint !== undefined || envelopes.length > 0) {
             return discussionFailure("discussion_encryption_mode_mismatch");
         }

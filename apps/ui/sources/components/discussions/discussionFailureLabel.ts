@@ -1,7 +1,31 @@
+import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 import { t } from '@/text';
+import type { DiscussionRepositoryMutation } from '@/sync/ops/discussions/discussionRepository';
 import { joinList } from '@/utils/text/joinList';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
+
+export function isPlainItemDiscussion(summary: DiscussionOpenedSummaryV1 | null): boolean {
+    return summary?.encryptionMode === 'plain' && !summary.publicReviewLinkV1
+        && (summary.anchor?.kind === 'doc' || summary.anchor?.kind === 'canvas');
+}
+
+/** Use the item recovery copy for a refused, mode-pinned send or a reply to a plain item thread. */
+export function itemDiscussionSendRecoveryLabel(
+    mutation: Pick<DiscussionRepositoryMutation, 'status' | 'errorCode' | 'failureCause' | 'expectedItemEncryptionMode'>,
+    plainItemReply = false,
+): string | null {
+    if (mutation.status !== 'failed' || mutation.errorCode !== 'discussion_encryption_mode_mismatch'
+        || mutation.failureCause?.httpStatus !== 400) return null;
+    const { phase } = mutation.failureCause;
+    if (phase === 'discussion.create' && mutation.expectedItemEncryptionMode) {
+        return t('artifacts.browser.passage.commentModeChanged');
+    }
+    if ((phase === 'discussion.reply' || phase === 'discussion.post') && plainItemReply) {
+        return t('artifacts.browser.passage.replyModeChanged');
+    }
+    return null;
+}
 
 /** Who a refused message names that is not in the Discussion. */
 export function missingParticipantsLabel(accountIds: readonly string[], resolveAccountLabel: (accountId: string) => string | null): string {

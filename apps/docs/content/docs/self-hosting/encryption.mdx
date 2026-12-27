@@ -90,6 +90,10 @@ For plaintext accounts to work across devices (including keyless login), clients
 - Plaintext accounts use **settings v2** (`GET/POST /v2/account/settings`) and store settings as a plaintext envelope.
 - The legacy settings route (`/v1/account/settings`) rejects plaintext accounts with HTTP 400.
 
+In 0.3 development builds, the live Home can read new item-wide comments on
+unencrypted Docs and Designs, including comments from encrypted Accounts.
+Standalone Discussions from encrypted Accounts stay sealed, including those that mention an item.
+
 ### Plaintext at-rest sealing
 
 Plaintext accounts are readable by the live server by definition, but you can still reduce database-file and backup exposure by sealing sensitive account-scoped blobs at rest with the server master secret:

@@ -4864,6 +4864,9 @@ const artifactsBrowserTranslations = { ca: {
             suggestions: ({ count }) => count === 1 ? '1 suggeriment' : `${count} suggeriments`,
         },
         passage: {
+            plainCommentNotice: "Aquest document no està xifrat, així que el teu comentari tampoc ho estarà.",
+            replyModeChanged: "Ara aquest element està xifrat. Comença un comentari nou aquí; el teu text es conserva.",
+            commentModeChanged: "El xifratge d’aquest element ha canviat. Torna’l a obrir i comença un comentari nou; el teu text es conserva.",
             comment: 'Comenta',
             you: 'Tu',
             changed: 'Ha canviat',

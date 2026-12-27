@@ -495,8 +495,10 @@ export function DesignCommentPopover(props: {
     canComment: boolean;
     expressionHost?: DesignCommentExpressionHost;
     draftDevice?: DesignDraftDevice;
+    itemEncryptionMode?: 'plain' | 'e2ee';
+    accountEncryptionMode?: 'plain' | 'e2ee';
     onDraftChange?: () => void;
-    onReply: (draft: DesignCommentInput) => Promise<DesignCommentSubmissionResult | undefined>;
+    onReply: (draft: DesignCommentInput, itemEncryptionMode?: 'plain' | 'e2ee') => Promise<DesignCommentSubmissionResult | undefined>;
     onAskAgent: (draft: DesignCommentInput) => Promise<DesignCommentSubmissionResult | undefined>;
     /** Resolve the thread; offered only for an existing thread when the host can close it. */
     onResolve?: () => void;
@@ -524,6 +526,7 @@ export function DesignCommentPopover(props: {
     }, [threadId, readPeople, unnamed]);
     const [value, setValue] = useState<DesignCommentDraft>({ text: '', expressions: [] });
     const latestDraft = useRef(value);
+    const [itemEncryptionMode, setItemEncryptionMode] = useState(props.itemEncryptionMode);
     const { request: draftDevice, key: draftKey } = props.draftDevice ?? {};
     useEffect(() => {
         if (!draftDevice || !draftKey) return;
@@ -531,7 +534,7 @@ export function DesignCommentPopover(props: {
         const initial = latestDraft.current;
         void draftDevice({ operation: 'read', scope: 'plugin', key: draftKey }).then(result => {
             if (!open || latestDraft.current !== initial || result.status !== 'ready' || !isRecord(result.value)) return;
-            const { text, expressions } = result.value;
+            const { text, expressions, itemEncryptionMode: retainedMode } = result.value;
             if (typeof text !== 'string') return;
             const storedExpressions = CanvasCommentReplyInputV1Schema.shape.content.safeParse({ v: 1, parts: expressions });
             const restored = { text, expressions: storedExpressions.success ? storedExpressions.data.parts.flatMap(part => {
@@ -540,6 +543,9 @@ export function DesignCommentPopover(props: {
                 const expressionItemType = part.t === 'expression' ? part.attachment.presentation.expressionItemType : undefined;
                 return [expressionItemType ? { ...expression, expressionItemType } : expression];
             }) : [] };
+            if ((restored.text || restored.expressions.length) && (retainedMode === 'plain' || retainedMode === 'e2ee')) {
+                setItemEncryptionMode(retainedMode);
+            }
             latestDraft.current = restored;
             setValue(restored);
         }, () => {});
@@ -549,11 +555,14 @@ export function DesignCommentPopover(props: {
     const pendingExpressions = value.expressions ?? [];
     function updateDraft(next: DesignCommentDraft) {
         const expressionsChanged = latestDraft.current.expressions !== next.expressions;
+        const hasDraftContent = Boolean(next.text || next.expressions?.length);
         latestDraft.current = next;
         setValue(next);
+        if (!hasDraftContent) setItemEncryptionMode(props.itemEncryptionMode);
         if (draftDevice && draftKey) {
             void draftDevice({ operation: 'update', scope: 'plugin', key: draftKey,
                 initial: { text: '', expressions: [] }, set: { text: next.text,
+                    ...(!props.thread ? { itemEncryptionMode: hasDraftContent ? itemEncryptionMode ?? null : null } : {}),
                     ...(expressionsChanged ? { expressions: [...buildDesignCommentParts({ text: '', expressions: next.expressions })] } : {}),
                 },
             }).catch(() => undefined);
@@ -611,9 +620,11 @@ export function DesignCommentPopover(props: {
         setStatus(telling ? { tone: 'busy', text: threadId ? say('plugins.design.ui.openingASideChat', 'Opening a Side Chat…') : inSession ? say('plugins.design.ui.sendingToThisSession', 'Sending to this session…') : say('plugins.design.ui.openingADraft', 'Opening a draft…') } : null);
         let result: DesignCommentSubmissionResult | undefined;
         try {
+            const comment = standalone ? { text: '', expressions: [standalone] }
+                : pendingExpressions.length > 0 ? { text: draft, expressions: pendingExpressions } : draft;
             result = await (telling ? props.onAskAgent(draft)
-                : props.onReply(standalone ? { text: '', expressions: [standalone] }
-                    : pendingExpressions.length > 0 ? { text: draft, expressions: pendingExpressions } : draft));
+                : props.thread || itemEncryptionMode === undefined ? props.onReply(comment)
+                : props.onReply(comment, itemEncryptionMode));
             if (!telling && !standalone && (result?.accepted || result?.threadId)) updateDraft({ text: '', expressions: [] });
         } catch {
             // The host presents submission failures; a rejected callback also keeps the draft.
@@ -777,6 +788,8 @@ export function DesignCommentPopover(props: {
                 ) : null}
                 {!sheet ? <>{clear}{submit}</> : null}
             </div> : null}
+            {!telling && !props.thread && itemEncryptionMode === 'plain' && props.accountEncryptionMode === 'e2ee'
+                ? <p className="tell">{say('plugins.design.ui.plainCommentNotice', "This Design isn't encrypted, so your comment won't be either.")}</p> : null}
             {status ? <p className={`tell ${status.tone}`} role={status.tone === 'failed' ? 'alert' : 'status'}>
                 {status.tone === 'busy' ? <i className="dce-spin" /> : <DesignIcon name={status.tone === 'done' ? 'check' : 'alert'} size={13} />}<span>{status.text}</span>
             </p> : null}

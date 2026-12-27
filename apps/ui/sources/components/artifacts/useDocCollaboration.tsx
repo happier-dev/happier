@@ -309,10 +309,10 @@ export function useDocCollaboration(
   const pendingId = pendingComment ? `${NEW_COMMENT_ID_PREFIX}${pendingComment.draftId}` : null;
   const startComment = React.useCallback((passage: DocPassageRefV1) => {
     if (!client || !artifactId) return;
-    const { draftId } = client.startPassageComment(passage);
+    const { draftId } = client.startPassageComment(passage, prose?.storageMode);
     setNewComment({ artifactId, draftId, passage });
     setFocusedId(`${NEW_COMMENT_ID_PREFIX}${draftId}`);
-  }, [artifactId, client]);
+  }, [artifactId, prose?.storageMode, client]);
   // The web body paints each current suggestion where it applies (lab K1-A); a native body keeps the
   // diff on the card until Lab 1 decides the phone thread (COORD-COMPOSE-1107 §5).
   const paint = React.useMemo(() => {

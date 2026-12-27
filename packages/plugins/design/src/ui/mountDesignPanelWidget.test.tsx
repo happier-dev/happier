@@ -1569,6 +1569,7 @@ describe('Design Panel journeys from the mounted card', () => {
             variant: { ...source.ref, revision: source.revision }, frameIds: [frameId],
         } } }];
         const discussions = publishedDiscussions(targetSession.serverId, 'account-1');
+        let commentAttempt = 0;
         const open = () => mountJourney(runId, {
             async readResource() { throw new Error('No resource read in this journey'); },
             async watchResource() { return { dispose() {} }; },
@@ -1576,7 +1577,18 @@ describe('Design Panel journeys from the mounted card', () => {
                 if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants } });
                 if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
                 if (id === 'discussion.list') return discussions.list((input as { anchorCanvasArtifactId: string }).anchorCanvasArtifactId);
-                if (id === 'discussion.create') return discussions.create(DiscussionCreateInputV1Schema.parse(input), null);
+                if (id === 'artifact.get') {
+                    const value = ArtifactActionOutputSchemasV1['artifact.get'].parse(await native.executeNative(id, input));
+                    return value.artifact ? { artifact: { ...value.artifact, storageMode: 'plain' } } : value;
+                }
+                if (id === 'discussion.create') {
+                    const written = DiscussionCreateInputV1Schema.parse(input);
+                    expect(written.expectedItemEncryptionMode).toBe('plain');
+                    if (commentAttempt++ === 0) throw new PluginError({ code: 'discussion_encryption_mode_mismatch', failureCause: {
+                        phase: 'discussion.create', errorClass: 'Error', errorCode: 'discussion_encryption_mode_mismatch', httpStatus: 400,
+                    } });
+                    return discussions.create(written, null);
+                }
                 return native.executeNative(id, input);
             }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
         }, undefined, createSurfaceContextFixture({ reducedMotion: true }));
@@ -1593,6 +1605,12 @@ describe('Design Panel journeys from the mounted card', () => {
                 field!.dispatchEvent(new Event('input', { bubbles: true }));
             });
             await page.click('Post comment');
+            if (commentAttempt === 1) {
+                expect(page.element.querySelector('[role="alert"]')?.textContent)
+                    .toBe('This item’s encryption changed. Reopen it and start a new comment; your text is kept.');
+                expect(page.element.querySelector('textarea')?.value).toBe(text);
+                await page.click('Post comment');
+            }
             await vi.waitFor(() => expect(comments(page.element)).toContain(text));
         }
         expect(comments(page.element)).toContain('2');
