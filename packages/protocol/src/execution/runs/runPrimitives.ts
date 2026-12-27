@@ -33,6 +33,13 @@ export const ExecutionRunPermissionRequestIdentitySchema = lazyZodSchema(() => z
   nativeChoices: z.optional(z.nullable(NativePermissionChoicesV1Schema)),
 }));
 
+/** The same request where the Home reads it in clear: which and since when. What it offers can name commands and files. */
+export function projectExecutionRunPermissionRequestWitness({ requestId, createdAt }: Readonly<{ requestId: string; createdAt: number }>) {
+  return { requestId, createdAt };
+}
+export const ExecutionRunPermissionRequestWitnessSchema = lazyZodSchema(() => z.pipe(
+  ExecutionRunPermissionRequestIdentitySchema, z.transform(projectExecutionRunPermissionRequestWitness)));
+
 export const ExecutionRunIntentSchema = lazyZodSchema(() => z.enum([
   'review',
   'plan',

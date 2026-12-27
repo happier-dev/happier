@@ -14,6 +14,7 @@ import type { Socket } from 'socket.io-client';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+import { ExecutionRunFollowOriginalV1Schema, resolveExecutionRunFollowOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { projectExecutionRunSessionUpdateState } from '@/agent/runtime/bridges/executionRun/publicState';
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import { reloadConfiguration } from '@/configuration';
@@ -136,10 +137,27 @@ describe('Machine Run get through the shared registered handler', () => {
         const frontier = await invoke(SESSION_RPC_METHODS.EXECUTION_RUN_FOLLOW_FRONTIER,
             { sessionId: 'hosting-session', runId: 'active-session-run' });
         expect(frontier).toEqual({ sessionId: 'hosting-session', runId: 'active-session-run', status: 'running', terminalEventId: null });
-        await retainExecutionRunState({ ...run, runId: 'active-session-run', sessionId: 'hosting-session', status: 'running',
-            finishedAtMs: undefined, attention: { kind: 'permission_required', requestIds: ['run-permission'], requests: [{ requestId: 'run-permission', createdAt: 1 }] } });
-        expect(ExecutionRunFollowFrontierResponseSchema.parse(await invoke(SESSION_RPC_METHODS.EXECUTION_RUN_FOLLOW_FRONTIER,
-            { sessionId: 'hosting-session', runId: 'active-session-run' })))
+        const attention = { kind: 'permission_required' as const, requestIds: ['run-permission'], requests: [{ requestId: 'run-permission', createdAt: 1,
+            nativeChoices: { requirementId: 'command', source: 'native', choices: [{ id: 'always', label: 'Always allow private-command /private/project',
+                decision: 'approved_for_session' as const, scope: 'session' as const, rulePreview: 'private-command:*',
+                response: { approved: true } }] } }] };
+        const activeRun = { ...run, runId: 'active-session-run', sessionId: 'hosting-session', status: 'running' as const, finishedAtMs: undefined, attention };
+        await retainExecutionRunState(activeRun);
+        const clearAttention = { kind: 'permission_required', requestIds: ['run-permission'], requests: [{ requestId: 'run-permission', createdAt: 1 }] };
+        const attentionFrontier = await invoke(SESSION_RPC_METHODS.EXECUTION_RUN_FOLLOW_FRONTIER,
+            { sessionId: 'hosting-session', runId: 'active-session-run' });
+        // The Home reads these three in clear: when somebody is needed, never what an open question offers.
+        expect.soft((attentionFrontier as { attention?: unknown }).attention).toStrictEqual(clearAttention);
+        const earlierFrontier = { sessionId: 'hosting-session', runId: 'active-session-run', status: 'running', terminalEventId: null, attention };
+        expect.soft(ExecutionRunFollowFrontierResponseSchema.parse(earlierFrontier).attention).toStrictEqual(clearAttention);
+        const occurrence = { ...resolveExecutionRunFollowOccurrenceV1(earlierFrontier)! };
+        expect.soft(occurrence.original).toMatchObject({ permissionRequests: clearAttention.requests });
+        expect.soft(JSON.stringify(occurrence)).not.toContain('private-command');
+        expect.soft(ExecutionRunFollowOriginalV1Schema.parse({ source: { kind: 'execution_run', sessionId: 'hosting-session', runId: 'active-session-run' },
+            permissionRequests: attention.requests })).toMatchObject({ permissionRequests: clearAttention.requests });
+        expect.soft(JSON.stringify(ExecutionRunFollowOriginalV1Schema.parse({ source: { kind: 'execution_run', sessionId: 'hosting-session', runId: 'active-session-run' },
+            permissionRequests: attention.requests }))).not.toContain('private-command');
+        expect(ExecutionRunFollowFrontierResponseSchema.parse(attentionFrontier))
             .toMatchObject({ status: 'running', terminalEventId: null, attention: { kind: 'permission_required', requestIds: ['run-permission'] } });
         await retainExecutionRunState({ ...run, runId: 'active-session-run', sessionId: 'hosting-session', status: 'running', finishedAtMs: undefined });
         expect(ExecutionRunFollowFrontierResponseSchema.parse(await invoke(SESSION_RPC_METHODS.EXECUTION_RUN_FOLLOW_FRONTIER,
@@ -194,6 +212,11 @@ describe('Machine Run get through the shared registered handler', () => {
         // A frame written by an earlier computer is cleaned where Home and App read it.
         expect.soft(JSON.stringify(ExecutionRunSessionUpdateStateSchema.parse(voiceRun))).not.toContain(voicePolicy.welcome.text);
         expect(ExecutionRunGetResponseSchema.parse({ run: voiceRun }).run.voicePolicy).toEqual(voicePolicy);
+        const askingRun = { ...privateRead.run, attention };
+        for (const update of [projectExecutionRunSessionUpdateState(askingRun), ExecutionRunSessionUpdateStateSchema.parse(askingRun)]) {
+            expect.soft(update.attention).toStrictEqual(clearAttention);
+        }
+        expect(ExecutionRunGetResponseSchema.parse({ run: askingRun }).run.attention).toEqual(attention);
         const display = { title: 'Check the private plan', participantLabel: 'Private reviewer' };
         const titledRun = { ...privateRead.run, display };
         for (const update of [projectExecutionRunSessionUpdateState(titledRun), ExecutionRunSessionUpdateStateSchema.parse(titledRun)]) {

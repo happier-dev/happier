@@ -8,7 +8,7 @@ import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js'
 import { FiniteCommandFailureDetailsV1Schema } from '../../actions/operations/finiteCommandFailureV1.js';
 import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { ExecutionRunPreparedInstructionsForSchema } from './runPrimitives.js';
-import { ExecutionRunAttentionKindSchema, ExecutionRunPermissionRequestIdentitySchema } from './runPrimitives.js';
+import { ExecutionRunAttentionKindSchema, ExecutionRunPermissionRequestIdentitySchema, projectExecutionRunPermissionRequestWitness } from './runPrimitives.js';
 import { ExecutionRunTransportErrorCodeSchema, ExecutionRunUsageV1Schema } from './runPrimitives.js';
 export { ExecutionRunTransportErrorCodeSchema, type ExecutionRunTransportErrorCode } from './runPrimitives.js';
 
@@ -353,6 +353,11 @@ export const ExecutionRunPermissionAttentionSchema = lazyZodSchema(() => z.stric
   && new Set(value.requests.map(request => request.requestId)).size === value.requests.length
   && value.requests.every(request => value.requestIds.includes(request.requestId)), { message: 'Permission occurrence identities must match request ids' })));
 
+/** Attention where the Home reads it in clear, also when an earlier computer sends more. */
+const ExecutionRunAttentionWitnessSchema = lazyZodSchema(() => z.pipe(ExecutionRunPermissionAttentionSchema,
+  z.transform(({ requests, ...attention }) => ({ ...attention,
+    ...(requests ? { requests: requests.map(projectExecutionRunPermissionRequestWitness) } : {}) }))));
+
 /** Attention without the request identities needed to answer the Run. */
 export const ExecutionRunAttentionKindsSchema = lazyZodSchema(() => z.array(z.enum(['permission', 'user_action'])).check(z.maxLength(2)));
 
@@ -466,12 +471,13 @@ export type ExecutionRunPublicState = z.infer<typeof ExecutionRunPublicStateSche
 
 /**
  * Run state on the Session socket, which the server reads in clear in every
- * Account mode. Turns carry only their witness; results, errors, the Run's title and
- * label, and Voice's policy (with the person's own greeting) stay on Run reads, also when
+ * Account mode. Turns and open requests carry only their witness; results, errors, what a
+ * request offers, the Run's title and label, and Voice's policy (with the person's own greeting) stay on Run reads, also when
  * an earlier computer sends them.
  */
 export const ExecutionRunSessionUpdateStateSchema = lazyZodSchema(() => z.looseObject({
   ...ExecutionRunPublicStateSchema.shape,
+  attention: z.optional(ExecutionRunAttentionWitnessSchema),
   display: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
   voicePolicy: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
   error: z.optional(z.pipe(ExecutionRunErrorSchema, z.transform((error): ExecutionRunError => ({
@@ -572,7 +578,7 @@ const executionRunFollowFrontierResponseFields = () => ({
   terminalEventId: z.nullable(z.string().check(z.minLength(1))),
   /** Clear Home reads get recovery metadata, never native diagnostic content. */
   runtimeIssueV1: z.optional(z.pipe(SessionRuntimeIssueV1Schema, z.transform(projectSessionRuntimeIssueMetadataV1))),
-  attention: z.optional(ExecutionRunPermissionAttentionSchema),
+  attention: z.optional(ExecutionRunAttentionWitnessSchema),
   outputs: z.optional(z.array(ExecutionRunFollowOutputV1Schema)),
 });
 export const ExecutionRunFollowFrontierResponseSchema = lazyZodSchema(() => z.union([

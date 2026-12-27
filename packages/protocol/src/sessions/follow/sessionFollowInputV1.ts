@@ -8,7 +8,7 @@ import { SessionFollowSourceMessageV1Schema, SessionFollowSourceRequestsV1Schema
   type SessionFollowSourceTurnV1 } from './sessionFollowSourceOccurrenceV1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { encodeBase64 } from '../../crypto/base64.js';
-import { ExecutionRunAttentionKindSchema, ExecutionRunPermissionRequestIdentitySchema, readExecutionRunAttentionRequestIds } from '../../execution/runs/runPrimitives.js';
+import { ExecutionRunAttentionKindSchema, ExecutionRunPermissionRequestWitnessSchema, projectExecutionRunPermissionRequestWitness, readExecutionRunAttentionRequestIds } from '../../execution/runs/runPrimitives.js';
 import { ExecutionRunFollowSourceV1Schema } from './sessionDeliveryMuteV1.js';
 import { ExecutionRunOutputRefV1Schema } from '../../reviews/reviewNarration.js';
 import { ScmDiffSummaryOutputStateSchema } from '../../scm/diffSummary.js';
@@ -25,7 +25,7 @@ const ExecutionRunFollowTerminalOriginalV1Schema = lazyZodSchema(() => z.strictO
 }));
 const ExecutionRunFollowPermissionOriginalV1Schema = lazyZodSchema(() => z.strictObject({
   source: ExecutionRunFollowSourceV1Schema,
-  permissionRequests: z.array(ExecutionRunPermissionRequestIdentitySchema).check(z.minLength(1), z.refine(requests =>
+  permissionRequests: z.array(ExecutionRunPermissionRequestWitnessSchema).check(z.minLength(1), z.refine(requests =>
     requests.every((request, index) => index === 0 || requests[index - 1]!.requestId < request.requestId),
     { message: 'Permission identities must be sorted and unique' })),
 }));
@@ -172,7 +172,7 @@ export function resolveExecutionRunFollowOccurrenceV1(frontier: Readonly<{
   if (frontier.status === 'running') {
     const type = frontier.attention?.kind === 'user_action_required' ? 'decision' : 'approval';
     const requestIds = readExecutionRunAttentionRequestIds(frontier.attention, type);
-    const permissionRequests = (frontier.attention?.requests ?? []).filter(request => requestIds.includes(request.requestId)).sort((left, right) =>
+    const permissionRequests = (frontier.attention?.requests ?? []).filter(request => requestIds.includes(request.requestId)).map(projectExecutionRunPermissionRequestWitness).sort((left, right) =>
       left.requestId < right.requestId ? -1 : left.requestId > right.requestId ? 1 : 0);
     return permissionRequests.length ? { original: { source, permissionRequests }, event: {
       kind: 'needs_you', type,
