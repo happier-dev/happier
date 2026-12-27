@@ -89,6 +89,19 @@ describe('native Tailscale operator refusal projections', () => {
     });
   });
 
+  it('keeps the discovered Tailscale mount in reachable Home addresses', async () => {
+    native.refusedCommand = 'disable';
+    const candidates = await collectCurrentMachineReachableServerUrlCandidates({
+      localServerUrl: 'http://127.0.0.1:46001', env: { HAPPIER_TAILSCALE_BIN: 'qb269-tailscale' },
+    }, {
+      getNetworkInterfaces: () => ({}),
+      canConnectToTcpEndpoint: async () => false,
+    });
+    expect(candidates).toContainEqual(expect.objectContaining({
+      url: 'https://machine.tailnet.ts.net/__happier/transfer', source: 'tailscale-serve',
+    }));
+  });
+
   it('reports the typed discovery cause while retaining reachable LAN candidates', async () => {
     native.refusedCommand = 'serve-status';
     const onTailscaleFailure = vi.fn();

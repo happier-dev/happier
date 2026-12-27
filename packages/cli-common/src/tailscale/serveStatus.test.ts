@@ -96,6 +96,19 @@ describe('parseTailscaleServeHttpsBaseUrlForPort', () => {
 });
 
 describe('tailscaleServeHttpsUrlForInternalServerUrlFromStatus', () => {
+  it('preserves the matched mount and its HTTPS listener port', () => {
+    const status = [
+      'https://other.tailnet.ts.net',
+      '|-- /home proxy http://localhost:3006',
+      'https://home.tailnet.ts.net:8443',
+      '|-- / proxy http://localhost:8080',
+      '|-- /home/ proxy http://localhost:3005',
+    ].join('\n');
+
+    expect(tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, 'http://127.0.0.1:3005'))
+      .toBe('https://home.tailnet.ts.net:8443/home');
+  });
+
   it('matches the comparable public URL for a loopback upstream by port', () => {
     const status = [
       'https://wrong.tailnet.ts.net',

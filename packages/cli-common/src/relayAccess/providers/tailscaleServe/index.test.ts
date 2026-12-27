@@ -145,7 +145,7 @@ describe('tailscaleServeRelayAccessProvider', () => {
 
     expect(res).toEqual({
       state: 'enabled',
-      shareUrl: 'https://machine.tailnet.ts.net:8443',
+      shareUrl: 'https://machine.tailnet.ts.net:8443/__happier/transfer',
     });
   });
 

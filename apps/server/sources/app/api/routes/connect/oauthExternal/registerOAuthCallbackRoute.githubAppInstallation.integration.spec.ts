@@ -33,8 +33,11 @@ import { createExternalAuthorizeUrl } from "./createExternalAuthorizeUrl";
 import { resolveOAuthRuntimeById } from "@/app/auth/providers/identityProviderCatalog";
 import {
     beginGitHubAppManifestSetup,
+    consumeGitHubAppManifestLaunch,
     managedGitHubAppUserAuthorizationCallbackUrl,
 } from "@/app/integrations/github/githubManagedAppManifest";
+import { inferTailscaleServePublicServerUrl } from "@/app/integrations/tailscale/tailscaleServePublicUrlInference";
+import { readHomeConfigEnv, setHomeSettings } from "@/app/home/settings/homeSettings";
 import { registerManagedGitHubAppRoutes } from "@/app/integrations/github/githubManagedAppRoutes";
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
 import { auth } from "@/app/auth/auth";
@@ -92,6 +95,7 @@ describe("OAuth callback GitHub App installation verification", () => {
     afterEach(async () => {
         harness.resetEnv();
         await db.repeatKey.deleteMany();
+        await db.homeSettings.deleteMany();
         // Verifying an installation also materializes its managed identity provider, and that
         // reference is `onDelete: Restrict` so the installation stays immutable while consumed.
         // Tear down in dependency order rather than weakening the constraint.
@@ -193,6 +197,39 @@ describe("OAuth callback GitHub App installation verification", () => {
         } finally {
             await app.close();
         }
+    });
+
+    it.each(["/", "/home"])("uses a discovered and saved Tailscale address at mount %s for the GitHub App callback", async mount => {
+        harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: undefined });
+        const account = await db.account.create({
+            data: { publicKey: "manifest-tailscale-address", homeRole: "owner", status: "active" },
+        });
+        const discovered = await inferTailscaleServePublicServerUrl({ PORT: "3005" }, {
+            runTailscaleServeStatus: async () => `https://home.tailnet.ts.net\n|-- ${mount} proxy http://localhost:3005`,
+        });
+        const address = mount === "/" ? "https://home.tailnet.ts.net" : "https://home.tailnet.ts.net/home";
+        expect(discovered).toBe(address);
+        const saved = await setHomeSettings({
+            actorAccountId: account.id,
+            write: { expectedRevision: 0, values: { HAPPIER_PUBLIC_SERVER_URL: discovered! } },
+        });
+        expect(saved.status).toBe("applied");
+
+        const callbackFrom = async (env: NodeJS.ProcessEnv) => {
+            const started = await beginGitHubAppManifestSetup({
+                actorAccountId: account.id, owner: { kind: "home" }, appName: "Happier App",
+                githubOwner: { kind: "account" }, env,
+            });
+            if (started.status !== "ready") throw new Error(started.status);
+            const handle = new URL(started.authorizeUrl).searchParams.get("handle") ?? "";
+            const launch = await consumeGitHubAppManifestLaunch(handle);
+            if (!launch) throw new Error("Missing GitHub App launch");
+            return JSON.parse(launch.manifest).redirect_url;
+        };
+        expect(await callbackFrom(await readHomeConfigEnv({}))).toBe(`${address}/v1/oauth/github/callback`);
+        const explicit = "https://explicit.example.test/custom";
+        expect(await callbackFrom(await readHomeConfigEnv({ HAPPIER_PUBLIC_SERVER_URL: explicit })))
+            .toBe(`${explicit}/v1/oauth/github/callback`);
     });
 
     it("keeps a GitHub App manifest callback with an unreadable stored attempt on the Home", async () => {

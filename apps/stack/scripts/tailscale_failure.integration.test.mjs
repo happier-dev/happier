@@ -25,7 +25,7 @@ if (args[0] === 'serve' && (args[1] !== 'status' || process.env.TAILSCALE_TEST_R
   process.exit(1);
 }
 if (args[0] === 'serve' && args[1] === 'status') {
-  console.log('https://refusal-fixture.ts.net\\n|-- / proxy http://127.0.0.1:3005');
+  console.log('https://refusal-fixture.ts.net\\n|-- ' + (process.env.TAILSCALE_TEST_MOUNT || '/') + ' proxy http://127.0.0.1:3005');
   process.exit(0);
 }
 process.exit(1);
@@ -120,6 +120,20 @@ test('optional Serve enable preserves the canonical refusal for its caller', asy
     assertRefusal(error.failure);
     assert.equal(error.message.includes(privateMarker), false);
     return true;
+  });
+});
+
+test('public URL discovery keeps the mount and gives the configured address precedence', async t => {
+  const { env } = await refusalFixture(t);
+  withPatchedProcessEnv(t, { ...env, TAILSCALE_TEST_MOUNT: '/home' });
+  const input = {
+    internalServerUrl: 'http://127.0.0.1:3005', defaultPublicUrl: 'http://127.0.0.1:3005', allowEnable: false, env,
+  };
+  assert.deepEqual(await resolvePublicServerUrl(input), {
+    publicServerUrl: 'https://refusal-fixture.ts.net/home', source: 'tailscale-status',
+  });
+  assert.deepEqual(await resolvePublicServerUrl({ ...input, envPublicUrl: 'https://explicit.example.test/custom' }), {
+    publicServerUrl: 'https://explicit.example.test/custom', source: 'env',
   });
 });
 

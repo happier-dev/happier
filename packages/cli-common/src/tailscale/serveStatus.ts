@@ -208,7 +208,10 @@ export function extractTailscaleServeHttpsUrl(serveStatusText: string): string |
   return normalizeHttpsUrl(match[0]);
 }
 
-export function parseTailscaleServeHttpsBaseUrlForPort(statusText: string, port: number): string | null {
+function parseTailscaleServeHttpsRouteForPort(statusText: string, port: number): {
+  baseUrl: string;
+  mount: string | null;
+} | null {
   const wantedPort = Number.isFinite(port) && port > 0 ? String(Math.trunc(port)) : '';
   if (!wantedPort) return null;
 
@@ -228,11 +231,15 @@ export function parseTailscaleServeHttpsBaseUrlForPort(statusText: string, port:
     const proxyTarget = tryParseProxyTargetFromLine(line);
     if (!proxyTarget) continue;
     if (proxyTarget.port === wantedPort) {
-      return currentBase;
+      return { baseUrl: currentBase, mount: tryParseServePathFromLine(line) };
     }
   }
 
   return null;
+}
+
+export function parseTailscaleServeHttpsBaseUrlForPort(statusText: string, port: number): string | null {
+  return parseTailscaleServeHttpsRouteForPort(statusText, port)?.baseUrl ?? null;
 }
 
 export function tailscaleServeHttpsUrlForOwnedConfigFromStatus(params: Readonly<{
@@ -327,12 +334,16 @@ export function tailscaleServeHttpsUrlForInternalServerUrlFromStatus(
   try {
     const port = new URL(raw).port;
     if (port) {
-      return (
-        parseTailscaleServeHttpsBaseUrlForPort(serveStatusText, Number(port)) ??
-        (tailscaleServeStatusMatchesInternalServerUrl(serveStatusText, internalServerUrl)
-          ? extractTailscaleServeHttpsUrl(serveStatusText)
-          : null)
-      );
+      const route = parseTailscaleServeHttpsRouteForPort(serveStatusText, Number(port));
+      if (route) {
+        if (!route.mount || route.mount === '/') return route.baseUrl;
+        const publicUrl = new URL(route.baseUrl);
+        publicUrl.pathname = route.mount;
+        return publicUrl.href;
+      }
+      return tailscaleServeStatusMatchesInternalServerUrl(serveStatusText, internalServerUrl)
+        ? extractTailscaleServeHttpsUrl(serveStatusText)
+        : null;
     }
   } catch {
     // fall through to the looser match below
