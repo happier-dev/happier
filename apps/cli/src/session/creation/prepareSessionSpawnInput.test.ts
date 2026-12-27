@@ -202,6 +202,62 @@ it.each([true, false])('uses the receiving Machine catalog to prepare a contribu
   }));
 });
 
+it('selects the requester’s Connected Account for an Agent declared only by the receiving Machine', async () => {
+  const requester = { token: 'remote-agent-requester', encryption: null, credentialProvenance: 'stored_session' as const };
+  const home = { serverId: 'home', serverHttpBaseUrl: 'https://home.test' };
+  const executionTarget = { serverId: home.serverId, machineId: 'plugin-machine' };
+  const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'fixture.remote-agent', localId: 'helper' } };
+  const agentId = 'fixture.remote-agent/helper';
+  const service = { pluginId: 'fixture.remote-agent', localId: 'login' };
+  const serviceId = 'fixture.remote-agent/login';
+  vi.spyOn(machineRpc, 'callMachineRpc').mockResolvedValue(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+    protocolVersion: 1,
+    projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
+      [agentId]: { id: agentId, identity: agentTarget.identity, connectedAccounts: [{
+        purpose: 'login', service, credentialKinds: ['token'], materializationKinds: ['environment'],
+      }] },
+    } },
+  }));
+  vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });
+  let ambiguous = false;
+  vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    if (path.includes('/connected-metadata/')) return { status: 200, data: { status: 'absent' } };
+    expect(path).toBe('/v1/account/profile');
+    expect(config?.headers?.Authorization).toBe(`Bearer ${requester.token}`);
+    return { status: 200, data: { id: 'requester', connectedAccountsV4: [{
+      ref: { service, accountId: 'work' }, status: 'connected', kind: 'token', authenticationModeId: 'token',
+      revisionSemantics: 'legacy_unfenced', credentialRevision: null, configurationReady: true, configurationRevision: null,
+    }], connectedAccountGroupsV4: ambiguous ? [{
+      v: 1, ref: { service, groupId: 'work' }, displayName: 'Work group', incarnation: 'fixture-group',
+      policy: { autoSwitch: false }, activeConnectedAccountId: 'work', generation: 1, runtimeStateRevision: 0,
+      state: {}, createdAt: 1, updatedAt: 1, members: [{ v: 1, connectedAccountId: 'work', priority: 0,
+        enabled: true, state: {}, createdAt: 1, updatedAt: 1 }],
+    }] : [] } };
+  });
+  const operation = createInvocationSavedSecretOperationContextV1({ credentials: requester, serverHttpBaseUrl: home.serverHttpBaseUrl,
+    isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
+      loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
+      scopeKey: resolveAccountSettingsScopeKeyForToken(requester.token) } });
+  const deps = createCliActionDeps({ credentials: requester, token: requester.token, mode: 'plain',
+    sessionId: '', ctx: null, ...home, serverIdentityId: home.serverId, savedSecretOperationContext: operation });
+  const input = { executionTarget, agentTarget, directory: { kind: 'path' as const, path: '/repo' } };
+  const context = { surface: 'cli', authority: 'present_user' } as const;
+  const shorthand = { kind: 'connected', id: 'work', selection: null, serviceId: null } as const;
+  const bindings = { input: { connectedServices: { v: 2, bindingsByServiceId: {
+    [serviceId]: { source: 'connected', selection: 'profile', profileId: 'work' },
+  } } } };
+  await expect(deps.prepareSessionSpawnNewInput!({ ...input,
+    connectedServicesAuthIntent: { ...shorthand, selection: 'profile', serviceId },
+  }, context)).resolves.toMatchObject(bindings);
+  await expect(deps.prepareSessionSpawnNewInput!({ ...input, connectedServicesAuthIntent: shorthand }, context))
+    .resolves.toMatchObject(bindings);
+  ambiguous = true;
+  await expect(deps.prepareSessionSpawnNewInput!({ ...input, connectedServicesAuthIntent: shorthand }, context))
+    .rejects.toMatchObject({ errorCode: 'connected_service_auth_ambiguous', effectAttempted: false });
+});
+
 it('admits ordinary Session creation at both wire boundaries without sending the captured Account snapshot', async () => {
   const credentials = { token: 'requester-token', encryption: null, credentialProvenance: 'stored_session' as const };
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://home.test',

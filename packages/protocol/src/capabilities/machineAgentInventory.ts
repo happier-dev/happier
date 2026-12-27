@@ -10,7 +10,7 @@ import { AcpPlatformFitV1Schema } from '../acp/catalog/registry/acpPlatformFitV1
 import { isNewerVersion } from '../updates/versionComparison.js';
 import { buildConfiguredAcpAgentSelectionV1, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '../agents/executionTargetV1.js';
 import { agentRoutingIdAddressesContributionIdentityV1, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
-import { buildQualifiedPluginContributionKey } from '../plugins/contributionKey.js';
+import { buildQualifiedPluginContributionKey, resolveBundledAgentRoutingIdForContributionIdentityV1 } from '../plugins/contributionKey.js';
 
 /** Caller-owned executable facts only. Inventory never carries environment or secret material. */
 export const MachineAcpInventoryDefinitionSchema = lazyZodSchema(() => z.strictObject({
@@ -168,17 +168,23 @@ export type MachineAgentInventoryTargetV1 =
   | Readonly<{ kind: 'agent'; identity: PluginContributionIdentityV1; definitionId?: string }>
   | Readonly<{ kind: 'backend'; backendId: string; configuredBackendId?: string }>;
 
-/** The inventory row a target runs as; a plugin Agent may be keyed by its local or qualified id. */
+/** Find the inventory row by qualified identity or its exact bundled routing alias. */
 export function findMachineAgentInventoryItemForTargetV1<T extends Readonly<{ agentId: string; definitionId?: string }>>(
   items: readonly T[],
   target: MachineAgentInventoryTargetV1,
 ): T | undefined {
-  const keys = new Set(target.kind === 'agent'
-    ? [target.identity.localId, buildQualifiedPluginContributionKey(target.identity)].map(agentId => buildMachineAgentInventoryKey({
-      agentId, ...(target.definitionId === undefined ? {} : { definitionId: target.definitionId }) }))
-    : [buildMachineAgentInventoryKey({ agentId: target.backendId,
-      ...(target.configuredBackendId === undefined ? {} : { definitionId: target.configuredBackendId }) })]);
-  return items.find(item => keys.has(buildMachineAgentInventoryKey(item)));
+  if (target.kind === 'backend') {
+    const key = buildMachineAgentInventoryKey({ agentId: target.backendId, definitionId: target.configuredBackendId });
+    return items.find(item => buildMachineAgentInventoryKey(item) === key);
+  }
+  const { identity, definitionId } = target;
+  const key = buildMachineAgentInventoryKey({ agentId: buildQualifiedPluginContributionKey(identity), definitionId });
+  const alias = resolveBundledAgentRoutingIdForContributionIdentityV1(identity);
+  const aliasKey = alias === null ? null : buildMachineAgentInventoryKey({ agentId: alias, definitionId });
+  return items.find(item => {
+    const itemKey = buildMachineAgentInventoryKey(item);
+    return itemKey === key || itemKey === aliasKey;
+  });
 }
 
 /** A failed probe carries no installation or readiness facts. */

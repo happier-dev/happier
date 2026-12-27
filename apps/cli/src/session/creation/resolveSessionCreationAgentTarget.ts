@@ -66,6 +66,11 @@ export function resolveSessionCreationAgentTarget(
 export type ReadMachineAgentProjection = (target: SessionExecutionTargetV1, context: ActionExecutorContext) =>
   Promise<PluginProjectionV2 | null>;
 
+export type SessionCreationAgentConnectedAccounts = Readonly<{
+  connectedAccountServiceIds: readonly string[];
+  projectedConnectedAccounts?: NonNullable<PluginProjectionV2['agentsById'][string]['connectedAccounts']>;
+}>;
+
 /** The receiving daemon owns admission. Standalone preparation can read its published Agent declarations. */
 export async function readSessionCreationAgentTarget(input: Readonly<{
   agentTarget: AgentExecutionTargetV1;
@@ -73,9 +78,7 @@ export async function readSessionCreationAgentTarget(input: Readonly<{
   context: ActionExecutorContext;
   localMachineId?: string;
   readMachineAgentProjection?: ReadMachineAgentProjection;
-}>): Promise<(NonNullable<ReturnType<typeof resolveSessionCreationAgentTarget>> & {
-  connectedAccountServiceIds: readonly string[];
-}) | null> {
+}>): Promise<(NonNullable<ReturnType<typeof resolveSessionCreationAgentTarget>> & SessionCreationAgentConnectedAccounts) | null> {
   const { agentTarget, executionTarget, context, localMachineId, readMachineAgentProjection } = input;
   const admitted = localMachineId === executionTarget.machineId
     ? await readAdmittedAgentCatalogSnapshotForRequest({ pluginId: agentTarget.identity.pluginId, signal: context.signal })
@@ -101,7 +104,8 @@ export async function readSessionCreationAgentTarget(input: Readonly<{
   );
   const declaration = agentId ? projection.agentsById[agentId] : undefined;
   if (!declaration) return null;
+  const projectedConnectedAccounts = declaration.connectedAccounts ?? [];
   return { agentId: declaration.id, backendTarget: projectResolvedAgentBackendTarget(agentTarget, declaration.id),
     nativeSandboxAvailable: declaration.capabilities?.nativeSandbox?.off === true,
-    connectedAccountServiceIds: readAgentConnectedAccountServiceKeysV1(declaration.connectedAccounts ?? []) };
+    connectedAccountServiceIds: readAgentConnectedAccountServiceKeysV1(projectedConnectedAccounts), projectedConnectedAccounts };
 }

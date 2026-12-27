@@ -29,7 +29,8 @@ import { createRequesterSettingsUnavailableError } from '@/settings/secrets/save
 import { readSessionStartConnectedServiceFacts, readTokenOwnerContext, readUnchosenSessionStartAccounts } from './readSessionStartConnectedServiceFacts';
 import { readSessionStartSourceV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import { readSessionSpawnMemberDefaults } from './readSessionSpawnMemberDefaults';
-import { readDefaultSessionAgentTarget, readSessionCreationAgentTarget, type ReadMachineAgentProjection } from './resolveSessionCreationAgentTarget';
+import { readDefaultSessionAgentTarget, readSessionCreationAgentTarget, type ReadMachineAgentProjection,
+  type SessionCreationAgentConnectedAccounts } from './resolveSessionCreationAgentTarget';
 import { prepareOriginalAccountManagedPresetAcquire } from '@/api/managedPresetOrigination';
 import { isManagedPresetAcquireInputV1, type ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ManagedControllerAccessV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -39,11 +40,16 @@ function unavailable(reason: string): never {
     details: { reason }, effectAttempted: false });
 }
 
+type ListConnectedServices = NonNullable<ActionExecutorDeps['spawnConnectedServicesList']>;
+export type ListSessionSpawnConnectedServices = (
+  ...args: [...Parameters<ListConnectedServices>, selectedAgent?: SessionCreationAgentConnectedAccounts]
+) => ReturnType<ListConnectedServices>;
+
 /** Settle authored launch auth with the inventory transport of the original requester. */
 export async function resolveSessionSpawnConnectedServices(
   input: Pick<SessionSpawnNewActionAuthoringInputV2, 'connectedServicesAuthIntent'>,
   agentId: string,
-  listInventory: NonNullable<ActionExecutorDeps['spawnConnectedServicesList']>,
+  listInventory: ListConnectedServices,
   supportedServiceIds: readonly string[] = resolveCatalogAgentConnectedAccountServiceIds(agentId),
 ) {
   const intent = input.connectedServicesAuthIntent;
@@ -59,7 +65,7 @@ export async function resolveSessionSpawnConnectedServices(
 export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home: Readonly<{
   serverId: string; serverHttpBaseUrl: string;
 }>, inventory: Readonly<{
-  spawnConnectedServicesList: NonNullable<ActionExecutorDeps['spawnConnectedServicesList']>;
+  spawnConnectedServicesList: ListSessionSpawnConnectedServices;
   readMachineAgentProjection?: ReadMachineAgentProjection;
 }>): NonNullable<ActionExecutorDeps['prepareSessionSpawnNewInput']> {
   return async (rawInput, context, requestedDocuments, openProjectStart) => {
@@ -197,7 +203,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
           ? resolveSessionSpawnConnectedServices(
               { connectedServicesAuthIntent: input.connectedServicesAuthIntent },
               agent.agentId,
-              (args) => inventory.spawnConnectedServicesList(args, context),
+              (args) => inventory.spawnConnectedServicesList(args, context, agent),
               agent.connectedAccountServiceIds,
             )
           : null)
@@ -266,7 +272,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       ? prefetchedConnectedServicesPromise !== null
         ? await prefetchedConnectedServicesPromise
         : await resolveSessionSpawnConnectedServices({ connectedServicesAuthIntent }, resolvedAgent.agentId,
-          args => inventory.spawnConnectedServicesList(args, context), resolvedAgent.connectedAccountServiceIds)
+          args => inventory.spawnConnectedServicesList(args, context, resolvedAgent), resolvedAgent.connectedAccountServiceIds)
       : null;
     // The reviewed child already names this Machine in executionTarget. Keep
     // its operand intact when defaults only repeat that same explicit choice.

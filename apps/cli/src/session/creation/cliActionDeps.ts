@@ -89,6 +89,7 @@ import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secret
 import { canReadPrivateSessionDefaults, createCliManagedSessionDefaultsContextLoader,
   readSessionCreationAccountSettingsContext, readSessionCreationPoolAuthoring } from './cliManagedSessionDefaultsContext';
 import type { ReadMachineAgentProjection } from './resolveSessionCreationAgentTarget';
+import type { ListSessionSpawnConnectedServices } from './prepareSessionSpawnInput';
 import { resolveConnectedServicesLaunchAuth } from '@happier-dev/protocol/connect/resolveConnectedServicesLaunchAuthV1';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connectedServiceBindings';
 import { readSessionSpawnModelChoice } from '@happier-dev/protocol/actions/executor/sessionSpawn';
@@ -133,7 +134,7 @@ export function createCliSpawnActionDeps(
     readRoleSources: RoleSourceReader;
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
     roleSettingsProvider: RuntimeActionSettingsProvider;
-    spawnConnectedServicesList: NonNullable<ActionExecutorDeps['spawnConnectedServicesList']>;
+    spawnConnectedServicesList: ListSessionSpawnConnectedServices;
     prepareSessionInitialAutomations: PrepareSessionInitialAutomations;
   }>,
 ): SpawnActionDeps {

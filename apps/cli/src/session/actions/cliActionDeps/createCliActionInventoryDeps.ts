@@ -38,6 +38,7 @@ import type { AcpCatalogUnavailableError, requireReadyAcpCatalog } from '@/agent
 import type { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
+import type { SessionCreationAgentConnectedAccounts } from '@/session/creation/resolveSessionCreationAgentTarget';
 import { readCliActionBoundSessionId, type createCliBoundSessionMetadataReader } from '../resolveCliActionCallerSession';
 import type { listCurrentAccountMachines } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import type { listServerProfiles } from '@/server/serverProfiles';
@@ -1012,10 +1013,10 @@ export function createCliActionInventoryDeps(params: Readonly<{
         available: accountSettings !== null,
       });
     },
-    spawnConnectedServicesList: async (args, context) => {
+    spawnConnectedServicesList: async (args, context, selectedAgent?: SessionCreationAgentConnectedAccounts) => {
       const normalizedAgentId = normalizeStringValue((args as { agentId?: unknown }).agentId);
       const [{ applyProjectedCredentialKindRestrictions }, { resolveSpawnConnectedServicesDefaults }, { readActiveConnectedAccountCatalog }, { fetchAccountProfile }, { resolveCatalogAgentConnectedAccountServiceIds }] = await Promise.all([import("@happier-dev/agents"), import("@/session/services/spawnConnectedServicesDefaults"), import("@/settings/connectedAccounts/hydrateConnectedAccountCatalog"), import("@/api/accountProfile"), import("@/agent/catalog/registry")]);
-      const supportedServiceIds = resolveCatalogAgentConnectedAccountServiceIds(normalizedAgentId);
+      const supportedServiceIds = selectedAgent?.connectedAccountServiceIds ?? resolveCatalogAgentConnectedAccountServiceIds(normalizedAgentId);
       if (supportedServiceIds.length === 0) {
         return { ...(normalizedAgentId ? { agentId: normalizedAgentId } : {}), supportedServiceIds: [], items: [] };
       }
@@ -1078,14 +1079,14 @@ export function createCliActionInventoryDeps(params: Readonly<{
       }, {});
       const { readCurrentContributionRegistry } = await import('@/agent/catalog/snapshot');
       const registry = readCurrentContributionRegistry();
-      const declaration = registry.agentDefinitionsById.get(agentId);
       const names = nameConnectedAccounts({ accounts: Object.values(profileOptionsByServiceId).flat(), labelsByKey,
         resolveServiceTitle: (service) => {
           const title = registry.connectedAccountDescriptorsById?.get(buildQualifiedPluginContributionKey(service))?.definition.title;
           return typeof title === 'string' ? title : title?.fallback;
         } });
-      const { projectAgentConnectedAccounts } = await import('@/plugins/projection/registry/projection/v2');
-      const connectedAccounts = declaration ? projectAgentConnectedAccounts(declaration) : [];
+      const declaration = selectedAgent?.projectedConnectedAccounts === undefined ? registry.agentDefinitionsById.get(agentId) : undefined;
+      const connectedAccounts = selectedAgent?.projectedConnectedAccounts ?? (declaration
+        ? (await import('@/plugins/projection/registry/projection/v2')).projectAgentConnectedAccounts(declaration) : []);
       const normalizedProfileOptionsByServiceId = applyProjectedCredentialKindRestrictions({ connectedAccounts, optionsByServiceId: Object.fromEntries(
         Object.entries(profileOptionsByServiceId).map(([serviceId, accounts]) => [
           serviceId,
