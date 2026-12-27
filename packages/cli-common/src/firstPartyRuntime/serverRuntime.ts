@@ -15,6 +15,7 @@ export {
     waitForPgliteDirLockRelease,
 } from './pgliteDirectoryLock.js';
 export {
+    inspectPgliteFormat,
     publishPgliteFormatUpgrade,
     readPgliteFormat,
     recoverPgliteFormatPublication,

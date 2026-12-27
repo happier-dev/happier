@@ -4,11 +4,14 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-    MYSQL_TRIGGER_MIGRATIONS,
+    readMysqlTriggerMigrations,
     runMysqlMigrationDeploy,
     type MysqlMigrationAdmissionDatabase,
-} from "./migrate.mysql.deploy";
+} from "../sources/migrations/mysqlMigrationAdmission";
 import { mysqlMigrationStoppedNotice } from "../sources/app/runtime/updaterMigrationAdmission";
+
+const migrationsDir = join(import.meta.dirname, "../prisma/mysql/migrations");
+const MYSQL_TRIGGER_MIGRATIONS = readMysqlTriggerMigrations(migrationsDir);
 
 type QueryResult = ReadonlyArray<Record<string, unknown>>;
 
@@ -91,7 +94,7 @@ describe("MySQL migration deploy admission", () => {
         const database = createDatabase([[{ table_count: 1n }], appliedMigrationRows()], "8.0.16");
         const deploy = vi.fn(async () => {});
 
-        await expect(runMysqlMigrationDeploy({ database, deploy })).rejects.toThrow(/MySQL 8\.0\.17/);
+        await expect(runMysqlMigrationDeploy({ migrationsDir, database, deploy })).rejects.toThrow(/MySQL 8\.0\.17/);
         expect(deploy).not.toHaveBeenCalled();
     });
 
@@ -99,7 +102,7 @@ describe("MySQL migration deploy admission", () => {
         const database = createDatabase([[{ table_count: 1n }], appliedMigrationRows()]);
         const deploy = vi.fn(async () => {});
 
-        await runMysqlMigrationDeploy({ database, deploy });
+        await runMysqlMigrationDeploy({ migrationsDir, database, deploy });
 
         expect(deploy).toHaveBeenCalledOnce();
         expect(database.query).toHaveBeenCalledTimes(3);
@@ -115,7 +118,7 @@ describe("MySQL migration deploy admission", () => {
         ]);
         const deploy = vi.fn(async () => {});
 
-        await expect(runMysqlMigrationDeploy({ database, deploy }))
+        await expect(runMysqlMigrationDeploy({ migrationsDir, database, deploy }))
             .rejects.toThrow("TRIGGER on AccountSessionFollow");
 
         expect(deploy).not.toHaveBeenCalled();
@@ -125,7 +128,7 @@ describe("MySQL migration deploy admission", () => {
         const database = createDatabase([[{ table_count: 1n }], appliedMigrationRows()]);
         const report = vi.spyOn(console, "error").mockImplementation(() => {});
         try {
-            await expect(runMysqlMigrationDeploy({ database, deploy: async () => { throw new Error("stopped"); } })).rejects.toThrow("stopped");
+            await expect(runMysqlMigrationDeploy({ migrationsDir, database, deploy: async () => { throw new Error("stopped"); } })).rejects.toThrow("stopped");
             expect(report).toHaveBeenCalledWith(mysqlMigrationStoppedNotice);
         } finally {
             report.mockRestore();
@@ -140,7 +143,7 @@ describe("MySQL migration deploy admission", () => {
         ]);
         const deploy = vi.fn(async () => {});
 
-        await expect(runMysqlMigrationDeploy({ database, deploy }))
+        await expect(runMysqlMigrationDeploy({ migrationsDir, database, deploy }))
             .rejects.toThrow(`${migration} has an unfinished failed Prisma record`);
 
         expect(deploy).not.toHaveBeenCalled();
@@ -163,6 +166,7 @@ describe("MySQL migration deploy admission", () => {
         const deploy = vi.fn(async () => {});
 
         await expect(runMysqlMigrationDeploy({
+            migrationsDir,
             database,
             deploy,
         })).rejects.toThrow("log_bin_trust_function_creators");
@@ -186,6 +190,7 @@ describe("MySQL migration deploy admission", () => {
         const deploy = vi.fn(async () => {});
 
         await runMysqlMigrationDeploy({
+            migrationsDir,
             database,
             deploy,
         });
@@ -209,7 +214,7 @@ describe("MySQL migration deploy admission", () => {
         ]);
         const deploy = vi.fn(async () => {});
 
-        await expect(runMysqlMigrationDeploy({ database, deploy }))
+        await expect(runMysqlMigrationDeploy({ migrationsDir, database, deploy }))
             .rejects.toThrow("TRIGGER on SessionFollowEdge");
 
         expect(deploy).not.toHaveBeenCalled();
@@ -225,6 +230,7 @@ describe("MySQL migration deploy admission", () => {
         const deploy = vi.fn(async () => {});
 
         await runMysqlMigrationDeploy({
+            migrationsDir,
             database,
             deploy,
         });
@@ -244,7 +250,7 @@ describe("MySQL migration deploy admission", () => {
         ]);
         const deploy = vi.fn(async () => {});
 
-        await expect(runMysqlMigrationDeploy({ database, deploy }))
+        await expect(runMysqlMigrationDeploy({ migrationsDir, database, deploy }))
             .rejects.toThrow(missingTrigger.name);
 
         expect(deploy).toHaveBeenCalledOnce();

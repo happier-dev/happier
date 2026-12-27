@@ -6,7 +6,7 @@ export type CreatePrismaMigrationLedgerClient = (
 ) => Promise<Readonly<{
     $connect(): Promise<void>;
     $disconnect(): Promise<void>;
-    $queryRawUnsafe(query: string): PromiseLike<readonly Readonly<Record<string, unknown>>[]>;
+    $queryRawUnsafe(query: string, ...values: unknown[]): PromiseLike<readonly Readonly<Record<string, unknown>>[]>;
 }>>;
 
 function isMissingMigrationTable(error: unknown): boolean {

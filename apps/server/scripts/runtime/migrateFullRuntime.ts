@@ -1,15 +1,16 @@
 import { deployServerMigrations } from "../../sources/migrations/deployServerMigrations";
-import { RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS } from '@happier-dev/cli-common/firstPartyRuntime/server';
+import {
+    inspectPgliteFormat,
+    readPgliteFormat,
+    RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS,
+} from '@happier-dev/cli-common/firstPartyRuntime/server';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { openPgliteMigrationSession } from '../pgliteMigrationSession';
-import {
-    assertMysqlMigrationServerVersion,
-    mysqlMigrationStoppedNotice,
-    readForwardRecoveryUpdaterRefusal,
-} from '../../sources/app/runtime/updaterMigrationAdmission';
+import { readForwardRecoveryUpdaterRefusal } from '../../sources/app/runtime/updaterMigrationAdmission';
+import { runMysqlMigrationDeploy } from '../../sources/migrations/mysqlMigrationAdmission';
 import type { DbProvider } from '../../sources/config/databaseProvider';
 import {
     assertPrismaMigrationName,
@@ -48,7 +49,7 @@ interface FullRuntimeMigrationLedgerCheckOptions {
 }
 
 export interface FullRuntimePgliteBoundary {
-    open(env: NodeJS.ProcessEnv, refuseFormatChange?: Error): Promise<Readonly<{
+    open(env: NodeJS.ProcessEnv, admitDatabase?: (databaseDir: string) => Promise<void>): Promise<Readonly<{
         databaseUrl: string;
         close(): Promise<void>;
     }>>;
@@ -61,6 +62,20 @@ function normalizeProvider(env: NodeJS.ProcessEnv): DbProvider {
     if (rawProvider === 'pglite') return 'pglite';
     if (rawProvider === 'sqlite') return 'sqlite';
     throw new Error(`[happier-server-migrate] unsupported database provider: ${rawProvider || '<empty>'}`);
+}
+
+/** Thrown inside the opening of a PGlite database that can't hold the migration, so that it stays unopened. */
+class MigrationKnownAbsent extends Error {}
+
+/** Looks only: a missing database isn't made, and one in the old format isn't converted. */
+async function admitPgliteLedgerRead(databaseDir: string, migrationName: string): Promise<void> {
+    const format = await inspectPgliteFormat(databaseDir);
+    if (format === '19') return;
+    // The migrations that end the way back came with PG19. A PG17 database can hold any other.
+    if (format === null || RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS.some(({ name }) => name === migrationName)) {
+        throw new MigrationKnownAbsent();
+    }
+    throw new Error(`[happier-server-migrate] cannot tell whether ${migrationName} is applied: ${databaseDir} is still in the PG17 format`);
 }
 
 export async function isFullRuntimeMigrationApplied({
@@ -77,10 +92,14 @@ export async function isFullRuntimeMigrationApplied({
     if (provider !== 'pglite' && !configuredDatabaseUrl) {
         throw new Error('[happier-server-migrate] DATABASE_URL is required');
     }
-    const pgliteSession = provider === 'pglite' ? await pgliteBoundary.open(env) : null;
-    const databaseUrl = pgliteSession?.databaseUrl ?? configuredDatabaseUrl;
+    let pgliteSession: Awaited<ReturnType<FullRuntimePgliteBoundary['open']>> | null = null;
     try {
+        if (provider === 'pglite') pgliteSession = await pgliteBoundary.open(env, (databaseDir) => admitPgliteLedgerRead(databaseDir, migrationName));
+        const databaseUrl = pgliteSession?.databaseUrl ?? configuredDatabaseUrl;
         return await hasFinishedPrismaMigration({ provider, databaseUrl, migrationName, createClient });
+    } catch (error) {
+        if (error instanceof MigrationKnownAbsent) return false;
+        throw error;
     } finally {
         await pgliteSession?.close();
     }
@@ -110,7 +129,7 @@ const defaultProcessBoundary: FullRuntimeMigrationProcessBoundary = {
 };
 
 const defaultPgliteBoundary: FullRuntimePgliteBoundary = {
-    open: async (env, refuseFormatChange) => await openPgliteMigrationSession(env, { purpose: 'runtime:migrate', refuseFormatChange }),
+    open: async (env, admitDatabase) => await openPgliteMigrationSession(env, { purpose: 'runtime:migrate', admitDatabase }),
 };
 
 class PackagedPrismaMigrationFailure extends Error {
@@ -169,7 +188,8 @@ export async function runFullRuntimeMigration({
     })) : [];
     const migrationNames = released.filter((name) => name !== null);
     const pgliteSession = provider === 'pglite'
-        ? await pgliteBoundary.open(env, migrationNames.length > 0 ? refusal ?? undefined : undefined)
+        ? await pgliteBoundary.open(env, refusal && migrationNames.length > 0
+            ? async (databaseDir) => { if (await readPgliteFormat(databaseDir) !== '19') throw refusal; } : undefined)
         : null;
     const databaseUrl = pgliteSession?.databaseUrl ?? configuredDatabaseUrl;
     const deploy = async (stageSchemaPath: string, onStdoutLine?: (line: string) => void): Promise<void> => {
@@ -195,22 +215,13 @@ export async function runFullRuntimeMigration({
     };
 
     try {
-        if (provider === 'mysql') {
-            const openClient = createClient ?? (await import('../../sources/storage/prismaClientConstruction')).createDbMaintenanceClient;
-            const client = await openClient(provider, databaseUrl);
-            try {
-                await assertMysqlMigrationServerVersion(sql => client.$queryRawUnsafe(sql));
-            } finally {
-                await client.$disconnect();
-            }
-        }
         if (migrationNames.length > 0) {
             const finished = await readFinishedPrismaMigrationNames({ provider, databaseUrl, migrationNames, createClient });
             if (migrationNames.some((name) => !finished?.has(name))) {
                 if (refusal) throw refusal;
             }
         }
-        await deployServerMigrations({
+        const deployAll = async () => await deployServerMigrations({
             migrationsDir: migrationRoot,
             schemaPath,
             provider,
@@ -219,10 +230,24 @@ export async function runFullRuntimeMigration({
             createClient,
             deploy: (stage, progress) => deploy(stage.schemaPath!, progress?.onPrismaStdoutLine),
         });
+        if (provider !== 'mysql') {
+            await deployAll();
+            return 0;
+        }
+        const openClient = createClient ?? (await import('../../sources/storage/prismaClientConstruction')).createDbMaintenanceClient;
+        const client = await openClient(provider, databaseUrl);
+        try {
+            await runMysqlMigrationDeploy({
+                database: { query: async (sql, ...values) => await client.$queryRawUnsafe(sql, ...values) },
+                migrationsDir: migrationRoot,
+                deploy: deployAll,
+            });
+        } finally {
+            await client.$disconnect();
+        }
         return 0;
     } catch (error) {
         if (error instanceof PackagedPrismaMigrationFailure) {
-            if (provider === 'mysql') console.error(mysqlMigrationStoppedNotice);
             return error.exitCode;
         }
         throw error;

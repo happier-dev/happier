@@ -42,6 +42,23 @@ export async function readPgliteFormat(directory: string): Promise<PgliteFormat 
     }
 }
 
+/**
+ * The format as it stands, for a caller that only looks: it finishes and undoes nothing. `null`: there is no database.
+ * A format change that stopped part way has no answer here.
+ */
+export async function inspectPgliteFormat(databaseDir: string): Promise<PgliteFormat | null> {
+    const { backup, stage } = formatPaths(databaseDir);
+    const hasDatabase = await existsDirectory(databaseDir);
+    const format = hasDatabase ? await readPgliteFormat(databaseDir) : null;
+    if (await existsDirectory(stage) || format !== '19' && await existsDirectory(backup)) {
+        throw new Error(`A PGlite format change stopped part way at ${databaseDir}. Start this version of Happier to finish it.`);
+    }
+    if (format === null && hasDatabase && (await readdir(databaseDir)).length > 0) {
+        throw new Error(`The existing PGlite directory has no PG_VERSION: ${databaseDir}`);
+    }
+    return format;
+}
+
 // All readers and writers use the same adjacent database lock. While held, the stage and
 // the PG17 backup distinguish each interrupted rename from a request to create a fresh DB.
 export async function recoverPgliteFormatPublication(databaseDir: string): Promise<PgliteFormat | null> {

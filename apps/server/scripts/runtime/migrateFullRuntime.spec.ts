@@ -1,7 +1,8 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 
+import { RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS } from '@happier-dev/cli-common/firstPartyRuntime/server';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { SESSION_SYSTEM_RECORD_CONTRACT_MIGRATION, SESSION_SYSTEM_RECORD_EXPAND_MIGRATION } from '../../sources/app/session/systemRecords/sessionSystemRecordMigrationDeployment';
@@ -310,5 +311,89 @@ describe('isFullRuntimeMigrationApplied', () => {
             migrationName: '20261220000100_v03_consolidated',
             createClient: async () => await createClient('connection refused'),
         })).rejects.toThrow(/connection refused/);
+    });
+});
+
+describe('isFullRuntimeMigrationApplied on a PGlite directory it may only look at', () => {
+    const boundary = RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS[0].name;
+    async function check(layout: Readonly<Record<string, string>>, migrationName: string = boundary) {
+        const root = await mkdtemp(join(tmpdir(), 'happier-server-migrate-look-'));
+        tempRoots.push(root);
+        const database = join(root, 'pglite');
+        for (const [path, content] of Object.entries(layout)) {
+            await mkdir(dirname(join(root, path)), { recursive: true });
+            await writeFile(join(root, path), content);
+        }
+        const answer = await isFullRuntimeMigrationApplied({
+            env: { HAPPIER_DB_PROVIDER: 'pglite', HAPPIER_SERVER_LIGHT_DB_DIR: database }, migrationName,
+        }).catch((error: unknown) => String(error));
+        const files = (await readdir(root, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile())
+            .map((entry) => relative(root, join(entry.parentPath, entry.name)).replaceAll('\\', '/')).sort();
+        return { answer, files };
+    }
+
+    it('answers for a database that was never made, and makes none', async () => {
+        await expect(check({})).resolves.toEqual({ answer: false, files: [] });
+    });
+
+    it('answers for a 0.2 database, and leaves it as it is', async () => {
+        const layout = { 'pglite/PG_VERSION': '17\n', 'pglite/base/data': 'x' };
+        await expect(check(layout)).resolves.toEqual({ answer: false, files: Object.keys(layout).sort() });
+    });
+
+    it('says that it cannot tell about any other migration of a 0.2 database', async () => {
+        const layout = { 'pglite/PG_VERSION': '17\n' };
+        await expect(check(layout, '20260514100000_add_session_message_role_metadata')).resolves.toEqual({
+            answer: expect.stringContaining('PG17'), files: Object.keys(layout).sort(),
+        });
+    });
+
+    it.each([
+        ['between its two renames', { 'pglite.pg17-backup/PG_VERSION': '17\n', 'pglite.pg19-stage/restored/PG_VERSION': '19\n' }],
+        ['before its first rename', { 'pglite/PG_VERSION': '17\n', 'pglite.pg19-stage/source/PG_VERSION': '17\n' }],
+        ['without a format', { 'pglite/base/data': 'x' }],
+        ['with an unknown format', { 'pglite/PG_VERSION': '16\n' }],
+    ])('refuses and touches nothing when the format change stopped %s', async (_case, layout) => {
+        await expect(check(layout)).resolves.toEqual({ answer: expect.stringContaining('Error'), files: Object.keys(layout).sort() });
+    });
+});
+
+describe('packaged MySQL migration', () => {
+    const run = async (trustFunctionCreators: number) => {
+        const artifact = await createArtifact();
+        const directory = join(artifact.root, 'prisma', 'mysql', 'migrations', '20990101000000_trigger');
+        await mkdir(directory);
+        await writeFile(join(directory, 'migration.sql'), 'CREATE TRIGGER `Example_guard` BEFORE INSERT ON `Example`\nFOR EACH ROW SET NEW.id = NEW.id;\n');
+        const events: string[] = [];
+        let deployed = false;
+        const result = await runFullRuntimeMigration({
+            executablePath: artifact.executablePath,
+            env: { HAPPIER_DB_PROVIDER: 'mysql', DATABASE_URL: 'mysql://db.invalid/home' },
+            createClient: async () => ({
+                $connect: async () => undefined,
+                $disconnect: async () => undefined,
+                $queryRawUnsafe: async (sql: string) => {
+                    if (sql.includes('VERSION()')) return [{ version: '8.0.17' }];
+                    if (sql.includes('INFORMATION_SCHEMA.TABLES')) return [{ table_count: 1 }];
+                    if (sql.includes('SHOW GRANTS')) return [{ grants: 'GRANT ALL PRIVILEGES ON `home`.* TO `happier`@`%`' }];
+                    if (sql.includes('CURRENT_USER()')) return [{ database_name: 'home', current_user_name: 'happier@%', log_bin_value: 1, trust_value: trustFunctionCreators }];
+                    if (sql.includes('INFORMATION_SCHEMA.TRIGGERS')) {
+                        events.push('triggers checked');
+                        return [{ trigger_name: 'Example_guard', definer: 'happier@%', action_timing: 'BEFORE', event_manipulation: 'INSERT', event_object_table: 'Example' }];
+                    }
+                    return deployed && sql.includes('_prisma_migrations') ? [{ migration_name: '20990101000000_trigger', finished_at: new Date(), rolled_back_at: null }] : [];
+                },
+            }),
+            processBoundary: { async spawn() { deployed = true; events.push('schema changed'); return { status: 0, signal: null }; } },
+        }).catch((error: unknown) => String(error));
+        return { result, events };
+    };
+
+    it('refuses before the first change when the database account may not create the triggers', async () => {
+        await expect(run(0)).resolves.toEqual({ result: expect.stringContaining('log_bin_trust_function_creators'), events: [] });
+    });
+
+    it('checks the triggers after a permitted upgrade', async () => {
+        await expect(run(1)).resolves.toEqual({ result: 0, events: ['schema changed', 'triggers checked'] });
     });
 });

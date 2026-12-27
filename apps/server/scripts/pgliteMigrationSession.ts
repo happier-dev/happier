@@ -4,7 +4,6 @@ import { openPgliteDatabase } from '../sources/storage/openPgliteDatabase';
 
 import { applyLightDefaultEnv } from '../sources/flavors/light/env';
 import { acquirePgliteDirLock } from '../sources/storage/locks/pgliteLock';
-import { readPgliteFormat } from '@happier-dev/cli-common/firstPartyRuntime/server';
 
 export interface PgliteMigrationSession {
     databaseUrl: string;
@@ -13,7 +12,7 @@ export interface PgliteMigrationSession {
 
 export async function openPgliteMigrationSession(
     env: NodeJS.ProcessEnv,
-    { purpose, refuseFormatChange }: Readonly<{ purpose: string; refuseFormatChange?: Error }>,
+    { purpose, admitDatabase }: Readonly<{ purpose: string; admitDatabase?: (databaseDir: string) => Promise<void> }>,
 ): Promise<PgliteMigrationSession> {
     applyLightDefaultEnv(env);
     const dbDir = String(env.HAPPIER_SERVER_LIGHT_DB_DIR ?? env.HAPPY_SERVER_LIGHT_DB_DIR ?? '').trim();
@@ -22,11 +21,9 @@ export async function openPgliteMigrationSession(
     let pglite: PGlite | null = null;
     let server: FramedPgliteSocketServer | null = null;
     try {
-        // A ledger probe for migration admission may open the current format,
-        // but cannot create or publish a database before admission succeeds.
-        if (refuseFormatChange && await readPgliteFormat(releaseLock.databaseDir) !== '19') {
-            throw refuseFormatChange;
-        }
+        // Opening creates a missing database and converts one in the old format. Who may do neither refuses here,
+        // while the directory is locked.
+        await admitDatabase?.(releaseLock.databaseDir);
         pglite = await openPgliteDatabase(releaseLock.databaseDir);
         server = new FramedPgliteSocketServer({ db: pglite, host: '127.0.0.1', port: 0 });
         await server.start();
