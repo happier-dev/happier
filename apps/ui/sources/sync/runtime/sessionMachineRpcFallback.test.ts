@@ -662,6 +662,7 @@ describe('sessionMachineRpcFallback', () => {
             method: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT,
             payload: { t: 'session_file_upload_v1', path: '/repo/hello.txt', sizeBytes: 3 },
             preferScoped: true,
+            onIssued: expect.any(Function),
         });
         expect(sessionRpcWithServerScopeMock).toHaveBeenCalledWith({
             sessionId: 'session-1',
@@ -724,6 +725,7 @@ describe('sessionMachineRpcFallback', () => {
             method: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT,
             payload: { t: 'session_file_download_v1', path: '/repo/photo.png', asZip: false, recipientPublicKeyBase64: 'pk' },
             preferScoped: true,
+            onIssued: expect.any(Function),
         });
         expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
     });
@@ -855,7 +857,6 @@ describe('sessionMachineRpcFallback', () => {
         const loggedMessage = String(logSpy.mock.calls[0]?.[0] ?? '');
         expect(loggedMessage).toContain(RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_INIT);
         expect(loggedMessage).toContain(RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
-        expect(loggedMessage).toContain('Method not available');
         expect(loggedMessage).not.toContain('secret-token-file.txt');
     });
 });

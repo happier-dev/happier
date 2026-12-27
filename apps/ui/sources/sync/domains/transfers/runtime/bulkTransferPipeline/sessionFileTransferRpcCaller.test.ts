@@ -3,6 +3,8 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { FeaturesResponse } from '@happier-dev/protocol';
 
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+
 const {
     machineRPC,
     machineRpcWithServerScopeMock,
@@ -124,7 +126,7 @@ beforeEach(() => {
 describe('sessionFileTransferRpcCaller', () => {
     it('consults shared transfer policy before each allowed direct machine rpc attempt', async () => {
         readMachineTargetForSessionMock.mockReturnValue({ machineId: 'machine-1', basePath: '/repo' });
-        resolvePreferredServerIdForSessionIdMock.mockReturnValue('server-owned');
+        resolvePreferredServerIdForSessionIdMock.mockReturnValue(getActiveServerSnapshot().serverId);
         getReadyServerFeaturesMock.mockResolvedValue(createServerFeatures());
         machineRPC.mockResolvedValue({ success: true, value: 'ok' });
 
@@ -170,9 +172,29 @@ describe('sessionFileTransferRpcCaller', () => {
         // route selection and direct-route guarding, this may involve one or more feature reads per call.
         expect(getReadyServerFeaturesMock.mock.calls.length).toBeGreaterThanOrEqual(2);
         for (const [params] of getReadyServerFeaturesMock.mock.calls) {
-            expect(params).toEqual({ serverId: 'server-owned' });
+            expect(params).toEqual({ serverId: getActiveServerSnapshot().serverId });
         }
         expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+
+    it('calls the selected Home rather than the active socket when they differ', async () => {
+        readMachineTargetForSessionMock.mockReturnValue({ machineId: 'machine-1', basePath: '/repo' });
+        resolvePreferredServerIdForSessionIdMock.mockReturnValue('another-home');
+        getReadyServerFeaturesMock.mockResolvedValue(createServerFeatures());
+        machineRpcWithServerScopeMock.mockResolvedValue({ success: true, downloadId: 'remote-download' });
+        const caller = createSessionFileTransferRpcCaller({ sessionId: 'session-remote' });
+
+        await expect(caller.call({
+            request: { path: 'notes.txt' },
+            machineMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT,
+            sessionMethod: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT,
+        })).resolves.toEqual({ success: true, downloadId: 'remote-download' });
+
+        expect(machineRPC).not.toHaveBeenCalled();
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
+            serverId: 'another-home',
+            machineId: 'machine-1',
+        }));
     });
 
     it('goes straight to session RPC when no direct machine target is available', async () => {
@@ -275,7 +297,7 @@ describe('sessionFileTransferRpcCaller', () => {
 
     it('returns non-fallback machine errors instead of relaying through session RPC', async () => {
         readMachineTargetForSessionMock.mockReturnValue({ machineId: 'machine-1', basePath: '/repo' });
-        resolvePreferredServerIdForSessionIdMock.mockReturnValue('server-owned');
+        resolvePreferredServerIdForSessionIdMock.mockReturnValue(getActiveServerSnapshot().serverId);
         getReadyServerFeaturesMock.mockResolvedValue(createServerFeatures());
         shouldFallbackToSessionRpcMock.mockReturnValue(false);
         machineRPC.mockRejectedValue({ message: 'machine exploded', rpcErrorCode: 'custom_error' });
@@ -294,14 +316,14 @@ describe('sessionFileTransferRpcCaller', () => {
             errorCode: 'custom_error',
         });
 
-        expect(getReadyServerFeaturesMock).toHaveBeenCalledWith({ serverId: 'server-owned' });
+        expect(getReadyServerFeaturesMock).toHaveBeenCalledWith({ serverId: getActiveServerSnapshot().serverId });
         expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
     });
 
     it('records direct-route unavailability when the session is inactive and a direct machine rpc attempt fails (no fallback)', async () => {
         readMachineTargetForSessionMock.mockReturnValue({ machineId: 'machine-1', basePath: '/repo' });
         canUseSessionRpcMock.mockReturnValue(false);
-        resolvePreferredServerIdForSessionIdMock.mockReturnValue('server-owned');
+        resolvePreferredServerIdForSessionIdMock.mockReturnValue(getActiveServerSnapshot().serverId);
         getReadyServerFeaturesMock.mockResolvedValue(createServerFeatures());
         shouldFallbackToSessionRpcMock.mockReturnValue(false);
         readCachedMachineRpcDirectRouteMock.mockReturnValue({ status: 'unknown' });
@@ -322,7 +344,7 @@ describe('sessionFileTransferRpcCaller', () => {
         });
 
         expect(recordCachedMachineRpcDirectRouteUnavailableMock).toHaveBeenCalledWith(
-            { serverId: 'server-owned', remoteMachineId: 'machine-1' },
+            { serverId: getActiveServerSnapshot().serverId, remoteMachineId: 'machine-1' },
             'machine_rpc_direct_unavailable',
         );
     });
@@ -465,7 +487,6 @@ describe('sessionFileTransferRpcCaller', () => {
             }),
         ).resolves.toEqual({ success: true, uploadId: 'upload-pinned' });
 
-        expect(caller.isPinnedToSessionRpc?.()).toBe(true);
 
         // Machine daemon comes online mid-transfer; chunk must still go to session RPC
         // because uploadId lives in the session process's TransferSessionStore.
@@ -511,7 +532,7 @@ describe('sessionFileTransferRpcCaller', () => {
     it('falls back from machine RPC METHOD_NOT_AVAILABLE to session RPC and pins subsequent bulk transfer calls', async () => {
         readMachineTargetForSessionMock.mockReturnValue({ machineId: 'machine-1', basePath: '/repo' });
         canUseSessionRpcMock.mockReturnValue(true);
-        resolvePreferredServerIdForSessionIdMock.mockReturnValue('server-owned');
+        resolvePreferredServerIdForSessionIdMock.mockReturnValue(getActiveServerSnapshot().serverId);
         getReadyServerFeaturesMock.mockResolvedValue(createServerFeatures());
         const methodNotAvailable = Object.assign(new Error('Method not available'), {
             rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
@@ -540,7 +561,6 @@ describe('sessionFileTransferRpcCaller', () => {
             }),
         ).resolves.toEqual({ success: true, uploadId: 'upload-fallback' });
 
-        expect(caller.isPinnedToSessionRpc?.()).toBe(true);
 
         await expect(
             caller.call({
@@ -555,7 +575,7 @@ describe('sessionFileTransferRpcCaller', () => {
         expect(sessionRpcWithServerScopeMock).toHaveBeenCalledTimes(2);
         expect(sessionRpcWithServerScopeMock).toHaveBeenNthCalledWith(2, {
             sessionId: 'session-1',
-            serverId: 'server-owned',
+            serverId: getActiveServerSnapshot().serverId,
             method: RPC_METHODS.DAEMON_BULK_TRANSFER_UPLOAD_CHUNK,
             payload: { uploadId: 'upload-fallback', index: 0, payloadBase64: 'Zm9v' },
         });
@@ -564,7 +584,7 @@ describe('sessionFileTransferRpcCaller', () => {
     it('does not fall back from server-scoped machine RPC to session RPC for unpinned non-init bulk transfer methods', async () => {
         readMachineTargetForSessionMock.mockReturnValue({ machineId: 'machine-1', basePath: '/repo' });
         canUseSessionRpcMock.mockReturnValue(true);
-        resolvePreferredServerIdForSessionIdMock.mockReturnValue('server-owned');
+        resolvePreferredServerIdForSessionIdMock.mockReturnValue(getActiveServerSnapshot().serverId);
         getReadyServerFeaturesMock.mockResolvedValue(createServerFeatures());
         const methodNotAvailable = Object.assign(new Error('Method not available'), {
             rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
@@ -586,7 +606,6 @@ describe('sessionFileTransferRpcCaller', () => {
             errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
         });
 
-        expect(caller.isPinnedToSessionRpc?.()).toBe(false);
         expect(machineRPC).toHaveBeenCalledTimes(1);
         expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(1);
         expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
@@ -612,7 +631,6 @@ describe('sessionFileTransferRpcCaller', () => {
             errorCode: 'SESSION_MACHINE_TARGET_UNAVAILABLE',
         });
 
-        expect(caller.isPinnedToSessionRpc?.()).toBe(false);
         expect(machineRPC).not.toHaveBeenCalled();
         expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
         expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();

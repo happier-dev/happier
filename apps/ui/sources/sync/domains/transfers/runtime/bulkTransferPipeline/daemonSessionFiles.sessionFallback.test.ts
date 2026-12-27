@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FeaturesResponse } from '@happier-dev/protocol';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storage';
+import { SERVER_ROUTED_FILE_TRANSFER_TOO_LARGE_ERROR } from '@/sync/domains/transfers/runtime/resolveTransferAvailability';
 
 const {
     machineRPCMock,
@@ -137,6 +138,193 @@ describe('daemonSessionFiles session fallback (boundary-only)', () => {
 
     afterEach(() => {
         storage.setState(storage.getInitialState(), true);
+    });
+
+    it('initializes through Session when machine stat cannot resolve the scoped context', async () => {
+        const sessionId = 'session-without-machine-context';
+        seedSessionAndMachine({ sessionId, machineId: 'machine-without-context', machineActive: true });
+        const unavailable = Object.assign(new Error('Machine context is unavailable'), {
+            rpcErrorCode: 'machine_rpc_context_unavailable',
+        });
+        machineRPCMock.mockRejectedValue(unavailable);
+        machineRpcWithServerScopeMock.mockRejectedValue(unavailable);
+        sessionRpcWithServerScopeMock.mockResolvedValue({ success: false, error: 'Session source is missing' });
+
+        const result = await downloadDaemonSessionFileToDestination({
+            sessionId,
+            request: { path: '/repo/log.txt', asZip: false },
+            destination: { writeBytes: async () => {}, close: async () => {}, cleanup: async () => {} },
+        });
+
+        expect(sessionRpcWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
+            method: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT,
+        }));
+        expect(result).toEqual({ ok: false, error: 'Session source is missing' });
+    });
+
+    it('keeps the initialized Machine endpoint when the Session moves to another Machine', async () => {
+        const sessionId = 'session-moving-during-download';
+        const origin = 'machine-download-owner';
+        const replacement = 'machine-replacement';
+        seedSessionAndMachine({ sessionId, machineId: origin, machineActive: true });
+        const payload = [1, 2, 3];
+        machineRPCMock.mockImplementation(async (machineId, method) => {
+            if (machineId !== origin) return { success: false, error: 'The transfer is on a different Machine' };
+            if (method === RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT) {
+                seedSessionAndMachine({ sessionId, machineId: replacement, machineActive: true });
+                return { success: true, downloadId: 'download', sizeBytes: 3, chunkSizeBytes: 3, name: 'file.zip' };
+            }
+            if (method === RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_CHUNK) {
+                return { success: true, contentBase64: base64(payload), isLast: true };
+            }
+            if (method === RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_FINALIZE) return { success: true };
+            throw new Error('Unexpected Machine RPC');
+        });
+        const received: number[] = [];
+        const result = await downloadDaemonSessionFileToDestination({
+            sessionId,
+            request: { path: '/repo', asZip: true },
+            destination: {
+                writeBytes: async bytes => { received.push(...bytes); },
+                close: async () => {},
+                cleanup: async () => {},
+            },
+        });
+
+        expect(result).toMatchObject({ ok: true, sizeBytes: 3 });
+        expect(received).toEqual(payload);
+        expect(machineRPCMock.mock.calls.map(([machineId]) => machineId)).toEqual([origin, origin, origin]);
+        expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+
+    it('does not start a second transfer if the Machine already received a request with an uncertain outcome', async () => {
+        const sessionId = 'session-with-unacknowledged-init';
+        seedSessionAndMachine({ sessionId, machineId: 'uncertain-machine', machineActive: true });
+        const unavailable = Object.assign(new Error('Method not available'), {
+            rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+        });
+        machineRPCMock.mockImplementation(async (_machineId, _method, _request, options) => {
+            options?.onIssued?.();
+            throw unavailable;
+        });
+        machineRpcWithServerScopeMock.mockImplementation(async options => {
+            options.onIssued?.();
+            throw unavailable;
+        });
+        sessionRpcWithServerScopeMock.mockResolvedValue({ success: false, error: 'Unexpected Session retry' });
+
+        const result = await downloadDaemonSessionFileToDestination({
+            sessionId,
+            request: { path: '/repo', asZip: true },
+            destination: { writeBytes: async () => {}, close: async () => {}, cleanup: async () => {} },
+        });
+
+        expect(result).toEqual({ ok: false, error: 'Method not available' });
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+        expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+
+    it('can use Session when the issued Machine call explicitly has no handler', async () => {
+        const sessionId = 'session-without-machine-handler';
+        seedSessionAndMachine({ sessionId, machineId: 'machine-without-handler', machineActive: true });
+        const noHandler = Object.assign(new Error('Method not found'), { rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+        machineRPCMock.mockImplementation(async (_machineId, _method, _request, options) => {
+            options?.onIssued?.();
+            throw noHandler;
+        });
+        machineRpcWithServerScopeMock.mockImplementation(async options => {
+            options.onIssued?.();
+            throw noHandler;
+        });
+        sessionRpcWithServerScopeMock.mockResolvedValue({ success: false, error: 'Session source is missing' });
+
+        const result = await downloadDaemonSessionFileToDestination({
+            sessionId,
+            request: { path: '/repo', asZip: true },
+            destination: { writeBytes: async () => {}, close: async () => {}, cleanup: async () => {} },
+        });
+
+        expect(result).toEqual({ ok: false, error: 'Session source is missing' });
+        expect(sessionRpcWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
+            method: RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT,
+        }));
+    });
+
+    it.each([
+        { stat: { success: false, error: 'Access denied', errorCode: RPC_ERROR_CODES.FORBIDDEN }, maxBytes: 64, error: 'Access denied' },
+        { stat: { success: true, exists: true, kind: 'file', sizeBytes: 10 }, maxBytes: 3, error: 'File exceeds the inline file read size limit' },
+        { stat: { success: true, exists: true, kind: 'directory', sizeBytes: 1 }, maxBytes: 3, error: 'Path is not a file' },
+        { stat: { success: true, exists: false }, maxBytes: 3, error: 'File does not exist' },
+        { stat: { success: true, exists: true, kind: 'file' }, maxBytes: 3, error: 'Unable to resolve file size' },
+    ])('refuses $error before initializing a transfer', async ({ stat, maxBytes, error }) => {
+        const sessionId = 'session-stat-refusal';
+        seedSessionAndMachine({ sessionId, machineId: 'stat-machine', machineActive: true });
+        machineRPCMock.mockResolvedValue(stat);
+
+        const result = await downloadDaemonSessionFileToBase64({ sessionId, path: '/repo/notes.txt', maxBytes });
+
+        expect(result).toMatchObject({ ok: false, error });
+        expect(machineRPCMock.mock.calls.map(([, method]) => method)).toEqual([RPC_METHODS.STAT_FILE]);
+        expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+
+    it('rejects a known oversize download before init using the transfer policy', async () => {
+        const sessionId = 'session-size-preflight';
+        seedSessionAndMachine({ sessionId, machineId: 'size-machine', machineActive: true });
+        getReadyServerFeaturesMock.mockResolvedValue(createServerFeatures(8));
+        machineRPCMock.mockResolvedValue({ success: true, exists: true, kind: 'file', sizeBytes: 32 });
+        const result = await downloadDaemonSessionFileToDestination({
+            sessionId,
+            request: { path: '/repo/log.txt', asZip: false },
+            destination: { writeBytes: async () => {}, close: async () => {}, cleanup: async () => {} },
+        });
+
+        expect(result).toMatchObject({ ok: false, error: SERVER_ROUTED_FILE_TRANSFER_TOO_LARGE_ERROR });
+        expect(machineRPCMock.mock.calls.map(([, method]) => method)).toEqual([RPC_METHODS.STAT_FILE]);
+        expect(sessionRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+
+    it('applies the size returned by zip init and aborts the oversized transfer before streaming', async () => {
+        const sessionId = 'session-oversize-zip';
+        seedSessionAndMachine({ sessionId, machineId: 'zip-machine', machineActive: false });
+        getReadyServerFeaturesMock.mockResolvedValue(createServerFeatures(8));
+        sessionRpcWithServerScopeMock
+            .mockResolvedValueOnce({ success: true, downloadId: 'zip', sizeBytes: 32, chunkSizeBytes: 8, name: 'repo.zip' })
+            .mockResolvedValueOnce({ success: true });
+        const result = await downloadDaemonSessionFileToDestination({
+            sessionId,
+            request: { path: '/repo', asZip: true },
+            destination: { writeBytes: async () => {}, close: async () => {}, cleanup: async () => {} },
+        });
+
+        expect(result).toMatchObject({ ok: false, error: SERVER_ROUTED_FILE_TRANSFER_TOO_LARGE_ERROR });
+        expect(sessionRpcWithServerScopeMock.mock.calls.map(([call]) => call.method)).toEqual([
+            RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT, RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT,
+        ]);
+    });
+
+    it('only sends cleanup to the Session after transfer policy is disabled', async () => {
+        const sessionId = 'session-revoked-transfer';
+        seedSessionAndMachine({ sessionId, machineId: 'revoked-machine', machineActive: false });
+        sessionRpcWithServerScopeMock
+            .mockResolvedValueOnce({ success: true, downloadId: 'revoked', sizeBytes: 4, chunkSizeBytes: 4, name: 'repo.zip' })
+            .mockResolvedValueOnce({ success: true });
+        const result = await downloadDaemonSessionFileToDestination({
+            sessionId,
+            request: { path: '/repo', asZip: true },
+            destination: { writeBytes: async () => {}, close: async () => {}, cleanup: async () => {} },
+            onInit: async () => {
+                const enabled = createServerFeatures();
+                getReadyServerFeaturesMock.mockResolvedValue({
+                    ...enabled, features: { machines: { enabled: true, transfer: { enabled: false } } },
+                } as FeaturesResponse);
+            },
+        });
+
+        expect(result).toMatchObject({ ok: false, error: 'Server-routed transfer is disabled on the selected server' });
+        expect(sessionRpcWithServerScopeMock.mock.calls.map(([call]) => call.method)).toEqual([
+            RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT, RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_ABORT,
+        ]);
     });
 
     it('completes destination and base64 downloads via session RPC when no machine target is active', async () => {

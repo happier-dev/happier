@@ -1,4 +1,7 @@
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+
 import { getReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFeatures';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
 import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
 import { canUseSessionRpc, readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
@@ -9,6 +12,8 @@ import {
 } from '@/sync/domains/transfers/runtime/transferRouteCache';
 import {
     createSessionMachineRpcFallbackCaller,
+    isBulkTransferAbortMethod,
+    type SessionMachineRpcRouteState,
     type SessionMachineRpcFailure,
     type SessionMachineRpcTarget as SessionFileTransferMachineTarget,
 } from '@/sync/runtime/sessionMachineRpcFallback';
@@ -31,6 +36,7 @@ type SessionFileTransferRpcCallParams<TRequest> = Readonly<{
     request: TRequest;
     machineMethod: string;
     sessionMethod: string;
+    sessionRpcTransferSizeBytes?: number | null;
     toMachineRequest?: ((input: Readonly<{
         request: TRequest;
         machineTarget: SessionFileTransferMachineTarget;
@@ -41,81 +47,64 @@ export type SessionFileTransferRpcCaller = Readonly<{
     call: <TResponse extends TransferRpcSuccess | TransferRpcFailure, TRequest>(
         params: SessionFileTransferRpcCallParams<TRequest>,
     ) => Promise<TResponse>;
-    isPinnedToSessionRpc?: () => boolean;
 }>;
 
 export function createSessionFileTransferRpcCaller(params: Readonly<{
     sessionId: string;
     sessionRpcTransferSizeBytes?: number | null;
-    preferSessionRpc?: boolean;
 }>): SessionFileTransferRpcCaller {
-    let pinnedSessionRpc = params.preferSessionRpc === true;
-
-    function resolveSessionRouteFromSharedPolicy(input: Readonly<{
-        serverId: string | undefined;
-        sessionRpcAvailable: boolean;
-        serverFeatures: Awaited<ReturnType<typeof getReadyServerFeatures>>;
-    }>): ReturnType<typeof resolveSessionRelayTransferAvailability> {
-        return resolveSessionRelayTransferAvailability({
-            serverId: input.serverId,
-            sessionRpcAvailable: input.sessionRpcAvailable,
-            sessionRpcTransferSizeBytes: params.sessionRpcTransferSizeBytes,
-            serverFeatures: input.serverFeatures,
-        });
-    }
+    const routeState: SessionMachineRpcRouteState = { endpoint: null };
 
     return {
-        isPinnedToSessionRpc: () => pinnedSessionRpc,
         call: async <TResponse extends TransferRpcSuccess | TransferRpcFailure, TRequest>(
             callParams: SessionFileTransferRpcCallParams<TRequest>,
         ): Promise<TResponse> => {
-            const machineTarget = readMachineControlTargetForSession(params.sessionId);
-            const serverId = resolvePreferredServerIdForSessionId(params.sessionId);
-            const serverFeatures = await getReadyServerFeatures({ serverId });
+            const pinned = routeState.endpoint;
+            const machineTarget = pinned
+                ? pinned.kind === 'session_rpc' ? null : pinned.machineTarget
+                : readMachineControlTargetForSession(params.sessionId);
+            const serverId = pinned ? pinned.serverId : resolvePreferredServerIdForSessionId(params.sessionId);
+            const isPinnedCleanup = pinned !== null && isBulkTransferAbortMethod(callParams.machineMethod);
+            const serverFeatures = isPinnedCleanup ? null : await getReadyServerFeatures({ serverId });
             const sessionRpcAvailable = canUseSessionRpc(params.sessionId);
+            const sessionRpcTransferSizeBytes = callParams.sessionRpcTransferSizeBytes === undefined
+                ? params.sessionRpcTransferSizeBytes : callParams.sessionRpcTransferSizeBytes;
 
             const preferredRoute = resolveSessionFileTransferRouteAvailability({
                 serverId,
-                machineTargetAvailable: !pinnedSessionRpc && machineTarget !== null,
+                machineTargetAvailable: machineTarget !== null,
                 sessionRpcAvailable,
-                sessionRpcTransferSizeBytes: params.sessionRpcTransferSizeBytes,
+                sessionRpcTransferSizeBytes,
                 serverFeatures,
             });
+            if (pinned && !isPinnedCleanup) {
+                const currentRoute = pinned.kind === 'machine_rpc_scoped'
+                    && sessionRpcAvailable && preferredRoute.kind === 'selected'
+                    ? resolveSessionRelayTransferAvailability({ serverId, sessionRpcAvailable, sessionRpcTransferSizeBytes, serverFeatures })
+                    : preferredRoute;
+                if (currentRoute.kind === 'unavailable') return currentRoute.response as TResponse;
+            }
 
             const caller = createSessionMachineRpcFallbackCaller<TransferRpcFailure>({
                 sessionId: params.sessionId,
-                preferSessionRpc: pinnedSessionRpc,
-                onServerRoutedSessionRpc: () => {
-                    pinnedSessionRpc = true;
-                },
-                resolveFallbackRoute: async (): Promise<
-        | Readonly<{ kind: 'selected'; route: Readonly<{ kind: 'server_routed_stream'; serverId: string | undefined }> }>
-        | Readonly<{ kind: 'unavailable'; response: TransferRpcFailure }>
-                > => {
-                    if (preferredRoute.kind === 'selected' && preferredRoute.route.kind === 'server_routed_stream') {
-                        const serverRoute = preferredRoute.route;
-                        return {
-                            kind: 'selected',
-                            route: serverRoute,
-                        };
+                routeState,
+                resolveFallbackRoute: async () => {
+                    if (preferredRoute.kind === 'unavailable') return preferredRoute;
+                    if (preferredRoute.route.kind === 'server_routed_stream') {
+                        return { kind: 'selected', route: preferredRoute.route };
                     }
-                    if (preferredRoute.kind === 'unavailable') {
-                        return preferredRoute;
-                    }
-
-                    return resolveSessionRouteFromSharedPolicy({
+                    return resolveSessionRelayTransferAvailability({
                         serverId,
                         sessionRpcAvailable,
+                        sessionRpcTransferSizeBytes,
                         serverFeatures,
                     });
                 },
-                reuseResolvedRoute: true,
-                fallbackOnLockedDirectRouteFailure: false,
                 shouldAttemptDirectRoute: (target) => {
                     if (preferredRoute.kind !== 'selected' || preferredRoute.route.kind !== 'machine_rpc_direct') {
                         return false;
                     }
-                    if (!machineTarget || machineTarget.machineId !== target.machineId) {
+                    if (serverId !== getActiveServerSnapshot().serverId || !machineTarget || machineTarget.machineId !== target.machineId) {
                         return false;
                     }
 
@@ -132,12 +121,15 @@ export function createSessionFileTransferRpcCaller(params: Readonly<{
                     });
                 },
                 onDirectRouteUnavailable: ({ machineTarget: target, error }) => {
+                    const errorCode = readRpcErrorCode(error);
+                    // The Machine answered. A missing handler is not a Machine reachability fact.
+                    if (errorCode === RPC_ERROR_CODES.METHOD_NOT_FOUND) return;
                     recordCachedMachineRpcDirectRouteUnavailable(
                         {
                             serverId,
                             remoteMachineId: target.machineId,
                         },
-                        readRpcErrorCode(error) ?? 'machine_rpc_direct_unavailable',
+                        errorCode ?? 'machine_rpc_direct_unavailable',
                     );
                 },
             });
@@ -155,6 +147,7 @@ export function createSessionFileTransferRpcCaller(params: Readonly<{
                 && (response as { success?: unknown } | null)?.success === false
             ) {
                 const errorCode = (response as { errorCode?: unknown } | null)?.errorCode;
+                if (errorCode === RPC_ERROR_CODES.METHOD_NOT_FOUND) return response;
                 recordCachedMachineRpcDirectRouteUnavailable(
                     {
                         serverId,
