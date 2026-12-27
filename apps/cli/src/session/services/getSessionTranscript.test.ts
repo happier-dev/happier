@@ -4,9 +4,16 @@ import { ExternalShareableTranscriptSnapshotV1Schema } from '@happier-dev/protoc
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client/rpc/socketRpcCodec';
+import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
+import { normalizeActionExecuteResult } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
+import { resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
 
-import { createAccountEncryptionCurrentnessFixture, createSessionListResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createSessionListResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import type { StoredCredentials } from '@/persistence';
 
 const credentials = { token: 'token', encryption: null } as const;
 const sessionId = 'c1234567890123456789012345';
@@ -124,6 +131,101 @@ describe('getSessionTranscript', () => {
         ? { ok: true, items: [{ id: 'linked-answer', text: 'a linked reply' }] }
         : { ok: false, errorCode: 'machine_offline', errorMessage: expect.stringMatching(/computer.*offline/i) });
     expect(transcriptRequests()).toHaveLength(0);
+  });
+
+  it.each([
+    ['plain', 'stopped'], ['e2ee', 'stopped'], ['plain', 'running'], ['e2ee', 'running'], ['plain', 'offline'],
+  ] as const)('reads Direct history through the command and pages its continuation (mode=%s, state=%s)', async (mode, state) => {
+    const active = state === 'running';
+    const { handleSessionCommand } = await import('@/cli/commands/session');
+    const { createCliActionExecutorFromCredentials } = await import('@/session/actions/createCliActionExecutorFromCredentials');
+    const machineId = 'own-machine';
+    const seed = new Uint8Array(32).fill(8);
+    const machineKey = deriveBoxSecretKeyFromSeed(seed);
+    const publicKey = deriveBoxPublicKeyFromSeed(seed);
+    const sessionDek = new Uint8Array(32).fill(3);
+    const machineDek = new Uint8Array(32).fill(13);
+    const encodeKey = (purpose: 'session' | 'machine', dataKey: Uint8Array) =>
+      encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose, suite: 'legacy', dataKey, recipientPublicKey: publicKey,
+        randomBytes: length => new Uint8Array(length).fill(15) }));
+    const reader: StoredCredentials = { token: `history-${mode}-${state}`, credentialProvenance: 'stored_session', encryption: mode === 'plain' ? null : {
+      type: 'dataKey' as const, publicKey, machineKey,
+    } };
+    const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(reader);
+    const link = { v: 1, machineId, agentId: 'opencode', remoteSessionId: 'native-conversation',
+      source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096' }, linkedAtMs: 1 };
+    const metadata = { machineId, startedBy: 'daemon', externalSessionV1: link };
+    const session = createSessionRecordFixture({ id: sessionId, active, machineId, share: null, currentStorageState: 'machine_only',
+      encryptionMode: mode,
+      metadata: mode === 'plain' ? JSON.stringify(metadata) : encodeBase64(encryptWithDataKey(metadata, sessionDek)),
+      dataEncryptionKey: mode === 'plain' ? null : encodeKey('session', sessionDek),
+    });
+    const otherwise = get.getMockImplementation()!;
+    get.mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') {
+        return readCurrentness();
+      }
+      if (path === `/v1/machines/${machineId}`) {
+        return { status: 200, data: { machine: { id: machineId, active: state !== 'offline', presenceProtocolVersion: 1,
+          storageMode: mode, dataEncryptionKey: mode === 'plain' ? MACHINE_PLAIN_DATA_KEY_MARKER : encodeKey('machine', machineDek) } } };
+      }
+      if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+      if (path === '/v2/sessions') return { status: 200, data: createSessionListResponseFixture([session]) };
+      return otherwise(url, config);
+    });
+    const expectedMethod = active ? `${sessionId}:${RPC_METHODS.TRANSCRIPT_PAGE}`
+      : `${machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_PAGE}`;
+    const rpcContent: SocketRpcContent = resolveSessionRpcContent(mode === 'plain' ? { mode }
+      : { mode, ctx: { encryptionKey: active ? sessionDek : machineDek, encryptionVariant: 'dataKey' } });
+    const rpcMethods: unknown[] = [];
+    const handler = async (event: string, input: unknown) => {
+      const payload = Object(input);
+      const method = Reflect.get(payload, 'method');
+      if (event === 'rpc-call') rpcMethods.push(method);
+      if (event !== 'rpc-call' || method !== expectedMethod || state === 'offline') {
+        return { ok: false, error: 'target_unavailable', errorCode: 'target_unavailable' };
+      }
+      const { params, callId } = await socketRpcCodec.decodeRequestParams(rpcContent, Reflect.get(payload, 'params'), expectedMethod);
+      const older = Reflect.get(Object(params), 'cursor') === 'native:older';
+      const id = older ? 'older' : active ? 'running' : 'retained';
+      return { ok: true, result: await socketRpcCodec.encodeResponse(rpcContent, {
+        ok: true, items: [{ id, createdAtMs: 42, raw: { role: 'agent', content: { type: 'text', text: id } } }],
+        hasMore: !older, nextCursor: older ? null : 'native:older',
+      }, callId) };
+    };
+    transport.connect = () => createApiSessionSocketStub({ emitWithAck: handler, emit: (event, [payload, reply]) => {
+      if (typeof reply === 'function') void handler(event, payload).then(reply);
+    } });
+    const beforeExitCode = process.exitCode;
+    const output = captureConsoleJsonOutput();
+    try {
+      if (state === 'offline') {
+        await handleSessionCommand(['history', sessionId, '--json'], { readCredentialsFn: async () => reader });
+        expect(output.json()).toMatchObject({ ok: false, error: { code: 'machine_offline', message: expect.stringMatching(/computer.*offline/i) } });
+        await expect(handleSessionCommand(['history', sessionId], { readCredentialsFn: async () => reader }))
+          .rejects.toMatchObject({ code: 'machine_offline', message: expect.stringMatching(/computer.*offline/i) });
+        return;
+      }
+      await handleSessionCommand(['history', sessionId, '--limit', '1', '--json'], { readCredentialsFn: async () => reader });
+      const history = output.json<{ ok: boolean; error?: { code: string; message?: string } }>();
+      expect(history, `${history.error?.message ?? history.error?.code ?? ''} RPCs: ${rpcMethods.join(', ')}`).toMatchObject({
+        ok: true, data: { messages: [{ text: active ? 'running' : 'retained' }] },
+      });
+
+      const executor = createCliActionExecutorFromCredentials({ credentials: reader, includeInheritedHistory: true });
+      const context = { surface: 'cli', defaultSessionId: null } as const;
+      const recent = normalizeActionExecuteResult(await executor.execute('session.transcript.get', { sessionId, limit: 1 }, context));
+      expect(recent).toMatchObject({ ok: true, data: { nextCursor: 'native:older' } });
+      if (!recent.ok) throw new Error(recent.errorCode);
+      const cursor = Reflect.get(Object(recent.data), 'nextCursor') as string;
+      const continued = normalizeActionExecuteResult(await executor.execute('session.transcript.get', { sessionId, cursor, limit: 1 }, context));
+      expect(continued).toMatchObject({ ok: true, data: { items: [{ text: 'older' }], hasMore: false } });
+      expect(transcriptRequests()).toHaveLength(0);
+    } finally {
+      process.exitCode = beforeExitCode;
+      output.restore();
+    }
   });
 
   it.each([undefined, null])('preserves a complete large tool result when maxRawPayloadChars is %s', async maxRawPayloadChars => {

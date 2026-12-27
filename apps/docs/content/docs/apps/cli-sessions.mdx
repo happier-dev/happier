@@ -450,6 +450,8 @@ In 0.3 development builds, an Action refusal in history output preserves
 `error.failureCause` (including `phase` and `errorCode`), `error.requestId`, and
 `error.effectAttempted` when supplied. This applies to snapshot JSON and follow
 JSONL. Text output adds a line with the phase and request ID when available.
+For a stopped Direct Session you own, history reads the linked conversation
+from its computer. The computer must be reachable.
 
 In 0.3 development builds, a History row for a recorded runtime failure includes
 `runtimeIssueV1` in both compact and raw JSON. Read its `code` to handle the same

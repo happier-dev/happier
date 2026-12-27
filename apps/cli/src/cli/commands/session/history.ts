@@ -410,7 +410,7 @@ export async function cmdSessionHistory(
       });
       return;
     }
-    throw new Error(formatCliActionFailureText(normalized.errorCode, normalized));
+    throwNormalizedActionError(normalized, normalized.errorCode === 'machine_offline' ? undefined : normalized.errorCode);
   }
 
   if (await tryHandleApprovalRequestCreated({ envelopeKind: 'session_history', json, result: normalized.data })) {
