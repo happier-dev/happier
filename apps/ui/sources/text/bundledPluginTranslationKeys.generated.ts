@@ -2897,9 +2897,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.savedQuery.onlyYou'
     | 'plugins.database.savedQuery.openViewToEdit'
     | 'plugins.database.savedQuery.openingViewParameters'
+    | 'plugins.database.savedQuery.parameterName'
     | 'plugins.database.savedQuery.parameters'
     | 'plugins.database.savedQuery.pending'
     | 'plugins.database.savedQuery.periodColumn'
+    | 'plugins.database.savedQuery.periodHint'
     | 'plugins.database.savedQuery.previewView'
     | 'plugins.database.savedQuery.railTitle'
     | 'plugins.database.savedQuery.readColumns'
@@ -14667,9 +14669,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.savedQuery.onlyYou",
   "plugins.database.savedQuery.openViewToEdit",
   "plugins.database.savedQuery.openingViewParameters",
+  "plugins.database.savedQuery.parameterName",
   "plugins.database.savedQuery.parameters",
   "plugins.database.savedQuery.pending",
   "plugins.database.savedQuery.periodColumn",
+  "plugins.database.savedQuery.periodHint",
   "plugins.database.savedQuery.previewView",
   "plugins.database.savedQuery.railTitle",
   "plugins.database.savedQuery.readColumns",

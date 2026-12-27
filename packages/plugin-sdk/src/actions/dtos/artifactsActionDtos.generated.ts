@@ -158,11 +158,6 @@ export type ArtifactsActionInputById = {
         commentVisibility?: 'everyone' | 'own_and_replies' | undefined;
     } | {
         shareId: string;
-        convertLegacyWorkflow: true;
-        artifactId: string;
-        cloudDestination?: ActionDtoShape_09e79a0f94252a13;
-    } | {
-        shareId: string;
         refreshContent: true;
         artifactId: string;
         cloudDestination?: ActionDtoShape_09e79a0f94252a13;
@@ -373,10 +368,6 @@ export type ArtifactsActionResultById = {
     readonly "artifact.public_link.list": {
         publicShares: ActionDtoShape_3f3a2f548ec84c5e[];
         unsplashPhotoDelivery?: 'embedded' | 'linked_unsplash' | undefined;
-        legacyWorkflowLink?: undefined | {
-            shareId: string;
-            canConvert: boolean;
-        };
         frozen?: ActionDtoShape_0ce78390180e9987;
         publishedVersion?: ActionDtoShape_1eeb698fecfc4d89;
     };

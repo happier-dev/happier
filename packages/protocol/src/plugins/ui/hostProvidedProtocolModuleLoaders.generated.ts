@@ -3790,6 +3790,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/workflows/workflowDiscussionRoundV1': () => require('@happier-dev/protocol/workflows/workflowDiscussionRoundV1'),
     '@happier-dev/protocol/workflows/workflowDocumentSchemasV1': () => require('@happier-dev/protocol/workflows/workflowDocumentSchemasV1'),
     '@happier-dev/protocol/workflows/workflowDocumentV1': () => require('@happier-dev/protocol/workflows/workflowDocumentV1'),
+    '@happier-dev/protocol/workflows/workflowDocumentYaml': () => require('@happier-dev/protocol/workflows/workflowDocumentYaml'),
     '@happier-dev/protocol/workflows/workflowEffectActionIdsV1': () => require('@happier-dev/protocol/workflows/workflowEffectActionIdsV1'),
     '@happier-dev/protocol/workflows/workflowEnvironmentNamesV1': () => require('@happier-dev/protocol/workflows/workflowEnvironmentNamesV1'),
     '@happier-dev/protocol/workflows/workflowExecutionTargetV1': () => require('@happier-dev/protocol/workflows/workflowExecutionTargetV1'),
